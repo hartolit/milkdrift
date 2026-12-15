@@ -80,7 +80,7 @@ fn publish(
         ArtifactPublicationId::new(format!("publish:{identity}"))?,
         RunId::new(format!("run:{identity}"))?,
         metadata.clone(),
-        WorkspaceBudget::new(0, 0, 0, 1, 1024, 1024)?,
+        WorkspaceBudget::new(1, 1024, 1024)?,
         WorkspaceUsage::EMPTY,
     )?;
     owner.store.begin_publication(&publication)?;

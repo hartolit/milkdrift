@@ -139,7 +139,7 @@ async function connectApp() {
 
 async function openNewWorkflow(instructions: string) {
   await fireEvent.click(screen.getByRole('button', { name: /^(\+ )?New workflow$/ }));
-  await fireEvent.click(screen.getByRole('button', { name: '+ Add task' }));
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('What should this task do?')));
   await fireEvent.input(screen.getByLabelText('What should this task do?'), { target: { value: instructions } });
 }
 

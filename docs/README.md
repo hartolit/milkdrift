@@ -1,6 +1,6 @@
 # Milkdrift documentation
 
-Start with the [quick start](../README.md#fresh-directory-quick-start) to run a task, or read
+Start with the [quick start](../README.md#run-your-first-task) to run a task, or read
 [vision](product/vision.md), [architecture](architecture.md), [status](product/status.md) and
 [roadmap](product/roadmap.md) in that order to understand the product and its current limits.
 

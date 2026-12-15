@@ -51,7 +51,7 @@ async function chooseAgent(page: Page, id = config.model_capability!, operation 
   await page.getByRole('combobox', { name: 'Model or agent', exact: true }).selectOption(JSON.stringify([id, operation]));
 }
 async function closeDetails(page: Page) {
-  const close = page.getByRole('button', { name: 'Close details', exact: true });
+  const close = inspector(page).getByRole('button', { name: /^(Close details|Show canvas|Show list|Show timeline)$/ });
   if (await close.count()) await close.click();
 }
 async function selectTask(page: Page, title: string) {
@@ -63,14 +63,17 @@ async function selectTask(page: Page, title: string) {
 }
 async function addTask(page: Page, title: string, id = config.model_capability!, operation = 'model.generate') {
   await page.getByRole('button', { name: '+ Add task', exact: true }).click();
+  await describeTask(page, title, id, operation);
+}
+async function describeTask(page: Page, title: string, id: string, operation: string) {
   await instructions(page).fill(title);
-  await page.getByLabel('Task title', { exact: true }).fill(title);
   await chooseAgent(page, id, operation);
 }
 async function newTask(page: Page, title: string, id = config.model_capability!, operation = 'model.generate') {
   await openDaemonNavigation(page);
   await page.getByRole('button', { name: 'New workflow', exact: true }).click();
-  await addTask(page, title, id, operation);
+  await expect(instructions(page)).toBeFocused();
+  await describeTask(page, title, id, operation);
 }
 async function attach(page: Page, file: string | { name: string; mimeType: string; buffer: Buffer }) {
   const selected = page.waitForEvent('filechooser');
@@ -172,7 +175,9 @@ test('a real uploaded project produces discoverable input-dependent results afte
   await page.goto('/');
   expect(await page.evaluate(() => localStorage.length)).toBe(0);
   await connect(page, config.a); await discoverWorkflow(page, title);
-  const output = await result(page, title);
+  await page.getByRole('button', { name: 'Read result', exact: true }).click({ timeout: 45000 });
+  const output = page.getByTestId('result-output');
+  await expect(inspector(page).locator('.result-preview')).toHaveCount(0);
   for (const text of config.expect_a ?? ['dependencies']) await expect(output).toContainText(text);
   const firstResult = await output.innerText();
   await page.getByRole('button', { name: 'Hide result', exact: true }).click();
@@ -185,10 +190,13 @@ test('a real uploaded project produces discoverable input-dependent results afte
   for (const text of config.expect_b ?? ['dependencies']) await expect(other).toContainText(text);
   expect(await other.innerText()).not.toBe(firstResult);
   await page.setViewportSize({ width: 390, height: 844 });
+  await expect(other).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath('phone-result.png'), fullPage: true });
+  await closeDetails(page);
   await page.getByRole('button', { name: 'List', exact: true }).click();
   await expect(page.locator('.canvas-list')).toContainText('completed');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await page.screenshot({ path: testInfo.outputPath('phone-result.png'), fullPage: true });
   await connect(page, config.b);
   await page.getByRole('searchbox').fill(title); await page.getByRole('button', { name: 'Search', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'No matching workflows', exact: true })).toBeVisible();
@@ -257,6 +265,7 @@ test('queued cancellation permits linked correction without inventing original e
   await waitState(page, title, 'stopped'); await selectTask(page, title);
   await page.getByText('Timing & history', { exact: true }).click(); await expect(inspector(page)).toContainText('Not started');
   await page.getByRole('button', { name: 'Create correction', exact: true }).click();
+  await inspector(page).getByText('More actions', { exact: true }).click();
   await page.getByLabel('Task title', { exact: true }).fill(`Correction ${title}`);
   await instructions(page).fill('Correct the stopped analysis using the newly supplied manifest.');
   await supply(page, config.input_a);
@@ -330,6 +339,35 @@ test('a lost accepted reply is recovered by the public receipt without resubmiss
   await result(page, title); expect(submitted).toBe(1);
 });
 
+test('one task leads directly to its answer and a deliberate follow-up without tools', async ({ page }, testInfo) => {
+  const title = `First answer ${Date.now()}`, next = 'Compare the alternatives in this answer';
+  await page.goto('/'); await connect(page, config.a); await newTask(page, title);
+  await expect(page.getByRole('button', { name: 'Start workflow', exact: true })).toHaveCount(1);
+  await page.screenshot({ path: testInfo.outputPath('first-instruction.png'), fullPage: true });
+  await apply(page).click();
+  await page.getByRole('button', { name: 'Read result', exact: true }).click({ timeout: 45000 });
+  await expect(page.getByTestId('result-output')).toContainText('Controlled analysis');
+  await expect(inspector(page).getByText('Response details', { exact: true })).toBeVisible();
+  await expect(inspector(page).getByRole('button', { name: 'Use result' })).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath('first-answer.png'), fullPage: true });
+  let submissions = 0;
+  page.on('request', (r) => { if (r.method() === 'POST' && r.url().endsWith('/changes')) submissions++; });
+  await page.getByRole('button', { name: 'Follow up', exact: true }).click();
+  await expect(instructions(page)).toBeFocused();
+  await expect(inspector(page)).toContainText(title);
+  await instructions(page).fill(next);
+  expect(submissions).toBe(0);
+  const request = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/changes'));
+  await apply(page).click();
+  const definition = (await request).postDataJSON().changes[0].definition;
+  expect(definition).toMatchObject({
+    instructions: next, tools: [], paths: [], actions: null,
+    inputs: { context: { kind: 'task_output', task: definition.dependencies[0], output: 'final_text', optional: false } },
+  });
+  await result(page, next);
+  expect(submissions).toBe(1);
+});
+
 test('the configured controlled model receives separate context and a captured file', async ({ page }) => {
   const title = `Controlled model ${Date.now()}`;
   await page.goto('/'); await connect(page, config.a); await newTask(page, title);
@@ -347,6 +385,8 @@ test('the daemon admits model-authored parallel research and correction without 
   const title = `Automatic animation ${Date.now()}`;
   await page.goto('/'); await connect(page, config.a);
   await newTask(page, title, config.planning_capability!);
+  await inspector(page).getByText('More actions', { exact: true }).click();
+  await page.getByLabel('Task title', { exact: true }).fill(title);
   await instructions(page).fill('Plan parallel animation research, correct the failed research prospectively and finish after the final report.');
   await addText(page, 'Develop a Rust approach to learned animation. Compare motion representation, training data and render validation in separate folders.');
   await selectTask(page, title);
@@ -365,6 +405,7 @@ test('the daemon admits model-authored parallel research and correction without 
   await page.getByRole('button', { name: 'Canvas', exact: true }).click();
   await result(page, 'Final animation report'); expect(continuations).toBe(0);
   await expect(page.getByTestId('result-output')).toHaveText(/^Final animation report/);
+  await closeDetails(page);
   await expect(taskNode(page, 'Research render validation')).toContainText('failed');
   await page.getByRole('button', { name: 'Timeline', exact: true }).click();
   const bars = page.getByLabel('Actual task execution');
@@ -691,8 +732,7 @@ test('independent clients share a recovered rename and distinguish duplicate nam
     await expect(first.getByRole('heading', { name: 'New workflow', exact: true })).toBeVisible();
     expect(await first.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await first.screenshot({ path: testInfo.outputPath('long-daemon-name-composer-phone.png'), fullPage: true });
-    await first.getByRole('button', { name: '+ Add task', exact: true }).click();
-    await first.getByRole('button', { name: 'Discard drawing', exact: true }).click();
+    await first.getByRole('button', { name: 'Discard draft', exact: true }).click();
     await openDaemonNavigation(first);
     await first.getByRole('button', { name: 'Daemon settings', exact: true }).click();
     await expect(first.getByLabel('Daemon name')).toHaveValue(longName);
@@ -736,7 +776,7 @@ test('touch alternatives distinguish duplicate task titles and preserve assignme
     await newTask(page, 'Repeated task'); await addTask(page, 'Repeated task');
     const selected = page.getByRole('combobox', { name: 'Model or agent', exact: true });
     await expect(selected).toHaveValue(JSON.stringify([config.model_capability, 'model.generate']));
-    await page.getByRole('button', { name: '+ Add model or agent', exact: true }).tap();
+    await page.getByRole('button', { name: 'View models & agents', exact: true }).tap();
     await expect(page.getByRole('heading', { name: 'Models & agents', exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Back to canvas', exact: true }).tap();
     await expect(instructions(page)).toHaveValue('Repeated task');
@@ -756,6 +796,7 @@ test('touch alternatives distinguish duplicate task titles and preserve assignme
 
 test('dragging a source connector uses the same visible connection action and keeps drawing local', async ({ page }) => {
   await page.goto('/'); await connect(page, config.a); await newTask(page, 'Use dragged context');
+  await closeDetails(page);
   await page.getByRole('button', { name: '+ Text', exact: true }).click();
   await page.getByLabel('Input text', { exact: true }).fill('Research context to connect');
   await closeDetails(page); await page.getByRole('button', { name: 'Fit', exact: true }).click();

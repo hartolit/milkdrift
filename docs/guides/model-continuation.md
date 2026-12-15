@@ -1,8 +1,15 @@
 # Use a previous result in future model work
 
+Open **Read result** in the browser, then choose **Follow up** to draft a question based on
+the answer. From the CLI, submit it directly with `milkdrift workflow follow-up WORKFLOW 'Compare
+the alternatives in this answer'`. Add `--from TASK` for a workflow with several tasks. See the
+[CLI guide](../../apps/cli/README.md#continue-from-an-answer) for selecting a different model and
+recovering a receipt.
+
 Ordinary daemon model tasks create fresh requests from accepted instructions and explicitly named
-inputs. To use an earlier answer, bind the new task's input to that producer's named immutable output
-with `task_output`. To examine a failure, use `settled_outcome`. The daemon checks the dependency and
+inputs. The shortcut binds a named text output using `task_output`. To choose a different output,
+connect it on the canvas or in a typed edit. To examine a failure, use `settled_outcome`.
+The daemon checks the dependency and
 captures the selected artifact identity when the new task starts. A later correction does not rewrite
 that selection; redirect an unstarted consumer explicitly when adopting the correction.
 

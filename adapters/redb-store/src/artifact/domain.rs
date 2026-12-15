@@ -42,7 +42,7 @@ pub(crate) fn workspace_domain_in_transaction(
     }
 }
 
-pub(crate) fn persist_workspace_value_usage_accounting_in_transaction(
+pub(crate) fn persist_artifact_usage_accounting_in_transaction(
     write: &redb::WriteTransaction,
     owner: impl Into<milkdrift_workspace::ArtifactOwner>,
     usage: WorkspaceUsage,

@@ -86,9 +86,6 @@ impl InvocationDataAccess for MockData {
             }
             InvocationValueReference::Inline { value } => serde_json::to_vec(value.value())
                 .map_err(|error| InvocationDataError::Integrity(error.to_string())),
-            InvocationValueReference::WorkspaceValue { .. } => Err(InvocationDataError::Rejected(
-                "workspace input is unused in this mock".to_owned(),
-            )),
         }
     }
 

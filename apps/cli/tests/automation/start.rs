@@ -1,0 +1,310 @@
+//! Exercise simple submission and refusal through the real CLI and public wire format.
+use super::{Server, TestResult, negotiation, response};
+use serde_json::{Value, json};
+
+fn choices() -> TestResult<Value> {
+    let fixture: Value = serde_json::from_slice(include_bytes!(
+        "../../../../crates/control-protocol/tests/fixtures/task-session.json"
+    ))?;
+    let mut session = fixture.get("value").ok_or("missing session")?.clone();
+    *session.get_mut("authoring").ok_or("missing authoring")? = json!([{
+        "capability": session.pointer("/capabilities/0").ok_or("missing capability")?, "generation":3,"label":"Report",
+        "category":"process","inputs":[{"name":"manifest","label":"Manifest","required":true,
+        "accepts_artifacts":true,"media_type":"text/plain","max_bytes":512}],
+        "allows_additional_inputs":false,"outputs":[],"default_output":null
+    }]);
+    Ok(session)
+}
+
+fn workflow_page(count: u32, ready: bool) -> TestResult<Value> {
+    let status = if ready { "completed" } else { "running" };
+    Ok(json!({
+        "id":"review", "title":"Review","description":"","generation":2,"state":status,
+        "admitted_tasks":count,"admitted_model_batches":0,"rejected_responses":0,
+        "active_execution_ms":1,"admissions":[],"created_at":1,"updated_at":2,
+        "limits":choices()?.get("limits"),"task_count":count,
+        "next_task_cursor":(count > 1).then_some("next"),
+        "tasks":[{"id":"first","version":1,"title":"Report","description":"","dependencies":[],
+            "state":status,"started_at":1,"ended_at":ready.then_some(2),
+            "stop_requested":false,"stop_request_id":"stop","has_result":ready}]
+    }))
+}
+
+fn follow_up_fixture() -> TestResult<(Value, Value)> {
+    let mut available = choices()?;
+    let model = json!({"id":"model","operation":"model.generate"});
+    *available.get_mut("capabilities").ok_or("missing choices")? = json!([model]);
+    *available.get_mut("authoring").ok_or("missing contract")? = json!([{
+        "capability":model,"generation":3,"label":"Model","category":"model","inputs":[],
+        "allows_additional_inputs":true,"outputs":[],"default_output":"model_response"
+    }]);
+    let task = json!({
+        "id":"first","version":1,"state":"completed","started_at":1,"ended_at":2,
+        "stop_requested":false,"stop_request_id":"stop","result_restricted":false,
+        "definition":{"title":"First","description":"","instructions":"First","capability":model,
+            "inputs":{},"dependencies":[],"paths":[],"actions":{"automatic_repair":true}},
+        "frozen":{"inputs":{},"capability_generation":3,"actor_id":"operator","grant_id":"grant","grant_revision":1,"entered":true},
+        "result":{"text":"answer plus metadata","text_truncated":true,"digest":"combined",
+            "artifacts":["raw","answer"],"input_digests":{},"outputs":{
+                "model_response":{"artifact_id":"raw","media_type":"application/json","bytes":100,"available":true},
+                "final_text":{"artifact_id":"answer","media_type":"text/plain","bytes":6,"available":true}
+            }}
+    });
+    Ok((available, task))
+}
+
+#[test]
+fn follow_up_connects_the_named_answer_without_inheriting_permissions() -> TestResult {
+    let (available, task) = follow_up_fixture()?;
+    let receipt = json!({"request_id":"command-fixture","workflow_id":"review","generation":3,"aliases":{"work":"next"}});
+    let server = Server::with_request_hook(
+        vec![
+            negotiation(),
+            response(available),
+            response(workflow_page(1, true)?),
+            response(task),
+            response(receipt),
+        ],
+        |index, bytes| {
+            if index == 4 {
+                let request = std::str::from_utf8(bytes).map_err(std::io::Error::other)?;
+                assert!(request.starts_with("POST /v1/workflows/review/changes "));
+                assert!(
+                    request
+                        .to_ascii_lowercase()
+                        .contains("x-milkdrift-daemon: fixture-daemon-a")
+                );
+                let (_, body) = request
+                    .split_once("\r\n\r\n")
+                    .ok_or_else(|| std::io::Error::other("missing body"))?;
+                let body: Value = serde_json::from_str(body)?;
+                assert_eq!(
+                    body,
+                    json!({
+                        "request_id":"command-fixture","expected_generation":2,
+                        "changes":[{"kind":"add","alias":"work","definition":{
+                            "title":"Compare","description":"","instructions":"Compare",
+                            "capability":{"id":"model","operation":"model.generate"},"authoring_generation":3,
+                            "inputs":{"context":{"kind":"task_output","task":"first","output":"final_text","optional":false}},
+                            "dependencies":["first"],"outputs":{},"required":true,"corrective_of":null,
+                            "actions":null,"tools":[],"paths":[]
+                        }}]
+                    })
+                );
+            }
+            Ok(())
+        },
+    )?;
+    let (exit, records, _) =
+        server.invoke(&["workflow", "follow-up", "review", "Compare"], false)?;
+    assert_eq!(exit, 0, "{records:?}");
+    Ok(())
+}
+
+#[test]
+fn uncertain_follow_up_prints_the_receipt_identity_without_resubmitting() -> TestResult {
+    let (available, task) = follow_up_fixture()?;
+    let error = json!({
+        "protocol":super::ProtocolVersion::CURRENT,"request_id":"unknown-result",
+        "code":"uncertain","message":"private-fixture-token-do-not-echo","retryable":true,"details":{}
+    });
+    let mut server = Server::new(vec![
+        negotiation(),
+        response(available),
+        response(workflow_page(1, true)?),
+        response(task),
+        super::http(409, error.to_string()),
+    ])?;
+    let (exit, _, stderr) = super::invoke_mode(
+        &server.endpoint,
+        &["workflow", "follow-up", "review", "Compare"],
+        false,
+        false,
+    )?;
+    server.finish()?;
+    assert_eq!(exit, 4);
+    assert!(stderr.contains("outcome is unknown"));
+    assert!(stderr.contains("workflow receipt \"command-fixture\""));
+    Ok(())
+}
+
+#[test]
+fn follow_up_refuses_changed_executors_failures_and_unavailable_answers_before_writing()
+-> TestResult {
+    for (field, replacement, hint) in [
+        ("/frozen/capability_generation", json!(1), "--agent"),
+        ("/state", json!("failed"), "completed task"),
+        (
+            "/result/outputs/final_text/available",
+            json!(false),
+            "unambiguous",
+        ),
+        ("/result_restricted", json!(true), "readable result"),
+    ] {
+        let (available, mut task) = follow_up_fixture()?;
+        *task.pointer_mut(field).ok_or("fixture field missing")? = replacement;
+        let server = Server::new(vec![
+            negotiation(),
+            response(available),
+            response(workflow_page(2, true)?),
+            response(task),
+        ])?;
+        let (exit, records, _) = server.invoke(
+            &[
+                "workflow",
+                "follow-up",
+                "review",
+                "Compare",
+                "--from",
+                "first",
+            ],
+            false,
+        )?;
+        assert_eq!(exit, 2, "{records:?}");
+        assert!(
+            records
+                .first()
+                .and_then(|record| record.pointer("/error/detail"))
+                .and_then(Value::as_str)
+                .is_some_and(|text| text.contains(hint)),
+            "{records:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn result_without_a_task_pins_the_daemon_and_preserves_the_combined_preview() -> TestResult {
+    let value = json!({"text":"Å\n{}", "text_truncated":false,"text_unavailable":false,
+        "digest":"combined","artifacts":["answer","response"],"input_digests":{},
+        "outputs":{"final_text":{"artifact_id":"answer","media_type":"text/plain","bytes":2,"available":true}}});
+    let server = Server::with_request_hook(
+        vec![
+            negotiation(),
+            response(choices()?),
+            response(workflow_page(1, true)?),
+            response(value.clone()),
+        ],
+        |index, bytes| {
+            if index >= 2 {
+                let request = std::str::from_utf8(bytes).map_err(std::io::Error::other)?;
+                assert!(
+                    request
+                        .to_ascii_lowercase()
+                        .contains("x-milkdrift-daemon: fixture-daemon-a")
+                );
+                if index == 3 {
+                    assert!(request.starts_with("GET /v1/workflows/review/tasks/first/result "));
+                }
+            }
+            Ok(())
+        },
+    )?;
+    let (exit, records, _) = server.invoke(&["workflow", "result", "review"], false)?;
+    assert_eq!(exit, 0, "{records:?}");
+    assert_eq!(records.first().and_then(|r| r.get("value")), Some(&value));
+    Ok(())
+}
+
+#[test]
+fn result_never_picks_the_first_visible_task_or_guesses_that_work_is_ready() -> TestResult {
+    for (count, ready, hint) in [(2, true, "task ID"), (1, false, "task state")] {
+        let server = Server::new(vec![
+            negotiation(),
+            response(choices()?),
+            response(workflow_page(count, ready)?),
+        ])?;
+        let (exit, records, _) = server.invoke(&["workflow", "result", "review"], false)?;
+        assert_eq!(exit, 2, "{records:?}");
+        assert!(
+            records
+                .first()
+                .and_then(|record| record.pointer("/error/detail"))
+                .and_then(Value::as_str)
+                .is_some_and(|text| text.contains(hint)),
+            "{records:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn start_uses_an_exact_executor_and_the_only_required_slot() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let file = root.path().join("manifest.txt");
+    std::fs::write(&file, "user supplied text")?;
+    let receipt = json!({"request_id":"command-fixture","workflow_id":"accepted","generation":1,"aliases":{"work":"first"}});
+    let server = Server::with_request_hook(
+        vec![negotiation(), response(choices()?), response(receipt)],
+        |index, bytes| {
+            if index == 2 {
+                let request = std::str::from_utf8(bytes).map_err(std::io::Error::other)?;
+                let (headers, body) = request
+                    .split_once("\r\n\r\n")
+                    .ok_or_else(|| std::io::Error::other("missing body"))?;
+                assert!(headers.starts_with("POST /v1/workflows "));
+                assert!(
+                    headers
+                        .to_ascii_lowercase()
+                        .contains("x-milkdrift-daemon: fixture-daemon-a")
+                );
+                let body: Value = serde_json::from_str(body)?;
+                assert_eq!(body.get("request_id"), Some(&json!("command-fixture")));
+                assert_eq!(body.get("title"), Some(&json!("Review the manifest")));
+                let task = body
+                    .pointer("/tasks/0/definition")
+                    .ok_or_else(|| std::io::Error::other("missing definition"))?;
+                assert_eq!(task.get("authoring_generation"), Some(&json!(3)));
+                assert_eq!(
+                    task.pointer("/inputs/manifest/value/text"),
+                    Some(&json!("user supplied text"))
+                );
+                assert_eq!(task.get("tools"), Some(&json!([])));
+            }
+            Ok(())
+        },
+    )?;
+    let (exit, records, _) = server.invoke(
+        &[
+            "workflow",
+            "start",
+            "Review the manifest",
+            "--text-file",
+            file.to_str().ok_or("invalid path")?,
+        ],
+        false,
+    )?;
+    assert_eq!(exit, 0);
+    assert_eq!(
+        records
+            .first()
+            .and_then(|r| r.pointer("/value/workflow_id")),
+        Some(&json!("accepted"))
+    );
+    Ok(())
+}
+
+#[test]
+fn start_explains_ambiguous_executors_and_missing_inputs_in_json() -> TestResult {
+    let mut several = choices()?;
+    several
+        .get_mut("capabilities")
+        .and_then(Value::as_array_mut)
+        .ok_or("missing choices")?
+        .push(json!({"id":"other","operation":"model.generate"}));
+    for (available, guidance) in [(several, "--agent"), (choices()?, "--text-file")] {
+        let server = Server::new(vec![negotiation(), response(available)])?;
+        let (exit, records, _) =
+            server.invoke(&["workflow", "start", "Review the manifest"], false)?;
+        assert_eq!(exit, 2);
+        assert!(
+            records
+                .first()
+                .and_then(|r| r.pointer("/error/detail"))
+                .and_then(Value::as_str)
+                .is_some_and(|text| text.contains(guidance)),
+            "{records:?}"
+        );
+    }
+    Ok(())
+}

@@ -23,6 +23,33 @@ async function addTask(text: string) {
 function inspector() { return screen.getByRole('complementary', { name: 'Selected item' }); }
 async function submit() { await fireEvent.submit(inspector().querySelector('form')!); }
 
+it('does not present a single visible page entry as the workflow result', async () => {
+  const task = acceptedTask(), snapshot = workflow([task]);
+  snapshot.task_count = 2;
+  snapshot.next_task_cursor = 'remaining';
+  snapshot.tasks[0].has_result = true;
+  const { connection } = client(session(), [task]);
+  render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: snapshot });
+  expect(screen.queryByRole('button', { name: 'Read result' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Next task page' })).toBeTruthy();
+});
+
+it.each(['failed', 'unavailable', 'ambiguous'] as const)('offers no follow-up shortcut for a %s output', async (kind) => {
+  const task = acceptedTask();
+  task.state = kind === 'failed' ? 'failed' : 'completed';
+  const report = { available: kind !== 'unavailable', media_type: 'text/plain', bytes: 6, artifact_id: 'report' };
+  task.result = { text: 'report', text_unavailable: false, text_truncated: false, digest: 'digest',
+    outputs: kind === 'ambiguous' ? { report, notes: { ...report, artifact_id: 'notes' } } : { report },
+    artifacts: ['report'], input_digests: {} };
+  const { connection, request } = client(session(), [task]);
+  render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: workflow([task]) });
+  await fireEvent.click(screen.getByRole('button', { name: 'Read result' }));
+  expect((await screen.findByTestId('result-output')).textContent).toBe('report');
+  expect(screen.queryByText(/Follow up/)).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Use result' })).toBeNull();
+  expect(request.mock.calls.every(([, body]) => !body)).toBe(true);
+});
+
 it('keeps the empty workflow unsaved, then submits instructions with a visibly assigned model', async () => {
   const { connection, request } = client();
   render(CanvasWorkspaceTestHarness, { session: session(), client: connection });
@@ -43,7 +70,7 @@ it('makes adding models discoverable without discarding the selected draft', asy
   let state!: CanvasState;
   render(CanvasWorkspaceTestHarness, { session: session(), client: connection, onmodels, onstate: (canvas) => state = canvas });
   await addTask('Keep these instructions');
-  await fireEvent.click(screen.getByRole('button', { name: '+ Add model or agent' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'View models & agents' }));
   expect(onmodels).toHaveBeenCalledOnce();
   expect(state.tasks[0].definition.instructions).toBe('Keep these instructions');
 });
@@ -52,6 +79,7 @@ it('connects text by keyboard selection without introducing protocol fields', as
   const { connection } = client(); let state!: CanvasState;
   render(CanvasWorkspaceTestHarness, { session: session(), client: connection, onstate: (canvas) => state = canvas });
   await addTask('Summarize this source');
+  await fireEvent.click(screen.getByRole('button', { name: 'Show canvas' }));
   await fireEvent.click(screen.getByRole('button', { name: '+ Text' }));
   await fireEvent.input(screen.getByLabelText('Input text'), { target: { value: 'Captured research notes' } });
   await fireEvent.click(screen.getByRole('button', { name: 'Connect to…' }));

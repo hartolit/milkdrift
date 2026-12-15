@@ -6,8 +6,9 @@ permit a task to start, records that start, and delegates external work to a con
 Closing a client changes neither the accepted work nor its recorded outcome.
 
 [Vision](product/vision.md) owns product intent. [ADR 0051](decisions/0051-daemon-task-workflows.md)
-owns the task-workflow decision; [status](product/status.md) distinguishes the implemented slice
-from the later methods and retention assignments. The ordinary graph, revision,
+records the task-workflow decision and unimplemented designs now subject to reassessment.
+[Status](product/status.md) identifies implemented behavior and gaps; [roadmap](product/roadmap.md)
+owns future work after the sprint's abandonment. The ordinary graph, revision,
 proposal, controller and published-workflow engines have been retired. Existing stores are not
 converted into task workflows. Their readers remain in the preservation checkpoints.
 
@@ -27,19 +28,6 @@ The public API allocates workflow and task identities. Client aliases are tempor
 one atomic request. Mechanical `RunId`, `RevisionId`, `NodeId` and attempt coordinates still carry
 frozen task provenance through independent capability and peer contracts; they do not identify
 an alternate graph scheduler.
-
-### Selected project boundary
-
-The next selected correction adds daemon-owned project registrations and a project reference on
-new workflows. The project identifies a user-controlled local folder and default execution settings;
-accepted task definitions retain the effective settings used for that work. The existing runtime,
-capability host and adapters continue to schedule and execute it. Host file access, process working
-directories and Podman attachments must resolve to the same authorized folder.
-
-This boundary is not implemented yet: current workflow records have no project association, session
-root choices reflect filesystem grants, process directories are profile configuration, and managed
-workers use owned volumes. [ADR 0051](decisions/0051-daemon-task-workflows.md#projects-and-execution-environments)
-owns the selected defaults, adoption and lifetime rules; [status](product/status.md) owns delivery.
 
 ## Owners and dependency direction
 
@@ -65,8 +53,9 @@ fixtures and evidence orchestration. Svelte uses TypeScript generated from the p
 
 ## Definitions and prospective control
 
-Missing required supplied inputs keep tasks queued. Task-output bindings require a declared
-producer output; settled-outcome bindings explicitly permit a failed producer's retained outcome.
+Missing required supplied inputs keep tasks queued. Task-output bindings require either a declared
+producer output or an actual retained named result, with publication and access checks for the latter.
+Settled-outcome bindings explicitly permit a failed producer's retained outcome.
 Explicit dependencies and input dependencies are validated for cycles before acceptance. Display
 order, task names and browser selection do not establish execution order.
 
@@ -82,7 +71,7 @@ Runtime advances one cumulative elapsed-time account across simultaneous open at
 reserves each adapter's enforced duration before entry. Unknown outcomes retain their reservation
 and clock; a limit stop is not terminal proof. Task document schema 3 retains those watermarks and
 model admission linkage; redb internal format 22 refuses earlier documents rather than inventing
-missing evidence. Saved method expansion remains later work in the [roadmap](product/roadmap.md).
+missing evidence. Saved method expansion is not implemented.
 
 An opted-in model task's accepted response output and pending admission are one durable transition.
 Control reads the immutable structured batch after successful settlement and uses the same checked

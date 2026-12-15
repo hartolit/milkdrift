@@ -186,15 +186,8 @@ impl CorePeerArtifactStore {
         maximum_total_import_bytes: u64,
         clock: Arc<dyn PeerClock>,
     ) -> Result<Self, PeerArtifactError> {
-        let budget = WorkspaceBudget::new(
-            0,
-            0,
-            0,
-            1,
-            maximum_artifact_bytes,
-            maximum_total_import_bytes,
-        )
-        .map_err(|error| PeerArtifactError::Rejected(error.to_string()))?;
+        let budget = WorkspaceBudget::new(1, maximum_artifact_bytes, maximum_total_import_bytes)
+            .map_err(|error| PeerArtifactError::Rejected(error.to_string()))?;
         Ok(Self {
             core,
             clock,
@@ -229,9 +222,6 @@ impl CorePeerArtifactStore {
                 peer: caller.clone(),
             };
             let budget = WorkspaceBudget::new(
-                0,
-                0,
-                0,
                 1_024,
                 self.budget.max_bytes_per_artifact(),
                 self.budget.max_total_artifact_bytes(),

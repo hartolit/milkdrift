@@ -198,6 +198,24 @@ pub struct EndpointProfile {
 }
 
 impl EndpointProfile {
+    /// Reads a bounded profile file using the same closed reader as registration.
+    ///
+    /// # Errors
+    /// Refuses unreadable, oversized or invalid profiles.
+    pub fn load(path: &std::path::Path) -> Result<Self, ProfileError> {
+        use std::io::Read as _;
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .and_then(|file| {
+                file.take(MAX_PROFILE_BYTES as u64 + 1)
+                    .read_to_end(&mut bytes)
+            })
+            .map_err(|error| {
+                ProfileError::Invalid(format!("model profile read failed: {:?}", error.kind()))
+            })?;
+        Self::from_json(&bytes)
+    }
+
     /// Constructs a completely validated non-secret profile.
     ///
     /// # Errors

@@ -414,8 +414,20 @@ async fn run() -> ExitCode {
     };
     let json = cli.json;
     let operation = cli.operation();
-    cli.command_id
-        .get_or_insert_with(session::generated_command_id);
+    if cli.command_id.is_none() {
+        let mut bytes = [0; 16];
+        match getrandom::fill(&mut bytes) {
+            Ok(()) => cli.command_id = Some(format!("cli-{:032x}", u128::from_be_bytes(bytes))),
+            Err(_) => {
+                return report(
+                    json,
+                    operation,
+                    None,
+                    &CliError::Internal("could not generate a command ID".into()),
+                );
+            }
+        }
+    }
     let command_id = cli.command_id.clone();
     if (cli.is_wait() || (cli.is_follow() && !std::io::stdout().is_terminal()))
         && cli.timeout_secs.is_none()

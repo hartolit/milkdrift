@@ -19,6 +19,8 @@ A workspace consumer can justify visibility without promising a stable third-par
 re-exports make an intentional entry point or returned type nameable. Private implementation
 modules stay private. Do not preserve a retired owner solely to keep an old API inventory unchanged.
 
+The model profile file reader and execution requirements are shared by daemon setup and runtime registration. The runtime exposes its ordinary task output allowance so setup can reject an incompatible profile using the scheduler's actual value.
+
 ## Surface ownership
 
 Blueprint task definitions and bindings are semantic contracts consumed by runtime/control and
@@ -55,6 +57,13 @@ Its artifact, entered-invocation and managed-use facts allow the durable owners 
 and publication without decoding a second copy of runtime semantics. Native-path claim ports
 coordinate physical path identity and preserve uncertain writers. They are adapter contracts,
 not alternate schedulers.
+
+Artifact accounting exposes only the artifact limits in `WorkspaceBudget::new` and projected
+artifact usage in `WorkspaceUsage::new`. Redb uses `WorkspaceUsage::covers` to compare all retained
+accounting dimensions without exposing retired counters as an executable value API. Opaque scope
+IDs and foreign provenance coordinates remain durable contracts; the unused local value model and
+unsupported invocation-input variant are removed under
+[ADR 0053](../decisions/0053-artifact-contracts-without-local-value-workspaces.md).
 
 Public task DTOs in `control-protocol::tasks` are transport contracts for CLI, Svelte and independent
 JSON consumers. Rust generates the TypeScript declarations and envelope decoder. Summary/read/result

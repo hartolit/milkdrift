@@ -88,22 +88,7 @@ identity_type!(
     MAX_STANDARD_ID_BYTES
 );
 identity_type!(
-    /// Stable semantic identity of one structured fork branch.
-    BranchId,
-    MAX_STANDARD_ID_BYTES
-);
-identity_type!(
-    /// Stable identity of one repeat iteration.
-    IterationId,
-    MAX_STANDARD_ID_BYTES
-);
-identity_type!(
-    /// Stable identity of one pinned child-subworkflow execution.
-    SubworkflowId,
-    MAX_STANDARD_ID_BYTES
-);
-identity_type!(
-    /// Stable key for an immutable value stream inside one scope.
+    /// Exact value key retained in foreign artifact provenance.
     ValueKey,
     MAX_EXTENDED_ID_BYTES
 );
@@ -118,7 +103,7 @@ identity_type!(
     MAX_EXTENDED_ID_BYTES
 );
 
-/// Monotonically increasing version of one scope-local value stream.
+/// Nonzero value version retained in foreign artifact provenance.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(transparent)]
 pub struct ValueVersion(u64);
@@ -145,17 +130,6 @@ impl ValueVersion {
     pub const fn get(self) -> u64 {
         self.0
     }
-
-    /// Returns the next version, failing instead of wrapping at `u64::MAX`.
-    ///
-    /// # Errors
-    /// Returns accounting overflow when this version is already `u64::MAX`.
-    pub fn next(self) -> Result<Self, WorkspaceError> {
-        self.0
-            .checked_add(1)
-            .map(Self)
-            .ok_or(WorkspaceError::AccountingOverflow("value version"))
-    }
 }
 
 milkdrift_contracts::deserialize_via!(ValueVersion, u64, |value| Self::new(value));
@@ -163,24 +137,5 @@ milkdrift_contracts::deserialize_via!(ValueVersion, u64, |value| Self::new(value
 impl fmt::Display for ValueVersion {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(formatter)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::ValueVersion;
-
-    #[test]
-    fn value_versions_are_nonzero_and_never_wrap() {
-        assert!(ValueVersion::new(0).is_err());
-        assert!(matches!(
-            ValueVersion::FIRST.next().map(ValueVersion::get),
-            Ok(2)
-        ));
-        assert!(
-            ValueVersion::new(u64::MAX)
-                .and_then(ValueVersion::next)
-                .is_err()
-        );
     }
 }

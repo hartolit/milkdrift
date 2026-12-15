@@ -15,7 +15,7 @@ fn offline_artifact_inspection_and_backup_preserve_partial_corrupt_and_missing_c
         ArtifactPublicationId::new("offline-publication")?,
         RunId::new("offline-owner")?,
         metadata.clone(),
-        WorkspaceBudget::new(0, 0, 0, 2, 1024, 2048)?,
+        WorkspaceBudget::new(2, 1024, 2048)?,
         WorkspaceUsage::EMPTY,
     )?;
     store.begin_publication(&publication)?;
@@ -29,7 +29,7 @@ fn offline_artifact_inspection_and_backup_preserve_partial_corrupt_and_missing_c
             b"unfinished",
             ArtifactSensitivity::Restricted,
         )?,
-        WorkspaceBudget::new(0, 0, 0, 2, 1024, 2048)?,
+        WorkspaceBudget::new(2, 1024, 2048)?,
         WorkspaceUsage::EMPTY,
     )?;
     store.begin_publication(&partial)?;
@@ -102,7 +102,7 @@ fn artifact_commit_accepts_an_authoritative_invocation_provenance_fact()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = TempDir::new()?;
     let run = RunId::new("run-invocation-provenance")?;
-    let budget = WorkspaceBudget::new(0, 0, 0, 1, 1024, 1024)?;
+    let budget = WorkspaceBudget::new(1, 1024, 1024)?;
     let invocation = milkdrift_capability::InvocationId::new("invocation-provenance-known")?;
     let snapshot = WorkflowSnapshot {
         workflow: WorkflowId::new(run.as_str())?,
@@ -164,7 +164,7 @@ fn artifact_cleanup_uses_the_injected_publication_clock() -> Result<(), Box<dyn 
         ArtifactPublicationId::new("publication-clock")?,
         RunId::new("run-clock")?,
         artifact_metadata("artifact-clock", bytes, ArtifactSensitivity::Public)?,
-        WorkspaceBudget::new(0, 0, 0, 1, 1024, 1024)?,
+        WorkspaceBudget::new(1, 1024, 1024)?,
         WorkspaceUsage::EMPTY,
     )?;
     store.begin_publication(&request)?;
@@ -217,7 +217,7 @@ fn artifact_begin_and_chunk_fault_boundaries_resume_exact_durable_offsets()
             ArtifactPublicationId::new(format!("publication-begin-{index}"))?,
             RunId::new(format!("run-begin-{index}"))?,
             metadata,
-            WorkspaceBudget::new(0, 0, 0, 1, 1024, 1024)?,
+            WorkspaceBudget::new(1, 1024, 1024)?,
             WorkspaceUsage::EMPTY,
         )?;
         let store = RedbStore::open_with_config(
@@ -257,7 +257,7 @@ fn artifact_begin_and_chunk_fault_boundaries_resume_exact_durable_offsets()
             ArtifactPublicationId::new(format!("publication-chunk-{index}"))?,
             RunId::new(format!("run-chunk-{index}"))?,
             metadata.clone(),
-            WorkspaceBudget::new(0, 0, 0, 1, 1024, 1024)?,
+            WorkspaceBudget::new(1, 1024, 1024)?,
             WorkspaceUsage::EMPTY,
         )?;
         let store = RedbStore::open_with_config(
@@ -310,7 +310,7 @@ fn artifact_abort_fault_boundaries_are_retryable_and_release_ownership()
             ArtifactPublicationId::new(format!("publication-abort-{index}"))?,
             RunId::new(format!("run-abort-{index}"))?,
             metadata,
-            WorkspaceBudget::new(0, 0, 0, 1, 1024, 1024)?,
+            WorkspaceBudget::new(1, 1024, 1024)?,
             WorkspaceUsage::EMPTY,
         )?;
         let store = RedbStore::open_with_config(
@@ -362,7 +362,7 @@ fn cleanup_fault_boundaries_expire_writable_sessions_and_release_reservations()
             ArtifactPublicationId::new(format!("publication-cleanup-{index}"))?,
             run.clone(),
             metadata,
-            WorkspaceBudget::new(0, 0, 0, 2, 2048, 2048)?,
+            WorkspaceBudget::new(2, 2048, 2048)?,
             WorkspaceUsage::EMPTY,
         )?;
         let cleanup_request = OrphanCleanupRequest {
@@ -400,7 +400,7 @@ fn cleanup_fault_boundaries_expire_writable_sessions_and_release_reservations()
                 &replacement_bytes,
                 ArtifactSensitivity::Public,
             )?,
-            WorkspaceBudget::new(0, 0, 0, 2, 2048, 2048)?,
+            WorkspaceBudget::new(2, 2048, 2048)?,
             WorkspaceUsage::EMPTY,
         )?;
         assert_eq!(
@@ -426,7 +426,7 @@ fn cleanup_expires_a_session_crashed_after_content_rename() -> Result<(), Box<dy
         ArtifactPublicationId::new("publication-renamed-orphan")?,
         RunId::new("run-renamed-orphan")?,
         metadata.clone(),
-        WorkspaceBudget::new(0, 0, 0, 1, 1024, 1024)?,
+        WorkspaceBudget::new(1, 1024, 1024)?,
         WorkspaceUsage::EMPTY,
     )?;
     let store = RedbStore::open_with_config(
@@ -461,7 +461,7 @@ fn orphan_cleanup_cursors_visit_every_family_without_starvation()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = TempDir::new()?;
     let store = RedbStore::open(directory.path())?;
-    let artifact_budget = WorkspaceBudget::new(0, 0, 0, 1, 4096, 4096)?;
+    let artifact_budget = WorkspaceBudget::new(1, 4096, 4096)?;
 
     let referenced_bytes = b"durably-referenced-content";
     let referenced = artifact_metadata(
@@ -597,7 +597,7 @@ fn artifact_publication_fault_boundaries_recover_without_dangling_metadata()
             ArtifactPublicationId::new(format!("publication-fault-{index}"))?,
             RunId::new(format!("run-fault-{index}"))?,
             metadata.clone(),
-            WorkspaceBudget::new(0, 0, 0, 1, 1024, 1024)?,
+            WorkspaceBudget::new(1, 1024, 1024)?,
             WorkspaceUsage::EMPTY,
         )?;
         assert_eq!(
@@ -648,7 +648,7 @@ fn artifact_rejects_bad_digest_offsets_chunks_and_budget() -> Result<(), Box<dyn
         ArtifactPublicationId::new("publication-invalid")?,
         RunId::new("run-invalid")?,
         metadata.clone(),
-        WorkspaceBudget::new(0, 0, 0, 1, 1024, 1024)?,
+        WorkspaceBudget::new(1, 1024, 1024)?,
         WorkspaceUsage::EMPTY,
     )?;
     store.begin_publication(&request)?;
@@ -674,7 +674,7 @@ fn artifact_rejects_bad_digest_offsets_chunks_and_budget() -> Result<(), Box<dyn
         })
     ));
 
-    let too_small_budget = WorkspaceBudget::new(0, 0, 0, 1, 1, 1)?;
+    let too_small_budget = WorkspaceBudget::new(1, 1, 1)?;
     assert!(
         BeginArtifactPublication::new(
             ArtifactPublicationId::new("publication-budget")?,
@@ -694,7 +694,7 @@ fn artifact_publication_resumes_deduplicates_verifies_and_cleans_orphans()
     let directory = TempDir::new()?;
     let content = b"durable artifact bytes";
     let metadata = artifact_metadata("artifact-one", content, ArtifactSensitivity::Restricted)?;
-    let budget = WorkspaceBudget::new(0, 0, 0, 10, 1024, 4096)?;
+    let budget = WorkspaceBudget::new(10, 1024, 4096)?;
     let request = BeginArtifactPublication::new(
         ArtifactPublicationId::new("publication-one")?,
         RunId::new("run-artifact")?,
@@ -751,7 +751,7 @@ fn artifact_publication_resumes_deduplicates_verifies_and_cleans_orphans()
             ArtifactPublicationId::new("publication-reused-artifact")?,
             RunId::new("run-reused-artifact")?,
             metadata.clone(),
-            WorkspaceBudget::new(0, 0, 0, 1, 1024, 1024)?,
+            WorkspaceBudget::new(1, 1024, 1024)?,
             WorkspaceUsage::EMPTY,
         )?),
         Err(PersistenceError::ImmutableConflict {
@@ -829,7 +829,7 @@ fn artifact_publication_resumes_deduplicates_verifies_and_cleans_orphans()
             temp_bytes,
             ArtifactSensitivity::Public,
         )?,
-        WorkspaceBudget::new(0, 0, 0, 1, 1024, 1024)?,
+        WorkspaceBudget::new(1, 1024, 1024)?,
         WorkspaceUsage::EMPTY,
     )?;
     store.begin_publication(&temp_request)?;
@@ -846,7 +846,7 @@ fn artifact_publication_resumes_deduplicates_verifies_and_cleans_orphans()
         ArtifactPublicationId::new("publication-cleanup-content")?,
         RunId::new("run-cleanup-content")?,
         orphan_metadata.clone(),
-        WorkspaceBudget::new(0, 0, 0, 1, 1024, 1024)?,
+        WorkspaceBudget::new(1, 1024, 1024)?,
         WorkspaceUsage::EMPTY,
     )?;
     let crashing = RedbStore::open_with_config(
@@ -911,7 +911,7 @@ fn artifact_publication_and_reads_refuse_symlink_redirection()
         ArtifactPublicationId::new("publication-shard-link")?,
         RunId::new("run-shard-link")?,
         metadata.clone(),
-        WorkspaceBudget::new(0, 0, 0, 1, 1024, 1024)?,
+        WorkspaceBudget::new(1, 1024, 1024)?,
         WorkspaceUsage::EMPTY,
     )?;
     let store = RedbStore::open(shard_directory.path())?;
@@ -941,7 +941,7 @@ fn artifact_publication_and_reads_refuse_symlink_redirection()
         ArtifactPublicationId::new("publication-content-link")?,
         RunId::new("run-content-link")?,
         content_metadata.clone(),
-        WorkspaceBudget::new(0, 0, 0, 1, 1024, 1024)?,
+        WorkspaceBudget::new(1, 1024, 1024)?,
         WorkspaceUsage::EMPTY,
     )?;
     let content_store = RedbStore::open(content_directory.path())?;

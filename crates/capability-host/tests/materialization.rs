@@ -401,7 +401,7 @@ fn isolated_inputs_and_outputs_use_the_durable_artifact_protocol() -> TestResult
     let store_owner = tempfile::tempdir()?;
     let execution_owner = tempfile::tempdir()?;
     let store = Arc::new(RedbStore::open(store_owner.path())?);
-    let budget = WorkspaceBudget::new(16, 1024, 4096, 16, 32, 4096)?;
+    let budget = WorkspaceBudget::new(16, 32, 4096)?;
     let access = StoreInvocationDataAccess::new(
         store.clone(),
         execution_owner.path(),
@@ -489,7 +489,7 @@ fn output_publication_preserves_aliased_inputs_as_one_exact_causal_parent() -> T
         milkdrift_persistence::ArtifactPublicationId::new("publication:acceptance-fixture")?,
         RunId::new("run-input-fixture")?,
         metadata,
-        WorkspaceBudget::new(0, 0, 0, 1, 64, 64)?,
+        WorkspaceBudget::new(1, 64, 64)?,
         WorkspaceUsage::EMPTY,
     )?;
     store.begin_publication(&publication)?;
@@ -515,10 +515,7 @@ fn output_publication_preserves_aliased_inputs_as_one_exact_causal_parent() -> T
             .collect::<Result<_, _>>()?,
         BTreeMap::new(),
     )?;
-    let context = context(
-        &request,
-        WorkspaceBudget::new(16, 1024, 4096, 16, 1024, 4096)?,
-    )?;
+    let context = context(&request, WorkspaceBudget::new(16, 1024, 4096)?)?;
     seed_invocation(store.as_ref(), &context, &request)?;
     let access = StoreInvocationDataAccess::new(
         store.clone(),
@@ -580,10 +577,7 @@ fn traversal_symlink_special_file_and_budget_escapes_are_rejected() -> TestResul
         ArtifactReadAuthority::PublicOnly,
     )?;
     let request = request()?;
-    let context = context(
-        &request,
-        WorkspaceBudget::new(16, 1024, 4096, 16, 1024, 4096)?,
-    )?;
+    let context = context(&request, WorkspaceBudget::new(16, 1024, 4096)?)?;
     let workspace = access.materialize(
         &context,
         &request,
@@ -735,10 +729,7 @@ fn publication_failure_reports_abort_failure_and_remains_recoverable() -> TestRe
         ArtifactReadAuthority::PublicOnly,
     )?;
     let request = request()?;
-    let context = context(
-        &request,
-        WorkspaceBudget::new(16, 1024, 4096, 16, 1024, 4096)?,
-    )?;
+    let context = context(&request, WorkspaceBudget::new(16, 1024, 4096)?)?;
     seed_invocation(store.as_ref(), &context, &request)?;
     let bytes = b"retained failed output";
     let expected = expected_process_artifact(
@@ -785,7 +776,7 @@ fn failed_publication_is_aborted_without_a_committed_reference() -> TestResult {
             FaultPoint::BeforeArtifactChunkWrite,
         ))),
     )?);
-    let budget = WorkspaceBudget::new(16, 1024, 4096, 16, 1024, 4096)?;
+    let budget = WorkspaceBudget::new(16, 1024, 4096)?;
     let access = StoreInvocationDataAccess::new(
         store.clone(),
         execution_owner.path(),
@@ -826,8 +817,5 @@ fn failed_publication_is_aborted_without_a_committed_reference() -> TestResult {
 }
 
 fn context_for_request(request: &InvocationRequest) -> TestResult<AdapterExecutionContext> {
-    context(
-        request,
-        WorkspaceBudget::new(16, 1024, 4096, 16, 1024, 4096)?,
-    )
+    context(request, WorkspaceBudget::new(16, 1024, 4096)?)
 }

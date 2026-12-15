@@ -412,25 +412,13 @@ impl ServingInvocationRequest {
     /// Revalidates exact selection, authorization, bounds, and canonical digest.
     ///
     /// # Errors
-    /// Refuses invalid limits or authorization, workflow inputs on direct calls,
+    /// Refuses invalid limits or authorization,
     /// unencodable requests, zero catalog generation or deadline, inconsistent
     /// selection or delegation, and noncanonical or mismatched digests. Input artifacts
     /// must have exact sizes whose checked total fits the accepted artifact quota.
     pub fn validate(&self) -> Result<(), PeerProtocolError> {
         self.limits.validate()?;
         self.authorization.validate()?;
-        if matches!(self.authorization.origin(), InvocationOrigin::Direct)
-            && self.request.inputs().iter().any(|input| {
-                matches!(
-                    input.value(),
-                    milkdrift_capability::InvocationValueReference::WorkspaceValue { .. }
-                )
-            })
-        {
-            return Err(PeerProtocolError::InvalidContract(
-                "direct origin cannot carry workflow-selected inputs".to_owned(),
-            ));
-        }
         InvocationRequestDocument::new(self.request.clone())
             .to_canonical_json()
             .map_err(|error| PeerProtocolError::InvalidContract(error.to_string()))?;

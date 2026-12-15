@@ -1,189 +1,105 @@
 # Status
 
-Milkdrift's current ordinary workflow path is a durable daemon-owned task collection exposed through
-the CLI, independent JSON requests and a standalone Svelte client. Prompt 03 of the
-[implementation sprint](../development/virtual-office/daemon-workflows-implementation/README.md)
-extends that path with model-authored future work, parallel research, correction and human batch
-editing. The user authorized proceeding while actual user review in prompt 02 remained pending.
-That review has now begun: the user reports connecting Studio A and rejects the setup friction and
-current visual design. Completion of the substantive task journey has not been reported. The assigned 02a correction
-implements shared daemon naming and address/credential setup; the user has not rechecked it yet.
-The assigned 02b correction applies the supplied dark visual direction and real logo throughout the
-client, with responsive navigation and a desktop task inspector. The user then rejected interaction
-usability: too many forms, disruptive navigation and unclear creation of multiple workflows. The
-assigned 02c correction implements distinct creation/addition actions, contextual authoring and
-workflow navigation. The October 18 user recheck rejects it as still bloated and asks for a canvas,
-compact left-side details and direct input connections. The assigned 02d correction replaces the
-forms with that canvas and adds the daemon contracts needed by its connections. Its focused
-verification is complete; actual user acceptance remains open. The October 19 discussion selects
-daemon-owned projects, ordinary host folders and project-level execution settings. The resulting
-[02e correction](../development/virtual-office/daemon-workflows-implementation/02e-projects-and-execution-environments.md)
-is prepared, not assigned or implemented. Prompt 04 waits for this correction and completed early
-review. Prompt 07 retains the final integrated gate. Hosted quality run 227
-failed on the earlier `e720bb9`; no later hosted pass is claimed.
+Milkdrift has a durable daemon-owned task workflow exposed through the CLI, public JSON requests
+and a standalone Svelte client. The implementation sprint has been abandoned; its code is retained.
+No successor product sprint is active. [Roadmap](roadmap.md) owns the reassessment boundary.
+User acceptance and a deployed end-to-end operator journey remain open.
 
 ## Implemented now
 
-The public path creates tasks with client-local aliases, supplies text and captured text files,
-starts configured external process/model capabilities, and retains results for later discovery.
-Missing or explicitly absent required inputs remain queued. Dependencies and named producer outputs are explicit;
-queued definitions can change under generation/version guards, while starts freeze their content,
-selection and authority. Stop-requested and uncertain are distinct from proven stopped.
+People and permitted models use the same guarded commands to create work, add tasks, supply text or
+captured text files, revise queued definitions and adopt corrections for future consumers. Explicit
+dependencies and named inputs determine readiness. Starts freeze instructions, selected inputs,
+capability generation and authority; later edits preserve those facts. Failed work remains failed,
+and a stop request remains distinct from proof that execution stopped.
 
-Exact request receipts survive a lost response and restart. Discovery spans authorized workflow
-scopes without an initial workflow ID. Compact workflow summaries and paged task summaries keep
-large captured inputs/results out of discovery responses. Selected tasks expose frozen evidence,
-labelled text previews and complete bounded result downloads.
+An operator can generate a first daemon configuration from a reviewed endpoint profile. The CLI
+can start one task from instructions and optional UTF-8 text using a sole or explicitly selected
+executor. Fresh clients can discover its state and read the result. Both the CLI and the browser
+can add a model task using a completed answer as its input. Configured external processes and
+models perform tasks. Opted-in model responses can propose typed
+future batches; control admits them through the ordinary transaction with durable response linkage
+and exact receipts. Invalid proposals remain inspectable and wait, or create a bounded feedback task
+under explicit policy. The capability host supports bounded model/file/process tool calls with
+authority checks at entry. Workflow admission, concurrency, execution time and corrective lineages
+have cumulative limits. Completion requires an explicit finish condition and satisfied work.
 
-Opted-in model tasks publish immutable structured responses. Admission refuses model action policies
-on other capability categories before accepting work. Control admits their typed batches
-through the same guarded transaction as human edits; response admission, exact receipt and allocated
-aliases survive restart. Invalid actions retain a bounded diagnostic and wait, or admit one ordinary
-feedback task when its explicit policy and remaining allowance permit. Result prose cannot execute
-commands. Successful corrections can be adopted for future consumers without changing failed history
-or already frozen inputs. Required outputs and explicit settled outcomes distinguish successful work
-from tolerated failure.
+Exact request replay and changed-request conflicts survive restart. Authorized discovery, paged
+task summaries, labelled text previews and bounded result downloads let a fresh client find retained
+work without a local recovery file. Discovery omits large input/result bodies. SSE messages tell
+clients to refresh authoritative snapshots.
 
-The capability host runs a configured model with its selected file/process tools and bounded calls.
-Current authority and native path checks apply at tool entry. Workflow task, model-batch, execution
-time, rejection streak and corrective-lineage limits govern descendants; a human can change future
-limits without refunding spending. Completion requires an explicit finish condition and satisfied
-required work. Empty ready queues do not imply completion.
+The Svelte client connects with an address and credential, learns the daemon's stable identity and
+refuses an unexpected replacement. A shared daemon name and authorized rename persist across
+clients and restart. The workspace presents tasks, text/file sources and result connections on a
+canvas with compact left-side details, pan/zoom/fit and an accessible list. The first task editor
+and result reader use the available workspace. **New workflow** focuses the instructions.
+**Follow up** prepares a draft connected to a named output. The visible **Model or agent** choice
+uses daemon-configured capabilities. Explicit submission accepts related changes atomically.
 
-The Svelte client connects using an address and credential, learns and retains the daemon's stable
-identity, and displays its shared name. A changed endpoint identity refuses ordinary use until the
-person deliberately forgets the old connection. Authorized settings and CLI renames share one
-durable generation guard and exact actor-scoped receipt; restart cannot restore an old configuration
-seed. Other connected clients refresh the name through existing observation, including empty searches.
-Disconnected names are explicitly cached. Earlier browser labels are adopted without losing pins.
+Adapter-owned authoring metadata supplies input slots, output ports and configuration generations.
+Shared admission validates connections to declared future outputs or actual retained named results,
+including source permissions and correction compatibility. Contextual actions expose prospective
+edits, correction, stop, removal, wait/resume, completion, limits and proposal dismissal. Exact pending
+requests and up to eight dirty drawings remain scoped in memory to the daemon and actor. Conflicts
+retain the drawing for review; lost replies offer exact recovery. Layout has no scheduling meaning.
 
-The Svelte workspace keeps tasks, text/file sources and result connections on one canvas, with a
-compact left selection panel, pan/zoom/fit and an accessible list. **New workflow** opens an unsaved
-canvas; **Add task** adds a card. One explicit submission accepts the drawing atomically. Instructions
-suggest a title and **Model or agent** exposes the configured choice. **Models & agents** lists those
-connections and explains the existing operator setup. Model/agent installation remains daemon
-configuration, not an in-browser capability installer.
-
-Adapter-owned authoring metadata supplies real input slots, output ports, labels and configuration
-generations. A draft result connection adds its actual output declaration and implied prerequisite.
-Retained named results may be selected even when the historical producer did not declare them;
-shared admission verifies publication metadata and current source authority. Correction redirect
-preserves the original media contract and finite output allowance. Bounded inline/shared-input reads
-rebuild source cards, while started tasks retain frozen inputs. File tools select permitted project
-roots and explicit access modes independently of captured client files.
-Before a local task receives artifact bytes, the host checks its accepted actor's current read
-permission against the actual artifact, sensitivity and size. Capability execution permission alone
-does not authorize those reads.
-
-The canvas exposes prospective edits, correction/rebinding, stop, removal, wait/resume, completion,
-limits and rejected-model-proposal dismissal through contextual actions. The former definition,
-composer and JSON batch editor product paths are removed. Exact pending requests and up to eight
-dirty drawings remain scoped in memory to the authenticated daemon and actor; navigation never
-submits them. Graph/detail caches are bounded and off-page connections remain explicit. A full draft
-cache still permits viewing other workflows. Conflicts retain the drawing for a new decision;
-lost replies offer exact recovery. Spatial layout owns no scheduling or elapsed-time meaning;
-a secondary timeline shows actual starts and settlements. The daemon still owns all durable work.
-
-The task scheduler uses existing external preparation, final-entry and effect-lifetime mechanisms.
-Durable native path claims coordinate declared project reads/writes, including aliases and
-uncertain writers. Task storage reserves settlement/control headroom before accepting work.
-Independent direct invocation, authenticated execution hosts, managed-resource generation checks,
-platform verification and process lifetime protections remain their own boundaries. Cumulative
-execution time includes simultaneous open attempts. Entry reserves enforceable adapter durations;
-stop requests, uncertainty and restart cannot refund unresolved work.
+The task scheduler uses the existing external preparation, final-entry and effect-lifetime owners.
+Durable native path claims coordinate declared reads/writes, including aliases and uncertain writers.
+Local artifact materialization checks the task actor's current read authority. Storage reserves
+settlement/control headroom before ordinary admission. Independent direct invocation, authenticated
+execution hosts and managed-resource generation/lifetime protections retain their own boundaries.
+Execution time includes simultaneous open attempts; uncertainty and restart do not refund spending.
 
 ## Limitations now
 
-There is no durable project catalog or workflow-to-project association yet. The current **Project**
-folder choices are filesystem grant roots, with file tools configured per task. Persistent process
-working directories are fixed by operator profiles. Managed Podman workers use installation-owned
-volumes and reject arbitrary host mounts. The selected project correction must make a user-chosen
-folder consistent across tools and add a verified attached-folder mode; selecting a model today does
-not provision a Rust project, toolchain or shared working directory automatically.
+There is no durable project catalog or workflow-to-project association. Current **Project** choices
+are filesystem grant roots with tools configured per task. Process working directories come from
+operator profiles. Podman workers use installation-owned volumes and reject arbitrary host mounts.
+Selecting a model does not provision a project folder, toolchain or shared execution directory.
+The project/environment design in ADR 0051 remains unimplemented and needs reassessment before use.
 
-The user rejected the earlier compact form layout. Canvas behavior and model assignment have
-focused verification; the actual user has not rechecked the replacement. Naming and visual
-preference acceptance also remain unreported. Adding a new model or process still requires a qualified
-operator profile, appropriate grants and daemon restart; the browser now exposes that setup path
-rather than implying that a connection can be installed from a task's selector.
-Drafts are memory-only and are lost on reload
-or disconnect; accepted work remains daemon-owned. A new workflow still requires its first task.
-Rename receipts have a fixed capacity of 1,024; new renames refuse at capacity while reads and exact
+The owner found earlier interactions overwhelming. Controlled fixtures exercise task submission,
+reconnect and follow-up. Whether a person can use the current setup and complete real work
+without consulting the underlying contracts remains open.
+Adding a model or process requires operator configuration, grants and daemon restart. Browser drafts
+are memory-only and disappear on reload or disconnect. A new workflow requires its first task.
+Rename receipts have a fixed capacity of 1,024; at capacity new renames refuse while reads and exact
 replay remain available.
 
-Saved method templates/expansion, persistent connection administration and configurable rolling
-expiry remain later phases. Current SSE
-messages are bounded snapshot invalidation hints, not a replayable public task event journal.
-Search scans a finite window and returns an explicit continuation; it is not the advanced indexed
-inspection surface scheduled later in the sprint.
+Saved method templates/expansion, persistent execution-host connection administration and configurable
+rolling expiry are absent. Search scans a finite window with explicit continuation; it has no
+advanced index. These gaps do not authorize the former sprint's remaining features automatically.
 
-The current store format is a development cutover. Earlier graph, revision, proposal, controller,
-structured-child, prompt-sequence, workflow-publication and evaluated-learning product paths are
-retired. There is no migration or compatibility reader for those stores in the new executable.
-Internal document format 22 refuses earlier task records lacking the current duration and model
-admission facts. Physical schema 20 adopts only prompt-03 schema 19 with internal format 22, adding
-daemon metadata without rewriting workflow records or receipts. Earlier formats remain refused.
-The expanded Controller preset changes its grant digest: unfinished work bound to an older grant
-can be denied before its next external entry. Follow the [upgrade guidance](../operations/daemon.md)
-and preserve matching binaries/configurations for old work. Existing stores/services and Git preservation checkpoints remain intact. Generic managed
-lifecycle operations lack an enforced total deadline and therefore refuse bounded task/peer entry;
-their independent administrative owner remains available and tested.
+The store is a development cutover. Earlier graph, revision, proposal, controller, structured-child,
+prompt-sequence, workflow-publication and evaluated-learning product paths are retired, with no
+migration or compatibility reader in the current executable. Internal document format 22 refuses
+older task records. Physical schema 20 can adopt only schema 19 with internal format 22, adding daemon
+metadata without rewriting workflow records or receipts. The expanded Controller preset changes its
+grant digest; old frozen grants can refuse later entry. Follow the
+[upgrade guidance](../operations/daemon.md) and retain matching binaries/configurations for old work.
+Generic managed lifecycle operations lack an enforced total deadline and refuse bounded task/peer
+entry; their independent administrative owner remains available.
 
-Models remain external capabilities. No inference engine or model weights run in the core. A
-controlled model test proves plumbing within its stated bounds; it does not establish real-model
-quality, agent interoperability or paid-provider support. Linux process/managed evidence does not
-establish another platform's containment or service behavior. Phone-sized browser checks do not
-establish physical-phone or deployed HTTPS operation.
-Native model file tools currently require Linux; other platforms refuse that catalog. One model/tool
-task supports at most 16 tool calls, bounded UTF-8 file content and a finite provider request envelope.
+Models remain external capabilities. Controlled model tests establish plumbing within their bounds,
+not real-model quality, agent interoperability or paid-provider support. Native model file tools
+require Linux and bounded UTF-8 content; one model/tool task allows at most 16 tool calls within a
+finite request envelope. Linux evidence does not qualify other platforms. Phone-sized browser checks
+do not establish physical-phone or deployed HTTPS operation.
 
 ## Current validation/evidence snapshot
 
-Prompt 02c passes frontend check/lint, 89 unit cases, production build and all 22 real-daemon
-Chromium cases. The added cases cover separate workflow creation, ordinary additions, retained
-drafts and focus, task-local context/files, exact recovery, explicit waits, stale generations and
-authority loss. The affected Rust fixture passes five unit cases, scoped Clippy and the actual
-CLI/daemon journey, retaining eight tasks and three accepted model batches without client
-continuation. Desktop and narrow renders were inspected. These focused checks establish the
-implemented behavior; the subsequent user recheck rejected the interaction. They do not validate the
-current canvas replacement or complete the substantive user journey.
+The December 15 checkout passed the local Rust static gate, including dependency audits and
+repository contracts. The workspace passed 769 tests with four existing manual cases ignored.
+The connected-task check passed with the daemon and CLI binaries.
+Browser type checks, lint, production build, 94 unit cases and 37 connected Chromium cases
+passed. A command-line client discovered a completed two-task workflow submitted from the
+browser. The controlled model checks cover input selection and receipt recovery.
 
-Prompt 02b passes frontend check/lint, 67 unit cases, production build and all 16 real-daemon
-Chromium cases, with focused reruns for the final render corrections. Desktop and 390-pixel views
-cover task authoring, long names/titles, inspector focus and draft retention, results, batch editing,
-parallel work and failure. A separate actual-daemon interruption retains uncertainty and a stop
-request without inventing settlement. Enlarged text and reduced-motion rendering were checked. Documentation
-contracts pass. These focused checks do not complete actual-user visual or task review.
+The Podman example was built and run separately during the November cleanup, verifying initial
+content and preservation of an edited brief. These checks do not establish managed attached-folder
+execution, real model quality, physical-device operation or a later hosted CI pass.
 
-Prompt 02a passes 41 daemon unit and 41 control-plane cases, the affected storage/authority/client/CLI
-suites, all 30 repository contracts, scoped Clippy/rustdoc and default/all-feature API review.
-Frontend check/lint, 59 unit tests and production build pass; all 13 browser cases pass, followed by
-focused reruns for the final phone wrapping and denied-storage corrections. Actual CLI/public-client
-operations verify naming across restart, authorization refusal, exact recovery and preservation of
-current task history. This evidence does not replace the pending user recheck.
-
-The connected browser/CLI path executes a trusted Rust process against uploaded Cargo manifests,
-closes and reconnects the client, and discovers retained input-dependent results. A separate controlled
-model journey creates eight tasks from one planner through three accepted batches, proves overlapping
-research, preserves a failed result, adopts its correction and completes a rebound consumer. Binary
-restart and transaction fault tests cover different recovery boundaries; neither claims exactly-once
-external effects or real-model quality.
-
-Prompt 03 passes all 11 Chromium cases, frontend check/lint, 43 unit tests and production build.
-Desktop and 390-pixel phone-sized renders were inspected. Focused Rust suites cover the changed
-owners, including 46 durable runtime cases, eight production model-admission cases and all 31 daemon
-control-plane cases. The application/connected-task harness checks and 30 repository contracts pass.
-Default/all-feature API inventories for six changed libraries were reviewed. Affected-package
-Clippy/rustdoc and dependency audits pass; the audit prompted a Rustls patch update.
-
-The earlier prompt-01 correction checkpoint `c9e9809` passed the complete strict static gate.
-Prompt 03 used its assigned focused checks; it does not claim that older full-gate result for the
-new source. No hosted rerun or completed actual user acceptance is claimed.
-
-[Current contract versions](../reference/versions.md) are checked against their owning constants.
-
-Executed checks and their environment limits belong in
-[verification evidence](../development/verification-evidence.md). The sprint
-[handoff](../development/virtual-office/daemon-workflows-implementation/handoff.md) records the
-tested checkpoints and exact local review instructions. The full
-Rust/frontend gate remains the named prompt-07 assignment.
+[Verification evidence](../development/verification-evidence.md) owns exact commands, reports,
+source identity, earlier negative results and qualification limits.
+[Current contract versions](../reference/versions.md) remain checked against their owners.

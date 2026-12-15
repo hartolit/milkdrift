@@ -1,0 +1,192 @@
+//! Human views of first-task operations. Automation receives the complete protocol DTO.
+use crate::{error::CliError, output::line, session::CliSession};
+use milkdrift_control_protocol::tasks::{
+    TaskResultDto, TaskSessionDto, WorkflowPageDto, WorkflowReadDto, WorkflowReceipt,
+};
+
+pub(super) fn receipt(
+    session: &CliSession,
+    kind: &str,
+    value: &WorkflowReceipt,
+) -> Result<(), CliError> {
+    if session.cli().json {
+        return session.output(kind, value);
+    }
+    line(format_args!(
+        "Accepted request {}",
+        value.request_id.escape_debug()
+    ))?;
+    line(format_args!(
+        "Inspect progress: milkdrift workflow show {}",
+        value.workflow_id.escape_debug()
+    ))?;
+    for (name, task) in &value.aliases {
+        line(format_args!(
+            "Result for {} when settled: milkdrift workflow result {} {}",
+            name.escape_debug(),
+            value.workflow_id.escape_debug(),
+            task.escape_debug()
+        ))?;
+    }
+    Ok(())
+}
+
+pub(super) fn list(session: &CliSession, page: &WorkflowPageDto) -> Result<(), CliError> {
+    if session.cli().json {
+        return session.output("workflow.list", page);
+    }
+    if page.items.is_empty() {
+        line(format_args!("No matching workflows on this page."))?;
+    }
+    for item in &page.items {
+        line(format_args!(
+            "{}  [{}]  {}",
+            item.title.escape_debug(),
+            item.state.escape_debug(),
+            item.id.escape_debug()
+        ))?;
+    }
+    if let Some(cursor) = &page.next_cursor {
+        line(format_args!(
+            "Continue with --cursor {}",
+            cursor.escape_debug()
+        ))?;
+    }
+    if page.truncated {
+        line(format_args!("Search reached its scan limit."))?;
+    }
+    Ok(())
+}
+
+pub(super) fn show(session: &CliSession, work: &WorkflowReadDto) -> Result<(), CliError> {
+    if session.cli().json {
+        return session.output("workflow.show", work);
+    }
+    line(format_args!(
+        "{}  [{}]  Tasks: {}",
+        work.title.escape_debug(),
+        work.state.escape_debug(),
+        work.task_count
+    ))?;
+    if let Some(question) = &work.wait_question {
+        line(format_args!(
+            "Waiting for a decision: {}",
+            question.escape_debug()
+        ))?;
+    }
+    for task in &work.tasks {
+        line(format_args!(
+            "  {}  [{:?}]  {}",
+            task.title.escape_debug(),
+            task.state,
+            task.id.escape_debug()
+        ))?;
+        if let Some(reason) = &task.reason {
+            line(format_args!("    {}", reason.escape_debug()))?;
+        }
+        if task.stop_requested {
+            line(format_args!("    Stop requested"))?;
+        }
+        if task.has_result {
+            line(format_args!(
+                "    milkdrift workflow result {} {}",
+                work.id.escape_debug(),
+                task.id.escape_debug()
+            ))?;
+        }
+    }
+    if let Some(cursor) = &work.next_task_cursor {
+        line(format_args!(
+            "Continue with --cursor {}",
+            cursor.escape_debug()
+        ))?;
+    }
+    Ok(())
+}
+
+pub(super) fn result(session: &CliSession, value: &TaskResultDto) -> Result<(), CliError> {
+    if session.cli().json {
+        return session.output("workflow.result", value);
+    }
+    if value.text_unavailable {
+        line(format_args!(
+            "Some output is unavailable as text. Inspect the retained artifacts."
+        ))?;
+    }
+    // The daemon places a published final_text first in its combined UTF-8 preview.
+    // Use the named byte boundary, never a guess based on JSON or line breaks.
+    let answer = value
+        .outputs
+        .get("final_text")
+        .filter(|output| output.available && output.media_type.as_deref() == Some("text/plain"))
+        .and_then(|output| usize::try_from(output.bytes).ok())
+        .filter(|size| {
+            *size > 0
+                && (*size == value.text.len() || value.text.as_bytes().get(*size) == Some(&b'\n'))
+        })
+        .and_then(|size| value.text.get(..size));
+    if value.text_truncated && answer.is_none() {
+        line(format_args!(
+            "Result preview (full digest {})",
+            value.digest.escape_debug()
+        ))?;
+    }
+    for text in answer.unwrap_or(&value.text).lines() {
+        // Preserve line breaks while keeping remote control characters out of the terminal.
+        line(format_args!(
+            "{}",
+            text.chars()
+                .map(|ch| if ch.is_control() && ch != '\t' {
+                    '\u{fffd}'
+                } else {
+                    ch
+                })
+                .collect::<String>()
+        ))?;
+    }
+    if value.text.is_empty() && !value.text_unavailable {
+        line(format_args!("No text in this result."))?;
+    }
+    if answer.is_some_and(|text| text.len() < value.text.len() || value.text_truncated) {
+        return line(format_args!(
+            "\nUse --json for the combined preview and artifact IDs."
+        ));
+    }
+    for id in &value.artifacts {
+        line(format_args!("Artifact: {}", id.escape_debug()))?;
+    }
+    Ok(())
+}
+
+pub(super) fn capabilities(
+    session: &CliSession,
+    available: &TaskSessionDto,
+) -> Result<(), CliError> {
+    if session.cli().json {
+        return session.output("workflow.capabilities", available);
+    }
+    line(format_args!(
+        "Available on {} for {}",
+        available.daemon_name.escape_debug(),
+        available.actor_id.escape_debug()
+    ))?;
+    if available.capabilities.is_empty() {
+        line(format_args!(
+            "No executors available. Ask the daemon operator to register one and grant this account access."
+        ))?;
+    }
+    for cap in &available.capabilities {
+        let label = available
+            .authoring
+            .iter()
+            .find(|item| item.capability == *cap)
+            .map_or(cap.id.as_str(), |item| &item.label);
+        line(format_args!(
+            "  {}  --agent {}  ({})",
+            label.escape_debug(),
+            cap.id.escape_debug(),
+            cap.operation.escape_debug()
+        ))?;
+    }
+    Ok(())
+}

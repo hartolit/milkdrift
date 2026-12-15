@@ -6,6 +6,7 @@ use clap::Parser;
 use milkdrift_daemon::{DaemonConfig, DaemonHost, serve};
 use tracing_subscriber::EnvFilter;
 mod managed_bootstrap;
+mod model_setup;
 mod storage_admin;
 
 #[derive(Parser)]
@@ -35,6 +36,8 @@ struct Arguments {
 
 #[derive(clap::Subcommand)]
 enum Command {
+    /// Write a first daemon configuration for one reviewed external model.
+    SetupModel(model_setup::Arguments),
     /// Preview or generate private configuration for one approved managed Linux recipe.
     ManagedBootstrap(managed_bootstrap::Arguments),
     /// Offline inspection/backup under OS file-owner authority; never starts a host.
@@ -64,6 +67,7 @@ async fn main() {
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let arguments = Arguments::parse();
     match arguments.command {
+        Some(Command::SetupModel(arguments)) => return model_setup::run(arguments),
         Some(Command::StorageAdmin(arguments)) => return storage_admin::run(arguments),
         Some(Command::ManagedBootstrap(arguments)) => return managed_bootstrap::run(arguments),
         None => {}

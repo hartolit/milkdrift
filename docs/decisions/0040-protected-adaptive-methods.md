@@ -48,7 +48,7 @@ limits or promote a method just because it may repair a run.
 
 ## Repair and effect trace
 
-The maintained [Slotbook example](../guides/adaptive-method-example.md) supplies finite requirements.
+The former [Slotbook example](https://github.com/hartolit/milkdrift/blob/9134430650ee82bafb4f9a1271f7e553df7fb40c/docs/guides/adaptive-method-example.md) supplied finite requirements for that design.
 A candidate fails its trusted verifier. Failure evidence remains selected and inspectable while the
 agent proposes a permitted repair. New implementation bytes become a new immutable candidate, and
 the verifier checks those bytes under the unchanged agreement and configuration. The proposal must

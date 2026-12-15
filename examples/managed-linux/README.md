@@ -1,11 +1,12 @@
 # Slotbook Linux inputs
 
 The approved image contains Git/Rust/C build tools and a version of the
-[Slotbook brief](../../docs/guides/adaptive-method-example.md). After applying the recipe, run its
+[Slotbook brief](slotbook-brief.md). After applying the recipe, run its
 `initialize-slotbook` command through the ordinary worker capability to create source/output
 directories and copy the brief into the owned working volume. The initializer preserves an existing
 brief, including local edits. Reapply checks platform protection; it does not initialize application
-content. Changing the guide requires rebuilding and approving a new image to change its initial content. Staging
+content. The [Rust initializer](initialize-slotbook.rs) embeds the brief at build time and refuses
+conflicting non-file paths. Changing the brief requires rebuilding and approving a new image. Staging
 and persistent data have separate owned identities reserved for scoped publication/deployment.
 The worker receives only its working volume. It cannot mount those other volumes or administer
 Podman/systemd. Publication and the protected effect gate remain separate work.
@@ -20,7 +21,7 @@ build from the repository root:
 podman build -f examples/managed-linux/Containerfile --ignorefile examples/managed-linux/Containerfile.containerignore --build-arg TOOLCHAIN_IMAGE=REGISTRY/IMAGE@sha256:DIGEST -t localhost/milkdrift-slotbook .
 ```
 
-The build context includes only the Containerfile and application brief, as selected explicitly by
+The build context includes only the Containerfile, Rust initializer and application brief, selected by
 `--ignorefile examples/managed-linux/Containerfile.containerignore`. Record the resulting
 `podman image inspect --format '{{.Id}}' IMAGE` value in the recipe. Applying a recipe never pulls
 or resolves a tag. The accepted generation records actual image bytes, not a maintained alias.
@@ -29,11 +30,8 @@ Copy `examples/managed-linux/slotbook.json` into private operator storage and se
 to that exact image ID. Validate the edited recipe with `milkdrift-daemon managed-bootstrap --preview`
 before using the generated configuration.
 
-For an attachment, select the exact endpoint and its accounting contracts. For example, Drifty's
-operator-supplied API base is `http://drifty.hartolit.internal:8080/v1` and model alias is `ornith`;
-its declared provider billing is unbilled. The host needs NetBird connectivity. The desktop llama.cpp
-endpoint uses `http://127.0.0.1:8080/v1` with model alias `ornith-9b`. Neither connection detail
-establishes a tokenizer/template/output contract.
+For an attachment, select the actual operator-provided endpoint and its accounting contracts.
+Connectivity and a model alias do not establish a tokenizer, template or total-output contract.
 
 The attached object requires `type`, `api_base`, `model_alias`, `endpoint_limits`, `billing` and
 `token_limits`. Use the `endpoint_limits` shape below for either service variant, choosing deadlines
@@ -136,6 +134,9 @@ To initialize Slotbook, use this ordinary `command` input with the invocation co
 ```
 
 For another workload, choose a different exact image and recipe name and run its ordinary commands.
+The initializer is also a maintained Cargo example. From the repository root, run
+`cargo test -p milkdrift-evidence --example initialize-slotbook --all-features` to check creation,
+preservation of edited input and conflicting-path refusal without starting Podman.
 The platform requires a POSIX shell and the basic Linux tools used by its protection probe (`cat`,
 `grep`, `mkdir`, `touch`, `test`); BusyBox suffices. It imposes no Git, Rust, C, Slotbook file, or
 application initializer requirement. The image owns tool environment settings. See

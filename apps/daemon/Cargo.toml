@@ -33,6 +33,7 @@ milkdrift-workspace.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 subtle.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 toml.workspace = true
@@ -47,7 +48,6 @@ milkdrift-runtime = { workspace = true, features = ["test-support"] }
 milkdrift-redb-store = { workspace = true, features = ["test-admin"] }
 milkdrift-control-client.workspace = true
 reqwest.workspace = true
-tempfile.workspace = true
 url.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]

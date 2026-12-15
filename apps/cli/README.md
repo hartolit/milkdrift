@@ -5,6 +5,48 @@ results. The daemon keeps working when the CLI exits. The CLI uses the
 [control client](../../crates/control-client/README.md) and never opens the daemon database.
 Start with the [operator recipe](../../examples/operator/README.md) for a fresh private installation.
 
+## From an instruction to a result
+
+With an authenticated daemon, start one task using its sole available executor. If several are
+available, use `workflow capabilities` and choose the advertised capability ID with `--agent ID`.
+The command derives a title from your instructions. An optional UTF-8 file supplies one unambiguous
+text input. The example uses a model.
+
+```sh
+milkdrift --json --command-id manifest-review-1 workflow start 'Identify the dependencies in this manifest' --text-file Cargo.toml
+milkdrift --json workflow receipt manifest-review-1
+milkdrift --json workflow list --search dependencies
+milkdrift --json workflow show WORKFLOW_ID
+milkdrift --json workflow result WORKFLOW_ID
+```
+
+The receipt maps `work` to the task ID. After reconnecting, list and show reveal current work,
+the wait question and task IDs. Read the result after settlement. Human output separates a
+model's answer from the rest of the response. JSON keeps the combined preview, truncation flag,
+digest and artifact identities.
+
+## Continue from an answer
+
+When the first task completes, add another task to the same workflow. This command **submits**
+the new task. It uses the original model if it is still available at the same generation.
+
+```sh
+milkdrift --json --command-id manifest-review-2 workflow follow-up WORKFLOW_ID 'Which dependency should we review first?'
+milkdrift --json workflow result WORKFLOW_ID SECOND_TASK_ID
+```
+
+Use the second receipt's `work` ID for the result. For a workflow with several tasks, specify
+`--from TASK_ID` on a follow-up. A single visible task on a partial page is insufficient.
+Use `--agent ID` to choose another model or to continue from a process report. The new task
+requires the producer's published `final_text` or its sole text output. It receives that artifact
+directly. Tools, project folders and automatic proposals stay off. Failed, restricted and ambiguous
+outputs need explicit review. For other connections use `workflow edit`.
+
+Give each submission a stable command ID. Otherwise the CLI generates one and includes it in its
+JSON envelope. If a reply is lost, check `workflow receipt COMMAND_ID` first. Repeating an ID with
+changed content or a different generation conflicts. A fresh follow-up reads the current generation,
+which can already have advanced after acceptance. Use the receipt to recover the original decision.
+
 ## Submit and return to work
 
 `workflow capabilities` reports the daemon identity, current actor, effective limits and configured
@@ -19,7 +61,8 @@ owns the JSON request shapes; the [Svelte client](../web/README.md) provides the
 | Discover work without a saved ID | `workflow list --search TEXT --limit 50` |
 | Inspect a workflow and its task page | `workflow show WORKFLOW`; use `--cursor CURSOR` for another page |
 | Read selected instructions and frozen inputs | `workflow task WORKFLOW TASK` |
-| Read retained output | `workflow result WORKFLOW TASK` |
+| Read retained output | `workflow result WORKFLOW [TASK]` |
+| Add a model task using a completed answer | `workflow follow-up WORKFLOW INSTRUCTIONS [--from TASK] [--agent ID]` |
 | Recover a lost acceptance reply | `workflow receipt REQUEST_ID`; replay the exact create/edit document if necessary |
 | Change future work | `workflow edit WORKFLOW FILE` with an exact request ID and observed generation |
 | Review a complete future batch without submitting | `workflow edit WORKFLOW FILE --preview` |

@@ -4,6 +4,13 @@ import { addCanvasTask, addSource, cacheTask, capabilityKey, chooseCapability, c
 import { acceptedTask, session, workflow } from './canvas.test-fixtures';
 
 describe('bounded canvas authoring', () => {
+  it('leaves a missing preference unassigned even if a different executor is now the only choice', () => {
+    const configured = session(), canvas = createCanvas(configured, { kind: 'new' });
+    const draft = addCanvasTask(canvas, configured, { id: 'retired', operation: 'model.generate' });
+    expect(draft.definition.capability.id).toBe('');
+    expect(() => freezeCanvas(canvas, configured)).toThrow('Choose a model or agent');
+  });
+
   it('keeps an empty canvas unsaved and requires deliberate choice when more than one executor exists', () => {
     const configured = session(); configured.capabilities.push({ id: 'model-b', operation: 'model.generate' });
     const canvas = createCanvas(configured, { kind: 'new' });

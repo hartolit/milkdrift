@@ -9,6 +9,27 @@ pub(crate) struct WorkflowArgs {
 
 #[derive(Subcommand)]
 pub(crate) enum WorkflowCommand {
+    /// Start one task from instructions. The daemon supplies its available executors.
+    Start {
+        instructions: String,
+        /// Select the capability ID when the daemon offers more than one.
+        #[arg(long)]
+        agent: Option<String>,
+        /// Include bounded UTF-8 file contents as a text input (use - for stdin).
+        #[arg(long)]
+        text_file: Option<PathBuf>,
+    },
+    /// Add a model task using a completed answer as its input.
+    FollowUp {
+        workflow: String,
+        instructions: String,
+        /// Source task ID, required when the workflow has more than one task.
+        #[arg(long)]
+        from: Option<String>,
+        /// Choose a model explicitly instead of reusing the source model.
+        #[arg(long)]
+        agent: Option<String>,
+    },
     /// Discover recent workflows across every permitted scope.
     List {
         #[arg(long, default_value = "")]
@@ -38,8 +59,11 @@ pub(crate) enum WorkflowCommand {
     Receipt { request: String },
     /// Read one task and its frozen execution facts.
     Task { workflow: String, task: String },
-    /// Read an immutable task result.
-    Result { workflow: String, task: String },
+    /// Read a retained result. Omit TASK for a workflow with exactly one task.
+    Result {
+        workflow: String,
+        task: Option<String>,
+    },
     /// Request cancellation; a request alone does not prove stopped.
     Stop { workflow: String, task: String },
     /// Upload and freeze UTF-8 file bytes for task inputs.

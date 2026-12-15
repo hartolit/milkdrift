@@ -13,8 +13,7 @@ impl StoreInvocationDataAccess {
         }
         match input.value() {
             InvocationValueReference::Artifact { reference } => Ok(reference.clone()),
-            InvocationValueReference::WorkspaceValue { .. }
-            | InvocationValueReference::Inline { .. } => Err(InvocationDataError::Rejected(
+            InvocationValueReference::Inline { .. } => Err(InvocationDataError::Rejected(
                 "input must be an immutable artifact reference".to_owned(),
             )),
         }

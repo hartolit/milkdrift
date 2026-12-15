@@ -1,28 +1,58 @@
 //! Ordinary workflows use daemon discovery and receipts, without local recovery files.
+mod display;
+mod start;
 use crate::{
     error::CliError,
     session::CliSession,
     workflow_args::{WorkflowArgs, WorkflowCommand},
 };
 use milkdrift_control_protocol::tasks::{
-    ChangeWorkflowRequest, CreateWorkflowRequest, TaskChangeDto, TaskUploadRequest,
+    ChangeWorkflowRequest, CreateWorkflowRequest, TaskChangeDto, TaskUploadRequest, WorkflowReadDto,
 };
 
 pub(crate) async fn execute(session: &CliSession, args: &WorkflowArgs) -> Result<(), CliError> {
     match &args.command {
+        WorkflowCommand::Start {
+            instructions,
+            agent,
+            text_file,
+        } => {
+            start::execute(
+                session,
+                instructions,
+                agent.as_deref(),
+                text_file.as_deref(),
+            )
+            .await
+        }
+        WorkflowCommand::FollowUp {
+            workflow,
+            instructions,
+            from,
+            agent,
+        } => {
+            start::follow_up(
+                session,
+                workflow,
+                instructions,
+                from.as_deref(),
+                agent.as_deref(),
+            )
+            .await
+        }
         WorkflowCommand::List {
             search,
             limit,
             cursor,
-        } => session.output(
-            "workflow.list",
+        } => display::list(
+            session,
             &session
                 .client()
                 .workflows(search, cursor.as_deref(), *limit)
                 .await?,
         ),
-        WorkflowCommand::Show { workflow, cursor } => session.output(
-            "workflow.show",
+        WorkflowCommand::Show { workflow, cursor } => display::show(
+            session,
             &session
                 .client()
                 .workflow_page(workflow, cursor.as_deref())
@@ -39,7 +69,8 @@ pub(crate) async fn execute(session: &CliSession, args: &WorkflowArgs) -> Result
                     .await?,
             )
             .map_err(|e| CliError::Invalid(e.to_string()))?;
-            session.output(
+            display::receipt(
+                session,
                 "workflow.create",
                 &session.client().create_workflow(&request).await?,
             )
@@ -68,7 +99,8 @@ pub(crate) async fn execute(session: &CliSession, args: &WorkflowArgs) -> Result
                 )
             }
         }
-        WorkflowCommand::Receipt { request } => session.output(
+        WorkflowCommand::Receipt { request } => display::receipt(
+            session,
             "workflow.receipt",
             &session.client().workflow_receipt(request).await?,
         ),
@@ -76,10 +108,9 @@ pub(crate) async fn execute(session: &CliSession, args: &WorkflowArgs) -> Result
             "workflow.task",
             &session.client().task(workflow, task).await?,
         ),
-        WorkflowCommand::Result { workflow, task } => session.output(
-            "workflow.result",
-            &session.client().task_result(workflow, task).await?,
-        ),
+        WorkflowCommand::Result { workflow, task } => {
+            read_result(session, workflow, task.as_deref()).await
+        }
         WorkflowCommand::Stop { workflow, task } => {
             let snapshot = session.client().workflow(workflow).await?;
             let selected = session.client().task(workflow, task).await?;
@@ -125,11 +156,47 @@ pub(crate) async fn execute(session: &CliSession, args: &WorkflowArgs) -> Result
                     .await?,
             )
         }
-        WorkflowCommand::Capabilities => session.output(
-            "workflow.capabilities",
-            &session.client().task_session().await?,
-        ),
+        WorkflowCommand::Capabilities => {
+            display::capabilities(session, &session.client().task_session().await?)
+        }
     }
+}
+
+async fn read_result(
+    session: &CliSession,
+    workflow: &str,
+    task: Option<&str>,
+) -> Result<(), CliError> {
+    let client = session.client();
+    if let Some(task) = task {
+        return display::result(session, &client.task_result(workflow, task).await?);
+    }
+
+    // Keep discovery and the subsequent read on the same daemon. A page with one
+    // task does not establish that it is the only task in the workflow.
+    let identity = client.task_session().await?.daemon_id;
+    let client = client.clone().with_daemon_identity(&identity)?;
+    let snapshot = client.workflow(workflow).await?;
+    let task = only_result(&snapshot)?;
+    display::result(session, &client.task_result(workflow, task).await?)
+}
+
+fn only_result(snapshot: &WorkflowReadDto) -> Result<&str, CliError> {
+    let (1, [only], None) = (
+        snapshot.task_count,
+        snapshot.tasks.as_slice(),
+        &snapshot.next_task_cursor,
+    ) else {
+        return Err(CliError::Guidance(
+            "Run workflow show WORKFLOW to find the task ID. Specify TASK for workflow result or --from TASK for workflow follow-up.",
+        ));
+    };
+    if !only.has_result {
+        return Err(CliError::Guidance(
+            "No result is available yet. Run workflow show WORKFLOW to inspect the task state and any waiting question.",
+        ));
+    }
+    Ok(&only.id)
 }
 
 /// Inspection preserves every requested guard; only the daemon can decide admission.

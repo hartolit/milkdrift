@@ -1,6 +1,15 @@
 import { expect, it } from 'vitest';
-import { executionLanes, readableReason } from './presentation';
+import { executionLanes, readableReason, resultPreview } from './presentation';
 import type { TaskSummaryDto } from './protocol.generated';
+
+it('separates retained evidence at the named UTF-8 byte boundary, even for JSON answers', () => {
+  const text = '{"city":"København"}\n🌍';
+  const final_text = { available: true, bytes: new TextEncoder().encode(text).length, media_type: 'text/plain', artifact_id: 'answer' };
+  const result = { text: text + '\n{"usage":', text_truncated: true, text_unavailable: false, outputs: { final_text }, artifacts: [], input_digests: {}, digest: 'combined' };
+  expect(resultPreview(result)).toEqual({ text, truncated: false, evidence: '{"usage":' });
+  expect(resultPreview({ ...result, text: text.slice(0, 8) })).toEqual({ text: text.slice(0, 8), truncated: true, evidence: '' });
+  expect(resultPreview({ ...result, outputs: {} }).text).toBe(result.text);
+});
 
 function task(id: string, start: number | null, end: number | null): TaskSummaryDto {
   return { id, version: 1, title: id, description: '', dependencies: [], state: start === null ? 'queued' : end === null ? 'running' : 'completed', reason: null, started_at: start, ended_at: end, stop_requested: false, stop_request_id: `stop-${id}`, has_result: end !== null };

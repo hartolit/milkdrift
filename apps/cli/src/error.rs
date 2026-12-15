@@ -6,6 +6,8 @@ use std::io::Write as _;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum CliError {
+    #[error("{0}")]
+    Guidance(&'static str),
     #[error("invalid input: {0}")]
     Invalid(String),
     #[error(transparent)]
@@ -39,7 +41,9 @@ impl From<std::io::Error> for CliError {
 
 pub(crate) fn exit_code(error: &CliError) -> u8 {
     match error {
-        CliError::Invalid(_) | CliError::Client(ClientError::Configuration(_)) => 2,
+        CliError::Invalid(_)
+        | CliError::Guidance(_)
+        | CliError::Client(ClientError::Configuration(_)) => 2,
         CliError::NotFound(_) => 6,
         CliError::Internal(_)
         | CliError::OutputCleanup { .. }
@@ -80,6 +84,7 @@ fn emit_error(
     error: &CliError,
 ) -> Result<(), CliError> {
     let (classification, detail) = match error {
+        CliError::Guidance(message) => ("invalid_input", *message),
         CliError::Invalid(_) | CliError::Client(ClientError::Configuration(_)) => (
             "invalid_input",
             "input rejected; check command help and the document contract",
@@ -149,6 +154,15 @@ fn emit_error(
         match error {
             CliError::Invalid(_) => writeln!(stderr, "milkdrift: {error}")?,
             _ => writeln!(stderr, "milkdrift: {detail}")?,
+        }
+        if matches!(operation, "workflow.start" | "workflow.follow-up")
+            && !matches!(error, CliError::Guidance(_) | CliError::Invalid(_))
+            && let Some(id) = command_id
+        {
+            writeln!(
+                stderr,
+                "To check whether the daemon accepted this request, use workflow receipt {id:?}."
+            )?;
         }
         stderr.flush()?;
         return Ok(());

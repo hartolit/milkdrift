@@ -40,7 +40,7 @@ fn source(
         ArtifactPublicationId::new("read-scope-publication")?,
         RunId::new("read-scope-producer")?,
         metadata,
-        WorkspaceBudget::new(0, 0, 0, 1, 1024, 1024)?,
+        WorkspaceBudget::new(1, 1024, 1024)?,
         WorkspaceUsage::EMPTY,
     )?;
     store.begin_publication(&publication)?;
@@ -193,7 +193,7 @@ fn task_materialization_requires_read_permission_beyond_valid_execution_authorit
         assert!(entry.is_allowed(), "{case} lacks execution permission");
         let context = context_with_authorization(
             &request,
-            WorkspaceBudget::new(16, 1024, 4096, 16, 1024, 4096)?,
+            WorkspaceBudget::new(16, 1024, 4096)?,
             &start,
             &entry,
         )?;

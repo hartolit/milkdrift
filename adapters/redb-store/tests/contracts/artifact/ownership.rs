@@ -35,7 +35,7 @@ fn client_input_recovery_releases_only_interrupted_uploads_with_bounded_restart_
             host.clone(),
             actor,
             metadata,
-            WorkspaceBudget::new(0, 0, 0, 1, 1024, 1024)?,
+            WorkspaceBudget::new(1, 1024, 1024)?,
             WorkspaceUsage::EMPTY,
         )?);
     }
@@ -43,7 +43,7 @@ fn client_input_recovery_releases_only_interrupted_uploads_with_bounded_restart_
         ArtifactPublicationId::new("resumable-workflow-output")?,
         RunId::new("real-workflow")?,
         artifact_metadata("workflow-partial", bytes, ArtifactSensitivity::Restricted)?,
-        WorkspaceBudget::new(0, 0, 0, 1, 1024, 1024)?,
+        WorkspaceBudget::new(1, 1024, 1024)?,
         WorkspaceUsage::EMPTY,
     )?;
     {
@@ -133,7 +133,7 @@ fn serving_output_and_transfer_have_distinct_durable_owners_without_runs()
             Vec::new(),
         )?,
     )?;
-    let budget = WorkspaceBudget::new(0, 0, 0, 1, 1024, 1024)?;
+    let budget = WorkspaceBudget::new(1, 1024, 1024)?;
     assert!(
         BeginArtifactPublication::for_host_invocation(
             ArtifactPublicationId::new("forged-producer")?,

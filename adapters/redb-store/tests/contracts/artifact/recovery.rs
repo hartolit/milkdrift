@@ -20,7 +20,7 @@ fn cleanup_file_delete_fault_boundaries_are_restart_safe() -> Result<(), Box<dyn
                 &bytes,
                 ArtifactSensitivity::Public,
             )?,
-            WorkspaceBudget::new(0, 0, 0, 1, 1024, 1024)?,
+            WorkspaceBudget::new(1, 1024, 1024)?,
             WorkspaceUsage::EMPTY,
         )?;
         {
@@ -90,7 +90,7 @@ fn artifact_path_intent_and_finalize_faults_resume_after_reopen()
                 &bytes,
                 ArtifactSensitivity::Public,
             )?,
-            WorkspaceBudget::new(0, 0, 0, 1, 1024, 1024)?,
+            WorkspaceBudget::new(1, 1024, 1024)?,
             WorkspaceUsage::EMPTY,
         )?;
         {

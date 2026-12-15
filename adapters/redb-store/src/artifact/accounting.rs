@@ -227,13 +227,6 @@ pub(crate) fn persist_artifact_ownership(
     Ok(())
 }
 
-pub(crate) const fn usage_covers(current: WorkspaceUsage, historical: WorkspaceUsage) -> bool {
-    current.value_versions() >= historical.value_versions()
-        && current.inline_bytes() >= historical.inline_bytes()
-        && current.artifacts() >= historical.artifacts()
-        && current.artifact_bytes() >= historical.artifact_bytes()
-}
-
 pub(crate) fn commit_artifact_metadata(
     store: &RedbStore,
     write: &redb::WriteTransaction,
@@ -360,7 +353,7 @@ pub(crate) fn commit_artifact_metadata(
             usage_bytes.as_slice(),
         )
         .map_err(error::redb)?;
-    crate::artifact::domain::persist_workspace_value_usage_accounting_in_transaction(
+    crate::artifact::domain::persist_artifact_usage_accounting_in_transaction(
         write,
         &record.owner,
         record.resulting_usage,

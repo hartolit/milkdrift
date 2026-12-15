@@ -316,9 +316,6 @@ impl Owner {
         let host_identity = milkdrift_capability::PeerId::new(host_id.clone())
             .map_err(|error| error.to_string())?;
         let input_budget = milkdrift_workspace::WorkspaceBudget::new(
-            0,
-            0,
-            0,
             serving.clients.maximum_uploaded_artifacts,
             milkdrift_control_protocol::MAX_INPUT_UPLOAD_BYTES as u64,
             serving.clients.maximum_uploaded_bytes,

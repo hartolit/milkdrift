@@ -31,10 +31,49 @@ main.canvas-main { padding: 0; min-height: 0; height: 100dvh; overflow: hidden; 
 .inspector-footer button { flex: 1; }
 .inspector-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 20px; }
 .inspector-actions button { font-size: .75rem; padding: 7px 10px; }
-.assigned-model { color: #c0ace4; font-size: .78rem; margin-block: 10px 18px; }
+.task-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-block: 10px 18px; }
+.assigned-model { color: #c0ace4; font-size: .82rem; }
 .task-instructions, .result-preview { font-size: .85rem; line-height: 1.65; overflow-wrap: anywhere; white-space: pre-wrap; }
-.result-preview { max-height: 160px; overflow: auto; padding: 11px; background: #0b101c; border: 1px solid var(--line); border-radius: 7px; color: #c6cddd; }
-.result-content, .canvas-inspector pre { max-height: 320px; overflow: auto; font-size: .77rem; }
+.result-preview { padding: 11px; background: #0b101c; border: 1px solid var(--line); border-radius: 7px; color: #c6cddd; }
+.canvas-inspector pre { max-height: 320px; overflow: auto; font-size: .77rem; }
+.canvas-inspector.expanded {
+  inset: 0;
+  width: 100%;
+  max-height: none;
+  padding: 0 max(20px, (100% - 44rem) / 2) 32px;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  overflow-wrap: anywhere;
+}
+.expanded .inspector-top { padding-block: 18px 12px; }
+.expanded .inspector-top button { width: auto; padding: 0 10px; font-size: .82rem; }
+.expanded .inspector-top .eyebrow { font-size: .75rem; }
+.expanded .result-content {
+  margin: 20px 0;
+  white-space: pre-wrap;
+  line-height: 1.65;
+  font-size: .94rem;
+  max-height: none;
+  overflow: visible;
+  background: transparent;
+  border: none;
+  padding: 16px 0;
+  border-block: 1px solid var(--line);
+  border-radius: 0;
+}
+.expanded summary { font-size: .85rem; }
+.expanded.composing label { font-size: .9rem; }
+.expanded.composing fieldset > label:first-child { font-size: 1.25rem; letter-spacing: -.02em; }
+.expanded.composing textarea { font-size: 1rem; margin-top: 6px; padding: 14px; }
+.expanded.composing .model-assignment { max-width: 24rem; }
+.expanded.composing .canvas-task-title { margin-top: 18px; font-size: .8rem; }
+.expanded.composing .canvas-task-title input { font-size: .9rem; font-weight: 500; }
+.expanded.composing .input-actions { margin-top: 0; }
+.follow-up { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; align-items: center; margin-bottom: 20px; }
+.follow-up p, .follow-up label { min-width: 0; font-size: .9rem; margin: 0; }
+.follow-up select { max-width: 100%; }
+.canvas-status > button { flex-shrink: 0; min-height: 38px; }
 .inspector-connections { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
 .inspector-connections button, .connection-row { display: block; width: 100%; text-align: left; font-weight: 500; background: #171d2c; border-color: #30384e; font-size: .78rem; }
 .inspector-connections small { display: block; font-size: .68rem; margin-top: 4px; }
@@ -95,6 +134,7 @@ main.canvas-main { padding: 0; min-height: 0; height: 100dvh; overflow: hidden; 
 .drawing-actions { flex-shrink: 0; min-width: 0; flex-wrap: wrap; }.drawing-actions > span { font-size: .68rem; }
 .canvas-message { position: absolute; bottom: 58px; left: 20px; right: 20px; z-index: 3; margin: 0; padding: 12px 14px; max-height: 26dvh; overflow: auto; box-shadow: 0 7px 24px #0008; }
 .canvas-workspace:has(.inspector-visible) > .canvas-message { left: 335px; }
+.canvas-workspace:has(.expanded) > .canvas-message { left: 10px; right: 10px; z-index: 5; }
 .canvas-message button { margin: 3px 5px 0 0; font-size: .75rem; }.canvas-message:has(+ .canvas-message) { bottom: 170px; }
 .drawing-review { position: absolute; bottom: 62px; right: 20px; z-index: 3; max-width: min(460px, 80%); max-height: 40%; overflow: auto; padding: 12px; border: 1px solid #574765; background: #171829f5; border-radius: 8px; margin: 0; }.drawing-review summary { font-size: .75rem; margin: 0; }.drawing-review li { font-size: .75rem; margin-top: 6px; }.drawing-review button { font-size: .7rem; }
 .graph-boundary { position: absolute; top: 72px; right: 16px; z-index: 2; display: flex; align-items: center; flex-wrap: wrap; max-width: min(500px, calc(100% - 32px)); gap: 7px; padding: 9px 12px; background: #242130f5; border: 1px solid #645375; border-radius: 7px; font-size: .7rem; }.graph-boundary button { font-size: .7rem; padding: 4px 7px; }

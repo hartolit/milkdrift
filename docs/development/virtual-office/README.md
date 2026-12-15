@@ -7,36 +7,28 @@ The [whiteboard](whiteboard/README.md) retains broader issues and discussions ac
 [Practices](../practices/README.md) provide the development guidance selected for each assignment.
 [AGENTS.md](../../../AGENTS.md) identifies the owners of lasting product facts and decisions.
 
+The [first-workflow handoff](handoff.md) carries the current polishing assignment between chats.
+
 ## Current sprints
 
-[Daemon workflows implementation](daemon-workflows-implementation/README.md) has completed prompt 03
-locally, with the early user review in progress. The user's connection and visual feedback produced
-corrective prompts 02a/02b before further feature work. Assigned 02a implements shared names and
-simpler setup. Assigned 02b applies the supplied visual direction and real logo. Subsequent feedback
-rejects its interaction design; subsequently assigned 02c implements compact authoring and workflow
-navigation. Its user recheck rejects the remaining page/form model. Assigned 02d replaces it with a
-workflow canvas, compact left selection panel and direct source connections; its focused verification
-is complete. The October 19 project/environment discussion produces prepared
-[02e](daemon-workflows-implementation/02e-projects-and-execution-environments.md): daemon-owned projects,
-user-controlled folders and project-level host/Podman execution settings.
-Prompts 02e and 04–07 remain unassigned. Acceptance of the corrections, naming and the substantive early
-journey remain open.
-Its [handoff](daemon-workflows-implementation/handoff.md) records tested checkpoints,
-actual review observations and how to resume; the sprint README owns the next assignment.
-
-[Remedial planning v3](milkdrift-remedial-planning-v3/README.md) is retained as the superseded
-investigation/reset archive. Preserve its source evidence, disagreements and Git checkpoints.
-The user's continuation supplied the product account and authorized finishing technical choices;
-do not wait for another reconstruction or restart that investigation.
-
-The [roadmap](../../product/roadmap.md) owns unfinished work; unrelated whiteboard topics remain separate.
+None. The user abandoned the daemon-workflows implementation sprint on November 17, 2026, retaining
+its implemented changes. Its unfinished review, project/environment work, methods, connection
+administration, retention and integrated verification are recorded in [status](../../product/status.md).
+The [roadmap](../../product/roadmap.md) owns reassessment and further authorization.
 
 ## Prepared assignments
 
-Use the ordered [sprint prompts](daemon-workflows-implementation/README.md#ordered-assignments),
-including the early-review corrections.
-The v3 [previous program](milkdrift-remedial-planning-v3/deliverables/proposed-implementation/README.md)
-remains superseded history. No implementation starts without the user's next instruction.
+None. The abandoned sprint's remaining prompts are withdrawn. Closing it does not start a successor.
+Unresolved questions remain on the whiteboard without an implementation assignment.
+
+## Preserved history
+
+Git checkpoint `bf7f74d0b6279e09deb62f461808e420a6da794f` retains the
+[abandoned implementation packet](https://github.com/hartolit/milkdrift/tree/bf7f74d0b6279e09deb62f461808e420a6da794f/docs/development/virtual-office/daemon-workflows-implementation)
+and the [superseded remedial investigation](https://github.com/hartolit/milkdrift/tree/bf7f74d0b6279e09deb62f461808e420a6da794f/docs/development/virtual-office/milkdrift-remedial-planning-v3),
+including primary user accounts, design references, disagreements and tested checkpoints. Their
+temporary directories are removed from current documentation. These records explain prior work;
+they are not instructions to resume it. The earlier preservation branch/tag remain intact.
 
 ## Start a sprint
 

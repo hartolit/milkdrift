@@ -33,14 +33,14 @@ profile path to `adapters.process_profiles`, and grant its exact executable/work
 allowlist alone grants no filesystem access. The [process guide](../../docs/guides/local-process.md)
 explains materialization and protected lifetime behavior.
 
-For a model, use the maintained endpoint profile examples, configure its network/secrets and
+For a first model-only daemon, use the [first model setup](../../docs/guides/local-model-endpoint.md#set-up-the-first-daemon). To extend this existing operator configuration, use the maintained endpoint profile examples, configure its network/secrets and
 finite billing/token bounds, and grant `operator-model` / `model.generate` with its actual effect
 and trust facts. Model calls are external; configuring a model does not authorize paid execution.
 The [model guide](../../docs/guides/local-model-endpoint.md) explains supported request contracts.
 
 ## Submit, discover and recover
 
-Configure `MILKDRIFT_URL` and `MILKDRIFT_TOKEN_FILE`, or use the CLI's `--url` and `--token-file` flags.
+Configure `MILKDRIFT_ENDPOINT` and `MILKDRIFT_TOKEN_FILE`, or use the CLI's `--endpoint` and `--token-file` flags.
 Inspect available choices and substitute the exact advertised capability in the request file.
 `process.json`, `model.json` and `starter.json` are `CreateWorkflowRequest` documents, not graphs.
 `peer-placement.json` requires replacing its placeholder with the advertised exact peer capability.

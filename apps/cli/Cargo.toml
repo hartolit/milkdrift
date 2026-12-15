@@ -14,6 +14,7 @@ path = "src/main.rs"
 blake3.workspace = true
 clap.workspace = true
 futures-util.workspace = true
+getrandom.workspace = true
 milkdrift-control-client.workspace = true
 milkdrift-capability.workspace = true
 milkdrift-blueprint.workspace = true

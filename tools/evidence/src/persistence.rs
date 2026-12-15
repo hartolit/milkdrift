@@ -273,7 +273,7 @@ pub fn artifact_publication() -> EvidenceResult<ScenarioMeasurement> {
         ArtifactPublicationId::new("publication-evidence-range")?,
         RunId::new("run-evidence-artifact")?,
         metadata,
-        WorkspaceBudget::new(0, 0, 0, 1, 2_097_152, 2_097_152)?,
+        WorkspaceBudget::new(1, 2_097_152, 2_097_152)?,
         WorkspaceUsage::EMPTY,
     )?;
     store.begin_publication(&publication)?;

@@ -483,7 +483,7 @@ fn malformed_direct_serde_input_cannot_bypass_constructors()
     assert!(
         serde_json::from_value::<InvocationValueReference>(json!({
             "type": "workspace_value",
-            "identity": "",
+            "identity": "retired/scope/value",
             "version": "v1"
         }))
         .is_err()

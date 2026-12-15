@@ -5,11 +5,7 @@ inference memory. Run and secure the server separately, or use the existing mana
 for a separately configured owned service. The [operator recipe](../../examples/operator/README.md)
 registers the model adapter and creates ordinary daemon tasks.
 
-In the browser, select a task and use **Model or agent** to assign an existing connection.
-**Models & agents** lists the choices available to the signed-in account. Its **Add model or agent**
-action opens setup guidance: the current browser does not install a connection or save an API key.
-The following setup happens once on the daemon computer, so every permitted client sees the same
-configured model. Closing or renaming a browser connection does not change that model configuration.
+In the browser, **Models & agents** shows the choices available to this account on the selected daemon. Its setup instructions point the operator to this guide.
 
 Copy the [endpoint template](../../examples/local-model/openai-compatible-loopback.example.json)
 to a private operator directory. Set the exact endpoint, provider protocol, model alias, revision,
@@ -38,6 +34,21 @@ limited to 16 KiB; the daemon also checks the combined instructions and selected
 explicitly bound to future tasks; previous conversations are not discovered automatically. The
 [continuation guide](model-continuation.md) explains using prior immutable results as fresh evidence.
 The daemon freezes the selected bytes, capability generation and actor/grant facts before entry.
+
+## Set up the first daemon
+
+With a reviewed profile and an existing directory for a fresh installation, run the following on the daemon host. Set `MILKDRIFT_TOKEN` to a private bearer credential for this daemon and make the same credential available to the CLI. If the profile requires a provider credential, set the separate `MILKDRIFT_PROVIDER_TOKEN` on the daemon host.
+
+```sh
+milkdrift-daemon setup-model --profile model-profile.json --output daemon.toml
+milkdrift-daemon --config daemon.toml
+```
+
+The first command writes a new configuration and refuses an existing output or adjacent data store. Review it before starting the daemon. It uses the profile identity as the capability ID, the configured model operation and destination, and the local loopback listener from the operator template. It links the profile by absolute path. Keep that file available. The generated operator account can manage workflows and read their artifacts on this fresh daemon. It receives no filesystem roots or peer access.
+
+The per-call monetary ceiling defaults to zero. A reviewed tariff requiring a higher ceiling needs an explicit `--max-cost-minor` in the tariff currency's minor units. Setup checks the declared contracts locally. The first submitted task exercises the endpoint and its actual credentials.
+
+From a second terminal with the daemon credential, submit `milkdrift workflow start 'Write a short greeting'`. For agents, results and reconnect instructions see the [CLI guide](../../apps/cli/README.md#from-an-instruction-to-a-result).
 
 ## Register the connection on the daemon
 

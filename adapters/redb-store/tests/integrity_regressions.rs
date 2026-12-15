@@ -134,7 +134,7 @@ fn integrity_pages_preserve_budget_and_resume_inside_delete_guard_phase()
             &format!("publication-cursor-{ordinal}"),
             &format!("run-cursor-{ordinal}"),
             b"pending",
-            WorkspaceBudget::new(0, 0, 0, 1, 64, 64)?,
+            WorkspaceBudget::new(1, 64, 64)?,
             WorkspaceUsage::EMPTY,
         )?;
         store.begin_publication(&request)?;
@@ -232,7 +232,7 @@ fn scrub_detects_corruption_in_every_artifact_coordination_family()
             &format!("publication-scrub-family-{ordinal}"),
             &format!("run-scrub-family-{ordinal}"),
             b"pending",
-            WorkspaceBudget::new(0, 0, 0, 1, 64, 64)?,
+            WorkspaceBudget::new(1, 64, 64)?,
             WorkspaceUsage::EMPTY,
         )?;
         {
@@ -370,7 +370,7 @@ fn artifact_commit_rejects_missing_authoritative_provenance_targets()
             ArtifactPublicationId::new(format!("publication-provenance-target-{ordinal}"))?,
             RunId::new(format!("run-provenance-target-{ordinal}"))?,
             metadata,
-            WorkspaceBudget::new(0, 0, 0, 1, 64, 64)?,
+            WorkspaceBudget::new(1, 64, 64)?,
             WorkspaceUsage::EMPTY,
         )?;
         let store = RedbStore::open(directory.path())?;
@@ -386,7 +386,7 @@ fn artifact_commit_rejects_missing_authoritative_provenance_targets()
 fn artifact_only_usage_requires_a_complete_workspace_domain()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = TempDir::new()?;
-    let budget = WorkspaceBudget::new(0, 0, 0, 3, 64, 64)?;
+    let budget = WorkspaceBudget::new(3, 64, 64)?;
     let first = publication_request(
         "artifact-accounted-first",
         "publication-accounted-first",
@@ -457,7 +457,7 @@ fn artifact_primary_digest_pairs_fail_closed_after_deletion()
             "publication-paired",
             "run-paired",
             b"paired",
-            WorkspaceBudget::new(0, 0, 0, 2, 64, 64)?,
+            WorkspaceBudget::new(2, 64, 64)?,
             WorkspaceUsage::EMPTY,
         )?;
         {
@@ -503,7 +503,7 @@ fn artifact_primary_digest_pairs_fail_closed_after_deletion()
 fn missing_digest_index_cannot_turn_existing_content_into_a_second_charge()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = TempDir::new()?;
-    let budget = WorkspaceBudget::new(0, 0, 0, 2, 64, 64)?;
+    let budget = WorkspaceBudget::new(2, 64, 64)?;
     let first = publication_request(
         "artifact-digest-first",
         "publication-digest-first",
@@ -560,7 +560,7 @@ fn missing_temp_owner_cannot_delete_a_live_writable_publication()
         "publication-writable",
         "run-writable",
         b"writable",
-        WorkspaceBudget::new(0, 0, 0, 2, 64, 64)?,
+        WorkspaceBudget::new(2, 64, 64)?,
         WorkspaceUsage::EMPTY,
     )?;
     {
@@ -609,7 +609,7 @@ fn aggregate_artifact_counter_deletion_lowering_and_real_limit_are_fail_closed()
             "publication-counter-one",
             "run-counter-one",
             b"123456",
-            WorkspaceBudget::new(0, 0, 0, 2, 64, 64)?,
+            WorkspaceBudget::new(2, 64, 64)?,
             WorkspaceUsage::EMPTY,
         )?;
         {
@@ -646,7 +646,7 @@ fn aggregate_artifact_counter_deletion_lowering_and_real_limit_are_fail_closed()
             "publication-counter-two",
             "run-counter-two",
             b"abcde",
-            WorkspaceBudget::new(0, 0, 0, 2, 64, 64)?,
+            WorkspaceBudget::new(2, 64, 64)?,
             WorkspaceUsage::EMPTY,
         )?;
         assert_corruption(store.begin_publication(&second));
@@ -660,7 +660,7 @@ fn aggregate_artifact_counter_deletion_lowering_and_real_limit_are_fail_closed()
         "publication-limit-one",
         "run-limit-one",
         b"123456",
-        WorkspaceBudget::new(0, 0, 0, 2, 64, 64)?,
+        WorkspaceBudget::new(2, 64, 64)?,
         WorkspaceUsage::EMPTY,
     )?;
     publish(&store, &first, b"123456")?;
@@ -669,7 +669,7 @@ fn aggregate_artifact_counter_deletion_lowering_and_real_limit_are_fail_closed()
         "publication-limit-two",
         "run-limit-two",
         b"abcde",
-        WorkspaceBudget::new(0, 0, 0, 2, 64, 64)?,
+        WorkspaceBudget::new(2, 64, 64)?,
         WorkspaceUsage::EMPTY,
     )?;
     store.begin_publication(&second)?;

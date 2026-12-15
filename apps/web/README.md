@@ -19,30 +19,46 @@ If a saved address points to a different daemon, reconnect stops before loading 
 address, deliberately forget the saved connection, then connect afresh. **Connection details**
 explains the stable identity; it identifies the daemon, not a device, and is not a setup field.
 
-Choose **New workflow** for an unsaved canvas. **Add task** adds a draft card and opens its compact
-left inspector. Write **What should this task do?**; its editable title is suggested from your
-instructions. Select another task to change the inspector while keeping the canvas and camera.
+Choose **New workflow** to write the first task immediately. The cursor starts in **What should
+this task do?** The client suggests a title from your instructions. Edit it under **More actions**
+if needed. **Show canvas** reveals the drawing. Selecting another card changes the left inspector
+while keeping the camera position.
 **Start workflow** accepts the first task or connected group together. An empty canvas creates no
 durable work. Within an existing workflow, **Add task** or **Apply changes** accepts the drawing
 through one guarded request. Cards and wires remain drafts until that explicit action.
 
 The visible **Model or agent** choice comes from this daemon. A sole available choice or the last
 deliberate selection on the same authenticated connection can be preselected. A missing choice
-is never silently replaced. **Models & agents** lists available models and configured processes;
-**Add model or agent** explains the existing operator setup and links its maintained guides.
+is never silently replaced. **Models & agents** lists available models and configured processes.
+Open **View models & agents** from a task to inspect permitted connections. An account with
+no choices sees the daemon setup instructions immediately.
 Connections are configured once on the daemon computer, then shared with permitted clients.
 The browser does not install agents, load weights or write provider credentials. See the
 [model setup guide](../../docs/guides/local-model-endpoint.md) and
 [process setup guide](../../docs/guides/local-process.md).
 
-Instructions alone are enough for a model task. To add context, create a text or captured file
-source, then drag its connector to a task or use **Connect to…**. **Add input** on a task starts
-the same operation. A configured process may require a particular input: its real slots come
-from the daemon, and a contextual choice appears when several destinations are possible. Binding
+Instructions alone are enough for a model task. On the task, **Add input** or **Attach file**
+connects context directly when there is one destination. The task shows missing required inputs.
+On the canvas, **+ Text** and **+ File** make separate sources. Drag a connector to a task or
+use **Connect to…** to choose which task receives it. Available inputs come from the daemon. Binding
 keys and task identities are generated. Captured files are UTF-8 and bounded by the daemon's
 advertised upload limit, currently 16 KiB; capturing a file grants no daemon filesystem access.
 
-Connect a task's real result to use its successful output. The client offers actual declared or
+## Read and continue
+
+Open a workflow from **Current & recent** or search **All workflows**. For one task, choose
+**View task** to inspect progress or **Read result** when a result arrives. With several tasks,
+open the one you want. The reader shows the answer once. For a model answer, expand **Response
+details** for other retained text. **Download result** includes all retained text, even when the
+reader can show only a preview.
+
+**Follow up** starts a draft with the completed answer linked as an input. It uses the same model
+if its configuration is still current. Otherwise **Follow up with** asks you to choose a model.
+This shortcut requires a published plain-text answer or a single named text result. It connects
+the whole artifact, even for long answers. Tools, project folders and automatic proposals start
+off. Review the instructions and model, then choose **Add task** to send the draft.
+
+For other connections, choose a task on the canvas. The client offers actual declared or
 retained named outputs, not the combined display preview. It adds the implied prerequisite.
 **Use the outcome even if it fails** deliberately accepts the settled failure report; optional
 absence is a separate choice. **Run after…** adds ordering without importing a result. Removing a
@@ -104,7 +120,7 @@ npm run dev
 The development server listens on `http://127.0.0.1:5173`. Configure that exact origin in the
 daemon's `serving.browser_origins`; `localhost` and `127.0.0.1` are different origins. An empty
 origin list disables browser access. The daemon's [README](../daemon/README.md) owns daemon and
-account setup. Use a new explicitly selected development store for this sprint, preserving old
+account setup. Use a new explicitly selected development store when trying the client, preserving old
 stores and running services.
 
 Choose **Connect a daemon**, enter the daemon origin and
@@ -144,9 +160,8 @@ a supported setup.
 panels. It loads before component styles in `src/main.ts`. `src/canvas.css` owns the canvas workspace, execution lanes and inspector. Extend these owners when
 adding a surface so forms and status cues remain consistent. Keep labels alongside state colors,
 allow long names to wrap, and preserve draft content when toggling the inspector.
-`public/milkdrift-logo.svg` is the exact supplied brand asset, copied from
-`docs/development/virtual-office/milkdrift-remedial-planning-v3/assets/milkdrift-logo.svg` at the
-repository root; change its display size in CSS without changing its paths or colors.
+[The supplied logo](public/milkdrift-logo.svg) is the maintained brand asset. Change its display size
+in CSS without changing its paths or colors; the original supplied copy remains in Git history.
 
 Rust owns transport DTOs and protocol negotiation. After changing their declarations in
 `crates/control-protocol/src/tasks.rs`, regenerate from the repository root:
@@ -184,8 +199,8 @@ orchestration stay in Rust. The TypeScript tests operate the client, inspect pub
 invoke the Rust seed command for bounded retained-state scenarios; they do not write daemon stores.
 When the harness supplies `model_capability` and `model_expect`, the suite also exercises the
 controlled external model through the same canvas and verifies the retained response.
-Prompt 03 requires `planning_capability` from that Rust harness. Its automatic journey submits only
-the initial planning task, observes daemon-created research/composition/correction, checks recorded
+The automatic-work browser cases require `planning_capability` from that Rust harness. Their journey
+submits only the initial planning task, observes daemon-created research/composition/correction, checks recorded
 parallel intervals and the failed original, and asserts that the browser sent no continuation
 batch. The fixture controls external responses and delays; it does not schedule child work.
 
@@ -193,5 +208,7 @@ Install the matching browser once with `npx playwright install chromium`. Browse
 desktop and phone result screenshots under ignored `test-results/`; traces are disabled because
 they can capture bearer headers and credential form values. Unit/component tests cover connection
 separation, credential disposal, fragmented observation framing and accessible refusal messages.
-Passing these focused checks is evidence for this client boundary; the sprint's final full-system
-gate remains in prompt 07 and actual user review remains in prompt 02.
+Passing these focused checks supplies evidence for this client boundary. The abandoned sprint did
+not complete its integrated gate or actual user review. Further executable changes follow the
+[verification policy](../../docs/development/workflow.md#choose-verification-for-the-change);
+[status](../../docs/product/status.md) records the retained implementation's evidence limits.

@@ -7,6 +7,10 @@ repository.workspace = true
 rust-version.workspace = true
 publish = false
 
+[[example]]
+name = "initialize-slotbook"
+path = "../../examples/managed-linux/initialize-slotbook.rs"
+
 [[bench]]
 name = "core_paths"
 harness = false

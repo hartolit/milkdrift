@@ -2,18 +2,16 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ArtifactMetadata, ArtifactReference, WorkspaceError, WorkspaceValue};
+use crate::{ArtifactMetadata, ArtifactReference, WorkspaceError};
 
-/// Immutable limits applied to one durable workspace accounting domain.
+/// Limits for one durable artifact-accounting domain.
 ///
-/// Limits are inclusive. A zero limit intentionally disables that resource.
-/// A run's first admission of an artifact and each workspace value version are
-/// charged separately. Persistence de-duplicates later references to the same
-/// immutable artifact within that run.
+/// Each first admission charges an artifact and its exact bytes. Persistence de-duplicates
+/// later references and commits proposed usage with the corresponding artifact change.
+/// Calculating usage here does not reserve capacity against concurrent callers.
 ///
-/// Admission methods return proposed usage without mutating the input. Commit that
-/// usage with the corresponding value/artifact change in the owner's transaction.
-/// Computing a result here does not reserve capacity against concurrent callers.
+/// The serialized envelope retains prior value allowances for exact supported-store reads.
+/// New budgets disable those allowances; there is no value-admission operation.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceBudget {
@@ -37,63 +35,45 @@ struct WorkspaceBudgetWire {
 }
 
 milkdrift_contracts::deserialize_via!(WorkspaceBudget, WorkspaceBudgetWire, |wire| Self::new(
-    wire.max_value_versions,
-    wire.max_inline_bytes_per_value,
-    wire.max_total_inline_bytes,
     wire.max_artifacts,
     wire.max_bytes_per_artifact,
     wire.max_total_artifact_bytes,
-));
+)
+.and_then(|mut budget| {
+    if wire.max_inline_bytes_per_value > wire.max_total_inline_bytes {
+        return Err(WorkspaceError::InvalidBudget(
+            "per-value inline bytes cannot exceed total inline bytes".to_owned(),
+        ));
+    }
+    budget.max_value_versions = wire.max_value_versions;
+    budget.max_inline_bytes_per_value = wire.max_inline_bytes_per_value;
+    budget.max_total_inline_bytes = wire.max_total_inline_bytes;
+    Ok(budget)
+}));
 
 impl WorkspaceBudget {
-    /// Constructs a consistent set of workspace limits.
+    /// Constructs artifact limits with retired value allowances disabled.
     ///
     /// # Errors
-    /// Rejects a per-value or per-artifact byte limit greater than its aggregate limit.
+    /// Rejects a per-artifact byte limit greater than its aggregate limit.
     pub fn new(
-        max_value_versions: u64,
-        max_inline_bytes_per_value: u64,
-        max_total_inline_bytes: u64,
         max_artifacts: u64,
         max_bytes_per_artifact: u64,
         max_total_artifact_bytes: u64,
     ) -> Result<Self, WorkspaceError> {
-        if max_inline_bytes_per_value > max_total_inline_bytes {
-            return Err(WorkspaceError::InvalidBudget(
-                "per-value inline bytes cannot exceed total inline bytes".to_owned(),
-            ));
-        }
         if max_bytes_per_artifact > max_total_artifact_bytes {
             return Err(WorkspaceError::InvalidBudget(
                 "per-artifact bytes cannot exceed total artifact bytes".to_owned(),
             ));
         }
         Ok(Self {
-            max_value_versions,
-            max_inline_bytes_per_value,
-            max_total_inline_bytes,
+            max_value_versions: 0,
+            max_inline_bytes_per_value: 0,
+            max_total_inline_bytes: 0,
             max_artifacts,
             max_bytes_per_artifact,
             max_total_artifact_bytes,
         })
-    }
-
-    /// Returns the maximum number of durable value versions.
-    #[must_use]
-    pub const fn max_value_versions(&self) -> u64 {
-        self.max_value_versions
-    }
-
-    /// Returns the maximum encoded bytes of one inline JSON value.
-    #[must_use]
-    pub const fn max_inline_bytes_per_value(&self) -> u64 {
-        self.max_inline_bytes_per_value
-    }
-
-    /// Returns the aggregate maximum encoded bytes of inline value versions.
-    #[must_use]
-    pub const fn max_total_inline_bytes(&self) -> u64 {
-        self.max_total_inline_bytes
     }
 
     /// Returns the maximum number of artifact metadata records.
@@ -135,42 +115,6 @@ impl WorkspaceBudget {
             self.max_total_artifact_bytes,
             usage.artifact_bytes,
         )
-    }
-
-    /// Computes usage after admitting one immutable workspace value version.
-    ///
-    /// Every value counts as a version. JSON adds its encoded bytes; an artifact value
-    /// adds no inline bytes. Admit its artifact reference separately if this accounting
-    /// domain has not already charged it. Excess or arithmetic overflow returns an error.
-    ///
-    /// # Errors
-    /// Rejects invalid existing usage, an unencodable inline value, accounting overflow,
-    /// or a value/version/aggregate byte limit exceeded by admission.
-    pub fn admit_value(
-        &self,
-        usage: &WorkspaceUsage,
-        value: &WorkspaceValue,
-    ) -> Result<WorkspaceUsage, WorkspaceError> {
-        self.validate_usage(usage)?;
-        let inline_bytes = value.inline_size_bytes()?;
-        enforce(
-            "inline bytes per value",
-            self.max_inline_bytes_per_value,
-            inline_bytes,
-        )?;
-        let value_versions = checked_add(usage.value_versions, 1, "value-version count")?;
-        let total_inline = checked_add(usage.inline_bytes, inline_bytes, "inline bytes")?;
-        enforce("value versions", self.max_value_versions, value_versions)?;
-        enforce(
-            "total inline bytes",
-            self.max_total_inline_bytes,
-            total_inline,
-        )?;
-        Ok(WorkspaceUsage {
-            value_versions,
-            inline_bytes: total_inline,
-            ..*usage
-        })
     }
 
     /// Computes usage after admitting one artifact metadata/content publication.
@@ -217,7 +161,7 @@ impl WorkspaceBudget {
     }
 }
 
-/// Immutable accounted usage for a workspace budget domain.
+/// Accounted artifact usage, including retained counters from the supported storage envelope.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceUsage {
@@ -228,7 +172,7 @@ pub struct WorkspaceUsage {
 }
 
 impl WorkspaceUsage {
-    /// Empty usage for a newly created workspace.
+    /// Empty usage for a newly created artifact-accounting domain.
     pub const EMPTY: Self = Self {
         value_versions: 0,
         inline_bytes: 0,
@@ -238,30 +182,25 @@ impl WorkspaceUsage {
 
     /// Constructs projected usage from durable facts.
     #[must_use]
-    pub const fn new(
-        value_versions: u64,
-        inline_bytes: u64,
-        artifacts: u64,
-        artifact_bytes: u64,
-    ) -> Self {
+    pub const fn new(artifacts: u64, artifact_bytes: u64) -> Self {
         Self {
-            value_versions,
-            inline_bytes,
+            value_versions: 0,
+            inline_bytes: 0,
             artifacts,
             artifact_bytes,
         }
     }
 
-    /// Returns the number of admitted value versions.
+    /// Whether this usage includes every recorded dimension of an earlier charge.
+    ///
+    /// Storage uses this to validate replay against retained accounting, including
+    /// historical counters that current artifact operations do not advance.
     #[must_use]
-    pub const fn value_versions(self) -> u64 {
-        self.value_versions
-    }
-
-    /// Returns aggregate encoded inline JSON bytes.
-    #[must_use]
-    pub const fn inline_bytes(self) -> u64 {
-        self.inline_bytes
+    pub const fn covers(self, earlier: Self) -> bool {
+        self.value_versions >= earlier.value_versions
+            && self.inline_bytes >= earlier.inline_bytes
+            && self.artifacts >= earlier.artifacts
+            && self.artifact_bytes >= earlier.artifact_bytes
     }
 
     /// Returns the number of admitted artifact records.

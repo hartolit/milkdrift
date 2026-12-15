@@ -181,6 +181,7 @@ test.describe('public API canvas review cases', () => {
     page.on('request', (request) => { if (request.method() === 'POST') submissions++; });
     await page.getByRole('button', { name: '+ Add task', exact: true }).click();
     await page.getByLabel('What should this task do?', { exact: true }).fill('Use only the context this connection may access');
+    await panel(page).getByText('More actions', { exact: true }).click();
     await page.getByLabel('Task title', { exact: true }).fill('Scoped consumer');
     await page.getByRole('combobox', { name: 'Model or agent', exact: true }).selectOption(JSON.stringify(['controlled-model', 'model.generate']));
     const permissions = panel(page).locator('.task-permissions');

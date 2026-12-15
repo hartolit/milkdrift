@@ -104,7 +104,7 @@ fn artifact_acceptance_and_clock_advance_share_one_transaction()
             bytes,
             ArtifactSensitivity::Public,
         )?,
-        WorkspaceBudget::new(0, 0, 0, 1, 1024, 1024)?,
+        WorkspaceBudget::new(1, 1024, 1024)?,
         WorkspaceUsage::EMPTY,
     )?;
 

@@ -121,7 +121,7 @@ impl ArtifactReference {
     }
 }
 
-/// Provider-neutral reference used as an invocation input.
+/// Explicit immutable artifact or bounded inline value used as an invocation input.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "type", deny_unknown_fields)]
 pub enum InvocationValueReference {
@@ -129,13 +129,6 @@ pub enum InvocationValueReference {
     Artifact {
         /// Artifact identity, digest, and optional media facts.
         reference: ArtifactReference,
-    },
-    /// Bounded value held in a durable workspace.
-    WorkspaceValue {
-        /// Workspace value identity.
-        identity: String,
-        /// Exact durable value version.
-        version: String,
     },
     /// Small inline control value; never an unbounded artifact.
     Inline {
@@ -148,7 +141,6 @@ pub enum InvocationValueReference {
 #[serde(rename_all = "snake_case", tag = "type", deny_unknown_fields)]
 enum InvocationValueReferenceWire {
     Artifact { reference: ArtifactReference },
-    WorkspaceValue { identity: String, version: String },
     Inline { value: BoundedJson },
 }
 
@@ -158,9 +150,6 @@ milkdrift_contracts::deserialize_via!(
     |wire| {
         let value = match wire {
             InvocationValueReferenceWire::Artifact { reference } => Self::Artifact { reference },
-            InvocationValueReferenceWire::WorkspaceValue { identity, version } => {
-                Self::WorkspaceValue { identity, version }
-            }
             InvocationValueReferenceWire::Inline { value } => Self::Inline { value },
         };
         value.validate().map(|()| value)
@@ -173,16 +162,7 @@ impl InvocationValueReference {
     pub const fn artifact(&self) -> Option<&ArtifactReference> {
         match self {
             Self::Artifact { reference } => Some(reference),
-            Self::WorkspaceValue { .. } | Self::Inline { .. } => None,
-        }
-    }
-
-    /// Returns the exact workspace value identity and version when applicable.
-    #[must_use]
-    pub fn workspace_value(&self) -> Option<(&str, &str)> {
-        match self {
-            Self::WorkspaceValue { identity, version } => Some((identity, version)),
-            Self::Artifact { .. } | Self::Inline { .. } => None,
+            Self::Inline { .. } => None,
         }
     }
 
@@ -191,26 +171,13 @@ impl InvocationValueReference {
     pub const fn inline(&self) -> Option<&BoundedJson> {
         match self {
             Self::Inline { value } => Some(value),
-            Self::Artifact { .. } | Self::WorkspaceValue { .. } => None,
+            Self::Artifact { .. } => None,
         }
     }
 
     fn validate(&self) -> Result<(), ContractError> {
         if let Self::Artifact { reference } = self {
             reference.validate()?;
-        }
-        if let Self::WorkspaceValue { identity, version } = self
-            && (identity.is_empty()
-                || identity.len() > MAX_DURABLE_REFERENCE_BYTES
-                || version.is_empty()
-                || version.len() > MAX_DURABLE_REFERENCE_BYTES)
-        {
-            return Err(ContractError::Bounds {
-                location: "workspace_value".to_owned(),
-                reason: format!(
-                    "identity and version must contain 1 to {MAX_DURABLE_REFERENCE_BYTES} bytes"
-                ),
-            });
         }
         Ok(())
     }

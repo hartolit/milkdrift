@@ -1,6 +1,7 @@
 # ADR 0050: Framed editor edge identities and retained connections
 
-Status: accepted.
+Status: historical graph-editor decision, superseded by [ADR 0051](0051-daemon-task-workflows.md).
+The saved editor and its legacy reader are retired; the record below describes their former contract.
 
 ## Problem
 
@@ -46,7 +47,7 @@ explicit change to supported saved definitions and their reopen/replay evidence.
 
 ## Evidence
 
-The [frozen old-writer fixture](../../apps/daemon/tests/fixtures/authoring/README.md) predates the
+The [historical frozen fixture](https://github.com/hartolit/milkdrift/blob/bf7f74d0b6279e09deb62f461808e420a6da794f/apps/daemon/tests/fixtures/authoring/README.md) predates the
 encoder change. Public daemon tests cover the exact two-connection example through model HTTP,
 old-document identity, no-op save, child edit/reopen, copy, stopped-store reopen and exact saved
 request replay without extra calls. Encoding cases pin independent JSON arrays, endpoint roles,

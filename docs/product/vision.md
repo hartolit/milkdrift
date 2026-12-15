@@ -6,8 +6,9 @@ results, permissions and changes. Models and tools perform the work outside the 
 
 This is the intended product, revised from the user's October 12 account and continuation.
 [Status](status.md) describes the existing implementation, which does not yet deliver this whole
-experience. [Architecture](../architecture.md) distinguishes existing owners from the selected
-replacement design; [the roadmap](roadmap.md) identifies the remaining implementation assignments.
+experience. The implementation sprint has been abandoned with its code retained.
+[Architecture](../architecture.md) explains the existing owners; [the roadmap](roadmap.md) sets the
+boundary for reassessing the product and unimplemented designs before assigning further work.
 The preceding vision remains in Git and the `milkdrift-pre-product-reset-2026-10-12` tag.
 
 ## Projects give work a persistent home

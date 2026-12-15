@@ -76,7 +76,7 @@ fn failed_input_upload_reports_unconfirmed_abort_and_preserves_exact_retry()
             host,
             client,
             metadata.clone(),
-            milkdrift_workspace::WorkspaceBudget::new(0, 0, 0, 1, 1024, 1024)?,
+            milkdrift_workspace::WorkspaceBudget::new(1, 1024, 1024)?,
             milkdrift_workspace::WorkspaceUsage::default(),
         )?;
         store.begin_publication(&begin)?;

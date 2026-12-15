@@ -84,6 +84,6 @@ other envelope dimensions retain their existing refusal rules. Publication appli
 prospective check, so a reusable method can serve isolated workers without granting every worker
 to every invocation or accepting a publication that runtime cannot start.
 
-See [learning methods](../guides/learning-methods.md),
+See the historical [learning methods](https://github.com/hartolit/milkdrift/blob/9134430650ee82bafb4f9a1271f7e553df7fb40c/docs/guides/learning-methods.md),
 [ADR 0041](0041-published-method-invocation.md) and
 [ADR 0039](0039-managed-resource-ownership.md) for the supported composition and retained owners.

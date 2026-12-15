@@ -310,7 +310,7 @@ impl TaskRuntime {
                 structured_output,
                 SessionSelection::Fresh,
                 None,
-                4096,
+                crate::TASK_MODEL_OUTPUT_UNITS,
                 false,
                 BTreeMap::new(),
             )
@@ -365,9 +365,6 @@ impl TaskRuntime {
             return Err(invalid("grant was revoked before task start"));
         }
         let budget = WorkspaceBudget::new(
-            0,
-            0,
-            0,
             u64::from(workflow.limits.tasks)
                 .checked_mul(64)
                 .ok_or_else(|| invalid("output count overflow"))?,

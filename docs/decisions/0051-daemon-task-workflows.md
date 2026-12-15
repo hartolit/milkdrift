@@ -1,16 +1,16 @@
 # 0051 — Daemon-owned tasks and locally expanded methods
 
-**Standing:** selected engineering design, 2026-10-12, with the October 17 connection correction
-below selected after partial user review. Implementation through prompt 03 and the assigned 02a/02b
-connection and visual corrections is recorded in status. The subsequent workspace interaction
-correction was implemented in assigned 02c and rejected in the October 18 user recheck. The canvas
-replacement below is implemented and passes 02d's focused checks; it is not user-accepted. Later phases
-require their own assignments. The October 19 project/environment correction below is selected for
-the prepared 02e assignment; its implementation has not been assigned.
-[Vision](../product/vision.md) owns the requirements;
-[status](../product/status.md) owns implemented facts. The
-[implementation sprint](../development/virtual-office/daemon-workflows-implementation/README.md)
-owns sequencing, code changes and acceptance.
+**Standing:** the implementation sprint was abandoned at the user's request on November 17, 2026,
+with implemented changes retained. This record explains the October design and its tradeoffs;
+it no longer supplies an implementation sequence. The task path, connection/name changes and
+canvas replacement remain implemented with focused evidence and without completed user acceptance.
+Projects, methods, connection administration, rolling retention and other unimplemented portions
+require reassessment before a new assignment. They are not mandatory additions to the retained code.
+[Vision](../product/vision.md) owns product intent, [status](../product/status.md) owns current facts,
+and [roadmap](../product/roadmap.md) owns the review and authorization boundary.
+
+The sections below retain the design as selected at the time, including rejected alternatives and
+consequences. Their imperative wording describes that design; it does not authorize further work.
 
 ## Context and decision
 
@@ -119,8 +119,8 @@ root fields would leave project organization and consistent working directories 
 every project an owned Podman volume would retain the current worker mechanism but obscure normal
 folder management; dropping Podman would lose its useful environment boundary. The selected correction
 retains host-folder projects and optional verified container execution. Current fixed process paths,
-task root permissions and owned-volume workers remain implementation facts until 02e replaces their
-project-facing composition. [Status](../product/status.md) records that gap.
+task root permissions and owned-volume workers remain implementation facts.
+[Status](../product/status.md) records that gap; the proposed replacement needs a new decision.
 
 ## Tasks, inputs and files
 
@@ -340,7 +340,9 @@ protocol-shaped advanced editor. The October 18 user recheck rejects that result
 bloated, names the input/dependency/output/path fields, and requests a canvas with task details on
 the left. Hiding those fields under another disclosure or embedding them inside graph nodes would
 retain the rejected interaction. The selected replacement is a workflow canvas and direct authoring,
-owned by assigned [02d](../development/virtual-office/daemon-workflows-implementation/02d-canvas-and-direct-authoring.md).
+implemented in the retained canvas client. [Status](../product/status.md) records its limits and
+[verification evidence](../development/verification-evidence.md#current-task-and-client-evidence)
+records the focused checks.
 
 Navigation selects the daemon and workflow. The main area keeps that workflow's tasks, source cards
 and connections visible; a compact left panel edits or inspects the selected item. Selection does

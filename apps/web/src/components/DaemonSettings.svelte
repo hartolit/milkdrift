@@ -19,7 +19,7 @@
     session: TaskSessionDto;
     draft: RenameDraft;
     onrenamed: (receipt: RenameDaemonReceipt) => void;
-    onrefresh: () => Promise<void>;
+    onrefresh: () => Promise<unknown>;
     onerror: (failure: unknown) => void;
     onback: () => void;
   } = $props();

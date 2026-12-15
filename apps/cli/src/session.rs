@@ -9,7 +9,6 @@ use std::{
     env, fs,
     io::{self, BufRead as _, IsTerminal as _, Read as _, Write as _},
     path::Path,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use milkdrift_control_client::{BearerCredential, ClientConfig, ControlClient};
@@ -121,15 +120,6 @@ impl CliSession {
         crate::input::read_bounded(path, maximum, kind).await
     }
 }
-pub(crate) fn generated_command_id() -> String {
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|duration| u64::try_from(duration.as_millis()).ok())
-        .unwrap_or(0);
-    format!("cli-{millis}-{}", std::process::id())
-}
-
 fn load_credential(
     token_file: Option<&Path>,
     token_env: &str,

@@ -91,7 +91,7 @@ fn task_output_requires_durable_entry_proof_in_the_same_workflow()
                 Vec::new(),
             )?,
         )?,
-        WorkspaceBudget::new(0, 0, 0, 1, 64, 64)?,
+        WorkspaceBudget::new(1, 64, 64)?,
         WorkspaceUsage::EMPTY,
     )?;
     store.begin_publication(&request)?;
@@ -324,7 +324,7 @@ fn output_request(
         milkdrift_persistence::ArtifactPublicationId::new(format!("publication-{identity}"))?,
         run.clone(),
         metadata,
-        WorkspaceBudget::new(0, 0, 0, 64, 60_000, 60_000)?,
+        WorkspaceBudget::new(64, 60_000, 60_000)?,
         store.artifact_usage(&ArtifactOwner::from(&run))?,
     )?;
     Ok(match output_limit {

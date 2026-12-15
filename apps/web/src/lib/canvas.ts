@@ -61,7 +61,9 @@ export function addCanvasTask(canvas: CanvasState, session: TaskSessionDto, pref
   assertEditable(canvas); assertCapacity(canvas, 1);
   positionCapacity(canvas);
   const available = session.capabilities;
-  const capability = available.find((item) => preferred && capabilityKey(item) === capabilityKey(preferred)) ?? (available.length === 1 ? available[0] : undefined);
+  const capability = preferred
+    ? available.find((item) => capabilityKey(item) === capabilityKey(preferred))
+    : available.length === 1 ? available[0] : undefined;
   const id = `draft_${crypto.randomUUID().replaceAll('-', '')}`;
   const task: CanvasTask = { id, version: null, titleEdited: false, contractGeneration: capability ? authoring(session, capability)?.generation ?? null : null, explicitDependencies: [], definition: { title: '', description: '', instructions: '', capability: copy(capability ?? { id: '', operation: '' }), inputs: {}, outputs: {}, dependencies: [], required: true, corrective_of: null, paths: [], actions: null, tools: [] } };
   const before = canvas.tasks;

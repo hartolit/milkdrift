@@ -16,10 +16,9 @@ pub struct DirectInputSelection {
 
 impl DirectInputSelection {
     /// Selects only supplied inline values and exact immutable artifact references.
-    /// Workspace-value references are refused, never silently omitted.
     ///
     /// # Errors
-    /// Rejects workspace bindings, incomplete artifact metadata, byte overflow, or inputs exceeding
+    /// Rejects incomplete artifact metadata, byte overflow, or inputs exceeding
     /// the allowance. Canonical encoding failures are also returned.
     pub fn new(
         request: &InvocationRequest,
@@ -56,11 +55,6 @@ impl DirectInputSelection {
                         size,
                         serde_json::json!({"name": input.name(), "type": "artifact", "reference": reference}),
                     )
-                }
-                InvocationValueReference::WorkspaceValue { .. } => {
-                    return Err(rejected(
-                        "direct selection cannot read workflow workspace values",
-                    ));
                 }
             };
             bytes = bytes

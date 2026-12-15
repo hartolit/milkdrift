@@ -1,3 +1,4 @@
 **
 !examples/managed-linux/Containerfile
-!docs/guides/adaptive-method-example.md
+!examples/managed-linux/initialize-slotbook.rs
+!examples/managed-linux/slotbook-brief.md

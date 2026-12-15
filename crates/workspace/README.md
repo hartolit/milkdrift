@@ -1,66 +1,36 @@
 # milkdrift-workspace
 
-A workflow needs to pass an exact input to a task and keep the results separate when work forks.
-This package describes that logical workspace: scopes identify who owns a value, versions preserve
-earlier values, and artifact references identify content stored elsewhere. A workspace here is
-not a directory; the [capability host](../capability-host/src/materialization.rs) turns selected
-values into files when a process needs them.
+This package gives execution hosts and storage one description of immutable artifacts: identity,
+digest, exact size, media type, sensitivity, retention and causal evidence. A task passes captured
+bytes or an artifact reference to its executor. The package owns no directory, local value store,
+branch scheduler or input lookup.
 
-The adopted [managed working area](../../docs/decisions/0039-managed-resource-ownership.md) is a
-separate resource lifecycle for ordinary persistent files. Its lifetime holds and editing claims
-do not replace logical branch visibility. [Direct invocation ownership](../../docs/decisions/0038-independent-host-execution.md)
-will generalize artifact provenance/accounting without requiring a synthetic run; that change is pending.
+Use [ArtifactReference](src/artifact.rs) to describe content and verify supplied bytes.
+[ArtifactMetadata](src/artifact.rs) records how that content arose. The
+[persistence artifact port](../persistence/src/artifact.rs) publishes and reads it; constructing
+metadata does not establish permission or prove that its producer exists. Local publication checks
+the actual entered invocation and referenced artifacts.
 
-## Let a branch use an input without changing its parent
+[ArtifactOwner](src/artifact.rs) distinguishes workflow artifacts, client uploads and independent
+host invocations. Direct work does not require a synthetic workflow. Authenticated peer imports
+wrap foreign causes in a peer assertion so remote claims never become locally established facts.
+The retained scope/key/version reference types describe those foreign causes; they cannot be
+submitted as executable inputs. Opaque scope IDs also remain part of supported authority grants.
 
-A `WorkspaceValueReference` names a run, scope, key, and exact version. There is no implicit
-“latest” lookup in a reference. `ScopeLineage` is the complete root-to-leaf chain used to check
-workspace visibility. Its leaf can read ancestor values and owns new versions of its own streams.
-Another branch's local stream is outside that chain.
+[WorkspaceBudget](src/budget.rs) takes artifact count, per-artifact bytes and total bytes.
+Its admission methods propose new usage without mutating the old value. Persistence de-duplicates
+an owner's repeated exact references and commits usage with the artifact transaction. Bounds are
+inclusive, zero permits no use, and overflow refuses admission.
 
-```text
-root: request v1
-  |
-  +-- branch A: inherited request v1 --> successor v2
-  |
-  +-- branch B: can still read root's request v1
-```
+The existing accounting envelope retains earlier value allowance and usage fields for exact
+supported-store reads and replay. New budgets initialize those allowances to zero. No public
+operation creates, inherits, advances or admits workspace values. The
+[contract tests](tests/contracts.rs) cover artifact integrity, provenance bounds, accounting overflow
+and exact envelope round trips; peer and storage tests cover imported versus local evidence.
 
-The [crate example](src/lib.rs) constructs this relationship. Use `WorkspaceValueEntry::initial`
-for a new stream, `inherited` for a branch-local version derived from an ancestor, and `successor`
-to advance that local stream. `imported` starts a local stream from an exact value in another run,
-such as a declared subworkflow result. These constructors check the shape of the record; runtime
-and persistence establish the source's existence, lineage or import relationship, and authority.
-Constructing a reference alone makes none of those facts durable.
-
-## Pass a reference to large content
-
-Use `WorkspaceValue::Json` for small bounded structured values and `WorkspaceValue::Artifact` for
-separately stored bytes. An `ArtifactReference` binds a logical artifact ID to its content digest,
-size, and media type. Two records can refer to identical bytes while retaining distinct identities
-and provenance. `verifies` checks bytes against a reference; it does not fetch or publish them.
-The [artifact-reference example](src/artifact.rs) demonstrates that check.
-
-`ArtifactMetadata` adds sensitivity, retention, and provenance. The producer identifies how the
-artifact arose; causal references identify the inputs used to produce it. The
-[persistence artifact port](../persistence/src/artifact.rs) owns publication and verified reads.
-The host uses it to publish process/model outputs with their invocation and input provenance.
-An artifact's classification does not bypass the daemon's authenticated read path.
-
-## Account for accepted values
-
-`WorkspaceBudget` calculates whether another value version or artifact admission fits. Each
-version counts, even if its value is an artifact reference. Inline JSON bytes and artifact-content
-bytes have separate counters. An artifact-valued entry consumes a value version; its referenced
-artifact must also be admitted to the run's artifact accounting. Persistence avoids charging an
-already admitted exact artifact twice within that run.
-
-The budget methods return proposed `WorkspaceUsage` without writing anything. The owner commits
-usage with the corresponding durable change, preventing two callers from independently spending
-the same remaining allowance. Limits are inclusive, zero permits no use of that resource, and
-overflow or excess returns `WorkspaceError` rather than wrapping a counter.
-
-The [contract tests](tests/contracts.rs) cover sibling isolation, imports, invalid versions,
-artifact verification, and accounting. This package has no feature flags or service prerequisites;
-follow the [verification policy](../../docs/development/workflow.md#choose-verification-for-the-change)
-when changing its documentation or contracts.
+Managed working folders and candidate verification remain independent resource contracts.
+[Capability-host](../capability-host/README.md) and the
+[managed adapter](../../adapters/managed-linux/README.md) enforce their lifetime and protection rules.
+See [ADR 0053](../../docs/decisions/0053-artifact-contracts-without-local-value-workspaces.md) for the
+removal boundary and [verification policy](../../docs/development/workflow.md#choose-verification-for-the-change)
+for checks when changing this package.

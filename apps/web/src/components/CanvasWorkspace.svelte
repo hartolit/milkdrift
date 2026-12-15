@@ -4,7 +4,7 @@
   import { addCanvasTask, addSource, assertCapacity, assertEditable, authoring, cacheTask, capabilityKey, changeCount, chooseCapability, connectBinding, copy, freezeCanvas, hasChanges, inputSlots, projectGraph, removeConnection, reviseTask, sourceBinding, stageChange, synchronizeDependencies, updateDefinition, updateInstructions, updateSource, type CanvasState, type CanvasTask, type GraphEdge } from '../lib/canvas';
   import { DaemonClient, DaemonError } from '../lib/transport';
   import { captureTextRequest } from '../lib/task-input';
-  import { executionLanes, readableReason, saveBlob, stateLabel, timeLabel } from '../lib/presentation';
+  import { executionLanes, readableReason, resultPreview, saveBlob, stateLabel, timeLabel } from '../lib/presentation';
   import WorkflowCanvas from './WorkflowCanvas.svelte';
   import TaskPermissions from './TaskPermissions.svelte';
   import '../canvas.css';
@@ -35,11 +35,36 @@
   let redirectChoices = $state<string[]>([]);
   let correctionOpen = $state(false);
   let resultOpen = $state(false);
+  const onlyTask = $derived(workflow?.task_count === 1 && workflow.tasks.length === 1 && !workflow.next_task_cursor ? workflow.tasks[0] : undefined);
+  const canReadOnlyResult = $derived(!!onlyTask?.has_result && !canvas.details.find((task) => task.id === onlyTask?.id)?.result_restricted);
+  const result = $derived(selectedTask?.result ? resultPreview(selectedTask.result) : null);
+  const reading = $derived(resultOpen && !!result && !draftTask && !connection && !edge);
+  const composing = $derived(canvas.target.kind === 'new' && canvas.tasks.length === 1 && !!draftTask && !connection && !edge);
+  const expanded = $derived(canvas.inspector && (composing || reading));
+  const followUpOutput = $derived.by(() => {
+    if (selectedTask?.state !== 'completed' || !selectedTask.result || selectedTask.result_restricted) return;
+    const outputs = selectedTask.result.outputs;
+    if (outputs.final_text?.available && outputs.final_text.media_type === 'text/plain') return 'final_text';
+    const names = Object.keys(outputs);
+    if (names.length === 1 && outputs[names[0]].available && outputs[names[0]].media_type?.startsWith('text/')) return names[0];
+  });
+  const models = $derived(session.capabilities.filter((capability) => {
+    const choice = authoring(session, capability);
+    return choice?.category === 'model' && choice.allows_additional_inputs && !choice.inputs.length;
+  }));
+  const previousModel = $derived(models.find((model) => selectedTask?.frozen
+    && capabilityKey(model) === capabilityKey(selectedTask.definition.capability)
+    && selectedTask.frozen.capability_generation === authoring(session, model)?.generation));
+  const canAddInput = $derived(!!draftTask && !!contract && (contract.allows_additional_inputs
+    || contract.inputs.some((slot) => !(slot.name in draftTask!.definition.inputs))));
+  const hasDestination = $derived(graph.nodes.some((node) => node.kind === 'task' && node.id !== canvas.selected &&
+    (node.draft || workflow?.tasks.some((task) => task.id === node.id && task.state === 'queued' && task.started_at === null))));
   let loading = $state(false);
   let instructionsElement: HTMLTextAreaElement | undefined = $state();
   let attachment: HTMLInputElement;
   let attachmentTarget = '';
   let inspector: HTMLElement | undefined = $state();
+  let view: HTMLDivElement;
   let mounted = true;
   let loadGeneration = 0;
   const limitLabels: Record<keyof WorkflowLimitsDto, string> = { tasks: 'Total tasks', concurrent_tasks: 'Tasks at once', model_batches: 'Follow-up batches', rejected_responses: 'Consecutive refused proposals', corrective_failures: 'Failed corrections in a row', active_execution_ms: 'Execution time (milliseconds)', tool_calls_per_task: 'Tool calls per task' };
@@ -89,6 +114,33 @@
   }
   export function canNavigate() { return true; }
 
+  async function followUp(model: TaskCapability) {
+    const source = selectedTask, output = followUpOutput;
+    if (!source || !output || !workflow || canvas.target.kind !== 'existing') return;
+    if (!hasChanges(canvas)) canvas.target.generation = workflow.generation;
+    attempt(() => {
+      const task = addCanvasTask(canvas, session, model);
+      try {
+        connectBinding(canvas, task, { kind: 'task_output', task: source.id, output, optional: false }, session, 'context');
+      } catch (failure) {
+        canvas.tasks = canvas.tasks.filter((item) => item.id !== task.id);
+        delete canvas.positions[task.id];
+        canvas.selected = source.id;
+        throw failure;
+      }
+      resultOpen = false;
+    });
+    await tick();
+    instructionsElement?.focus();
+  }
+
+  async function openOnlyTask(id: string, ready: boolean) {
+    select(id);
+    resultOpen = ready;
+    await tick();
+    inspector?.focus();
+  }
+
   function select(id: string) {
     canvas.selected = id; canvas.inspector = true; connection = null; edge = null; correctionOpen = false; resultOpen = false; supplyText = '';
     if (workflow?.tasks.some((task) => task.id === id) && !canvas.details.some((task) => task.id === id)) {
@@ -96,7 +148,14 @@
       void client.request<TaskReadDto>(`/v1/workflows/${encodeURIComponent(snapshot.id)}/tasks/${encodeURIComponent(id)}`).then((task) => { if (mounted && !canvas.disposed) cacheTask(canvas, task); }).catch((failure) => { if (mounted && !canvas.disposed) report(failure); });
     }
   }
-  async function closeInspector() { canvas.inspector = false; connection = null; edge = null; await tick(); document.querySelector<HTMLButtonElement>(`[data-node="${CSS.escape(canvas.selected)}"] .node-content`)?.focus(); }
+  async function closeInspector() {
+    canvas.inspector = false; resultOpen = false; connection = null; edge = null;
+    await tick();
+    if (!mounted || canvas.inspector) return;
+    const node = Array.from(view.querySelectorAll<HTMLElement>('[data-node]')).find((item) => item.dataset.node === canvas.selected);
+    const button = node?.querySelector<HTMLButtonElement>('.node-content') ?? view.querySelector<HTMLButtonElement>('button[aria-pressed=true]');
+    button?.focus();
+  }
 
   function sourcePorts(id: string) {
     const draft = canvas.tasks.find((task) => task.id === id);
@@ -367,12 +426,26 @@
 <svelte:window onkeydown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented && event.target instanceof Node && inspector?.contains(event.target) && !(event.target instanceof HTMLSelectElement)) { event.preventDefault(); void closeInspector(); } }} />
 
 <section class="canvas-workspace" aria-label="Workflow workspace">
-  <header class="canvas-toolbar"><div class="canvas-title"><p class="eyebrow">{canvas.target.kind === 'new' ? 'Unsaved workflow' : session.daemon_name}</p><h1>{workflow?.title ?? (canvas.title || 'New workflow')}</h1></div><div class="canvas-toolbar-actions"><button class="quiet" onclick={() => { canvas.selected = 'workflow'; canvas.inspector = true; connection = null; edge = null; }}>Workflow</button><button class="primary" data-add-task onclick={addTask} disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload}>+ Add task</button><button onclick={() => addText()} disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload}>+ Text</button><button onclick={() => attachFile()} disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload}>Attach file</button></div></header>
+  <header class="canvas-toolbar">
+    <div class="canvas-title"><p class="eyebrow">{canvas.target.kind === 'new' ? 'Unsaved workflow' : session.daemon_name}</p><h1>{workflow?.title ?? (canvas.title || 'New workflow')}</h1></div>
+    <div class="canvas-toolbar-actions">
+      <button class="quiet" onclick={() => select('workflow')}>Workflow</button>
+      <button data-add-task onclick={addTask} disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload}>+ Add task</button>
+      {#if !expanded}
+        <button onclick={() => addText()} disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload}>+ Text</button>
+        <button onclick={() => attachFile()} disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload}>+ File</button>
+      {/if}
+    </div>
+  </header>
   <input bind:this={attachment} class="visually-hidden" tabindex="-1" aria-label="Attach text file" type="file" accept="text/*,.md,.toml,.json,.csv,.rs,.txt" onchange={(event) => { const file = event.currentTarget.files?.[0]; if (file) void captureFile(file, attachmentTarget); event.currentTarget.value = ''; }} />
   <div class="canvas-body" class:inspector-visible={canvas.inspector}>
     {#if canvas.inspector}
-      <aside class="canvas-inspector" aria-label="Selected item" bind:this={inspector}>
-        <div class="inspector-top"><span class="eyebrow">{connection ? 'Connect' : edge ? 'Connection' : draftTask ? 'Unsaved task' : selectedTask ? 'Task' : selectedSource || selectedNode?.kind === 'source' ? 'Input' : 'Workflow'}</span><button class="quiet" aria-label="Close details" onclick={closeInspector}>×</button></div>
+      <aside class="canvas-inspector" class:expanded class:composing aria-label="Selected item" tabindex="-1" bind:this={inspector}>
+        <div class="inspector-top">
+          <span class="eyebrow">{connection ? 'Connect' : edge ? 'Connection' : composing ? 'First task' : draftTask ? 'Unsaved task' : reading ? 'Result' : selectedTask ? 'Task' : selectedSource || selectedNode?.kind === 'source' ? 'Input' : 'Workflow'}</span>
+          {#if expanded}<button class="quiet" onclick={closeInspector}>Show {canvas.presentation}</button>
+          {:else}<button class="quiet" aria-label="Close details" onclick={closeInspector}>×</button>{/if}
+        </div>
         {#if connection}
           <h2>{connection.order ? 'Run after…' : 'Connect to…'}</h2><p class="field-hint">From {taskLabel(connection.source)}</p>
           <label>Destination task<select value={connection.target} onchange={(event) => chooseDestination(event.currentTarget.value)}><option value="">Choose a task</option>{#each graph.nodes.filter((node) => node.kind === 'task' && node.id !== connection!.source) as node (node.id)}<option value={node.id}>{taskLabel(node.id)}</option>{/each}</select></label>
@@ -390,27 +463,88 @@
         {:else if draftTask}
           <form onsubmit={(event) => { event.preventDefault(); void submit(); }}>
             <fieldset disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload}>
-              <label class="canvas-task-title">Task title<input value={draftTask.definition.title} placeholder="New task" maxlength="256" oninput={(event) => attempt(() => { updateDefinition(canvas, draftTask!, { ...draftTask!.definition, title: event.currentTarget.value }); draftTask!.titleEdited = true; })} /></label>
               <label>What should this task do?<textarea bind:this={instructionsElement} value={draftTask.definition.instructions} required maxlength="16384" rows="5" placeholder="Describe the work and what a useful result looks like." oninput={(event) => attempt(() => updateInstructions(canvas, draftTask!, event.currentTarget.value))}></textarea></label>
               <label class="model-assignment">Model or agent<select value={capabilityKey(draftTask.definition.capability)} onchange={(event) => attempt(() => { chooseCapability(draftTask!, session, event.currentTarget.value); pruneUnusedResults(draftTask!); oncapabilitychoice(draftTask!.definition.capability); })} required><option value="">Choose who does this task</option>{#each session.capabilities as capability (capabilityKey(capability))}<option value={capabilityKey(capability)}>{capabilityLabel(capability)}</option>{/each}</select></label>
-              <button type="button" class="text-action" onclick={onmodels}>+ Add model or agent</button>
-              {#if !session.capabilities.length}<p class="notice warning">Connect a model or agent before starting this task.</p>{:else if !contract && draftTask.definition.capability.id}<p class="notice warning">This selection’s input contract is unavailable. Refresh Models & agents; the draft is retained.</p>{/if}
-              <div class="input-actions"><button type="button" onclick={() => addText(draftTask!.id)}>+ Add input</button><button type="button" class="quiet" onclick={() => attachFile(draftTask!.id)}>Attach file</button></div>
+              <button type="button" class="text-action" onclick={onmodels}>View models & agents</button>
+              {#if !session.capabilities.length}<p class="notice warning">This account has no available model or agent. Open the daemon setup instructions in Models & agents.</p>{:else if !contract && draftTask.definition.capability.id}<p class="notice warning">This selection’s input contract is unavailable. Refresh Models & agents; the draft is retained.</p>{/if}
+              {#if contract}
+                {#each contract.inputs.filter((slot) => slot.required && !(slot.name in draftTask!.definition.inputs)) as slot (slot.name)}
+                  <p class="field-hint">Required input · {slot.label}</p>
+                {/each}
+                {#if canAddInput}
+                  <div class="input-actions"><button type="button" onclick={() => addText(draftTask!.id)}>+ Add input</button><button type="button" class="quiet" onclick={() => attachFile(draftTask!.id)}>Attach file</button></div>
+                {/if}
+              {:else if !draftTask.definition.capability.id && session.capabilities.length}
+                <p class="field-hint">Choose a model or agent to see which inputs it accepts.</p>
+              {/if}
               {#if selectedEdges.length}<ul class="inspector-connections">{#each selectedEdges as input (input.id)}<li><button type="button" onclick={() => inspectEdge(input)}>{graph.nodes.find((node) => node.id === input.source)?.label}<small>{input.label}</small></button></li>{/each}</ul>{/if}
-              <details><summary>More actions</summary><button type="button" onclick={() => addText(draftTask!.id, true)}>Wait for a required input</button><label>Run after<select value="" onchange={(event) => { if (event.currentTarget.value) attempt(() => { draftTask!.explicitDependencies = [...new Set([...draftTask!.explicitDependencies, event.currentTarget.value])]; synchronizeDependencies(draftTask!); }); }}><option value="">Choose a prerequisite task</option>{#each graph.nodes.filter((node) => node.kind === 'task' && node.id !== draftTask!.id) as node (node.id)}<option value={node.id}>{taskLabel(node.id)}</option>{/each}</select></label><label class="checkbox-label"><input type="checkbox" bind:checked={draftTask.definition.required} /> This task must succeed for the workflow to finish</label></details>
+              <details>
+                <summary>More actions</summary>
+                <label class="canvas-task-title">Task title<input value={draftTask.definition.title} placeholder="Suggested from your instructions" maxlength="256" oninput={(event) => attempt(() => { updateDefinition(canvas, draftTask!, { ...draftTask!.definition, title: event.currentTarget.value }); draftTask!.titleEdited = true; })} /></label>
+                {#if canAddInput}
+                  <button type="button" onclick={() => addText(draftTask!.id, true)}>Wait for a required input</button>
+                {/if}
+                {#if graph.nodes.some((node) => node.kind === 'task' && node.id !== draftTask!.id)}
+                  <label>Run after<select value="" onchange={(event) => { if (event.currentTarget.value) attempt(() => { draftTask!.explicitDependencies = [...new Set([...draftTask!.explicitDependencies, event.currentTarget.value])]; synchronizeDependencies(draftTask!); }); }}><option value="">Choose a prerequisite task</option>{#each graph.nodes.filter((node) => node.kind === 'task' && node.id !== draftTask!.id) as node (node.id)}<option value={node.id}>{taskLabel(node.id)}</option>{/each}</select></label>
+                {/if}
+                <label class="checkbox-label"><input type="checkbox" bind:checked={draftTask.definition.required} /> This task must succeed for the workflow to finish</label>
+              </details>
               {#if contract?.category === 'model'}<TaskPermissions definition={draftTask.definition} {session} onchange={(definition) => attempt(() => updateDefinition(canvas, draftTask!, definition))} onerror={(message) => canvas.error = message} />{/if}
               {#if draftTask.definition.corrective_of}<p class="field-hint">Corrects {taskLabel(draftTask.definition.corrective_of)}. The original result remains in history.</p>{/if}
             </fieldset>
-            <div class="inspector-footer"><button class="primary" disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload || canvas.conflict}>{submitLabel}</button><button class="quiet" type="button" onclick={() => discardTask(draftTask!)} disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload}>Discard {draftTask.version === null ? 'task' : 'edit'}</button></div>
+            {#if !composing || canvas.sources.length}
+              <div class="inspector-footer"><button class="quiet" type="button" onclick={() => discardTask(draftTask!)} disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload}>Discard {draftTask.version === null ? 'task' : 'edit'}</button></div>
+            {/if}
           </form>
         {:else if selectedTask}
-          <h2>{selectedTask.definition.title}</h2><span class="badge {selectedTask.state}">{stateLabel(selectedTask)}</span>
-          <p class="assigned-model">{authoring(session, selectedTask.definition.capability)?.label ?? selectedTask.definition.capability.id}</p>
+          {#if !reading || workflow?.title !== selectedTask.definition.title}<h2>{selectedTask.definition.title}</h2>{/if}
+          <div class="task-summary"><span class="badge {selectedTask.state}">{stateLabel(selectedTask)}</span>
+            <span class="assigned-model">{authoring(session, selectedTask.definition.capability)?.label ?? selectedTask.definition.capability.id}</span>
+          </div>
           {#if selectedTask.reason}<p class="notice {selectedTask.state === 'failed' ? 'error' : 'warning'}">{readableReason(selectedTask.reason)}</p>{/if}
           {#if selectedTask.stop_requested && selectedTask.state !== 'stopped'}<p class="field-hint">Stop requested. The daemon has not reported that this task stopped.</p>{/if}
-          <p class="task-instructions">{selectedTask.definition.instructions.slice(0, 700)}</p>
-          {#if selectedTask.definition.instructions.length > 700}<details><summary>All instructions</summary><pre>{selectedTask.definition.instructions}</pre></details>{/if}
-          {#if selectedTask.result}<h3>Result</h3><p class="result-preview">{selectedTask.result.text.slice(0, 600) || 'No displayable text was retained.'}</p><div class="input-actions"><button onclick={() => resultOpen = !resultOpen}>{resultOpen ? 'Hide result' : 'Read result'}</button><button onclick={() => beginConnection(selectedTask!.id)}>Use result</button></div>{#if resultOpen}<pre class="result-content" data-testid="result-output">{selectedTask.result.text}</pre>{#if selectedTask.result.text_truncated}<p class="field-hint">This is a bounded preview.</p>{/if}<button onclick={() => downloadResult(selectedTask!)}>Download result</button>{/if}
+          {#if !reading}
+            <p class="task-instructions">{selectedTask.definition.instructions.slice(0, 700)}</p>
+            {#if selectedTask.definition.instructions.length > 700}<details><summary>All instructions</summary><pre>{selectedTask.definition.instructions}</pre></details>{/if}
+          {/if}
+          {#if selectedTask.result && result}
+            <div class="input-actions">
+              <button onclick={() => { resultOpen = !resultOpen; if (inspector) inspector.scrollTop = 0; }}>{resultOpen ? 'Hide result' : 'Read result'}</button>
+              {#if reading && !selectedTask.result.text_unavailable}<button onclick={() => downloadResult(selectedTask!)}>Download result</button>{/if}
+              {#if hasDestination}<button onclick={() => beginConnection(selectedTask!.id)}>Use result</button>{/if}
+            </div>
+            {#if selectedTask.result.text_unavailable}
+              <p class="notice warning">This result contains bytes that cannot be displayed as text.</p>
+            {:else if !result.text}
+              <p class="field-hint">No displayable text was retained.</p>
+            {:else if reading}
+              <pre class="result-content" data-testid="result-output">{result.text}</pre>
+              {#if result.truncated}<p class="notice">Preview only. Download the result to read the remaining text.</p>{/if}
+            {:else}
+              <p class="result-preview">{result.text.slice(0, 180)}{result.text.length > 180 || result.truncated ? '…' : ''}</p>
+            {/if}
+            {#if reading}
+              {#if followUpOutput && models.length}
+                <div class="follow-up">
+                  <p>Use {followUpOutput === 'final_text' ? 'the answer' : followUpOutput.replaceAll('_', ' ')} as input to a new task.</p>
+                  {#if previousModel}
+                    <button class="primary" onclick={() => followUp(previousModel!)}>Follow up</button>
+                  {:else}
+                    <label>Follow up with<select value="" onchange={(event) => {
+                      const choice = models.find((model) => capabilityKey(model) === event.currentTarget.value);
+                      if (choice) void followUp(choice);
+                    }}><option value="">Choose a model</option>{#each models as model (capabilityKey(model))}<option value={capabilityKey(model)}>{capabilityLabel(model)}</option>{/each}</select></label>
+                  {/if}
+                </div>
+              {/if}
+              <details><summary>Instructions</summary><p class="task-instructions">{selectedTask.definition.instructions}</p></details>
+              {#if result.evidence || selectedTask.result.text_truncated && !result.truncated}
+                <details><summary>Response details</summary>
+                  {#if result.evidence}<pre>{result.evidence}</pre>{/if}
+                  {#if selectedTask.result.text_truncated}<p class="field-hint">Download the result for all response details.</p>{/if}
+                </details>
+              {/if}
+            {/if}
           {:else if selectedTask.result_restricted}<p class="notice warning">This connection cannot read the retained result.</p>{:else}<p class="field-hint">No result has been retained yet.</p>{/if}
           {#if selectedEdges.length}<h3>Inputs & prerequisites</h3><ul class="inspector-connections">{#each selectedEdges as input (input.id)}<li><button onclick={() => inspectEdge(input)}>{graph.nodes.find((node) => node.id === input.source)?.label}<small>{input.label}</small></button></li>{/each}</ul>{/if}
           <div class="inspector-actions">{#if selectedTask.state === 'queued' && selectedTask.started_at === null}<button onclick={() => attempt(() => editable(selectedTask!.id))}>Edit task</button><button class="danger" onclick={() => stage({ kind: 'remove', task: selectedTask!.id, expected_version: selectedTask!.version })}>Remove unstarted task</button>{/if}{#if ['queued', 'running', 'uncertain'].includes(selectedTask.state)}<button class="danger" disabled={selectedTask.stop_requested} onclick={() => stage({ kind: 'stop', task: selectedTask!.id })}>Request stop</button>{/if}<button onclick={() => createCorrection(selectedTask!)}>Create correction</button>{#if ['failed', 'stopped'].includes(selectedTask.state)}<button onclick={() => { correctionOpen = !correctionOpen; correction = ''; redirectChoices = []; }}>Use correction for future work</button>{/if}</div>
@@ -446,7 +580,7 @@
         {:else}<p class="field-hint">{loading ? 'Loading task details…' : 'Select a card on the canvas.'}</p>{/if}
       </aside>
     {/if}
-    <div class="canvas-view">
+    <div class="canvas-view" bind:this={view} inert={expanded}>
       <div class="canvas-view-tabs" aria-label="Task presentation"><button aria-pressed={canvas.presentation === 'canvas'} onclick={() => canvas.presentation = 'canvas'}>Canvas</button><button aria-pressed={canvas.presentation === 'list'} onclick={() => canvas.presentation = 'list'}>List</button><button aria-pressed={canvas.presentation === 'timeline'} onclick={() => canvas.presentation = 'timeline'}>Timeline</button></div>
       {#if canvas.presentation === 'canvas'}<WorkflowCanvas {canvas} nodes={graph.nodes} edges={graph.edges} onselect={select} onconnect={beginConnection} ondropfile={(file, target) => captureFile(file, target)} onedge={inspectEdge} />
       {:else if canvas.presentation === 'list'}<div class="canvas-list" role="region" aria-label="Tasks and inputs">{#each graph.nodes as node (node.id)}<article><button class="list-node" aria-pressed={canvas.selected === node.id} onclick={() => select(node.id)}><strong>{node.label}</strong><span class="badge {node.state}">{node.draft ? 'Unsaved' : node.state}</span><p>{node.detail}</p></button>{#if node.kind !== 'boundary'}<button class="quiet" onclick={() => beginConnection(node.id)}>Connect to…</button>{/if}</article>{/each}<h2>Connections</h2>{#each graph.edges as item (item.id)}<button onclick={() => inspectEdge(item)}>{taskLabel(item.source)} → {taskLabel(item.target)} · {item.label}</button>{/each}</div>
@@ -457,8 +591,23 @@
     </div>
   </div>
   <footer class="canvas-status">
-    <div aria-live="polite">{#if canvas.notice}<span>{canvas.notice}</span>{:else if workflow}<span class="status-dot" aria-hidden="true"></span><span>{workflow.state} · {workflow.task_count} tasks</span>{:else}<span>Unsaved · Nothing runs until you start the workflow</span>{/if}</div>
-    {#if hasChanges(canvas) && !canvas.pending}<div class="drawing-actions"><span>{changeCount(canvas)} unsaved {changeCount(canvas) === 1 ? 'change' : 'changes'}</span><button class="quiet" disabled={canvas.busy || !!canvas.pendingUpload} onclick={ondiscard}>Discard drawing</button><button class="primary" disabled={canvas.busy || canvas.conflict || !!canvas.pendingUpload || !changeCount(canvas)} onclick={() => submit()}>{canvas.busy ? 'Submitting…' : submitLabel}</button></div>{/if}
+    <div aria-live="polite">
+      {#if canvas.notice}<span>{canvas.notice}</span>
+      {:else if workflow}
+        <span class="status-dot" aria-hidden="true"></span>
+        <span>{workflow.state} · {workflow.task_count} {workflow.task_count === 1 ? 'task' : 'tasks'}{#if workflow.wait_question} · {workflow.wait_question}{:else if onlyTask?.reason} · {readableReason(onlyTask.reason)}{/if}</span>
+      {:else}<span>Unsaved · Nothing runs until you start the workflow</span>{/if}
+    </div>
+    {#if onlyTask && !canvas.inspector && !hasChanges(canvas)}
+      <button class:primary={canReadOnlyResult} onclick={() => openOnlyTask(onlyTask!.id, canReadOnlyResult)}>{canReadOnlyResult ? 'Read result' : 'View task'}</button>
+    {/if}
+    {#if hasChanges(canvas) && !canvas.pending}
+      <div class="drawing-actions">
+        {#if !composing}<span>{changeCount(canvas)} unsaved {changeCount(canvas) === 1 ? 'change' : 'changes'}</span>{/if}
+        <button class="quiet" disabled={canvas.busy || !!canvas.pendingUpload} onclick={ondiscard}>{composing ? 'Discard draft' : 'Discard drawing'}</button>
+        <button class="primary" disabled={canvas.busy || canvas.conflict || !!canvas.pendingUpload || !changeCount(canvas)} onclick={() => submit()}>{canvas.busy ? 'Submitting…' : submitLabel}</button>
+      </div>
+    {/if}
   </footer>
   {#if canvas.changes.length}<details class="drawing-review"><summary>Changes to apply ({changeCount(canvas)})</summary><ul>{#each canvas.tasks as task (task.id)}<li>{task.version === null ? 'Add' : 'Edit'} {task.definition.title || 'New task'} · {Object.keys(task.definition.inputs).length} inputs</li>{/each}{#each canvas.changes as change, index (index)}<li>{change.kind === 'bind_input' ? 'Supply input for future tasks' : change.kind === 'adopt_correction' ? `Use ${taskLabel(change.correction)} for ${taskLabel(change.task)}` : change.kind.replaceAll('_', ' ')}{'task' in change && change.kind !== 'adopt_correction' ? `: ${taskLabel(change.task)}` : ''}<button class="quiet" disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} onclick={() => canvas.changes = canvas.changes.filter((_, at) => at !== index)}>Undo</button></li>{/each}</ul></details>{/if}
   {#if canvas.error}<p class="notice error canvas-message" role="alert">{canvas.error}</p>{/if}

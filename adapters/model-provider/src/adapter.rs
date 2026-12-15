@@ -136,6 +136,54 @@ pub struct ModelEndpointAdapter {
     authority_requirements: CapabilityExecutionRequirements,
 }
 
+impl EndpointProfile {
+    /// Resource claims used both to configure a grant and to check it at invocation.
+    ///
+    /// # Errors
+    /// Refuses unrepresentable destinations, quotas, or monetary bounds.
+    pub fn execution_requirements(&self) -> Result<CapabilityExecutionRequirements, AdapterError> {
+        let endpoint = self
+            .endpoint_url()
+            .map_err(|error| AdapterError::rejected(error.to_string()))?;
+        let destination = network_destination(&endpoint)?;
+        let network_profile = NetworkProfileRef::new(self.identity().as_str().to_owned())
+            .map_err(|error| AdapterError::rejected(error.to_string()))?;
+        let limits = self.limits();
+        let artifact_bytes = limits
+            .max_response_bytes
+            .checked_mul(8)
+            .ok_or_else(|| AdapterError::rejected("model artifact byte ceiling overflows"))?;
+        let required_secrets = match self.auth() {
+            AuthMode::NoAuth => BTreeSet::new(),
+            AuthMode::Bearer { secret } | AuthMode::AnthropicApiKey { secret } => {
+                BTreeSet::from([secret.clone()])
+            }
+        };
+        Ok(CapabilityExecutionRequirements {
+            network_profiles: BTreeSet::from([network_profile]),
+            network_destinations: BTreeSet::from([destination]),
+            secrets: required_secrets,
+            budget: AuthorityBudget {
+                cost_minor: self
+                    .authority_cost_minor()
+                    .map_err(AdapterError::rejected)?,
+                duration_ms: Some(limits.request_timeout_ms),
+                invocations: Some(1),
+                artifact_bytes: Some(artifact_bytes),
+                units: Some(match self.token_limits() {
+                    crate::ModelTokenLimits::ByteBpe {
+                        maximum_output_tokens,
+                        ..
+                    } => *maximum_output_tokens,
+                    crate::ModelTokenLimits::Unknown => MAX_MODEL_OUTPUT_UNITS,
+                }),
+                concurrency: Some(1),
+            },
+            ..CapabilityExecutionRequirements::default()
+        })
+    }
+}
+
 impl ModelEndpointAdapter {
     /// Largest request this profile can enforce, used to reserve a complete host-owned tool loop.
     ///
@@ -160,45 +208,7 @@ impl ModelEndpointAdapter {
     ) -> Result<Self, AdapterError> {
         let client =
             http::client(&profile).map_err(|error| AdapterError::rejected(error.to_string()))?;
-        let endpoint = profile
-            .endpoint_url()
-            .map_err(|error| AdapterError::rejected(error.to_string()))?;
-        let destination = network_destination(&endpoint)?;
-        let network_profile = NetworkProfileRef::new(profile.identity().as_str().to_owned())
-            .map_err(|error| AdapterError::rejected(error.to_string()))?;
-        let limits = profile.limits();
-        let artifact_bytes = limits
-            .max_response_bytes
-            .checked_mul(8)
-            .ok_or_else(|| AdapterError::rejected("model artifact byte ceiling overflows"))?;
-        let required_secrets = match profile.auth() {
-            AuthMode::NoAuth => BTreeSet::new(),
-            AuthMode::Bearer { secret } | AuthMode::AnthropicApiKey { secret } => {
-                BTreeSet::from([secret.clone()])
-            }
-        };
-        let authority_requirements = CapabilityExecutionRequirements {
-            network_profiles: BTreeSet::from([network_profile]),
-            network_destinations: BTreeSet::from([destination]),
-            secrets: required_secrets,
-            budget: AuthorityBudget {
-                cost_minor: profile
-                    .authority_cost_minor()
-                    .map_err(AdapterError::rejected)?,
-                duration_ms: Some(limits.request_timeout_ms),
-                invocations: Some(1),
-                artifact_bytes: Some(artifact_bytes),
-                units: Some(match profile.token_limits() {
-                    crate::ModelTokenLimits::ByteBpe {
-                        maximum_output_tokens,
-                        ..
-                    } => *maximum_output_tokens,
-                    crate::ModelTokenLimits::Unknown => MAX_MODEL_OUTPUT_UNITS,
-                }),
-                concurrency: Some(1),
-            },
-            ..CapabilityExecutionRequirements::default()
-        };
+        let authority_requirements = profile.execution_requirements()?;
         Ok(Self {
             capability,
             profile,
@@ -529,11 +539,6 @@ impl ModelEndpointAdapter {
                     reference.media_type().unwrap_or("application/octet-stream")
                 }
                 InvocationValueReference::Inline { .. } => "application/json",
-                InvocationValueReference::WorkspaceValue { .. } => {
-                    return Err(AdapterError::rejected(
-                        "task inputs cannot read mutable workspace values",
-                    ));
-                }
             };
             let label = serde_json::to_string(&json!({"input":input.name(),"source":input.value(),"content_digest":ContentDigest::for_bytes(&bytes)}))
                 .map_err(|_| AdapterError::rejected("input provenance encoding failed"))?;
@@ -581,11 +586,6 @@ impl ModelEndpointAdapter {
                     .map_err(|_| AdapterError::rejected("model task artifact is unavailable"))?;
                 materialization.record(bytes.len())?;
                 bytes
-            }
-            InvocationValueReference::WorkspaceValue { .. } => {
-                return Err(AdapterError::rejected(
-                    "model task must be an inline or immutable artifact document",
-                ));
             }
         };
         ModelTaskRequestDocument::from_json(&bytes)

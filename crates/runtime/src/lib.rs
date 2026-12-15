@@ -13,6 +13,9 @@ mod tasks;
 
 use executor::MAX_REPORTS_PER_DISPATCH;
 
+/// Output allowance requested from the selected model by an ordinary workflow task.
+pub const TASK_MODEL_OUTPUT_UNITS: u64 = 4096;
+
 #[cfg(any(test, feature = "test-support"))]
 pub use boundary::ManualClock;
 pub use boundary::{BoundaryClock, IdGenerator, SequentialIdGenerator, SystemBoundaryClock};

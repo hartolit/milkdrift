@@ -7,7 +7,7 @@ configured paths. It is not a sandbox.
 
 For a configured coding agent, the browser's task inspector calls this choice **Model or agent**.
 **Models & agents** lists the processes the current account can select and links this setup from
-**Add model or agent**. Installation and profile configuration happen on the daemon computer;
+**Daemon setup instructions**. Installation and profile configuration happen on the daemon computer;
 the browser does not download an agent or choose an arbitrary executable. Once configured, the
 connection is shared by permitted clients rather than installed separately in each browser.
 

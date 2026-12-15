@@ -233,9 +233,6 @@ impl AdapterExecutionContext {
                 .map_err(|error| crate::InvocationDataError::Rejected(error.to_string()))?,
         };
         let budget = milkdrift_workspace::WorkspaceBudget::new(
-            0,
-            0,
-            0,
             u64::from(limits.observations),
             remaining,
             remaining,

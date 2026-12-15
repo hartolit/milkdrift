@@ -189,9 +189,6 @@ fn publish_artifact(
         RunId::new(name)?,
         metadata,
         WorkspaceBudget::new(
-            0,
-            0,
-            0,
             1,
             (bytes.len() as u64).max(64),
             (bytes.len() as u64).max(64),

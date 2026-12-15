@@ -1,15 +1,35 @@
 # Milkdrift
 
-Milkdrift lets people and agents work through a durable daemon-owned task collection. Submit a brief
-and captured files, run a configured model or trusted process, inspect its result, and reconnect
-later from another client. Future work can change without changing the facts recorded at start.
-Models and tools run outside the core.
+Milkdrift keeps a workflow running on a daemon when you close your browser or terminal. Give a
+configured model or trusted process a brief and any files it needs. Come back from another client
+to read the answer, use it in another task or change work that has yet to start. People and agents
+use the same commands and permissions. Models and tools run outside the core.
 
 The current slice includes a standalone Svelte client, CLI and public task API. Independent execution
 hosts and managed-resource protections remain available. See [status](docs/product/status.md) for
-what is implemented and [roadmap](docs/product/roadmap.md) for the finite remaining assignments.
+what is implemented and [roadmap](docs/product/roadmap.md) for the reassessment boundary after the
+implementation sprint's abandonment.
 
-## Fresh-directory quick start
+## Run your first task
+
+On the daemon computer, use the [first model setup](docs/guides/local-model-endpoint.md#set-up-the-first-daemon)
+to turn a reviewed endpoint profile into a configuration. Start the daemon and connect with its
+address and your credential. In the browser, choose **New workflow**, write the instructions and
+press **Start workflow**. When the task finishes, choose **Read result**. **Follow up** opens a
+new draft that uses the answer as input.
+
+An agent or a person at a terminal can use the same daemon. With one available model, try
+the following command from a Rust project.
+
+```sh
+milkdrift --json workflow start 'Summarize this project manifest' --text-file Cargo.toml
+```
+
+The receipt identifies the workflow and task. Use `milkdrift workflow result WORKFLOW_ID` to read
+the answer after the task finishes. The [CLI guide](apps/cli/README.md#from-an-instruction-to-a-result)
+shows how to continue from the answer, find work again or recover a submission.
+
+## Try the controlled fixture
 
 Build the actual executables and the Rust connected-task harness:
 

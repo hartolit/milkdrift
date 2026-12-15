@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, fmt, str::FromStr};
 use milkdrift_capability::{InvocationId, PeerId};
 use serde::{Deserialize, Serialize, Serializer};
 
-use crate::{ArtifactId, CausalId, RunId, ValueKey, WorkspaceError, WorkspaceValueReference};
+use crate::{ArtifactId, CausalId, RunId, ScopeId, ValueKey, ValueVersion, WorkspaceError};
 
 const BLAKE3_DIGEST_BYTES: usize = 32;
 const BLAKE3_HEX_BYTES: usize = BLAKE3_DIGEST_BYTES * 2;
@@ -409,6 +409,77 @@ pub enum ArtifactRetention {
     Indefinite,
 }
 
+/// Exact scope identity retained in an authenticated foreign causal assertion.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScopeReference {
+    run: RunId,
+    scope: ScopeId,
+}
+
+impl ScopeReference {
+    /// Constructs a scope reference from already validated identities.
+    #[must_use]
+    pub const fn new(run: RunId, scope: ScopeId) -> Self {
+        Self { run, scope }
+    }
+
+    /// Returns the owning run.
+    #[must_use]
+    pub const fn run(&self) -> &RunId {
+        &self.run
+    }
+
+    /// Returns the scope identity within the run.
+    #[must_use]
+    pub const fn scope(&self) -> &ScopeId {
+        &self.scope
+    }
+}
+
+/// Identifies a value asserted by a foreign host in retained artifact provenance.
+///
+/// This is an evidence coordinate, not a local value store or executable task input.
+/// Import preserves the exact scope, key and version under its authenticated peer claim;
+/// local artifact publication refuses it as a locally established fact.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceValueReference {
+    scope: ScopeReference,
+    key: ValueKey,
+    version: ValueVersion,
+}
+
+impl WorkspaceValueReference {
+    /// Constructs an exact value reference.
+    #[must_use]
+    pub const fn new(scope: ScopeReference, key: ValueKey, version: ValueVersion) -> Self {
+        Self {
+            scope,
+            key,
+            version,
+        }
+    }
+
+    /// Returns the owning scope.
+    #[must_use]
+    pub const fn scope(&self) -> &ScopeReference {
+        &self.scope
+    }
+
+    /// Returns the scope-local value key.
+    #[must_use]
+    pub const fn key(&self) -> &ValueKey {
+        &self.key
+    }
+
+    /// Returns the exact immutable version.
+    #[must_use]
+    pub const fn version(&self) -> ValueVersion {
+        self.version
+    }
+}
+
 /// Exact input or producer fact in an artifact's causal history.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case", tag = "type", deny_unknown_fields)]
@@ -429,14 +500,14 @@ pub enum CausalReference {
         /// Caller-scoped immutable upload identity.
         upload: CausalId,
     },
-    /// One named input pinned when a run was created.
+    /// A foreign host's retained assertion about a named run input.
     RunInput {
         /// Owning run.
         run: RunId,
         /// Stable input key.
         key: ValueKey,
     },
-    /// One exact immutable workspace value.
+    /// A foreign host's retained assertion about an exact value version.
     WorkspaceValue {
         /// Exact scope, key, and version.
         reference: WorkspaceValueReference,

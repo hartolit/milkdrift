@@ -1,4 +1,19 @@
-import type { TaskReadDto, TaskSummaryDto } from './protocol.generated';
+import type { TaskReadDto, TaskResultDto, TaskSummaryDto } from './protocol.generated';
+
+/** The daemon puts final_text first. Its size is in UTF-8 bytes, not JS characters. */
+export function resultPreview(result: TaskResultDto) {
+  const answer = result.outputs.final_text;
+  const combined = { text: result.text, truncated: result.text_truncated, evidence: '' };
+  if (!answer?.available || answer.media_type !== 'text/plain' || answer.bytes <= 0) return combined;
+  const bytes = new TextEncoder().encode(result.text);
+  if (answer.bytes > bytes.length || (answer.bytes < bytes.length && bytes[answer.bytes] !== 10)) return combined;
+  const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+  return {
+    text: decoder.decode(bytes.subarray(0, answer.bytes)),
+    truncated: false,
+    evidence: decoder.decode(bytes.subarray(answer.bytes + 1)),
+  };
+}
 
 /** Generated input identities belong in diagnostics, not the ordinary waiting message. */
 export function readableReason(reason: string | null): string | null {

@@ -155,9 +155,8 @@ pub(super) fn register_configured(
             .map_err(|error| error.to_string())?;
     }
     for configured in &config.model_profiles {
-        let bytes = fs::read(&configured.profile)
-            .map_err(|error| format!("model profile read failed: {:?}", error.kind()))?;
-        let profile = EndpointProfile::from_json(&bytes).map_err(|error| error.to_string())?;
+        let profile =
+            EndpointProfile::load(&configured.profile).map_err(|error| error.to_string())?;
         let capability = CapabilityId::new(configured.capability_id.clone())
             .map_err(|error| error.to_string())?;
         let descriptor = descriptor_for_profile(capability.clone(), &profile)

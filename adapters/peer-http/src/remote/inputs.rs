@@ -25,16 +25,6 @@ impl RemoteCapabilityAdapter {
             .iter()
             .filter_map(|input| input.value().artifact())
             .collect::<Vec<_>>();
-        if invocation.request().inputs().iter().any(|input| {
-            matches!(
-                input.value(),
-                milkdrift_capability::InvocationValueReference::WorkspaceValue { .. }
-            )
-        }) {
-            return Err(AdapterError::rejected(
-                "remote execution requires explicit inline or artifact inputs; workspace values must be selected into portable inputs by the origin",
-            ));
-        }
         let mut total = 0_u64;
         for reference in &references {
             let size = reference

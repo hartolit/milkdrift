@@ -436,6 +436,14 @@ fn every_maintained_example_has_a_production_reader() -> TestResult {
                 // a local string assertion cannot qualify its build or ignore-file semantics.
                 std::str::from_utf8(&bytes)?;
             }
+            "managed-linux/slotbook-brief.md" => {
+                // The Rust initializer embeds these exact bytes as the worker's coding-task input.
+                assert!(!std::str::from_utf8(&bytes)?.trim().is_empty());
+            }
+            "managed-linux/initialize-slotbook.rs" => {
+                // Cargo's initialize-slotbook example compiles this source and exercises its I/O.
+                std::str::from_utf8(&bytes)?;
+            }
             "operator/README.md" | "external-evidence/README.md" | "managed-linux/README.md" => {}
             _ => {
                 return Err(

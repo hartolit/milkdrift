@@ -9,17 +9,19 @@ what belongs here; [the office procedure](../README.md) handles sprint coordinat
 
 | Topic | State | Next action | Assignment | Last evaluated |
 | --- | --- | --- | --- | --- |
-| [Remedial purpose and preserved value](discussions/vision/remedial-purpose.md) | open | Product account selected in vision/ADR 0051; retain prior disagreement through implementation review. | [Prepared sprint, unassigned](../daemon-workflows-implementation/README.md) | 2026-10-12 |
-| [Reuse, service calls and placement](discussions/product-model/reuse-service-and-placement.md) | open | Local activation-time templates and remote tools selected; execute 04/05 only when assigned. | [Prepared sprint, unassigned](../daemon-workflows-implementation/README.md) | 2026-10-12 |
-| [Authoring and control](discussions/product-model/authoring-and-control.md) | open | Shared task batches, readiness and bounded correction selected; implement 01/03 when assigned. | [Prepared sprint, unassigned](../daemon-workflows-implementation/README.md) | 2026-10-12 |
-| [Independent owners and browser route](discussions/architecture/owners-and-browser.md) | open | One owner, exact-origin browser access and directional saved host connections selected in 01/05. | [Prepared sprint, unassigned](../daemon-workflows-implementation/README.md) | 2026-10-12 |
-| [Executable notation](discussions/implementation/executable-notation.md) | open | One ordinary task dependency representation replaces NP4; no separate notation investigation is required. | [Prepared sprint, unassigned](../daemon-workflows-implementation/README.md) | 2026-10-12 |
-| [Production frontend](discussions/implementation/production-frontend.md) | open | Standalone production Svelte first slice selected; actual user reviews in 02/06 remain required. | [Prepared sprint, unassigned](../daemon-workflows-implementation/README.md) | 2026-10-12 |
+| [Remedial purpose and preserved value](discussions/vision/remedial-purpose.md) | open | Establish the useful outcome and compare a smaller product before selecting more mechanisms. | Unassigned | 2026-11-17 |
+| [Reuse, service calls and placement](discussions/product-model/reuse-service-and-placement.md) | open | Reassess whether reuse and remote administration justify their cost; prior unimplemented designs are candidates. | Unassigned | 2026-11-17 |
+| [Authoring and control](discussions/product-model/authoring-and-control.md) | open | Compare the retained task path with a simpler complete interaction on actual useful work. | Unassigned | 2026-11-17 |
+| [Independent owners and browser route](discussions/architecture/owners-and-browser.md) | open | Trace which boundaries the selected use needs and where ownership or translation can be simplified. | Unassigned | 2026-11-17 |
+| [Executable notation](discussions/implementation/executable-notation.md) | open | Ask what work needs to be expressed before choosing any representation changes. | Unassigned | 2026-11-17 |
+| [Production frontend](discussions/implementation/production-frontend.md) | open | Reassess the complete user journey; focused canvas checks have not established user acceptance. | Unassigned | 2026-11-17 |
 | [Managed Linux hardware qualification](issues/managed-linux-hardware-qualification.md) | parked | Revisit when an owned Vulkan or active-inference recovery claim is needed, with an approved image, device permissions and a bounded pressure/interruption plan. CPU lifecycle and orderly idle reboot are qualified. | Unassigned | 2026-09-27 |
 | [Configurable generation and thinking policy](discussions/model-generation-policy.md) | open | Establish a workflow need and reliable mapping for thinking controls beyond supported effort and total-output bounds; retain the current design unless that evidence justifies expansion. | Unassigned | 2026-09-16 |
 | [External model configuration provenance](issues/external-model-configuration-provenance.md) | open | Distinguish pre-run inspected defaults from per-request effective settings; scope a controlled thinking comparison only if its claim requires one. | Unassigned | 2026-09-16 |
 
 This overview alone owns planning state, next actions, assignment links, and last-evaluation dates.
+The November 17 entries reflect the user's sprint abandonment and reopened review boundary, not a
+new technical validation of the earlier proposals. Their dated reasoning remains historical evidence.
 Topic files hold evidence, current technical assessment, and dated contributions. Keep execution
 progress in the assigned sprint/task rather than duplicating it here. The coordinator owns shared
 overview edits when several contributors work at once.

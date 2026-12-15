@@ -90,7 +90,7 @@ fn publish(
         ArtifactPublicationId::new(format!("publish:{identity}"))?,
         run,
         metadata.clone(),
-        WorkspaceBudget::new(0, 0, 0, 16, 2_097_152, 16_777_216)?,
+        WorkspaceBudget::new(16, 2_097_152, 16_777_216)?,
         usage,
     )?;
     store.begin_publication(&publication)?;

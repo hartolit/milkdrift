@@ -9,7 +9,7 @@ afterEach(cleanup);
 
 function mount(session: TaskSessionDto = fixture.value) {
   const client = new DaemonClient('http://127.0.0.1:10001', 'test-credential');
-  const onrefresh = vi.fn(async () => {});
+  const onrefresh = vi.fn(async () => true);
   const onerror = vi.fn();
   const onback = vi.fn();
   return { client, onrefresh, onerror, onback, view: render(ModelsAgents, { session, client, onrefresh, onerror, onback }) };
@@ -26,11 +26,10 @@ it('shows the configured model label and explains where task assignment lives', 
 it('makes setup truthful without submitting configuration or losing the return action', async () => {
   const { client, onback } = mount({ ...fixture.value, capabilities: [], authoring: [] });
   const request = vi.spyOn(client, 'request');
-  await fireEvent.click(screen.getByRole('button', { name: 'Add model or agent' }));
-  expect(screen.getByText(/installation is an operator step/)).toBeTruthy();
-  expect(screen.getByRole('link', { name: /Open model setup guide/ }).getAttribute('href')).toContain('/docs/guides/local-model-endpoint.md');
-  await fireEvent.click(screen.getByRole('button', { name: 'Command-line agent or tool' }));
-  expect(screen.getByRole('link', { name: /Open process setup guide/ }).getAttribute('href')).toContain('/docs/guides/local-process.md');
+  expect(screen.getByText('Daemon setup instructions').closest('details')?.open).toBe(true);
+  expect(screen.getByText(/This account has no available models or agents/)).toBeTruthy();
+  expect(screen.getByRole('link', { name: /Model setup guide/ }).getAttribute('href')).toContain('/docs/guides/local-model-endpoint.md');
+  expect(screen.getByRole('link', { name: /Process setup guide/ }).getAttribute('href')).toContain('/docs/guides/local-process.md');
   expect(request).not.toHaveBeenCalled();
   await fireEvent.click(screen.getByRole('button', { name: 'Back to canvas' }));
   expect(onback).toHaveBeenCalledOnce();

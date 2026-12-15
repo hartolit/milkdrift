@@ -100,8 +100,7 @@ fn parse(
     };
     let value = match input(name)?.value() {
         InvocationValueReference::Inline { value } => value.value().clone(),
-        InvocationValueReference::Artifact { .. }
-        | InvocationValueReference::WorkspaceValue { .. } => {
+        InvocationValueReference::Artifact { .. } => {
             let context = invocation.context().ok_or_else(|| {
                 AdapterError::rejected(
                     "referenced managed target/request requires authorized execution context",

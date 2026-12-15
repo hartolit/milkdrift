@@ -37,6 +37,8 @@ impl Cli {
         use crate::{ArtifactCommand, CapabilityCommand, DaemonCommand, PeerCommand};
         match &self.command {
             TopCommand::Workflow(args) => match args.command {
+                crate::workflow_args::WorkflowCommand::Start { .. } => "workflow.start",
+                crate::workflow_args::WorkflowCommand::FollowUp { .. } => "workflow.follow-up",
                 crate::workflow_args::WorkflowCommand::List { .. } => "workflow.list",
                 crate::workflow_args::WorkflowCommand::Show { .. } => "workflow.show",
                 crate::workflow_args::WorkflowCommand::Create { .. } => "workflow.create",

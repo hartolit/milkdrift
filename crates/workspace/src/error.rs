@@ -17,10 +17,7 @@ pub enum WorkspaceError {
     /// A media type was empty, oversized, or syntactically unsafe.
     #[error("invalid artifact media type: {0}")]
     InvalidMediaType(String),
-    /// A scope or scope lineage violated structured parent semantics.
-    #[error("invalid workspace scope: {0}")]
-    InvalidScope(String),
-    /// A value reference, origin, or version transition was inconsistent.
+    /// A retained foreign value version was invalid.
     #[error("invalid workspace value: {0}")]
     InvalidValue(String),
     /// Artifact metadata or provenance was inconsistent or exceeded its bounds.
@@ -42,7 +39,4 @@ pub enum WorkspaceError {
     /// Integer accounting overflowed rather than being allowed to wrap.
     #[error("workspace accounting overflow for {0}")]
     AccountingOverflow(&'static str),
-    /// JSON serialization failed while measuring a bounded inline value.
-    #[error("cannot measure bounded workspace value: {0}")]
-    Json(#[from] serde_json::Error),
 }

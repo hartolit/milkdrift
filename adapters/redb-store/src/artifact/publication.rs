@@ -11,7 +11,7 @@ use super::{
 };
 use super::{
     accounting::{
-        commit_artifact_metadata, usage_covers, validate_artifact_state,
+        commit_artifact_metadata, validate_artifact_state,
         validated_owner_artifact_reference_in_transaction,
     },
     cleanup::{
@@ -82,7 +82,7 @@ impl ArtifactStore for RedbStore {
                         &record.owner,
                         &record.budget,
                     )?;
-                    if !usage_covers(actual, record.resulting_usage) {
+                    if !actual.covers(record.resulting_usage) {
                         return Err(error::corruption(
                             "committed publication is beyond current workspace usage",
                         ));
@@ -399,7 +399,7 @@ impl ArtifactStore for RedbStore {
                 &record.owner,
                 &record.budget,
             )?;
-            if !usage_covers(actual, record.resulting_usage) {
+            if !actual.covers(record.resulting_usage) {
                 return Err(error::corruption(
                     "committed publication is beyond current workspace usage",
                 ));
@@ -610,7 +610,7 @@ impl ArtifactStore for RedbStore {
             PublicationState::Writable | PublicationState::Released
         ) && actual != expected_usage)
             || (matches!(record.state, PublicationState::Committed { .. })
-                && !usage_covers(actual, expected_usage))
+                && !actual.covers(expected_usage))
         {
             return Err(error::corruption(
                 "artifact publication disagrees with workspace usage",

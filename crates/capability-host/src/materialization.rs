@@ -325,7 +325,6 @@ impl StoreInvocationDataAccess {
                 let source = inline_cause(input.name(), &bytes)?;
                 Ok((bytes, source))
             }
-            InvocationValueReference::WorkspaceValue { .. } => Err(InvocationDataError::Rejected("retired workspace-value inputs are unsupported; supply captured bytes or an immutable artifact".to_owned())),
             InvocationValueReference::Artifact { reference } => {
                 let durable = durable_artifact_reference(reference)?;
                 let bytes = self.read_artifact(context, durable.clone(), limits)?;
@@ -888,15 +887,6 @@ fn publication_causes(
     }
     for input in request.inputs() {
         let cause = match input.value() {
-            InvocationValueReference::WorkspaceValue { identity, .. } => {
-                let reference = serde_json::from_str(identity).map_err(|_error| {
-                    InvocationDataError::Integrity(format!(
-                        "workspace input '{}' is not an exact reference",
-                        input.name()
-                    ))
-                })?;
-                CausalReference::WorkspaceValue { reference }
-            }
             InvocationValueReference::Artifact { reference } => CausalReference::Artifact {
                 reference: durable_artifact_reference(reference)?,
             },
