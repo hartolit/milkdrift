@@ -11,6 +11,11 @@ checks and commits. Evidence is confined to source, history, existing checks and
 Rust observation under ignored `target/revival-20261216`. No prototype, product, tracked test,
 schema, configuration, CI, live data, paid service, deployment or publication changes.
 
+Start with the [recommendation and alternatives](decision.md). Read the
+[journeys](journeys.md) for what the person must be able to do and the [evidence](evidence.md)
+for what works and fails now. [Continuity](continuity.md) covers storage, recovery and adoption.
+[Methods and placement](use.md) covers reuse, project access and scope cuts.
+
 ## Assignments and acceptance
 
 ### P1 · What work justifies a daemon?
@@ -47,7 +52,9 @@ and [documentation](../../practices/documentation.md). Compare alternatives agai
 Trace each decision to its owner, cost, adoption and failure behavior. Challenge the shared premise
 and weakest case and reread the revision. Withhold affected work if a necessary choice stays open.
 
-**Handoff** · Awaiting the comparison.
+**Handoff** · [Decision and objections](decision.md#what-changed-under-review) resolve the
+proposed ownership, adoption and limits. Carry the mixed-run, legacy planner, late proof and
+nested entry counterexamples into the prompts. No product proposal has been accepted.
 
 ### P4 · Can someone else deliver and verify the recommendation?
 

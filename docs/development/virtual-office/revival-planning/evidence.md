@@ -84,7 +84,11 @@ The design needs to distinguish an obsolete premise, a malformed response and re
 For M, [remote execution](../../../../adapters/peer-http/src/remote.rs) selects catalog generations,
 tracks the serving operation during observation and reports uncertainty on interrupted observation.
 The [serving owner](../../../../crates/capability-host/src/serving.rs) retains its own invocation
-and cancellation facts. Recovery on the workflow daemon marks interrupted entered work uncertain.
+and cancellation facts. Its scoped lookup binds the authenticated peer and request key.
+The [client](../../../../adapters/peer-http/src/client.rs) already checks the returned digest
+after a submission failure. The request ID derives from the invocation, but the outgoing request
+also binds a deadline computed at execution. Rebuilding it with a new time can change its digest.
+Recovery on the workflow daemon marks interrupted entered work uncertain.
 The live reporter rejects changed sequence reuse and refuses new reports once a result exists,
 including an uncertain terminal result. There is no public task command to reconcile a later
 serving proof into that workflow after restart. An old timing file cannot release a claim.
