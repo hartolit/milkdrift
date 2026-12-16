@@ -30,7 +30,7 @@ The person now explicitly authorizes read-only investigation within a finite all
 a comparison of the **same accepted edit in two clients**, including a fresh and a populated store,
 and human review of any causal conclusion. No patch, restart of a live service or paid run.
 Use disposable fixtures. Compare within-clock intervals or record synchronization error. Never
-subtract unrelated machine clocks. This is the test case for the design, not an experiment report.
+subtract unrelated machine clocks. The sequence below describes expected behavior.
 
 | Event | Consequence the product must deliver |
 | --- | --- |

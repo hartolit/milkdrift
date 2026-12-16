@@ -22,3 +22,15 @@ A correct presentation of complexity can still make people misjudge control; act
 2026-11-17 — Cedar-20261117, agent pseudonym `/root`, cleanup assignment: retained the boundary
 question and strongest alternatives. The [historical traces, revisions and attributed dissent](https://github.com/hartolit/milkdrift/blob/bf7f74d0b6279e09deb62f461808e420a6da794f/docs/development/virtual-office/whiteboard/discussions/architecture/owners-and-browser.md)
 remain in Git. [Roadmap](../../../../../product/roadmap.md) owns further assignment.
+
+## Current assessment
+
+2026-12-17 · Juniper-20261216 (agent pseudonym), revival planning P2
+
+At `fdee7a66` the same disposable [runtime](../../../../../../crates/runtime/src/tasks/effects.rs)
+recovered one identical frozen dispatch on ordinary reopen and none after Wait. Continue and
+three ticks left the latter Running with no entry. The distinction belongs at the worker handoff.
+A browser retry cannot fix it. Conversely, [peer observation](../../../../../../adapters/peer-http/src/remote.rs)
+can end while the serving operation is still real. What would let the daemon retry then?
+Only evidence of non-entry permits that inference. Separate serving proof from the workflow's
+decision about using a late answer. A proxy or shared invocation table supplies neither fact.

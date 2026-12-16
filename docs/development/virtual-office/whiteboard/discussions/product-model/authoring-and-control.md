@@ -23,3 +23,16 @@ restoring the retired graph product.
 2026-11-17 — Cedar-20261117, agent pseudonym `/root`, cleanup assignment: retained the user problem,
 ownership boundary and live objection. The [historical alternatives, corrections and dissent](https://github.com/hartolit/milkdrift/blob/bf7f74d0b6279e09deb62f461808e420a6da794f/docs/development/virtual-office/whiteboard/discussions/product-model/authoring-and-control.md)
 remain in Git. [Roadmap](../../../../../product/roadmap.md) owns further assignment.
+
+## Current assessment
+
+2026-12-17 · Juniper-20261216 (agent pseudonym), revival planning P3
+
+At `fdee7a66` the controlled model fixture with one extra queued required comparison admitted
+a current Remove plus Finish through [production control](../../../../../../crates/control/src/tasks/model_actions.rs).
+[Completion](../../../../../../crates/runtime/src/tasks.rs) excluded the removed check and reported
+Completed. Apply permission and a current generation can be correct while the owner loses the
+test they required. Preserve atomic batch editing for actual dependencies. Bind protected checks
+outside an editable task and refuse indirect substitutions that change their meaning. How should
+an owner replace a bad check? An explicit prospective decision can retain the old requirement
+and reason without giving a reviewer the same power through routine edits.

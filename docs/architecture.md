@@ -76,7 +76,8 @@ missing evidence. Saved method expansion is not implemented.
 An opted-in model task's accepted response output and pending admission are one durable transition.
 Control reads the immutable structured batch after successful settlement and uses the same checked
 future-edit transaction as a person. That transaction also records the source link, alias map and
-receipt. Recovery processes pending records before new scheduler polling. Edits and starts change
+receipt. Each maintenance pass tries a bounded page of pending admissions before polling workers.
+An error is logged and polling can still proceed. Edits and starts change
 the authoring generation; the source's progress reports do not. Conflicts retain the response and
 require a refreshed proposal. Explicitly permitted feedback is ordinary work under the same account;
 denied authority waits for a person. Required-success and settled-outcome inputs remain separate,

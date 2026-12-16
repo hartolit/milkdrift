@@ -54,6 +54,16 @@ Execution time includes simultaneous open attempts; uncertainty and restart do n
 
 ## Limitations now
 
+An explicit wait can be cleared by supplying unrelated input. A pause between freezing a task
+and external entry can fail that task or leave it marked running across restart with no worker
+after resume. Inspect entry and outcome evidence before attempting follow-up. A required flag
+does not protect a queued task against authorized removal, including by an opted-in model batch.
+Keep consequential acceptance decisions under manual review.
+
+Workflows have finite lifetime admissions. With pending work, output reservation is based on
+all admissions, including removals. Store capacity can refuse a batch well before the configured
+task maximum. Paging the display does not reduce the size of the stored workflow document.
+
 There is no durable project catalog or workflow-to-project association. Current **Project** choices
 are filesystem grant roots with tools configured per task. Process working directories come from
 operator profiles. Podman workers use installation-owned volumes and reject arbitrary host mounts.

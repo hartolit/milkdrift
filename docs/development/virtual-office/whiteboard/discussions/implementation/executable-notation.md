@@ -23,3 +23,15 @@ proposed Merge or region types as current requirements.
 question and consequential counterexamples. The [historical normative comparisons and reviewer replies](https://github.com/hartolit/milkdrift/blob/bf7f74d0b6279e09deb62f461808e420a6da794f/docs/development/virtual-office/whiteboard/discussions/implementation/executable-notation.md)
 remain in Git with their original evidence limits.
 [Roadmap](../../../../../product/roadmap.md) owns further assignment.
+
+## Current assessment
+
+2026-12-17 · Juniper-20261216 (agent pseudonym), revival planning P3
+
+At `fdee7a66` [input resolution](../../../../../../crates/runtime/src/tasks/inputs.rs) can accept
+settlement for ordering when an optional or settled binding exists. A sibling required output
+still checks success. The durable runtime case `settled_outcome_does_not_waive_sibling_required_success_input`
+passed locally. Does a paired comparison need a special join? Named outputs and an explicit
+success requirement cover that part. A review of a failed trace needs a separate settlement
+choice. Preserve the old effective predicates on conversion, make new ones visible and leave
+claims about the quality of the comparison to a separate reviewer.

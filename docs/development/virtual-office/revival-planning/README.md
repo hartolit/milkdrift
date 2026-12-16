@@ -33,7 +33,10 @@ the production owners and tests. Compare the project branch at the three request
 Check admission, pause, recovery, conflicts, uncertainty and history cost. Stop at a source-backed
 gap or verified path for each case. Separate measurements, inferences and remaining unknowns.
 
-**Handoff** · Investigation in progress.
+**Handoff** · [Trace and measurements](evidence.md) cover both cases and all three branch
+commits. The pause, approval and storage probes changed the recommendation. The 75 focused
+tests passed. The connected fixture failed to construct its Windows grant. Carry that refusal
+and the missing two-client attribution into verification.
 
 ### P3 · What should change together?
 
