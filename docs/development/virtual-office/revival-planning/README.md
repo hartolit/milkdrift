@@ -15,6 +15,7 @@ Start with the [recommendation and alternatives](decision.md). Read the
 [journeys](journeys.md) for what the person must be able to do and the [evidence](evidence.md)
 for what works and fails now. [Continuity](continuity.md) covers storage, recovery and adoption.
 [Methods and placement](use.md) covers reuse, project access and scope cuts.
+The [implementation packet](../revival-implementation/README.md) is prepared for separate review.
 
 ## Assignments and acceptance
 
@@ -27,7 +28,7 @@ after a contested result. Stop if the direction, protected outcome or value over
 cannot be made concrete.
 
 **Handoff** · The redirect and late result distinguish doing more work from having better evidence.
-Use the journey outcomes as P2's oracle. Actual demand and ease of use remain untested.
+P2 used these expected outcomes. Actual demand and ease of use remain untested.
 
 ### P2 · Which existing guarantees survive interruption and growth?
 
@@ -53,8 +54,9 @@ Trace each decision to its owner, cost, adoption and failure behavior. Challenge
 and weakest case and reread the revision. Withhold affected work if a necessary choice stays open.
 
 **Handoff** · [Decision and objections](decision.md#what-changed-under-review) resolve the
-proposed ownership, adoption and limits. Carry the mixed-run, legacy planner, late proof and
-nested entry counterexamples into the prompts. No product proposal has been accepted.
+proposed ownership, adoption and limits. Kite reread the revised decisions and affected prompts.
+The migration prompt now explicitly holds all old planner replies through enrollment.
+The case for a smaller finite investigation remains open to the owner.
 
 ### P4 · Can someone else deliver and verify the recommendation?
 
@@ -64,7 +66,13 @@ Use P3 and the [verification policy](../../workflow.md#choose-verification-for-t
 Require usable checkpoints, an assignments-only reconstruction, a named final gate and human
 review. Check claims, Markdown, links, contracts and diff. Stop with the packet unassigned.
 
-**Handoff** · Awaiting the proposal.
+**Handoff** · Nila Quay (fresh agent pseudonym) reconstructed the redirect, paused restart,
+correction, late proof and approval from the ten prompts after repository orientation, without
+the synthesis. A reread confirmed the fixes to baseline ownership, local versus remote recovery,
+the two assessment runs and responsibility for pairing evidence. The
+[final prompt](../revival-implementation/10-acceptance.md) owns integrated acceptance. The
+documentation contracts passed all eight cases. The next decision is the owner's review of
+[cost and scope](decision.md#what-changed-under-review). Implementation remains unassigned.
 
 ## Review boundary
 

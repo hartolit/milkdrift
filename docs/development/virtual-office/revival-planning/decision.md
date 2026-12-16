@@ -53,9 +53,14 @@ returning owner to attest to the exact comparison under a separate, nondelegated
 Exclude model proposals and delegated credentials. Record the actor and evidence versions.
 [Authority](../../../operations/authority.md) identifies an actor, with operator responsibility
 for credential custody. It cannot prove a particular person was at the screen. No second human
-is required. A model's text
-asserting “both passed” supplies no observation. Generic work can instead require a retained
-result and an explicit human judgment without a custom verifier. In either case fail closed
+is required. A model's text asserting “both passed” supplies no observation.
+The approved Rust comparison tool validates the pairing and clock rules. It produces a verdict
+bound to the actual trace inputs, with the missing or mismatched fields identified. The daemon
+requires the exact verifier generation, frozen evidence references, successful verdict and
+current attestation over the same evidence. It rejects missing or substituted proof. Keep
+timing-specific interpretation out of the scheduler. The person judges any causal conclusion.
+Generic work can instead require a retained result and an explicit human judgment without
+a custom verifier. In either case fail closed
 on a missing source or verifier. A new direction carries outstanding checks forward. Changing
 one requires a separately scoped, explicit owner amendment showing the loss and reason. Retain
 the earlier disposition as superseded and revalidate dependent work. Never relabel it passed.

@@ -20,6 +20,8 @@ The [roadmap](../../product/roadmap.md) owns reassessment and further authorizat
 
 ## Prepared assignments
 
+[Revival implementation](revival-implementation/README.md) · **Unassigned · requires explicit authorization**
+
 The abandoned sprint's remaining prompts are withdrawn.
 
 ## Preserved history
