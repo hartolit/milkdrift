@@ -1,8 +1,8 @@
 # Roadmap
 
 The daemon-workflows implementation sprint is **abandoned at the user's request on November 17,
-2026**. Keep the implemented changes. Its remaining assignments and execution order are withdrawn;
-there is no active successor sprint. The later [first-workflow assignment](../development/virtual-office/handoff.md)
+2026**. Keep the implemented changes. Its remaining assignments and execution order are withdrawn.
+The later [first-workflow assignment](../development/virtual-office/handoff.md)
 covers connection, a first useful result and continuing from that answer in the same workflow.
 The earlier remedial program is also superseded. Their committed records remain in Git, linked from the
 [virtual office](../development/virtual-office/README.md).
@@ -37,8 +37,9 @@ The next review needs to resolve these questions in order:
    earlier focused passes do not supply that acceptance.
 
 The [whiteboard](../development/virtual-office/whiteboard/README.md) retains the relevant questions
-and prior disagreements. Preparing or executing a successor sprint requires a new explicit
-assignment. Cleanup of the retained implementation does not start a successor product sprint or
+and prior disagreements. The user authorized [revival planning](../development/virtual-office/README.md#current-sprints)
+and preparation of a separate implementation sprint for review. Implementation requires a new
+explicit assignment. Cleanup of the retained implementation does not start a successor product sprint or
 authorize unrelated features, deployment, spending or data reset. Its executed checks belong in
 [verification evidence](../development/verification-evidence.md).
 

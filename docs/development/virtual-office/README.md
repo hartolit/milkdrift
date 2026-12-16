@@ -11,15 +11,16 @@ The [first-workflow handoff](handoff.md) carries the current polishing assignmen
 
 ## Current sprints
 
-None. The user abandoned the daemon-workflows implementation sprint on November 17, 2026, retaining
+[Revival planning](revival-planning/README.md) covers product and architecture review only.
+
+The user abandoned the daemon-workflows implementation sprint on November 17, 2026, retaining
 its implemented changes. Its unfinished review, project/environment work, methods, connection
 administration, retention and integrated verification are recorded in [status](../../product/status.md).
 The [roadmap](../../product/roadmap.md) owns reassessment and further authorization.
 
 ## Prepared assignments
 
-None. The abandoned sprint's remaining prompts are withdrawn. Closing it does not start a successor.
-Unresolved questions remain on the whiteboard without an implementation assignment.
+The abandoned sprint's remaining prompts are withdrawn.
 
 ## Preserved history
 

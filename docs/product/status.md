@@ -2,7 +2,8 @@
 
 Milkdrift has a durable daemon-owned task workflow exposed through the CLI, public JSON requests
 and a standalone Svelte client. The implementation sprint has been abandoned; its code is retained.
-No successor product sprint is active. [Roadmap](roadmap.md) owns the reassessment boundary.
+Only [planning](../development/virtual-office/README.md#current-sprints) is active.
+[Roadmap](roadmap.md) owns the reassessment boundary.
 User acceptance and a deployed end-to-end operator journey remain open.
 
 ## Implemented now
