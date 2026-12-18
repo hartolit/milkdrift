@@ -34,14 +34,16 @@ pub trait NativePathClaimStore: Send + Sync {
     /// Accept exact replay or insert the complete set, refusing conflicting roots atomically.
     ///
     /// # Errors
-    /// Refuses changed replay, overlapping writers, exhausted capacity and storage failures.
+    /// Returns [`PersistenceError::NativePathContention`] for overlap with an existing
+    /// reader or writer. Changed replay, exhausted capacity and storage failures are separate.
     fn claim_native_paths(&self, claim: &NativePathClaim) -> Result<(), PersistenceError>;
     /// Return the claim used to recheck physical identities before entry or after restart.
     ///
     /// # Errors
     /// Returns storage failures or malformed identities.
     fn native_path_claim(&self, owner: &str) -> Result<Option<NativePathClaim>, PersistenceError>;
-    /// Release only after the owning runtime durably settles or authorizes reconciliation.
+    /// Release after the owner durably settles, authorizes reconciliation, or proves exclusive
+    /// non-entry and drops prepared resources before deferring the same accepted start.
     /// This trusted internal operation is not exposed as an ordinary client deletion.
     ///
     /// # Errors

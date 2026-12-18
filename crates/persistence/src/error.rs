@@ -31,6 +31,10 @@ pub enum StorageFailureClass {
 /// explains how to recover a result when an error may have arrived after commit.
 #[derive(Debug, Error)]
 pub enum PersistenceError {
+    /// An existing reader or writer prevented the entire native claim from being accepted.
+    /// The caller can retry the same unentered start once the current owner releases its roots.
+    #[error("native project paths are in use")]
+    NativePathContention,
     /// Another accepted rename changed the daemon's name.
     #[error("daemon name generation conflict: expected {expected}, actual {actual}")]
     DaemonGenerationConflict {
