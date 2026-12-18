@@ -1,8 +1,8 @@
 # From a brief to a follow-up
 
-Keep this file current across chats. Start with the [repository instructions](../../../AGENTS.md)
-and their reading order. [Status](../../product/status.md) owns current capabilities and limits.
-The [roadmap](../../product/roadmap.md) scopes this work separately from the abandoned sprint.
+Preserved from December 15, 2026. The [roadmap](../../product/roadmap.md) and
+[active assignments](revival-implementation/README.md) supersede the earlier work order below.
+[Status](../../product/status.md) owns current capabilities and limits.
 
 ## What changed in the plan on December 15
 
@@ -17,7 +17,7 @@ task uses the original answer and that the operator can still inspect the eviden
 for work where the relationships matter. A separate chat engine or another configuration wizard
 would introduce a second way to control the same tasks.
 
-## Changes in this checkout
+## Changes in the December 15 checkout
 
 Work is on `main`, based on `bf7f74d0`, on top of extensive uncommitted cleanup that predates
 this assignment. Review those changes separately when preparing commits. No live service or
@@ -43,29 +43,20 @@ existing store was migrated.
 The dependency audit also required lockfile updates. The versions and evidence live in
 [verification evidence](../verification-evidence.md#first-workflow-and-result).
 
-## Where to continue
+## Open observations at that handoff
 
-Measure the time from submitting an edit to seeing the accepted work before adding more controls.
+The next suggested measurement was the time from submitting an edit to seeing the accepted work.
 The connected browser's two-client stale-edit case took 40.7 seconds end to end on one passing
 run. That includes setup and several actions. An earlier run timed out waiting for the accepted
 task to appear. Compare a fresh daemon with one that has history, and separate daemon read time
 from the browser's stream refreshes. Start at `observe`, `refreshObserved` and `readSelection`
 in [App.svelte](../../../apps/web/src/App.svelte). The cause is still open.
 
-1. Try a real brief twice with an operator-qualified provider. Record the first point where a
-   person or agent has to look up a setting, copy an ID, or ask what can proceed. The setup path
-   still assumes someone knows how to review a profile and its limits. Controlled tests cannot
-   answer whether a new operator can do that successfully.
-2. Try a demanding variation with a successful answer, a failed producer, a blocked consumer and
-   a human decision. Reconnect from a second client. Evaluate whether the next action and its
-   consequences are apparent before adding more controls. Multi-task work still opens on the graph.
-3. Use those observations to choose the next small assignment. If it is repeated setup, investigate
-   the existing-daemon path. If it is repeated work, identify the smallest useful saved method
-   from two real runs. Cross-machine placement, projects and defaults still need separate decisions.
-   Preserve provider independence and the existing daemon protections.
+Operator setup, reconnecting to a blocked task, project access and reuse were still open.
+The original suggested experiments are retained at `fdee7a66:docs/development/virtual-office/handoff.md`.
 
 ## Verification
 
 Use [verification evidence](../verification-evidence.md#first-workflow-and-result) for the local
 Linux checks, test reports and limits. Real-user acceptance, model quality and a deployed
-multi-computer journey remain open. Update this handoff when the next decision changes.
+multi-computer journey remained open at this handoff.

@@ -7,7 +7,8 @@ The [whiteboard](whiteboard/README.md) retains broader issues and discussions ac
 [Practices](../practices/README.md) provide the development guidance selected for each assignment.
 [AGENTS.md](../../../AGENTS.md) identifies the owners of lasting product facts and decisions.
 
-The [first-workflow handoff](handoff.md) carries the current polishing assignment between chats.
+The [first-workflow handoff](handoff.md) preserves earlier observations. The active sprint
+owns follow-up work.
 
 ## Current sprints
 
