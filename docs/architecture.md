@@ -6,9 +6,9 @@ permit a task to start, records that start, and delegates external work to a con
 Closing a client changes neither the accepted work nor its recorded outcome.
 
 [Vision](product/vision.md) owns product intent. [ADR 0051](decisions/0051-daemon-task-workflows.md)
-records the task-workflow decision and unimplemented designs now subject to reassessment.
-[Status](product/status.md) identifies implemented behavior and gaps; [roadmap](product/roadmap.md)
-owns future work after the sprint's abandonment. The ordinary graph, revision,
+records the original task-workflow decision. [ADR 0054](decisions/0054-continuous-workflows.md)
+owns the accepted evolution. [Status](product/status.md) distinguishes working behavior and
+gaps. [Roadmap](product/roadmap.md) owns implementation order. The ordinary graph, revision,
 proposal, controller and published-workflow engines have been retired. Existing stores are not
 converted into task workflows. Their readers remain in the preservation checkpoints.
 
@@ -52,6 +52,14 @@ do not schedule continuation, and views do not own durable facts. Rust owns back
 fixtures and evidence orchestration. Svelte uses TypeScript generated from the public Rust DTOs.
 
 ## Definitions and prospective control
+
+For ongoing work, runtime owns direction versions, protected requirements, outstanding triggers,
+accepted assessments and cumulative accounts on the same workflow. Control checks the proposed
+changes under current authority. The model chooses how to proceed. Projects and methods have
+separate guarded records under the daemon owner. The workflow retains its actual selections
+and copies. The store indexes active work and retains evidence under separate limits. This is
+the target in [0054](decisions/0054-continuous-workflows.md). The following describes the
+current task path during adoption.
 
 Missing required supplied inputs keep tasks queued. Task-output bindings require either a declared
 producer output or an actual retained named result, with publication and access checks for the latter.

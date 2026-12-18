@@ -1,6 +1,6 @@
 # 09 · Use a project in a qualified Podman worker
 
-**Proposed owner** · Managed Linux maintainer after [08](08-method.md), with an explicitly
+**Owner** · Managed Linux maintainer after [08](08-method.md), with an explicitly
 available disposable Linux host, rootless Podman and approved local image. Missing access
 keeps this qualification open.
 

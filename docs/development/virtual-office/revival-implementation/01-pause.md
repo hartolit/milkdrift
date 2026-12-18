@@ -1,7 +1,7 @@
 # 01 · Make a pause survive until the person resumes
 
-**Proposed owner** · Runtime and capability-host maintainer. Requires explicit assignment,
-a reviewed baseline and the preserved first-workflow and branch evidence.
+**Owner** · Runtime and capability-host maintainer. Use the reviewed baseline and
+the preserved first-workflow and branch evidence.
 
 Use the [packet rules](README.md#rules-for-each-prompt), [implementation](../../practices/implementation.md),
 [documentation](../../practices/documentation.md) and [cohesive review](../../practices/cohesive-review.md).

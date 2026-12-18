@@ -7,8 +7,7 @@ use the same commands and permissions. Models and tools run outside the core.
 
 The current slice includes a standalone Svelte client, CLI and public task API. Independent execution
 hosts and managed-resource protections remain available. See [status](docs/product/status.md) for
-what is implemented and [roadmap](docs/product/roadmap.md) for the reassessment boundary after the
-implementation sprint's abandonment.
+what is implemented and [roadmap](docs/product/roadmap.md) for ongoing work.
 
 ## Run your first task
 

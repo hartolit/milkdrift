@@ -11,6 +11,18 @@ physical-host containment.
 Raw logs, API inventories, timings and private fixture state belong under ignored `target/` or in
 CI artifacts. Preserve source identity, commands, environment, executed cases, failures and limits.
 
+## Baseline before continuous workflows
+
+On Windows with Rust 1.95.0 at `fdee7a66`, disposable runtime and redb cases reproduced
+three failures. Binding unrelated text cleared Wait. A paused dispatch failed without entering.
+Reopening a paused frozen start stranded it after Continue. Ordinary reopen entered once with
+the identical dispatch. Exact creation replay and changed-request conflict survived both reopens.
+An opt-in proposal could remove a required comparison and request finish. A fixed-width
+diagnostic reached 481 admissions. The next batch of 32 exceeded the default output reservation
+despite removals. The connected fixture failed to construct its Windows grant. See the controlled
+cases and limitations in `fd290c0a:docs/development/virtual-office/revival-planning/evidence.md`.
+These observations describe the earlier revision only.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.

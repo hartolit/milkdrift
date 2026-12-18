@@ -1,6 +1,6 @@
 # 10 · Own integrated acceptance and the full verification gate
 
-**Proposed owner** · Integration and evidence maintainer after [09](09-podman.md) and all
+**Owner** · Integration and evidence maintainer after [09](09-podman.md) and all
 preceding checked handoffs. This is the named final prompt for the complete multi-phase sprint.
 
 Use the [packet rules](README.md#rules-for-each-prompt), [implementation](../../practices/implementation.md),

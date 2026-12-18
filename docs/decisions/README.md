@@ -72,3 +72,4 @@ Git preserves its original identity.
 | [0051 — Daemon-owned tasks and locally expanded methods](0051-daemon-task-workflows.md) | Mixed; see current owner |
 | [0052 — Complete authorized capability snapshots](0052-live-capability-snapshots.md) | Mixed; see current owner |
 | [0053 — Artifact contracts without a local workspace-value model](0053-artifact-contracts-without-local-value-workspaces.md) | Cleanup decision |
+| [0054 — Continuous work within one daemon-owned workflow](0054-continuous-workflows.md) | Accepted direction and transition |

@@ -1,6 +1,6 @@
 # 02 · Change one task without rewriting the workflow
 
-**Proposed owner** · Persistence and runtime maintainer after [01](01-pause.md). Use its
+**Owner** · Persistence and runtime maintainer after [01](01-pause.md). Use its
 frozen-start, pause and step facts as conversion inputs.
 
 Use the [packet rules](README.md#rules-for-each-prompt), [implementation](../../practices/implementation.md),

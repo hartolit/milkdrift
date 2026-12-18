@@ -1,6 +1,6 @@
 # 04 · Redirect future work and protect the required comparison
 
-**Proposed owner** · Control and authority maintainer after [03](03-continuation.md).
+**Owner** · Control and authority maintainer after [03](03-continuation.md).
 
 Use the [packet rules](README.md#rules-for-each-prompt), [implementation](../../practices/implementation.md),
 [documentation](../../practices/documentation.md) and [cohesive review](../../practices/cohesive-review.md).
@@ -14,7 +14,7 @@ admission, inputs and effects, `crates/capability-host/src/model_loop.rs`,
 
 Keep first task and ordinary follow-up simple. Move eligibility for named answer reuse into the
 daemon's scoped result projection. Replace duplicate client selectors. Add a versioned direction,
-protected checks, allowed action and effect choices, verifier and finish policy to the same workflow.
+protected checks, capability and effect boundaries, verifier and finish policy to the same workflow.
 Expose guarded enrollment, preview, steer, carry-forward, amend, attest, pause, stop and finish.
 Use separate explicit authority for steering, criterion change and approval. Keep prior grants
 unchanged. Let a solo owner attest with a nondelegated approval scope. Require explicit closure
@@ -42,7 +42,7 @@ Leave lost remote proof to 05. Accept a challenge R, redirect to client trace C
 and carry forward calibration K. Prove a hidden writer cannot follow K. Race redirect against
 freeze, step entry, approval and conflicting edits. Test Remove plus Finish with a fresh version,
 unreadable evidence, a stale preview, an input rebind and an authorized prospective amendment.
-Require two clients per fixture observing one receipt and generation with clock bounds, on
+For this investigation only, require two clients observing one receipt and generation with clock bounds, on
 fresh and populated stores. Use a configured Rust comparison tool to reject mismatched
 installation, fixture, workflow, edit, generation, missing observations or invalid clock basis.
 The daemon verifies the selected verifier generation, exact frozen trace references, positive

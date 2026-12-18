@@ -1,6 +1,6 @@
 # 06 · Let a review advance the investigation while the person is away
 
-**Proposed owner** · Task control maintainer after [05](05-effects.md).
+**Owner** · Task control maintainer after [05](05-effects.md).
 
 Use the [packet rules](README.md#rules-for-each-prompt), [implementation](../../practices/implementation.md),
 [documentation](../../practices/documentation.md) and [cohesive review](../../practices/cohesive-review.md).
@@ -14,18 +14,23 @@ Enable bounded automatic assessment only under explicit ongoing authority. On a 
 result, failure, redirect or authorized resume, persist a coalesced trigger per direction and
 check with evidence version. Allow at most one outstanding assessment per check and remember
 a newer wake. Admit ordinary review tasks through control with deterministic request identity.
-Freeze a scoped manifest containing allowed choices, current constraints, relevant claims, dissent,
+Freeze a scoped manifest containing available capabilities, current constraints, relevant claims, dissent,
 inputs and omissions. Remove first-32-history context selection. Refuse missing required context.
 Use external capabilities only. No agent or client is responsible for launching each round.
 
 Accept typed dispositions to keep the plan, investigate, repair, ask, stop or propose finish.
 A disagreement alone cannot force execution. Revalidate the daemon-derived read and write sets,
-approved operation, evidence gap, sources, current grant, step bounds, location and protected
+requested action and effects, evidence gap, sources, current grant, step bounds, location and protected
 checks. Commit decision, explanation, source link, trigger consumption, charges, aliases, batch
 and receipt together. A stale direction requires fresh assessment. Remove feedback that resurrects
 old instructions. Bound format repair to the same current basis. Preserve old pending and later
 legacy responses as reviewable suggestions. A new enrollment cannot retroactively approve them.
 Keep manual corrections and authorized future additions usable.
+
+Permit new strategies and unanticipated tasks within the current grants and budget. Test a new
+approach proposed by a model without prior enumeration, including revision and correction.
+Refuse its counterpart that crosses a permission or explicit approval boundary. Exercise an
+unrelated objective that needs neither a paired measurement nor a human verdict.
 
 Use normalized evidence and operation identities independent of aliases. Only validated new
 evidence for a missing requirement or an authorized substantive decision can advance progress.

@@ -6,16 +6,15 @@ results, permissions and changes. Models and tools perform the work outside the 
 
 This is the intended product, revised from the user's October 12 account and continuation.
 [Status](status.md) describes the existing implementation, which does not yet deliver this whole
-experience. The implementation sprint has been abandoned with its code retained.
-[Architecture](../architecture.md) explains the existing owners; [the roadmap](roadmap.md) sets the
-boundary for reassessing the product and unimplemented designs before assigning further work.
+experience. [Architecture](../architecture.md) explains the owners and
+[the roadmap](roadmap.md) sets the implementation order.
 The preceding vision remains in Git and the `milkdrift-pre-product-reset-2026-10-12` tag.
 
 ## Projects give work a persistent home
 
 People navigate **daemon → project → workflow**. A project groups related workflows around an
-ordinary folder on the owning daemon's machine. A person attaches an existing folder or creates a
-new one in a permitted location there. The daemon remembers the project's name, location and
+ordinary folder on the owning daemon's machine. A person attaches an existing permitted folder.
+Text work can start without a project. The daemon remembers the project's name, location and
 execution settings so authorized clients see the same organization. The user can continue opening
 the folder in an editor and managing its files and Git repository outside Milkdrift.
 
@@ -57,6 +56,21 @@ uncertain until evidence or authorized reconciliation resolves them.
 Useful automatic continuation needs clear limits. The workflow explains when it is complete, waiting
 for input, blocked by failure, paused by a person, or stopped by exhausted authority or budget.
 Criticism and repair can continue within the user's grants without another manual launch each round.
+
+## Delegating an objective
+
+The person can authorize ongoing work, set the outcome, protect specific requirements and
+reserve consequential decisions. Within the allowed capabilities, resources, environment and
+budget a model can develop its own approach, investigate a new explanation, create tasks, revise
+future work and correct mistakes. The owner need not enumerate possible operations in advance.
+An unexpected solution deserves the same checks as a familiar one. A reviewer can challenge the
+plan without forcing another round or changing the meaning of success.
+
+On return, a person can see what changed, why, which evidence supports or challenges it,
+what is still happening and where a decision is needed. A redirect can preserve independent
+work. An earlier result arriving late keeps its original context. Neither reconsideration nor
+advancing beyond older history replenishes spending. Repeated lack of progress leads to a
+visible wait or stop. Approval and verification requirements belong to the particular workflow.
 
 ## Methods capture reusable preferences
 

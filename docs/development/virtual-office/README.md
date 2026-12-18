@@ -11,20 +11,21 @@ The [first-workflow handoff](handoff.md) carries the current polishing assignmen
 
 ## Current sprints
 
-[Revival planning](revival-planning/README.md) covers product and architecture review only.
+[Revival implementation](revival-implementation/README.md) is assigned through 10.
 
 The user abandoned the daemon-workflows implementation sprint on November 17, 2026, retaining
 its implemented changes. Its unfinished review, project/environment work, methods, connection
 administration, retention and integrated verification are recorded in [status](../../product/status.md).
-The [roadmap](../../product/roadmap.md) owns reassessment and further authorization.
+The [roadmap](../../product/roadmap.md) owns current scope.
 
 ## Prepared assignments
 
-[Revival implementation](revival-implementation/README.md) · **Unassigned · requires explicit authorization**
-
-The abandoned sprint's remaining prompts are withdrawn.
+None.
 
 ## Preserved history
+
+The approved planning packet is preserved at `fd290c0a`. Its accepted design, with the
+owner's clarification on autonomy, is in [0054](../../decisions/0054-continuous-workflows.md).
 
 Git checkpoint `bf7f74d0b6279e09deb62f461808e420a6da794f` retains the
 [abandoned implementation packet](https://github.com/hartolit/milkdrift/tree/bf7f74d0b6279e09deb62f461808e420a6da794f/docs/development/virtual-office/daemon-workflows-implementation)

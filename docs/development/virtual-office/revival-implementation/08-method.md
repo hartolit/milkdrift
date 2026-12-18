@@ -1,6 +1,6 @@
 # 08 · Reuse the comparison with the latest authorized instructions
 
-**Proposed owner** · Blueprint and task control maintainer after [07](07-project.md).
+**Owner** · Blueprint and task control maintainer after [07](07-project.md).
 
 Use the [packet rules](README.md#rules-for-each-prompt), [implementation](../../practices/implementation.md),
 [documentation](../../practices/documentation.md) and [cohesive review](../../practices/cohesive-review.md).

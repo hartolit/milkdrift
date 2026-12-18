@@ -1,6 +1,6 @@
 # 05 · Settle a late measurement without executing it again
 
-**Proposed owner** · Capability-host and peer maintainer after [04](04-steering.md).
+**Owner** · Capability-host and peer maintainer after [04](04-steering.md).
 
 Use the [packet rules](README.md#rules-for-each-prompt), [implementation](../../practices/implementation.md),
 [documentation](../../practices/documentation.md) and [cohesive review](../../practices/cohesive-review.md).

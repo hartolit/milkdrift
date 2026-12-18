@@ -72,11 +72,10 @@ implementation evidence for current versions.
   code comments, and package READMEs; naming technical properties is not an explanation.
 - Follow the finite authorization in [the roadmap](docs/product/roadmap.md); completing a sprint
   does not authorize its successor. Keep ordinary workflow operations on the shared daemon path.
-  The daemon-task implementation and its Svelte client remain in place after the sprint's
-  abandonment. Unimplemented designs in [ADR 0051](docs/decisions/0051-daemon-task-workflows.md)
-  require reassessment and a new explicit assignment. Preserve independent host and managed-resource
-  protections; planning completion alone authorizes no production work. Inference, new provider
-  families and unrelated workflow primitives remain excluded.
+  Follow [ADR 0054](docs/decisions/0054-continuous-workflows.md) for continued work. Protect
+  explicit requirements and authorization boundaries without prescribing the agent's strategy.
+  Preserve independent host and managed-resource protections. Inference, new provider families
+  and unrelated workflow primitives remain excluded.
 - Make no support, safety, portability, or interoperability claim that tests or evidence do not
   establish.
 - Before completion, follow the [verification policy](docs/development/workflow.md#choose-verification-for-the-change).

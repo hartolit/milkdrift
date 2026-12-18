@@ -1,9 +1,7 @@
 # Status
 
 Milkdrift has a durable daemon-owned task workflow exposed through the CLI, public JSON requests
-and a standalone Svelte client. The implementation sprint has been abandoned; its code is retained.
-Only [planning](../development/virtual-office/README.md#current-sprints) is active.
-[Roadmap](roadmap.md) owns the reassessment boundary.
+and a standalone Svelte client. [Roadmap](roadmap.md) describes the authorized implementation.
 User acceptance and a deployed end-to-end operator journey remain open.
 
 ## Implemented now
@@ -68,7 +66,8 @@ There is no durable project catalog or workflow-to-project association. Current 
 are filesystem grant roots with tools configured per task. Process working directories come from
 operator profiles. Podman workers use installation-owned volumes and reject arbitrary host mounts.
 Selecting a model does not provision a project folder, toolchain or shared execution directory.
-The project/environment design in ADR 0051 remains unimplemented and needs reassessment before use.
+The [accepted project design](../decisions/0054-continuous-workflows.md#project-files-and-tools)
+remains unimplemented.
 
 The owner found earlier interactions overwhelming. Controlled fixtures exercise task submission,
 reconnect and follow-up. Whether a person can use the current setup and complete real work

@@ -4,8 +4,8 @@
 with implemented changes retained. This record explains the October design and its tradeoffs;
 it no longer supplies an implementation sequence. The task path, connection/name changes and
 canvas replacement remain implemented with focused evidence and without completed user acceptance.
-Projects, methods, connection administration, rolling retention and other unimplemented portions
-require reassessment before a new assignment. They are not mandatory additions to the retained code.
+[0054](0054-continuous-workflows.md) supersedes the earlier direction for continued work,
+method bounds, project setup, host connections, retention and adoption.
 [Vision](../product/vision.md) owns product intent, [status](../product/status.md) owns current facts,
 and [roadmap](../product/roadmap.md) owns the review and authorization boundary.
 

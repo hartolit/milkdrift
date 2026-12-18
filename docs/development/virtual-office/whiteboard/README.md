@@ -9,19 +9,17 @@ what belongs here; [the office procedure](../README.md) handles sprint coordinat
 
 | Topic | State | Next action | Assignment | Last evaluated |
 | --- | --- | --- | --- | --- |
-| [Remedial purpose and preserved value](discussions/vision/remedial-purpose.md) | assigned | Compare the value of an unattended review round with a shared issue at owner review. | [P1](../revival-planning/README.md#assignments-and-acceptance) | 2026-12-17 |
-| [Reuse, service calls and placement](discussions/product-model/reuse-service-and-placement.md) | assigned | Review current-at-use methods and optional project access against the cost of copying instructions. | [P3](../revival-planning/README.md#assignments-and-acceptance) | 2026-12-17 |
-| [Authoring and control](discussions/product-model/authoring-and-control.md) | assigned | Review protection of owner criteria and the scope of automatic repair. | [P3](../revival-planning/README.md#assignments-and-acceptance) | 2026-12-17 |
-| [Independent owners and browser route](discussions/architecture/owners-and-browser.md) | assigned | Review exact restart and external proof boundaries before accepting the recovery proposal. | [P2](../revival-planning/README.md#assignments-and-acceptance) | 2026-12-17 |
-| [Executable notation](discussions/implementation/executable-notation.md) | assigned | Review explicit dependency predicates and local expansion without a second execution language. | [P3](../revival-planning/README.md#assignments-and-acceptance) | 2026-12-17 |
-| [Production frontend](discussions/implementation/production-frontend.md) | assigned | Review the return view and require a real operator to predict the next action. | [P1](../revival-planning/README.md#assignments-and-acceptance) | 2026-12-17 |
+| [Remedial purpose and preserved value](discussions/vision/remedial-purpose.md) | assigned | Compare an unattended round with a shared issue. | [06](../revival-implementation/06-assessment.md) | 2026-12-18 |
+| [Reuse, service calls and placement](discussions/product-model/reuse-service-and-placement.md) | assigned | Check access and pinned method versions on activation. | [08](../revival-implementation/08-method.md) | 2026-12-18 |
+| [Authoring and control](discussions/product-model/authoring-and-control.md) | assigned | Test protection of owner criteria across steering and repair. | [04](../revival-implementation/04-steering.md) | 2026-12-18 |
+| [Independent owners and browser route](discussions/architecture/owners-and-browser.md) | assigned | Test late external proof across restart. | [05](../revival-implementation/05-effects.md) | 2026-12-18 |
+| [Executable notation](discussions/implementation/executable-notation.md) | assigned | Check explicit dependencies during local expansion. | [08](../revival-implementation/08-method.md) | 2026-12-18 |
+| [Production frontend](discussions/implementation/production-frontend.md) | assigned | Observe an owner returning to a first answer from another client. | [01](../revival-implementation/01-pause.md) | 2026-12-18 |
 | [Managed Linux hardware qualification](issues/managed-linux-hardware-qualification.md) | parked | Revisit when an owned Vulkan or active-inference recovery claim is needed, with an approved image, device permissions and a bounded pressure/interruption plan. CPU lifecycle and orderly idle reboot are qualified. | Unassigned | 2026-09-27 |
 | [Configurable generation and thinking policy](discussions/model-generation-policy.md) | open | Establish a workflow need and reliable mapping for thinking controls beyond supported effort and total-output bounds; retain the current design unless that evidence justifies expansion. | Unassigned | 2026-09-16 |
 | [External model configuration provenance](issues/external-model-configuration-provenance.md) | open | Distinguish pre-run inspected defaults from per-request effective settings; scope a controlled thinking comparison only if its claim requires one. | Unassigned | 2026-09-16 |
 
 This overview alone owns planning state, next actions, assignment links, and last-evaluation dates.
-The November 17 entries reflect the user's sprint abandonment and reopened review boundary, not a
-new technical validation of the earlier proposals. Their dated reasoning remains historical evidence.
 Topic files hold evidence, current technical assessment, and dated contributions. Keep execution
 progress in the assigned sprint/task rather than duplicating it here. The coordinator owns shared
 overview edits when several contributors work at once.

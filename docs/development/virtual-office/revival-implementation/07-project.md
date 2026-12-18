@@ -1,6 +1,6 @@
 # 07 · Attach an existing project without changing earlier work
 
-**Proposed owner** · Daemon and native process maintainer after [06](06-assessment.md).
+**Owner** · Daemon and native process maintainer after [06](06-assessment.md).
 
 Use the [packet rules](README.md#rules-for-each-prompt), [implementation](../../practices/implementation.md),
 [documentation](../../practices/documentation.md) and [cohesive review](../../practices/cohesive-review.md).

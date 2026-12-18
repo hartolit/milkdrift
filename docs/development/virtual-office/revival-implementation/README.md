@@ -1,10 +1,9 @@
 # Revival implementation · Sprint 2
 
-**Unassigned · requires explicit authorization**
-
-These are proposed prompts. Only the owner can assign implementation. Review or acceptance of
-[the proposal](../revival-planning/decision.md) does not do so. At planning closure replace
-proposal links with the accepted canonical decisions before assigning work.
+**Active · 01–10 assigned to Codex on December 18, 2026.** Start at 01. The
+[accepted design](../../../decisions/0054-continuous-workflows.md) permits novel approaches
+within authorized capabilities, environment, resources and budget. Keep the paired trace and
+attestation requirements specific to the example investigation.
 
 The outcome is a useful answer followed by an optional, bounded investigation that a person can
 redirect from another device. Accepted work, its reasons, its limits and its unresolved effects
@@ -15,9 +14,9 @@ remains outstanding and the daemon restarts. The integrated scenario is in [10](
 ## Dependency order
 
 Use the numbered prompts in order. Each depends on the preceding checkpoint and includes its
-callers. Each row names the proposed lead and minimum focused evidence. No owner is assigned yet.
+callers. Each row names the responsibility and minimum focused evidence.
 
-| Prompt | Proposed lead | Usable result and focused checks |
+| Prompt | Responsibility | Usable result and focused checks |
 | --- | --- | --- |
 | [01](01-pause.md) | Runtime and host maintainer | Pause and resume reliably, including worker races, control-plane, Windows fixture and early human review. |
 | [02](02-storage.md) | Persistence and runtime maintainer | Read and change addressed records, convert supported stores offline and verify fault recovery. |
@@ -41,7 +40,7 @@ review and the final prompt's gate and evidence on the integrated revision.
 
 ## Rules for each prompt
 
-On explicit assignment, read [AGENTS.md](../../../../AGENTS.md) in order, then
+Read [AGENTS.md](../../../../AGENTS.md) in order, then
 [workflow](../../workflow.md) and the practices linked from that prompt. Source paths are
 repository-relative starting points. Inspect all current producers, consumers, tests and Git
 state. Use Rust for backend work, diagnostics and fixture orchestration. Svelte stays a thin
@@ -69,7 +68,7 @@ Keep raw logs in ignored `target/`. Commit reviewed changes locally by responsib
 one short handoff per assigned prompt with tested commit, evidence, remaining limits and next
 dependency. Do not waive a failure or start an unassigned successor.
 
-If assigned as this complete [multi-phase sprint](../../workflow.md#explicit-multi-phase-sprint-schedule),
+Under the assigned [multi-phase schedule](../../workflow.md#explicit-multi-phase-sprint-schedule),
 01–09 finish their focused checks. **10 owns the full local gate and integrated operator journey
 on the final executable state.** An isolated assignment without that schedule follows the ordinary
 full-gate rule. Earlier checks never establish integrated acceptance. Stop dependent work for a

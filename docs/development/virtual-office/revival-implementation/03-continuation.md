@@ -1,6 +1,6 @@
 # 03 · Continue past the old lifetime limit without resetting spending
 
-**Proposed owner** · Runtime scheduler and accounting maintainer after [02](02-storage.md).
+**Owner** · Runtime scheduler and accounting maintainer after [02](02-storage.md).
 
 Use the [packet rules](README.md#rules-for-each-prompt), [implementation](../../practices/implementation.md),
 [documentation](../../practices/documentation.md) and [cohesive review](../../practices/cohesive-review.md).
