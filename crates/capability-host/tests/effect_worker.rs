@@ -35,7 +35,6 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 #[path = "effect_worker/native_capture.rs"]
 mod native_capture;
 
-#[cfg(unix)]
 #[path = "effect_worker/deferral.rs"]
 mod deferral;
 

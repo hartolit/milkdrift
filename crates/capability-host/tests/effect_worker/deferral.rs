@@ -152,16 +152,19 @@ impl Fixture {
             Arc::new(ManualClock::new(1_000)),
             Arc::new(SequentialIdGenerator::new("prepared-pause", 1)?),
         ));
-        let project = root.join("project");
-        std::fs::create_dir(&project)?;
-        create_with_paths(
-            &runtime,
-            1,
+        // All hosts hold preparation and a generation permit. Unix also holds
+        // physical directory identity through the same transitions.
+        let paths = if cfg!(unix) {
+            let project = root.join("project");
+            std::fs::create_dir(&project)?;
             vec![TaskPathAccess {
                 path: project.to_string_lossy().into_owned(),
                 write: true,
-            }],
-        )?;
+            }]
+        } else {
+            Vec::new()
+        };
+        create_with_paths(&runtime, 1, paths)?;
         Ok(Self {
             store,
             host,
@@ -231,11 +234,12 @@ fn pause_during_preparation_releases_resources_and_resumes_through_worker_pollin
         },
     )?;
     assert_eq!(fixture.active_permits()?, 1);
-    assert!(
+    assert_eq!(
         fixture
             .store
             .native_path_claim(original.attempt().as_str())?
-            .is_some()
+            .is_some(),
+        cfg!(unix)
     );
     assert_eq!(fixture.adapter.dropped.load(Ordering::SeqCst), 0);
     fixture.resume.send(())?;
@@ -333,11 +337,12 @@ fn stop_during_preparation_keeps_claim_until_prepared_resources_are_dropped() ->
         return Err("expected cancellation action".into());
     };
     fixture.runtime.execute_cancellation(&cancellation)?;
-    assert!(
+    assert_eq!(
         fixture
             .store
             .native_path_claim(original.attempt().as_str())?
-            .is_some()
+            .is_some(),
+        cfg!(unix)
     );
     assert_eq!(fixture.adapter.dropped.load(Ordering::SeqCst), 0);
     fixture.resume.send(())?;
@@ -375,11 +380,12 @@ fn deferral_refuses_live_preparation_and_releases_only_after_drop() -> TestResul
         fixture.host.defer_before_entry(&dispatch),
         Err(ExecutorError::BoundaryBeforeEntry(_))
     ));
-    assert!(
+    assert_eq!(
         fixture
             .store
             .native_path_claim(dispatch.attempt().as_str())?
-            .is_some()
+            .is_some(),
+        cfg!(unix)
     );
     assert_eq!(fixture.active_permits()?, 1);
     drop(prepared);
@@ -404,8 +410,10 @@ fn worker_config() -> EffectWorkerConfig {
     }
 }
 
+#[cfg(unix)]
 struct ReleaseGate(Arc<(Mutex<bool>, Condvar)>);
 
+#[cfg(unix)]
 impl Drop for ReleaseGate {
     fn drop(&mut self) {
         let (lock, changed) = &*self.0;
@@ -416,6 +424,7 @@ impl Drop for ReleaseGate {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn native_contention_frees_a_worker_for_unrelated_work_and_resumes_once() -> TestResult {
     let root = tempfile::tempdir()?;
