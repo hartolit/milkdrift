@@ -7,7 +7,7 @@ use milkdrift_capability_host::{TaskAuthoringContract, TaskAuthoringPort};
 use milkdrift_model::MODEL_GENERATE_OPERATION;
 
 use super::{RESPONSE_MEDIA, STRUCTURED_MEDIA};
-use crate::EndpointProfile;
+use crate::{EndpointProfile, ModelFeature};
 
 pub(super) fn contract(profile: &EndpointProfile) -> BTreeMap<OperationId, TaskAuthoringContract> {
     let max_bytes = profile.limits().max_response_bytes;
@@ -45,6 +45,9 @@ pub(super) fn contract(profile: &EndpointProfile) -> BTreeMap<OperationId, TaskA
             label: profile.model().into(),
             inputs: Vec::new(),
             allows_additional_inputs: true,
+            supports_actions: profile.features().contains(&ModelFeature::StructuredOutput),
+            supports_tools: profile.features().contains(&ModelFeature::Tools),
+            supports_file_tools: false,
             outputs,
             default_output: Some("model_response".into()),
         },

@@ -37,7 +37,12 @@ The browser does not install agents, load weights or write provider credentials.
 [model setup guide](../../docs/guides/local-model-endpoint.md) and
 [process setup guide](../../docs/guides/local-process.md).
 
-Instructions alone are enough for a model task. On the task, **Add input** or **Attach file**
+Instructions alone are enough for a model task. Check **Models & agents** for the selected
+model's support for task proposals, process calls and project files. A text-only model can
+describe a command. Running one needs a configured tool and permission to use it.
+A manual follow-up on an answer works without automatic proposals.
+
+On the task, **Add input** or **Attach file**
 connects context directly when there is one destination. The task shows missing required inputs.
 On the canvas, **+ Text** and **+ File** make separate sources. Drag a connector to a task or
 use **Connect to…** to choose which task receives it. Available inputs come from the daemon. Binding

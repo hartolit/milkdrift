@@ -190,6 +190,8 @@ export function freezeCanvas(canvas: CanvasState, session: TaskSessionDto): NonN
     const contract = authoring(session, task.definition.capability);
     if (!session.capabilities.some((item) => capabilityKey(item) === capabilityKey(task.definition.capability))) throw new Error(`Choose a model or agent for ${task.definition.title || 'the new task'}.`);
     if (!contract || task.contractGeneration !== null && task.contractGeneration !== contract.generation) throw new Error(`The model or agent for ${task.definition.title || 'this task'} changed. Reselect it and review its inputs before submitting.`);
+    if (task.definition.actions && !contract.supports_actions) throw new Error('This model cannot propose tasks. Turn off follow-up proposals or choose a model that supports them.');
+    if (task.definition.tools.some((tool) => tool.kind === 'process' ? !contract.supports_tools : !contract.supports_file_tools)) throw new Error('This model or host cannot use the selected tools. Remove them or change the selection.');
     for (const input of contract.inputs) if (input.required && !(input.name in task.definition.inputs)) throw new Error(`${task.definition.title || 'This task'} needs ${input.label}. Use Add input or connect a source before starting.`);
     if (!contract.allows_additional_inputs && Object.keys(task.definition.inputs).some((name) => !contract.inputs.some((input) => input.name === name))) throw new Error(`Some connections do not match the selected agent for ${task.definition.title}. Remove and reconnect those inputs.`);
     for (const [name, output] of Object.entries(task.definition.outputs)) {

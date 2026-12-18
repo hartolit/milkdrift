@@ -373,6 +373,39 @@ test('one task leads directly to its answer and a deliberate follow-up without t
   expect(submissions).toBe(1);
 });
 
+test('a fresh browser follows up on the retained delay answer without inheriting tool access', async ({ browser, page }, testInfo) => {
+  const title = `Review update delay ${Date.now()}`, next = 'Which timestamps would distinguish the explanations?';
+  await page.goto('/'); await connect(page, config.a); await newTask(page, title);
+  await expect(inspector(page)).toContainText('cannot run commands');
+  await inspector(page).getByText('Tools & autonomy', { exact: true }).click();
+  await expect(inspector(page).getByLabel('Let this model propose follow-up tasks')).toHaveCount(0);
+  await inspector(page).getByText('Project files', { exact: true }).click();
+  await expect(inspector(page)).toContainText('do not support project file tools');
+  await expect(inspector(page).getByLabel('Project', { exact: true })).toHaveCount(0);
+  await attach(page, { name: 'delay-report.txt', mimeType: 'text/plain', buffer: Buffer.from('[redacted-delay-example] Two browsers on one daemon. A later update took 40.7 seconds including setup.') });
+  await apply(page).click();
+  await page.getByRole('button', { name: 'Read result', exact: true }).click({ timeout: 45000 });
+  const firstAnswer = await page.getByTestId('result-output').innerText();
+  expect(firstAnswer).toContain('A slow display and a slow commit');
+  await page.close();
+  const fresh = await browser.newPage();
+  try {
+    await fresh.goto('/'); await connect(fresh, config.a); await discoverWorkflow(fresh, title);
+    await fresh.getByRole('button', { name: 'Read result', exact: true }).click();
+    await expect(fresh.getByTestId('result-output')).toHaveText(firstAnswer);
+    await fresh.getByRole('button', { name: 'Follow up', exact: true }).click();
+    await expect(inspector(fresh)).toContainText(title);
+    await instructions(fresh).fill(next);
+    const submission = fresh.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/changes'));
+    await apply(fresh).click();
+    const definition = (await submission).postDataJSON().changes[0].definition;
+    expect(definition).toMatchObject({ actions: null, tools: [], paths: [], inputs: { context: { kind: 'task_output', task: definition.dependencies[0], output: 'final_text', optional: false } } });
+    expect(Object.keys(definition.inputs)).toEqual(['context']);
+    await expect(await result(fresh, next)).toContainText('first paint of that revision');
+    await fresh.screenshot({ path: testInfo.outputPath('delay-return.png'), fullPage: true });
+  } finally { await fresh.close(); }
+});
+
 test('the configured controlled model receives separate context and a captured file', async ({ page }) => {
   const title = `Controlled model ${Date.now()}`;
   await page.goto('/'); await connect(page, config.a); await newTask(page, title);

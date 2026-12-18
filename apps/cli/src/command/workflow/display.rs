@@ -202,17 +202,26 @@ pub(super) fn capabilities(
         ))?;
     }
     for cap in &available.capabilities {
-        let label = available
+        let contract = available
             .authoring
             .iter()
-            .find(|item| item.capability == *cap)
-            .map_or(cap.id.as_str(), |item| &item.label);
+            .find(|item| item.capability == *cap);
+        let label = contract.map_or(cap.id.as_str(), |item| &item.label);
         line(format_args!(
             "  {}  --agent {}  ({})",
             label.escape_debug(),
             cap.id.escape_debug(),
             cap.operation.escape_debug()
         ))?;
+        if let Some(model) = contract.filter(|item| item.category == "model") {
+            let available = |enabled| if enabled { "available" } else { "unavailable" };
+            line(format_args!(
+                "    Task proposals {} · process tools {} · project files {}",
+                available(model.supports_actions),
+                available(model.supports_tools),
+                available(model.supports_file_tools),
+            ))?;
+        }
     }
     Ok(())
 }

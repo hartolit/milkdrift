@@ -36,8 +36,9 @@ Task-editor metadata uses the configured model name and accepts independently na
 inputs. It offers `model_response` as the complete response connector; `final_text` and
 `structured_output` are conditional choices because a valid response may contain neither.
 These choices describe the adapter's real publication names and response byte limit. They do
-not expose credentials, add a provider, or make conditional output exist. The tool-loop wrapper
-forwards the same metadata, keeping model selection and result connections consistent.
+not expose credentials, add a provider, or make conditional output exist. The profile's structured output and tool features determine whether the editor can
+offer automatic proposals and tool calls. The host wrapper also reports whether it can mediate
+native file operations. A conditional output connector alone cannot enable proposals.
 
 The adapter verifies that the frozen selection matches the exact invocation request, reads selected
 content through the host data port, and verifies artifact size and digest. Both mappings inject the

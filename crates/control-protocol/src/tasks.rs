@@ -125,6 +125,15 @@ pub struct TaskCapabilityAuthoringDto {
     pub inputs: Vec<TaskInputSlotDto>,
     /// Whether generated additional context keys are supported.
     pub allows_additional_inputs: bool,
+    /// Whether this model accepts structured follow-up proposals.
+    #[serde(default)]
+    pub supports_actions: bool,
+    /// Whether this model accepts tools supplied by its execution host.
+    #[serde(default)]
+    pub supports_tools: bool,
+    /// Whether this host can mediate file tools for this model.
+    #[serde(default)]
+    pub supports_file_tools: bool,
     /// Real publication choices.
     pub outputs: Vec<TaskOutputPortDto>,
     /// Preferred real publication, if the adapter defines one.

@@ -307,6 +307,12 @@ preview is presentation only and is never an input artifact. An output need not 
 in the historical producer definition; future binding admission still validates the retained
 publication, outcome rule and current authority through the shared task path.
 
+Each authoring choice advertises `supports_actions`, `supports_tools` and `supports_file_tools`.
+These describe technical support. The actor still needs a grant and the task must opt in.
+A text answer can be used in a manual follow-up even when proposals are unavailable.
+The daemon refuses unsupported tools or proposals before accepting a new task or revision.
+A client reading a session without these flags treats the options as unavailable.
+
 A new or revised task may include `authoring_generation` to bind its composition choices to the
 observed registered generation. A stale or unavailable contract refuses the entire request before
 acceptance. The guard does not become another stored capability selector. Exact accepted request

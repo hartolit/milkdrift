@@ -509,6 +509,9 @@
             <fieldset disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload}>
               <label>What should this task do?<textarea bind:this={instructionsElement} value={draftTask.definition.instructions} required maxlength="16384" rows="5" placeholder="Describe the work and what a useful result looks like." oninput={(event) => attempt(() => updateInstructions(canvas, draftTask!, event.currentTarget.value))}></textarea></label>
               <label class="model-assignment">Model or agent<select value={capabilityKey(draftTask.definition.capability)} onchange={(event) => attempt(() => { chooseCapability(draftTask!, session, event.currentTarget.value); pruneUnusedResults(draftTask!); oncapabilitychoice(draftTask!.definition.capability); })} required><option value="">Choose who does this task</option>{#each session.capabilities as capability (capabilityKey(capability))}<option value={capabilityKey(capability)}>{capabilityLabel(capability)}</option>{/each}</select></label>
+              {#if contract?.category === 'model' && !contract.supports_tools && !contract.supports_actions}
+                <p class="field-hint">This model replies with an answer. It can read attached text but cannot run commands, change files or start more tasks.</p>
+              {/if}
               <button type="button" class="text-action" onclick={onmodels}>View models & agents</button>
               {#if !session.capabilities.length}<p class="notice warning">This account has no available model or agent. Open the daemon setup instructions in Models & agents.</p>{:else if !contract && draftTask.definition.capability.id}<p class="notice warning">This selection’s input contract is unavailable. Refresh Models & agents; the draft is retained.</p>{/if}
               {#if contract}
@@ -547,6 +550,9 @@
           </div>
           {#if selectedTask.frozen && !selectedTask.frozen.entered && ['queued', 'running'].includes(selectedTask.state)}
             <p class="field-hint">Instructions and inputs are fixed. No external entry has been recorded. The daemon can continue this same task when eligible.</p>
+          {/if}
+          {#if selectedTask.state === 'failed' && selectedTask.definition.actions && !selectedTask.frozen?.entered && contract && !contract.supports_actions}
+            <p class="notice warning">This model cannot propose tasks. Choose Create correction, then turn off proposals in Tools & autonomy or choose another model. The failed task stays in the history.</p>
           {/if}
           {#if selectedTask.reason}<p class="notice {selectedTask.state === 'failed' ? 'error' : 'warning'}">{readableReason(selectedTask.reason)}</p>{/if}
           {#if selectedTask.stop_requested && selectedTask.state !== 'stopped'}<p class="field-hint">Stop requested. The daemon has not reported that this task stopped.</p>{/if}

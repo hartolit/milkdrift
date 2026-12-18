@@ -74,6 +74,9 @@ impl ProcessProfile {
                 })
                 .collect(),
             allows_additional_inputs: false,
+            supports_actions: false,
+            supports_tools: false,
+            supports_file_tools: false,
             outputs,
             default_output,
         }

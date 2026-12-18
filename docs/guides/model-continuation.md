@@ -6,6 +6,12 @@ the alternatives in this answer'`. Add `--from TASK` for a workflow with several
 [CLI guide](../../apps/cli/README.md#continue-from-an-answer) for selecting a different model and
 recovering a receipt.
 
+Manual follow-up requires no automatic proposal permission. Check **Models & agents** or
+`milkdrift workflow capabilities` before assigning work that requires a tool. A model that
+only returns an answer can explain how to run a command. It cannot run it. If an earlier
+task failed before entry because the model could not propose work, create a correction
+with proposals turned off or choose a compatible model. The first attempt stays visible.
+
 Ordinary daemon model tasks create fresh requests from accepted instructions and explicitly named
 inputs. The shortcut binds a named text output using `task_output`. To choose a different output,
 connect it on the canvas or in a typed edit. To examine a failure, use `settled_outcome`.

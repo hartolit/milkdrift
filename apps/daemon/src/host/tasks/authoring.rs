@@ -48,6 +48,9 @@ impl Owner {
                             })
                             .collect(),
                         allows_additional_inputs: contract.allows_additional_inputs,
+                        supports_actions: contract.supports_actions,
+                        supports_tools: contract.supports_tools,
+                        supports_file_tools: contract.supports_file_tools,
                         outputs: contract
                             .outputs
                             .into_iter()

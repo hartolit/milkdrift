@@ -60,18 +60,50 @@ impl Owner {
         session: &ActorSession,
         definition: TaskDefinitionDto,
     ) -> Result<TaskDefinition, PublicFailure> {
-        if let Some(expected) = definition.authoring_generation {
+        if definition.authoring_generation.is_some()
+            || definition.actions.is_some()
+            || !definition.tools.is_empty()
+        {
             let current = self
                 .task_authoring(session)?
                 .into_iter()
                 .find(|contract| contract.capability == definition.capability);
-            if current
-                .as_ref()
-                .is_none_or(|contract| contract.generation != expected)
-            {
+            if definition.authoring_generation.is_some_and(|expected| {
+                current
+                    .as_ref()
+                    .is_none_or(|contract| contract.generation != expected)
+            }) {
                 return Err(PublicFailure::new(
                     milkdrift_control_protocol::ErrorCode::Conflict,
                     "The executor's input and result choices changed. Refresh its choices and review this task before submitting again.",
+                    false,
+                ));
+            }
+            if definition.actions.is_some()
+                && current
+                    .as_ref()
+                    .is_none_or(|contract| !contract.supports_actions)
+            {
+                return Err(PublicFailure::new(
+                    milkdrift_control_protocol::ErrorCode::InvalidInput,
+                    "This model cannot propose tasks. Turn off follow-up proposals or choose a model that supports them.",
+                    false,
+                ));
+            }
+            if definition.tools.iter().any(|tool| {
+                current.as_ref().is_none_or(|contract| {
+                    use milkdrift_control_protocol::tasks::TaskToolDto;
+                    match tool {
+                        TaskToolDto::Process { .. } => !contract.supports_tools,
+                        TaskToolDto::ReadFile | TaskToolDto::WriteFile => {
+                            !contract.supports_file_tools
+                        }
+                    }
+                })
+            }) {
+                return Err(PublicFailure::new(
+                    milkdrift_control_protocol::ErrorCode::InvalidInput,
+                    "This model or host cannot use the selected tools. Remove them or change the selection.",
                     false,
                 ));
             }

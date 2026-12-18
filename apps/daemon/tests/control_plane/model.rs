@@ -49,6 +49,9 @@ async fn controlled_model_receives_selected_text_and_uploaded_file_and_retains_i
         .find(|contract| contract.capability.id == "writing-model")
         .ok_or("model authoring contract missing")?;
     assert_eq!(contract.category, "model");
+    assert!(
+        !contract.supports_actions && !contract.supports_tools && !contract.supports_file_tools
+    );
     assert!(contract.allows_additional_inputs && contract.inputs.is_empty());
     assert_eq!(contract.default_output.as_deref(), Some("model_response"));
     assert!(
@@ -94,6 +97,42 @@ async fn controlled_model_receives_selected_text_and_uploaded_file_and_retains_i
         InputValue::Uploaded {
             input_id: file.input_id,
         },
+    );
+    // Even a direct client without the optional generation guard gets a refusal before
+    // acceptance, leaving its request ID available for the corrected plain task.
+    let mut invalid = request.clone();
+    let definition = &mut invalid
+        .tasks
+        .first_mut()
+        .ok_or("model task absent")?
+        .definition;
+    definition.actions = Some(milkdrift_control_protocol::tasks::TaskActionPolicyDto {
+        automatic_repair: false,
+    });
+    assert!(
+        matches!(daemon.client.create_workflow(&invalid).await, Err(milkdrift_control_client::ClientError::Api(error)) if error.code == milkdrift_control_protocol::ErrorCode::InvalidInput && error.message.contains("cannot propose"))
+    );
+    let definition = &mut invalid
+        .tasks
+        .first_mut()
+        .ok_or("model task absent")?
+        .definition;
+    definition.actions = None;
+    definition.tools = vec![milkdrift_control_protocol::tasks::TaskToolDto::Process {
+        capability: milkdrift_control_protocol::tasks::TaskCapability {
+            id: "golden-local-process".into(),
+            operation: "process.execute".into(),
+        },
+    }];
+    assert!(
+        matches!(daemon.client.create_workflow(&invalid).await, Err(milkdrift_control_client::ClientError::Api(error)) if error.code == milkdrift_control_protocol::ErrorCode::InvalidInput && error.message.contains("cannot use"))
+    );
+    assert!(
+        model
+            .requests
+            .lock()
+            .map_err(|_| "fixture lock")?
+            .is_empty()
     );
     let accepted = daemon.client.create_workflow(&request).await?;
     let task = accepted.aliases.get("inspect").ok_or("alias absent")?;

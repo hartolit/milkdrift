@@ -109,7 +109,8 @@ test.describe('public API canvas review cases', () => {
     const seed = seeds.proposal;
     await open(page, seed.title);
     const before = await workflow(page, seed.workflow);
-    expect(before.wait_question).toBe(seed.wait_question);
+    expect(before.pause?.question).toBe(seed.wait_question);
+    expect(before.wait_question).toContain('Model actions');
     await page.getByRole('button', { name: '+ Add task', exact: true }).click();
     await page.getByLabel('What should this task do?', { exact: true }).fill('Reviewed repair awaiting the separate budget decision');
     await page.getByRole('combobox', { name: 'Model or agent', exact: true }).selectOption(JSON.stringify(['controlled-model', 'model.generate']));
@@ -121,7 +122,8 @@ test.describe('public API canvas review cases', () => {
     expect(body.changes.map((change) => change.kind)).toEqual(['add', 'dismiss_admission']);
     await expect.poll(async () => (await workflow(page, seed.workflow)).task_count).toBe(before.task_count + 1);
     const after = await workflow(page, seed.workflow);
-    expect(after.wait_question).toBe(seed.wait_question);
+    expect(after.pause).toEqual(before.pause);
+    expect(after.wait_question).toBeNull();
     expect(after.admissions.find((admission) => admission.task_id === seed.task)?.status).toBe('dismissed');
     const repair = after.tasks.find((item) => item.id !== seed.task)!;
     const queued = await task(page, seed.workflow, repair.id);

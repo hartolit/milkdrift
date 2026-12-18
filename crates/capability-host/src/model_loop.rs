@@ -574,7 +574,11 @@ impl CapabilityAdapter for ModelToolLoopAdapter {
     fn task_authoring(
         &self,
     ) -> BTreeMap<milkdrift_capability::OperationId, crate::TaskAuthoringContract> {
-        self.model.task_authoring()
+        let mut operations = self.model.task_authoring();
+        for contract in operations.values_mut() {
+            contract.supports_file_tools = cfg!(target_os = "linux") && contract.supports_tools;
+        }
+        operations
     }
 
     fn accepts_direct_inputs(&self) -> bool {

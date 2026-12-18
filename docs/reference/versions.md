@@ -39,7 +39,8 @@ not rewritten by store adoption. Follow the [authority upgrade guidance](../oper
 before changing configured grant revisions or continuing work with an older frozen claim.
 
 Control 3.7 distinguishes explicit pauses from policy holds and projects external entry in
-task summaries. The daemon and clients upgrade together. Intermediate numbers were used on
+task summaries. Model authoring choices identify support for proposals and tools. Absent flags
+confer no permission. The daemon and clients upgrade together. Intermediate numbers were used on
 a separate development branch. A version 3 task document with an unattributed question
 retains a pause identified by the observed generation. The next accepted write saves version 4.
 Earlier receipts keep their original bytes and comparisons. A new tool-using start records

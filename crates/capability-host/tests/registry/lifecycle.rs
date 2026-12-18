@@ -14,6 +14,9 @@ fn authoring_contract() -> TaskAuthoringContract {
         label: "Configured model".to_owned(),
         inputs: vec![port.clone()],
         allows_additional_inputs: false,
+        supports_actions: false,
+        supports_tools: false,
+        supports_file_tools: false,
         outputs: vec![port],
         default_output: Some("text".to_owned()),
     }

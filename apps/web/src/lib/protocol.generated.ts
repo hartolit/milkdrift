@@ -120,6 +120,18 @@ inputs: Array<TaskInputSlotDto>,
  */
 allows_additional_inputs: boolean,
 /**
+ * Whether this model accepts structured follow-up proposals.
+ */
+supports_actions: boolean,
+/**
+ * Whether this model accepts tools supplied by its execution host.
+ */
+supports_tools: boolean,
+/**
+ * Whether this host can mediate file tools for this model.
+ */
+supports_file_tools: boolean,
+/**
  * Real publication choices.
  */
 outputs: Array<TaskOutputPortDto>,

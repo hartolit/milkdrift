@@ -8,7 +8,7 @@ import sessionFixture from '../../../crates/control-protocol/tests/fixtures/task
 
 const fixture = { ...sessionFixture, value: { ...sessionFixture.value, authoring: [{
   capability: sessionFixture.value.capabilities[0], generation: 1, label: 'Fixture report', category: 'process',
-  inputs: [], outputs: [], default_output: null, allows_additional_inputs: false,
+  inputs: [], outputs: [], default_output: null, supports_actions: false, supports_tools: false, supports_file_tools: false, allows_additional_inputs: false,
 }] } };
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); window.localStorage.clear(); window.history.replaceState(null, ''); });

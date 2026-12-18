@@ -64,6 +64,9 @@
               <div class="section-heading"><h3>{item.contract?.label ?? item.capability.id}</h3><span class="choice-state">Available to select</span></div>
               {#if item.contract}
                 <p class="muted">{item.contract.inputs.filter((input) => input.required).length ? `${item.contract.inputs.filter((input) => input.required).length} required input${item.contract.inputs.filter((input) => input.required).length === 1 ? '' : 's'}` : 'No required file or text input'}{item.contract.allows_additional_inputs ? ' · Accepts connected context' : ''}</p>
+                {#if item.contract.category === 'model'}
+                  <p class="muted">{item.contract.supports_actions ? 'Can propose follow-up tasks' : 'Manual follow-up only'} · {item.contract.supports_tools ? item.contract.supports_file_tools ? 'Process and file tools supported' : 'Process tools supported' : 'No tools'}</p>
+                {/if}
               {:else}
                 <p class="notice warning">Connection details are unavailable. Refresh before adding new work.</p>
               {/if}

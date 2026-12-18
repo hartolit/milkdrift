@@ -59,7 +59,7 @@ describe('bounded canvas authoring', () => {
 
   it('uses a configured process slot without asking for its mechanical name', () => {
     const configured = session(); const capability = { id: 'cargo-reader', operation: 'process.run' };
-    configured.capabilities = [capability]; configured.authoring = [{ capability, category: 'process', generation: 9, label: 'Read Cargo manifest', inputs: [{ name: 'manifest', label: 'Cargo manifest', required: true, media_type: 'text/plain', max_bytes: 16384, accepts_artifacts: true }], outputs: [], allows_additional_inputs: false, default_output: null }];
+    configured.capabilities = [capability]; configured.authoring = [{ capability, category: 'process', generation: 9, label: 'Read Cargo manifest', inputs: [{ name: 'manifest', label: 'Cargo manifest', required: true, media_type: 'text/plain', max_bytes: 16384, accepts_artifacts: true }], outputs: [], supports_actions: false, supports_tools: false, supports_file_tools: false, allows_additional_inputs: false, default_output: null }];
     const canvas = createCanvas(configured, { kind: 'new' }), task = addCanvasTask(canvas, configured);
     updateInstructions(canvas, task, 'Inspect this manifest');
     expect(() => freezeCanvas(canvas, configured)).toThrow('needs Cargo manifest');

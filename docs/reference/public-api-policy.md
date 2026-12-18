@@ -77,7 +77,8 @@ DTOs deliberately have different payload sizes: a discovery page never embeds al
 
 `CapabilityAdapter::task_authoring`, `TaskAuthoringContract` and `TaskAuthoringPort` are workspace
 adapter contracts. Process and model adapters derive connector choices from their existing private
-configuration; the host validates and captures them once per registered generation, then filters
+configuration. The host adds native file support only where the model loop can provide it.
+It validates and captures the choices once per registered generation, then filters
 them with the same operation scope as capability discovery. They are not hashed descriptor fields,
 so introducing this read projection does not change old frozen descriptor digests. Session authoring,
 project-root and supplied-input DTOs are transport projections for the canvas. Their names, bounds

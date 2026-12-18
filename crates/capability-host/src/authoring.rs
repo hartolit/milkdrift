@@ -33,6 +33,12 @@ pub struct TaskAuthoringContract {
     pub inputs: Vec<TaskAuthoringPort>,
     /// Whether independently named extra context inputs are accepted.
     pub allows_additional_inputs: bool,
+    /// Whether this operation accepts the structured proposal request.
+    pub supports_actions: bool,
+    /// Whether the model accepts host-provided tool definitions.
+    pub supports_tools: bool,
+    /// Whether the installed host can mediate native file calls for this model.
+    pub supports_file_tools: bool,
     /// Actual output publication keys, including explicitly conditional outputs.
     pub outputs: Vec<TaskAuthoringPort>,
     /// A preferred real output, only when the adapter defines one.
