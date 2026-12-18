@@ -201,6 +201,8 @@ For implementation work, [`adapter.rs`](src/adapter.rs) owns negotiation, contex
 publication; [`http.rs`](src/http.rs) and [`stream.rs`](src/stream.rs) own transport/framing bounds.
 The two mapping modules own provider-specific request and completion meaning. The
 [mock endpoint suite](tests/mock_endpoints.rs) checks both mappings, context, cancellation, and
-uncertainty without contacting a provider. The `operational-evidence` feature also exercises fixed
+uncertainty without contacting a provider. Before running it separately, build the Rust helper
+with `cargo build -p milkdrift-local-process --bin milkdrift-process-test-helper`. The process
+tool case pins that executable and reads its actual output. The `operational-evidence` feature also exercises fixed
 parser fixtures without a network. Neither qualifies real-provider interoperability; that evidence
 has its own [status](../../docs/product/status.md#current-validationevidence-snapshot).

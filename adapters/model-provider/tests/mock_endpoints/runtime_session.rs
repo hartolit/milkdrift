@@ -367,9 +367,17 @@ fn model_host_with_tools(
         CapabilitySelectionPolicy::priorities(BTreeMap::new()),
     )?);
     host.install_native_path_store(store)?;
-    #[cfg(target_os = "linux")]
     if authority.is_some() {
-        let executable = std::path::Path::new("/bin/echo").canonicalize()?;
+        let cargo = std::env::current_exe()?;
+        let executable = cargo
+            .parent()
+            .and_then(Path::parent)
+            .ok_or("missing build profile")?
+            .join(format!(
+                "milkdrift-process-test-helper{}",
+                std::env::consts::EXE_SUFFIX
+            ))
+            .canonicalize()?;
         let bytes = std::fs::read(&executable)?;
         let mut document: Value = serde_json::from_str(include_str!(
             "../../../local-process/tests/fixtures/process-profile-v2.json"
@@ -388,7 +396,17 @@ fn model_host_with_tools(
             .ok_or("profile size absent")? = json!(bytes.len());
         *document
             .pointer_mut("/profile/arguments")
-            .ok_or("profile arguments absent")? = json!(["real process tool result"]);
+            .ok_or("profile arguments absent")? = json!(["echo", "real process tool result"]);
+        *document
+            .pointer_mut("/profile/platform")
+            .ok_or("missing platform")? =
+            json!(milkdrift_local_process::PlatformSupport::current());
+        *document
+            .pointer_mut("/profile/filesystem_roots")
+            .ok_or("missing roots")? = json!([
+            {"path":executable.parent().ok_or("missing tool directory")?,"access":"execute"},
+            {"path":directory.canonicalize()?,"access":"read_write"}
+        ]);
         *document
             .pointer_mut("/profile/stdout")
             .ok_or("profile stdout absent")? = json!({"max_capture_bytes":1024,"stream_progress":false,"max_progress_events":0,"overflow_action":"terminate","artifact_name":"stdout"});

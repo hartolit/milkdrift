@@ -478,7 +478,8 @@ fn failed_refusal_commit_preserves_unentered_frozen_start_on_restart() -> TestRe
     let dispatch = claim(&fixture)?;
     fault.arm(1);
     assert!(fixture.runtime.execute(dispatch.clone()).is_err());
-    assert_eq!(fixture.state()?.state, TaskState::Running);
+    // A definitive pre-commit fault leaves the live owner able to prove non-entry.
+    assert_eq!(fixture.state()?.state, TaskState::Queued);
     assert!(!entered(&fixture)?);
     assert!(fixture.state()?.result.is_none());
     assert_released(&fixture)?;
@@ -487,8 +488,9 @@ fn failed_refusal_commit_preserves_unentered_frozen_start_on_restart() -> TestRe
         fixture.state()?.frozen.ok_or("frozen start")?.dispatch,
         dispatch
     );
-    let recovered = fixture.runtime.recover()?;
-    assert_eq!(recovered, vec![dispatch.clone()]);
+    fixture.runtime.recover()?;
+    assert_eq!(fixture.state()?.state, TaskState::Queued);
+    assert_eq!(fixture.runtime.tick(1)?, vec![dispatch.clone()]);
     fixture.runtime.execute(dispatch)?;
     assert_eq!(fixture.state()?.state, TaskState::Failed);
     assert!(!entered(&fixture)?);

@@ -40,6 +40,9 @@ fn sequence(
                     Err(error) => return Err(error),
                 }
             };
+            // Windows can inherit the listener's polling mode. Wait for the
+            // request bytes even when accept wins the race with the first write.
+            stream.set_nonblocking(false)?;
             stream.set_read_timeout(Some(Duration::from_secs(5)))?;
             requests.push(read_request(&mut stream)?);
             if let Some(revoke) = &revoke {
@@ -52,29 +55,96 @@ fn sequence(
     Ok((address, server))
 }
 
+fn process_tool() -> TestResult<TaskTool> {
+    Ok(TaskTool::Process {
+        capability: milkdrift_capability::CapabilityRequirement::new(OperationId::new(
+            "process.execute",
+        )?)
+        .exact(CapabilityId::new("loop-process")?),
+    })
+}
+
+fn write_root(project: &Path) -> TestResult<TaskPathAccess> {
+    let scope = milkdrift_authority::FilesystemScope::from_canonical_host_path(
+        &project.canonicalize()?,
+        [
+            milkdrift_authority::AccessMode::Read,
+            milkdrift_authority::AccessMode::Write,
+        ]
+        .into(),
+    )?;
+    Ok(TaskPathAccess {
+        path: scope.root().to_owned(),
+        write: true,
+    })
+}
+
+// Keep the protected file effect where it is qualified. Elsewhere exercise an
+// actual registered process so the checks still run between provider and tool.
+fn effect(
+    project: &Path,
+    path: &Path,
+) -> TestResult<(TaskTool, Vec<TaskPathAccess>, &'static str, Value)> {
+    if cfg!(target_os = "linux") {
+        Ok((
+            TaskTool::WriteFile,
+            vec![write_root(project)?],
+            "write_file",
+            json!({"path":path,"text":"forbidden"}),
+        ))
+    } else {
+        Ok((process_tool()?, vec![], "process_0", json!({"inputs":{}})))
+    }
+}
+
 #[test]
 fn ordinary_task_model_loop_writes_reads_and_retains_exact_feedback_and_usage() -> TestResult {
     let project = tempfile::tempdir()?;
     let path = project.path().join("research.txt");
+    if !cfg!(unix) {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        listener.set_nonblocking(true)?;
+        let fixture = ModelFixture::with_tools(
+            endpoint(&listener.local_addr()?.to_string())?,
+            "Use file tools only under a qualified claim.",
+            Arc::new(Allow),
+            Arc::new(NoFaults),
+            vec![TaskTool::ReadFile, TaskTool::WriteFile],
+            vec![write_root(project.path())?],
+        )?;
+        let dispatch = fixture.runtime.tick(1)?.pop().ok_or("start absent")?;
+        fixture.runtime.execute(dispatch)?;
+        let state = fixture.state()?;
+        assert_eq!(state.state, milkdrift_runtime::TaskState::Failed);
+        assert!(
+            state
+                .reason
+                .as_deref()
+                .is_some_and(|s| s.contains("not qualified")),
+            "{:?}",
+            state.reason
+        );
+        assert!(!state.frozen.ok_or("frozen start absent")?.entered);
+        assert!(
+            matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+        );
+        assert!(!path.exists());
+        return Ok(());
+    }
     let text = "Native evidence: æ\nsecond line\n";
-    let (address, server) = sequence(
-        vec![
-            tool("write_file", json!({"path":path,"text":text})),
-            tool("read_file", json!({"path":path})),
-            super::effect_stages::complete_response(),
-        ],
-        None,
-    )?;
+    let mut replies = vec![tool("write_file", json!({"path":path,"text":text}))];
+    if cfg!(target_os = "linux") {
+        replies.push(tool("read_file", json!({"path":path})));
+        replies.push(super::effect_stages::complete_response());
+    }
+    let (address, server) = sequence(replies, None)?;
     let fixture = ModelFixture::with_tools(
         endpoint(&address)?,
         "Use your admitted file tools and summarize the exact result.",
         Arc::new(Allow),
         Arc::new(NoFaults),
         vec![TaskTool::ReadFile, TaskTool::WriteFile],
-        vec![TaskPathAccess {
-            path: project.path().to_string_lossy().into_owned(),
-            write: true,
-        }],
+        vec![write_root(project.path())?],
     )?;
     let dispatch = fixture
         .runtime
@@ -83,6 +153,22 @@ fn ordinary_task_model_loop_writes_reads_and_retains_exact_feedback_and_usage() 
         .ok_or("model task not ready")?;
     fixture.runtime.execute(dispatch)?;
     let state = fixture.state()?;
+    if !cfg!(target_os = "linux") {
+        // Other Unix hosts can claim a root, but lack the descriptor-based tool.
+        assert_eq!(state.state, milkdrift_runtime::TaskState::Failed);
+        assert!(
+            state
+                .reason
+                .as_deref()
+                .is_some_and(|s| s.contains("qualified Linux"))
+        );
+        assert_eq!(
+            server.join().map_err(|_| "fixture server panicked")??.len(),
+            1
+        );
+        assert!(!path.exists());
+        return Ok(());
+    }
     assert_eq!(
         state.state,
         milkdrift_runtime::TaskState::Completed,
@@ -150,21 +236,16 @@ impl AuthorityEvaluator for Revocable {
 fn authority_revoked_after_model_response_prevents_the_requested_file_effect() -> TestResult {
     let project = tempfile::tempdir()?;
     let path = project.path().join("must-not-exist.txt");
+    let (selected, paths, name, args) = effect(project.path(), &path)?;
     let revoked = Arc::new(AtomicBool::new(false));
-    let (address, server) = sequence(
-        vec![tool("write_file", json!({"path":path,"text":"forbidden"}))],
-        Some(revoked.clone()),
-    )?;
+    let (address, server) = sequence(vec![tool(name, args)], Some(revoked.clone()))?;
     let fixture = ModelFixture::with_tools(
         endpoint(&address)?,
-        "Use the file tool.",
+        "Use the selected tool.",
         Arc::new(Revocable(revoked)),
         Arc::new(NoFaults),
-        vec![TaskTool::WriteFile],
-        vec![TaskPathAccess {
-            path: project.path().to_string_lossy().into_owned(),
-            write: true,
-        }],
+        vec![selected],
+        paths,
     )?;
     let dispatch = fixture
         .runtime
@@ -172,7 +253,22 @@ fn authority_revoked_after_model_response_prevents_the_requested_file_effect() -
         .pop()
         .ok_or("model task not ready")?;
     fixture.runtime.execute(dispatch)?;
-    assert_eq!(fixture.state()?.state, milkdrift_runtime::TaskState::Failed);
+    let task = fixture.state()?;
+    assert_eq!(
+        task.state,
+        milkdrift_runtime::TaskState::Failed,
+        "{:?}",
+        task.reason
+    );
+    let account = task
+        .frozen
+        .and_then(|start| start.steps)
+        .ok_or("missing step evidence")?;
+    assert_eq!(account.entries.len(), 1);
+    assert_eq!(
+        account.entries.first().map(|e| e.kind),
+        Some(milkdrift_runtime::StepKind::Provider)
+    );
     assert!(!path.exists());
     assert_eq!(
         server.join().map_err(|_| "fixture server panicked")??.len(),
@@ -181,7 +277,6 @@ fn authority_revoked_after_model_response_prevents_the_requested_file_effect() -
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn ordinary_process_tool_uses_registered_profile_and_returns_exact_stdout() -> TestResult {
     let (address, server) = sequence(
@@ -196,12 +291,7 @@ fn ordinary_process_tool_uses_registered_profile_and_returns_exact_stdout() -> T
         "Run the configured process.",
         Arc::new(Allow),
         Arc::new(NoFaults),
-        vec![TaskTool::Process {
-            capability: milkdrift_capability::CapabilityRequirement::new(OperationId::new(
-                "process.execute",
-            )?)
-            .exact(CapabilityId::new("loop-process")?),
-        }],
+        vec![process_tool()?],
         vec![],
     )?;
     let dispatch = fixture
@@ -264,7 +354,8 @@ fn ordinary_process_tool_uses_registered_profile_and_returns_exact_stdout() -> T
 fn model_call_batch_exceeding_task_ceiling_has_no_partial_file_effect() -> TestResult {
     let project = tempfile::tempdir()?;
     let path = project.path().join("must-not-exist.txt");
-    let calls = (0..17).map(|index| json!({"id":format!("call_{index}"),"type":"function","function":{"name":"write_file","arguments":json!({"path":path,"text":"forbidden"}).to_string()}})).collect::<Vec<_>>();
+    let (selected, paths, name, args) = effect(project.path(), &path)?;
+    let calls = (0..17).map(|index| json!({"id":format!("call_{index}"),"type":"function","function":{"name":name,"arguments":args.to_string()}})).collect::<Vec<_>>();
     let body = json!({"choices":[{"message":{"content":"","tool_calls":calls},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":2,"completion_tokens":3}}).to_string();
     let (address, server) = sequence(vec![body], None)?;
     let fixture = ModelFixture::with_tools(
@@ -272,11 +363,8 @@ fn model_call_batch_exceeding_task_ceiling_has_no_partial_file_effect() -> TestR
         "Use the bounded tool catalog.",
         Arc::new(Allow),
         Arc::new(NoFaults),
-        vec![TaskTool::WriteFile],
-        vec![TaskPathAccess {
-            path: project.path().to_string_lossy().into_owned(),
-            write: true,
-        }],
+        vec![selected],
+        paths,
     )?;
     let dispatch = fixture
         .runtime
@@ -284,7 +372,22 @@ fn model_call_batch_exceeding_task_ceiling_has_no_partial_file_effect() -> TestR
         .pop()
         .ok_or("model task not ready")?;
     fixture.runtime.execute(dispatch)?;
-    assert_eq!(fixture.state()?.state, milkdrift_runtime::TaskState::Failed);
+    let task = fixture.state()?;
+    assert_eq!(
+        task.state,
+        milkdrift_runtime::TaskState::Failed,
+        "{:?}",
+        task.reason
+    );
+    let account = task
+        .frozen
+        .and_then(|start| start.steps)
+        .ok_or("missing step evidence")?;
+    assert_eq!(account.entries.len(), 1);
+    assert_eq!(
+        account.entries.first().map(|e| e.kind),
+        Some(milkdrift_runtime::StepKind::Provider)
+    );
     assert!(!path.exists());
     assert_eq!(
         server.join().map_err(|_| "fixture server panicked")??.len(),

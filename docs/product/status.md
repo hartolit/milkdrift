@@ -37,6 +37,8 @@ and result reader use the available workspace. **New workflow** focuses the inst
 uses daemon-configured capabilities. Explicit submission accepts related changes atomically.
 
 Adapter-owned authoring metadata supplies input slots, output ports and configuration generations.
+The task editor shows whether a model can propose tasks or use tools. The daemon checks those
+features before accepting a new or revised task. An answer can still support a manual follow-up.
 Shared admission validates connections to declared future outputs or actual retained named results,
 including source permissions and correction compatibility. Contextual actions expose prospective
 edits, correction, stop, removal, wait/resume, completion, limits and proposal dismissal. Exact pending
