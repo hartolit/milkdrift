@@ -201,7 +201,7 @@ fn internal_declaration_errors(
         match (package, path) {
             (Some(package), Some(path))
                 if repository.join(path).join("Cargo.toml").canonicalize()?
-                    == package.manifest_path => {}
+                    == package.manifest_path.canonicalize()? => {}
             _ => errors.push(format!("{alias}: internal path must name its Cargo member")),
         }
     }

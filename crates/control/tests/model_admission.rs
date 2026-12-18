@@ -203,9 +203,21 @@ struct Fixture {
 }
 impl Fixture {
     fn open(path: &Path) -> TestResult<Self> {
+        Self::with_time(
+            path,
+            Arc::new(SystemBoundaryClock),
+            RedbStoreConfig::new(path),
+        )
+    }
+
+    fn with_time(
+        path: &Path,
+        clock: Arc<dyn milkdrift_runtime::BoundaryClock>,
+        config: RedbStoreConfig,
+    ) -> TestResult<Self> {
         let faults = Arc::new(Fault::default());
         let store = Arc::new(RedbStore::open_with_config(
-            RedbStoreConfig::new(path).with_fault_injector(faults.clone()),
+            config.with_fault_injector(faults.clone()),
         )?);
         let descriptor = CapabilityDescriptorDocument::from_json(include_bytes!(
             "../../capability/tests/fixtures/descriptor-v1.json"
@@ -225,7 +237,6 @@ impl Fixture {
             after_entry: Mutex::new(None),
         });
         let authority = Arc::new(Scoped);
-        let clock = Arc::new(SystemBoundaryClock);
         let runtime = Arc::new(
             TaskRuntime::new(
                 store.clone(),
@@ -589,7 +600,19 @@ fn storage_capacity_refuses_impossible_actions_but_preserves_committed_admission
 #[test]
 fn uncertain_responses_do_not_starve_later_settled_admissions() -> TestResult {
     let root = tempfile::tempdir()?;
-    let fixture = Fixture::open(root.path())?;
+    // All 32 unresolved clocks keep accumulating in production. Keep this fairness
+    // case independent of machine load and the separate elapsed-time stop tests.
+    struct FixedStoreTime;
+    impl milkdrift_redb_store::StoreClock for FixedStoreTime {
+        fn now(&self) -> Result<milkdrift_persistence::TimestampMillis, PersistenceError> {
+            Ok(milkdrift_persistence::TimestampMillis::new(1_000))
+        }
+    }
+    let fixture = Fixture::with_time(
+        root.path(),
+        Arc::new(milkdrift_runtime::ManualClock::new(1_000)),
+        RedbStoreConfig::new(root.path()).with_clock(Arc::new(FixedStoreTime)),
+    )?;
     let definition: TaskDefinition = serde_json::from_value(serde_json::json!({
         "title":"Return actions", "instructions":"Return a structured batch",
         "capability":CapabilityRequirement::new(OperationId::new("model.generate")?),
