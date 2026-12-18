@@ -30,6 +30,10 @@ as `MILKDRIFT_BROWSER_CONFIG` to the [web browser suite](../../apps/web/README.m
 `control --root DIRECTORY` subcommand requests bounded restart/crash/stop actions from its live Rust
 owner. Tokens and private request bodies must not be printed or retained in browser traces.
 
+For the delay example, the controlled model returns scripted replies keyed to the redacted
+report and the first answer. These exercise submission and reuse of the answer. They provide
+no measurement of a delay or evidence of model reasoning.
+
 For canvas acceptance, start `serve` with `--canvas-cases` to enable the extra controlled executors.
 This mode also permits the browser suite at `http://127.0.0.1:6173` for isolated parallel verification;
 set `MILKDRIFT_BROWSER_PORT=6173` when ports 4173 and 5173 are already in use.

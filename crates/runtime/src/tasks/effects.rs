@@ -242,6 +242,11 @@ impl TaskRuntime {
             task.reason = None;
             frozen.dispatch = exact.clone();
             frozen.entered = true;
+            if !dispatch.task_tools().is_empty() {
+                frozen.steps = Some(super::steps::StepAccount::new(
+                    prepared.admission_envelope(),
+                ));
+            }
             frozen.execution_duration = Some(super::TaskExecutionDuration {
                 started_at: now,
                 accounted_at: now,
@@ -702,6 +707,12 @@ impl Drop for ExecutionClaim<'_> {
 }
 
 impl ExecutionReporter for TaskReporter<'_> {
+    fn enter_step(&self, step: &crate::StepRequest<'_>) -> Result<bool, ExecutorError> {
+        self.runtime
+            .enter_step(&self.workflow, &self.task, &self.dispatch, step)
+            .map_err(|error| ExecutorError::BoundaryAfterEntry(error.to_string()))
+    }
+
     fn invocation(&self, report: InvocationEvent) -> Result<ObservationDisposition, ExecutorError> {
         self.record(report)
             .map_err(|error| ExecutorError::BoundaryAfterEntry(error.to_string()))

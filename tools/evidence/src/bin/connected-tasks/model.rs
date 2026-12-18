@@ -55,14 +55,14 @@ impl Model {
                     "model request omitted supplied instructions and inputs",
                 ));
             }
-            let ordinary = json!({
+            let ordinary = delay_review(messages).unwrap_or_else(||json!({
                 "summary":"Controlled analysis of the supplied task brief and captured text file",
                 "input_bytes":user_text.len(),"input_digest":format!("b3_{}",blake3::hash(user_text.as_bytes())),
                 "brief_excerpt":milkdrift_contracts::truncate_utf8(&user_text,512),
                 "detected_sections":user_text.lines().filter(|line|line.trim_start().starts_with('[')).take(16).collect::<Vec<_>>(),
                 "next_checks":["Confirm the declared dependency and feature choices against the supplied brief","Compile the chosen targets before accepting an implementation"],
                 "evidence_scope":"Repeatable transport and input-isolation fixture; no real-model quality claim"
-            }).to_string();
+            }).to_string());
             let animation = super::animation::respond(&fixture_root, &body)?;
             let (status, message, finish_reason) = match animation {
                 Some(reply) => (reply.status, reply.message, reply.finish_reason),
@@ -152,4 +152,37 @@ impl Model {
         }
         Ok(())
     }
+}
+
+// Two controlled replies for the return-visit exercise. Only the exact redacted example
+// and its published answer select these replies. No production workflow reads these markers.
+fn delay_review(messages: &[Value]) -> Option<String> {
+    let content = messages
+        .iter()
+        .filter(|message| message.get("role").and_then(Value::as_str) == Some("user"))
+        .filter_map(|message| message.get("content"))
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    if content.contains("A slow display and a slow commit can look identical") {
+        return Some("Record one change ID and its revision. On the sender mark submit and acknowledgment. On the daemon mark receipt, commit and event emission. On the observing client mark event arrival, refresh start, response revision and first paint of that revision. Compare intervals on the same clock. A fast commit followed by a late refresh points to the client or delivery path. A long receipt-to-commit interval points to daemon work. Measure setup separately.".into());
+    }
+    if content.contains("[redacted-delay-example]")
+        && content.contains("40.7 seconds including setup")
+    {
+        return Some("A slow display and a slow commit can look identical. The reported 40.7 seconds includes setup. It cannot isolate the time to commit a change or the time until a second browser shows it. Compare the same revision in a direct read and a second browser after both are connected. If the read sees the revision first, check notification delivery and refresh before changing the daemon.".into());
+    }
+    None
+}
+
+#[test]
+fn delay_review_follows_the_published_answer_instead_of_the_question_alone() -> EvidenceResult {
+    let prompt = json!({"role":"user","content":"Which timestamps distinguish the explanations?"});
+    assert!(delay_review(std::slice::from_ref(&prompt)).is_none());
+    let source =
+        json!({"role":"user","content":"[redacted-delay-example] 40.7 seconds including setup"});
+    let answer = delay_review(&[source]).ok_or("missing first answer")?;
+    let context = json!({"role":"user","content":[{"type":"text","text":answer}]});
+    assert!(delay_review(&[context, prompt]).is_some_and(|text| text.contains("first paint")));
+    Ok(())
 }

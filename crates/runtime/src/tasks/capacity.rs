@@ -16,7 +16,21 @@ pub(super) fn remaining(workflow: &WorkflowRecord) -> Result<u64, RuntimeError> 
         let additional = if task.state.is_settled() {
             0
         } else {
+            let steps = if task.definition.tools.is_empty() {
+                0
+            } else {
+                let used = task
+                    .frozen
+                    .as_ref()
+                    .and_then(|start| start.steps.as_ref())
+                    .map(super::steps::StepAccount::bytes)
+                    .transpose()?
+                    .unwrap_or(0);
+                super::steps::MAX_STEP_BYTES.saturating_sub(used)
+            };
             task_remaining(task)?
+                .checked_add(steps)
+                .ok_or_else(|| invalid("step reservation overflow"))?
         };
         sum.checked_add(additional)
             .ok_or_else(|| invalid("remaining record reservation overflow"))

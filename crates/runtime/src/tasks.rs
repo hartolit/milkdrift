@@ -10,8 +10,10 @@ mod model_actions;
 mod policy;
 mod recovery;
 mod scheduling;
+mod steps;
 
 pub use model_actions::{ModelAdmission, ModelAdmissionStatus};
+pub use steps::{StepAccount, StepEntry, StepKind, StepRequest};
 
 use crate::{BoundaryClock, ExecutionDispatch, IdGenerator, RuntimeError, TaskExecutor};
 use milkdrift_authority::{AuthorityBudget, AuthorityEvaluator, ExecutionAuthorityBasis};
@@ -86,6 +88,9 @@ pub struct FrozenTaskStart {
     /// Time and enforceable duration reserved at final external entry.
     /// Unresolved work keeps this reservation until terminal evidence proves settlement.
     pub execution_duration: Option<TaskExecutionDuration>,
+    /// Subentries of a locally mediated conversation. Older starts have no such evidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<StepAccount>,
     /// Bounded append-only adapter observations, including exact sequence replay evidence.
     pub reports: Vec<InvocationEvent>,
 }
@@ -252,6 +257,20 @@ impl WorkflowRecord {
             record.schema_version = duration::SCHEMA_VERSION;
         }
         duration::read_version(&record)?;
+        for start in record
+            .tasks
+            .values()
+            .filter_map(|task| task.frozen.as_ref())
+        {
+            if let Some(steps) = &start.steps {
+                if legacy || !start.entered || start.dispatch.task_tools().is_empty() {
+                    return Err(RuntimeError::InvalidHistory(
+                        "unexpected model step account".into(),
+                    ));
+                }
+                steps.check(&start.dispatch)?;
+            }
+        }
         if record.pause.as_ref().is_some_and(|pause| {
             pause.generation == 0
                 || pause.generation > record.generation

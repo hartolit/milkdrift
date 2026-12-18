@@ -37,6 +37,12 @@ until it can read which exact starts committed. An interrupted worker retains ex
 until reconciliation can establish safe deferral, terminal cleanup or uncertainty. Neither a lost
 entry-commit reply nor a failed cleanup becomes permission to enter again.
 
+For a task with tools, the scheduler reserves room for the step record before entry.
+`ExecutionReporter::enter_step` checks the current pause, stop, authority and remaining
+reservation under the same gate as edits. A committed position identifies one provider
+turn or tool call, even if its reply disappears. A later pause can block the next call.
+A definitively blocked partial conversation ends as a failure. Resume cannot replay it.
+
 `ExecutionReporter` accepts sequenced append-only observations. Progress, output references and
 terminal results have independent bounds, with capacity reserved for terminal settlement and stop
 receipts before admission. A successful provider terminal must satisfy the task's declared required

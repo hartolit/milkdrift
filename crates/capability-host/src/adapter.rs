@@ -193,6 +193,17 @@ impl<'a> AdapterInvocation<'a> {
 /// return from [`AdapterReporter::invocation`] means the observation crossed the owning durable
 /// boundary; it is not merely queued in adapter memory.
 pub trait AdapterReporter: Send + Sync {
+    /// Obtain one durable entry decision for a locally mediated model or tool call.
+    /// A refusal ends the conversation. The caller must not enter this step.
+    ///
+    /// # Errors
+    /// Propagate missing local ownership or unconfirmed evidence without retry.
+    fn enter_step(&self, _step: &milkdrift_runtime::StepRequest<'_>) -> Result<bool, AdapterError> {
+        Err(AdapterError::rejected(
+            "a local workflow owner is required for tool entry",
+        ))
+    }
+
     /// Submits one bounded sequenced invocation observation durably.
     ///
     /// # Errors

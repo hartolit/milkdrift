@@ -1,9 +1,12 @@
-use super::{FEEDBACK_BYTES, adapter_error, rejected};
+#[cfg(target_os = "linux")]
+use super::FEEDBACK_BYTES;
+use super::{adapter_error, rejected};
 use crate::AdapterError;
 use milkdrift_blueprint::TaskTool;
 use milkdrift_capability::BoundedJson;
 use milkdrift_model::ToolDefinition;
 use milkdrift_persistence::NativePathRoot;
+#[cfg(target_os = "linux")]
 use std::{
     fs::File,
     io::{Read, Write},
@@ -20,6 +23,7 @@ pub(super) fn definition(tool: &TaskTool) -> Result<ToolDefinition, AdapterError
     ToolDefinition::new(if write { "write_file" } else { "read_file" }, if write { "Atomically write bounded UTF-8 text to an existing declared writable project folder. Parent directories must exist." } else { "Read a bounded regular UTF-8 file under a declared project folder. Oversized files are refused without truncation." }, BoundedJson::new(serde_json::json!({"type":"object","properties":properties,"required":if write {vec!["path","text"]} else {vec!["path"]},"additionalProperties":false})).map_err(adapter_error)?).map_err(adapter_error)
 }
 
+#[cfg(target_os = "linux")]
 fn arguments(
     value: &serde_json::Value,
     write: bool,

@@ -208,8 +208,8 @@ Treat a missing worker as a reason to inspect the exact dispatch.
 
 ### A pause inside an invocation
 
-The current [model loop](../../crates/capability-host/src/model_loop.rs) checks stop and
-authority. Add a runtime decision through the existing execution boundary for **each** locally
+The [model loop](../../crates/capability-host/src/model_loop.rs) checks stop and authority.
+Require a runtime decision through the existing execution boundary for **each** locally
 mediated provider turn, file or process call. Serialize that decision with pause and redirect.
 Check the current basis and persist the step identity, exact selection, input digest and charge
 against the parent's reserved envelope before releasing the guard and calling out. Do not charge

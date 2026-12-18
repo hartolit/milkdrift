@@ -637,6 +637,17 @@ pub enum ObservationDisposition {
 /// already durable; adapters must not treat merely writing to an in-memory channel as
 /// completion.
 pub trait ExecutionReporter: Send + Sync {
+    /// Commit one local provider or tool entry before the external call. A false result
+    /// ends this conversation without entering the proposed step.
+    ///
+    /// # Errors
+    /// Any failure must propagate without entering or retrying the proposed step.
+    fn enter_step(&self, _step: &crate::StepRequest<'_>) -> Result<bool, ExecutorError> {
+        Err(ExecutorError::BoundaryAfterEntry(
+            "no local step owner".into(),
+        ))
+    }
+
     /// Persists one exactly correlated invocation observation.
     ///
     /// # Errors

@@ -122,6 +122,9 @@ whose POST reply is lost can inspect the request receipt and discover the workfl
 recovery file. A new request identity can create new work and is not an automatic recovery action.
 
 Host preparation and final entry retain the existing generation, admission and lifetime checks.
+For a locally mediated model loop, runtime serializes each call with workflow edits. Its durable
+position, selected generation, request digest and maximum charge draw on the parent reservation.
+Only the live caller can cross that boundary. Recovery preserves any unresolved entry.
 A task's native filesystem claims are durable read/write claims over resolved paths. Overlapping
 writers conflict; uncertain writers retain claims across restart. Captured text is copied into the
 frozen start rather than read from a later version of a local file.

@@ -53,6 +53,8 @@ Execution time includes simultaneous open attempts; uncertainty and restart do n
 An explicit pause survives supplying inputs, unrelated edits and restart. An authorized resume
 names the pause. It leaves policy and model holds intact. A frozen start can return to the
 queue before entry, preserving its selection and inputs. Entered work can still finish.
+The local model loop checks every turn and tool call. A pause between calls ends the partial
+task with its reported evidence. Resume cannot automatically repeat those effects.
 
 ## Limitations now
 

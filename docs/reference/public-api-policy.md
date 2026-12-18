@@ -52,6 +52,11 @@ runtime edit transaction as humans. The host's `ModelToolLoopAdapter` consumes p
 messages and the configured adapter's maximum envelope; its loop cannot create workflow tasks.
 Frozen dispatch tool fields carry explicit permissions into that host boundary, never UI state.
 
+`WorkflowPause` and the optional `StepAccount` with its ordered `StepEntry` records are durable
+evidence. `StepKind` also crosses the workspace boundary with `StepRequest` on both reporting
+traits. The host checks the same maximum tool count as runtime. Only runtime commits a step.
+`WorkflowRecord::from_snapshot` is the checked read path shared by recovery and projections.
+
 `WorkflowStore` commits a snapshot and exact receipt atomically with generation and capacity checks.
 Its artifact, entered-invocation and managed-use facts allow the durable owners to enforce holds
 and publication without decoding a second copy of runtime semantics. Native-path claim ports

@@ -400,6 +400,12 @@ struct ReporterBridge<'a> {
 }
 
 impl AdapterReporter for ReporterBridge<'_> {
+    fn enter_step(&self, step: &milkdrift_runtime::StepRequest<'_>) -> Result<bool, AdapterError> {
+        self.reporter
+            .enter_step(step)
+            .map_err(|error| AdapterError::reporter_failure(bounded_summary(&error.to_string())))
+    }
+
     fn invocation(&self, event: InvocationEvent) -> Result<(), AdapterError> {
         self.reporter
             .invocation(event)

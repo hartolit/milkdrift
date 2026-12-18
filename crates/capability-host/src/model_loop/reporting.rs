@@ -25,6 +25,7 @@ pub(super) struct LoopReports<'a> {
     reporter: &'a dyn AdapterReporter,
     data: &'a dyn InvocationDataAccess,
     sequence: AtomicU64,
+    entries: u32,
     started: Instant,
     models: u64,
     processes: u64,
@@ -47,6 +48,7 @@ impl<'a> LoopReports<'a> {
             reporter,
             data,
             sequence: AtomicU64::new(1),
+            entries: 0,
             started: Instant::now(),
             models: 0,
             processes: 0,
@@ -57,6 +59,32 @@ impl<'a> LoopReports<'a> {
             files: Vec::new(),
         }
     }
+    pub(super) fn enter(
+        &mut self,
+        kind: milkdrift_runtime::StepKind,
+        selection: &milkdrift_capability::ResolvedCapabilitySnapshot,
+        input: &[u8],
+        charge: &InvocationAdmissionEnvelope,
+        authority: &milkdrift_authority::AuthorityRequest,
+    ) -> Result<bool, AdapterError> {
+        let sequence = self
+            .entries
+            .checked_add(1)
+            .ok_or_else(|| rejected("step sequence exhausted"))?;
+        let permitted = self.reporter.enter_step(&milkdrift_runtime::StepRequest {
+            sequence,
+            kind,
+            selection,
+            charge,
+            authority,
+            input_digest: *blake3::hash(input).as_bytes(),
+        })?;
+        if permitted {
+            self.entries = sequence;
+        }
+        Ok(permitted)
+    }
+
     fn emit(&self, kind: InvocationEventKind) -> Result<(), AdapterError> {
         let sequence = self.sequence.fetch_add(1, Ordering::SeqCst);
         self.reporter.invocation(

@@ -105,8 +105,10 @@ These tools coordinate task claims; they do not contain an independently running
 Each process selection becomes `process_<catalog-index>` with an `inputs` JSON object. The existing
 process profile owns executable, arguments, environment, outputs and containment. The loop resolves
 its exact generation before entry, then prepares and invokes it through the host permit path.
-Every model and tool entry rechecks current authority and native claims. Revocation prevents the next
-effect; uncertainty from an entered provider or process ends the loop without retrying it.
+Every model and tool entry rechecks current authority and native claims. Before each call
+the host submits its exact selection, input digest and maximum charge to runtime. A pause or
+revocation can end the conversation after a reply and before its tool call. An entered provider
+or process with an unknown outcome retains its claims and cannot be retried automatically.
 
 Intermediate adapter observations and exact tool feedback are retained in durable progress reports;
 values exceeding the event bound become immutable artifacts referenced by those reports.

@@ -193,6 +193,7 @@ impl TaskRuntime {
                             dispatch: dispatch.clone(),
                             entered: false,
                             execution_duration: None,
+                            steps: None,
                             reports: Vec::new(),
                         });
                         let expected = self.advance(&mut workflow)?;

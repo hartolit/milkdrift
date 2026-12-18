@@ -42,7 +42,8 @@ Control 3.7 distinguishes explicit pauses from policy holds and projects externa
 task summaries. The daemon and clients upgrade together. Intermediate numbers were used on
 a separate development branch. A version 3 task document with an unattributed question
 retains a pause identified by the observed generation. The next accepted write saves version 4.
-Earlier receipts keep their original bytes and comparisons.
+Earlier receipts keep their original bytes and comparisons. A new tool-using start records
+its bounded step account at entry. Earlier starts have no such evidence and retain that absence.
 
 Control 3.3 adds safe task-authoring contracts, permitted project-root choices, named published
 outputs, bounded shared-source reads and an optional authoring-generation guard. Daemon and clients

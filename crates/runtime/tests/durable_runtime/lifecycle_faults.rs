@@ -22,6 +22,9 @@ use milkdrift_runtime::{
 
 use super::{InvocationAllowance, TaskStoreClock, TestResult, context, request};
 
+#[path = "step_entry.rs"]
+mod step_entry;
+
 #[derive(Clone, Copy)]
 struct Failure {
     point: FaultPoint,

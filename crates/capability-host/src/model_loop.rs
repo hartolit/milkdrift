@@ -15,7 +15,7 @@ use milkdrift_model::{
     ContentPart, MODEL_TASK_INPUT_NAME, Message, MessageRole, ModelResponseDocument,
     ModelTaskRequest, ModelTaskRequestDocument, ToolDefinition,
 };
-use milkdrift_runtime::{CapabilityResolutionContext, ResolvedCapability, TaskExecutor};
+use milkdrift_runtime::{CapabilityResolutionContext, ResolvedCapability, StepKind, TaskExecutor};
 use std::{
     collections::BTreeMap,
     sync::{
@@ -28,8 +28,7 @@ mod files;
 mod reporting;
 use reporting::{LoopReports, RoundReports};
 
-// Six reports per response plus one receipt per tool fit the task owner's 256 report slots.
-const MAX_TOOL_CALLS: u32 = 16;
+const STEP_BLOCKED: &str = "The workflow held or refused the next step. This partial conversation ended before that call and will not restart automatically.";
 const FEEDBACK_BYTES: u64 = 32_768;
 
 pub(super) fn limits() -> MaterializationLimits {
@@ -64,6 +63,7 @@ pub struct ModelToolLoopAdapter {
 
 struct ProcessTool {
     name: String,
+    index: u32,
     resolved: ResolvedCapability,
     maximum: InvocationAdmissionEnvelope,
 }
@@ -106,7 +106,9 @@ impl ModelToolLoopAdapter {
         let context = invocation
             .context()
             .ok_or_else(|| rejected("model tools require an entered task context"))?;
-        if context.maximum_tool_calls == 0 || context.maximum_tool_calls > MAX_TOOL_CALLS {
+        if context.maximum_tool_calls == 0
+            || context.maximum_tool_calls > milkdrift_runtime::StepAccount::MAX_TOOL_CALLS
+        {
             return Err(rejected(
                 "model tool calls must be within the host's 1..=16 durable-report ceiling",
             ));
@@ -159,6 +161,7 @@ impl ModelToolLoopAdapter {
                     definitions.push(ToolDefinition::new(&name, format!("Run configured process {} using named JSON inputs; its operator profile controls executable and arguments.", resolved.snapshot().capability()), BoundedJson::new(serde_json::json!({"type":"object","properties":{"inputs":{"type":"object"}},"required":["inputs"],"additionalProperties":false})).map_err(adapter_error)?).map_err(adapter_error)?);
                     processes.push(ProcessTool {
                         name,
+                        index: u32::try_from(index).map_err(adapter_error)?,
                         resolved,
                         maximum,
                     });
@@ -246,16 +249,26 @@ impl ModelToolLoopAdapter {
             if stopped.load(Ordering::SeqCst) {
                 return reports.cancelled();
             }
-            if let Err(error) = self.authorize(
+            let authority = match self.authorize(
                 context,
                 &self.descriptor,
                 invocation.request().operation(),
                 &self.model.authority_requirements(),
                 "model-loop",
             ) {
-                return reports.failure(error.summary());
-            }
+                Ok(authority) => authority,
+                Err(error) => return reports.failure(error.summary()),
+            };
             let selected_context = context.for_model_request(&request).map_err(adapter_error)?;
+            if !reports.enter(
+                StepKind::Provider,
+                invocation.resolution(),
+                &serde_json::to_vec(&request).map_err(adapter_error)?,
+                prepared.envelope(),
+                &authority,
+            )? {
+                return reports.failure(STEP_BLOCKED);
+            }
             let round = RoundReports::new(&reports, &request, &selected_context);
             prepared.enter(
                 &AdapterInvocation::with_context(
@@ -308,28 +321,45 @@ impl ModelToolLoopAdapter {
                 if stopped.load(Ordering::SeqCst) {
                     return reports.cancelled();
                 }
-                if let Err(error) = self.authorize(
+                let authority = match self.authorize(
                     context,
                     &self.descriptor,
                     invocation.request().operation(),
                     &self.model.authority_requirements(),
                     "tool-loop",
                 ) {
-                    return reports.failure(error.summary());
-                }
+                    Ok(authority) => authority,
+                    Err(error) => return reports.failure(error.summary()),
+                };
                 calls = calls
                     .checked_add(1)
                     .ok_or_else(|| rejected("tool count overflow"))?;
                 let feedback = match call.name() {
-                    "read_file" if context.task_tools.contains(&TaskTool::ReadFile) => files::read(
-                        &self.host.model_path_roots(context)?,
-                        call.arguments().value(),
-                    ),
-                    "write_file" if context.task_tools.contains(&TaskTool::WriteFile) => {
-                        files::write(
-                            &self.host.model_path_roots(context)?,
-                            call.arguments().value(),
-                        )
+                    "read_file" | "write_file" => {
+                        let (tool, kind) = if call.name() == "read_file" {
+                            (TaskTool::ReadFile, StepKind::ReadFile)
+                        } else {
+                            (TaskTool::WriteFile, StepKind::WriteFile)
+                        };
+                        if !context.task_tools.contains(&tool) {
+                            return reports.failure("file tool outside the admitted catalog");
+                        }
+                        let roots = self.host.model_path_roots(context)?;
+                        let args = call.arguments().value();
+                        if !reports.enter(
+                            kind,
+                            invocation.resolution(),
+                            &serde_json::to_vec(args).map_err(adapter_error)?,
+                            &InvocationAdmissionEnvelope::not_applicable(),
+                            &authority,
+                        )? {
+                            return reports.failure(STEP_BLOCKED);
+                        }
+                        if kind == StepKind::ReadFile {
+                            files::read(&roots, args)
+                        } else {
+                            files::write(&roots, args)
+                        }
                     }
                     name => match prepared_loop
                         .processes
@@ -406,7 +436,7 @@ impl ModelToolLoopAdapter {
         operation: &milkdrift_capability::OperationId,
         requirements: &CapabilityExecutionRequirements,
         boundary: &str,
-    ) -> Result<(), AdapterError> {
+    ) -> Result<milkdrift_authority::AuthorityRequest, AdapterError> {
         self.host.revalidate_model_paths(context)?;
         let mut requirements = requirements.clone();
         for path in &context.task_paths {
@@ -436,7 +466,7 @@ impl ModelToolLoopAdapter {
         if !decision.is_allowed() || decision.request() != &request {
             return Err(rejected("current authority refused a model/tool entry"));
         }
-        Ok(())
+        Ok(request)
     }
 
     fn process(
@@ -476,13 +506,22 @@ impl ModelToolLoopAdapter {
             .map_err(adapter_error)?;
         reporting::fits(prepared.envelope(), &tool.maximum)?;
         let adapter = self.host.loop_adapter(tool.resolved.snapshot())?;
-        self.authorize(
+        let authority = self.authorize(
             context,
             tool.resolved.descriptor(),
             request.operation(),
             &adapter.authority_requirements(),
             "process-tool",
         )?;
+        if !reports.enter(
+            StepKind::Process { index: tool.index },
+            tool.resolved.snapshot(),
+            &serde_json::to_vec(&request).map_err(adapter_error)?,
+            prepared.envelope(),
+            &authority,
+        )? {
+            return Err(rejected(STEP_BLOCKED));
+        }
         self.active
             .lock()
             .map_err(|_| rejected("model loop owner unavailable"))?
