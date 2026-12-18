@@ -68,6 +68,17 @@ pub(super) fn respond(root: &Path, body: &Value) -> io::Result<Option<Reply>> {
                 role
             };
             let path = project.join(folder).join("research.txt");
+            if cfg!(windows) && rounds == 0 {
+                let manifest = format!(
+                    "[package]\nname = \"research-{role}\"\nversion = \"0.1.0\"\n# brief b3_{}\n",
+                    blake3::hash(user.as_bytes())
+                );
+                return Ok(Some(tool(
+                    role,
+                    "process_0",
+                    json!({"inputs":{"file":manifest}}),
+                )));
+            }
             match rounds {
                 0 => {
                     if role == "motion" {
@@ -79,7 +90,7 @@ pub(super) fn respond(root: &Path, body: &Value) -> io::Result<Option<Reply>> {
                         json!({"path":path,"text":format!("Animation research {role}\nInput digest: b3_{}\n{}",blake3::hash(user.as_bytes()),milkdrift_contracts::truncate_utf8(&user,2048))}),
                     )
                 }
-                1 => tool(role, "read_file", json!({"path":path})),
+                1 if !cfg!(windows) => tool(role, "read_file", json!({"path":path})),
                 _ => {
                     let results = messages
                         .iter()
@@ -89,8 +100,13 @@ pub(super) fn respond(root: &Path, body: &Value) -> io::Result<Option<Reply>> {
                         .map(|message| message.get("content").map(content_text).unwrap_or_default())
                         .collect::<Vec<_>>()
                         .join("\n");
+                    if cfg!(windows) && !results.contains(&format!("Package: research-{role}")) {
+                        return Err(invalid(
+                            "configured process did not return this role's report",
+                        ));
+                    }
                     text(format!(
-                        "Animation {role} research complete. Exact native tool feedback:\n{results}"
+                        "Animation {role} research complete. Exact tool feedback:\n{results}"
                     ))
                 }
             }
@@ -193,14 +209,21 @@ fn definition(
     );
     object.insert(
         "paths".into(),
-        folder.map_or_else(
+        folder.filter(|_| !cfg!(windows)).map_or_else(
             || json!([]),
             |folder| json!([{"path":project.join(folder),"write":true}]),
         ),
     );
     object.insert(
         "tools".into(),
-        if folder.is_some() {
+        if folder.is_some() && cfg!(windows) {
+            use milkdrift_capability::{CapabilityId, CapabilityRequirement, OperationId};
+            let process = CapabilityRequirement::new(
+                OperationId::new("process.execute").map_err(io::Error::other)?,
+            )
+            .exact(CapabilityId::new("cargo-report").map_err(io::Error::other)?);
+            json!([{"type":"process","capability":process}])
+        } else if folder.is_some() {
             json!([{"type":"write_file"},{"type":"read_file"}])
         } else {
             json!([])

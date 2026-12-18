@@ -30,6 +30,9 @@ struct Arguments {
     /// Serve authenticated recovery controls with execution and peer workers disabled.
     #[arg(long, conflicts_with_all = ["check_config", "print_effective_config"])]
     recovery: bool,
+    /// Also begin graceful shutdown when the supervising process closes its stdin pipe.
+    #[arg(long, conflicts_with_all = ["check_config", "print_effective_config"])]
+    shutdown_on_stdin_eof: bool,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -97,11 +100,36 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         DaemonHost::start(config)?
     };
-    serve(listener, host, async {
+    serve(
+        listener,
+        host,
+        shutdown_signal(arguments.shutdown_on_stdin_eof),
+    )
+    .await?;
+    Ok(())
+}
+
+async fn shutdown_signal(supervised: bool) {
+    let interrupt = async {
         if let Err(error) = tokio::signal::ctrl_c().await {
             tracing::warn!(phase = "shutdown", outcome = "signal_error", "{error}");
         }
-    })
-    .await?;
-    Ok(())
+    };
+    if !supervised {
+        return interrupt.await;
+    }
+    // A blocked console read must not hold up Tokio shutdown after Ctrl-C.
+    let (closed, eof) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let result = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+        drop(closed.send(result));
+    });
+    tokio::select! {
+        () = interrupt => {}
+        result = eof => {
+            if !matches!(result, Ok(Ok(_))) {
+                tracing::warn!(phase = "shutdown", outcome = "supervisor_pipe_error");
+            }
+        }
+    }
 }

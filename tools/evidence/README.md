@@ -13,6 +13,10 @@ observations support the claim being made. Product crates never depend on the ev
 | `mutation-evidence` | Whether focused tests detect particular implementation mutations. A baseline failure, timeout or unrelated fixture failure does not qualify a mutation as caught. |
 | `evidence-process-helper` | Deterministic native process behavior used by tests; it is never a real coding-agent qualification. |
 
+The connected fixture converts canonical native directories to durable grant roots at setup.
+It checks successful daemon exit after SIGINT on Unix or closure of the supervisor's private
+stdin pipe on Windows. A forced exit cannot satisfy this check.
+
 Build the production binaries before actual-application scenarios. Choose a fresh ignored output
 root or private external directory and preserve existing stores. The connected browser setup is:
 
@@ -51,7 +55,10 @@ target/debug/milkdrift-external-evidence --daemon target/debug/milkdrift-daemon 
 `check` uploads a Cargo manifest through the real CLI, edits the local source after capture,
 submits and replays a task, restarts its daemon, and uses a fresh public client to discover the
 same result and receipt. It checks changed-request refusal, daemon isolation and the controlled
-model's selected input bytes. A redacted `check.json` appears only after both daemon children and
+model's selected input bytes. The eight-task correction journey uses native read/write tools
+on Linux. Windows uses the granted Cargo report process and verifies each role's returned
+package name. Its report explicitly excludes native file-tool qualification. A redacted
+`check.json` appears only after both daemon children and
 the model fixture have shut down successfully. The private root also contains credentials and
 model request captures: retain only the explicitly redacted report in shared CI artifacts.
 

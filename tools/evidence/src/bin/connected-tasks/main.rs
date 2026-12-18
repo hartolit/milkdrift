@@ -123,11 +123,10 @@ struct Daemon {
 
 fn start(executable: &Path, config: &Path, log: &Path) -> EvidenceResult<OwnedChild> {
     let stderr = fs::OpenOptions::new().create(true).append(true).open(log)?;
-    OwnedChild::spawn(
+    OwnedChild::spawn_daemon(
         Command::new(executable)
             .arg("--config")
             .arg(config)
-            .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::from(stderr)),
     )

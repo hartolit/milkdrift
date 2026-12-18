@@ -1,5 +1,10 @@
 # Daemon
 
+For a supervised daemon, pass `--shutdown-on-stdin-eof` and keep a dedicated stdin pipe
+open. Closing the pipe starts the same shutdown procedure as Ctrl-C. Wait for successful
+exit before reopening the store. A console or a closed input can end this mode immediately.
+Ordinary launches ignore stdin and a disconnected client has no effect on daemon lifetime.
+
 `milkdrift-daemon` owns ordinary workflows, task execution and retained results in one data root.
 Configure it once, then connect through the [CLI](../cli/README.md), standalone
 [Svelte client](../web/README.md), or [Rust control client](../../crates/control-client/README.md).

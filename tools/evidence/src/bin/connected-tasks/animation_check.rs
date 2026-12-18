@@ -162,16 +162,30 @@ pub(super) async fn run(
             .contains("Final animation report"),
         "final result was unavailable through the public client",
     )?;
-    for folder in ["motion", "training", "render"] {
-        let bytes = fs::read(
-            root.join("daemon-a/animation-project")
-                .join(folder)
-                .join("research.txt"),
-        )?;
-        ensure(
-            !bytes.is_empty(),
-            "native model tools did not produce their scoped research file",
-        )?;
+    if cfg!(windows) {
+        for (task, role) in [
+            (motion, "motion"),
+            (training, "training"),
+            (correction, "render-correction"),
+        ] {
+            let result = client.task_result(&workflow.id, &task.id).await?;
+            ensure(
+                result.text.contains(&format!("Package: research-{role}")),
+                "model did not receive its own configured process output",
+            )?;
+        }
+    } else {
+        for folder in ["motion", "training", "render"] {
+            let bytes = fs::read(
+                root.join("daemon-a/animation-project")
+                    .join(folder)
+                    .join("research.txt"),
+            )?;
+            ensure(
+                !bytes.is_empty(),
+                "native model tools did not produce their scoped research file",
+            )?;
+        }
     }
     let before_requests = request_count(root)?;
     drop(client);
@@ -211,7 +225,8 @@ pub(super) async fn run(
         "outcome":"passed","workflow":workflow.id,"initial_client_tasks":1,"retained_tasks":8,
         "accepted_model_batches":3,"client_continuation_batches":0,"parallel_start_end_evidence":true,
         "failed_outcome_composition":true,"correction_rebinds_required_input":true,
-        "native_read_write_tools":true,"restart_preserves_accepted_batches":true,
+        "native_read_write_tools":!cfg!(windows),"configured_process_tool":cfg!(windows),
+        "restart_preserves_accepted_batches":true,
         "canonical_action_outputs":true,"longest_workflow_observation_ms":longest_observation_ms,
         "evidence_scope":"Controlled responses establish daemon construction and bounded tool execution, not real-model quality"
     }))

@@ -1,3 +1,4 @@
+use milkdrift_authority::{AccessMode, FilesystemScope};
 use milkdrift_evidence::{
     EvidenceResult,
     application::{ensure, hash_file, reserve_endpoint, write_private},
@@ -152,10 +153,13 @@ pub(super) fn configure(
     set(
         &mut configuration,
         "/actors/0/authority/resources/filesystem",
-        json!([
-            {"root":executable.parent().ok_or("fixture binary has no parent")?,"access":["execute"]},
-            {"root":directory,"access":["read","write"]}
-        ]),
+        serde_json::to_value(fixture_scopes(
+            &executable
+                .parent()
+                .ok_or("fixture binary has no parent")?
+                .canonicalize()?,
+            &directory.canonicalize()?,
+        )?)?,
     )?;
     set(
         &mut configuration,
@@ -308,6 +312,16 @@ fn canvas_profiles(directory: &Path, base: &Path) -> EvidenceResult<Vec<PathBuf>
         .collect()
 }
 
+fn fixture_scopes(binary: &Path, work: &Path) -> EvidenceResult<[FilesystemScope; 2]> {
+    Ok([
+        FilesystemScope::from_canonical_host_path(binary, [AccessMode::Execute].into())?,
+        FilesystemScope::from_canonical_host_path(
+            work,
+            [AccessMode::Read, AccessMode::Write].into(),
+        )?,
+    ])
+}
+
 fn set(document: &mut Value, pointer: &str, value: Value) -> EvidenceResult {
     *document
         .pointer_mut(pointer)
@@ -316,6 +330,8 @@ fn set(document: &mut Value, pointer: &str, value: Value) -> EvidenceResult {
 }
 
 fn private_directory(path: &Path) -> EvidenceResult {
+    #[cfg(not(unix))]
+    let _ = path;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -327,6 +343,30 @@ fn private_directory(path: &Path) -> EvidenceResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_scope_never_falls_back_to_a_broader_grant() -> EvidenceResult {
+        let root = std::env::temp_dir().canonicalize()?;
+        assert!(fixture_scopes(Path::new("relative"), &root).is_err());
+        #[cfg(windows)]
+        let traversal = Path::new(r"C:\work\..\elsewhere");
+        #[cfg(not(windows))]
+        let traversal = Path::new("/work/../elsewhere");
+        assert!(fixture_scopes(&root, traversal).is_err());
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn canonical_drive_scopes_keep_distinct_permissions() -> EvidenceResult {
+        let [binary, work] = fixture_scopes(Path::new(r"\\?\C:\tools"), Path::new(r"D:\work"))?;
+        assert_eq!(binary.root(), "C:/tools");
+        assert_eq!(binary.access(), &[AccessMode::Execute].into());
+        assert_eq!(work.root(), "D:/work");
+        assert_eq!(work.access(), &[AccessMode::Read, AccessMode::Write].into());
+        assert!(fixture_scopes(Path::new(r"C:\"), Path::new(r"\\host\share")).is_err());
+        Ok(())
+    }
 
     #[test]
     fn generated_browser_config_compiles_complete_serving_defaults() -> EvidenceResult {

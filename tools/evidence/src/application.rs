@@ -4,8 +4,8 @@
 //! binary and waits for authenticated readiness. [`CliRunner`]
 //! executes a real CLI and checks its machine output. Keep restart intent explicit:
 //! [`terminate`](crate::application::OwnedChild::terminate) kills and reaps;
-//! [`shutdown`](crate::application::OwnedChild::shutdown) exercises graceful Ctrl-C shutdown only
-//! on Unix. Neither is a filesystem power-loss test.
+//! [`shutdown`](crate::application::OwnedChild::shutdown) verifies graceful exit after Ctrl-C
+//! on Unix or closing an explicitly supervised pipe elsewhere. Neither simulates power loss.
 
 use std::{
     collections::BTreeMap,
@@ -132,6 +132,8 @@ impl DaemonLaunch {
 pub struct OwnedChild {
     child: Child,
     cleanup_attempted: bool,
+    #[cfg(not(unix))]
+    supervised: bool,
 }
 
 impl OwnedChild {
@@ -143,7 +145,25 @@ impl OwnedChild {
         Ok(Self {
             child: command.spawn()?,
             cleanup_attempted: false,
+            #[cfg(not(unix))]
+            supervised: false,
         })
+    }
+
+    /// Launches a daemon with a private shutdown pipe where Unix signal delivery is unavailable.
+    ///
+    /// # Errors
+    /// Returns process creation or pipe setup failures.
+    pub fn spawn_daemon(command: &mut ProcessCommand) -> EvidenceResult<Self> {
+        #[cfg(unix)]
+        return Self::spawn(command.stdin(Stdio::null()));
+        #[cfg(not(unix))]
+        {
+            let mut child =
+                Self::spawn(command.arg("--shutdown-on-stdin-eof").stdin(Stdio::piped()))?;
+            child.supervised = true;
+            Ok(child)
+        }
     }
 
     /// Observes exit without blocking.
@@ -203,14 +223,15 @@ impl OwnedChild {
         }
     }
 
-    /// Uses the daemon's public Ctrl-C boundary and verifies a successful exit on Unix.
-    ///
-    /// Other platforms return an error: forced termination cannot stand in for this observation.
+    /// Requests graceful shutdown and verifies successful exit within the deadline.
     ///
     /// # Errors
-    /// Signal delivery, command capture, bounded exit observation, or unsuccessful daemon exit
-    /// returns an error. Non-Unix hosts refuse this graceful-shutdown observation.
+    /// Refuses early exit, absent supervision, delivery failure, timeout or unsuccessful exit.
     pub fn shutdown(&mut self) -> EvidenceResult {
+        ensure(
+            self.try_wait()?.is_none(),
+            "daemon exited before shutdown request",
+        )?;
         #[cfg(unix)]
         {
             let output = run_command(
@@ -224,13 +245,19 @@ impl OwnedChild {
                 output.status.success(),
                 "owned daemon signal delivery failed",
             )?;
-            let status = self.wait_until(Instant::now() + Duration::from_secs(30))?;
-            ensure(status.success(), "daemon did not shut down successfully")
         }
         #[cfg(not(unix))]
         {
-            Err("graceful child signal delivery requires a Unix host; forced exit is not graceful proof".into())
+            ensure(self.supervised, "child lacks an owned shutdown pipe")?;
+            drop(
+                self.child
+                    .stdin
+                    .take()
+                    .ok_or("shutdown pipe already closed")?,
+            );
         }
+        let status = self.wait_until(Instant::now() + Duration::from_secs(30))?;
+        ensure(status.success(), "daemon did not shut down successfully")
     }
 }
 
@@ -731,11 +758,10 @@ where
 /// # Errors
 /// Returns process launch or private output setup failures.
 pub fn start_daemon(executable: &Path, config: &Path) -> EvidenceResult<OwnedChild> {
-    OwnedChild::spawn(
+    OwnedChild::spawn_daemon(
         ProcessCommand::new(executable)
             .arg("--config")
             .arg(config)
-            .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     )
