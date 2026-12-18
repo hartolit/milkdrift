@@ -4,7 +4,7 @@
   import { addCanvasTask, addSource, assertCapacity, assertEditable, authoring, cacheTask, capabilityKey, changeCount, chooseCapability, connectBinding, copy, freezeCanvas, hasChanges, inputSlots, projectGraph, removeConnection, reviseTask, sourceBinding, stageChange, synchronizeDependencies, updateDefinition, updateInstructions, updateSource, type CanvasState, type CanvasTask, type GraphEdge } from '../lib/canvas';
   import { DaemonClient, DaemonError } from '../lib/transport';
   import { captureTextRequest } from '../lib/task-input';
-  import { executionLanes, readableReason, resultPreview, saveBlob, stateLabel, timeLabel } from '../lib/presentation';
+  import { contextSource, executionLanes, readableReason, resultPreview, saveBlob, stateLabel, timeLabel } from '../lib/presentation';
   import WorkflowCanvas from './WorkflowCanvas.svelte';
   import TaskPermissions from './TaskPermissions.svelte';
   import '../canvas.css';
@@ -545,9 +545,16 @@
           </form>
         {:else if selectedTask}
           {#if !reading || workflow?.title !== selectedTask.definition.title}<h2>{selectedTask.definition.title}</h2>{/if}
+          {@const executor = authoring(session, selectedTask.definition.capability)}
           <div class="task-summary"><span class="badge {selectedTask.state}">{stateLabel(selectedTask)}</span>
-            <span class="assigned-model">{authoring(session, selectedTask.definition.capability)?.label ?? selectedTask.definition.capability.id}</span>
+            <span class="assigned-model">{selectedTask.state === 'completed' && selectedTask.frozen?.entered ? 'Run by ' : ''}{executor && (!selectedTask.frozen || selectedTask.frozen.capability_generation === executor.generation) ? executor.label : selectedTask.definition.capability.id}</span>
           </div>
+          {#if reading}
+            {@const source = contextSource(selectedTask, workflow?.tasks ?? [])}
+            {#if source}
+              <p class="field-hint">Used {source.output === 'final_text' ? 'the answer' : 'the output'} from “{source.title}” (<code>{source.output}</code>).</p>
+            {/if}
+          {/if}
           {#if selectedTask.frozen && !selectedTask.frozen.entered && ['queued', 'running'].includes(selectedTask.state)}
             <p class="field-hint">Instructions and inputs are fixed. No external entry has been recorded. The daemon can continue this same task when eligible.</p>
           {/if}

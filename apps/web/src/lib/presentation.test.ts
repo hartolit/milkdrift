@@ -1,6 +1,25 @@
 import { expect, it } from 'vitest';
-import { executionLanes, readableReason, resultPreview, stateLabel } from './presentation';
+import { acceptedTask, workflow } from './canvas.test-fixtures';
+import { contextSource, executionLanes, readableReason, resultPreview, stateLabel } from './presentation';
 import type { TaskSummaryDto } from './protocol.generated';
+
+it('shows only connected context supplied at entry and visible to this reader', () => {
+  const source = acceptedTask('first'), task = acceptedTask('second');
+  source.definition.title = 'Initial review';
+  task.definition.title = 'Check the timeline';
+  const page = workflow([source, task]).tasks;
+  task.definition.inputs.context = { kind: 'task_output', task: source.id, output: 'final_text', optional: false };
+  expect(contextSource(task, page)).toBeUndefined();
+  const context = { kind: 'artifact', artifact_id: 'answer', restricted: false, text: null, text_truncated: false, name: null, digest: null };
+  task.frozen = { inputs: { context }, entered: true, actor_id: 'user', grant_id: 'grant', grant_revision: 1, capability_generation: 1 };
+  expect(contextSource(task, page)).toEqual({ title: 'Initial review', output: 'final_text' });
+  expect(contextSource(task, [])).toBeUndefined();
+  context.restricted = true;
+  expect(contextSource(task, page)).toBeUndefined();
+  context.restricted = false;
+  context.kind = 'absent';
+  expect(contextSource(task, page)).toBeUndefined();
+});
 
 it('separates retained evidence at the named UTF-8 byte boundary, even for JSON answers', () => {
   const text = '{"city":"København"}\n🌍';

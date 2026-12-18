@@ -402,6 +402,8 @@ test('a fresh browser follows up on the retained delay answer without inheriting
     expect(definition).toMatchObject({ actions: null, tools: [], paths: [], inputs: { context: { kind: 'task_output', task: definition.dependencies[0], output: 'final_text', optional: false } } });
     expect(Object.keys(definition.inputs)).toEqual(['context']);
     await expect(await result(fresh, next)).toContainText('first paint of that revision');
+    await expect(inspector(fresh)).toContainText('Run by controlled-brief-review');
+    await expect(inspector(fresh)).toContainText(`Used the answer from “${title}” (final_text).`);
     await fresh.screenshot({ path: testInfo.outputPath('delay-return.png'), fullPage: true });
   } finally { await fresh.close(); }
 });

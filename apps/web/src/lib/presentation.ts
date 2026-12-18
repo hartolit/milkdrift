@@ -15,6 +15,18 @@ export function resultPreview(result: TaskResultDto) {
   };
 }
 
+/** Only a frozen, visible artifact proves a connected context was supplied. */
+export function contextSource(task: TaskReadDto, tasks: TaskSummaryDto[]) {
+  const binding = task.definition.inputs.context;
+  const input = task.frozen?.inputs.context;
+  if (binding?.kind !== 'task_output' || task.result_restricted ||
+      input?.kind !== 'artifact' || input.restricted || !input.artifact_id) return;
+  const source = tasks.find((item) => item.id === binding.task);
+  if (!source) return;
+  const duplicate = tasks.some((item) => item.id !== source.id && item.title === source.title);
+  return { title: duplicate ? `${source.title} · ${source.id}` : source.title, output: binding.output };
+}
+
 /** Generated input identities belong in diagnostics, not the ordinary waiting message. */
 export function readableReason(reason: string | null): string | null {
   return reason?.startsWith('missing supplied input ') ? 'Waiting for a required input' : reason;

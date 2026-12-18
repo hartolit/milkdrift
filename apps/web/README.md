@@ -62,6 +62,8 @@ if its configuration is still current. Otherwise **Follow up with** asks you to 
 This shortcut requires a published plain-text answer or a single named text result. It connects
 the whole artifact, even for long answers. Tools, project folders and automatic proposals start
 off. Review the instructions and model, then choose **Add task** to send the draft.
+After completion, **Read result** identifies the executor. It names the source task and output
+when the captured context is visible and the source is on this page.
 
 For other connections, choose a task on the canvas. The client offers actual declared or
 retained named outputs, not the combined display preview. It adds the implied prerequisite.

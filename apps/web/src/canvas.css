@@ -38,6 +38,7 @@ main.canvas-main { padding: 0; min-height: 0; height: 100dvh; overflow: hidden; 
 .inspector-actions button { font-size: .75rem; padding: 7px 10px; }
 .task-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-block: 10px 18px; }
 .assigned-model { color: #c0ace4; font-size: .82rem; }
+.assigned-model, .task-summary + .field-hint { overflow-wrap: anywhere; }
 .task-instructions, .result-preview { font-size: .85rem; line-height: 1.65; overflow-wrap: anywhere; white-space: pre-wrap; }
 .result-preview { padding: 11px; background: #0b101c; border: 1px solid var(--line); border-radius: 7px; color: #c6cddd; }
 .canvas-inspector pre { max-height: 320px; overflow: auto; font-size: .77rem; }
