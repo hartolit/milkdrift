@@ -56,6 +56,9 @@ Frozen dispatch tool fields carry explicit permissions into that host boundary, 
 evidence. `StepKind` also crosses the workspace boundary with `StepRequest` on both reporting
 traits. The host checks the same maximum tool count as runtime. Only runtime commits a step.
 `WorkflowRecord::from_snapshot` is the checked read path shared by recovery and projections.
+`TaskExecutor::defer_before_entry` lets runtime confirm that the host released preparation before
+making a frozen start eligible again. The persistence error `NativePathContention` distinguishes a
+busy directory from a failed claim or uncertain cleanup. Only proven non-entry allows a retry.
 
 `WorkflowStore` commits a snapshot and exact receipt atomically with generation and capacity checks.
 Its artifact, entered-invocation and managed-use facts allow the durable owners to enforce holds

@@ -23,6 +23,85 @@ despite removals. The connected fixture failed to construct its Windows grant. S
 cases and limitations in `fd290c0a:docs/development/virtual-office/revival-planning/evidence.md`.
 These observations describe the earlier revision only.
 
+## Durable pause and one-off return
+
+On December 18–19, 2026 the Windows checkout through `84747d49` exercised a fresh client
+against a controlled endpoint. The owner first needed help after selecting automatic proposals
+for an answer-only model. Preparation refused before the provider received the request.
+The model profile now determines which controls appear. A separate daemon case rejects the
+same unsupported choice even if a client supplies the request directly.
+
+Codex inspected the failure in the connected UI and submitted a redacted delay report.
+In a separate Chromium run a fresh browser found the same answer after the first page closed.
+Asking which timestamps would distinguish causes sent just the first task's `final_text` as
+context. The second definition had no tools, paths or proposal policy. The returned screen
+identified both the configured executor and the source. Scripted answers verify which input reached the model.
+They do not measure delay, establish reasoning quality or show whether a returning person
+understood the executor and preferred this to a shared issue.
+
+The following all-feature suites passed on this host. Logs are local under
+`target/revival-01/`. The [focused checks](workflow.md#focused-suites) give build prerequisites.
+
+| Boundary | Executed cases | Observation |
+| --- | ---: | --- |
+| `durable_runtime`, `effect_worker`, `native_path_claims`, `model_admission` | 63, 9, 1, 8 | No entry while paused, exact frozen start after resume and restart, refusal of stale resume, unresolved cleanup retained, lost commit replies on either side of entry. |
+| Blueprint tasks, host registry, provider mock endpoints | 4, 19, 34 | Authority loss after the model response prevented the requested tool. The positive process case checked stdout. Windows refused unqualified file access before entry. |
+| Protocol and Rust client, CLI, daemon `control_plane` | 26, 45, 44 | Named pause, independent waiting, lost replies, receipt conflicts, capability restrictions and restart. |
+| `connected-tasks` and repository contracts | 9, 30 | Drive-root grant and invalid scopes, operator documentation, feature and consumer boundaries. |
+
+The admission fairness case now fixes elapsed time so 32 unsettled tasks cannot consume the
+time budget while the test runs. A Windows fixture could accept a connection before request
+bytes arrived. After setting blocking reads with a timeout, all four tool-loop cases passed
+ten consecutive repetitions. Daemon cases timed out during concurrent builds. The serial rerun
+passed with the same deadlines. Unix physical claim contention and Linux file effects remain
+outside this Windows run.
+
+The [finite connected check](../../tools/evidence/README.md) passed with the release daemon,
+debug CLI and separate stores (`check06/check.json`). It used a registered process on Windows.
+It retained the captured input, recovered the original receipt after restart, refused altered
+reuse and shut down both daemons. Type checking, lint, production build, 104 web unit tests
+and all 40 connected Chromium cases passed. Earlier browser runs exposed an outdated wait
+expectation and timeouts during builds. The final run used the release fixture on fresh stores
+with retries disabled (`browser05-tests.log`).
+
+The workspace compiled with all targets and features. Formatting, focused Clippy,
+warning-denying rustdoc and the three discovered doctests passed. Windows still reported
+unused items in the managed Linux adapter and ts-rs attribute warnings. Review covered
+default and all-feature public API inventories for twelve libraries and the daemon and CLI
+product feature tree.
+The [API policy](../reference/public-api-policy.md) describes the durable records and host ports.
+This is focused local evidence. It does not establish integrated acceptance.
+
+### Snapshot growth with one outstanding obligation
+
+The [release probe](../../tools/evidence/README.md) at `e1ac1826` ran on Windows 11 Home
+10.0.26300, Core i9-13905H (20 logical processors), Rust 1.95.0 x86_64 MSVC. It used the real
+daemon, redb and loopback Rust client on a disposable root. The workflow allowed 4,096 admissions
+with default storage. One paused task lacked an input. Each batch added 32 tasks and withdrew
+them before the next checkpoint. Offline inspection verified one live row, only stopped
+withdrawals and no starts. No model or process ran in this workflow.
+
+Times are milliseconds. Each pair is the median and maximum of 11 public requests for one
+read or a one-byte input edit. Restart is a single process launch through authenticated session
+readiness, sampled every 100 ms. Each restart recovered the pause and last receipt.
+
+| Admissions | Read | Edit | Restart | Document bytes | redb file bytes | Receipts | Reserved output MiB |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 2.8 / 19.6 | 9.0 / 17.4 | 560 | 2,761 | 3,686,400 | 13 | 2 |
+| 33 | 4.4 / 13.0 | 12.4 / 16.1 | 530 | 33,226 | 4,210,688 | 26 | 66 |
+| 257 | 8.4 / 9.0 | 27.3 / 60.4 | 543 | 246,475 | 4,870,144 | 51 | 514 |
+| 481 | 20.3 / 106.4 | 66.4 / 132.4 | 545 | 459,723 | 7,041,024 | 76 | 962 |
+
+The first rejected batch would have reached 513. Its output reservation alone required
+1,075,838,976 bytes against 1,073,741,824 bytes of history capacity. The API refused with
+`invalid_input` at `task_storage`. Generation, count and pause survived and the first create
+replayed exactly. At 481 the store reported 460,204 history bytes, 973,047 receipt bytes,
+1,704,443 reserved control bytes and zero artifact content bytes. Raw repetitions are in
+`target/revival-01/growth3/baseline.json`. The adjacent `bin` and `build.txt` retain the
+executables, hashes and compiler version. A separate run during other checks reached the
+same refusal. Snapshot size measures serialized data. These timings do not measure disk
+traffic, scheduling delay, idle cost or growth beyond exhaustion.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.

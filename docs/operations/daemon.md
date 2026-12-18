@@ -41,6 +41,12 @@ daemon metadata tables. Existing workflow and receipt encodings remain unchanged
 leaves either format ready for retry. Older document formats, graph stores and recognized legacy
 directories are refused before writes. Inspect or back up an older store with its matching executable.
 
+The runtime reads version 3 task documents separately from physical store adoption.
+An unattributed wait becomes a pause. Read the current pause generation before resuming.
+The next accepted write saves version 4. Keep a backup and the matching executable before
+upgrading because earlier readers cannot reopen the new task document. See the
+[version rules](../reference/versions.md) for what carries forward.
+
 The optional top-level `name` seeds shared metadata only when absent; existing schema-14
 configurations without it seed `Milkdrift`. Restart never overwrites an accepted rename. Names
 trim surrounding whitespace, require 1–80 Unicode scalar values and refuse control characters.

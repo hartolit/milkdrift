@@ -1,6 +1,7 @@
 # Revival implementation · Sprint 2
 
-**Active · 01–10 assigned to Codex on December 18, 2026.** Start at 01. The
+**Active · 01–10 assigned to Codex on December 18, 2026.** The
+[01 handoff](01-handoff.md) records the return check before storage replacement. The
 [accepted design](../../../decisions/0054-continuous-workflows.md) permits novel approaches
 within authorized capabilities, environment, resources and budget. Keep the paired trace and
 attestation requirements specific to the example investigation.

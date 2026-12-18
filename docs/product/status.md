@@ -88,10 +88,11 @@ advanced index. These gaps do not authorize the former sprint's remaining featur
 
 The store is a development cutover. Earlier graph, revision, proposal, controller, structured-child,
 prompt-sequence, workflow-publication and evaluated-learning product paths are retired, with no
-migration or compatibility reader in the current executable. Internal document format 22 refuses
-older task records. Physical schema 20 can adopt only schema 19 with internal format 22, adding daemon
-metadata without rewriting workflow records or receipts. The expanded Controller preset changes its
-grant digest; old frozen grants can refuse later entry. Follow the
+migration or compatibility reader in the current executable. The runtime reads task documents 3 and 4.
+A version 3 question without an identified owner becomes an explicit pause. Physical schema 20
+can adopt only schema 19 with internal format 22, adding daemon metadata without rewriting workflow
+records or receipts. The expanded Controller preset changes its grant digest. Old frozen grants
+can refuse later entry. Follow the
 [upgrade guidance](../operations/daemon.md) and retain matching binaries/configurations for old work.
 Generic managed lifecycle operations lack an enforced total deadline and refuse bounded task/peer
 entry; their independent administrative owner remains available.
@@ -103,6 +104,10 @@ finite request envelope. Linux evidence does not qualify other platforms. Phone-
 do not establish physical-phone or deployed HTTPS operation.
 
 ## Current validation/evidence snapshot
+
+The [Windows pause and return checks](../development/verification-evidence.md#durable-pause-and-one-off-return)
+cover the controlled one-off workflow and the default store's first refused batch. A real owner's
+unassisted return and the integrated gate remain open.
 
 The December 15 checkout passed the local Rust static gate, including dependency audits and
 repository contracts. The workspace passed 769 tests with four existing manual cases ignored.
