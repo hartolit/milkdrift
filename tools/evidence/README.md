@@ -30,6 +30,13 @@ as `MILKDRIFT_BROWSER_CONFIG` to the [web browser suite](../../apps/web/README.m
 `control --root DIRECTORY` subcommand requests bounded restart/crash/stop actions from its live Rust
 owner. Tokens and private request bodies must not be printed or retained in browser traces.
 
+For a snapshot-store baseline, build the daemon and `connected-tasks` with `--release`.
+Run `target/release/connected-tasks baseline --root target/snapshot-probe --daemon target/release/milkdrift-daemon`
+with a fresh directory. It holds one queued task, adds and removes batches of 32 and measures
+public reads, input edits and process restart at fixed admission counts. The private
+`baseline.json` retains all repetitions and the first rejected batch. Recovery time includes
+the session readiness poll. Snapshot sizes are logical bytes, distinct from disk traffic.
+
 For the delay example, the controlled model returns scripted replies keyed to the redacted
 report and the first answer. These exercise submission and reuse of the answer. They provide
 no measurement of a delay or evidence of model reasoning.

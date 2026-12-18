@@ -3,6 +3,7 @@ mod animation;
 mod animation_check;
 mod canvas_seeds;
 mod check;
+mod growth;
 mod model;
 mod report;
 mod setup;
@@ -59,6 +60,13 @@ enum Action {
         #[arg(long)]
         cli: PathBuf,
     },
+    /// Measure fixed live work on the snapshot store until its default capacity refuses a batch.
+    Baseline {
+        #[arg(long)]
+        root: PathBuf,
+        #[arg(long)]
+        daemon: PathBuf,
+    },
     /// Analyze the exact task-supplied Cargo manifest. Used by the configured process adapter.
     CargoReport {
         #[arg(long, default_value = "Cargo.toml")]
@@ -94,9 +102,12 @@ async fn main() -> EvidenceResult {
             daemon,
             lifetime_secs,
             canvas_cases,
-        } => run_fixture(&root, &daemon, lifetime_secs, None, canvas_cases).await,
+        } => run_fixture(&root, &daemon, lifetime_secs, Mode::Serve, canvas_cases).await,
         Action::Check { root, daemon, cli } => {
-            run_fixture(&root, &daemon, 300, Some(&cli), false).await
+            run_fixture(&root, &daemon, 300, Mode::Check(&cli), false).await
+        }
+        Action::Baseline { root, daemon } => {
+            run_fixture(&root, &daemon, 300, Mode::Baseline, false).await
         }
         Action::CargoReport { file, delay_ms } => report::run(&file, delay_ms),
         Action::Control { root, operation } => {
@@ -159,11 +170,18 @@ async fn ready(daemon: &mut Daemon) -> EvidenceResult {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Mode<'a> {
+    Serve,
+    Check(&'a Path),
+    Baseline,
+}
+
 async fn run_fixture(
     root: &Path,
     daemon: &Path,
     lifetime_secs: u64,
-    cli: Option<&Path>,
+    mode: Mode<'_>,
     canvas_cases: bool,
 ) -> EvidenceResult {
     ensure(
@@ -293,7 +311,17 @@ async fn run_fixture(
             root.join("browser.json").display()
         );
     }
-    let outcome = if let Some(cli) = cli {
+    let outcome = if matches!(mode, Mode::Baseline) {
+        match tokio::time::timeout(
+            Duration::from_secs(lifetime_secs),
+            growth::run(&root, &daemon, &mut instances),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => Err("growth exercise exceeded its deadline".into()),
+        }
+    } else if let Mode::Check(cli) = mode {
         match tokio::time::timeout(
             Duration::from_secs(90),
             check::run(&root, cli, &daemon, &mut instances),
@@ -331,9 +359,13 @@ async fn run_fixture(
             .into());
         }
     };
-    if cli.is_some() {
+    if !matches!(mode, Mode::Serve) {
         write_private(
-            &root.join("check.json"),
+            &root.join(if matches!(mode, Mode::Check(_)) {
+                "check.json"
+            } else {
+                "baseline.json"
+            }),
             &serde_json::to_vec_pretty(&report)?,
         )?;
     }
