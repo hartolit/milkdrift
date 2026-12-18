@@ -726,10 +726,10 @@ fn explicit_wait_survives_rejection_and_restart_until_authorized_continuation() 
             .workflow(&workflow)?
             .ok_or("workflow absent")?;
         assert_eq!(
-            paused.wait_question.as_deref(),
+            paused.pause.as_ref().map(|p| p.question.as_str()),
             Some("Review before any further work")
         );
-        assert_eq!(paused.model_admission_wait, None);
+        assert_eq!(paused.model_admission_wait.as_ref(), Some(&source));
         assert_eq!(paused.tasks.len(), 1);
         assert_eq!(paused.rejected_responses, 1);
         assert!(
@@ -756,7 +756,9 @@ fn explicit_wait_survives_rejection_and_restart_until_authorized_continuation() 
             &workflow,
             TaskBatch {
                 expected_generation: paused.generation,
-                changes: vec![TaskChange::Continue],
+                changes: vec![TaskChange::Resume {
+                    pause_generation: paused.pause.ok_or("pause absent")?.generation,
+                }],
             },
         )?;
         fixture.process()?;
@@ -769,6 +771,7 @@ fn explicit_wait_survives_rejection_and_restart_until_authorized_continuation() 
         assert_eq!(resumed.admitted_model_batches, 1);
         assert_eq!(resumed.model_admission_wait, None);
         assert_eq!(resumed.wait_question, None);
+        assert_eq!(resumed.pause, None);
         assert_eq!(
             resumed
                 .admissions
@@ -815,7 +818,7 @@ fn dismissing_rejected_actions_does_not_clear_a_distinct_explicit_wait() -> Test
         .workflow(&workflow)?
         .ok_or("workflow absent")?;
     assert_eq!(
-        dismissed.wait_question.as_deref(),
+        dismissed.pause.as_ref().map(|p| p.question.as_str()),
         Some("Inspect outputs before continuing")
     );
     assert_eq!(dismissed.model_admission_wait, None);

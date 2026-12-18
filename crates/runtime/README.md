@@ -25,8 +25,9 @@ claims proven safe to release. The start keeps its request and invocation identi
 execution allowance. Bounded rotating selection lets unrelated work progress past busy tasks.
 A refusal that cannot establish exclusive non-entry remains uncertain and retains its claims.
 
-Supplying input never answers a human wait; only an authorized Continue does. Singleton wait,
-continue and stop commands tolerate intervening progress but still refuse a superseded decision.
+Supplying input never answers a human wait. Resume names the accepted pause generation.
+Continue checks a separate policy or model hold. Singleton controls tolerate intervening
+progress but still refuse a superseded decision.
 Exact replay returns the original receipt before considering today's question. Authoring edits keep
 their exact generation guard. A paused accepted start can outlive its original lease timestamp:
 ordinary task duration is charged at entry, not while waiting for the person or project.

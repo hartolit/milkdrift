@@ -148,6 +148,9 @@ impl Owner {
                             .collect::<Result<_, PublicFailure>>()?,
                     },
                     TaskChangeDto::Continue => TaskChange::Continue,
+                    TaskChangeDto::Resume { pause_generation } => {
+                        TaskChange::Resume { pause_generation }
+                    }
                     TaskChangeDto::Wait { question } => TaskChange::Wait { question },
                     TaskChangeDto::Finish => TaskChange::Finish,
                 })

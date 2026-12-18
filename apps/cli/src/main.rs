@@ -443,11 +443,14 @@ async fn run() -> ExitCode {
     let work = command::execute(cli);
     tokio::pin!(work);
     let result = tokio::select! {
-        result = &mut work => result,
+        // A request timeout and the overall timer can wake in the same scheduler turn.
+        // The earlier command deadline owns the exit code in that case.
+        biased;
         () = async {
             if let Some(seconds) = deadline { tokio::time::sleep(Duration::from_secs(seconds)).await; }
             else { std::future::pending::<()>().await; }
         } => Err(CliError::Deadline),
+        result = &mut work => result,
         signal = tokio::signal::ctrl_c() => match signal {
             Ok(()) => Err(CliError::Cancelled),
             Err(error) => Err(CliError::Internal(error.to_string())),

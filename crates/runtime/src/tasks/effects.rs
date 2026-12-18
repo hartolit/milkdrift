@@ -76,7 +76,7 @@ impl TaskRuntime {
                     "stopped before external entry",
                 );
             }
-            if workflow.wait_question.is_some() {
+            if workflow.held() {
                 drop(_guard);
                 return self.defer_before_entry(
                     &workflow_id,
@@ -161,7 +161,7 @@ impl TaskRuntime {
                 self.executor.settle(&dispatch)?;
                 return Ok(());
             }
-            if workflow.wait_question.is_some() {
+            if workflow.held() {
                 drop(_guard);
                 drop(prepared);
                 return self.defer_before_entry(

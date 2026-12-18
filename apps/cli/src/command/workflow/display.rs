@@ -68,17 +68,43 @@ pub(super) fn show(session: &CliSession, work: &WorkflowReadDto) -> Result<(), C
         work.state.escape_debug(),
         work.task_count
     ))?;
+    if let Some(pause) = &work.pause {
+        line(format_args!(
+            "Paused at decision {}. {}",
+            pause.generation,
+            pause.question.escape_debug()
+        ))?;
+        line(format_args!(
+            "Entered operations can still finish. Other holds remain after resume."
+        ))?;
+        line(format_args!(
+            "  milkdrift workflow resume {} {}",
+            work.id.escape_debug(),
+            pause.generation
+        ))?;
+    }
     if let Some(question) = &work.wait_question {
         line(format_args!(
-            "Waiting for a decision: {}",
+            "Policy or model hold: {}",
             question.escape_debug()
         ))?;
     }
     for task in &work.tasks {
+        use milkdrift_control_protocol::tasks::TaskStateDto;
+        let label = match task.state {
+            TaskStateDto::Uncertain => "Uncertain · outcome unresolved",
+            TaskStateDto::Stopped => "Stopped",
+            TaskStateDto::Completed => "Completed",
+            TaskStateDto::Failed => "Failed",
+            _ if task.stop_requested => "Stopping · settlement pending",
+            _ if task.entered => "Running · entry recorded",
+            _ if task.started_at.is_some() => "Frozen · no entry recorded",
+            _ => "Queued",
+        };
         line(format_args!(
-            "  {}  [{:?}]  {}",
+            "  {}  [{}]  {}",
             task.title.escape_debug(),
-            task.state,
+            label,
             task.id.escape_debug()
         ))?;
         if let Some(reason) = &task.reason {

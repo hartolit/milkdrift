@@ -151,6 +151,16 @@ pub struct TaskRecord {
     pub adopted_correction: Option<TaskId>,
 }
 
+/// A decision requested by an explicit Wait, independent of automatic holds.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowPause {
+    /// Version that accepted this pause or first identified a retained legacy question.
+    pub generation: u64,
+    /// Bounded question for the person deciding whether to resume.
+    pub question: String,
+}
+
 /// Runtime's canonical task projection, persisted atomically with public request receipts.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -187,7 +197,9 @@ pub struct WorkflowRecord {
     pub limits: WorkflowLimits,
     /// Explicit initial or later request to finish after all obligations settle.
     pub finish_when_settled: bool,
-    /// Actionable question preventing new starts until authorized continuation.
+    /// Only an authorized resume naming this generation can release the pause.
+    pub pause: Option<WorkflowPause>,
+    /// Policy or diagnostic hold, independent of any explicit pause.
     pub wait_question: Option<String>,
     /// Rejected model source that owns this diagnostic wait; explicit and policy waits have none.
     pub model_admission_wait: Option<TaskId>,
@@ -205,6 +217,61 @@ pub struct WorkflowRecord {
     pub committed_allowance: AuthorityBudget,
     /// A workflow cannot combine incomparable currency amounts in one spending account.
     pub spending_currency: Option<String>,
+}
+
+impl WorkflowRecord {
+    fn held(&self) -> bool {
+        self.pause.is_some() || self.wait_question.is_some()
+    }
+
+    /// Check the persisted envelope and interpret supported versions without changing storage.
+    ///
+    /// # Errors
+    /// Refuses inconsistent envelopes, unsupported versions and malformed timing or pause facts.
+    pub fn from_snapshot(snapshot: WorkflowSnapshot) -> Result<Self, RuntimeError> {
+        let legacy = snapshot
+            .document
+            .get("schema_version")
+            .and_then(serde_json::Value::as_u64)
+            == Some(3);
+        if snapshot.document.get("pause").is_some() == legacy {
+            return Err(RuntimeError::InvalidHistory(
+                "pause field contradicts workflow version".into(),
+            ));
+        }
+        let mut record: Self = serde_json::from_value(snapshot.document)?;
+        if legacy {
+            // Version 3 stored user questions and policy diagnostics together. An unowned
+            // question must survive as a hold even if a later input or repair becomes ready.
+            if record.model_admission_wait.is_none() {
+                record.pause = record.wait_question.take().map(|question| WorkflowPause {
+                    generation: record.generation,
+                    question,
+                });
+            }
+            record.schema_version = duration::SCHEMA_VERSION;
+        }
+        duration::read_version(&record)?;
+        if record.pause.as_ref().is_some_and(|pause| {
+            pause.generation == 0
+                || pause.generation > record.generation
+                || pause.question.trim().is_empty()
+                || pause.question.len() > 4096
+        }) || record.id != snapshot.workflow
+            || record.generation != snapshot.generation
+            || record.owner_actor != snapshot.owner_actor
+            || record.title != snapshot.title
+            || record.description != snapshot.description
+            || record.updated_at != snapshot.updated_at
+            || entered_invocations(&record) != snapshot.entered_invocations
+            || managed_executions(&record) != snapshot.managed_executions
+        {
+            return Err(RuntimeError::InvalidHistory(
+                "task workflow envelope or pause differs from its durable document".into(),
+            ));
+        }
+        Ok(record)
+    }
 }
 
 /// One ordinary scheduler. The daemon supplies bounded workers; this service owns no thread.
@@ -324,24 +391,7 @@ impl TaskRuntime {
     pub fn workflow(&self, id: &WorkflowId) -> Result<Option<WorkflowRecord>, RuntimeError> {
         self.store
             .workflow(id)?
-            .map(|snapshot| {
-                let record: WorkflowRecord = serde_json::from_value(snapshot.document)?;
-                duration::read_version(&record)?;
-                if record.id != snapshot.workflow
-                    || record.generation != snapshot.generation
-                    || record.owner_actor != snapshot.owner_actor
-                    || record.title != snapshot.title
-                    || record.description != snapshot.description
-                    || record.updated_at != snapshot.updated_at
-                    || entered_invocations(&record) != snapshot.entered_invocations
-                    || managed_executions(&record) != snapshot.managed_executions
-                {
-                    return Err(RuntimeError::InvalidHistory(
-                        "task workflow envelope differs from its durable document".into(),
-                    ));
-                }
-                Ok(record)
-            })
+            .map(WorkflowRecord::from_snapshot)
             .transpose()
     }
 
@@ -564,7 +614,7 @@ fn update_workflow_state(workflow: &mut WorkflowRecord) {
     } else if !unsettled
         && obligations_met
         && workflow.finish_when_settled
-        && workflow.wait_question.is_none()
+        && !workflow.held()
         && !workflow
             .admissions
             .values()

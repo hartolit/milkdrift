@@ -4,6 +4,18 @@ import { addCanvasTask, addSource, cacheTask, capabilityKey, chooseCapability, c
 import { acceptedTask, session, workflow } from './canvas.test-fixtures';
 
 describe('bounded canvas authoring', () => {
+  it('shows the current human pause for queued work without rewriting its retained daemon reason', () => {
+    const task = acceptedTask(); task.reason = 'missing supplied input source';
+    const snapshot = workflow([task]); snapshot.pause = { generation: 4, question: 'Wait for my decision.' };
+    const canvas = createCanvas(session(), { kind: 'existing', workflowId: snapshot.id, title: snapshot.title, generation: snapshot.generation });
+    cacheTask(canvas, task);
+    expect(projectGraph(canvas, snapshot).nodes.find((node) => node.id === task.id)?.detail).toBe('Workflow paused');
+    expect(canvas.details[0].reason).toBe('missing supplied input source');
+    expect(snapshot.tasks[0].reason).toBe('missing supplied input source');
+    snapshot.pause = null;
+    expect(projectGraph(canvas, snapshot).nodes.find((node) => node.id === task.id)?.detail).toBe('Waiting for a required input');
+  });
+
   it('leaves a missing preference unassigned even if a different executor is now the only choice', () => {
     const configured = session(), canvas = createCanvas(configured, { kind: 'new' });
     const draft = addCanvasTask(canvas, configured, { id: 'retired', operation: 'model.generate' });

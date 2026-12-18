@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { executionLanes, readableReason, resultPreview } from './presentation';
+import { executionLanes, readableReason, resultPreview, stateLabel } from './presentation';
 import type { TaskSummaryDto } from './protocol.generated';
 
 it('separates retained evidence at the named UTF-8 byte boundary, even for JSON answers', () => {
@@ -12,8 +12,18 @@ it('separates retained evidence at the named UTF-8 byte boundary, even for JSON 
 });
 
 function task(id: string, start: number | null, end: number | null): TaskSummaryDto {
-  return { id, version: 1, title: id, description: '', dependencies: [], state: start === null ? 'queued' : end === null ? 'running' : 'completed', reason: null, started_at: start, ended_at: end, stop_requested: false, stop_request_id: `stop-${id}`, has_result: end !== null };
+  return { id, version: 1, title: id, description: '', dependencies: [], state: start === null ? 'queued' : end === null ? 'running' : 'completed', reason: null, started_at: start, ended_at: end, entered: start !== null, stop_requested: false, stop_request_id: `stop-${id}`, has_result: end !== null };
 }
+
+it('distinguishes frozen preparation and deferred entry from running or proven stop', () => {
+  const frozen = { ...task('frozen', 10, null), entered: false };
+  expect(stateLabel(frozen)).toBe('Preparing');
+  expect(stateLabel({ ...frozen, state: 'queued' })).toBe('Waiting before entry');
+  expect(stateLabel({ ...frozen, entered: true })).toBe('Running');
+  expect(stateLabel({ ...frozen, state: 'uncertain', stop_requested: true })).toBe('Uncertain · stop requested');
+  expect(stateLabel({ ...frozen, state: 'stopped', stop_requested: true })).toBe('Stopped');
+  expect(readableReason('Project is in use')).toBe('Project is in use');
+});
 
 it('plots recorded overlapping intervals on the same axis and excludes queued work', () => {
   const lanes = executionLanes([task('first', 100, 400), task('second', 200, 300), task('live', 350, null), task('queued', null, null)], 500);

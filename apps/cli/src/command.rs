@@ -47,6 +47,8 @@ impl Cli {
                 crate::workflow_args::WorkflowCommand::Task { .. } => "workflow.task",
                 crate::workflow_args::WorkflowCommand::Result { .. } => "workflow.result",
                 crate::workflow_args::WorkflowCommand::Stop { .. } => "workflow.stop",
+                crate::workflow_args::WorkflowCommand::Pause { .. } => "workflow.pause",
+                crate::workflow_args::WorkflowCommand::Resume { .. } => "workflow.resume",
                 crate::workflow_args::WorkflowCommand::Upload { .. } => "workflow.upload",
                 crate::workflow_args::WorkflowCommand::Capabilities => "workflow.capabilities",
             },

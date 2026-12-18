@@ -112,6 +112,8 @@ async function result(page: Page, title: string) {
 async function waitMissing(page: Page, title: string) {
   await selectTask(page, title);
   await expect(inspector(page)).toContainText('Waiting for a required input');
+  // The detail read can precede the workflow generation that recorded this readiness reason.
+  await expect(taskNode(page, title).locator('.node-description')).toHaveText('Waiting for a required input');
 }
 async function supply(page: Page, inputPath: string) {
   await closeDetails(page);
@@ -140,12 +142,15 @@ async function createSimpleWorkflow(page: Page, title: string) {
 async function workflowDecision(page: Page, decision: 'wait' | 'continue', question = '') {
   await expect(page.getByRole('button', { name: '+ Add task', exact: true })).toBeEnabled();
   await page.getByRole('button', { name: 'Workflow', exact: true }).click();
+  const submitted = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith('/changes'));
   if (decision === 'wait') {
     await page.getByRole('button', { name: 'Wait for a decision', exact: true }).click();
     await page.getByLabel('What needs a decision?', { exact: true }).fill(question);
     await page.getByRole('button', { name: 'Wait for this decision', exact: true }).click();
   } else await page.getByRole('button', { name: 'Resume workflow', exact: true }).click();
-  await apply(page).click();
+  expect((await submitted).ok()).toBe(true);
+  await expect(page.getByRole('region', { name: 'Workflow pause', exact: true })).toHaveCount(decision === 'wait' ? 1 : 0);
+  await expect(page.getByRole('button', { name: '+ Add task', exact: true })).toBeEnabled();
 }
 async function connectNodes(page: Page, source: string, destination: string, outcome = false) {
   await closeDetails(page);
@@ -261,7 +266,7 @@ test('queued cancellation permits linked correction without inventing original e
   const title = `Queued stop ${Date.now()}`;
   await page.goto('/'); await connect(page, config.a); await submit(page, title, config.input_a, true);
   await waitMissing(page, title);
-  await page.getByRole('button', { name: 'Request stop', exact: true }).click(); await apply(page).click();
+  await page.getByRole('button', { name: 'Request stop', exact: true }).click();
   await waitState(page, title, 'stopped'); await selectTask(page, title);
   await page.getByText('Timing & history', { exact: true }).click(); await expect(inspector(page)).toContainText('Not started');
   await page.getByRole('button', { name: 'Create correction', exact: true }).click();
@@ -400,7 +405,7 @@ test('the daemon admits model-authored parallel research and correction without 
   await apply(page).click();
   await expect.poll(() => page.locator('.graph-node.task .node-state.running').count(), { timeout: 30000 }).toBeGreaterThanOrEqual(2);
   await page.getByRole('button', { name: 'Timeline', exact: true }).click();
-  await expect.poll(() => page.getByLabel('Actual task execution').getByRole('button', { name: /no end recorded$/ }).count()).toBeGreaterThanOrEqual(2);
+  await expect.poll(() => page.getByLabel('Recorded task lifetimes').getByRole('button', { name: /, external entry recorded, no end recorded$/ }).count()).toBeGreaterThanOrEqual(2);
   await page.screenshot({ path: testInfo.outputPath('parallel-runtime-evidence.png'), fullPage: true });
   await page.getByRole('button', { name: 'Canvas', exact: true }).click();
   await result(page, 'Final animation report'); expect(continuations).toBe(0);
@@ -408,8 +413,8 @@ test('the daemon admits model-authored parallel research and correction without 
   await closeDetails(page);
   await expect(taskNode(page, 'Research render validation')).toContainText('failed');
   await page.getByRole('button', { name: 'Timeline', exact: true }).click();
-  const bars = page.getByLabel('Actual task execution');
-  const interval = async (title: string) => bars.getByRole('button', { name: new RegExp(`^${title}: started`) }).evaluate((e) => ({ left: parseFloat((e as HTMLElement).style.left), width: parseFloat((e as HTMLElement).style.width) }));
+  const bars = page.getByLabel('Recorded task lifetimes');
+  const interval = async (title: string) => bars.getByRole('button', { name: new RegExp(`^${title}: start recorded`) }).evaluate((e) => ({ left: parseFloat((e as HTMLElement).style.left), width: parseFloat((e as HTMLElement).style.width) }));
   const [motion, training] = await Promise.all([interval('Research motion representation'), interval('Research training data')]);
   expect(motion.left).toBeLessThan(training.left + training.width); expect(training.left).toBeLessThan(motion.left + motion.width);
   await selectTask(page, 'Animation composition'); await page.getByText('Inputs used at start', { exact: true }).click();
@@ -460,6 +465,55 @@ test('ordinary additions isolate context and files while a human wait and missin
   await waitMissing(page, title);
 });
 
+test('supplying an input preserves the human pause and resume leaves unrelated authoring intact', async ({ page }, testInfo) => {
+  const title = `Paused input ${Date.now()}`, draft = 'Keep this unfinished idea', question = 'Wait for my decision even when the manifest arrives.';
+  await page.goto('/'); await connect(page, config.a); await submit(page, title, config.input_a, true); await waitMissing(page, title);
+  await workflowDecision(page, 'wait', question);
+  await supply(page, config.input_a); await apply(page).click();
+  const pause = page.getByRole('region', { name: 'Workflow pause', exact: true });
+  await expect(pause).toContainText(question);
+  await expect(taskNode(page, title).locator('.node-state')).toHaveText(/queued/);
+  await expect(taskNode(page, title).locator('.node-description')).toHaveText('Workflow paused');
+  await selectTask(page, title); await page.getByText('Timing & history', { exact: true }).click();
+  await expect(inspector(page)).toContainText('Not started');
+  await addTask(page, draft);
+  const position = await page.locator('.graph-plane').getAttribute('style');
+  await page.screenshot({ path: testInfo.outputPath('explicit-pause-with-draft.png'), fullPage: true });
+  const resumed = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/changes'));
+  await pause.getByRole('button', { name: 'Resume workflow', exact: true }).click();
+  expect((await resumed).postDataJSON().changes).toEqual([{ kind: 'resume', pause_generation: expect.any(Number) }]);
+  await expect(pause).toHaveCount(0);
+  await expect(instructions(page)).toHaveValue(draft);
+  await expect(page.locator('.graph-node.is-draft.task')).toHaveCount(1);
+  await expect(page.locator('.graph-plane')).toHaveAttribute('style', position!);
+  await waitState(page, title, 'completed');
+});
+
+test('a lost pause reply recovers its exact control without submitting the selected draft', async ({ page }) => {
+  const title = `Pause recovery ${Date.now()}`, draft = 'Keep this idea out of the pause request';
+  await page.goto('/'); await connect(page, config.a); await createSimpleWorkflow(page, title); await addTask(page, draft);
+  const position = await page.locator('.graph-plane').getAttribute('style');
+  const requests: { body: string; url: string }[] = [];
+  await page.route('**/v1/workflows/*/changes', async (route) => {
+    requests.push({ body: route.request().postData()!, url: route.request().url() });
+    if (requests.length === 1) { const response = await route.fetch(); expect(response.ok()).toBe(true); await route.abort('failed'); }
+    else await route.continue();
+  });
+  await page.getByRole('button', { name: 'Pause workflow', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Find submission receipt', exact: true })).toBeEnabled();
+  const request = JSON.parse(requests[0].body);
+  expect(request.changes).toEqual([{ kind: 'wait', question: 'Paused by you.' }]);
+  await expect(instructions(page)).toBeDisabled();
+  const receipt = page.waitForRequest((read) => read.method() === 'GET' && read.url().endsWith(`/v1/workflow-requests/${encodeURIComponent(request.request_id)}`));
+  await page.getByRole('button', { name: 'Find submission receipt', exact: true }).click(); await receipt;
+  await expect(page.getByRole('button', { name: 'Find submission receipt', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'Workflow pause', exact: true })).toContainText('Paused by you.');
+  await expect(instructions(page)).toBeEnabled(); await expect(instructions(page)).toHaveValue(draft);
+  await expect(page.locator('.graph-node.is-draft.task')).toHaveCount(1);
+  await expect(page.locator('.graph-plane')).toHaveAttribute('style', position!);
+  expect(requests).toHaveLength(1);
+});
+
 for (const recovery of ['receipt', 'replay'] as const) {
   test(`an unconfirmed addition keeps its exact workflow through navigation and ${recovery} recovery`, async ({ page }) => {
     const a = `Recover A ${recovery} ${Date.now()}`, b = `Recover B ${recovery} ${Date.now()}`, draft = `Retain this ${recovery} submission on A.`;
@@ -486,6 +540,8 @@ for (const recovery of ['receipt', 'replay'] as const) {
 }
 
 test('a stale addition retains its drawing and needs a fresh decision without clearing a human wait', async ({ page, browser }) => {
+  // Two clients execute, conflict, review, and resubmit; each operation keeps its own bound.
+  test.setTimeout(120000);
   const title = `Stale workspace ${Date.now()}`, draft = 'Review this addition against the newer workflow.';
   await page.goto('/'); await connect(page, config.a); await createSimpleWorkflow(page, title); await addTask(page, draft);
   const other = await browser.newContext();

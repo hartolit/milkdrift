@@ -240,6 +240,7 @@ pub(super) fn check_admission(
             || !admission.repair_allowed
             || record.rejected_responses >= record.limits.rejected_responses
             || batch.expected_generation != record.generation
+            || record.pause.is_some()
             || record.wait_question.is_some()
                 && record.model_admission_wait.as_ref() != Some(source)
         {
@@ -259,11 +260,14 @@ pub(super) fn check_admission(
     if batch.changes.iter().any(|change| {
         matches!(
             change,
-            TaskChange::SetLimits { .. } | TaskChange::DismissAdmission { .. }
+            TaskChange::SetLimits { .. }
+                | TaskChange::DismissAdmission { .. }
+                | TaskChange::Resume { .. }
+                | TaskChange::Continue
         )
     }) {
         return Err(invalid(
-            "model actions cannot increase policy or dismiss another admission",
+            "model actions cannot release holds, increase policy or dismiss another admission",
         ));
     }
     Ok(())
@@ -295,7 +299,7 @@ pub(super) fn accept_admission(
         clear_owned_wait(record, source);
     } else if !aliases.is_empty() {
         record.rejected_responses = 0;
-    } else if !record.finish_when_settled && record.wait_question.is_none() {
+    } else if !record.finish_when_settled && !record.held() {
         record.rejected_responses = record
             .rejected_responses
             .checked_add(1)

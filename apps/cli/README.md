@@ -25,6 +25,15 @@ the wait question and task IDs. Read the result after settlement. Human output s
 model's answer from the rest of the response. JSON keeps the combined preview, truncation flag,
 digest and artifact identities.
 
+## Pause and return
+
+Use `milkdrift workflow pause WORKFLOW "Check the proposed direction"`. Run
+`milkdrift workflow show WORKFLOW` to see the question, frozen starts and recorded entries.
+Answer that decision with `milkdrift workflow resume WORKFLOW PAUSE_GENERATION`. Use the number
+next to the question. A later pause has a different number. Supplying input leaves a pause in
+force. A pending stop or policy hold can still prevent entry. After a lost reply look up the
+original command identity before sending a fresh request.
+
 ## Continue from an answer
 
 When the first task completes, add another task to the same workflow. This command **submits**
@@ -77,7 +86,7 @@ owns the JSON request shapes; the [Svelte client](../web/README.md) provides the
 
 Use family `--help` for exact arguments. Started definitions are immutable. An edit can supply a
 missing input, add work, revise an unstarted task, request a stop, or explicitly adopt a successful
-correction. It cannot change what an earlier task executed. Queued work has no start timestamp;
+correction. Queued work with a start timestamp already has frozen inputs awaiting safe entry.
 `uncertain` means a possible external effect lacks settlement evidence.
 
 The daemon owns its display name. Read `daemon name`, then use the returned generation in
@@ -104,7 +113,7 @@ a failed task through `settled_outcome`, revise future dependencies, supply miss
 adopt a successful correction with explicit version-guarded consumer redirects. Required output
 bindings still require producer success. Correction adoption preserves the failed original and
 started consumers' frozen inputs. Use an explicit `finish` change for completion, `wait` for a
-decision, or `continue` for prospective resume; an empty runnable queue alone means no completion.
+decision, `resume` for a named pause and `continue` to reconsider a separate policy hold.
 Workflow inspection exposes the shared cumulative limits. Resume never resets prior spending.
 Use `set_limits` to change complete finite ceilings prospectively. `dismiss_admission` closes a
 response decision and can share a batch with explicitly reviewed replacement changes; it preserves

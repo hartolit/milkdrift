@@ -15,12 +15,12 @@ version and redb format below.
 | Administrative integrity cursor | 5 | Exact owning reader; incompatible input refused. |
 | Peer hot record / compact tombstone | 5 / 3 | Exact owning reader; incompatible input refused. |
 | Redb internal document format / physical schema | 22 / 20 | Current format, plus bounded adoption of physical 19 with internal format 22; other formats refused. |
-| Runtime task workflow document | 3 | Exact owning reader; earlier task documents refused before mutation. |
+| Runtime task workflow document | 4 | Reads version 3 conservatively. Older versions lack timing evidence and are refused. |
 | Local-process profile / host materialization | 2 / 1 | Exact owning reader; incompatible input refused. |
 | Daemon configuration | 14 | Existing version-14 files remain valid; optional `name` seeds absent metadata and defaults to `Milkdrift`. |
 | CLI JSON output | 2 | Exact owning reader; incompatible input refused. |
 | Managed resource request / inventory | 3 | Exact owning reader; incompatible input refused. |
-| External control / authenticated cursor | 3.3 / 2 | Exact owning reader; incompatible input refused. |
+| External control / authenticated cursor | 3.7 / 2 | Exact owning reader; incompatible input refused. |
 | Peer protocol and catalog messages | 1.6 | Exact owning reader; incompatible input refused. |
 
 Opening a physical-schema-19 store is supported only when its internal document format is exactly
@@ -37,6 +37,12 @@ mismatch code; daemon and clients upgrade together. Grant schema 5 is unchanged,
 `RenameDaemon` changes the Controller preset's grant content. Existing immutable grant claims are
 not rewritten by store adoption. Follow the [authority upgrade guidance](../operations/daemon.md#configuration-and-startup)
 before changing configured grant revisions or continuing work with an older frozen claim.
+
+Control 3.7 distinguishes explicit pauses from policy holds and projects external entry in
+task summaries. The daemon and clients upgrade together. Intermediate numbers were used on
+a separate development branch. A version 3 task document with an unattributed question
+retains a pause identified by the observed generation. The next accepted write saves version 4.
+Earlier receipts keep their original bytes and comparisons.
 
 Control 3.3 adds safe task-authoring contracts, permitted project-root choices, named published
 outputs, bounded shared-source reads and an optional authoring-generation guard. Daemon and clients

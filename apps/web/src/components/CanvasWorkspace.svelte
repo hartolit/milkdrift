@@ -72,7 +72,7 @@
 
   $effect(() => {
     const snapshot = workflow;
-    const signature = snapshot?.tasks.map((task) => `${task.id}:${task.version}:${task.state}:${task.has_result}:${task.stop_requested}:${task.reason}:${task.started_at}:${task.ended_at}`).join('|');
+    const signature = snapshot?.tasks.map((task) => `${task.id}:${task.version}:${task.state}:${task.entered}:${task.has_result}:${task.stop_requested}:${task.reason}:${task.started_at}:${task.ended_at}`).join('|');
     if (snapshot && signature) untrack(() => void loadPage(snapshot));
   });
   $effect(() => {
@@ -83,7 +83,7 @@
   async function loadPage(snapshot: WorkflowReadDto) {
     const generation = ++loadGeneration;
     loading = true;
-    const queue = snapshot.tasks.filter((task) => !canvas.details.some((known) => known.id === task.id && known.version === task.version && known.state === task.state && Boolean(known.result || known.result_restricted) === task.has_result && known.stop_requested === task.stop_requested && known.reason === task.reason && known.started_at === task.started_at && known.ended_at === task.ended_at));
+    const queue = snapshot.tasks.filter((task) => !canvas.details.some((known) => known.id === task.id && known.version === task.version && known.state === task.state && (known.frozen?.entered === true) === task.entered && Boolean(known.result || known.result_restricted) === task.has_result && known.stop_requested === task.stop_requested && known.reason === task.reason && known.started_at === task.started_at && known.ended_at === task.ended_at));
     try {
       await Promise.all(Array.from({ length: Math.min(4, queue.length) }, async () => {
         while (queue.length && mounted && !canvas.disposed && generation === loadGeneration) {
@@ -302,8 +302,9 @@
   function attachFile(target = '') { attachmentTarget = target; attachment.click(); }
 
   async function submit(receiptOnly = false) {
-    const current = canvas, connectionClient = client, accept = onaccepted, reportError = onerror;
-    if (current.disposed || current.busy || current.pendingUpload || current.conflict) return;
+    const current = canvas, connectionClient = client, accept = onaccepted, refresh = onrefresh, reportError = onerror;
+    if (current.disposed || current.busy || current.pendingUpload || current.conflict && !current.pending?.control) return;
+    const control = current.pending?.control;
     current.error = ''; current.busy = true;
     try {
       if (!current.pending) {
@@ -317,13 +318,36 @@
       if (current.disposed) return;
       for (const [alias, id] of Object.entries(receipt.aliases)) if (current.positions[alias] && alias !== id) { current.positions[id] = current.positions[alias]; delete current.positions[alias]; }
       current.pending = null;
-      await accept(receipt);
+      if (pending.control && 'changes' in pending.request) {
+        if (current.target.kind === 'existing' && current.target.generation === pending.request.expected_generation) current.target.generation = receipt.generation;
+        const change = pending.request.changes[0];
+        current.notice = change.kind === 'wait' ? 'Pause accepted. Work that has already entered may continue.'
+          : change.kind === 'resume' || change.kind === 'continue' ? 'Resume accepted. Eligible work can continue.'
+          : 'Stop requested. Waiting for the daemon to report the outcome.';
+        if (mounted) await refresh();
+      } else await accept(receipt);
     } catch (failure) {
       if (current.disposed) return;
       current.error = failure instanceof Error ? failure.message : 'The daemon reply could not be confirmed.';
-      if (!receiptOnly && failure instanceof DaemonError && failure.status >= 400 && failure.status < 500) { current.pending = null; current.conflict = current.target.kind === 'existing' && failure.status === 409; }
+      if (!receiptOnly && failure instanceof DaemonError && failure.status >= 400 && failure.status < 500) {
+        current.pending = null;
+        if (!control) current.conflict = current.target.kind === 'existing' && failure.status === 409;
+        else if (failure.status === 409) {
+          current.notice = 'The workflow changed. Review its current state before choosing this action again. Your drawing is retained.';
+          if (mounted) await refresh();
+        }
+      }
       reportError(failure);
     } finally { if (!current.disposed) current.busy = false; }
+  }
+
+  async function control(change: Extract<TaskChangeDto, { kind: 'wait' | 'resume' | 'continue' | 'stop' }>) {
+    if (!workflow || canvas.target.kind !== 'existing' || canvas.disposed || canvas.busy || canvas.pending || canvas.pendingUpload) return;
+    canvas.pending = {
+      path: `/v1/workflows/${encodeURIComponent(workflow.id)}/changes`, control: true,
+      request: { request_id: change.kind === 'stop' ? canvas.details.find((task) => task.id === change.task)!.stop_request_id : crypto.randomUUID(), expected_generation: workflow.generation, changes: [change] },
+    };
+    await submit();
   }
 
   async function refreshConflict() {
@@ -430,6 +454,9 @@
     <div class="canvas-title"><p class="eyebrow">{canvas.target.kind === 'new' ? 'Unsaved workflow' : session.daemon_name}</p><h1>{workflow?.title ?? (canvas.title || 'New workflow')}</h1></div>
     <div class="canvas-toolbar-actions">
       <button class="quiet" onclick={() => select('workflow')}>Workflow</button>
+      {#if workflow && !workflow.pause}
+        <button onclick={() => control({ kind: 'wait', question: 'Paused by you.' })} disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload}>Pause workflow</button>
+      {/if}
       <button data-add-task onclick={addTask} disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload}>+ Add task</button>
       {#if !expanded}
         <button onclick={() => addText()} disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload}>+ Text</button>
@@ -437,6 +464,23 @@
       {/if}
     </div>
   </header>
+  {#if workflow?.pause}
+    {@const pause = workflow.pause}
+    <div class="workflow-pause" role="region" aria-label="Workflow pause">
+      <div>
+        <strong>Workflow paused</strong>
+        <p>{pause.question}</p>
+        <small>Entered work can still finish. Supplying input leaves this pause in place.</small>
+        {#if workflow.wait_question}<p>Another hold will remain after resume. {workflow.wait_question}</p>{/if}
+      </div>
+      <button disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} onclick={() => control({ kind: 'resume', pause_generation: pause.generation })}>Resume workflow</button>
+    </div>
+  {:else if workflow?.wait_question}
+    <div class="workflow-pause" role="region" aria-label="Workflow hold">
+      <div><strong>Waiting for a decision</strong><p>{workflow.wait_question}</p></div>
+      <button disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} onclick={() => control({ kind: 'continue' })}>Continue after review</button>
+    </div>
+  {/if}
   <input bind:this={attachment} class="visually-hidden" tabindex="-1" aria-label="Attach text file" type="file" accept="text/*,.md,.toml,.json,.csv,.rs,.txt" onchange={(event) => { const file = event.currentTarget.files?.[0]; if (file) void captureFile(file, attachmentTarget); event.currentTarget.value = ''; }} />
   <div class="canvas-body" class:inspector-visible={canvas.inspector}>
     {#if canvas.inspector}
@@ -501,6 +545,9 @@
           <div class="task-summary"><span class="badge {selectedTask.state}">{stateLabel(selectedTask)}</span>
             <span class="assigned-model">{authoring(session, selectedTask.definition.capability)?.label ?? selectedTask.definition.capability.id}</span>
           </div>
+          {#if selectedTask.frozen && !selectedTask.frozen.entered && ['queued', 'running'].includes(selectedTask.state)}
+            <p class="field-hint">Instructions and inputs are fixed. No external entry has been recorded. The daemon can continue this same task when eligible.</p>
+          {/if}
           {#if selectedTask.reason}<p class="notice {selectedTask.state === 'failed' ? 'error' : 'warning'}">{readableReason(selectedTask.reason)}</p>{/if}
           {#if selectedTask.stop_requested && selectedTask.state !== 'stopped'}<p class="field-hint">Stop requested. The daemon has not reported that this task stopped.</p>{/if}
           {#if !reading}
@@ -547,10 +594,10 @@
             {/if}
           {:else if selectedTask.result_restricted}<p class="notice warning">This connection cannot read the retained result.</p>{:else}<p class="field-hint">No result has been retained yet.</p>{/if}
           {#if selectedEdges.length}<h3>Inputs & prerequisites</h3><ul class="inspector-connections">{#each selectedEdges as input (input.id)}<li><button onclick={() => inspectEdge(input)}>{graph.nodes.find((node) => node.id === input.source)?.label}<small>{input.label}</small></button></li>{/each}</ul>{/if}
-          <div class="inspector-actions">{#if selectedTask.state === 'queued' && selectedTask.started_at === null}<button onclick={() => attempt(() => editable(selectedTask!.id))}>Edit task</button><button class="danger" onclick={() => stage({ kind: 'remove', task: selectedTask!.id, expected_version: selectedTask!.version })}>Remove unstarted task</button>{/if}{#if ['queued', 'running', 'uncertain'].includes(selectedTask.state)}<button class="danger" disabled={selectedTask.stop_requested} onclick={() => stage({ kind: 'stop', task: selectedTask!.id })}>Request stop</button>{/if}<button onclick={() => createCorrection(selectedTask!)}>Create correction</button>{#if ['failed', 'stopped'].includes(selectedTask.state)}<button onclick={() => { correctionOpen = !correctionOpen; correction = ''; redirectChoices = []; }}>Use correction for future work</button>{/if}</div>
+          <div class="inspector-actions">{#if selectedTask.state === 'queued' && selectedTask.started_at === null}<button onclick={() => attempt(() => editable(selectedTask!.id))}>Edit task</button><button class="danger" onclick={() => stage({ kind: 'remove', task: selectedTask!.id, expected_version: selectedTask!.version })}>Remove unstarted task</button>{/if}{#if ['queued', 'running', 'uncertain'].includes(selectedTask.state)}<button class="danger" disabled={selectedTask.stop_requested || canvas.busy || !!canvas.pending || !!canvas.pendingUpload} onclick={() => control({ kind: 'stop', task: selectedTask!.id })}>Request stop</button>{/if}<button onclick={() => createCorrection(selectedTask!)}>Create correction</button>{#if ['failed', 'stopped'].includes(selectedTask.state)}<button onclick={() => { correctionOpen = !correctionOpen; correction = ''; redirectChoices = []; }}>Use correction for future work</button>{/if}</div>
           {#if correctionOpen}<label>Successful correction<select bind:value={correction}><option value="">Choose completed corrective work</option>{#each canvas.details.filter((task) => task.state === 'completed' && corrects(task, selectedTask!.id)) as task (task.id)}<option value={task.id}>{taskLabel(task.id)}</option>{/each}</select></label><p class="field-hint">Select future tasks to receive the correction’s result. Started inputs remain unchanged.</p>{#each redirectCandidates as candidate (`${candidate.consumer}:${candidate.input}`)}<label class="checkbox-label"><input type="checkbox" value={`${candidate.consumer}:${candidate.input}`} bind:group={redirectChoices} /> {candidate.label}</label>{/each}{#if workflow && canvas.details.length < workflow.task_count}<p class="notice warning">Only loaded future consumers are listed. Load other pages to select additional consumers.</p>{/if}<button disabled={!correction} onclick={adoptCorrection}>Use selected correction</button>{/if}
           {#each workflow?.admissions.filter((admission) => admission.task_id === selectedTask!.id && admission.status === 'rejected') ?? [] as admission (admission.task_id)}<div class="notice warning"><h3>Follow-up proposal needs review</h3><p>{admission.reason}</p><p class="field-hint">Add any repaired tasks and connections to this drawing, then dismiss the proposal in the same submission. This does not resume a separate human wait.</p><button onclick={() => stage({ kind: 'dismiss_admission', task: admission.task_id })}>Dismiss reviewed proposal</button></div>{/each}
-          <details><summary>Timing & history</summary><dl class="facts"><dt>Started</dt><dd>{selectedTask.started_at === null ? 'Not started' : timeLabel(selectedTask.started_at)}</dd><dt>Settled</dt><dd>{selectedTask.ended_at === null ? 'No settlement recorded' : timeLabel(selectedTask.ended_at)}</dd></dl>{#if selectedTask.definition.corrective_of}<p>Corrects {taskLabel(selectedTask.definition.corrective_of)}</p>{/if}{#if selectedTask.origin}<p>Created by a follow-up proposal from {taskLabel(selectedTask.origin.task_id)}.</p>{/if}</details>
+          <details><summary>Timing & history</summary><dl class="facts"><dt>Inputs fixed at start</dt><dd>{selectedTask.started_at === null ? 'Not started' : timeLabel(selectedTask.started_at)}</dd><dt>External entry</dt><dd>{selectedTask.frozen?.entered ? 'Entry recorded. Check the outcome separately.' : 'No entry recorded'}</dd><dt>Settled</dt><dd>{selectedTask.ended_at === null ? 'No settlement recorded' : timeLabel(selectedTask.ended_at)}</dd></dl>{#if selectedTask.definition.corrective_of}<p>Corrects {taskLabel(selectedTask.definition.corrective_of)}</p>{/if}{#if selectedTask.origin}<p>Created by a follow-up proposal from {taskLabel(selectedTask.origin.task_id)}.</p>{/if}</details>
           {#if selectedTask.frozen}<details><summary>Inputs used at start</summary>{#each Object.entries(selectedTask.frozen.inputs) as [name, input] (name)}<h3>{input.name ?? 'Captured input'}</h3>{#if input.restricted}<p>Access restricted.</p>{:else if input.text !== null}<pre>{input.text}</pre>{:else}<p>{input.kind === 'absent' ? 'Explicitly absent' : 'Captured immutable input'}</p>{/if}{#if input.text_truncated}<p class="field-hint">Bounded preview; the complete captured bytes are unchanged.</p>{/if}{/each}</details>{/if}
           <details><summary>Technical diagnostics</summary><dl class="facts"><dt>Task</dt><dd data-testid="task-id">{selectedTask.id}</dd><dt>Version</dt><dd>{selectedTask.version}</dd>{#if selectedTask.reason}<dt>Daemon reason</dt><dd>{selectedTask.reason}</dd>{/if}<dt>Result digest</dt><dd>{selectedTask.result?.digest ?? 'No result'}</dd></dl></details>
         {:else if selectedSource}
@@ -567,12 +614,12 @@
             {@const suppliedName = canvas.selected.slice('supplied:'.length)}
             {@const consumers = canvas.details.filter((task) => task.started_at === null && task.state === 'queued' && Object.values(task.definition.inputs).some((input) => input.kind === 'supplied' && input.name === suppliedName))}
             <p class="field-hint">Affected future tasks: {consumers.map((task) => task.definition.title).join(', ') || 'None on loaded pages'}.</p>
-            <label>Replacement text<textarea bind:value={supplyText} maxlength={session.input_limit_bytes} rows="4"></textarea></label><button onclick={supplyShared}>Supply input</button>
+            <label>Replacement text<textarea disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} bind:value={supplyText} maxlength={session.input_limit_bytes} rows="4"></textarea></label><button disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} onclick={supplyShared}>Supply input</button>
           {/if}
         {:else if selectedNode?.kind === 'boundary'}<h2>Task outside this page</h2><p class="field-hint">This connection points to retained work outside the loaded task page. It is not a missing task. Use the task page controls to inspect more work.</p>
         {:else if canvas.selected === 'workflow'}
-          <h2>{workflow?.title ?? 'New workflow'}</h2>{#if !workflow}<label>Workflow name<input disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} bind:value={canvas.title} placeholder="Suggested from the first task" maxlength="256" /></label><label class="checkbox-label"><input type="checkbox" disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} bind:checked={canvas.finishWhenSettled} /> Finish when required work settles</label>{:else}<span class="badge {workflow.state}">{workflow.state}</span>{#if workflow.wait_question}<p class="notice warning">{workflow.wait_question}</p>{/if}<div class="inspector-actions"><button disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} onclick={() => pauseOpen = !pauseOpen}>Wait for a decision</button><button disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} onclick={() => stage({ kind: 'continue' })}>Resume workflow</button><button disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} onclick={() => stage({ kind: 'finish' })}>Finish when work settles</button><button disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} onclick={() => { limits = copy(workflow!.limits); limitsOpen = !limitsOpen; }}>Review limits</button><button onclick={onrefresh}>Refresh</button></div>{/if}
-          {#if pauseOpen}<label>What needs a decision?<textarea bind:value={waitQuestion} rows="3" maxlength="4096"></textarea></label><button disabled={!waitQuestion.trim()} onclick={() => { stage({ kind: 'wait', question: waitQuestion }); pauseOpen = false; }}>Wait for this decision</button>{/if}
+          <h2>{workflow?.title ?? 'New workflow'}</h2>{#if !workflow}<label>Workflow name<input disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} bind:value={canvas.title} placeholder="Suggested from the first task" maxlength="256" /></label><label class="checkbox-label"><input type="checkbox" disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} bind:checked={canvas.finishWhenSettled} /> Finish when required work settles</label>{:else}<span class="badge {workflow.state}">{workflow.state}</span>{#if workflow.pause}<p class="notice warning">{workflow.pause.question}</p>{/if}<div class="inspector-actions"><button disabled={!!workflow.pause || canvas.busy || !!canvas.pending || !!canvas.pendingUpload} onclick={() => pauseOpen = !pauseOpen}>Wait for a decision</button><button disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} onclick={() => stage({ kind: 'finish' })}>Finish when work settles</button><button disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} onclick={() => { limits = copy(workflow!.limits); limitsOpen = !limitsOpen; }}>Review limits</button><button onclick={onrefresh}>Refresh</button></div>{/if}
+          {#if pauseOpen}<label>What needs a decision?<textarea bind:value={waitQuestion} rows="3" maxlength="4096"></textarea></label><button disabled={!waitQuestion.trim() || canvas.busy || !!canvas.pending || !!canvas.pendingUpload} onclick={() => { void control({ kind: 'wait', question: waitQuestion }); pauseOpen = false; }}>Wait for this decision</button>{/if}
           {#if limitsOpen && limits}<p class="field-hint">These limits apply prospectively. Past spending and unresolved work remain accounted for.</p>{#each Object.entries(limitLabels) as [name, label] (name)}<label>{label}<input type="number" min="1" step="1" bind:value={limits[name as keyof WorkflowLimitsDto]} /></label>{/each}<button onclick={() => { if (limits) stage({ kind: 'set_limits', limits }); limitsOpen = false; }}>Use these limits</button>{/if}
           {#if workflow}<details><summary>Current limits & spending</summary><dl class="facts"><dt>Tasks</dt><dd>{workflow.admitted_tasks}/{workflow.limits.tasks}</dd><dt>Follow-up batches</dt><dd>{workflow.admitted_model_batches}/{workflow.limits.model_batches}</dd><dt>Rejected responses</dt><dd>{workflow.rejected_responses}/{workflow.limits.rejected_responses}</dd><dt>Execution time</dt><dd>{workflow.active_execution_ms}/{workflow.limits.active_execution_ms} ms</dd></dl></details>{/if}
           <p class="field-hint">The canvas holds up to 32 changes, 2 MiB of draft content and 200 loaded task details. Drafts live only in this authenticated browser session.</p>
@@ -583,8 +630,8 @@
     <div class="canvas-view" bind:this={view} inert={expanded}>
       <div class="canvas-view-tabs" aria-label="Task presentation"><button aria-pressed={canvas.presentation === 'canvas'} onclick={() => canvas.presentation = 'canvas'}>Canvas</button><button aria-pressed={canvas.presentation === 'list'} onclick={() => canvas.presentation = 'list'}>List</button><button aria-pressed={canvas.presentation === 'timeline'} onclick={() => canvas.presentation = 'timeline'}>Timeline</button></div>
       {#if canvas.presentation === 'canvas'}<WorkflowCanvas {canvas} nodes={graph.nodes} edges={graph.edges} onselect={select} onconnect={beginConnection} ondropfile={(file, target) => captureFile(file, target)} onedge={inspectEdge} />
-      {:else if canvas.presentation === 'list'}<div class="canvas-list" role="region" aria-label="Tasks and inputs">{#each graph.nodes as node (node.id)}<article><button class="list-node" aria-pressed={canvas.selected === node.id} onclick={() => select(node.id)}><strong>{node.label}</strong><span class="badge {node.state}">{node.draft ? 'Unsaved' : node.state}</span><p>{node.detail}</p></button>{#if node.kind !== 'boundary'}<button class="quiet" onclick={() => beginConnection(node.id)}>Connect to…</button>{/if}</article>{/each}<h2>Connections</h2>{#each graph.edges as item (item.id)}<button onclick={() => inspectEdge(item)}>{taskLabel(item.source)} → {taskLabel(item.target)} · {item.label}</button>{/each}</div>
-      {:else}<div class="canvas-timeline" role="region" aria-label="Actual task execution"><p class="field-hint">Actual execution times. Queued tasks have no start time.</p>{#each lanes as lane (lane.task.id)}<div class="execution-row"><button class="quiet execution-label" onclick={() => select(lane.task.id)}>{lane.task.title}</button><div class="execution-track"><button class="execution-bar" class:open={lane.task.ended_at === null} style={`left:${lane.left}%;width:${Math.max(.5, lane.width)}%`} aria-label={`${lane.task.title}: started ${timeLabel(lane.task.started_at)}, ${lane.task.ended_at === null ? 'no end recorded' : `ended ${timeLabel(lane.task.ended_at)}`}`} onclick={() => select(lane.task.id)}></button></div></div>{:else}<p>No tasks have a recorded start yet.</p>{/each}</div>{/if}
+      {:else if canvas.presentation === 'list'}<div class="canvas-list" role="region" aria-label="Tasks and inputs">{#each graph.nodes as node (node.id)}<article><button class="list-node" aria-pressed={canvas.selected === node.id} onclick={() => select(node.id)}><strong>{node.label}</strong><span class="badge {node.state}">{node.draft ? 'Unsaved' : node.status ?? node.state}</span><p>{node.detail}</p></button>{#if node.kind !== 'boundary'}<button class="quiet" onclick={() => beginConnection(node.id)}>Connect to…</button>{/if}</article>{/each}<h2>Connections</h2>{#each graph.edges as item (item.id)}<button onclick={() => inspectEdge(item)}>{taskLabel(item.source)} → {taskLabel(item.target)} · {item.label}</button>{/each}</div>
+      {:else}<div class="canvas-timeline" role="region" aria-label="Recorded task lifetimes"><p class="field-hint">Recorded starts to settlements, including preparation and waiting before entry. A start fixes inputs. Check entry separately.</p>{#each lanes as lane (lane.task.id)}<div class="execution-row"><button class="quiet execution-label" onclick={() => select(lane.task.id)}>{lane.task.title}</button><div class="execution-track"><button class="execution-bar" class:open={lane.task.ended_at === null} style={`left:${lane.left}%;width:${Math.max(.5, lane.width)}%`} aria-label={`${lane.task.title}: start recorded ${timeLabel(lane.task.started_at)}, ${lane.task.entered ? 'external entry recorded' : 'no external entry recorded'}, ${lane.task.ended_at === null ? 'no end recorded' : `ended ${timeLabel(lane.task.ended_at)}`}`} onclick={() => select(lane.task.id)}></button></div></div>{:else}<p>No tasks have a recorded start yet.</p>{/each}</div>{/if}
       {#if !graph.nodes.length}<div class="canvas-empty"><span aria-hidden="true">✦</span><h2>{workflow ? 'No tasks on this page' : 'Give your first task some space'}</h2><p>Describe the work. Connect inputs when you need them.</p><button class="primary" onclick={addTask}>Add a task</button></div>{/if}
       {#if graph.truncated}<p class="graph-boundary">This drawing exceeds the 600-card or 1,024-connection display bound. Refine the loaded page before editing; undisplayed connections are retained.</p>{/if}
       {#if workflow && workflow.task_count > workflow.tasks.length}<div class="graph-boundary"><span>Showing {workflow.tasks.length} of {workflow.task_count} tasks. Off-page connections stay intact.</span><button onclick={() => onpage()}>First task page</button>{#if workflow.next_task_cursor}<button onclick={() => onpage(workflow!.next_task_cursor!)}>Next task page</button>{/if}</div>{/if}
@@ -595,7 +642,7 @@
       {#if canvas.notice}<span>{canvas.notice}</span>
       {:else if workflow}
         <span class="status-dot" aria-hidden="true"></span>
-        <span>{workflow.state} · {workflow.task_count} {workflow.task_count === 1 ? 'task' : 'tasks'}{#if workflow.wait_question} · {workflow.wait_question}{:else if onlyTask?.reason} · {readableReason(onlyTask.reason)}{/if}</span>
+        <span>{workflow.state} · {workflow.task_count} {workflow.task_count === 1 ? 'task' : 'tasks'}{#if workflow.pause} · Paused{:else if workflow.wait_question} · {workflow.wait_question}{:else if onlyTask?.reason} · {readableReason(onlyTask.reason)}{/if}</span>
       {:else}<span>Unsaved · Nothing runs until you start the workflow</span>{/if}
     </div>
     {#if onlyTask && !canvas.inspector && !hasChanges(canvas)}
@@ -612,6 +659,6 @@
   {#if canvas.changes.length}<details class="drawing-review"><summary>Changes to apply ({changeCount(canvas)})</summary><ul>{#each canvas.tasks as task (task.id)}<li>{task.version === null ? 'Add' : 'Edit'} {task.definition.title || 'New task'} · {Object.keys(task.definition.inputs).length} inputs</li>{/each}{#each canvas.changes as change, index (index)}<li>{change.kind === 'bind_input' ? 'Supply input for future tasks' : change.kind === 'adopt_correction' ? `Use ${taskLabel(change.correction)} for ${taskLabel(change.task)}` : change.kind.replaceAll('_', ' ')}{'task' in change && change.kind !== 'adopt_correction' ? `: ${taskLabel(change.task)}` : ''}<button class="quiet" disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} onclick={() => canvas.changes = canvas.changes.filter((_, at) => at !== index)}>Undo</button></li>{/each}</ul></details>{/if}
   {#if canvas.error}<p class="notice error canvas-message" role="alert">{canvas.error}</p>{/if}
   {#if canvas.conflict}<div class="notice warning canvas-message">The workflow changed. Your drawing is intact. Review the current tasks before another submission. <button disabled={canvas.busy} onclick={refreshConflict}>Refresh workflow for review</button></div>{/if}
-  {#if canvas.pending}<div class="notice warning canvas-message"><p>The reply is unconfirmed. Its exact destination and drawing are retained.</p><button disabled={canvas.busy} onclick={() => submit(true)}>Find submission receipt</button><button disabled={canvas.busy} onclick={() => submit()}>Replay exact submission</button></div>{/if}
+  {#if canvas.pending}<div class="notice warning canvas-message"><p>{canvas.pending.control ? 'The control reply is unconfirmed. Its exact request is retained; your drawing has not been submitted.' : 'The reply is unconfirmed. Its exact destination and drawing are retained.'}</p><button disabled={canvas.busy} onclick={() => submit(true)}>Find submission receipt</button><button disabled={canvas.busy} onclick={() => submit()}>Replay exact submission</button></div>{/if}
   {#if canvas.pendingUpload}<div class="notice warning canvas-message"><p>The file capture reply is unconfirmed.</p><button disabled={canvas.busy} onclick={() => captureFile()}>Retry exact upload</button></div>{/if}
 </section>

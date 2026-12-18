@@ -189,10 +189,13 @@ admission can consume it. Artifact publication proves the entered task invocatio
 transaction that exposes its metadata. Pending and retained artifact bytes participate in capacity
 accounting. A full store refuses new ordinary work rather than silently discarding accepted facts.
 
-Restart restores the durable task records. A queued task can become ready using its accepted
-inputs; an entered invocation without terminal evidence becomes uncertain, not successful or safely
-retryable. Release of native or managed resource holds requires the owning terminal/physical-stop
-proof. A client timeout and a cancellation acknowledgement supply no such proof.
+Restart restores the durable task records. A proven unentered start returns to ordinary
+scheduling with its exact selection, bytes and grant. The daemon drops prepared handles before
+releasing claims. It rechecks authority at redispatch and final entry. A pause survives restart
+and input changes until an authorized resume names it. An entered invocation without terminal
+evidence becomes uncertain. After entry, release of native or managed resource holds requires
+the owning terminal or physical stop proof. A timeout or cancellation acknowledgement cannot
+establish settlement.
 
 Discovery returns compact workflow summaries. Workflow task lists are explicitly paged; a selected
 task is read separately. Large captured text and result text have labelled previews with retained

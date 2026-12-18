@@ -78,7 +78,7 @@ impl TaskRuntime {
                 let expected = self.advance(&mut workflow)?;
                 self.save(&workflow, Some(expected), None)?;
             }
-            if workflow.wait_question.is_some() {
+            if workflow.held() {
                 continue;
             }
             let mut active = workflow

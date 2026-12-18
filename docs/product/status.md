@@ -50,12 +50,13 @@ settlement/control headroom before ordinary admission. Independent direct invoca
 execution hosts and managed-resource generation/lifetime protections retain their own boundaries.
 Execution time includes simultaneous open attempts; uncertainty and restart do not refund spending.
 
+An explicit pause survives supplying inputs, unrelated edits and restart. An authorized resume
+names the pause. It leaves policy and model holds intact. A frozen start can return to the
+queue before entry, preserving its selection and inputs. Entered work can still finish.
+
 ## Limitations now
 
-An explicit wait can be cleared by supplying unrelated input. A pause between freezing a task
-and external entry can fail that task or leave it marked running across restart with no worker
-after resume. Inspect entry and outcome evidence before attempting follow-up. A required flag
-does not protect a queued task against authorized removal, including by an opted-in model batch.
+A required flag does not protect a queued task against authorized removal, including by an opted-in model batch.
 Keep consequential acceptance decisions under manual review.
 
 Workflows have finite lifetime admissions. With pending work, output reservation is based on

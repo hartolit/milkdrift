@@ -582,8 +582,13 @@ pub enum TaskChange {
         /// Complete finite limits; the admitted and elapsed account remains unchanged.
         limits: WorkflowLimits,
     },
-    /// Release an explicit wait so ordinary readiness can be reconsidered.
+    /// Reconsider a policy or diagnostic hold. Cannot release an explicit pause.
     Continue,
+    /// Release only the named pause, preserving other holds.
+    Resume {
+        /// Identity returned by the workflow inspector for this pause.
+        pause_generation: u64,
+    },
     /// Record a bounded question and pause new entry until an authorized continuation.
     Wait {
         /// Actionable human-facing question.

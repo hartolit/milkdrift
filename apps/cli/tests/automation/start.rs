@@ -25,7 +25,7 @@ fn workflow_page(count: u32, ready: bool) -> TestResult<Value> {
         "limits":choices()?.get("limits"),"task_count":count,
         "next_task_cursor":(count > 1).then_some("next"),
         "tasks":[{"id":"first","version":1,"title":"Report","description":"","dependencies":[],
-            "state":status,"started_at":1,"ended_at":ready.then_some(2),
+            "state":status,"entered":true,"started_at":1,"ended_at":ready.then_some(2),
             "stop_requested":false,"stop_request_id":"stop","has_result":ready}]
     }))
 }
@@ -51,6 +51,54 @@ fn follow_up_fixture() -> TestResult<(Value, Value)> {
             }}
     });
     Ok((available, task))
+}
+
+#[test]
+fn pause_and_resume_pin_the_daemon_and_submit_only_the_named_decision() -> TestResult {
+    for (command, value, change) in [
+        (
+            "pause",
+            "Check the report",
+            json!({"kind":"wait","question":"Check the report"}),
+        ),
+        ("resume", "1", json!({"kind":"resume","pause_generation":1})),
+    ] {
+        let mut workflow = workflow_page(1, false)?;
+        if command == "resume" {
+            workflow["pause"] = json!({"generation":1,"question":"Check the report"});
+        }
+        let receipt = json!({"request_id":"command-fixture","workflow_id":"review","generation":3,"aliases":{}});
+        let server = Server::with_request_hook(
+            vec![
+                negotiation(),
+                response(choices()?),
+                response(workflow),
+                response(receipt),
+            ],
+            move |index, bytes| {
+                if index == 3 {
+                    let request = std::str::from_utf8(bytes).map_err(std::io::Error::other)?;
+                    assert!(request.starts_with("POST /v1/workflows/review/changes "));
+                    assert!(
+                        request
+                            .to_ascii_lowercase()
+                            .contains("x-milkdrift-daemon: fixture-daemon-a")
+                    );
+                    let (_, body) = request
+                        .split_once("\r\n\r\n")
+                        .ok_or_else(|| std::io::Error::other("missing body"))?;
+                    assert_eq!(
+                        serde_json::from_str::<Value>(body)?,
+                        json!({"request_id":"command-fixture","expected_generation":2,"changes":[change]})
+                    );
+                }
+                Ok(())
+            },
+        )?;
+        let (exit, records, _) = server.invoke(&["workflow", command, "review", value], false)?;
+        assert_eq!(exit, 0, "{records:?}");
+    }
+    Ok(())
 }
 
 #[test]

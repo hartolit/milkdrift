@@ -145,7 +145,7 @@ fn follow_up_output(source: &TaskReadDto) -> Result<&str, CliError> {
     ))
 }
 
-fn request_id(session: &CliSession) -> Result<String, CliError> {
+pub(super) fn request_id(session: &CliSession) -> Result<String, CliError> {
     session
         .cli()
         .command_id

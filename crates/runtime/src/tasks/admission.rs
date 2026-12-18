@@ -208,6 +208,7 @@ impl TaskRuntime {
             inputs: request.inputs,
             limits: request.limits,
             finish_when_settled: request.finish_when_settled,
+            pause: None,
             wait_question: None,
             model_admission_wait: None,
             admitted_tasks: u32::try_from(tasks.len()).map_err(invalid)?,
@@ -302,11 +303,14 @@ impl TaskRuntime {
         if let Some((source, repair)) = model_source {
             super::model_actions::check_admission(&record, source, &batch, repair)?;
         } else {
-            // Progress and redispatch do not change the human's decision. These three controls
+            // Progress and redispatch do not change the human's decision. Singleton controls
             // may use that observed decision, while any intervening edit/start/control refuses.
             let control_only = matches!(
                 batch.changes.as_slice(),
-                [TaskChange::Wait { .. } | TaskChange::Continue | TaskChange::Stop { .. }]
+                [TaskChange::Wait { .. }
+                    | TaskChange::Resume { .. }
+                    | TaskChange::Continue
+                    | TaskChange::Stop { .. }]
             );
             if batch.expected_generation > record.generation
                 || batch.expected_generation < record.decision_generation
@@ -459,13 +463,38 @@ impl TaskRuntime {
                     let correction = aliases.get(&correction).unwrap_or(&correction);
                     adopt_correction(&mut record, &task, correction, &redirects)?;
                 }
-                TaskChange::Continue => super::policy::resume(&mut record)?,
+                TaskChange::Continue => {
+                    if record.pause.is_some() {
+                        return Err(invalid("resume must identify the current pause"));
+                    }
+                    super::policy::resume(&mut record)?;
+                }
+                TaskChange::Resume { pause_generation } => {
+                    if record.pause.as_ref().map(|p| p.generation) != Some(pause_generation)
+                        || pause_generation > record.generation
+                    {
+                        return Err(RuntimeError::InvalidTransition(
+                            "pause is absent or superseded".into(),
+                        ));
+                    }
+                    record.pause = None;
+                }
                 TaskChange::Wait { question } => {
                     if question.trim().is_empty() || question.len() > 4096 {
                         return Err(invalid("wait question is empty or oversized"));
                     }
-                    record.wait_question = Some(question);
-                    record.model_admission_wait = None;
+                    if record.pause.is_some() {
+                        return Err(invalid(
+                            "answer the current pause before requesting another",
+                        ));
+                    }
+                    record.pause = Some(super::WorkflowPause {
+                        generation: record
+                            .generation
+                            .checked_add(1)
+                            .ok_or_else(|| invalid("pause generation exhausted"))?,
+                        question,
+                    });
                 }
                 TaskChange::Finish => record.finish_when_settled = true,
             }

@@ -360,7 +360,8 @@ fn invalid(message: impl Into<String>) -> ControlError {
 }
 
 fn has_distinct_wait(record: &WorkflowRecord, source: &TaskId) -> bool {
-    record.wait_question.is_some() && record.model_admission_wait.as_ref() != Some(source)
+    record.pause.is_some()
+        || record.wait_question.is_some() && record.model_admission_wait.as_ref() != Some(source)
 }
 
 fn persistence_error(error: &ControlError) -> Option<&PersistenceError> {

@@ -266,7 +266,12 @@ fn pause_during_preparation_releases_resources_and_resumes_through_worker_pollin
         worker_config(),
     )?;
     assert_eq!(workers.poll()?.executions, 0);
-    fixture.edit("continue", TaskChange::Continue)?;
+    fixture.edit(
+        "continue",
+        TaskChange::Resume {
+            pause_generation: record.pause.ok_or("pause absent")?.generation,
+        },
+    )?;
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while !fixture
         .record()?

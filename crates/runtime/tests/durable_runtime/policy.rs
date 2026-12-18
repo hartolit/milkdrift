@@ -358,7 +358,9 @@ fn explicit_wait_prevents_finish_until_authorized_continuation() -> TestResult {
         &workflow,
         TaskBatch {
             expected_generation: record.generation,
-            changes: vec![TaskChange::Continue],
+            changes: vec![TaskChange::Resume {
+                pause_generation: record.pause.ok_or("pause absent")?.generation,
+            }],
         },
     )?;
     assert_eq!(

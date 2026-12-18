@@ -30,5 +30,5 @@ pub use executor::{
 };
 pub use tasks::{
     FrozenTaskStart, ModelAdmission, ModelAdmissionStatus, TaskExecutionDuration, TaskRecord,
-    TaskResult, TaskRuntime, TaskState, WorkflowRecord, WorkflowState,
+    TaskResult, TaskRuntime, TaskState, WorkflowPause, WorkflowRecord, WorkflowState,
 };

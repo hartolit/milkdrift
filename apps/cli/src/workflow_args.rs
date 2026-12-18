@@ -66,6 +66,13 @@ pub(crate) enum WorkflowCommand {
     },
     /// Request cancellation; a request alone does not prove stopped.
     Stop { workflow: String, task: String },
+    /// Prevent new entry. An already entered operation can still finish.
+    Pause { workflow: String, question: String },
+    /// Answer the specific pause shown by workflow show. Other holds remain in force.
+    Resume {
+        workflow: String,
+        pause_generation: u64,
+    },
     /// Upload and freeze UTF-8 file bytes for task inputs.
     Upload {
         file: PathBuf,

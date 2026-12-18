@@ -1,4 +1,4 @@
-# Local control API 3.3
+# Local control API 3.7
 
 Use this API to submit ordinary tasks, discover permitted workflows and inspect retained results.
 All clients use the daemon's owner queue. The standalone [Svelte client](../../apps/web/README.md),
@@ -13,7 +13,7 @@ maps that credential to an immutable actor/grant revision. JSON cannot choose an
 negotiates the exact version before use; older graph clients are refused:
 
 ```json
-{"protocol":{"major":3,"minor":3}}
+{"protocol":{"major":3,"minor":7}}
 ```
 
 Send this to `POST /v1/version`. `GET /v1/session` returns `daemon_id`, `daemon_name`,
@@ -46,13 +46,13 @@ collection sizes before dispatch.
 Success bodies use the common envelope:
 
 ```json
-{"protocol":{"major":3,"minor":3},"request_id":"req-1","value":{}}
+{"protocol":{"major":3,"minor":7},"request_id":"req-1","value":{}}
 ```
 
 Errors use a stable code and redacted explanation. They never include credentials or task content:
 
 ```json
-{"protocol":{"major":3,"minor":3},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
+{"protocol":{"major":3,"minor":7},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
 ```
 
 `unauthenticated` means the credential failed, `unauthorized` means the current grant does not
@@ -156,11 +156,24 @@ after losing the client entirely, discovery still finds accepted work.
 
 ## Future changes and completion
 
-Changes include `add`, `revise`, `remove`, `bind_input`, `stop`, `wait`, `continue`, `finish`,
+Changes include `add`, `revise`, `remove`, `bind_input`, `stop`, `wait`, `resume`, `continue`, `finish`,
 `adopt_correction`, `set_limits` and `dismiss_admission`. Revise/remove carry the observed task version as well as the batch's workflow
 generation. An already frozen start refuses revision. New definitions never rewrite retained
 history. Required producer output and settled producer outcome are different input bindings;
 missing required output keeps consumers queued. Definitions default to required.
+
+A `wait` creates a workflow `pause` with a question and generation. To answer it, use a
+change such as `{"kind":"resume","pause_generation":17}` with the observed pause identity
+and the batch's current workflow generation. Unrelated edits and supplying missing input
+preserve the pause identity. An absent or different pause conflicts. Exact retries still return
+their original receipts. A separate `wait_question` describes a policy or model hold. The
+`continue` change checks limits and reconsiders that hold after any explicit pause is answered.
+A proposed model batch cannot release either hold. Singleton controls tolerate intervening
+execution progress, but a later start, edit or hold change invalidates the decision.
+
+The summary's `started_at` means the daemon froze the inputs. A queued task with this time
+already has a fixed definition. Its `entered` flag records durable intent to call out. An
+entered operation can finish while paused. Inspect the result or uncertainty separately.
 
 Stop uses the task's returned `stop_request_id` with one exact `stop` change. Its reserved capacity
 remains available when ordinary admission is full. A cancellation request alone does not establish

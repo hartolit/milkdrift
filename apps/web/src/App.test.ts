@@ -82,7 +82,7 @@ it('opens the accepted workflow from its receipt while discovery refresh remains
     if (path === '/v1/workflows/accepted-workflow') return {
       id: 'accepted-workflow', title: 'Accepted model work', description: 'Continues in the daemon',
       generation: 1, state: 'waiting', created_at: 1, updated_at: 1, task_count: 0, tasks: [],
-      admissions: [], next_task_cursor: null, wait_question: null, limits: fixture.value.limits,
+      admissions: [], next_task_cursor: null, pause: null, wait_question: null, limits: fixture.value.limits,
       admitted_tasks: 0, admitted_model_batches: 0, rejected_responses: 0, active_execution_ms: 0,
     } as T;
     if (path.startsWith('/v1/workflows?')) return (listReads++ === 0 ? emptyPage : await delayedList) as T;
@@ -118,7 +118,7 @@ function idleStream() {
 function workflow(id: string, title = id): WorkflowReadDto {
   return {
     id, title, description: '', generation: 1, state: 'waiting', created_at: 1, updated_at: 1,
-    task_count: 0, tasks: [], admissions: [], next_task_cursor: null, wait_question: null,
+    task_count: 0, tasks: [], admissions: [], next_task_cursor: null, pause: null, wait_question: null,
     supplied_inputs: {},
     limits: fixture.value.limits, admitted_tasks: 0, admitted_model_batches: 0,
     rejected_responses: 0, active_execution_ms: 0,
@@ -673,6 +673,7 @@ it('retains a connected drawing while visiting models and another workflow', asy
 it('recovers an uncertain workflow action after navigation without changing its exact target', async () => {
   idleStream();
   const a = workflow('a', 'Workflow A');
+  a.pause = { generation: 1, question: 'Continue the investigation?' };
   const b = workflow('b', 'Workflow B');
   let attempts = 0;
   const request = vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string, body?: unknown): Promise<T> => {
@@ -693,10 +694,9 @@ it('recovers an uncertain workflow action after navigation without changing its 
   await screen.findByRole('heading', { name: a.title, level: 1 });
   await fireEvent.click(screen.getByRole('button', { name: 'Workflow' }));
   await fireEvent.click(screen.getByRole('button', { name: 'Resume workflow' }));
-  await fireEvent.click(screen.getByRole('button', { name: 'Apply changes' }));
   await screen.findByRole('button', { name: 'Replay exact submission' });
   const original = request.mock.calls.find(([, body]) => body)?.[1];
-  expect(original).toMatchObject({ expected_generation: 1, changes: [{ kind: 'continue' }] });
+  expect(original).toMatchObject({ expected_generation: 1, changes: [{ kind: 'resume', pause_generation: 1 }] });
   window.dispatchEvent(new PopStateEvent('popstate', { state: locationB }));
   await screen.findByRole('heading', { name: b.title, level: 1 });
   expect(screen.queryByRole('button', { name: 'Replay exact submission' })).toBeNull();

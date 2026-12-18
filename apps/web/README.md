@@ -88,12 +88,18 @@ releases loaded detail without discarding drafts or accepted connections; select
 again.
 
 Pan, zoom, fit and the accessible list operate on the same graph. A closable left inspector stays
-compact at narrow widths. Layout is presentation; the secondary timeline uses actual starts and
-settlements to show overlap. Queued tasks have no invented start time. Results have bounded previews
+compact at narrow widths. The timeline shows the interval from freezing inputs to settlement.
+It includes preparation and any wait before entry. Results have bounded previews
 and explicit complete-content downloads; technical facts remain separate from ordinary authoring.
 Access restrictions and uncertainty remain visible.
 
-**Edit task**, **Create correction**, **Use correction for future work**, **Request stop** and
+**Pause workflow**, **Resume workflow** and **Request stop** submit immediately and leave
+unrelated drafts alone. Review the question before resuming. A newer decision needs a fresh
+choice. Changes to inputs never release the pause. Entered work can still finish and a stop
+request remains pending until settlement. The inspector distinguishes frozen work from
+external entry. A queued task with a frozen start will reuse its original instructions.
+
+**Edit task**, **Create correction**, **Use correction for future work** and
 **Remove unstarted task** are contextual actions. Workflow actions expose wait, resume, completion
 and prospective limits. Rejected model proposals can be reviewed and dismissed with repaired work
 in the same atomic change; dismissal does not resume a separate human wait. Model continuation,

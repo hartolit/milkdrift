@@ -116,8 +116,7 @@ impl Owner {
                 {
                     continue;
                 }
-                let record: WorkflowRecord =
-                    serde_json::from_value(snapshot.document).map_err(failure)?;
+                let record = WorkflowRecord::from_snapshot(snapshot).map_err(failure)?;
                 let title_matches = search.is_empty()
                     || record.title.to_lowercase().contains(&search)
                     || record.description.to_lowercase().contains(&search);
@@ -259,6 +258,12 @@ impl Owner {
         Ok(WorkflowReadDto {
             supplied_inputs: self.supplied_input_reads(session, record.inputs.iter(), 65_536)?,
             wait_question: record.wait_question.clone(),
+            pause: record.pause.as_ref().map(|pause| {
+                milkdrift_control_protocol::tasks::WorkflowPauseDto {
+                    generation: pause.generation,
+                    question: pause.question.clone(),
+                }
+            }),
             admitted_tasks: record.admitted_tasks,
             admitted_model_batches: record.admitted_model_batches,
             rejected_responses: record.rejected_responses,
@@ -783,6 +788,7 @@ fn task_summary(workflow: &str, task: &TaskRecord) -> TaskSummaryDto {
             .map(ToString::to_string)
             .collect(),
         state: state(task),
+        entered: task.frozen.as_ref().is_some_and(|start| start.entered),
         reason: task.reason.clone(),
         started_at: task.started_at.map(|t| t.get()),
         ended_at: task.ended_at.map(|t| t.get()),

@@ -111,6 +111,31 @@ pub(crate) async fn execute(session: &CliSession, args: &WorkflowArgs) -> Result
         WorkflowCommand::Result { workflow, task } => {
             read_result(session, workflow, task.as_deref()).await
         }
+        WorkflowCommand::Pause { workflow, question } => {
+            hold(
+                session,
+                workflow,
+                "workflow.pause",
+                TaskChangeDto::Wait {
+                    question: question.clone(),
+                },
+            )
+            .await
+        }
+        WorkflowCommand::Resume {
+            workflow,
+            pause_generation,
+        } => {
+            hold(
+                session,
+                workflow,
+                "workflow.resume",
+                TaskChangeDto::Resume {
+                    pause_generation: *pause_generation,
+                },
+            )
+            .await
+        }
         WorkflowCommand::Stop { workflow, task } => {
             let snapshot = session.client().workflow(workflow).await?;
             let selected = session.client().task(workflow, task).await?;
@@ -160,6 +185,27 @@ pub(crate) async fn execute(session: &CliSession, args: &WorkflowArgs) -> Result
             display::capabilities(session, &session.client().task_session().await?)
         }
     }
+}
+
+async fn hold(
+    session: &CliSession,
+    workflow: &str,
+    kind: &str,
+    change: TaskChangeDto,
+) -> Result<(), CliError> {
+    let client = session.client();
+    let identity = client.task_session().await?.daemon_id;
+    let client = client.clone().with_daemon_identity(&identity)?;
+    let request = ChangeWorkflowRequest {
+        request_id: start::request_id(session)?,
+        expected_generation: client.workflow(workflow).await?.generation,
+        changes: vec![change],
+    };
+    display::receipt(
+        session,
+        kind,
+        &client.change_workflow(workflow, &request).await?,
+    )
 }
 
 async fn read_result(

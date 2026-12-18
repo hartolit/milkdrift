@@ -371,8 +371,14 @@ pub enum TaskChangeDto {
         #[serde(default)]
         redirects: Vec<TaskBindingRedirectDto>,
     },
-    /// Continue future execution.
+    /// Reconsider a policy hold. This cannot release an explicit pause.
     Continue,
+    /// Answer only the explicit pause observed by this client.
+    Resume {
+        /// Identity of the pause within this workflow, stable across unrelated edits.
+        #[cfg_attr(feature = "web-codegen", ts(type = "number"))]
+        pause_generation: u64,
+    },
     /// Wait for a person.
     Wait {
         /// Explanation requiring a person's decision.
@@ -417,7 +423,7 @@ pub struct WorkflowReceipt {
 #[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum TaskStateDto {
-    /// Inputs or dependencies have not become ready.
+    /// Waiting for inputs, dependencies or safe retry before external entry.
     Queued,
     /// Durable start accepted; external work may be running.
     Running,
@@ -505,7 +511,7 @@ pub struct TaskReadDto {
     pub state: TaskStateDto,
     /// Missing input, failure, or uncertainty explanation.
     pub reason: Option<String>,
-    /// Recorded start; queued tasks have none.
+    /// Frozen start acceptance; retained while a pre-entry start waits again.
     #[cfg_attr(feature = "web-codegen", ts(type = "number | null"))]
     pub started_at: Option<u64>,
     /// Recorded settlement time; uncertainty has none.
@@ -583,9 +589,11 @@ pub struct TaskSummaryDto {
     pub dependencies: Vec<String>,
     /// Durable lifecycle state.
     pub state: TaskStateDto,
+    /// Durable external-entry intent, independent of frozen start acceptance.
+    pub entered: bool,
     /// Missing input or settlement explanation.
     pub reason: Option<String>,
-    /// Recorded start, absent for queued tasks.
+    /// Frozen start acceptance; a deferred queued task may retain this timestamp.
     #[cfg_attr(feature = "web-codegen", ts(type = "number | null"))]
     pub started_at: Option<u64>,
     /// Proven settlement time.
@@ -625,6 +633,18 @@ pub struct WorkflowSummaryDto {
     pub task_count: u32,
 }
 
+/// A durable question that blocks new entry until explicitly answered.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowPauseDto {
+    /// Supply this identity when resuming the workflow.
+    #[cfg_attr(feature = "web-codegen", ts(type = "number"))]
+    pub generation: u64,
+    /// Question the actor must see before deciding.
+    pub question: String,
+}
+
 /// Authorized workflow projection used by both discovery and the inspector.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
@@ -633,7 +653,9 @@ pub struct WorkflowReadDto {
     /// Shared daemon-owned sources with bounded previews; absence means no supplied value.
     #[serde(default)]
     pub supplied_inputs: BTreeMap<String, TaskSuppliedInputDto>,
-    /// Current actionable question preventing new entry.
+    /// Explicit pause independent of input readiness and policy.
+    pub pause: Option<WorkflowPauseDto>,
+    /// Policy or model diagnostic preventing new entry.
     pub wait_question: Option<String>,
     /// Cumulative task admissions, including removed and failed tasks.
     pub admitted_tasks: u32,

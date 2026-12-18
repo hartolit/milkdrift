@@ -177,6 +177,16 @@ impl Fixture {
             .ok_or_else(|| "workflow absent".into())
     }
 
+    fn resume(&self, workflow: &WorkflowId) -> TestResult<TaskChange> {
+        Ok(TaskChange::Resume {
+            pause_generation: self
+                .record(workflow)?
+                .pause
+                .ok_or("pause absent")?
+                .generation,
+        })
+    }
+
     fn edit(&self, workflow: &WorkflowId, key: &str, change: TaskChange) -> TestResult {
         self.control.edit(
             &context()?,
@@ -223,6 +233,7 @@ fn supplying_input_preserves_human_wait_and_old_continue_cannot_release_a_later_
             question: "Choose the review scope".into(),
         },
     )?;
+    let original = fixture.resume(&workflow)?;
     fixture.edit(
         &workflow,
         "input",
@@ -234,13 +245,23 @@ fn supplying_input_preserves_human_wait_and_old_continue_cannot_release_a_later_
         },
     )?;
     assert_eq!(
-        fixture.record(&workflow)?.wait_question.as_deref(),
+        fixture
+            .record(&workflow)?
+            .pause
+            .as_ref()
+            .map(|p| p.question.as_str()),
         Some("Choose the review scope")
     );
     assert!(fixture.runtime.tick(1)?.is_empty());
+    assert_eq!(fixture.resume(&workflow)?, original);
+    assert!(
+        fixture
+            .edit(&workflow, "continue-without-name", TaskChange::Continue)
+            .is_err()
+    );
     let resume = TaskBatch {
         expected_generation: fixture.record(&workflow)?.generation,
-        changes: vec![TaskChange::Continue],
+        changes: vec![fixture.resume(&workflow)?],
     };
     let receipt = fixture
         .control
@@ -265,11 +286,20 @@ fn supplying_input_preserves_human_wait_and_old_continue_cannot_release_a_later_
             .is_err()
     );
     assert_eq!(
-        fixture.record(&workflow)?.wait_question.as_deref(),
+        fixture
+            .record(&workflow)?
+            .pause
+            .as_ref()
+            .map(|p| p.question.as_str()),
         Some("A different decision")
     );
     assert!(fixture.runtime.tick(1)?.is_empty());
-    fixture.edit(&workflow, "continue-current", TaskChange::Continue)?;
+    assert!(
+        fixture
+            .edit(&workflow, "stale-id-current-generation", original)
+            .is_err()
+    );
+    fixture.edit(&workflow, "continue-current", fixture.resume(&workflow)?)?;
     fixture
         .runtime
         .execute(fixture.runtime.tick(1)?.pop().ok_or("ready start absent")?)?;
@@ -324,7 +354,7 @@ fn pause_before_preparation_and_restart_keep_the_exact_start_without_charging_en
         assert_eq!(record.active_execution_ms, 0);
         assert_eq!(record.committed_allowance, AuthorityBudget::default());
         assert!(fixture.runtime.tick(1)?.is_empty());
-        fixture.edit(&workflow, "resume", TaskChange::Continue)?;
+        fixture.edit(&workflow, "resume", fixture.resume(&workflow)?)?;
         let dispatch = fixture
             .runtime
             .tick(1)?
@@ -415,7 +445,7 @@ fn pause_and_stop_during_preparation_drop_the_handle_before_releasing_claims() -
         assert_eq!(fixture.executor.prepared.load(Ordering::SeqCst), 0);
         assert_eq!(record.committed_allowance, AuthorityBudget::default());
         if !stop {
-            fixture.edit(&workflow, "resume", TaskChange::Continue)?;
+            fixture.edit(&workflow, "resume", fixture.resume(&workflow)?)?;
             let retry = fixture
                 .runtime
                 .tick(1)?
@@ -544,7 +574,7 @@ fn repeated_busy_start_yields_same_workflow_and_global_slots_without_growing_his
                 &workflow,
                 TaskBatch {
                     expected_generation: before.generation,
-                    changes: vec![TaskChange::Continue],
+                    changes: vec![fixture.resume(&workflow)?],
                 }
             )
             .is_err()
@@ -558,12 +588,12 @@ fn repeated_busy_start_yields_same_workflow_and_global_slots_without_growing_his
                 &workflow,
                 TaskBatch {
                     expected_generation: paused.generation + 1,
-                    changes: vec![TaskChange::Continue],
+                    changes: vec![fixture.resume(&workflow)?],
                 }
             )
             .is_err()
     );
-    fixture.edit(&workflow, "resume-busy", TaskChange::Continue)?;
+    fixture.edit(&workflow, "resume-busy", fixture.resume(&workflow)?)?;
     *fixture.executor.busy.lock().map_err(|_| "busy lock")? = None;
     for _ in 0..2 {
         if let Some(retry) = fixture.runtime.tick(1)?.pop() {
@@ -622,6 +652,61 @@ fn unresolved_pre_entry_cleanup_remains_uncertain_after_stop_and_restart() -> Te
 }
 
 #[test]
+fn legacy_wait_upgrades_only_on_write_and_keeps_start_and_receipt() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::open(
+        root.path(),
+        Arc::new(InvocationAllowance(Some(8))),
+        Arc::new(ManualClock::new(1000)),
+    )?;
+    let create = ready()?;
+    let receipt = fixture
+        .control
+        .create(&context()?, "old-create", create.clone())?;
+    let workflow = &receipt.workflow;
+    let dispatch = fixture.runtime.tick(1)?.pop().ok_or("missing dispatch")?;
+    let mut snapshot = fixture.store.workflow(workflow)?.ok_or("workflow absent")?;
+    let prior = snapshot.generation;
+    snapshot.generation += 1;
+    let doc = snapshot.document.as_object_mut().ok_or("document absent")?;
+    doc.remove("pause");
+    doc.insert("schema_version".into(), 3.into());
+    doc.insert("generation".into(), snapshot.generation.into());
+    doc.insert("decision_generation".into(), snapshot.generation.into());
+    doc.insert("wait_question".into(), "Review old request".into());
+    fixture
+        .store
+        .commit_workflow(milkdrift_persistence::WorkflowCommit {
+            expected_generation: Some(prior),
+            snapshot: snapshot.clone(),
+            command: None,
+        })?;
+    let pause = fixture.resume(workflow)?;
+    assert_eq!(fixture.store.workflow(workflow)?.as_ref(), Some(&snapshot));
+    fixture.runtime.recover()?;
+    assert!(fixture.runtime.tick(1)?.is_empty());
+    assert_eq!(fixture.resume(workflow)?, pause);
+    assert_eq!(
+        fixture.control.create(&context()?, "old-create", create)?,
+        receipt
+    );
+    assert_eq!(
+        fixture
+            .store
+            .workflow(workflow)?
+            .ok_or("record absent")?
+            .document
+            .get("schema_version"),
+        Some(&serde_json::json!(4))
+    );
+    fixture.edit(workflow, "answer", pause)?;
+    assert_eq!(fixture.runtime.tick(1)?, vec![dispatch.clone()]);
+    fixture.runtime.execute(dispatch)?;
+    assert_eq!(fixture.executor.inner.entry_count(), 1);
+    Ok(())
+}
+
+#[test]
 fn revocation_before_redispatch_prevents_preparation() -> TestResult {
     let root = tempfile::tempdir()?;
     let authority = Arc::new(RevocableAuthority(AtomicBool::new(false)));
@@ -672,7 +757,7 @@ fn resumed_start_still_rechecks_authority_before_entry() -> TestResult {
         },
     )?;
     fixture.runtime.execute(dispatch.clone())?;
-    fixture.edit(&workflow, "resume", TaskChange::Continue)?;
+    fixture.edit(&workflow, "resume", fixture.resume(&workflow)?)?;
     let retry = fixture
         .runtime
         .tick(1)?
