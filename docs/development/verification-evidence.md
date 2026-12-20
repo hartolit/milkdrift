@@ -729,6 +729,92 @@ two-daemon cases. The manual peer longevity case was excluded. The connected
 CLI, 17 Chromium cases and 30 repository contracts passed. No live owner
 was converted. These interruption tests use injected faults and reopening.
 
+### Editing existing work
+
+On Windows the mixed edit tests rejected cycles through stopped work,
+a missing historical correction origin and the loss of a producer
+another task still needed. Withdrawing a revised correction could still
+name an earlier withdrawn chain. Its receipt replayed after reopen.
+Using an independent completed correction as an input read the consumer
+and its direct producer without reading the producer's parent. Moving
+a correction with descendants changed the affected failure counts.
+Continue checked the limits at its position in the batch.
+
+The step tests rejected changes to earlier tool calls or their reserved
+allowance. Interruption at the next entry left the earlier sequence or
+the full accepted sequence. A running task required matching directory
+requests for its attempt. A physical 32 copy could not activate with
+a missing claim or a writer weakened to read access. The matching claim
+survived and still blocked a conflicting reader. Two writable uploads of
+the same five bytes required ten pending bytes even with the content
+already committed. A balance of zero, five or fifteen failed inspection.
+
+After interruption and activation from each physical version from 26
+through 32, a new input edit preserved the earlier frozen start. Reopening
+kept both new bindings in order. Exact replay added no charge and a changed
+request still conflicted. These tests use injected faults on disposable
+stores. They do not simulate physical power loss.
+
+The physical 33 reader checked 282 workflows and 1,019 receipts across 24
+stopped fixtures. Their source hashes and timestamps stayed unchanged.
+A disposable cutover checked three workflows and six receipts. The earlier
+binary refused the activated copy. At `ad14a439` the nine package suites
+passed 494 cases and doctests. The CLI and all 41 connected Chromium
+cases passed, including a partial graph edit and receipt recovery after
+navigation. Daemon checks passed 97 cases plus the two ordinary peer
+journeys. The manual peer longevity case was excluded.
+
+### Keeping a workspace through limit changes
+
+The first runtime probes caught a new dispatch asking for a different
+workspace after a change to the task limit. The corrected scheduler kept
+both a new workspace and a smaller earlier workspace through two starts,
+publication, exact replay and restart. A conflicting open start or broken
+account prevented selection. An edit that needed more slots than remained
+in the earlier workspace left the workflow and receipts unchanged.
+
+A five-byte pending upload with two bytes written occupied one record and
+all five bytes until abort. A task used its own reservation once. A second
+publication could not take a record still promised to outstanding work.
+New invocation outputs without a ceiling failed. A writable publication
+from an older owner resumed at its saved offset. Changing the original
+request conflicted. Aborting released the remaining pending bytes.
+
+The Windows package run passed 507 cases and doctests, including seven
+host materialization cases. The CLI and all 41 connected Chromium cases
+passed. Inspection of the same 24 stopped stores left the sources unchanged.
+Both default and all-feature API comparisons under `target/public-api/02-budget/`
+show the required workflow budget read and its redb implementation. The
+runtime API surface was unchanged. The earlier edit check added
+`validate_task_edits` in blueprint.
+
+The daemon passed 97 cases plus the two ordinary peer journeys.
+The 28 local process cases, 57 peer service cases, model and remote
+adapter conformance, ten fixture tests and 30 repository contracts passed.
+The manual peer longevity case was excluded. Formatting, workspace
+compilation, strict targeted Clippy and warning-denying rustdoc passed.
+The workspace check still reported five Windows warnings in managed Linux.
+
+The Windows release exercise at `7fc50cb0` used one paused workflow
+and eleven loopback requests of each kind per observation. Times are
+medians in microseconds except for the single process restart at each size.
+
+| Admitted | Input edit | Waiting task | First page | Pages | Restart to ready |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 2,072 | 936 | 996 | 1 | 524,787 |
+| 33 | 1,984 | 1,014 | 1,999 | 1 | 508,846 |
+| 257 | 2,410 | 1,003 | 2,615 | 6 | 511,399 |
+| 481 | 2,235 | 1,007 | 2,536 | 10 | 513,865 |
+| 513 | 2,312 | 1,055 | 2,682 | 11 | 527,232 |
+
+All five observations kept a single 2,097,152-byte output reservation.
+The batch of 32 at 481 succeeded and the original create receipt replayed.
+Task rows grew from 1,213 to 651,965 bytes. The runtime document grew
+from 1,810 to 1,812 bytes, excluding the separate work index. Receipts
+grew from 13 to 89. These timings describe this fixture on this machine.
+They do not measure scheduling under contention or physical write volume.
+Raw observations are in `target/revival-02/indexes/budget-growth/baseline.json`.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.
