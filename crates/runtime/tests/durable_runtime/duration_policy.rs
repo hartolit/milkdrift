@@ -1,11 +1,15 @@
-//! Raising a limit leaves unknown execution and its elapsed-time watermark intact.
+//! Changing a limit or filling the store must preserve clocks, stop delivery and settlement.
 
 use super::{Fixture, TestResult, context};
-use milkdrift_blueprint::{TaskBatch, TaskChange, WorkflowRenewal};
+use milkdrift_blueprint::{TaskBatch, TaskChange, TaskId, WorkflowId, WorkflowRenewal};
 use milkdrift_capability::TerminalStatus;
 use milkdrift_control::{ActorAuthorityContext, ControlError};
-use milkdrift_persistence::{WorkflowReader, WorkflowStorageLimits, WorkflowStore};
-use milkdrift_runtime::{ManualClock, RuntimeError, TaskSelection, TaskState, WorkflowState};
+use milkdrift_persistence::{
+    PersistenceError, WorkflowReader, WorkflowStorageLimits, WorkflowStore, WorkflowWakeReason,
+};
+use milkdrift_runtime::{
+    EffectAction, ManualClock, RuntimeError, TaskSelection, TaskState, WorkflowState,
+};
 use std::sync::Arc;
 
 fn approver() -> TestResult<ActorAuthorityContext> {
@@ -328,5 +332,215 @@ fn full_ordinary_receipt_capacity_preserves_active_stop_and_terminal_settlement(
     let usage = fixture.store.workflow_storage_usage()?;
     assert_eq!(usage.reserved_receipts, 0);
     assert_eq!(usage.reserved_bytes, 0);
+    Ok(())
+}
+
+fn fill_around_worker(
+    root: &std::path::Path,
+    before_neighbor: impl Fn(&Fixture, &WorkflowId, &TaskId) -> TestResult,
+) -> TestResult<(Fixture, WorkflowId, TaskId, super::Active)> {
+    let open = |path: &std::path::Path, limits| -> TestResult<_> {
+        let fixture =
+            Fixture::open_with_storage_limits(path, Arc::new(ManualClock::new(9)), 10_000, limits)?;
+        let id = fixture.create(1)?;
+        let dispatch = fixture
+            .runtime
+            .tick_due(1)?
+            .pop()
+            .ok_or("dispatch absent")?;
+        let task = TaskId::new(dispatch.node().as_str())?;
+        let active = fixture.start(dispatch)?;
+        before_neighbor(&fixture, &id, &task)?;
+        // Admission can spend the bytes no longer needed for an earlier transition.
+        fixture.add(&id, "neighbor")?;
+        Ok((fixture, id, task, active))
+    };
+    // Repeat the measured prefix in another store to keep the worker alive
+    // across the last admission, with no free byte or receipt left.
+    let measured = {
+        let probe = tempfile::tempdir()?;
+        let (fixture, _, _, active) = open(probe.path(), WorkflowStorageLimits::default())?;
+        let usage = fixture.store.workflow_storage_usage()?;
+        active.finish(TerminalStatus::Cancelled)?;
+        usage
+    };
+    let exact = WorkflowStorageLimits {
+        history_bytes: measured.history_bytes
+            + measured.reserved_bytes
+            + measured.artifact_reserved_bytes,
+        receipt_entries: u32::try_from(measured.receipt_entries + measured.reserved_receipts)?,
+        ..WorkflowStorageLimits::default()
+    };
+    let (fixture, id, task, active) = open(root, exact)?;
+    assert_eq!(fixture.store.workflow_storage_usage()?, measured);
+    assert!(matches!(
+        fixture.control.edit(
+            &context()?,
+            "overflow",
+            &id,
+            TaskBatch {
+                expected_generation: fixture.record(&id)?.generation,
+                changes: vec![TaskChange::Add {
+                    alias: TaskId::new("overflow")?,
+                    definition: super::definition()?,
+                }],
+            }
+        ),
+        Err(ControlError::Runtime(RuntimeError::Persistence(
+            PersistenceError::Bounds {
+                location: "task_storage",
+                ..
+            }
+        )))
+    ));
+    assert_eq!(fixture.store.workflow_storage_usage()?, measured);
+    Ok((fixture, id, task, active))
+}
+
+fn acknowledge_stop(fixture: &Fixture, id: &WorkflowId, task: &TaskId) -> TestResult {
+    let action = fixture
+        .runtime
+        .cancellation_actions(1)?
+        .pop()
+        .ok_or("stop missing")?;
+    let EffectAction::Cancel(request) = action else {
+        return Err("wrong cancellation action".into());
+    };
+    let current = fixture.record(id)?;
+    let entry = current
+        .tasks
+        .get(task)
+        .and_then(|task| task.frozen.as_ref())
+        .ok_or("entered task absent")?;
+    assert_eq!(
+        request.request().invocation(),
+        entry.dispatch.request().invocation()
+    );
+    fixture.runtime.execute_cancellation(&request)?;
+    let acknowledged = fixture.record(id)?;
+    let still_running = acknowledged
+        .tasks
+        .get(task)
+        .ok_or("acknowledged task absent")?;
+    assert!(still_running.stop_requested && still_running.cancellation_sent);
+    assert_eq!(still_running.state, TaskState::Running);
+    assert!(still_running.ended_at.is_none() && still_running.result.is_none());
+    assert_eq!(fixture.store.active_workflow_starts()?, 1);
+    assert!(fixture.runtime.cancellation_actions(1)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn saturated_history_preserves_heartbeats_deadline_stop_acknowledgment_and_terminal() -> TestResult
+{
+    for manual in [false, true] {
+        let root = tempfile::tempdir()?;
+        let (fixture, id, task, active) = fill_around_worker(root.path(), |_, _, _| Ok(()))?;
+        let measured = fixture.store.workflow_storage_usage()?;
+        let before = fixture.record(&id)?;
+        fixture.clock.advance(9_999)?;
+        assert!(
+            active.heartbeat()?,
+            "the last millisecond must remain available"
+        );
+        let current = fixture.record(&id)?;
+        assert_eq!(current.active_execution_ms, 9_999);
+        let actor = context()?;
+        let batch = TaskBatch {
+            expected_generation: current.generation,
+            changes: vec![TaskChange::Stop { task: task.clone() }],
+        };
+        let stop = if manual {
+            Some(
+                fixture
+                    .control
+                    .edit(&actor, "user-stop", &id, batch.clone())?,
+            )
+        } else {
+            None
+        };
+        fixture.clock.advance(1)?;
+        fixture.runtime.process_deadlines(1)?;
+        let due = fixture.record(&id)?;
+        assert_eq!(due.active_execution_ms, 10_000);
+        assert!(
+            due.wait_question
+                .as_deref()
+                .is_some_and(|text| text.contains("exhausted"))
+        );
+        assert_eq!(
+            fixture
+                .store
+                .next_workflow_wake(WorkflowWakeReason::Deadline)?,
+            None
+        );
+        acknowledge_stop(&fixture, &id, &task)?;
+        assert!(fixture.runtime.tick_due(1)?.is_empty());
+        fixture.clock.advance(1)?;
+        active.finish(TerminalStatus::Cancelled)?;
+        let settled = fixture.record(&id)?;
+        assert_eq!(settled.active_execution_ms, 10_001);
+        assert_eq!(settled.committed_allowance, before.committed_allowance);
+        let stopped = settled.tasks.get(&task).ok_or("stopped task absent")?;
+        assert_eq!(stopped.state, TaskState::Stopped);
+        assert!(stopped.ended_at.is_some() && stopped.result.is_some());
+        assert_eq!(fixture.store.active_workflow_starts()?, 0);
+        assert_eq!(
+            fixture
+                .store
+                .next_workflow_wake(WorkflowWakeReason::Release)?,
+            None
+        );
+        let usage = fixture.store.workflow_storage_usage()?;
+        assert_eq!(usage.reserved_receipts + 1, measured.reserved_receipts);
+        assert_eq!(
+            usage.receipt_entries,
+            measured.receipt_entries + u64::from(manual)
+        );
+        if let Some(receipt) = stop {
+            assert_eq!(
+                fixture.control.edit(&actor, "user-stop", &id, batch)?,
+                receipt
+            );
+            assert_eq!(fixture.store.workflow_storage_usage()?, usage);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn filling_the_store_after_a_stop_keeps_its_remaining_evidence_writable() -> TestResult {
+    for acknowledged in [false, true] {
+        let root = tempfile::tempdir()?;
+        let (fixture, id, task, active) = fill_around_worker(root.path(), |fixture, id, task| {
+            fixture.control.edit(
+                &context()?,
+                "stop-first",
+                id,
+                TaskBatch {
+                    expected_generation: fixture.record(id)?.generation,
+                    changes: vec![TaskChange::Stop { task: task.clone() }],
+                },
+            )?;
+            if acknowledged {
+                acknowledge_stop(fixture, id, task)?;
+            }
+            Ok(())
+        })?;
+        if !acknowledged {
+            acknowledge_stop(&fixture, &id, &task)?;
+        }
+        fixture.clock.advance(10_000)?;
+        fixture.runtime.process_deadlines(1)?;
+        let due = fixture.record(&id)?;
+        assert_eq!(due.active_execution_ms, 10_000);
+        assert!(due.wait_question.is_some());
+        active.finish(TerminalStatus::Cancelled)?;
+        let settled = fixture.record(&id)?;
+        let stopped = settled.tasks.get(&task).ok_or("missing stop evidence")?;
+        assert_eq!(stopped.state, TaskState::Stopped);
+        assert!(stopped.cancellation_sent && stopped.result.is_some());
+        assert_eq!(fixture.store.active_workflow_starts()?, 0);
+    }
     Ok(())
 }

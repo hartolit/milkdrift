@@ -148,6 +148,17 @@ a proposal before settling. A batch that closes the proposal can use the
 freed position for its replacement. Neither closure nor removal restores an
 admission. The separate retained row bound includes closed tasks.
 
+A producer that settles with many waiting consumers leaves a durable
+[continuation](src/tasks/index/fanout.rs). Until a consumer's page is
+visited, it stays blocked on that outcome. Pages rotate across producers.
+The scheduler shares its selection budget between this work and ordinary
+candidates. Each candidate still needs current input and authority checks.
+
+An unsettled planner reserves space for the response, its possible refusal
+and a dismissal. A published proposal takes over that reserve, even if its
+source is still uncertain. A stop acknowledgment leaves the clock and
+terminal reserve in place.
+
 `cancellation_actions` reads up to 200 workflows with pending stops and
 checks up to 200 indexed stop candidates per poll. Each lookup, including
 a retry after a competing report, spends one position. Runtime continues

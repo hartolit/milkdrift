@@ -678,7 +678,10 @@ fn checked_document(
         .checked_add(reserved_bytes)
         .is_none_or(|bytes| bytes > milkdrift_persistence::MAX_WORKFLOW_DOCUMENT_BYTES as u64)
     {
-        return Err(RuntimeError::InvalidTransition("workflow document cannot reserve its remaining start, observation and settlement records".into()));
+        return Err(milkdrift_persistence::PersistenceError::Bounds {
+            location: "task_storage",
+            reason: "workflow document cannot reserve its remaining start, observation and settlement records".into(),
+        }.into());
     }
     Ok(document)
 }

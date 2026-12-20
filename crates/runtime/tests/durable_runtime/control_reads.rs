@@ -530,7 +530,7 @@ fn automatic_addition_reads_the_planner_predecessor_and_open_attempt_once() -> T
     let usage = store.workflow_storage_usage()?;
     drop((runtime, control, store, faults));
 
-    let (runtime, _control, store, faults) = model_fixture(root.path())?;
+    let (runtime, control, store, faults) = model_fixture(root.path())?;
     assert_eq!(
         runtime.admit_model_batch(actor.actor().as_str(), &id, &source, edit.clone(), false)?,
         receipt
@@ -545,17 +545,38 @@ fn automatic_addition_reads_the_planner_predecessor_and_open_attempt_once() -> T
     ));
     assert!(faults.take_reads()?.is_empty());
     assert!(faults.take_decision_reads()?.is_empty());
-    // The child has an origin, but no proposal of its own to reject.
+    // A queued task cannot be a proposal source. This refusal needs no
+    // history, even if an accepted planner created the task.
+    assert!(matches!(
+        runtime.reject_model_batch(&id, assigned, "unrelated rejection", false),
+        Err(RuntimeError::InvalidTransition(_))
+    ));
+    assert!(faults.take_decision_reads()?.is_empty());
+    assert_eq!(store.workflow_storage_usage()?, usage);
+    WorkflowRecord::verify_import(
+        store.as_ref(),
+        store.workflow(&id)?.ok_or("missing snapshot")?,
+    )?;
+    assert_eq!(runtime.workflow(&id)?.as_ref(), Some(&after));
+    control.edit(
+        &actor,
+        "stop-child",
+        &id,
+        batch(
+            receipt.generation,
+            TaskChange::Stop {
+                task: assigned.clone(),
+            },
+        ),
+    )?;
+    faults.take_decision_reads()?;
+    // Once settled, the child has an origin but no proposal of its own.
+    let usage = store.workflow_storage_usage()?;
     assert!(matches!(
         runtime.reject_model_batch(&id, assigned, "unrelated rejection", false),
         Err(RuntimeError::InvalidTransition(_))
     ));
     assert_eq!(faults.take_decision_reads()?, vec![vec![source]]);
     assert_eq!(store.workflow_storage_usage()?, usage);
-    WorkflowRecord::verify_import(
-        store.as_ref(),
-        store.workflow(&id)?.ok_or("missing snapshot")?,
-    )?;
-    assert_eq!(runtime.workflow(&id)?, Some(after));
     Ok(())
 }

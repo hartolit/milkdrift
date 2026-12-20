@@ -18,8 +18,8 @@ pub use task::{
     MAX_WORKFLOW_REQUEST_BYTES, StoredTaskPage, WorkflowActivity, WorkflowAdmissionSelection,
     WorkflowCommandAcceptance, WorkflowCommandReceipt, WorkflowCommit, WorkflowCommitOutcome,
     WorkflowDeadline, WorkflowDependency, WorkflowHeader, WorkflowHeaders, WorkflowImport,
-    WorkflowInputBinding, WorkflowInputPosition, WorkflowManagedExecution, WorkflowPage,
-    WorkflowReader, WorkflowSettlement, WorkflowSnapshot, WorkflowStorageLimits,
+    WorkflowIndexUpgrade, WorkflowInputBinding, WorkflowInputPosition, WorkflowManagedExecution,
+    WorkflowPage, WorkflowReader, WorkflowSettlement, WorkflowSnapshot, WorkflowStorageLimits,
     WorkflowStorageUsage, WorkflowStore, WorkflowWake, WorkflowWakeReason, WorkflowWakeTimes,
     WorkflowWakes,
 };

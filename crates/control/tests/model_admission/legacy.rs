@@ -6,10 +6,14 @@ use super::{
     Fixture, ModelAdmissionStatus, TaskBatch, TaskChange, TaskDefinition, TaskId, TestResult,
     WorkflowId, actor,
 };
+use milkdrift_blueprint::TaskInputValue;
 use milkdrift_persistence::{
-    LegacyWorkflowSnapshot, WorkflowCommit, WorkflowReader, WorkflowStore,
+    LegacyWorkflowSnapshot, PersistenceError, StoredTaskPage, WorkflowAdmissionSelection,
+    WorkflowCommandReceipt, WorkflowCommit, WorkflowImport, WorkflowReader, WorkflowStore,
 };
 use milkdrift_runtime::WorkflowRecord;
+use serde_json::Value;
+use std::collections::BTreeMap;
 
 impl Fixture {
     pub(super) fn verify_import(&self, workflow: &WorkflowId) -> TestResult {
@@ -25,6 +29,59 @@ impl Fixture {
 enum Source {
     Embedded,
     Addressed,
+}
+
+// Runtime must rebuild the index from the rows that now carry the review
+// holds. The original task rows are still installed until that check succeeds.
+struct Staged<'a>(&'a WorkflowImport);
+
+impl WorkflowReader for Staged<'_> {
+    fn workflow_tasks(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        after: Option<&TaskId>,
+        limit: u16,
+    ) -> Result<StoredTaskPage, PersistenceError> {
+        assert_eq!(workflow, &self.0.snapshot.workflow);
+        assert_eq!(generation, self.0.snapshot.generation);
+        assert!(after.is_none() && self.0.task_rows.len() <= usize::from(limit));
+        Ok(StoredTaskPage {
+            items: self.0.task_rows.clone().into_iter().collect(),
+            next: None,
+        })
+    }
+
+    fn workflow_inputs(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+    ) -> Result<BTreeMap<String, TaskInputValue>, PersistenceError> {
+        assert_eq!(workflow, &self.0.snapshot.workflow);
+        assert_eq!(generation, self.0.snapshot.generation);
+        Ok(self.0.inputs.clone())
+    }
+
+    fn workflow_admissions(
+        &self,
+        _: &WorkflowId,
+        _: u64,
+        _: WorkflowAdmissionSelection<'_>,
+    ) -> Result<BTreeMap<TaskId, Value>, PersistenceError> {
+        Err(PersistenceError::InvalidDocument(
+            "proposals are still embedded".into(),
+        ))
+    }
+
+    fn workflow_receipt(
+        &self,
+        _: &str,
+        _: &str,
+    ) -> Result<Option<WorkflowCommandReceipt>, PersistenceError> {
+        Err(PersistenceError::InvalidDocument(
+            "index projection cannot issue or recover commands".into(),
+        ))
+    }
 }
 
 fn project_fixture(fixture: &Fixture, workflow: &WorkflowId, source: Source) -> TestResult {
@@ -47,6 +104,29 @@ fn project_fixture(fixture: &Fixture, workflow: &WorkflowId, source: Source) -> 
         .collect();
     saved.entered_invocations.sort();
     let generation = saved.generation;
+    // The old sources reserved only the stop and remaining execution
+    // records. These fixtures have no tools, inputs or progress reports.
+    saved.activity.wakes = None;
+    saved.reserved_bytes = 0;
+    saved.reserved_receipts = 0;
+    for task in record
+        .tasks
+        .values()
+        .filter(|task| !task.state.is_settled())
+    {
+        assert!(!task.stop_requested);
+        assert!(task.definition.tools.is_empty() && task.definition.inputs.is_empty());
+        saved.reserved_receipts += 1;
+        saved.reserved_bytes += 2 * 262_144;
+        if let Some(start) = &task.frozen {
+            assert!(start.reports.is_empty());
+            saved.reserved_bytes -= 2;
+        } else {
+            saved.reserved_bytes +=
+                131_072 + u64::try_from(serde_json::to_vec(&task.definition)?.len())?;
+        }
+    }
+    let historical = (saved.reserved_bytes, saved.reserved_receipts);
     let fields = saved.document.as_object_mut().ok_or("missing metadata")?;
     fields.remove("account").ok_or("missing current account")?;
     fields.insert("inputs".into(), serde_json::to_value(&record.inputs)?);
@@ -90,6 +170,14 @@ fn project_fixture(fixture: &Fixture, workflow: &WorkflowId, source: Source) -> 
     assert!(!projected.snapshot.activity.assess);
     assert_eq!(projected.snapshot.generation, generation);
     assert!(projected.inputs.is_empty());
+    let upgrade =
+        WorkflowRecord::upgrade_work_index(&Staged(&projected), projected.snapshot.clone())?;
+    assert_eq!(upgrade.previous, projected.snapshot.work_index);
+    assert!(upgrade.reserved_bytes > historical.0);
+    assert!(upgrade.reserved_receipts > historical.1);
+    projected.snapshot.work_index = upgrade.work_index;
+    projected.snapshot.reserved_bytes = upgrade.reserved_bytes;
+    projected.snapshot.reserved_receipts = upgrade.reserved_receipts;
     // Install the projection in this disposable store. Only this guarded write
     // advances the generation, so conversion itself must preserve it above.
     let next = generation.checked_add(1).ok_or("generation overflow")?;

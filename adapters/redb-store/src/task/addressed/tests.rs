@@ -121,7 +121,9 @@ fn seed(root: &Path, count: u8, tasks: BTreeMap<TaskId, Value>) -> TestResult {
 pub(super) fn previous_format(db: &Database, format: u64) -> TestResult {
     let read = db.begin_read()?;
     let write = db.begin_write()?;
-    assert!(write.delete_table(crate::schema::TASK_WAKES)?);
+    if format < 35 {
+        assert!(write.delete_table(crate::schema::TASK_WAKES)?);
+    }
     if format < 31 {
         assert!(write.delete_table(crate::schema::TASK_REFERENCES)?);
         assert!(write.delete_table(crate::schema::TASK_INPUT_PINS)?);
@@ -148,6 +150,9 @@ pub(super) fn previous_format(db: &Database, format: u64) -> TestResult {
     for row in read.open_table(TASK_WORKFLOWS)?.iter()? {
         let (key, original) = row?;
         let mut snapshot: WorkflowSnapshot = json::decode(original.value(), "task workflow")?;
+        if format == 35 {
+            continue;
+        }
         let wakes = super::super::wakes::check(&read, &snapshot)?;
         totals.active_starts = 0;
         totals.history_bytes = replace(totals.history_bytes, wakes, 0)?;
@@ -234,9 +239,11 @@ fn project(
 fn index(
     _: &dyn WorkflowReader,
     snapshot: WorkflowSnapshot,
-) -> Result<Option<Value>, PersistenceError> {
-    assert!(snapshot.work_index.is_none());
-    Ok(Some(json!({"tasks": snapshot.activity.task_count})))
+) -> Result<milkdrift_persistence::WorkflowIndexUpgrade, PersistenceError> {
+    Ok(crate::task::conversion::tests::projected(
+        &snapshot,
+        Some(json!({"tasks": snapshot.activity.task_count})),
+    ))
 }
 
 fn inspect(

@@ -60,6 +60,20 @@ pub struct WorkflowImport {
     pub task_rows: BTreeMap<TaskId, serde_json::Value>,
 }
 
+/// Offline comparison and destination projection from the same guarded rows.
+/// The converter compares the earlier index before replacing it and charges
+/// any additional reservations before publishing the new store.
+pub struct WorkflowIndexUpgrade {
+    /// Reconstructed earlier index, absent when the source had none.
+    pub previous: Option<serde_json::Value>,
+    /// Work and pending dependency pages for the destination.
+    pub work_index: Option<serde_json::Value>,
+    /// Remaining task and mandatory decision space at the destination.
+    pub reserved_bytes: u64,
+    /// Stop and review receipts protected at the destination.
+    pub reserved_receipts: u32,
+}
+
 /// One supplied value. Two bindings of the same name in one request are separate facts,
 /// even if both values are equal. A start keeps its original resolved inputs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -286,7 +300,8 @@ pub struct WorkflowCommandAcceptance {
     pub actor: String,
     /// Bounded actor-local idempotency identity.
     pub key: String,
-    /// Runtime-issued mandatory action identity; only its first actor can consume reserved capacity.
+    /// Runtime-issued stop or dismissal target. Its first standalone action
+    /// spends the target's slot independently of the actor's retry key.
     pub reserved_action: Option<String>,
     /// Exact canonical request bytes, retained even after display detail expires.
     pub canonical_request: Vec<u8>,

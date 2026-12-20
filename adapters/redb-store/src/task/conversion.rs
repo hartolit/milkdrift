@@ -173,7 +173,7 @@ pub(crate) fn convert(
             &bytes,
             &totals,
             original_output,
-            Some((expected, &inputs)),
+            progress::Source::Projection((expected, &inputs)),
         )?;
         config
             .faults
@@ -268,7 +268,7 @@ pub(crate) fn finish(
     index: impl FnMut(
         &dyn WorkflowReader,
         WorkflowSnapshot,
-    ) -> Result<Option<serde_json::Value>, PersistenceError>,
+    ) -> Result<milkdrift_persistence::WorkflowIndexUpgrade, PersistenceError>,
     bind: impl FnOnce(blake3::Hash) -> Result<(), PersistenceError>,
 ) -> Result<(u64, u64), PersistenceError> {
     let Projected {
@@ -392,7 +392,7 @@ fn index_workflows(
     mut index: impl FnMut(
         &dyn WorkflowReader,
         WorkflowSnapshot,
-    ) -> Result<Option<serde_json::Value>, PersistenceError>,
+    ) -> Result<milkdrift_persistence::WorkflowIndexUpgrade, PersistenceError>,
 ) -> Result<(), PersistenceError> {
     let mut progress = Progress::load(db, Phase::Index)?;
     let source_workflows = source.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
@@ -427,7 +427,7 @@ fn index_workflows(
         let prior: WorkflowSnapshot = json::decode(original.value(), "task workflow")?;
         // Through physical 33 all admissions shared a single lifetime
         // limit. Reject an oversized source before expanding any proofs.
-        if prior.activity.wakes.is_some() {
+        if version < 35 && prior.activity.wakes.is_some() {
             return Err(error::corruption(
                 "unexpected scheduling hints in historical workflow",
             ));
@@ -446,27 +446,32 @@ fn index_workflows(
         if version == 33 {
             adopt_account(&mut snapshot.document, 6)?;
         }
-        let historical = version >= 28;
-        if historical
-            && (snapshot.work_index.is_none()
-                || index(&reader, snapshot.clone())? != snapshot.work_index)
+        let upgrade = index(&reader, snapshot.clone())?;
+        if version >= 28 && snapshot.work_index.is_none() || upgrade.previous != snapshot.work_index
         {
-            return Err(error::corruption(
-                "historical work index differs from staged rows",
-            ));
+            return Err(error::corruption(if version < 27 {
+                "projected work index differs from staged rows"
+            } else {
+                "historical work index differs from staged rows"
+            }));
         }
         if matches!(version, 27..=32) {
             adopt_account(&mut snapshot.document, 6)?;
         }
-        let projected = snapshot.work_index.take();
-        snapshot.work_index = index(&reader, snapshot.clone())?;
+        snapshot.work_index = upgrade.work_index;
         super::require_work_index(&snapshot)?;
-        if (!historical || version >= 33) && projected.is_some() && projected != snapshot.work_index
-        {
-            return Err(error::corruption(
-                "projected work index differs from staged rows",
-            ));
-        }
+        totals.reserved_bytes = replace(
+            totals.reserved_bytes,
+            snapshot.reserved_bytes,
+            upgrade.reserved_bytes,
+        )?;
+        totals.reserved_receipts = replace(
+            totals.reserved_receipts,
+            u64::from(snapshot.reserved_receipts),
+            u64::from(upgrade.reserved_receipts),
+        )?;
+        snapshot.reserved_bytes = upgrade.reserved_bytes;
+        snapshot.reserved_receipts = upgrade.reserved_receipts;
         let write = db.begin_write().map_err(error::redb)?;
         if version >= 27 {
             totals.history_bytes =
@@ -508,14 +513,31 @@ fn index_workflows(
                 super::settlements::backfill(&write, &reader.0, &snapshot)?,
             )?;
         }
-        super::wakes::backfill(&write, &snapshot, totals)?;
+        totals.reserved_bytes = add(
+            totals.reserved_bytes,
+            rows::reserve::counters(&reader.0, &snapshot)?,
+        )?;
+        if version < 35 {
+            super::wakes::backfill(&write, &snapshot, totals)?;
+        } else {
+            // An acknowledged release or a delayed retry is part of the
+            // source. Never replace its time with an immediate wake.
+            super::wakes::check(&reader.0, &snapshot)?;
+        }
         super::require_capacity(&write, totals, config.workflow_limits)?;
         write
             .open_table(TASK_WORKFLOWS)
             .map_err(error::redb)?
             .insert(key.value(), bytes.as_slice())
             .map_err(error::redb)?;
-        progress.record(&write, key.value(), &bytes, totals, 0, None)?;
+        progress.record(
+            &write,
+            key.value(),
+            &bytes,
+            totals,
+            0,
+            progress::Source::Index(original.value()),
+        )?;
         config.faults.check(FaultPoint::BeforeWorkIndexCommit)?;
         write.commit().map_err(error::redb)?;
         config.faults.check(FaultPoint::AfterWorkIndexCommit)?;

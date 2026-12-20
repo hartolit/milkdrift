@@ -1,7 +1,8 @@
 //! Reproduce the earlier work index only for checking a stopped source.
 //! Field order matters because the source hashed the serialized Rust values.
 use super::{
-    RuntimeError, TaskId, Value, Work, WorkflowRecord, build, encode, inconsistent, policy,
+    Readiness, RuntimeError, Stage, TaskId, Value, Work, WorkIndex, WorkflowRecord,
+    WorkflowSnapshot, build, encode, inconsistent, policy, reconstructed,
 };
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,11 +29,45 @@ struct HistoricalLineage {
     unmet: bool,
 }
 
+impl WorkIndex {
+    // Through physical 35, each blocked edge repeated its producer's
+    // current state. The old index did not charge diagnostic text or
+    // distinguish a planner from other queued tasks.
+    pub(super) fn previous_fields(&mut self, record: &WorkflowRecord) -> Result<(), RuntimeError> {
+        if self.fanout.is_some() {
+            return Err(inconsistent());
+        }
+        for (id, work) in &mut self.live {
+            work.reason_bytes = None;
+            if let Stage::Queued {
+                planner, readiness, ..
+            } = &mut work.stage
+            {
+                *planner = false;
+                let task = record.tasks.get(id).ok_or_else(inconsistent)?;
+                *readiness = Readiness::inspect(&record.tasks, &record.inputs, task)
+                    .map_err(RuntimeError::InvalidHistory)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(in crate::tasks) fn reconstruct_previous(
+    record: &WorkflowRecord,
+    snapshot: &WorkflowSnapshot,
+) -> Result<Value, RuntimeError> {
+    let mut index = reconstructed(record, snapshot)?;
+    index.previous_fields(record)?;
+    encode(&index, &record.id, record.decision_generation)
+}
+
 pub(in crate::tasks) fn derive_historical(record: &WorkflowRecord) -> Result<Value, RuntimeError> {
     if record.tasks.baseline.is_some() {
         return Err(inconsistent());
     }
-    let index = build(record)?;
+    let mut index = build(record)?;
+    index.previous_fields(record)?;
     let active: BTreeSet<_> = index
         .live
         .iter()

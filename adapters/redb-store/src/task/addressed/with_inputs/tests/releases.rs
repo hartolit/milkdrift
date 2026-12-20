@@ -67,7 +67,7 @@ fn physical_28_resume_requires_the_exact_settled_dispatch_until_release() -> Tes
             operation,
             |_| Err(error::corruption("unexpected inline projection")),
             |_, _| Err(error::corruption("unexpected input cutover")),
-            |_, _| Ok(Some(json!({"open":["draft"]}))),
+            |_, prior| Ok(projected(&prior, Some(json!({"open":["draft"]})))),
             |_, snapshot| {
                 assert_eq!(snapshot.generation, 3);
                 assert_eq!(snapshot.work_index, Some(json!({"open":["draft"]})));
@@ -159,7 +159,7 @@ fn physical_29_keeps_an_acknowledged_release_closed_through_activation() -> Test
             operation,
             |_| Err(error::corruption("unexpected inline projection")),
             |_, _| Err(error::corruption("unexpected input cutover")),
-            |_, _| Ok(Some(json!({"open":["draft"]}))),
+            |_, prior| Ok(projected(&prior, Some(json!({"open":["draft"]})))),
             |reader, snapshot| {
                 let tasks = reader.workflow_tasks(&snapshot.workflow, 3, None, 2)?;
                 assert!(tasks.items.iter().any(

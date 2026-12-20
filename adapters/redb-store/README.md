@@ -79,7 +79,7 @@ Admission and publication check both the logical bytes and the number
 of output records still promised, including a pending upload. A partial
 upload uses one slot and reserves its entire declared size.
 
-Physical 32 through 34 already have the compact proof list. For historical work
+Physical 32 through 35 already have the compact proof list. For historical work
 indexes, the converter compares the earlier projection with the saved
 one before asking runtime to derive current failure and obligation counts.
 An interruption after this step must preserve the new index byte for byte.
@@ -97,6 +97,13 @@ preceding key lets reads detect a missing due position even when no work
 matches. The store limits new workflow creation to 100,000 workflows.
 Conversion preserves existing accounts, counts occupied starts and
 refuses to publish a copy whose wake records exceed the history allowance.
+
+Physical 36 protects space for scheduler updates, proposal decisions and
+clock changes. The [counter reserve](src/task/rows/reserve.rs) falls as
+timestamps and generation numbers occupy more digits. A longer diagnostic
+likewise draws on the remaining space for that task. Conversion checks
+the previous balances before adding these charges and preserves a saved
+retry or an already acknowledged release.
 
 Space for future references comes from the same history allowance. Each
 unsettled task protects 2 KiB per possible input capture, named publication,
@@ -184,9 +191,13 @@ identity, addresses and values. A read verifies the sequence before returning a
 task. A write compares existing values and appends only the new ones. The task
 charge includes the encoded live row and each retained record value once.
 
-Each unfinished task reserves its possible output and remaining state growth. Mandatory
-stop controls reserve 8 KiB and one receipt entry each. The stable server-issued stop identity consumes
-its slot once; ordinary requests cannot use those reserved slots. Exact request replay succeeds before
+Each unfinished task reserves its possible output and remaining state growth.
+A stop and a proposal dismissal each reserve 8 KiB and one receipt entry.
+The first standalone command binds the target to an exact actor and retry
+key. New [owner records](src/task/actions.rs) share that 8 KiB with the
+receipt. Physical 35 and earlier owners retain their original encoding and
+charges. An ordinary batch cannot spend a slot it releases. Exact request
+replay succeeds before
 new capacity checks, including after reopening. No task record or accepted key is evicted to admit work.
 Artifact bytes retain their charge after a workflow settles, while unused reservations are released.
 

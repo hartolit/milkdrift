@@ -6,6 +6,8 @@ use std::path::Path;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 type Table = TableDefinition<'static, &'static str, &'static [u8]>;
+pub(super) const ACTION_OWNERS: TableDefinition<'static, &'static str, &'static str> =
+    TableDefinition::new("milkdrift.v1.tasks.action_owners");
 
 pub(super) fn reference_bytes(read: &redb::ReadTransaction) -> TestResult<u64> {
     let mut total = 0;
@@ -55,6 +57,13 @@ pub(super) fn check_charges(root: &Path, usage: WorkflowStorageUsage) -> TestRes
         .iter()?
     {
         receipts += row?.1.value().len() as u64;
+    }
+    // Earlier action-to-actor rows keep their original receipt charge.
+    for row in read.open_table(ACTION_OWNERS)?.iter()? {
+        let (key, value) = row?;
+        if key.value().starts_with("v2:") {
+            receipts += (key.value().len() + value.value().len()) as u64;
+        }
     }
     assert_eq!(usage.receipt_bytes, receipts);
     Ok(())

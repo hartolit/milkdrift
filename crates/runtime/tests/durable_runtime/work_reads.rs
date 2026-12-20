@@ -1,5 +1,8 @@
 //! Observe the task rows fetched through the production scheduler and worker
 //! boundaries, including every row returned by a page read.
+#[path = "work_reads/fanout.rs"]
+mod fanout;
+
 use super::{
     InvocationAllowance, TaskId, TestResult, context,
     read_faults::{ReadFaults, fixture},
@@ -29,6 +32,17 @@ fn check_reads(faults: &ReadFaults, tasks: &[&TaskId], maximum: usize) -> TestRe
         reads.values().sum::<usize>() <= maximum,
         "excess task reads: {reads:?}"
     );
+    Ok(())
+}
+
+fn remove_wake_hints(snapshot: &mut milkdrift_persistence::WorkflowSnapshot) -> TestResult {
+    // Both the header and the workflow reserve the unused part of their
+    // activity payload. An older projection has neither set of times.
+    let before = serde_json::to_vec(&snapshot.activity)?.len();
+    snapshot.activity.wakes = None;
+    let after = serde_json::to_vec(&snapshot.activity)?.len();
+    snapshot.reserved_bytes +=
+        2 * u64::try_from(before.checked_sub(after).ok_or("shorter activity")?)?;
     Ok(())
 }
 
@@ -227,7 +241,7 @@ fn older_activity_is_checked_once_and_rebuilt_on_the_next_change() -> TestResult
     // It retained the predicate and its explanation in the same work index.
     let mut earlier = next_commit(&store, &id)?;
     assert!(earlier.snapshot.activity.schedule);
-    earlier.snapshot.activity.wakes = None;
+    remove_wake_hints(&mut earlier.snapshot)?;
     store.commit_workflow(earlier)?;
     let before = store.workflow(&id)?.ok_or("missing snapshot")?;
     WorkflowRecord::verify_import(store.as_ref(), before.clone())?;
@@ -262,7 +276,7 @@ fn older_activity_is_checked_once_and_rebuilt_on_the_next_change() -> TestResult
     // A conservative deadline for a start still in preparation cannot
     // charge execution, even when it wakes before the worker arrives.
     let mut preparing = next_commit(&store, &id)?;
-    preparing.snapshot.activity.wakes = None;
+    remove_wake_hints(&mut preparing.snapshot)?;
     store.commit_workflow(preparing)?;
     assert!(
         store
@@ -707,7 +721,7 @@ fn a_stale_ready_index_cannot_hide_an_open_attempt_or_dispatch_it_twice() -> Tes
 }
 
 #[test]
-fn an_old_wait_cannot_hide_a_revised_ready_task_with_the_same_reservations() -> TestResult {
+fn an_old_wait_cannot_hide_a_revised_ready_task_with_the_same_task_reservation() -> TestResult {
     let root = tempfile::tempdir()?;
     let ((runtime, executor, control, store), faults) = fixture(
         root.path(),
@@ -757,7 +771,22 @@ fn an_old_wait_cannot_hide_a_revised_ready_task_with_the_same_reservations() -> 
     assert_eq!(times.schedule, None);
     times.schedule = Some(ready.updated_at);
     assert_eq!(ready.activity, expected);
-    assert_eq!(ready.reserved_bytes, blocked.reserved_bytes);
+    let task_reserve = |snapshot: &milkdrift_persistence::WorkflowSnapshot| {
+        snapshot
+            .work_index
+            .as_ref()?
+            .pointer("/0/live")?
+            .get(row.id.as_str())?
+            .pointer("/stage/queued/reserved")?
+            .as_u64()
+    };
+    assert_eq!(
+        task_reserve(&ready).ok_or("missing ready reservation")?,
+        task_reserve(&blocked).ok_or("missing blocked reservation")?
+    );
+    // Clearing the old explanation returns room for its next diagnostic.
+    assert!(ready.reserved_bytes > blocked.reserved_bytes);
+    WorkflowRecord::verify_import(store.as_ref(), ready.clone())?;
     let mut stale = next_commit(&store, &id)?;
     stale.snapshot.work_index = blocked.work_index;
     store.commit_workflow(stale)?;

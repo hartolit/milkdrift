@@ -388,7 +388,7 @@ fn write_rows(
         if let Some(history) = &mut history {
             history::append(history, previous.as_ref(), &mut next)?;
         }
-        let old_len = if let (Some(value), Some(previous)) = (&prior, previous) {
+        let old_len = if let (Some(value), Some(previous)) = (&prior, previous.as_ref()) {
             if previous.document == next.document && previous.facts == next.facts {
                 continue;
             }
@@ -399,6 +399,9 @@ fn write_rows(
                 .ok_or_else(|| bounds("retained task row count overflow"))?;
             0
         };
+        if matches!(kind, WriteKind::Online(_)) {
+            reserve.observe_counters(previous.as_ref(), &next)?;
+        }
         drop(prior);
         let value = json::encode(&next, "workflow task row")?;
         bytes = replace(bytes, old_len, next.charge(value.len())?)?;

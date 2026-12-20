@@ -21,6 +21,7 @@ enum Selection<'a> {
     Schedule {
         through: TimestampMillis,
         maximum: usize,
+        remaining: usize,
     },
 }
 
@@ -35,6 +36,7 @@ pub(super) struct EditGraph {
 struct Transition {
     record: WorkflowRecord,
     candidates: Vec<TaskId>,
+    fanout_reads: usize,
     expanded: EditGraph,
 }
 
@@ -82,9 +84,23 @@ impl TaskRuntime {
         id: &WorkflowId,
         through: TimestampMillis,
         maximum: usize,
-    ) -> Result<(WorkflowRecord, Vec<TaskId>), RuntimeError> {
-        self.transition(id, Selection::Schedule { through, maximum })
-            .map(|selection| (selection.record, selection.candidates))
+        remaining: usize,
+    ) -> Result<(WorkflowRecord, Vec<TaskId>, usize), RuntimeError> {
+        self.transition(
+            id,
+            Selection::Schedule {
+                through,
+                maximum,
+                remaining,
+            },
+        )
+        .map(|selection| {
+            (
+                selection.record,
+                selection.candidates,
+                selection.fanout_reads,
+            )
+        })
     }
 
     fn transition(
@@ -93,13 +109,15 @@ impl TaskRuntime {
         selection: Selection<'_>,
     ) -> Result<Transition, RuntimeError> {
         self.guarded_read(id, |mut snapshot| {
-            let index = WorkIndex::read(&snapshot)?;
+            let mut index = WorkIndex::read(&snapshot)?;
             let mut record = WorkflowRecord::read_document(
                 snapshot.document.take(),
                 WorkflowLayout::Current(WorkflowTasks::default()),
             )?;
             record.check_envelope(&snapshot)?;
             let mut rows = WorkflowTasks::default();
+            let mut before_page = None;
+            let mut fanout_reads = 0;
             let candidates = match selection {
                 Selection::Attempt(task) => {
                     // A concurrent stop may already have settled this task. Its
@@ -117,12 +135,23 @@ impl TaskRuntime {
                     }
                     Vec::new()
                 }
-                Selection::Schedule { through, maximum }
-                    if maximum != 0
-                        && !record.held()
-                        && snapshot.activity.active_starts < record.concurrency() =>
+                Selection::Schedule {
+                    through,
+                    maximum,
+                    remaining,
+                } if maximum != 0
+                    && !record.held()
+                    && snapshot.activity.active_starts < record.concurrency() =>
                 {
-                    index.candidates(through, maximum)
+                    if index.fanout_source().is_some() {
+                        before_page = Some(index.clone());
+                        fanout_reads =
+                            self.resume_dependencies(&snapshot, &mut index, &mut rows, remaining)?;
+                    }
+                    let slots = remaining
+                        .checked_sub(fanout_reads)
+                        .ok_or_else(invalid_slice)?;
+                    index.candidates(through, maximum.min(slots))
                 }
                 Selection::Schedule { .. } => Vec::new(),
             };
@@ -157,17 +186,49 @@ impl TaskRuntime {
             for task in record.tasks.values() {
                 record.check_worker(task)?;
             }
-            index.attach(&mut record, &snapshot)?;
+            if let Some(prior) = before_page {
+                // Validate the generation we actually read before installing
+                // a proposed page. The next guarded save commits its cursor.
+                prior.attach(&mut record, &snapshot)?;
+                record.accept_fanout(index)?;
+            } else {
+                index.attach(&mut record, &snapshot)?;
+            }
             if matches!(selection, Selection::Edit(..)) {
                 super::index::prepare_edit(&mut record, &expanded.recount)?;
             }
             Ok(Transition {
                 record,
                 candidates,
+                fanout_reads,
                 expanded,
             })
         })?
         .ok_or_else(|| RuntimeError::InvalidCommand("workflow does not exist".into()))
+    }
+
+    fn resume_dependencies(
+        &self,
+        snapshot: &WorkflowSnapshot,
+        index: &mut WorkIndex,
+        rows: &mut WorkflowTasks,
+        remaining: usize,
+    ) -> Result<usize, RuntimeError> {
+        // One source and an ordinary batch of descendants, or several
+        // smaller ranges for a join. Charge even stale destinations.
+        let budget = remaining.min(1 + milkdrift_blueprint::MAX_TASK_BATCH_ACTIONS);
+        let mut left = budget;
+        while left >= 2 {
+            let Some(source) = index.fanout_source() else {
+                break;
+            };
+            self.select_one(snapshot, rows, source)?;
+            let source = rows.get(source).ok_or_else(invalid_slice)?;
+            left = left.checked_sub(1).ok_or_else(invalid_slice)?;
+            let edges = index.resume_fanout(source, left)?;
+            left = left.checked_sub(edges).ok_or_else(invalid_slice)?;
+        }
+        budget.checked_sub(left).ok_or_else(invalid_slice)
     }
 
     pub(super) fn select_one(
@@ -268,4 +329,8 @@ impl TaskRuntime {
         }
         Ok(())
     }
+}
+
+fn invalid_slice() -> RuntimeError {
+    RuntimeError::InvalidHistory("invalid dependency scheduling slice".into())
 }

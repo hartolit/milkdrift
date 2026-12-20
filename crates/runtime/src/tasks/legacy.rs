@@ -6,11 +6,14 @@ mod reports;
 
 use std::collections::BTreeMap;
 
-use super::{ProofScope, TASK_OUTPUT_BYTES, WorkflowLayout, WorkflowRecord, WorkflowTasks};
+use super::{
+    ProofScope, TASK_OUTPUT_BYTES, WorkflowLayout, WorkflowRecord, WorkflowTasks, capacity, index,
+};
 use crate::RuntimeError;
 use milkdrift_blueprint::{MAX_WORKFLOW_INPUTS, TaskId, WorkflowAccount, WorkflowLimits};
 use milkdrift_persistence::{
-    LegacyWorkflowSnapshot, WorkflowImport, WorkflowInputBinding, WorkflowReader, WorkflowSnapshot,
+    LegacyWorkflowSnapshot, WorkflowImport, WorkflowIndexUpgrade, WorkflowInputBinding,
+    WorkflowReader, WorkflowSnapshot,
 };
 use serde::Deserialize;
 
@@ -36,11 +39,57 @@ impl WorkflowRecord {
         Ok(())
     }
 
-    /// Build the runtime index from the rows of a copied generation, before it
-    /// can be selected for use. Storage supplies the complete historical
-    /// invocation inventory. Reproduce the old index for comparison when
-    /// supplied with a version 6 source. An upgraded document already uses
-    /// the current index, even when comparing a physical 33 source.
+    fn projection_record(
+        store: &dyn WorkflowReader,
+        snapshot: &mut WorkflowSnapshot,
+    ) -> Result<Self, RuntimeError> {
+        // The source generation can still have embedded decisions. No
+        // addressed decision or origin is available until the copy commits.
+        let tasks = WorkflowTasks::read(store, snapshot)?;
+        let record =
+            Self::read_envelope(store, snapshot, WorkflowLayout::EmbeddedAdmissions(tasks))?;
+        record.check_graph(snapshot, ProofScope::Historical)?;
+        Ok(record)
+    }
+
+    /// Reconstruct the stopped source's index and the current projection
+    /// from the same task evidence. The offline converter compares the old
+    /// bytes before charging the new reservations. Queue positions and
+    /// pending retries survive wherever the source actually recorded them.
+    ///
+    /// # Errors
+    /// Refuses inconsistent historical reservations, old evidence or queue metadata.
+    pub fn upgrade_work_index(
+        store: &dyn WorkflowReader,
+        mut snapshot: WorkflowSnapshot,
+    ) -> Result<WorkflowIndexUpgrade, RuntimeError> {
+        let record = Self::projection_record(store, &mut snapshot)?;
+        if snapshot.reserved_bytes != capacity::remaining_for_format(&record, true)?
+            || snapshot.reserved_receipts != super::reserved_controls(&record)?
+        {
+            return Err(RuntimeError::InvalidHistory(
+                "historical reservations differ from outstanding work".into(),
+            ));
+        }
+        let previous = if snapshot.work_index.is_none() {
+            None
+        } else if record.schema_version == 6 {
+            Some(index::derive_historical(&record)?)
+        } else {
+            Some(index::reconstruct_previous(&record, &snapshot)?)
+        };
+        snapshot.work_index = Some(index::reconstruct(&record, &snapshot)?);
+        Ok(WorkflowIndexUpgrade {
+            previous,
+            reserved_bytes: index::remaining_for_check(&record, &snapshot)?,
+            reserved_receipts: capacity::controls(&record)?,
+            work_index: snapshot.work_index,
+        })
+    }
+
+    /// Check the index projection against a complete invocation inventory.
+    /// A version 6 document carrying its original index uses its historical
+    /// lineage counts. Use [Self::upgrade_work_index] for offline replacement.
     ///
     /// # Errors
     /// Refuses a generation conflict or inconsistent task evidence.
@@ -48,15 +97,7 @@ impl WorkflowRecord {
         store: &dyn WorkflowReader,
         mut snapshot: WorkflowSnapshot,
     ) -> Result<Option<serde_json::Value>, RuntimeError> {
-        // The source generation can still have embedded decisions. No
-        // addressed decision or origin is available until the copy commits.
-        let tasks = WorkflowTasks::read(store, &snapshot)?;
-        let record = Self::read_envelope(
-            store,
-            &mut snapshot,
-            WorkflowLayout::EmbeddedAdmissions(tasks),
-        )?;
-        record.check_graph(&snapshot, ProofScope::Historical)?;
+        let record = Self::projection_record(store, &mut snapshot)?;
         if record.schema_version == 6 && snapshot.work_index.is_some() {
             super::index::derive_historical(&record).map(Some)
         } else {
@@ -82,8 +123,8 @@ impl WorkflowRecord {
         record.check_inventory()?;
         if reservations
             != (
-                super::capacity::remaining(&record)?,
-                super::reserved_controls(&record)?,
+                index::remaining_for_check(&record, &snapshot)?,
+                capacity::controls(&record)?,
             )
         {
             return Err(RuntimeError::InvalidHistory(
@@ -192,7 +233,7 @@ impl WorkflowRecord {
                 .ok_or_else(|| RuntimeError::InvalidHistory("planner row missing".into()))?
                 .legacy_planner = true;
         }
-        snapshot.work_index = Some(super::index::derive(&record)?);
+        snapshot.work_index = Some(index::reconstruct_previous(&record, &snapshot)?);
         snapshot.activity.assess = false;
         let fields = snapshot.document.as_object_mut().ok_or_else(|| {
             RuntimeError::InvalidHistory("workflow metadata must be an object".into())

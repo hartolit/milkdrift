@@ -24,6 +24,11 @@ mod tests;
 type Table = TableDefinition<'static, &'static str, &'static [u8]>;
 type Rows<'a> = (blake3::Hash, &'a BTreeMap<String, TaskInputValue>);
 
+pub(in crate::task) enum Source<'a> {
+    Projection(Rows<'a>),
+    Index(&'a [u8]),
+}
+
 const FAMILY: &str = "offline task checkpoint";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -59,6 +64,7 @@ struct Checkpoint<A> {
     workflow: WorkflowId,
     previous: Option<String>,
     snapshot: String,
+    before_index: Option<String>,
     proofs: String,
     rows: Option<String>,
     totals: A,
@@ -133,23 +139,25 @@ impl Progress {
         bytes: &[u8],
         totals: &Accounting,
         original_output: u64,
-        rows: Option<Rows<'_>>,
+        source: Source<'_>,
     ) -> Result<(), PersistenceError> {
-        if !self.pending || key != self.key || (self.phase == Phase::Projection) != rows.is_some() {
+        if !self.pending || key != self.key {
             return Err(invalid());
         }
         let workflow = WorkflowId::new(key).map_err(|_| invalid())?;
-        let rows = match rows {
-            Some(approved) => {
+        let (rows, before_index) = match (self.phase, source) {
+            (Phase::Projection, Source::Projection(approved)) => {
                 let table = write.open_table(TASK_ROWS).map_err(error::redb)?;
-                Some(row_digest(&table, &workflow, approved)?)
+                (Some(row_digest(&table, &workflow, approved)?), None)
             }
-            None => None,
+            (Phase::Index, Source::Index(bytes)) => (None, Some(digest(bytes))),
+            _ => return Err(invalid()),
         };
         let checkpoint = Checkpoint {
             workflow,
             previous: self.previous.take(),
             snapshot: digest(bytes),
+            before_index,
             proofs: proof_digest(
                 &write
                     .open_table(crate::schema::TASK_PROOFS)
@@ -208,7 +216,9 @@ impl Checkpoint<Accounting> {
             .map_err(error::redb)?
             .ok_or_else(invalid)?;
         let mut snapshot: WorkflowSnapshot = json::decode(row.value(), "task workflow")?;
-        if snapshot.workflow.as_str() != key || (phase == Phase::Projection) != self.rows.is_some()
+        if snapshot.workflow.as_str() != key
+            || (phase == Phase::Projection) != self.rows.is_some()
+            || (phase == Phase::Index) != self.before_index.is_some()
         {
             return Err(invalid());
         }
@@ -230,26 +240,25 @@ impl Checkpoint<Accounting> {
         } else {
             check_initial_account(&snapshot.document)?;
         }
-        // A later index commit can add an index to an originally unindexed
-        // envelope. Its own checkpoint checks the exact indexed bytes.
-        if self.snapshot != digest(row.value()) {
+        // Indexing can replace the index and its reserves and move closed
+        // decisions out of metadata. Bind both exact byte strings in that
+        // same commit. A retry must match each end of the transformation.
+        let current = digest(row.value());
+        if self.snapshot != current {
             if phase != Phase::Projection {
                 return Err(invalid());
             }
             let indexes = read.open_table(Phase::Index.table()).map_err(error::redb)?;
-            if indexes.get(key).map_err(error::redb)?.is_none() {
+            let index = indexes.get(key).map_err(error::redb)?.ok_or_else(invalid)?;
+            let indexed: Self = json::decode(index.value(), FAMILY)?;
+            if indexed.workflow != self.workflow
+                || indexed.before_index.as_ref() != Some(&self.snapshot)
+                || indexed.snapshot != current
+            {
                 return Err(invalid());
             }
-            // Indexing also moves observed final decisions out of metadata.
-            // Compare the projection with those same decisions restored.
             snapshot = crate::task::decisions::check_backfill(read, &snapshot)?;
             snapshot = crate::task::proofs::expand(read, &snapshot)?;
-            if self.snapshot != digest(&json::encode(&snapshot, "task workflow")?) {
-                snapshot.work_index = None;
-                if self.snapshot != digest(&json::encode(&snapshot, "task workflow")?) {
-                    return Err(invalid());
-                }
-            }
         }
         if let Some(version) = source_version {
             headers::check(
@@ -272,7 +281,11 @@ impl Checkpoint<Accounting> {
             } else {
                 crate::task::settlements::check(read, &snapshot)?;
             }
-            crate::task::wakes::check_backfill(read, &snapshot)?;
+            if version < 35 {
+                crate::task::wakes::check_backfill(read, &snapshot)?;
+            } else {
+                crate::task::wakes::check(read, &snapshot)?;
+            }
         }
         if let Some(expected) = &self.rows {
             let tasks = stored_task_digest(read, &snapshot)?;

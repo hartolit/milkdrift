@@ -623,7 +623,28 @@ fn offline_v5_adds_only_missing_planner_holds_before_any_reply() -> TestResult {
             assert_eq!(runtime.tick(1)?.len(), 1);
         }
         let current = store.workflow(&id)?.ok_or("missing workflow")?;
-        let historical = version_five(&current, &BTreeMap::new())?;
+        let mut historical = version_five(&current, &BTreeMap::new())?;
+        // The intermediate copy still has the old record and stop
+        // allowances. A frozen planner in this fixture has empty reports
+        // and the full 256 KiB terminal allowance still available.
+        historical.reserved_receipts = 2;
+        historical.reserved_bytes = 0;
+        for work in current
+            .work_index
+            .as_ref()
+            .and_then(|index| index.pointer("/0/live"))
+            .and_then(serde_json::Value::as_object)
+            .ok_or("missing live index")?
+            .values()
+        {
+            historical.reserved_bytes +=
+                if let Some(reserved) = work.pointer("/stage/queued/reserved") {
+                    reserved.as_u64().ok_or("missing queue reservation")?
+                } else {
+                    assert!(frozen && work.pointer("/stage/frozen").is_some());
+                    2 * 262_144 - 2
+                };
+        }
         let mut rows: BTreeMap<_, _> = store
             .workflow_tasks(&id, current.generation, None, 2)?
             .items
@@ -646,7 +667,18 @@ fn offline_v5_adds_only_missing_planner_holds_before_any_reply() -> TestResult {
         // An omitted optional field must not turn into an explicit null on conversion.
         assert_eq!(fields.remove("reason"), Some(serde_json::Value::Null));
         let projected = WorkflowRecord::project_addressed(historical.clone(), rows.clone())?;
-        assert_eq!(projected.snapshot, current);
+        let mut destination = projected.snapshot.clone();
+        let upgrade = WorkflowRecord::upgrade_work_index(store.as_ref(), destination.clone())?;
+        assert_eq!(upgrade.previous, destination.work_index);
+        destination.work_index = upgrade.work_index;
+        destination.reserved_receipts = upgrade.reserved_receipts;
+        destination.reserved_bytes = upgrade.reserved_bytes;
+        assert_eq!(destination, current);
+        assert_eq!(destination.reserved_receipts, 3);
+        assert!(destination.reserved_bytes > projected.snapshot.reserved_bytes);
+        let mut wrong = projected.snapshot.clone();
+        wrong.reserved_receipts = destination.reserved_receipts;
+        assert!(WorkflowRecord::upgrade_work_index(store.as_ref(), wrong).is_err());
         let fields = rows
             .get_mut(&source)
             .and_then(serde_json::Value::as_object_mut)

@@ -193,10 +193,15 @@ The summary's `started_at` means the daemon froze the inputs. A queued task with
 already has a fixed definition. Its `entered` flag records durable intent to call out. An
 entered operation can finish while paused. Inspect the result or uncertainty separately.
 
-Stop uses the task's returned `stop_request_id` with one exact `stop` change. Its reserved capacity
-remains available when ordinary admission is full. A cancellation request alone does not establish
-stopped: the public task can remain running/stop-requested or uncertain until durable evidence
-settles it. An entered process without terminal evidence remains uncertain after restart and is
+For Stop, use the task's returned `stop_request_id` with one exact `stop`
+change. A client can also choose its own retry key. Keep that key and
+the original request for retries. Each task reserves one stop receipt.
+A planner separately reserves a dismissal receipt. When ordinary admission
+is full, submit the control by itself. A batch that combines controls or
+adds work requires ordinary capacity.
+
+The task can remain running with a pending stop or uncertain until
+durable evidence establishes the outcome. An entered process without terminal evidence remains uncertain after restart and is
 not silently repeated. Native writer claims remain held while its outcome is uncertain.
 
 Correction adoption names a successful corrective task and optional version-guarded future input

@@ -67,7 +67,7 @@ fn physical_30_reconstructs_superseded_uploads_and_checks_them_on_resume() -> Te
             operation,
             |_| Err(error::corruption("unexpected inline projection")),
             |_, _| Err(error::corruption("unexpected input cutover")),
-            |_, _| Ok(snapshot.work_index.clone()),
+            |_, prior| Ok(projected(&prior, snapshot.work_index.clone())),
             |reader, current| {
                 assert_eq!(current, snapshot);
                 let values = reader.workflow_inputs(&current.workflow, 3)?;

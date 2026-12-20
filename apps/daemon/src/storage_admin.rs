@@ -28,7 +28,7 @@ pub(super) struct Arguments {
 
 #[derive(Subcommand)]
 enum Operation {
-    /// Check task and receipt evidence on a temporary copy of a physical 19, 20 or 25 through 34 store.
+    /// Check task and receipt evidence on a temporary copy of a physical 19, 20 or 25 through 35 store.
     CheckLegacyTasks,
     /// Prepare or resume a private converted generation without enabling execution.
     PrepareTaskConversion {
@@ -202,7 +202,7 @@ fn conversion(
     let addressed =
         |snapshot, rows| WorkflowRecord::project_addressed(snapshot, rows).map_err(invalid_history);
     let index = |reader: &dyn WorkflowReader, snapshot: WorkflowSnapshot| {
-        WorkflowRecord::project_work_index(reader, snapshot).map_err(invalid_history)
+        WorkflowRecord::upgrade_work_index(reader, snapshot).map_err(invalid_history)
     };
     let verify = |reader: &dyn WorkflowReader, snapshot: WorkflowSnapshot| {
         WorkflowRecord::verify_import(reader, snapshot).map_err(invalid_history)

@@ -136,12 +136,8 @@ fn physical_29_resume_requires_the_observed_decisions_and_keeps_the_earlier_rece
             |_| Err(error::corruption("unexpected inline projection")),
             |_, _| Err(error::corruption("unexpected input cutover")),
             |_, snapshot| {
-                if snapshot.work_index.is_some() {
-                    assert_eq!(snapshot.document, original.document);
-                } else {
-                    assert_eq!(snapshot.document, upgraded.document);
-                }
-                Ok(original.work_index.clone())
+                assert_eq!(snapshot.document, original.document);
+                Ok(projected(&snapshot, original.work_index.clone()))
             },
             |reader, snapshot| {
                 assert_eq!(snapshot.generation, 5);

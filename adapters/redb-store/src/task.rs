@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     RedbStore, error, json,
-    schema::{TASK_ACCOUNTING, TASK_ACTION_OWNERS, TASK_HEADERS, TASK_RECEIPTS, TASK_WORKFLOWS},
+    schema::{TASK_ACCOUNTING, TASK_HEADERS, TASK_RECEIPTS, TASK_WORKFLOWS},
 };
 
 /// A control action's reserved receipt cannot consume an unbounded request/result body.
@@ -26,6 +26,7 @@ pub(crate) const MAX_RECEIPT_KEY_BYTES: usize =
 // One oversized valid snapshot may be returned alone; combining records stays below this target.
 const MAX_WORKFLOW_PAGE_BYTES: usize = 4 * 1024 * 1024;
 
+pub(crate) mod actions;
 pub(crate) mod addressed;
 mod capacity;
 pub(crate) mod conversion;
@@ -472,40 +473,13 @@ impl WorkflowStore for RedbStore {
                 "workflow work index cannot be removed".into(),
             ));
         }
-        let mut action_owners = write.open_table(TASK_ACTION_OWNERS).map_err(error::redb)?;
-        if let Some(command) = &commit.command
-            && let Some(action) = &command.reserved_action
-        {
-            let prefix = format!("stop:{}:", commit.snapshot.workflow);
-            if action != &command.key
-                || !action.starts_with(&prefix)
-                || action.len() == prefix.len()
-            {
-                return Err(bounds(
-                    "mandatory action must use its exact workflow/task stop identity",
-                ));
-            }
-            if action_owners
-                .get(action.as_str())
-                .map_err(error::redb)?
-                .is_none()
-            {
-                if old
-                    .as_ref()
-                    .is_none_or(|old| old.reserved_receipts <= commit.snapshot.reserved_receipts)
-                    || serde_json::to_vec(command)?.len() as u64 > ACTION_RECEIPT_BYTES - 1024
-                {
-                    return Err(bounds(
-                        "mandatory action requires an available bounded control reservation",
-                    ));
-                }
-                action_owners
-                    .insert(action.as_str(), command.actor.as_str())
-                    .map_err(error::redb)?;
-            } else {
-                return Err(bounds("mandatory action reservation was already consumed"));
-            }
-        }
+        let owner_bytes = actions::claim(
+            &write,
+            &receipts,
+            old.as_ref(),
+            &commit,
+            receipt_key.as_deref(),
+        )?;
         let input_count = commit.input_bindings.len() as u64;
         let input_bytes = inputs::apply(
             &write,
@@ -609,6 +583,15 @@ impl WorkflowStore for RedbStore {
             commit.snapshot.reserved_bytes,
         )?;
         accounting.reserved_bytes = slots.apply(accounting.reserved_bytes)?;
+        accounting.reserved_bytes = replace(
+            accounting.reserved_bytes,
+            old.as_ref()
+                .map(rows::reserve::workflow_counters)
+                .transpose()?
+                .unwrap_or(0),
+            rows::reserve::workflow_counters(&commit.snapshot)?,
+        )?;
+        let prior_slots = accounting.reserved_receipts;
         accounting.reserved_receipts = replace(
             accounting.reserved_receipts,
             old.as_ref()
@@ -622,9 +605,17 @@ impl WorkflowStore for RedbStore {
         )?;
         accounting.receipt_bytes = add(
             accounting.receipt_bytes,
-            receipt_bytes.as_ref().map_or(0, |bytes| bytes.len() as u64),
+            actions::charge(
+                owner_bytes,
+                receipt_bytes.as_ref().map_or(0, |bytes| bytes.len() as u64),
+            )?,
         )?;
         accounting.receipt_entries = add(accounting.receipt_entries, u64::from(receipt.is_some()))?;
+        // A combined edit may release outstanding slots. It must still be
+        // admitted as an ordinary request before spending the released space.
+        if owner_bytes == 0 && receipt.is_some() && prior_slots > accounting.reserved_receipts {
+            require_receipts(&accounting, prior_slots, self.workflow_limits)?;
+        }
         require_capacity(&write, &accounting, self.workflow_limits)?;
         workflows
             .insert(commit.snapshot.workflow.as_str(), bytes.as_slice())
@@ -639,7 +630,6 @@ impl WorkflowStore for RedbStore {
             .insert("global", accounting_bytes.as_slice())
             .map_err(error::redb)?;
         drop(accounting_table);
-        drop(action_owners);
         drop(workflows);
         drop(receipts);
         self.faults
@@ -656,14 +646,20 @@ fn require_capacity(
     accounting: &Accounting,
     limits: milkdrift_persistence::WorkflowStorageLimits,
 ) -> Result<(), PersistenceError> {
-    let reserved_receipt_bytes = accounting
-        .reserved_receipts
+    capacity::require_history_capacity(write, accounting, limits.history_bytes)?;
+    require_receipts(accounting, accounting.reserved_receipts, limits)
+}
+
+fn require_receipts(
+    accounting: &Accounting,
+    reserved: u64,
+    limits: milkdrift_persistence::WorkflowStorageLimits,
+) -> Result<(), PersistenceError> {
+    let reserved_receipt_bytes = reserved
         .checked_mul(ACTION_RECEIPT_BYTES)
         .ok_or_else(|| bounds("reserved action capacity overflow"))?;
-    capacity::require_history_capacity(write, accounting, limits.history_bytes)?;
     if add(accounting.receipt_bytes, reserved_receipt_bytes)? > limits.receipt_bytes
-        || add(accounting.receipt_entries, accounting.reserved_receipts)?
-            > u64::from(limits.receipt_entries)
+        || add(accounting.receipt_entries, reserved)? > u64::from(limits.receipt_entries)
     {
         return Err(bounds(
             "task storage is full; accepted work and its settlement/control reserve remain protected",

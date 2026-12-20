@@ -3,6 +3,18 @@ use crate::error;
 use milkdrift_persistence::PersistenceError;
 use serde_json::{Value, json};
 
+pub(in crate::task) fn projected(
+    snapshot: &milkdrift_persistence::WorkflowSnapshot,
+    work_index: Option<Value>,
+) -> milkdrift_persistence::WorkflowIndexUpgrade {
+    milkdrift_persistence::WorkflowIndexUpgrade {
+        previous: snapshot.work_index.as_ref().and(work_index.clone()),
+        work_index,
+        reserved_bytes: snapshot.reserved_bytes,
+        reserved_receipts: snapshot.reserved_receipts,
+    }
+}
+
 // Keep the fixture ceilings distinct from the ordinary creation defaults.
 pub(in crate::task) fn limits() -> WorkflowLimits {
     WorkflowLimits {

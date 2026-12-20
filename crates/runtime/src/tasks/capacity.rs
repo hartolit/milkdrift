@@ -1,9 +1,12 @@
 //! Remaining record growth is reserved before accepting work, independently of artifact bytes.
+#![deny(clippy::arithmetic_side_effects)]
+
+pub(super) mod scheduling;
 
 use milkdrift_blueprint::TaskInputBinding;
 use milkdrift_capability::InvocationEvent;
 
-use super::{TaskRecord, WorkflowRecord};
+use super::{ModelAdmissionStatus, TaskRecord, WorkflowRecord, model_actions::REASON_BYTES};
 use crate::RuntimeError;
 
 pub(super) const MAX_DISPATCH_BYTES: usize = 65_536;
@@ -11,8 +14,76 @@ const REPORT_BYTES: u64 = 262_144;
 const TERMINAL_BYTES: u64 = 262_144;
 const MAX_TASK_REPORTS: usize = 256;
 
+// A diagnostic can cost six JSON bytes per source byte. A refusal can put it
+// in the admission and its decision, the wait and its decision, and the two
+// activity projections. The rest covers the response reference, the wait's
+// source, decision keys and metadata, including a first post-conversion write.
+const ESCAPED_REASON: u64 = 6 * REASON_BYTES as u64;
+const REFUSAL: u64 = 6 * ESCAPED_REASON + 24 * 1024;
+// Closing review retains one final copy and indexes it by the source task.
+const DISMISSAL: u64 = ESCAPED_REASON + 20 * 1024;
+const PENDING: u64 = 2 * REFUSAL + DISMISSAL;
+// Publication can write the response reference in both the current proposal
+// and its immutable decision before the source reports a terminal outcome.
+const PLANNER: u64 = 32 * 1024 + PENDING;
+
+// Each item also protects one dismissal receipt. A response replaces its
+// planner's credit even if the source stays uncertain. A late review can be
+// the only outstanding obligation, with no selected task rows at all.
+fn proposals(workflow: &WorkflowRecord) -> impl Iterator<Item = u64> {
+    let omitted = workflow
+        .tasks
+        .baseline
+        .as_deref()
+        .map_or(0, |baseline| baseline.omitted_planners);
+    let planners = workflow.tasks.values().filter(|task| {
+        !task.state.is_settled()
+            && task.definition.actions.is_some()
+            && !workflow.admissions.contains_key(&task.id)
+    });
+    let open = workflow.admissions.values().filter_map(|entry| {
+        use ModelAdmissionStatus::{Accepted, Dismissed, Pending, Rejected, Repaired};
+        match entry.status {
+            Pending => Some(PENDING),
+            Rejected if entry.repair_allowed => Some(REFUSAL + DISMISSAL),
+            Rejected => Some(DISMISSAL),
+            Accepted | Repaired | Dismissed => None,
+        }
+    });
+    (0..omitted)
+        .map(|_| PLANNER)
+        .chain(planners.map(|_| PLANNER))
+        .chain(open)
+}
+
+pub(super) fn controls(workflow: &WorkflowRecord) -> Result<u32, RuntimeError> {
+    let stops = super::reserved_controls(workflow)?;
+    let reviews = u32::try_from(proposals(workflow).count()).map_err(invalid)?;
+    stops
+        .checked_add(reviews)
+        .ok_or_else(|| invalid("workflow control reservation overflow"))
+}
+
 pub(super) fn remaining(workflow: &WorkflowRecord) -> Result<u64, RuntimeError> {
-    remaining_for_format(workflow, true)
+    let base = remaining_for_format(workflow, true)?;
+    // An unfrozen stop settles immediately. Once frozen, the request and its
+    // acknowledgment can each advance the generation without settling. The
+    // scheduler separately covers the growth of the live diagnostic.
+    let stops = workflow.tasks.values().filter_map(|task| {
+        if task.state.is_settled() || task.frozen.is_none() || task.cancellation_sent {
+            None
+        } else if task.stop_requested {
+            Some(1024)
+        } else {
+            Some(8192 + 1024)
+        }
+    });
+    proposals(workflow)
+        .chain(stops)
+        .try_fold(base, |sum, bytes| {
+            sum.checked_add(bytes)
+                .ok_or_else(|| invalid("workflow decision reservation overflow"))
+        })
 }
 
 pub(super) fn remaining_for_format(

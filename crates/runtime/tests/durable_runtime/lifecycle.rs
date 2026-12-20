@@ -10,7 +10,7 @@ use milkdrift_blueprint::{
 };
 use milkdrift_capability::{CapabilityDescriptorDocument, CapabilityRequirement};
 use milkdrift_control::TaskControlService;
-use milkdrift_persistence::{WorkflowStore, WorkflowWakeReason};
+use milkdrift_persistence::{WorkflowStorageLimits, WorkflowStore, WorkflowWakeReason};
 use milkdrift_redb_store::{RedbStore, RedbStoreConfig};
 use milkdrift_runtime::{
     DeterministicExecutor, EffectAction, ExecutionDispatch, ExecutorError, ManualClock,
@@ -22,10 +22,14 @@ use super::{
     InvocationAllowance, RevocableAuthority, TaskStoreClock, TestResult, context, request,
 };
 
+#[path = "lifecycle/saturation.rs"]
+mod saturation;
+
 type PreparationHook = Box<dyn FnOnce() -> TestResult + Send>;
 
 struct LifecycleExecutor {
     inner: DeterministicExecutor,
+    unavailable: Mutex<Option<String>>,
     busy: Mutex<Option<String>>,
     preparation_hook: Mutex<Option<PreparationHook>>,
     prepared: AtomicUsize,
@@ -48,6 +52,14 @@ impl TaskExecutor for LifecycleExecutor {
         requirement: &CapabilityRequirement,
         now: u64,
     ) -> Result<ResolvedCapability, ExecutorError> {
+        let unavailable = self
+            .unavailable
+            .lock()
+            .map_err(|_| ExecutorError::Boundary("resolution fixture lock".into()))?
+            .take();
+        if let Some(reason) = unavailable {
+            return Err(ExecutorError::CapacityUnavailable(reason));
+        }
         self.inner.resolve(requirement, now)
     }
 
@@ -125,6 +137,15 @@ impl Fixture {
         authority: Arc<dyn AuthorityEvaluator>,
         clock: Arc<ManualClock>,
     ) -> TestResult<Self> {
+        Self::open_with_storage_limits(root, authority, clock, WorkflowStorageLimits::default())
+    }
+
+    fn open_with_storage_limits(
+        root: &std::path::Path,
+        authority: Arc<dyn AuthorityEvaluator>,
+        clock: Arc<ManualClock>,
+        limits: WorkflowStorageLimits,
+    ) -> TestResult<Self> {
         let mut descriptor: serde_json::Value = serde_json::from_slice(include_bytes!(
             "../../../capability/tests/fixtures/descriptor-v1.json"
         ))?;
@@ -137,6 +158,7 @@ impl Fixture {
             CapabilityDescriptorDocument::from_json(&serde_json::to_vec(&descriptor)?)?;
         let executor = Arc::new(LifecycleExecutor {
             inner: DeterministicExecutor::new(descriptor.body().clone()),
+            unavailable: Mutex::new(None),
             busy: Mutex::new(None),
             preparation_hook: Mutex::new(None),
             prepared: AtomicUsize::new(0),
@@ -145,7 +167,9 @@ impl Fixture {
             fail_cleanup: AtomicBool::new(false),
         });
         let store = Arc::new(RedbStore::open_with_config(
-            RedbStoreConfig::new(root).with_clock(Arc::new(TaskStoreClock(clock.clone()))),
+            RedbStoreConfig::new(root)
+                .with_clock(Arc::new(TaskStoreClock(clock.clone())))
+                .with_workflow_limits(limits),
         )?);
         let runtime = Arc::new(
             TaskRuntime::new(
@@ -850,7 +874,8 @@ fn offline_legacy_wait_keeps_a_pause_start_and_receipt_at_row_cutover() -> TestR
         entered_invocations: snapshot.entered_invocations.clone(),
         managed_executions: snapshot.managed_executions.clone(),
         artifact_capacity: milkdrift_blueprint::MAX_TASK_OUTPUT_BYTES,
-        reserved_bytes: snapshot.reserved_bytes,
+        // Schema 3 reserved report and terminal bytes, less the encoded empty report array.
+        reserved_bytes: 2 * 262_144 - 2,
         reserved_receipts: snapshot.reserved_receipts,
     };
     let current = fixture
@@ -908,6 +933,8 @@ fn offline_legacy_wait_keeps_a_pause_start_and_receipt_at_row_cutover() -> TestR
     assert!(projected.snapshot.input_heads.is_empty());
     assert!(projected.snapshot.work_index.is_some());
     assert!(projected.snapshot.activity.wakes.is_none());
+    assert_eq!(projected.snapshot.reserved_bytes, historical.reserved_bytes);
+    assert!(snapshot.reserved_bytes > projected.snapshot.reserved_bytes);
     snapshot.work_index = projected.snapshot.work_index;
     snapshot.document = projected.snapshot.document;
     assert!(snapshot.document.get("inputs").is_none());

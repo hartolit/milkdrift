@@ -8,7 +8,7 @@ use super::super::{
     tests::{Interrupt, previous_format},
     with_facts,
 };
-use crate::task::conversion::tests::{current_document, prior_document};
+use crate::task::conversion::tests::{current_document, prior_document, projected};
 use crate::{
     RedbStore, RedbStoreConfig, error,
     fault::FaultPoint,
@@ -211,7 +211,7 @@ fn seed(root: &Path) -> TestResult {
 fn index(
     reader: &dyn WorkflowReader,
     snapshot: WorkflowSnapshot,
-) -> Result<Option<Value>, PersistenceError> {
+) -> Result<milkdrift_persistence::WorkflowIndexUpgrade, PersistenceError> {
     if let Some(index) = &snapshot.work_index {
         assert_eq!(index, &json!({"open":["draft"]}));
     }
@@ -230,7 +230,10 @@ fn index(
             .map(|receipt| receipt.generation),
         Some(generation)
     );
-    Ok(Some(json!({"open":["draft"]})))
+    Ok(crate::task::conversion::tests::projected(
+        &snapshot,
+        Some(json!({"open":["draft"]})),
+    ))
 }
 
 fn inspect(
@@ -325,7 +328,7 @@ fn physical_27_indexes_only_the_workflow_and_preserves_every_original_fact() -> 
         RedbStore::open(root.path()),
         Err(PersistenceError::UnsupportedVersion {
             found: 27,
-            supported: 35,
+            supported: 36,
             ..
         })
     ));
@@ -367,7 +370,7 @@ fn physical_27_indexes_only_the_workflow_and_preserves_every_original_fact() -> 
                     .get(key)?
                     .ok_or("missing marker")?
                     .value(),
-                35
+                36
             );
         }
         let encoded = json::encode(&expected, "task workflow")?;
@@ -463,7 +466,7 @@ fn a_false_historical_marker_or_a_missing_index_cannot_adopt_a_workflow() -> Tes
         &config, scratch.path(),
         |_| Err(error::corruption("unexpected inline reader")),
         |_, _| Err(error::corruption("unexpected input cutover")),
-        |_, _| Ok(Some(json!({"open":[]}))),
+        |_, prior| Ok(projected(&prior, Some(json!({"open":[]})))),
         |_, _| Ok(()),
     ), Err(PersistenceError::Storage { class: StorageFailureClass::Corruption, message })
         if message.contains("work index")));
@@ -478,7 +481,7 @@ fn a_false_historical_marker_or_a_missing_index_cannot_adopt_a_workflow() -> Tes
             &config, scratch.path(),
             |_| Err(error::corruption("unexpected inline reader")),
             |_, _| Err(error::corruption("unexpected input cutover")),
-            |_, _| Ok(invalid.clone()),
+            |_, prior| Ok(projected(&prior, invalid.clone())),
             |_, _| Ok(()),
         ), Err(PersistenceError::InvalidDocument(message)) if message.contains("work index")));
     }

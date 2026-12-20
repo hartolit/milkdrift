@@ -82,7 +82,8 @@ impl LegacyCopy {
         index: impl FnMut(
             &dyn WorkflowReader,
             WorkflowSnapshot,
-        ) -> Result<Option<serde_json::Value>, PersistenceError>,
+        )
+            -> Result<milkdrift_persistence::WorkflowIndexUpgrade, PersistenceError>,
         verify_workflow: impl FnMut(
             &dyn WorkflowReader,
             WorkflowSnapshot,
@@ -164,7 +165,8 @@ impl LegacyCopy {
                     | ConversionSource::WithReferences
                     | ConversionSource::WithOpenProofs
                     | ConversionSource::WithLineageAccounts
-                    | ConversionSource::WithRenewals => {
+                    | ConversionSource::WithRenewals
+                    | ConversionSource::WithWakes => {
                         addressed::with_facts(source, original.format)?
                     }
                 };

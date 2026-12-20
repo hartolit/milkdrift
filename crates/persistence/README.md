@@ -49,8 +49,9 @@ without changing the workspace. Invocation outputs require their own
 ceiling even after settlement.
 
 Each accepted task reserves its remaining document and index growth, output allowance and mandatory stop
-receipt. A server-issued stop identity can consume its reserved slot once. Other submissions cannot
-spend that slot, and arbitrary keys do not create additional emergency capacity. History and accepted
+receipt. A planner also reserves one dismissal receipt. A standalone stop
+or dismissal binds its target to one actor and retry key. An ordinary batch
+must fit before it releases any control slots. History and accepted
 keys are never evicted to admit new work. The storage usage query exposes the same counters used by
 admission, including pending artifact writes and retained content bytes.
 

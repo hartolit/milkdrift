@@ -4,6 +4,7 @@
 //! obligations outside their guarded selection.
 #![deny(clippy::arithmetic_side_effects)]
 
+mod fanout;
 mod historical;
 mod obligations;
 mod queue;
@@ -22,7 +23,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
-pub(super) use historical::derive_historical;
+pub(super) use historical::{derive_historical, reconstruct_previous};
 use obligations::Settled;
 pub(super) use obligations::{outstanding_failures, prepare_edit, workflow_state};
 
@@ -37,6 +38,7 @@ pub(super) struct Baseline {
     // index. An edit takes affected rows out before processing the batch.
     covered: BTreeSet<TaskId>,
     omitted: u32,
+    pub(super) omitted_planners: u32,
     reserved: u64,
 }
 
@@ -58,6 +60,8 @@ pub(super) struct WorkIndex {
     live: BTreeMap<TaskId, Work>,
     settled: Settled,
     pub(super) pending: BTreeSet<TaskId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fanout: Option<fanout::Fanout>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -73,6 +77,8 @@ struct Work {
     ready_since: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     busy: Option<queue::Contention>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason_bytes: Option<u32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -81,6 +87,8 @@ enum Stage {
     Queued {
         version: u64,
         required: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        planner: bool,
         reserved: u64,
         readiness: Readiness,
         // A stale explanation deserves one visit even for a blocked task.
@@ -148,10 +156,22 @@ impl WorkIndex {
 
     fn at_decision(snapshot: &WorkflowSnapshot, decision: u64) -> Result<Self, RuntimeError> {
         let value = snapshot.work_index.as_ref().ok_or_else(inconsistent)?;
+        // Check the raw map before allocating a second copy keyed by
+        // TaskId. Each producer can leave at most one continuation.
+        if value
+            .pointer("/0/fanout/pages")
+            .and_then(Value::as_object)
+            .is_some_and(|pages| {
+                u32::try_from(pages.len()).map_or(true, |n| n > snapshot.activity.task_count)
+            })
+        {
+            return Err(inconsistent());
+        }
         let (index, digest): (Self, String) =
             Deserialize::deserialize(value).map_err(|_| inconsistent())?;
         index.settled.check_counts()?;
         index.check_queue(snapshot)?;
+        index.check_fanout(snapshot)?;
         if !(1..=snapshot.generation).contains(&decision)
             || digest != index_digest(&index, &snapshot.workflow, decision)?
             || index.task_count()? != snapshot.activity.task_count
@@ -196,16 +216,22 @@ impl WorkIndex {
         snapshot: &WorkflowSnapshot,
     ) -> Result<(), RuntimeError> {
         let mut omitted = 0_u32;
+        let mut omitted_planners = 0_u32;
         let mut reserved = 0_u64;
         for (id, work) in &self.live {
             if !record.tasks.contains_key(id) {
                 let Stage::Queued {
-                    reserved: bytes, ..
+                    reserved: bytes,
+                    planner,
+                    ..
                 } = work.stage
                 else {
                     return Err(inconsistent());
                 };
                 omitted = omitted.checked_add(1).ok_or_else(inconsistent)?;
+                omitted_planners = omitted_planners
+                    .checked_add(u32::from(planner))
+                    .ok_or_else(inconsistent)?;
                 reserved = reserved.checked_add(bytes).ok_or_else(inconsistent)?;
             }
         }
@@ -225,13 +251,17 @@ impl WorkIndex {
             generation: snapshot.generation,
             covered: record.tasks.keys().cloned().collect(),
             omitted,
+            omitted_planners,
             reserved,
         }));
         // Of the live tasks, only unfrozen queued work may be absent. All
         // open invocation proofs must follow directly from the selected rows.
         let mut checked = project(record, ProofScope::Open)?;
         if snapshot.activity.wakes.is_none() {
+            let old = scheduling_credit(&checked)?;
             checked.activity.wakes = None;
+            let current = scheduling_credit(&checked)?;
+            adjust_credit(&mut checked, old, current)?;
         }
         if checked.work_index != snapshot.work_index
             || checked.activity != snapshot.activity
@@ -250,6 +280,11 @@ impl WorkIndex {
 }
 
 impl WorkflowRecord {
+    pub(super) fn accept_fanout(&mut self, updated: WorkIndex) -> Result<(), RuntimeError> {
+        self.tasks.baseline.as_mut().ok_or_else(inconsistent)?.index = updated;
+        Ok(())
+    }
+
     // A worker or planner has only a selection of rows. The index covers the
     // whole inventory at that generation, before any changes in this batch.
     pub(super) fn indexed_task_count(&self) -> Result<u32, RuntimeError> {
@@ -311,8 +346,14 @@ fn stage(
         .chain(&task.definition.corrective_of)
         .all(|id| record.tasks.contains_key(id))
     {
-        Readiness::inspect(&record.tasks, &record.inputs, task)
-            .map_err(RuntimeError::InvalidHistory)?
+        Readiness::indexed(&record.tasks, &record.inputs, task, |source| {
+            record
+                .tasks
+                .baseline
+                .as_ref()
+                .is_some_and(|prior| prior.index.deferred(task, source))
+        })
+        .map_err(RuntimeError::InvalidHistory)?
     } else {
         let Stage::Queued {
             readiness, version, ..
@@ -325,21 +366,16 @@ fn stage(
         if *version != task.version {
             return Err(inconsistent());
         }
-        let mut readiness = readiness.clone();
-        readiness.observe(&record.tasks);
-        readiness
+        readiness.clone()
     };
     Ok(Stage::Queued {
         version: task.version,
         required: task.definition.required,
+        planner: task.definition.actions.is_some(),
         reserved: capacity::reservation(task, true)?,
         readiness,
         reason_digest: task.reason.as_deref().map(reason_hash),
     })
-}
-
-pub(super) fn derive(record: &WorkflowRecord) -> Result<Value, RuntimeError> {
-    encode(&build(record)?, &record.id, record.decision_generation)
 }
 
 pub(super) fn reconstruct(
@@ -362,6 +398,7 @@ fn reconstructed(
         && record.schema_version == super::duration::SCHEMA_VERSION
     {
         let prior = WorkIndex::at_decision(snapshot, record.decision_generation)?;
+        index.restore_fanout(record, &prior)?;
         for (id, work) in &mut index.live {
             if let Some(saved) = prior.live.get(id) {
                 work.ready_since = saved.ready_since;
@@ -369,6 +406,7 @@ fn reconstructed(
             }
         }
         index.check_queue(snapshot)?;
+        index.check_fanout(snapshot)?;
     }
     Ok(index)
 }
@@ -390,13 +428,10 @@ fn build(record: &WorkflowRecord) -> Result<WorkIndex, RuntimeError> {
     if let Some(prior) = baseline {
         for (id, work) in &prior.index.live {
             if !record.tasks.contains_key(id) {
-                let mut retained = work.clone();
-                let Stage::Queued { readiness, .. } = &mut retained.stage else {
+                if !matches!(work.stage, Stage::Queued { .. }) {
                     return Err(inconsistent());
-                };
-                readiness.observe(&record.tasks);
-                retained.inherit_position(Some(work), record.generation);
-                live.insert(id.clone(), retained);
+                }
+                live.insert(id.clone(), work.clone());
             }
         }
     }
@@ -415,17 +450,26 @@ fn build(record: &WorkflowRecord) -> Result<WorkIndex, RuntimeError> {
             stage: stage(record, task, prior)?,
             ready_since: None,
             busy: None,
+            reason_bytes: task
+                .reason
+                .as_ref()
+                .map(|reason| {
+                    u32::try_from(serde_json::to_vec(reason)?.len()).map_err(|_| inconsistent())
+                })
+                .transpose()?,
         };
         if baseline.is_some() {
             work.inherit_position(prior, record.generation);
         }
         live.insert(id.clone(), work);
     }
-    let index = WorkIndex {
+    let mut index = WorkIndex {
         live,
         settled: Settled::from_record(record)?,
         pending: record.assessment_candidates().cloned().collect(),
+        fanout: None,
     };
+    index.queue_settlements(record);
     // This includes omitted queued tasks and sees any acceptance, repair or
     // dismissal in the batch that also adds replacement tasks.
     index.check_capacity(&record.admissions)?;
@@ -441,7 +485,11 @@ pub(super) fn rebind(
     previous_decision: u64,
 ) -> Result<(), RuntimeError> {
     let mut index = WorkIndex::at_decision(snapshot, previous_decision)?;
+    let prior = scheduling_credit(snapshot)?
+        .checked_add(index.cursor_credit()?)
+        .ok_or_else(inconsistent)?;
     index.rebind_inputs(&record.inputs, record.generation);
+    index.guard_pages(record.generation);
     if let Some(wakes) = &mut snapshot.activity.wakes {
         // No clock changed. The previous projection still owns the deadline.
         wakes.schedule = index.schedule(record, snapshot.activity.active_starts);
@@ -451,19 +499,61 @@ pub(super) fn rebind(
         &snapshot.workflow,
         record.decision_generation,
     )?);
+    let current = scheduling_credit(snapshot)?
+        .checked_add(index.cursor_credit()?)
+        .ok_or_else(inconsistent)?;
+    adjust_credit(snapshot, prior, current)
+}
+
+fn scheduling_credit(snapshot: &WorkflowSnapshot) -> Result<u64, RuntimeError> {
+    capacity::scheduling::credit(
+        snapshot.work_index.as_ref().ok_or_else(inconsistent)?,
+        &snapshot.activity,
+    )
+}
+
+fn adjust_credit(
+    snapshot: &mut WorkflowSnapshot,
+    prior: u64,
+    current: u64,
+) -> Result<(), RuntimeError> {
+    snapshot.reserved_bytes = snapshot
+        .reserved_bytes
+        .checked_sub(prior)
+        .and_then(|bytes| bytes.checked_add(current))
+        .ok_or_else(inconsistent)?;
     Ok(())
+}
+
+pub(super) fn remaining_for_check(
+    record: &WorkflowRecord,
+    snapshot: &WorkflowSnapshot,
+) -> Result<u64, RuntimeError> {
+    let index = WorkIndex::at_decision(snapshot, record.decision_generation)?;
+    let credit = scheduling_credit(snapshot)?;
+    capacity::remaining(record)?
+        .checked_add(index.cursor_credit()?)
+        .and_then(|bytes| bytes.checked_add(credit))
+        .ok_or_else(inconsistent)
 }
 
 pub(super) fn project(
     record: &WorkflowRecord,
     scope: ProofScope,
 ) -> Result<WorkflowSnapshot, RuntimeError> {
+    let historical = matches!(scope, ProofScope::Historical);
     let proofs = scope.project(record)?;
     let mut unentered = proofs.unentered_bytes;
-    let mut reserved_bytes = capacity::remaining(record)?;
-    let mut controls = reserved_controls(record)?;
+    let (mut reserved_bytes, mut controls) = if historical {
+        (
+            capacity::remaining_for_format(record, true)?,
+            reserved_controls(record)?,
+        )
+    } else {
+        (capacity::remaining(record)?, capacity::controls(record)?)
+    };
     let mut activity = activity(record)?;
-    let index = build(record)?;
+    let mut index = build(record)?;
     if let Some(prior) = record.tasks.baseline.as_deref() {
         unentered = u64::from(prior.omitted)
             .checked_mul(TASK_OUTPUT_BYTES)
@@ -478,9 +568,21 @@ pub(super) fn project(
         activity.task_count = index.task_count()?;
         activity.schedule |= prior.omitted != 0 && !record.held();
     }
-    activity.wakes = Some(index.wakes(record, activity.active_starts)?);
+    if historical {
+        index.previous_fields(record)?;
+    } else {
+        activity.wakes = Some(index.wakes(record, activity.active_starts)?);
+    }
+    let work_index = encode(&index, &record.id, record.decision_generation)?;
+    if !historical {
+        let credit = capacity::scheduling::credit(&work_index, &activity)?;
+        reserved_bytes = reserved_bytes
+            .checked_add(index.cursor_credit()?)
+            .and_then(|bytes| bytes.checked_add(credit))
+            .ok_or_else(inconsistent)?;
+    }
     Ok(WorkflowSnapshot {
-        work_index: Some(encode(&index, &record.id, record.decision_generation)?),
+        work_index: Some(work_index),
         input_heads: BTreeMap::new(),
         task_bytes: 0,
         workflow: record.id.clone(),
@@ -518,6 +620,7 @@ fn live_limit_includes_unselected_work_but_excludes_settled_rows()
             TaskId::new("unresolved")?,
             Work {
                 root: None,
+                reason_bytes: None,
                 ready_since: None,
                 busy: None,
                 stage: Stage::Frozen {
@@ -533,6 +636,7 @@ fn live_limit_includes_unselected_work_but_excludes_settled_rows()
             ..Settled::default()
         },
         pending: BTreeSet::new(),
+        fanout: None,
     };
     assert_eq!(index.task_count()?, 4097);
     index.settled.count = u32::MAX;
@@ -550,11 +654,13 @@ fn publication_and_settlement_share_the_source_slot_until_a_decision_closes_it()
 
     let queued = Work {
         root: None,
+        reason_bytes: None,
         ready_since: None,
         busy: None,
         stage: Stage::Queued {
             version: 1,
             required: true,
+            planner: false,
             reserved: 1,
             readiness: Readiness::default(),
             reason_digest: None,
@@ -568,6 +674,7 @@ fn publication_and_settlement_share_the_source_slot_until_a_decision_closes_it()
                 source.clone(),
                 Work {
                     root: None,
+                    reason_bytes: None,
                     ready_since: None,
                     busy: None,
                     stage: Stage::Frozen {
@@ -585,6 +692,7 @@ fn publication_and_settlement_share_the_source_slot_until_a_decision_closes_it()
             ..Settled::default()
         },
         pending: BTreeSet::new(),
+        fanout: None,
     };
     let pending = ModelAdmission {
         response: None,

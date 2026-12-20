@@ -27,6 +27,7 @@ pub(super) fn is_closed(value: &Value) -> bool {
 }
 
 pub(super) struct Admission<'a> {
+    source: &'a TaskId,
     value: &'a Value,
     children: BTreeSet<TaskId>,
 }
@@ -34,7 +35,7 @@ pub(super) struct Admission<'a> {
 // Runtime interprets the proposal. Storage protects the immutable source
 // and the correspondence between an acceptance and its assigned children.
 pub(super) fn verify<'a>(
-    source: &TaskId,
+    source: &'a TaskId,
     value: &'a Value,
     previous: Option<&Value>,
     generation: u64,
@@ -71,7 +72,11 @@ pub(super) fn verify<'a>(
 }
 
 impl<'a> Admission<'a> {
-    fn parse(source: &TaskId, value: &'a Value, generation: u64) -> Result<Self, PersistenceError> {
+    fn parse(
+        source: &'a TaskId,
+        value: &'a Value,
+        generation: u64,
+    ) -> Result<Self, PersistenceError> {
         let aliases = value
             .get("aliases")
             .and_then(Value::as_object)
@@ -99,7 +104,11 @@ impl<'a> Admission<'a> {
                 return Err(invalid());
             }
         }
-        Ok(Self { value, children })
+        Ok(Self {
+            source,
+            value,
+            children,
+        })
     }
 
     pub(super) fn closed(&self) -> bool {
@@ -132,7 +141,10 @@ impl<'a> Admission<'a> {
         workflow: &WorkflowId,
         generation: u64,
     ) -> Result<(), PersistenceError> {
-        if command.reserved_action.is_some() {
+        if let Some(action) = &command.reserved_action
+            && (self.value.get("status").and_then(Value::as_str) != Some("dismissed")
+                || action != &format!("dismiss:{workflow}:{}", self.source))
+        {
             return Err(invalid());
         }
         // A dismissal can be issued by another authorized editor. It has

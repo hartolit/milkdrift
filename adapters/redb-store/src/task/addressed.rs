@@ -163,7 +163,7 @@ fn convert_rows(
             &bytes,
             &totals,
             0,
-            Some((expected, &inputs)),
+            conversion::progress::Source::Projection((expected, &inputs)),
         )?;
         config
             .faults
@@ -332,7 +332,7 @@ fn check_accounts(
         let (key, value) = row.map_err(error::redb)?;
         let saved: WorkflowSnapshot = json::decode(value.value(), "task workflow")?;
         headers::check(&header, key.value(), Some(&saved))?;
-        if source.is_none() {
+        if source.is_none_or(|format| format >= ConversionSource::WithWakes) {
             history = add(history, super::wakes::check(read, &saved)?)?;
             active_starts = add(active_starts, u64::from(saved.activity.active_starts))?;
         }
@@ -364,6 +364,9 @@ fn check_accounts(
         }
         outputs = add(outputs, capacity::remaining_output_in(&usage, &saved)?)?;
         history = add(history, add(value.value().len() as u64, saved.task_bytes)?)?;
+        if source.is_none() {
+            reserved = add(reserved, rows::reserve::counters(read, &saved)?)?;
+        }
         reserved = add(reserved, saved.reserved_bytes)?;
         stops = add(stops, u64::from(saved.reserved_receipts))?;
         tasks = add(tasks, u64::from(saved.activity.task_count))?;
@@ -422,8 +425,17 @@ fn check_accounts(
     let mut receipt_bytes = 0;
     for row in receipts.iter().map_err(error::redb)? {
         let (key, bytes) = row.map_err(error::redb)?;
-        super::checked_receipt(&header, key.value(), bytes.value())?;
+        let receipt = super::checked_receipt(&header, key.value(), bytes.value())?;
+        let owner = super::actions::check_receipt(read, key.value(), &receipt)?;
+        receipt_bytes = add(receipt_bytes, owner)?;
         receipt_bytes = add(receipt_bytes, bytes.value().len() as u64)?;
+    }
+    let owners = read
+        .open_table(crate::schema::TASK_ACTION_OWNERS)
+        .map_err(error::redb)?;
+    for item in owners.iter().map_err(error::redb)? {
+        let (key, value) = item.map_err(error::redb)?;
+        super::actions::check_owner(read, key.value(), value.value())?;
     }
     if totals.receipt_entries != receipts.len().map_err(error::redb)?
         || totals.receipt_bytes != receipt_bytes

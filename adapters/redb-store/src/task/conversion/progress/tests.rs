@@ -67,7 +67,14 @@ fn project(db: &Database, pass: &mut Progress, key: &str) -> TestResult<Workflow
         .open_table(TASK_WORKFLOWS)?
         .insert(key, bytes.as_slice())?;
     totals.history_bytes = 700;
-    pass.record(&write, key, &bytes, &totals, 42, Some((expected, &inputs)))?;
+    pass.record(
+        &write,
+        key,
+        &bytes,
+        &totals,
+        42,
+        super::Source::Projection((expected, &inputs)),
+    )?;
     write.commit()?;
     Ok(snapshot)
 }
@@ -86,6 +93,9 @@ fn retry_checks_both_snapshots_and_restores_each_account_once() -> TestResult {
     let mut output = 0;
     let mut index = Progress::load(&db, Phase::Index)?;
     assert!(!index.restore(&db, "a", &mut totals, &mut output)?);
+    let before_index = json::encode(&snapshot, "task workflow")?;
+    snapshot.reserved_bytes = 9000;
+    snapshot.reserved_receipts = 2;
     snapshot.work_index = Some(serde_json::json!({"ready":["one"]}));
     let bytes = json::encode(&snapshot, "task workflow")?;
     let write = db.begin_write()?;
@@ -102,7 +112,14 @@ fn retry_checks_both_snapshots_and_restores_each_account_once() -> TestResult {
     totals.history_bytes = crate::task::add(731, pending)?;
     crate::task::wakes::backfill(&write, &snapshot, &mut totals)?;
     let history = totals.history_bytes;
-    index.record(&write, "a", &bytes, &totals, 0, None)?;
+    index.record(
+        &write,
+        "a",
+        &bytes,
+        &totals,
+        0,
+        super::Source::Index(&before_index),
+    )?;
     write.commit()?;
     drop(db);
 
@@ -117,6 +134,21 @@ fn retry_checks_both_snapshots_and_restores_each_account_once() -> TestResult {
     assert_eq!((totals.history_bytes, output), (history, 0));
     resumed.finish()?;
 
+    snapshot.reserved_receipts = 1;
+    let changed = json::encode(&snapshot, "task workflow")?;
+    let write = db.begin_write()?;
+    write
+        .open_table(TASK_WORKFLOWS)?
+        .insert("a", changed.as_slice())?;
+    write.commit()?;
+    for phase in [Phase::Projection, Phase::Index] {
+        assert!(
+            Progress::load(&db, phase)?
+                .restore(&db, "a", &mut totals, &mut output)
+                .is_err()
+        );
+    }
+    snapshot.reserved_receipts = 2;
     snapshot.work_index = Some(serde_json::json!({"ready":["two"]}));
     let changed = json::encode(&snapshot, "task workflow")?;
     let write = db.begin_write()?;

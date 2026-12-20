@@ -17,9 +17,12 @@ pub(super) struct Readiness(Vec<Need>);
 #[serde(rename_all = "snake_case")]
 enum Need {
     Correction(TaskId),
-    Success(TaskId, TaskState),
-    Settlement(TaskId, TaskState),
-    Output(TaskId, String, TaskState),
+    // While an edge is open its producer owns the current state. Only
+    // terminal blockers have to retain a state after the producer leaves
+    // the live index. Earlier indexes repeated the state on every edge.
+    Success(TaskId, Option<TaskState>),
+    Settlement(TaskId, Option<TaskState>),
+    Output(TaskId, String, Option<TaskState>),
     Supplied(String, bool),
 }
 
@@ -29,26 +32,42 @@ impl Readiness {
         supplied: &BTreeMap<String, TaskInputValue>,
         task: &TaskRecord,
     ) -> Result<Self, String> {
+        Self::requirements(tasks, supplied, task, |_| true)
+    }
+
+    pub(super) fn indexed(
+        tasks: &WorkflowTasks,
+        supplied: &BTreeMap<String, TaskInputValue>,
+        task: &TaskRecord,
+        deferred: impl Fn(&TaskId) -> bool,
+    ) -> Result<Self, String> {
+        Self::requirements(tasks, supplied, task, |producer| {
+            producer.state.is_settled() && !deferred(&producer.id)
+        })
+    }
+
+    fn requirements(
+        tasks: &WorkflowTasks,
+        supplied: &BTreeMap<String, TaskInputValue>,
+        task: &TaskRecord,
+        available: impl Fn(&TaskRecord) -> bool,
+    ) -> Result<Self, String> {
         let mut needs = Vec::new();
-        if let Some(original) = &task.definition.corrective_of
-            && tasks
-                .get(original)
-                .is_none_or(|value| !value.state.is_settled())
-        {
+        if let Some(original) = &task.definition.corrective_of {
             needs.push(Need::Correction(original.clone()));
         }
         for id in &task.definition.dependencies {
-            let producer = tasks
-                .get(id)
-                .ok_or_else(|| format!("dependency {id} is absent"))?;
+            if !tasks.contains_key(id) {
+                return Err(format!("dependency {id} is absent"));
+            }
             let accepts_settled = task.definition.inputs.values().any(|binding| {
                 matches!(binding, TaskInputBinding::SettledOutcome { task } if task == id)
                     || matches!(binding, TaskInputBinding::TaskOutput { task, optional: true, .. } if task == id)
             });
             needs.push(if accepts_settled {
-                Need::Settlement(id.clone(), producer.state)
+                Need::Settlement(id.clone(), None)
             } else {
-                Need::Success(id.clone(), producer.state)
+                Need::Success(id.clone(), None)
             });
         }
         for binding in task.definition.inputs.values() {
@@ -64,10 +83,10 @@ impl Readiness {
                     output,
                     optional: false,
                 } => {
-                    let producer = tasks
-                        .get(task)
-                        .ok_or_else(|| format!("producer {task} is absent"))?;
-                    needs.push(Need::Output(task.clone(), output.clone(), producer.state));
+                    if !tasks.contains_key(task) {
+                        return Err(format!("producer {task} is absent"));
+                    }
+                    needs.push(Need::Output(task.clone(), output.clone(), None));
                 }
                 // Optional outputs and settled outcomes still require the
                 // explicit producer dependency checked above.
@@ -78,32 +97,45 @@ impl Readiness {
             }
         }
         let mut readiness = Self(needs);
-        readiness.observe(tasks);
+        readiness.observe(|id| tasks.get(id).filter(|task| available(task)));
         Ok(readiness)
     }
 
-    /// Only a producer in the guarded selection can have changed state.
-    pub(super) fn observe(&mut self, tasks: &WorkflowTasks) {
+    pub(super) fn waiting_on(&self) -> impl Iterator<Item = &TaskId> {
+        self.0.iter().filter_map(|need| match need {
+            Need::Correction(id)
+            | Need::Success(id, None)
+            | Need::Settlement(id, None)
+            | Need::Output(id, _, None) => Some(id),
+            _ => None,
+        })
+    }
+
+    pub(super) fn settle(&mut self, producer: &TaskRecord) {
+        self.observe(|id| (id == &producer.id).then_some(producer));
+    }
+
+    fn observe<'a>(&mut self, lookup: impl Fn(&TaskId) -> Option<&'a TaskRecord>) {
         self.0.retain_mut(|need| match need {
-            Need::Correction(id) => tasks.get(id).is_none_or(|task| !task.state.is_settled()),
+            Need::Correction(id) => lookup(id).is_none_or(|task| !task.state.is_settled()),
             Need::Success(id, state) => {
-                if let Some(task) = tasks.get(id) {
-                    *state = task.state;
+                if let Some(task) = lookup(id) {
+                    *state = Some(task.state);
                 }
-                *state != TaskState::Completed
+                *state != Some(TaskState::Completed)
             }
             Need::Settlement(id, state) => {
-                if let Some(task) = tasks.get(id) {
-                    *state = task.state;
+                if let Some(task) = lookup(id) {
+                    *state = Some(task.state);
                 }
-                !state.is_settled()
+                !state.is_some_and(TaskState::is_settled)
             }
             Need::Output(id, output, state) => {
-                let Some(task) = tasks.get(id) else {
+                let Some(task) = lookup(id) else {
                     return true;
                 };
-                *state = task.state;
-                *state != TaskState::Completed
+                *state = Some(task.state);
+                task.state != TaskState::Completed
                     || task
                         .result
                         .as_ref()
@@ -121,20 +153,30 @@ impl Readiness {
         }
     }
 
-    pub(super) fn reason(&self) -> Option<String> {
+    pub(super) fn ready(&self) -> bool {
+        self.0
+            .iter()
+            .all(|need| matches!(need, Need::Supplied(_, false)))
+    }
+
+    pub(super) fn reason(&self, live: impl Fn(&TaskId) -> Option<TaskState>) -> Option<String> {
         self.0.iter().find_map(|need| match need {
             Need::Correction(id) => Some(format!(
                 "corrected task {id} has not settled; replacement effects cannot enter"
             )),
             Need::Success(id, state) | Need::Settlement(id, state) => {
+                let state = state.or_else(|| live(id))?;
                 Some(format!("dependency {id} is {state:?}"))
             }
-            Need::Output(id, output, TaskState::Completed) => {
+            Need::Output(id, output, Some(TaskState::Completed)) => {
                 Some(format!("missing output {id}/{output}"))
             }
-            Need::Output(id, output, state) => Some(format!(
+            Need::Output(id, output, state) => {
+                let state = state.or_else(|| live(id))?;
+                Some(format!(
                 "required output {id}/{output} needs a successful producer; producer is {state:?}"
-            )),
+                ))
+            }
             Need::Supplied(name, absent) => {
                 absent.then(|| format!("missing supplied input {name}"))
             }
@@ -147,7 +189,7 @@ pub(super) fn resolve_inputs(
     supplied: &BTreeMap<String, TaskInputValue>,
     task: &TaskRecord,
 ) -> Result<BTreeMap<String, TaskInputValue>, String> {
-    if let Some(reason) = Readiness::inspect(tasks, supplied, task)?.reason() {
+    if let Some(reason) = Readiness::inspect(tasks, supplied, task)?.reason(|_| None) {
         return Err(reason);
     }
     task.definition

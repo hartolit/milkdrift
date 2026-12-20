@@ -16,7 +16,10 @@ pub(super) fn scan(context: &mut ScanContext<'_, '_>) -> Result<(), PersistenceE
         0,
         &read.open_table(TASK_RECEIPTS).map_err(error::redb)?,
         "task_receipts",
-        |key, bytes| crate::task::checked_receipt(&headers, key, bytes).map(drop),
+        |key, bytes| {
+            let receipt = crate::task::checked_receipt(&headers, key, bytes)?;
+            crate::task::actions::check_receipt(read, key, &receipt).map(drop)
+        },
     )?;
     context.string_bytes(
         1,
@@ -28,17 +31,7 @@ pub(super) fn scan(context: &mut ScanContext<'_, '_>) -> Result<(), PersistenceE
         2,
         &read.open_table(TASK_ACTION_OWNERS).map_err(error::redb)?,
         "task_action_owners",
-        |action, actor| {
-            if !action.starts_with("stop:") || actor.is_empty() {
-                return Err(error::corruption("mandatory action has invalid owner"));
-            }
-            let receipts = read.open_table(TASK_RECEIPTS).map_err(error::redb)?;
-            let key = format!("{}:{actor}{action}", actor.len());
-            if receipts.get(key.as_str()).map_err(error::redb)?.is_none() {
-                return Err(error::corruption("mandatory action lost exact receipt"));
-            }
-            Ok(())
-        },
+        |address, value| crate::task::actions::check_owner(read, address, value),
     )?;
     context.string_bytes(
         3,

@@ -106,7 +106,7 @@ fn physical_32_requires_the_uncertain_writers_native_claim_before_activation() -
                 operation,
                 |_| Err(error::corruption("unexpected inline projection")),
                 |_, _| Err(error::corruption("unexpected input cutover")),
-                |_, _| Ok(snapshot.work_index.clone()),
+                |_, prior| Ok(projected(&prior, snapshot.work_index.clone())),
                 |_, current| {
                     assert_eq!(current, snapshot);
                     Ok(())
@@ -196,26 +196,33 @@ fn physical_33_expands_closed_proofs_before_comparing_and_rebuilding_the_complet
     expected.document = current_document()?;
     let config = RedbStoreConfig::new(root.path());
     for changed in [Some(true), Some(false), None] {
-        let mut comparisons = Vec::new();
+        let mut compared = false;
         let result = LegacyCopy::inspect_tasks(
             &config,
             scratch.path(),
             |_| Err(error::corruption("unexpected inline projection")),
             |_, _| Err(error::corruption("unexpected input cutover")),
             |_, snapshot| {
-                let comparing = snapshot.work_index.is_some();
-                comparisons.push(comparing);
+                assert!(!compared);
+                compared = true;
                 assert_eq!(snapshot.document, expected.document);
                 assert_eq!(snapshot.entered_invocations.len(), 1);
-                if comparing {
-                    assert_eq!(snapshot.work_index, expected.work_index);
+                assert_eq!(snapshot.work_index, expected.work_index);
+                let mut upgrade = projected(&snapshot, expected.work_index.clone());
+                if let Some(previous) = changed {
+                    let field = if previous {
+                        &mut upgrade.previous
+                    } else {
+                        &mut upgrade.work_index
+                    };
+                    *field = Some(json!({"open":["draft"]}));
                 }
-                if changed == Some(comparing) {
-                    return Ok(Some(json!({"open":["draft"]})));
-                }
-                Ok(expected.work_index.clone())
+                Ok(upgrade)
             },
             |_, snapshot| {
+                if snapshot.work_index != expected.work_index {
+                    return Err(error::corruption("current work index differs on reopen"));
+                }
                 assert_eq!(snapshot, expected);
                 assert!(snapshot.entered_invocations.is_empty());
                 Ok(())
@@ -231,11 +238,7 @@ fn physical_33_expands_closed_proofs_before_comparing_and_rebuilding_the_complet
         } else {
             assert_eq!(result?.1, 1);
         }
-        if changed == Some(true) {
-            assert_eq!(comparisons, [true]);
-        } else {
-            assert_eq!(comparisons, [true, false]);
-        }
+        assert!(compared);
         assert_eq!(std::fs::read(&path)?, source);
     }
     Ok(())
@@ -300,7 +303,7 @@ fn physical_31_cannot_resume_without_the_original_closed_proof() -> TestResult {
             |_, _| Err(error::corruption("unexpected input cutover")),
             |_, prior| {
                 assert_eq!(prior.entered_invocations.len(), 1);
-                Ok(snapshot.work_index.clone())
+                Ok(projected(&prior, snapshot.work_index.clone()))
             },
             |_, current| {
                 assert_eq!(current, snapshot);

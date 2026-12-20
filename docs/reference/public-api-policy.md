@@ -153,7 +153,7 @@ with the blueprint's `MAX_TASK_INPUTS` and `MAX_CORRECTION_REDIRECTS`.
 
 The runtime supplies `WorkflowSnapshot::work_index` so the same commit publishes
 selection and clock information with the rows that justify it. The field can be
-absent on an older copy before `WorkflowRecord::project_work_index` builds it.
+absent on an older copy before `WorkflowRecord::upgrade_work_index` builds it.
 Storage accounts for its bytes. Runtime checks the projection and determines
 whether any task may start.
 
@@ -193,12 +193,14 @@ starts a worker or grants a workflow permission.
 `WorkflowRecord::project_legacy` for inline tasks and `WorkflowRecord::project_addressed`
 for physical 25. Both receive the complete inventory of one workflow
 so they can identify planners whose replies require individual review, even before a
-reply exists. Physical 26 through 34 keep their previously recorded bindings and review
+reply exists. Physical 26 through 35 keep their previously recorded bindings and review
 flags without calling either historical projector. Supply
-`WorkflowRecord::project_work_index` and then `WorkflowRecord::verify_import`
-for every source format. To compare a prior work index, pass that index
-in the snapshot. Then remove it and call the projector again to build the
-current one. Both calls take the complete inventory of invocation proofs.
+`WorkflowRecord::upgrade_work_index` and then `WorkflowRecord::verify_import`
+for every source format. Pass the original index, if present, with the
+complete invocation inventory. The first call checks the outstanding
+reservations and returns a `WorkflowIndexUpgrade`. Compare its reconstructed
+prior projection with the stored one before applying the new index and
+balances. Preserve earlier ready positions and retry times.
 Storage reopens the temporary generation under the inspection guard. Runtime checks each
 reassembled workflow against its original starts, observations, charges and model decisions.
 A refusal on any page prevents returning a successful count.

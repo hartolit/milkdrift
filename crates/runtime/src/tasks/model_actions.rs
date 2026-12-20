@@ -2,7 +2,8 @@
 //! source settlement, then recovers that same admission after a lost reply or daemon restart.
 
 use super::{
-    TaskRecord, TaskRuntime, TaskSelection, WorkflowLayout, WorkflowRecord, WorkflowTasks, index,
+    TaskRecord, TaskRuntime, TaskSelection, TaskState, WorkflowLayout, WorkflowRecord,
+    WorkflowTasks, index,
 };
 use crate::RuntimeError;
 use milkdrift_authority::ExecutionAuthorityBasis;
@@ -172,7 +173,16 @@ impl WorkflowRecord {
                 "legacy planner responses require individual review",
             ));
         }
+        if !task.state.is_settled() {
+            return Err(invalid("model proposal needs a settled source task"));
+        }
         Ok(task.model_authority(&self.execution_authority).is_some())
+    }
+
+    fn source_completed(&self, source: &TaskId) -> bool {
+        self.tasks
+            .get(source)
+            .is_some_and(|task| task.state == TaskState::Completed)
     }
 }
 
@@ -369,6 +379,9 @@ impl TaskRuntime {
             .lock()
             .map_err(|_| invalid("model admission lock unavailable"))?;
         let (mut record, current_grant) = self.refusal_workflow(workflow, source)?;
+        // A failed task can publish a proposal before its terminal report.
+        // Retain the refusal without letting that proposal launch more work.
+        let repair = repair_allowed && current_grant && record.source_completed(source);
         let admission = record
             .admissions
             .get_mut(source)
@@ -379,7 +392,7 @@ impl TaskRuntime {
         // A binding can win after control read an invalid proposal. Its old
         // instructions cannot seed a feedback task under the replacement.
         admission.status = ModelAdmissionStatus::Rejected;
-        admission.repair_allowed = repair_allowed && current_grant;
+        admission.repair_allowed = repair;
         let reason = admission.save_refusal_reason(reason, current_grant);
         record.rejected_responses = record
             .rejected_responses
@@ -452,6 +465,9 @@ pub(super) fn check_admission(
 ) -> Result<(), RuntimeError> {
     if !record.source_has_current_grant(source)? {
         return Err(invalid(REPLACED_GRANT));
+    }
+    if !record.source_completed(source) {
+        return Err(invalid("model actions require a successful source task"));
     }
     let admission = record
         .admissions

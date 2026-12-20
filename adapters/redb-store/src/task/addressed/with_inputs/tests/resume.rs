@@ -45,7 +45,7 @@ fn convert(
             let Some(format) = build_index_from else {
                 return Err(error::corruption("unexpected work index projection"));
             };
-            if snapshot.work_index.is_some() && format < 33 {
+            if (27..=32).contains(&format) {
                 assert_eq!(snapshot.document, prior_document());
             } else {
                 assert_eq!(snapshot.document, current_document()?);
@@ -199,7 +199,7 @@ fn resume_after_each_commit(format: u64) -> TestResult {
     if format == 26 {
         seed(root)?;
     } else {
-        if format == 34 {
+        if format >= 34 {
             create_with_document(&RedbStore::open(root)?, &task(), &current_document()?)?;
         } else {
             create(root)?;
@@ -341,6 +341,11 @@ fn physical_32_rechecks_both_work_indexes_and_resumes_with_open_proofs() -> Test
 #[test]
 fn physical_33_resumes_account_adoption_and_replays_both_original_acceptances() -> TestResult {
     resume_after_each_commit(33)
+}
+
+#[test]
+fn physical_35_resumes_with_original_wakes_and_replays_both_acceptances() -> TestResult {
+    resume_after_each_commit(35)
 }
 
 #[test]

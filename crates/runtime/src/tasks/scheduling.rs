@@ -20,6 +20,11 @@ use super::inputs::resolve_inputs;
 use super::{FrozenTaskStart, TaskRecord, TaskRuntime, TaskState, WorkflowId, WorkflowRecord};
 use crate::{CapabilityResolutionContext, ExecutionDispatch, RuntimeError};
 
+const SCHEDULING_ROWS: u16 = 200;
+// In the smallest useful slice a workflow can load a settled producer
+// and advance at least one consumer even if it cannot also dispatch.
+const MINIMUM_SLICE: u16 = 2;
+
 impl WorkflowRecord {
     pub(super) fn concurrency(&self) -> u32 {
         self.limits.concurrent_tasks.min(
@@ -152,7 +157,7 @@ impl TaskRuntime {
                 WorkflowWakeReason::Schedule,
                 through,
                 &mut cursor.after,
-                limit,
+                limit.min(SCHEDULING_ROWS / MINIMUM_SLICE),
             )?
         };
         if explicit {
@@ -170,7 +175,7 @@ impl TaskRuntime {
                 }
             }
         }
-        let mut remaining = 200_usize;
+        let mut remaining = usize::from(SCHEDULING_ROWS);
         let mut wakes = selected.into_iter();
         while let Some(wake) = wakes.next() {
             // Reserve a chance for each later workflow before spending
@@ -179,19 +184,26 @@ impl TaskRuntime {
                 .checked_sub(cursor.pending.len())
                 .ok_or_else(|| invalid("scheduler exceeded its dispatch bound"))?;
             let budget = slots
-                .min(remaining)
                 .checked_sub(wakes.len())
                 .ok_or_else(|| invalid("scheduler exceeded its candidate bound"))?;
-            let (mut workflow, candidates) =
-                self.scheduled_workflow(&wake.workflow, through, budget)?;
+            let slice = wakes
+                .len()
+                .checked_mul(usize::from(MINIMUM_SLICE))
+                .and_then(|reserved| remaining.checked_sub(reserved))
+                .ok_or_else(|| invalid("scheduler exceeded its workflow bound"))?;
+            let (mut workflow, candidates, fanout_reads) =
+                self.scheduled_workflow(&wake.workflow, through, budget, slice)?;
             remaining = remaining
-                .checked_sub(candidates.len())
+                .checked_sub(fanout_reads)
+                .and_then(|left| left.checked_sub(candidates.len()))
                 .ok_or_else(|| invalid("scheduler selection exceeded its bound"))?;
             if workflow.generation != wake.generation {
                 continue;
             }
             self.observe_duration(&mut workflow, self.clock.now()?)?;
-            if super::policy::request_limit_stop(&mut workflow)? {
+            if super::policy::request_limit_stop(&mut workflow)?
+                || fanout_reads > 0 && workflow.generation == wake.generation
+            {
                 let expected = self.advance(&mut workflow)?;
                 self.save(&workflow, Some(expected), None)?;
             }
@@ -645,7 +657,7 @@ fn inline(name: &str, value: serde_json::Value) -> Result<InputReference, Runtim
 }
 
 fn check_limit(maximum: u16) -> Result<(), RuntimeError> {
-    if !(1..=200).contains(&maximum) {
+    if !(1..=SCHEDULING_ROWS).contains(&maximum) {
         return Err(invalid("task tick bound must be 1..=200"));
     }
     Ok(())

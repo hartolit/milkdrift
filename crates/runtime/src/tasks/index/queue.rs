@@ -36,26 +36,15 @@ enum Candidate {
 }
 
 impl Work {
-    fn candidate(&self) -> Option<Candidate> {
+    fn ready(&self) -> bool {
         match &self.stage {
             Stage::Frozen {
                 state: TaskState::Queued,
                 stop_requested: false,
                 ..
-            } => Some(Candidate::Ready),
-            Stage::Frozen { .. } => None,
-            Stage::Queued {
-                readiness,
-                reason_digest,
-                ..
-            } => match readiness.reason() {
-                None => Some(Candidate::Ready),
-                Some(reason) => {
-                    // Visit a blocked task once to publish the current explanation.
-                    (reason_digest.as_ref() != Some(&reason_hash(&reason)))
-                        .then_some(Candidate::Explain)
-                }
-            },
+            } => true,
+            Stage::Frozen { .. } => false,
+            Stage::Queued { readiness, .. } => readiness.ready(),
         }
     }
 
@@ -81,10 +70,10 @@ impl Work {
                     if before != after
             )
         });
-        let ready = self.candidate() == Some(Candidate::Ready);
+        let ready = self.ready();
         self.ready_since = if ready {
             prior
-                .filter(|old| old.candidate() == Some(Candidate::Ready))
+                .filter(|old| old.ready())
                 .map_or(Some(generation), |old| old.ready_since)
         } else {
             None
@@ -96,12 +85,38 @@ impl Work {
 }
 
 impl WorkIndex {
+    fn candidate(&self, work: &Work) -> Option<Candidate> {
+        if work.ready() {
+            return Some(Candidate::Ready);
+        }
+        let Stage::Queued {
+            readiness,
+            reason_digest,
+            ..
+        } = &work.stage
+        else {
+            return None;
+        };
+        // A settled source with an unread edge has already left the live
+        // map. Its page owns the next visit, even for an explanation.
+        if readiness.waiting_on().any(|id| !self.live.contains_key(id)) {
+            return None;
+        }
+        let reason = readiness.reason(|id| {
+            self.live.get(id).map(|work| match work.stage {
+                Stage::Queued { .. } => TaskState::Queued,
+                Stage::Frozen { state, .. } => state,
+            })
+        })?;
+        (reason_digest.as_ref() != Some(&reason_hash(&reason))).then_some(Candidate::Explain)
+    }
+
     pub(super) fn check_queue(&self, snapshot: &WorkflowSnapshot) -> Result<(), RuntimeError> {
         for work in self.live.values() {
             if work.ready_since.is_none() && work.busy.is_none() {
                 continue;
             }
-            let ready = work.candidate() == Some(Candidate::Ready);
+            let ready = work.ready();
             if snapshot.activity.wakes.is_none()
                 || work.ready_since.is_some_and(|generation| {
                     !ready || !(1..=snapshot.generation).contains(&generation)
@@ -126,9 +141,9 @@ impl WorkIndex {
     ) {
         for work in self.live.values_mut() {
             if let Stage::Queued { readiness, .. } = &mut work.stage {
-                let ready = readiness.reason().is_none();
+                let ready = readiness.ready();
                 readiness.rebind(inputs);
-                if readiness.reason().is_some() {
+                if !readiness.ready() {
                     work.ready_since = None;
                     work.busy = None;
                 } else if !ready {
@@ -150,7 +165,7 @@ impl WorkIndex {
                 if work.busy.is_some_and(|busy| busy.retry() > through) {
                     return None;
                 }
-                Some((work.candidate()?, work.ready_since, id))
+                Some((self.candidate(work)?, work.ready_since, id))
             })
             .collect();
         candidates.sort_unstable();
@@ -165,10 +180,13 @@ impl WorkIndex {
         if record.held() || active >= record.concurrency() {
             return None;
         }
+        if self.fanout.is_some() {
+            return Some(record.updated_at);
+        }
         self.live
             .values()
             .filter_map(|work| {
-                work.candidate()?;
+                self.candidate(work)?;
                 Some(work.busy.map_or(record.updated_at, Contention::retry))
             })
             .min()

@@ -151,14 +151,16 @@ mod tests {
     fn index(
         reader: &dyn WorkflowReader,
         snapshot: WorkflowSnapshot,
-    ) -> Result<Option<serde_json::Value>, PersistenceError> {
-        assert!(snapshot.work_index.is_none());
+    ) -> Result<milkdrift_persistence::WorkflowIndexUpgrade, PersistenceError> {
         let page = reader.workflow_tasks(&snapshot.workflow, snapshot.generation, None, 1)?;
         let task = page
             .items
             .first()
             .ok_or_else(|| error::corruption("missing staged task"))?;
-        Ok(Some(serde_json::json!({"ready":[task.0]})))
+        Ok(crate::task::conversion::tests::projected(
+            &snapshot,
+            Some(serde_json::json!({"ready":[task.0]})),
+        ))
     }
 
     fn seed(root: &Path) -> TestResult<(LegacyWorkflowSnapshot, WorkflowCommandReceipt)> {

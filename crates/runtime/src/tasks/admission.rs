@@ -396,15 +396,19 @@ impl TaskRuntime {
                 ));
             }
         }
-        let reserved_action = match batch.changes.as_slice() {
-            [TaskChange::Stop { task }]
-                if key == format!("stop:{workflow}:{task}")
-                    && record
-                        .tasks
-                        .get(task)
-                        .is_some_and(|task| !task.stop_requested && !task.state.is_settled()) =>
+        // The actor chooses a replay key. Only the first standalone control
+        // for its target may draw on that target's reserved receipt.
+        let reserved_action = match (model_source, batch.changes.as_slice()) {
+            (None, [TaskChange::Stop { task }])
+                if record
+                    .tasks
+                    .get(task)
+                    .is_some_and(|task| !task.stop_requested && !task.state.is_settled()) =>
             {
-                Some(key.to_owned())
+                Some(format!("stop:{workflow}:{task}"))
+            }
+            (None, [TaskChange::DismissAdmission { task }]) => {
+                Some(format!("dismiss:{workflow}:{task}"))
             }
             _ => None,
         };
