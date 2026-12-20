@@ -209,6 +209,7 @@ fn grant(config: &ActorBindingConfig, actor: &ActorRef) -> Result<AuthorityGrant
         AuthorityPresetConfig::Advisor => AuthorityPreset::Advisor,
         AuthorityPresetConfig::Supervisor => AuthorityPreset::Supervisor,
         AuthorityPresetConfig::Controller => AuthorityPreset::Controller,
+        AuthorityPresetConfig::WorkflowRenewer => AuthorityPreset::WorkflowRenewer,
     };
     preset
         .template(

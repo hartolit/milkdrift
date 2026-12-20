@@ -77,8 +77,22 @@ impl Owner {
             RequestedResourceFacts::empty(),
             "task:session",
         )?;
-        let capabilities = self
-            .capabilities(session)?
+        // A renewer needs the daemon identity to reconnect, even without catalog access.
+        // Keep the full catalog checks for callers entitled to request authoring options.
+        let (capabilities, authoring, project_roots) = if session
+            .grant
+            .operations()
+            .contains(&AuthorityOperation::ListCapabilities)
+        {
+            (
+                self.capabilities(session)?,
+                self.task_authoring(session)?,
+                Self::task_project_roots(session),
+            )
+        } else {
+            (Vec::new(), Vec::new(), Vec::new())
+        };
+        let capabilities = capabilities
             .into_iter()
             .filter(|capability| capability.current && !capability.draining)
             .flat_map(|capability| {
@@ -96,8 +110,8 @@ impl Owner {
             .collect();
         let metadata = self.daemon_metadata(session)?;
         Ok(TaskSessionDto {
-            authoring: self.task_authoring(session)?,
-            project_roots: Self::task_project_roots(session),
+            authoring,
+            project_roots,
             input_limit_bytes: u32::try_from(milkdrift_blueprint::MAX_TASK_TEXT_BYTES)
                 .map_err(failure)?,
             task_output_limit_bytes: milkdrift_blueprint::MAX_TASK_OUTPUT_BYTES,

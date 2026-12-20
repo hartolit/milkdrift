@@ -10,6 +10,12 @@ scope. Read authorization is checked again against the current grant and clock, 
 recovery. A retained receipt is evidence of past acceptance, not permanent permission to disclose its
 contents.
 
+Use the separate `workflow_renewer` preset for a second actor who reviews
+the allowance of a particular workflow. This adds `RenewWorkflow` to
+the inspection and connection operations needed for that review. It grants
+no task editing, execution, cancellation, catalog or artifact access.
+Existing presets keep their original permissions and grant digests.
+
 `create_exact` and `edit_exact` bind acceptance to canonical public request bytes while passing typed
 definitions to runtime. Runtime owns alias allocation, immutable starts, prospective edits, output
 contracts, cumulative accounts and atomic persistence. Control never schedules capability work or

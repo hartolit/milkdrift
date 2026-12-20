@@ -41,8 +41,10 @@ pub enum AuthorityPresetConfig {
     Advisor,
     /// Prospective task edits and cancellation within granted scope.
     Supervisor,
-    /// Full local workflow control within configured host bounds.
+    /// Create, edit and execute workflows within configured host bounds.
     Controller,
+    /// Inspect and renew a workflow's allowance without permission to edit or execute tasks.
+    WorkflowRenewer,
 }
 
 /// One credential-reference to immutable actor/grant mapping.

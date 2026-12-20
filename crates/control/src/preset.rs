@@ -26,6 +26,8 @@ pub enum AuthorityPreset {
     Controller,
     /// Create and execute tasks under strict caller-supplied ceilings.
     Autonomous,
+    /// Inspect a workflow and renew its allowance independently of task editing and execution.
+    WorkflowRenewer,
 }
 
 impl AuthorityPreset {
@@ -61,7 +63,7 @@ impl AuthorityPreset {
             Inspect, InspectCapabilityHealth, InspectDaemonHealth, InspectOwnAuthority,
             InspectPeer, InspectProviderProfile, InspectRun, InvokeCapability, ListCapabilities,
             NegotiateControlProtocol, PublishArtifact, ReadArtifactContent, ReadArtifactMetadata,
-            ReadCapabilityOutput, ReadReadiness, RenameDaemon, StartRun,
+            ReadCapabilityOutput, ReadReadiness, RenameDaemon, RenewWorkflow, StartRun,
         };
         let reads = [
             Inspect,
@@ -125,6 +127,14 @@ impl AuthorityPreset {
                     PublishArtifact,
                 ])
                 .collect(),
+            Self::WorkflowRenewer => BTreeSet::from([
+                InspectRun,
+                NegotiateControlProtocol,
+                ReadReadiness,
+                InspectDaemonHealth,
+                InspectOwnAuthority,
+                RenewWorkflow,
+            ]),
         }
     }
 }

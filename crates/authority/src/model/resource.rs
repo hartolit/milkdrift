@@ -110,6 +110,8 @@ pub enum AuthorityOperation {
     DrainDaemon,
     /// Shut down the daemon owner.
     ShutdownDaemon,
+    /// Add a finite allowance to a workflow without resuming it or replacing its execution grant.
+    RenewWorkflow,
 }
 
 /// Workflow/run portion of an immutable grant.
