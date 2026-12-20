@@ -978,6 +978,75 @@ strict rustdoc and all 30 repository contracts passed. The API review compared
 default and all-feature consumers. The known Windows managed Linux warnings
 remained. This is focused evidence for 03. The full gate is due in 10.
 
+### Bounded selection across workflows
+
+On Windows one scheduling turn shared 200 selection rows and 516 MiB
+across snapshots, supplied values, joins, fan-out and planner context.
+A 256-source join used several turns and its neighbor still ran. A
+replacement input invalidated the interrupted read. Restart rebuilt the
+selection from the durable wake. Tests also covered a resource release
+during an ordinary read and an interrupted early retry with two busy
+workflows. The second case checks that finishing the read cannot grant
+another early retry.
+
+The adapter tests damaged a snapshot, a header, an input, a task,
+an immutable fact, an invocation proof and a native path claim without
+changing their lengths. With one byte missing the lookup yielded.
+With enough allowance the same lookup reported corruption. The byte
+charge covers encoded values and conservative restoration space. It
+does not measure process memory, physical disk reads or work outside
+selection.
+
+The combined run passed 607 package tests and documentation examples,
+105 daemon tests and 12 connected fixture tests. It excluded manual peer
+longevity. All 43 Chromium cases passed on a new fixture. Formatting, workspace checking, focused strict Clippy, strict
+rustdoc and 30 repository contracts passed. The two API inventories
+showed the shared budget and read outcomes, four required storage
+methods and their redb implementations. The existing managed Linux
+warnings on Windows remain.
+
+### Active work during growth
+
+On Windows, revision `2dd05caa` ran `connected-tasks baseline --active`
+with the release daemon and redb on a Core i9-13905H using Rust 1.95.0
+for x86_64-pc-windows-msvc. The controlled model received 501 input bytes
+and returned a 450-byte answer for each timing probe. The first request
+supplied the prior text. Later requests selected the preceding publication.
+The [driver](../../tools/evidence/src/bin/connected-tasks/growth/active.rs)
+kept raw samples in the private `target/revival-03/active-release1/active.json`.
+
+Each group after creation measures the four additions ending at that
+count. Median and maximum use the daemon's millisecond timestamps from
+admission to start. Recovery includes process launch and the readiness
+poll. The inventory reads ran separately with the daemon stopped.
+
+| Admissions | Samples | Median / maximum ms | Recovery ms | Work index bytes | History bytes | Receipts | Receipt bytes | redb file bytes |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 14 / 14 | 541 | 148 | 26,126 | 2 | 7,362 | 3,686,400 |
+| 5 | 4 | 16 / 21 | 533 | 148 | 101,737 | 7 | 23,447 | 4,210,688 |
+| 257 | 4 | 16 / 17 | 536 | 233 | 719,239 | 35 | 670,427 | 5,533,696 |
+| 481 | 4 | 4 / 5 | 513 | 233 | 1,213,760 | 57 | 1,244,344 | 10,530,816 |
+| 4,096 | 4 | 4 / 4 | 511 | 234 | 7,869,732 | 291 | 10,336,806 | 40,513,536 |
+| 8,192 | 4 | 4 / 5 | 510 | 234 | 15,401,205 | 557 | 20,639,804 | 80,490,496 |
+
+A waiting consumer pinned a previous answer through withdrawals and
+restart at 253, 477, 4,092 and 8,188 admissions. Each time it occupied
+1,140 bytes of task JSON and held one 2 MiB output reservation. The
+workflow generation stayed fixed during four client-idle gaps of at
+least two seconds. The input waits are outside the latency samples.
+
+The run ended with 8,162 withdrawals, 26 controlled model calls and four
+process entries. The original process and first correction failed.
+Adopting the failed correction left no receipt. Two successful processes
+overlapped for 5,076 ms. Total charged time matched the sum of all
+entered intervals at 14,045 ms. Refusals at 4,096 and 6,144 preceded
+independent renewals. The final refusal at 8,192 preserved original
+replay and a changed request conflicted.
+
+These small samples describe this run only. The observations precede
+rolling collection and do not measure internal idle wakeups or bytes
+read and rewritten by each transition.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.
