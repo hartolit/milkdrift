@@ -287,10 +287,27 @@ fn check_accounts(
     let totals: Accounting = json::decode(global.value(), "task accounting")?;
     let workflows = read.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
     let has_inputs = source != Some(ConversionSource::AddressedTasks);
-    let releases = matches!(source, None | Some(ConversionSource::WithSettlements));
+    let decisions = matches!(source, None | Some(ConversionSource::WithDecisions));
+    let releases = decisions || source == Some(ConversionSource::WithSettlements);
     let indexed = releases || source == Some(ConversionSource::WithWorkIndex);
-    if source.is_none() {
+    if decisions {
         super::decisions::check_owners(read)?;
+    }
+    if source.is_none() {
+        for definition in [
+            crate::schema::TASK_REFERENCES,
+            crate::schema::TASK_INPUT_PINS,
+        ] {
+            for item in read
+                .open_table(definition)
+                .map_err(error::redb)?
+                .iter()
+                .map_err(error::redb)?
+            {
+                let (key, _) = item.map_err(error::redb)?;
+                super::decisions::check_owner(read, key.value())?;
+            }
+        }
     }
     let (input_count, mut history) = if has_inputs {
         with_inputs::inventory(read)?
@@ -323,8 +340,13 @@ fn check_accounts(
         if releases {
             history = add(history, super::settlements::check(read, &saved)?)?;
         }
-        if source.is_none() {
+        if decisions {
             history = add(history, super::decisions::check(read, &saved)?)?;
+        }
+        if source.is_none() {
+            history = add(history, super::references::check(read, &saved)?)?;
+            history = add(history, super::inputs::pins::check(read, &saved.workflow)?)?;
+            reserved = add(reserved, rows::reserve::inventory(read, &saved)?)?;
         }
         outputs = add(outputs, capacity::remaining_output_in(&usage, &saved)?)?;
         history = add(history, add(value.value().len() as u64, saved.task_bytes)?)?;

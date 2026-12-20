@@ -325,16 +325,14 @@ impl TaskRuntime {
             }
         };
         if model_source.is_none()
-            && let Some((snapshot, input_bindings)) = self.prepare_rebinding(workflow, &batch)?
+            && let Some(mut change) = self.prepare_rebinding(workflow, &batch)?
         {
-            let command = acceptance(snapshot.generation, None, &BTreeMap::new());
-            return receipt(self.commit(milkdrift_persistence::WorkflowCommit {
-                expected_generation: Some(batch.expected_generation),
-                command: Some(command),
-                snapshot,
-                input_bindings,
-                task_rows: BTreeMap::new(),
-            })?);
+            change.command = Some(acceptance(
+                change.snapshot.generation,
+                None,
+                &BTreeMap::new(),
+            ));
+            return receipt(self.commit(change)?);
         }
         // Single controls need the named source, if any, plus every open
         // clock. New tasks can also use earlier producers as long as no
@@ -375,10 +373,10 @@ impl TaskRuntime {
                 || batch.expected_generation < record.decision_generation
                 || !control_only && batch.expected_generation != record.generation
             {
-                return Err(RuntimeError::InvalidTransition(format!(
-                    "stale workflow generation: expected {}, actual {}",
-                    batch.expected_generation, record.generation
-                )));
+                return Err(stale_generation(
+                    batch.expected_generation,
+                    record.generation,
+                ));
             }
         }
         if batch.changes.is_empty() || batch.changes.len() > MAX_TASK_BATCH_ACTIONS {
@@ -639,6 +637,12 @@ pub(super) fn validate_graph(
         task.definition.validate_supplied_inputs(&record.inputs)?;
     }
     Ok(())
+}
+
+fn stale_generation(expected: u64, actual: u64) -> RuntimeError {
+    RuntimeError::InvalidTransition(format!(
+        "stale workflow generation: expected {expected}, actual {actual}"
+    ))
 }
 
 fn bind_input(

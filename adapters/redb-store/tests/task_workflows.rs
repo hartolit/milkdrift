@@ -7,10 +7,15 @@ use milkdrift_persistence::{
 };
 use milkdrift_redb_store::{RedbStore, RedbStoreConfig};
 
+#[path = "task_workflows/accounting.rs"]
+mod accounting;
+use accounting::{check_charges, failures};
 #[path = "task_workflows/decisions.rs"]
 mod decisions;
 #[path = "task_workflows/facts.rs"]
 mod facts;
+#[path = "task_workflows/references.rs"]
+mod references;
 #[path = "task_workflows/settlements.rs"]
 mod settlements;
 
@@ -327,7 +332,7 @@ fn old_schema_refusal_preserves_database_bytes_and_modification_time()
         Err(PersistenceError::UnsupportedVersion {
             document: "storage",
             found: 17,
-            supported: 30
+            supported: 31
         })
     ));
     assert_eq!(std::fs::read(&path)?, before);

@@ -31,7 +31,12 @@ return the saved result before stale-generation or capacity checks; changed byte
 error may arrive after commit. Read the receipt or redeliver the exact request to discover acceptance;
 an error alone does not establish rollback or prove that an external action did not occur.
 
-Each accepted task reserves its remaining document growth, output allowance and mandatory stop
+Use `workflow_dependents` to find tasks referring to a producer, a supplied name
+or an artifact. `workflow_deadlines` orders leases and settlements separately.
+Both require the observed generation. Retain the last time and identity together
+when continuing a time query, because several tasks can settle at once.
+
+Each accepted task reserves its remaining document and index growth, output allowance and mandatory stop
 receipt. A server-issued stop identity can consume its reserved slot once. Other submissions cannot
 spend that slot, and arbitrary keys do not create additional emergency capacity. History and accepted
 keys are never evicted to admit new work. The storage usage query exposes the same counters used by

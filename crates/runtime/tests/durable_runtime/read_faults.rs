@@ -4,9 +4,10 @@ use super::{StoredTaskRuntime, TaskRecord, TestResult, start_runtime, task_store
 use milkdrift_authority::AuthorityEvaluator;
 use milkdrift_blueprint::{TaskId, TaskInputValue, WorkflowId};
 use milkdrift_persistence::{
-    PersistenceError, StoredTaskPage, WorkflowAdmissionSelection, WorkflowCommandReceipt,
-    WorkflowCommit, WorkflowCommitOutcome, WorkflowHeader, WorkflowHeaders, WorkflowPage,
-    WorkflowReader, WorkflowSettlement, WorkflowSnapshot, WorkflowStorageUsage, WorkflowStore,
+    PersistenceError, StoredTaskPage, TimestampMillis, WorkflowAdmissionSelection,
+    WorkflowCommandReceipt, WorkflowCommit, WorkflowCommitOutcome, WorkflowDeadline,
+    WorkflowDependency, WorkflowHeader, WorkflowHeaders, WorkflowPage, WorkflowReader,
+    WorkflowSettlement, WorkflowSnapshot, WorkflowStorageUsage, WorkflowStore,
 };
 use milkdrift_redb_store::RedbStore;
 use milkdrift_runtime::ManualClock;
@@ -41,6 +42,7 @@ pub(super) struct ReadFaults {
     document: Mutex<Option<Value>>,
     decisions: Mutex<Option<BTreeMap<TaskId, Value>>>,
     decision_reads: Mutex<Vec<Vec<TaskId>>>,
+    dependents: Mutex<Option<Vec<TaskId>>>,
     settlement_page: Mutex<Option<Vec<WorkflowSettlement>>>,
     reads: Mutex<BTreeMap<TaskId, usize>>,
     input_reads: AtomicUsize,
@@ -55,6 +57,7 @@ impl ReadFaults {
             document: Mutex::default(),
             decisions: Mutex::default(),
             decision_reads: Mutex::default(),
+            dependents: Mutex::default(),
             settlement_page: Mutex::default(),
             reads: Mutex::default(),
             input_reads: AtomicUsize::default(),
@@ -74,6 +77,14 @@ impl ReadFaults {
 
     pub(super) fn clear(&self) -> TestResult {
         *self.fault.lock().map_err(|_| "read fault poisoned")? = None;
+        Ok(())
+    }
+
+    pub(super) fn next_dependents(&self, rows: Vec<TaskId>) -> TestResult {
+        *self
+            .dependents
+            .lock()
+            .map_err(|_| "dependency fault poisoned")? = Some(rows);
         Ok(())
     }
 
@@ -215,6 +226,36 @@ impl WorkflowReader for ReadFaults {
 }
 
 impl WorkflowStore for ReadFaults {
+    fn workflow_dependents(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        target: WorkflowDependency<'_>,
+        after: Option<&TaskId>,
+        limit: u16,
+    ) -> Result<Vec<TaskId>, PersistenceError> {
+        let saved = self
+            .store
+            .workflow_dependents(workflow, generation, target, after, limit)?;
+        let mut fault = self
+            .dependents
+            .lock()
+            .map_err(|_| PersistenceError::Corruption("dependency fault poisoned".into()))?;
+        Ok(fault.take().unwrap_or(saved))
+    }
+
+    fn workflow_deadlines(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        selection: WorkflowDeadline,
+        after: Option<&(TimestampMillis, TaskId)>,
+        limit: u16,
+    ) -> Result<Vec<(TimestampMillis, TaskId)>, PersistenceError> {
+        self.store
+            .workflow_deadlines(workflow, generation, selection, after, limit)
+    }
+
     fn workflow_settlements(
         &self,
         workflow: &WorkflowId,

@@ -3,8 +3,9 @@
 use milkdrift_blueprint::{TaskId, TaskInputValue, WorkflowId};
 use milkdrift_persistence::{
     MAX_WORKFLOW_DOCUMENT_BYTES, MAX_WORKFLOW_REQUEST_BYTES, PersistenceError, StoredTaskPage,
-    WorkflowAdmissionSelection, WorkflowCommandReceipt, WorkflowCommit, WorkflowCommitOutcome,
-    WorkflowPage, WorkflowReader, WorkflowSettlement, WorkflowSnapshot, WorkflowStore,
+    TimestampMillis, WorkflowAdmissionSelection, WorkflowCommandReceipt, WorkflowCommit,
+    WorkflowCommitOutcome, WorkflowDeadline, WorkflowDependency, WorkflowPage, WorkflowReader,
+    WorkflowSettlement, WorkflowSnapshot, WorkflowStore,
 };
 use redb::{ReadableTable, ReadableTableMetadata};
 use serde::{Deserialize, Serialize};
@@ -32,6 +33,7 @@ mod headers;
 mod inputs;
 pub(crate) mod legacy;
 mod proofs;
+mod references;
 mod rows;
 mod settlements;
 pub(crate) use capacity::validate_output_usage;
@@ -55,7 +57,7 @@ struct Accounting {
     pending_artifact_bytes: u64,
 }
 
-pub(crate) fn validate_decision_owner(
+pub(crate) fn validate_index_owner(
     read: &redb::ReadTransaction,
     key: &str,
 ) -> Result<(), PersistenceError> {
@@ -167,6 +169,42 @@ impl WorkflowReader for TaskRead {
 }
 
 impl WorkflowStore for RedbStore {
+    fn workflow_dependents(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        target: WorkflowDependency<'_>,
+        after: Option<&TaskId>,
+        limit: u16,
+    ) -> Result<Vec<TaskId>, PersistenceError> {
+        references::dependents(
+            &self.database().begin_read().map_err(error::redb)?,
+            workflow,
+            generation,
+            target,
+            after,
+            limit,
+        )
+    }
+
+    fn workflow_deadlines(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        selection: WorkflowDeadline,
+        after: Option<&(TimestampMillis, TaskId)>,
+        limit: u16,
+    ) -> Result<Vec<(TimestampMillis, TaskId)>, PersistenceError> {
+        references::deadlines(
+            &self.database().begin_read().map_err(error::redb)?,
+            workflow,
+            generation,
+            selection,
+            after,
+            limit,
+        )
+    }
+
     fn workflow_settlements(
         &self,
         workflow: &WorkflowId,
@@ -427,7 +465,9 @@ impl WorkflowStore for RedbStore {
             }),
         )?;
         let mut pending = settlements::Pending::begin(&write, old.as_ref(), &commit.snapshot)?;
-        rows::commit(
+        let references =
+            references::apply(&write, old.as_ref(), &commit.snapshot, &commit.task_rows)?;
+        let slots = rows::commit(
             &write,
             old.as_ref(),
             &mut commit.snapshot,
@@ -479,6 +519,7 @@ impl WorkflowStore for RedbStore {
             old.as_ref().map_or(0, |snapshot| snapshot.task_bytes),
             commit.snapshot.task_bytes,
         )?;
+        accounting.history_bytes = references.charge(accounting.history_bytes)?;
         accounting.input_count = add(accounting.input_count, input_count)?;
         accounting.history_bytes =
             add(accounting.history_bytes, add(input_bytes, decision_bytes)?)?;
@@ -500,6 +541,7 @@ impl WorkflowStore for RedbStore {
             old.as_ref().map_or(0, |old| old.reserved_bytes),
             commit.snapshot.reserved_bytes,
         )?;
+        accounting.reserved_bytes = slots.apply(accounting.reserved_bytes)?;
         accounting.reserved_receipts = replace(
             accounting.reserved_receipts,
             old.as_ref()
@@ -700,6 +742,8 @@ pub(crate) fn validate_snapshot_row(
     let snapshot = current_snapshot(bytes)?;
     settlements::check(read, &snapshot)?;
     decisions::check(read, &snapshot)?;
+    references::check(read, &snapshot)?;
+    inputs::pins::check(read, &snapshot.workflow)?;
     validate_snapshot(read, key, snapshot)
 }
 

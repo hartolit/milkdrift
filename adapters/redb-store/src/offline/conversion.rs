@@ -84,6 +84,8 @@ impl LegacyCopy {
     /// those records, including any acknowledgments. Earlier formats need
     /// a conservative release retry for each terminal dispatch.
     /// Separate closed admissions and retain only observed decisions at cutover.
+    /// Physical 30 already has these records. Preserve the sequence and links
+    /// and build references from the original tasks and supplied values.
     /// Runtime builds the work index from the staged rows. An index returned by
     /// either earlier projection must match this independent read.
     /// Once the copy reopens, `verify_workflow` must check each snapshot against
@@ -151,7 +153,8 @@ impl LegacyCopy {
             }
             ConversionSource::WithFacts
             | ConversionSource::WithWorkIndex
-            | ConversionSource::WithSettlements => {
+            | ConversionSource::WithSettlements
+            | ConversionSource::WithDecisions => {
                 crate::task::addressed::with_facts(source, copy.format)?
             }
         };

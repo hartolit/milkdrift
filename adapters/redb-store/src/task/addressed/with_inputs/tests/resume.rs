@@ -246,3 +246,8 @@ fn physical_28_rechecks_the_existing_index_and_resumes_release_backfill() -> Tes
 fn physical_29_preserves_settlements_and_resumes_decision_backfill() -> TestResult {
     resume_after_each_commit(29)
 }
+
+#[test]
+fn physical_30_keeps_the_decision_chain_and_resumes_reference_indexing() -> TestResult {
+    resume_after_each_commit(30)
+}

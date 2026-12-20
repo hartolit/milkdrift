@@ -79,12 +79,22 @@ pub(super) fn scan(context: &mut ScanContext<'_, '_>) -> Result<(), PersistenceE
             crate::schema::TASK_ADMISSIONS,
             "task_admissions",
         ),
+        (
+            super::phase::TASK_REFERENCES,
+            crate::schema::TASK_REFERENCES,
+            "task_references",
+        ),
+        (
+            super::phase::TASK_INPUT_PINS,
+            crate::schema::TASK_INPUT_PINS,
+            "task_input_pins",
+        ),
     ] {
         context.string_bytes(
             phase,
             &read.open_table(table).map_err(error::redb)?,
             component,
-            |key, _| crate::task::validate_decision_owner(read, key),
+            |key, _| crate::task::validate_index_owner(read, key),
         )?;
     }
     for (phase, table, component) in [

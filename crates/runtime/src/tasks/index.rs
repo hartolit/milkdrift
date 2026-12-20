@@ -37,6 +37,12 @@ impl Baseline {
     pub(super) fn assessable(&self, id: &TaskId) -> bool {
         self.index.pending.contains(id)
     }
+
+    // The first input edit loads only open attempts for the policy check.
+    // Every queued definition remains in the baseline for this one commit.
+    pub(super) fn rebind_inputs(&mut self, inputs: &BTreeMap<String, TaskInputValue>) {
+        self.index.rebind_inputs(inputs);
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -118,6 +124,14 @@ impl WorkIndex {
         self.live
             .iter()
             .filter_map(|(id, work)| matches!(work.stage, Stage::Frozen { .. }).then_some(id))
+    }
+
+    fn rebind_inputs(&mut self, inputs: &BTreeMap<String, TaskInputValue>) {
+        for work in self.live.values_mut() {
+            if let Stage::Queued { readiness, .. } = &mut work.stage {
+                readiness.rebind(inputs);
+            }
+        }
     }
 
     pub(super) fn candidates(&self, round: usize, maximum: usize) -> Vec<TaskId> {
@@ -340,11 +354,7 @@ pub(super) fn rebind(
     next_decision: u64,
 ) -> Result<(), RuntimeError> {
     let mut index = WorkIndex::at_decision(snapshot, previous_decision)?;
-    for work in index.live.values_mut() {
-        if let Stage::Queued { readiness, .. } = &mut work.stage {
-            readiness.rebind(inputs);
-        }
-    }
+    index.rebind_inputs(inputs);
     snapshot.work_index = Some(index.encode(&snapshot.workflow, next_decision)?);
     Ok(())
 }

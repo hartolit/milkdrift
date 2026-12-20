@@ -122,7 +122,7 @@ impl TaskRuntime {
         .ok_or_else(|| RuntimeError::InvalidCommand("workflow does not exist".into()))
     }
 
-    fn select_one(
+    pub(super) fn select_one(
         &self,
         snapshot: &WorkflowSnapshot,
         rows: &mut WorkflowTasks,

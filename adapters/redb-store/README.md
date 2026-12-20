@@ -59,6 +59,20 @@ in workflow metadata and links each closed decision to its source and any tasks
 it created. Integrity checks the sequence against the current controls, the links
 and the exact receipts. Conversion records only what the old owner retained.
 
+The [reference index](src/task/references.rs) pairs each current source with
+its consumers, including satisfied dependencies and optional inputs. The ordered
+links also identify lease and settlement times. A workflow marker guards even
+an empty range. Input history separately retains a link per uploaded artifact
+and binding position. Physical 30 already has the decision sequence. Conversion
+checks and preserves it before building the new links.
+
+Space for future references comes from the same history allowance. Each
+unsettled task protects 2 KiB per possible input capture, named publication,
+terminal output and time entry. Freezing releases input credits. Publishing
+uses a named credit. Terminal evidence releases remaining publication credits.
+An uncertain result keeps its time credit until settlement. The actual links
+are charged by key and value size.
+
 Lookup and replay verify that the receipt belongs to the requested actor and key.
 They read its workflow header in the same transaction. An earlier acceptance remains
 valid after later changes. A missing workflow or a receipt ahead of its generation

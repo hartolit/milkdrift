@@ -16,6 +16,8 @@ use redb::{ReadTransaction, ReadableTable, ReadableTableMetadata, WriteTransacti
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub(super) mod pins;
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Row {
@@ -216,6 +218,13 @@ fn append(
         }
         if let Some(prior) = previous {
             value(&table, &snapshot.workflow, prior, &binding.name)?;
+        }
+        // Conversion builds all links together after staging the input rows.
+        if !position.cutover {
+            added = add(
+                added,
+                pins::insert(write, &snapshot.workflow, position, &binding.value)?,
+            )?;
         }
         let address = key(&snapshot.workflow, position);
         let bytes = json::encode(

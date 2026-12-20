@@ -66,10 +66,12 @@ use the last binding. A deferred start still uses its own frozen bytes after res
 An ordinary replacement batch can reuse the accepted task checks when each final
 value fits the previous escaped byte count for that name. Runtime reads the current
 metadata and input values at one generation and keeps the accepted reservations,
-start proofs and activity. A new name, growth in any one name, a model-authored
-input change or a mixed batch requires the complete task set. So does the first replacement
-when the only known inputs came from offline conversion. A historical pause may
-still need a separate policy hold.
+start proofs and activity. For a new name or a larger final value,
+runtime pages through all affected consumers. It checks each definition once
+with the final values, including optional and repeated slots. If there are no
+prior accepted bindings, runtime also checks open clocks. A historical pause may
+still need a separate policy hold. Model-authored input edits and mixed batches
+still use the complete task set.
 Resume names the accepted pause generation.
 Continue checks a separate policy or model hold. Singleton controls tolerate intervening
 progress but still refuse a superseded decision.

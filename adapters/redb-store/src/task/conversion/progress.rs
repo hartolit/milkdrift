@@ -216,7 +216,6 @@ impl Checkpoint<Accounting> {
             }
         }
         if phase == Phase::Index {
-            crate::task::decisions::check_backfill(read, &snapshot)?;
             let version = read
                 .open_table(crate::schema::METADATA)
                 .map_err(error::redb)?
@@ -224,6 +223,13 @@ impl Checkpoint<Accounting> {
                 .map_err(error::redb)?
                 .ok_or_else(invalid)?
                 .value();
+            crate::task::references::check(read, &snapshot)?;
+            crate::task::inputs::pins::check(read, &snapshot.workflow)?;
+            if version < 30 {
+                crate::task::decisions::check_backfill(read, &snapshot)?;
+            } else {
+                crate::task::decisions::check(read, &snapshot)?;
+            }
             if version < 29 {
                 crate::task::settlements::check_backfill(read, &snapshot)?;
             } else {

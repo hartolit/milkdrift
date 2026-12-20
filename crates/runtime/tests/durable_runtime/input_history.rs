@@ -1,4 +1,7 @@
 //! Supplied values at acceptance, at a frozen start and at offline cutover.
+#[path = "input_history/consumers.rs"]
+mod consumers;
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, atomic::AtomicBool};
 
@@ -48,7 +51,7 @@ fn text(value: &str) -> TaskInputValue {
 }
 
 #[test]
-fn non_growing_bindings_preserve_a_paused_start_without_reading_task_history() -> TestResult {
+fn input_only_edits_preserve_a_paused_start_without_reading_unrelated_history() -> TestResult {
     let root = tempfile::tempdir()?;
     let clock = Arc::new(ManualClock::new(1000));
     let (runtime, executor, control, store) = runtime_and_store(
@@ -110,27 +113,18 @@ fn non_growing_bindings_preserve_a_paused_start_without_reading_task_history() -
             },
         )
     };
-    for (key, changes) in [
-        ("growth", vec![bind("manifest", text("1234567"))]),
-        ("new", vec![bind("new", text(""))]),
-        (
+    assert!(matches!(
+        edit(
             "mixed",
-            vec![bind("manifest", text("x")), TaskChange::Finish],
+            vec![bind("manifest", text("x")), TaskChange::Finish]
         ),
-    ] {
-        assert!(
-            matches!(
-                edit(key, changes),
-                Err(ControlError::Runtime(RuntimeError::Json(_)))
-            ),
-            "{key}"
-        );
-        assert!(
-            store
-                .workflow_receipt(actor.actor().as_str(), key)?
-                .is_none()
-        );
-    }
+        Err(ControlError::Runtime(RuntimeError::Json(_)))
+    ));
+    assert!(
+        store
+            .workflow_receipt(actor.actor().as_str(), "mixed")?
+            .is_none()
+    );
     assert_eq!(store.workflow_storage_usage()?, before);
 
     // One escaped NUL and six plain characters use the same rendered space.
@@ -187,10 +181,31 @@ fn non_growing_bindings_preserve_a_paused_start_without_reading_task_history() -
     let window = runtime
         .task_window(&id, TaskSelection::One(&started))?
         .ok_or("missing start")?;
-    assert_eq!(window.pause.map(|p| p.generation), Some(pause.generation));
+    assert_eq!(
+        window.pause.as_ref().map(|p| p.generation),
+        Some(pause.generation)
+    );
     assert_eq!(window.tasks.get(&started), record.tasks.get(&started));
     assert_eq!(window.inputs.get("manifest"), Some(&file));
     assert_eq!(window.inputs.get("notes"), Some(&text("ok")));
+    // Neither the new name nor the growing value can affect a frozen start.
+    // The damaged neighbor has no slots and does not participate in this edit.
+    control.edit(
+        &actor,
+        "growth",
+        &id,
+        TaskBatch {
+            expected_generation: accepted.generation,
+            changes: vec![bind("manifest", text("1234567")), bind("new", text(""))],
+        },
+    )?;
+    let updated = runtime
+        .task_window(&id, TaskSelection::One(&started))?
+        .ok_or("missing start")?;
+    assert_eq!(updated.pause, window.pause);
+    assert_eq!(updated.tasks, window.tasks);
+    assert_eq!(updated.inputs.get("manifest"), Some(&text("1234567")));
+    assert_eq!(updated.inputs.get("new"), Some(&text("")));
     assert_eq!(executor.entry_count(), 0);
     Ok(())
 }

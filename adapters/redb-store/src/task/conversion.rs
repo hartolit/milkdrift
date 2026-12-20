@@ -211,6 +211,16 @@ pub(crate) fn finish(
     index_workflows(db, config, &mut totals, workflows, &source, index)?;
     let write = db.begin_write().map_err(error::redb)?;
     // Empty stores also need the destination tables.
+    drop(
+        write
+            .open_table(schema::TASK_REFERENCES)
+            .map_err(error::redb)?,
+    );
+    drop(
+        write
+            .open_table(schema::TASK_INPUT_PINS)
+            .map_err(error::redb)?,
+    );
     drop(write.open_table(TASK_ROWS).map_err(error::redb)?);
     drop(write.open_table(schema::TASK_FACTS).map_err(error::redb)?);
     drop(
@@ -339,7 +349,7 @@ fn index_workflows(
             .get(key.value())
             .map_err(error::redb)?
             .ok_or_else(|| error::corruption("workflow not present in the source generation"))?;
-        if matches!(version, 27..=29) && original.value() != accepted.value() {
+        if matches!(version, 27..=30) && original.value() != accepted.value() {
             return Err(error::corruption(
                 "untouched workflow changed before indexing",
             ));
@@ -354,7 +364,11 @@ fn index_workflows(
             ));
         }
         let write = db.begin_write().map_err(error::redb)?;
-        let decisions = super::decisions::backfill(&write, &mut snapshot)?;
+        let decisions = if version < 30 {
+            super::decisions::backfill(&write, &mut snapshot)?
+        } else {
+            0
+        };
         rows::require_size(&snapshot)?;
         let bytes = json::encode(&snapshot, "task workflow")?;
         totals.history_bytes = replace(
@@ -363,6 +377,18 @@ fn index_workflows(
             bytes.len() as u64,
         )?;
         totals.history_bytes = add(totals.history_bytes, decisions)?;
+        totals.history_bytes = add(
+            totals.history_bytes,
+            super::references::backfill(&write, &reader.0, &snapshot)?,
+        )?;
+        totals.history_bytes = add(
+            totals.history_bytes,
+            super::inputs::pins::backfill(&write, &reader.0, &snapshot.workflow)?,
+        )?;
+        totals.reserved_bytes = add(
+            totals.reserved_bytes,
+            rows::reserve::inventory(&reader.0, &snapshot)?,
+        )?;
         if version < 29 {
             // Earlier owners never acknowledged executor releases. A newer
             // source must keep its exact set, including prior acknowledgments.
@@ -493,6 +519,8 @@ fn digest_tables(
         schema::TASK_SETTLEMENTS,
         schema::TASK_ADMISSIONS,
         schema::TASK_DECISIONS,
+        schema::TASK_REFERENCES,
+        schema::TASK_INPUT_PINS,
     ] {
         hash.update(b"table");
         schema::frame(&mut hash, table.name().as_bytes());

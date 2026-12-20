@@ -73,6 +73,16 @@ checks historical rows in disposable stores only.
 to one supplied slot in the blueprint's escaped input budget. Runtime compares
 these counts per name before reusing a previously accepted size check.
 
+Implement both guarded `WorkflowStore` reads for physical 31.
+`workflow_dependents` returns the tasks referring to a `WorkflowDependency`.
+A supplied name still has consumers when its value is absent. A frozen start
+keeps its own artifact links. `workflow_deadlines` lists lease or settlement
+times selected by `WorkflowDeadline`. Both reads take a limit from 1 to 200
+and an exclusive cursor. Use the last returned task ID for dependencies or
+the complete time and task ID pair for deadlines. An empty page proves
+exhaustion. Discard the selection on generation conflict. A lease does not
+prove that an effect ended.
+
 The store must keep the `WorkflowSettlement` for each newly settled frozen
 dispatch until cleanup succeeds. Page outstanding releases through
 `workflow_settlements` at one generation, starting after the last task returned.
@@ -127,7 +137,7 @@ starts a worker or grants a workflow permission.
 `WorkflowRecord::project_legacy` for inline tasks and `WorkflowRecord::project_addressed`
 for physical 25. Both receive the complete inventory of one workflow
 so they can identify planners whose replies require individual review, even before a
-reply exists. Physical 26 through 29 keep their previously recorded bindings and review
+reply exists. Physical 26 through 30 keep their previously recorded bindings and review
 flags without calling either historical projector. Supply
 `WorkflowRecord::project_work_index` and then `WorkflowRecord::verify_import`
 for every source format.

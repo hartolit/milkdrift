@@ -80,8 +80,10 @@ workflow metadata. The canvas reads one page at a time. Each search can fetch up
 Control checks just the referenced producers and correction inputs before an edit.
 Selecting a proposal reads the workflow metadata and candidate sources. Ordinary
 input replacements can skip the task rows when each final value fits its previous
-escaped byte count and the workflow has a current input acceptance. New names,
-larger values, changes to existing definitions and mixed batches still require the
+escaped byte count and the workflow has a current input acceptance. For a new or
+growing value it checks just the definitions using that name, including optional
+slots. The first supply or a cutover with only observed inputs also requires the
+open clocks. Changes to existing definitions and mixed batches still read the
 complete task set. When a batch only adds tasks, runtime checks their direct producers,
 any proposing model, open starts, supplied inputs and identity collisions. Correcting a
 task from an earlier batch still needs its full lineage and the complete graph.
@@ -126,11 +128,13 @@ fresh development stores only. Offline staging preserves the source and guards i
 Both inline and addressed offline projections hold existing and late proposals from
 legacy planners for individual review. Newly created planners still use the checked proposal path.
 The offline check keeps the input values visible in physical 19, 20 and 25. Older
-replacements are unavailable there. Physical 26 through 29 retain their binding
+replacements are unavailable there. Physical 26 through 30 retain their binding
 history and review flags. The check compares an existing work index with
 the copied tasks and builds one for earlier sources. It preserves executor
-release acknowledgments from physical 29. Conversion records the controls
-and model decisions still visible at cutover. Subsequent changes to pauses,
+release acknowledgments from physical 29 and decision history from physical 30. Conversion records the controls
+and model decisions still visible at cutover. The store indexes
+dependencies, captured artifacts, supplied uploads, leases and settlement times.
+These indexes do not expire any data. Subsequent changes to pauses,
 waits, limits, finish requests and model decisions have a separate history.
 The offline check reopens its copy and compares dependencies, frozen execution decisions,
 reported results, charges and model receipts. It also checks the records that must

@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 
 mod facts;
 mod history;
+pub(super) mod reserve;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -241,7 +242,7 @@ pub(super) fn commit(
     snapshot: &mut WorkflowSnapshot,
     changes: BTreeMap<TaskId, serde_json::Value>,
     pending: &mut super::settlements::Pending,
-) -> Result<(), PersistenceError> {
+) -> Result<reserve::Change, PersistenceError> {
     write_rows(write, old, snapshot, changes, WriteKind::Online(pending))
 }
 
@@ -252,7 +253,7 @@ pub(super) fn apply(
     snapshot: &mut WorkflowSnapshot,
     changes: BTreeMap<TaskId, serde_json::Value>,
 ) -> Result<(), PersistenceError> {
-    write_rows(write, old, snapshot, changes, WriteKind::Import)
+    write_rows(write, old, snapshot, changes, WriteKind::Import).map(drop)
 }
 
 pub(super) fn convert(
@@ -264,7 +265,7 @@ pub(super) fn convert(
     if u32::try_from(changes.len()).ok() != Some(old.activity.task_count) {
         return Err(error::corruption("incomplete task projection"));
     }
-    write_rows(write, Some(old), snapshot, changes, WriteKind::Convert)
+    write_rows(write, Some(old), snapshot, changes, WriteKind::Convert).map(drop)
 }
 
 #[cfg(test)]
@@ -273,7 +274,7 @@ pub(super) fn seed_legacy(
     snapshot: &mut WorkflowSnapshot,
     changes: BTreeMap<TaskId, serde_json::Value>,
 ) -> Result<(), PersistenceError> {
-    write_rows(write, None, snapshot, changes, WriteKind::LegacyFixture)
+    write_rows(write, None, snapshot, changes, WriteKind::LegacyFixture).map(drop)
 }
 
 enum WriteKind<'a> {
@@ -290,7 +291,8 @@ fn write_rows(
     snapshot: &mut WorkflowSnapshot,
     changes: BTreeMap<TaskId, serde_json::Value>,
     mut kind: WriteKind<'_>,
-) -> Result<(), PersistenceError> {
+) -> Result<reserve::Change, PersistenceError> {
+    let mut reserve = reserve::Change::default();
     let mut table = write.open_table(TASK_ROWS).map_err(error::redb)?;
     let mut history = match kind {
         WriteKind::Online(_) | WriteKind::Import | WriteKind::Convert => {
@@ -327,6 +329,10 @@ fn write_rows(
             })
             .transpose()?;
         if let WriteKind::Online(pending) = &mut kind {
+            reserve.observe(
+                previous.as_ref().map(|saved| &saved.document),
+                &next.document,
+            )?;
             pending.observe(
                 &next.task,
                 previous.as_ref().map(|saved| &saved.document),
@@ -366,7 +372,8 @@ fn write_rows(
         return Err(bounds("workflow task count differs from accepted rows"));
     }
     snapshot.task_bytes = bytes;
-    require_size(snapshot)
+    require_size(snapshot)?;
+    Ok(reserve)
 }
 
 pub(super) fn require_size(snapshot: &WorkflowSnapshot) -> Result<(), PersistenceError> {

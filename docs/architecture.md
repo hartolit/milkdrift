@@ -204,9 +204,17 @@ an older generation must retry if the addresses have changed.
 An ordinary edit containing only replacements can reuse the accepted graph when
 each final value costs at most as many escaped bytes as before. Each occurrence
 of a supplied name then fits its original slot, even in a task that uses it twice.
-Runtime checks every intermediate value and changes the inputs, workflow and
-decision generations and update time through the same guarded commit. A cutover
-observation alone does not establish that the current policy checks have run.
+For a new or larger value runtime checks the affected definitions at the
+selected generation. The reverse index includes optional slots, even before
+the first value arrives. Frozen starts retain their captured bytes and artifact
+identities. Runtime checks every intermediate value and records the whole
+batch or refuses it. An input edit with no previous acceptance also checks
+open clocks and policy holds.
+
+Storage indexes references in both directions. A producer can still be
+needed after satisfying a dependency. Lease times and settlement times
+have separate orders. An uncertain terminal can already own retained
+artifacts while its settlement time remains unknown.
 
 The storage owner reserves space for settlement and mandatory stop actions before ordinary
 admission can consume it. Artifact publication proves the entered task invocation in the same

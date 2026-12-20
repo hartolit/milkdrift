@@ -1,22 +1,24 @@
-//! A replacement that fits every existing slot cannot invalidate an accepted
-//! task's input budget. Definitions, published outputs and policy stay fixed.
-use super::super::{WorkflowLayout, WorkflowTasks, checked_document};
+//! Only new or larger values can invalidate a previously checked input budget.
+//! Keep the accepted dependency graph and recheck each affected definition.
+mod consumers;
+
+use super::super::{WorkflowLayout, WorkflowTasks, checked_document, index};
 use super::{
-    MAX_TASK_BATCH_ACTIONS, TaskBatch, TaskChange, TaskRuntime, WorkflowId, WorkflowRecord,
-    bind_input, invalid,
+    MAX_TASK_BATCH_ACTIONS, TaskBatch, TaskChange, TaskInputValue, TaskRuntime, WorkflowId,
+    WorkflowRecord, bind_input, invalid, stale_generation,
 };
 use crate::RuntimeError;
-use milkdrift_persistence::{WorkflowInputBinding, WorkflowInputPosition, WorkflowSnapshot};
-use std::collections::BTreeMap;
+use milkdrift_persistence::{WorkflowCommit, WorkflowInputPosition};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 impl TaskRuntime {
     // Called under the admission gate, after authorization, replay and shutdown
-    // checks. None leaves the batch to the full graph and policy checks.
+    // checks. None leaves other kinds of batches to their own admission path.
     pub(super) fn prepare_rebinding(
         &self,
         workflow: &WorkflowId,
         batch: &TaskBatch,
-    ) -> Result<Option<(WorkflowSnapshot, Vec<WorkflowInputBinding>)>, RuntimeError> {
+    ) -> Result<Option<WorkflowCommit>, RuntimeError> {
         if !(1..=MAX_TASK_BATCH_ACTIONS).contains(&batch.changes.len()) {
             return Ok(None);
         }
@@ -28,87 +30,117 @@ impl TaskRuntime {
             replacements.push((name, value));
         }
         self.guarded_read(workflow, |mut snapshot| {
-            if snapshot.generation != batch.expected_generation
-                || !accepted_inputs(
-                    &snapshot.input_heads,
-                    replacements.iter().map(|(name, _)| name.as_str()),
-                )
-            {
-                return Ok(None);
+            if snapshot.generation != batch.expected_generation {
+                return Err(stale_generation(
+                    batch.expected_generation,
+                    snapshot.generation,
+                ));
             }
+            let mut rows = WorkflowTasks::default();
+            let policy = if needs_policy_check(&snapshot.input_heads) {
+                let index = index::WorkIndex::read(&snapshot)?;
+                for id in index.open() {
+                    self.select_one(&snapshot, &mut rows, id)?;
+                }
+                Some(index)
+            } else {
+                None
+            };
             let mut record = WorkflowRecord::read_envelope(
                 self.store.as_ref(),
                 &mut snapshot,
-                WorkflowLayout::Current(WorkflowTasks::default()),
+                WorkflowLayout::Current(rows),
             )?;
-            if record.decision_generation > batch.expected_generation {
-                return Ok(None);
+            if let Some(index) = policy {
+                for task in record.tasks.values() {
+                    record.check_worker(task)?;
+                }
+                index.attach(&mut record, &snapshot)?;
             }
-            // Validate every intermediate value in command order. Only the
-            // last value of each existing name can reach a future consumer.
-            let mut final_values = BTreeMap::new();
+            // Validate in command order against the whole current map so
+            // adding names cannot exceed the workflow's input count.
+            let mut original = BTreeMap::new();
             let mut bindings = Vec::with_capacity(replacements.len());
             for &(name, value) in &replacements {
+                if let Entry::Vacant(slot) = original.entry(name.as_str()) {
+                    slot.insert(
+                        record
+                            .inputs
+                            .get(name)
+                            .map(TaskInputValue::rendered_bytes)
+                            .transpose()
+                            .map_err(invalid)?,
+                    );
+                }
                 bind_input(
-                    &mut final_values,
+                    &mut record.inputs,
                     &mut bindings,
                     name.clone(),
                     value.clone(),
                 )?;
             }
-            // A definition can use one name in several slots and ignore a
-            // different name whose value shrank. Compare each name separately.
-            for (name, value) in &final_values {
-                let old = record.inputs.get(name).ok_or_else(|| {
+            // A larger intermediate value never reaches a consumer. Compare
+            // each final value separately, even when other names shrank.
+            let mut growing = BTreeSet::new();
+            for (name, prior) in original {
+                let value = record.inputs.get(name).ok_or_else(|| {
                     RuntimeError::InvalidHistory("accepted input lost its value".into())
                 })?;
-                if value.rendered_bytes().map_err(invalid)?
-                    > old.rendered_bytes().map_err(invalid)?
-                {
-                    return Ok(None);
+                let bytes = value.rendered_bytes().map_err(invalid)?;
+                if prior.is_none_or(|old| bytes > old) {
+                    growing.insert(name);
                 }
             }
-            let previous_decision = record.decision_generation;
-            self.advance_generation(&mut record)?;
-            record.decision_generation = record.generation;
-            record.inputs.extend(final_values);
-            super::super::index::rebind(
-                &mut snapshot,
-                &record.inputs,
-                previous_decision,
-                record.decision_generation,
-            )?;
-            // Keep the accepted activity, proofs and reservations. Recomputing
-            // any of them from an empty task selection would discard obligations.
-            snapshot.generation = record.generation;
-            snapshot.updated_at = record.updated_at;
-            snapshot.document = checked_document(&record, snapshot.reserved_bytes)?;
-            snapshot.input_heads.clear();
-            snapshot.task_bytes = 0;
-            Ok(Some((snapshot, bindings)))
+            self.validate_input_consumers(&record, &growing)?;
+            if let Some(prior) = record.tasks.baseline.as_deref_mut() {
+                prior.rebind_inputs(&record.inputs);
+                self.advance(&mut record)?;
+                record.decision_generation = record.generation;
+                snapshot = index::project(&record)?;
+            } else {
+                // A previous acceptance already ran the policy check. No
+                // task changed, so keep all proofs and reservations intact.
+                let previous_decision = record.decision_generation;
+                self.advance_generation(&mut record)?;
+                record.decision_generation = record.generation;
+                index::rebind(
+                    &mut snapshot,
+                    &record.inputs,
+                    previous_decision,
+                    record.decision_generation,
+                )?;
+                snapshot.generation = record.generation;
+                snapshot.updated_at = record.updated_at;
+                snapshot.document = checked_document(&record, snapshot.reserved_bytes)?;
+                snapshot.input_heads.clear();
+                snapshot.task_bytes = 0;
+            }
+            Ok(WorkflowCommit {
+                expected_generation: Some(batch.expected_generation),
+                command: None,
+                snapshot,
+                input_bindings: bindings,
+                task_rows: record.tasks.changes()?,
+            })
         })
-        .map(Option::flatten)
     }
 }
 
 // A cutover observation alone cannot establish that current policy has run.
 // The first edit may still have to install a hold independent of a legacy pause.
-fn accepted_inputs<'a>(
-    heads: &BTreeMap<String, WorkflowInputPosition>,
-    mut names: impl Iterator<Item = &'a str>,
-) -> bool {
-    heads.values().any(|head| !head.cutover) && names.all(|name| heads.contains_key(name))
+fn needs_policy_check(heads: &BTreeMap<String, WorkflowInputPosition>) -> bool {
+    heads.values().all(|head| head.cutover)
 }
 
 #[test]
-fn cutover_observations_require_full_admission_before_rebinding() {
+fn cutover_observations_require_policy_checks_before_rebinding() {
     let observed = WorkflowInputPosition {
         generation: 7,
         ordinal: 0,
         cutover: true,
     };
     let mut heads = BTreeMap::from([("prior".to_owned(), observed)]);
-    assert!(!accepted_inputs(&heads, ["prior"].into_iter()));
+    assert!(needs_policy_check(&heads));
     heads.insert(
         "later".into(),
         WorkflowInputPosition {
@@ -117,6 +149,5 @@ fn cutover_observations_require_full_admission_before_rebinding() {
             ..observed
         },
     );
-    assert!(accepted_inputs(&heads, ["prior", "later"].into_iter()));
-    assert!(!accepted_inputs(&heads, ["later", "new"].into_iter()));
+    assert!(!needs_policy_check(&heads));
 }

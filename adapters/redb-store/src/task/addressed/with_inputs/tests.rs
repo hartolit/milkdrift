@@ -1,4 +1,5 @@
 mod decisions;
+mod pins;
 mod releases;
 mod resume;
 use super::super::{
@@ -129,6 +130,9 @@ fn seed(root: &Path) -> TestResult {
     let saved = create(root, false)?;
     let db = Database::open(root.join(DATABASE_FILENAME))?;
     let write = db.begin_write()?;
+    let reference_bytes = crate::task::references::check(&db.begin_read()?, &saved)?;
+    assert!(write.delete_table(crate::schema::TASK_REFERENCES)?);
+    assert!(write.delete_table(crate::schema::TASK_INPUT_PINS)?);
     assert!(write.delete_table(TASK_FACTS)?);
     let release_bytes = write
         .open_table(crate::schema::TASK_SETTLEMENTS)?
@@ -166,7 +170,7 @@ fn seed(root: &Path) -> TestResult {
     )?;
     totals.history_bytes = replace(
         totals.history_bytes,
-        add(old_len as u64, release_bytes as u64)?,
+        add(add(old_len as u64, release_bytes as u64)?, reference_bytes)?,
         add(bytes.len() as u64, snapshot.task_bytes)?,
     )?;
     totals.history_bytes = headers::replace(&write, Some(&saved), &snapshot, totals.history_bytes)?;
@@ -230,6 +234,13 @@ fn preserved_history(
         .ok_or("lost release index")?
         .value()
         .len() as u64;
+    for link in after.open_table(crate::schema::TASK_REFERENCES)?.iter()? {
+        let (key, value) = link?;
+        history = add(
+            history,
+            add(key.value().len() as u64, value.value().len() as u64)?,
+        )?;
+    }
     for (table, count) in [
         (TASK_INPUTS, 3),
         (TASK_HEADERS, 1),
@@ -276,7 +287,7 @@ fn physical_27_indexes_only_the_workflow_and_preserves_every_original_fact() -> 
         RedbStore::open(root.path()),
         Err(PersistenceError::UnsupportedVersion {
             found: 27,
-            supported: 30,
+            supported: 31,
             ..
         })
     ));
@@ -318,7 +329,7 @@ fn physical_27_indexes_only_the_workflow_and_preserves_every_original_fact() -> 
                     .get(key)?
                     .ok_or("missing marker")?
                     .value(),
-                30
+                31
             );
         }
         let encoded = json::encode(&expected, "task workflow")?;

@@ -275,6 +275,7 @@ fn live_changes_preserve_each_accepted_fact_and_charge_its_bytes_once() -> TestR
                 bytes += row?.1.value().len() as u64;
             }
         }
+        bytes += super::accounting::reference_bytes(&read)?;
         assert_eq!(usage.history_bytes, bytes);
     }
     let store = RedbStore::open_with_config(config(root.path()))?;

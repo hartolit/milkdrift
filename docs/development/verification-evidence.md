@@ -678,6 +678,34 @@ times through offline checks. The CLI activated a separate physical 29
 fixture with three workflows and six receipts. The old binary refused
 physical 30 without changing the new database. No live owner was converted.
 
+### Consumer and artifact indexes
+
+Windows tests supplied a new name to 224 consumers, including optional
+slots. A page crossing the 200-row boundary still reached the last
+definition. A duplicate, out-of-order or oversized page stopped the edit.
+A first supply ran the policy check without clearing an independent
+pause. Later changes skipped unrelated definitions and kept earlier
+captures. Removing the whole reference range, losing a link next to a
+cursor or replacing the marker with an older one failed the read.
+
+A storage fixture filled the remaining allowance with two open dispatches.
+An unreserved change failed. The first dispatch published a named result
+and 256 terminal references without using its neighbor's reservation.
+An uncertain result kept the second dispatch's lease. Staged conversion
+refused a missing pin for an intermediate upload even though the same
+content was still available from a later binding.
+
+The runtime, control, host, client, CLI, protocol, persistence and redb
+suites passed 455 tests and doctests. The daemon passed 97 library, control
+plane and storage administration tests and both ordinary two-daemon cases.
+The manual longevity lane was outside this run. The connected CLI, 17 Chromium
+cases and 30 repository contracts passed. A browser replaced a shared
+input and saw the earlier capture alongside the new value. The offline
+checks left 20 stopped database hashes and modification times unchanged.
+An activated copy had three workflows and six receipts. The physical 30
+owner refused it without changing the new database. No live owner was
+converted. No test exercised deletion on expiry.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.

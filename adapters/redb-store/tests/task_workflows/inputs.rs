@@ -47,7 +47,7 @@ fn position(generation: u64, ordinal: u16) -> WorkflowInputPosition {
 fn history(root: &Path) -> TestResult<(u64, BTreeMap<String, Vec<u8>>)> {
     let db = Database::open(root.join("milkdrift.redb"))?;
     let read = db.begin_read()?;
-    let mut total = 0;
+    let mut total = super::accounting::reference_bytes(&read)?;
     for name in [
         "milkdrift.v1.tasks.workflows",
         "milkdrift.v2.tasks.headers",

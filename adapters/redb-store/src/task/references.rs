@@ -1,0 +1,314 @@
+//! A task owns one forward key per distinct source or time. The opposite
+//! key orders consumers by source, or tasks by time and identity. Changing a
+//! definition can replace its current dependencies without reading any other
+//! task. Only integrity inspection and offline adoption visit the entire set.
+#![deny(clippy::arithmetic_side_effects)]
+
+mod links;
+mod projection;
+#[cfg(test)]
+mod tests;
+
+use super::{add, bounds, replace, rows};
+use crate::{error, schema::TASK_REFERENCES};
+use milkdrift_blueprint::{MAX_TASK_INPUTS, MAX_WORKFLOW_INPUT_NAME_BYTES, TaskId, WorkflowId};
+use milkdrift_capability::{InvocationRequest, MAX_DURABLE_REFERENCE_BYTES};
+use milkdrift_persistence::{
+    PersistenceError, TimestampMillis, WorkflowDeadline, WorkflowDependency, WorkflowSnapshot,
+};
+use redb::{ReadTransaction, WriteTransaction};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+type Table<'a> = redb::Table<'a, &'static str, &'static [u8]>;
+
+fn invalid() -> PersistenceError {
+    error::corruption("workflow reference index disagrees with its task or ordered links")
+}
+
+// Keep the full identity for comparison even when an artifact needs a short
+// lookup key. Length framing also works for IDs that contain colons.
+fn dependency(target: WorkflowDependency<'_>) -> Result<(String, &str), PersistenceError> {
+    match target {
+        WorkflowDependency::Input(name) => {
+            if name.is_empty() || name.len() > MAX_WORKFLOW_INPUT_NAME_BYTES {
+                return Err(bounds("invalid supplied input identity"));
+            }
+            Ok((format!("i{}:{name}", name.len()), ""))
+        }
+        WorkflowDependency::Task(id) => Ok((format!("t{}:{id}", id.as_str().len()), "")),
+        WorkflowDependency::Artifact(identity) => {
+            if identity.is_empty() || identity.len() > MAX_DURABLE_REFERENCE_BYTES {
+                return Err(bounds("invalid task artifact identity"));
+            }
+            Ok((format!("a{}", blake3::hash(identity.as_bytes())), identity))
+        }
+    }
+}
+
+fn time_family(kind: WorkflowDeadline) -> char {
+    match kind {
+        WorkflowDeadline::Lease => 'l',
+        WorkflowDeadline::Settled => 's',
+    }
+}
+
+fn deadline(kind: WorkflowDeadline, at: TimestampMillis) -> String {
+    format!("{}{:020}", time_family(kind), at.get())
+}
+
+fn forward(base: &str, task: &TaskId) -> String {
+    format!("{base}f{}:{task}", task.as_str().len())
+}
+
+fn reverse(base: &str, token: &str, task: &TaskId) -> String {
+    format!("{base}r{token}{task}")
+}
+
+#[derive(Default)]
+struct Targets(BTreeMap<String, String>);
+
+#[derive(Default)]
+pub(super) struct Delta {
+    added: u64,
+    removed: u64,
+}
+
+impl Delta {
+    pub(super) fn charge(self, history: u64) -> Result<u64, PersistenceError> {
+        replace(history, self.removed, self.added)
+    }
+}
+
+// A task has up to 129 versions with 64 inline sources each, 256
+// dependencies, two correction links, 64 names, 64 captures, 64 named
+// outputs and 256 terminal references. A lease and settlement are exclusive.
+const MAX_TARGETS: usize =
+    129 * MAX_TASK_INPUTS + 256 + 2 + 2 * MAX_TASK_INPUTS + 64 + InvocationRequest::MAX_INPUTS + 1;
+
+fn update(
+    table: &mut Table<'_>,
+    base: &str,
+    task: &TaskId,
+    document: &Value,
+    delta: &mut Delta,
+) -> Result<(), PersistenceError> {
+    let prefix = forward(base, task);
+    let mut next = Targets::project(document)?.0;
+    let prior = links::page(table, base, &prefix, None, MAX_TARGETS + 1)?;
+    if prior.len() > MAX_TARGETS {
+        return Err(invalid());
+    }
+    for (token, identity) in prior {
+        let opposite = reverse(base, &token, task);
+        if let Some(retained) = next.remove(&token) {
+            if retained != identity {
+                return Err(invalid());
+            }
+            links::require(table, base, &opposite, "")?;
+        } else {
+            links::delete(table, base, &opposite, "", delta)?;
+            links::delete(table, base, &format!("{prefix}{token}"), &identity, delta)?;
+        }
+    }
+    for (token, identity) in next {
+        links::insert(table, base, &format!("{prefix}{token}"), &identity, delta)?;
+        links::insert(table, base, &reverse(base, &token, task), "", delta)?;
+    }
+    Ok(())
+}
+
+pub(super) fn apply(
+    write: &WriteTransaction,
+    old: Option<&WorkflowSnapshot>,
+    next: &WorkflowSnapshot,
+    changes: &BTreeMap<TaskId, Value>,
+) -> Result<Delta, PersistenceError> {
+    if next.activity.task_count > 4096
+        || u32::try_from(changes.len()).map_or(true, |count| count > next.activity.task_count)
+    {
+        return Err(bounds("too many tasks for the workflow reference index"));
+    }
+    let base = rows::prefix(&next.workflow);
+    let mut table = write.open_table(TASK_REFERENCES).map_err(error::redb)?;
+    let mut delta = links::begin(
+        &mut table,
+        &base,
+        old.map(|s| s.generation),
+        next.generation,
+    )?;
+    for (task, document) in changes {
+        update(&mut table, &base, task, document, &mut delta)?;
+    }
+    Ok(delta)
+}
+
+fn guard(
+    read: &ReadTransaction,
+    workflow: &WorkflowId,
+    generation: u64,
+    limit: u16,
+) -> Result<String, PersistenceError> {
+    if !(1..=200).contains(&limit) {
+        return Err(bounds("task reference page requires 1..=200 records"));
+    }
+    rows::guard(read, workflow, generation)?;
+    let base = rows::prefix(workflow);
+    let table = read.open_table(TASK_REFERENCES).map_err(error::redb)?;
+    links::require(&table, &base, &base, &format!("{generation:020}"))?;
+    Ok(base)
+}
+
+pub(super) fn dependents(
+    read: &ReadTransaction,
+    workflow: &WorkflowId,
+    generation: u64,
+    target: WorkflowDependency<'_>,
+    after: Option<&TaskId>,
+    limit: u16,
+) -> Result<Vec<TaskId>, PersistenceError> {
+    let base = guard(read, workflow, generation, limit)?;
+    let table = read.open_table(TASK_REFERENCES).map_err(error::redb)?;
+    let (token, identity) = dependency(target)?;
+    let prefix = format!("{base}r{token}");
+    let items = links::page(
+        &table,
+        &base,
+        &prefix,
+        after.map(TaskId::as_str),
+        usize::from(limit),
+    )?;
+    let mut tasks = Vec::with_capacity(items.len());
+    for (suffix, payload) in items {
+        if !payload.is_empty() {
+            return Err(invalid());
+        }
+        let task = TaskId::new(suffix).map_err(|_| invalid())?;
+        links::require(
+            &table,
+            &base,
+            &format!("{}{token}", forward(&base, &task)),
+            identity,
+        )?;
+        tasks.push(task);
+    }
+    Ok(tasks)
+}
+
+pub(super) fn deadlines(
+    read: &ReadTransaction,
+    workflow: &WorkflowId,
+    generation: u64,
+    selection: WorkflowDeadline,
+    after: Option<&(TimestampMillis, TaskId)>,
+    limit: u16,
+) -> Result<Vec<(TimestampMillis, TaskId)>, PersistenceError> {
+    let base = guard(read, workflow, generation, limit)?;
+    let table = read.open_table(TASK_REFERENCES).map_err(error::redb)?;
+    let prefix = format!("{base}r{}", time_family(selection));
+    let after = after.map(|(at, task)| format!("{:020}{task}", at.get()));
+    let items = links::page(&table, &base, &prefix, after.as_deref(), usize::from(limit))?;
+    let mut tasks = Vec::with_capacity(items.len());
+    for (suffix, payload) in items {
+        let (digits, id) = suffix.split_at_checked(20).ok_or_else(invalid)?;
+        if !payload.is_empty() || !digits.bytes().all(|digit| digit.is_ascii_digit()) {
+            return Err(invalid());
+        }
+        let at = TimestampMillis::new(digits.parse().map_err(|_| invalid())?);
+        let task = TaskId::new(id).map_err(|_| invalid())?;
+        let key = format!("{}{}", forward(&base, &task), deadline(selection, at));
+        links::require(&table, &base, &key, "")?;
+        tasks.push((at, task));
+    }
+    Ok(tasks)
+}
+
+pub(super) fn visit(
+    read: &ReadTransaction,
+    snapshot: &WorkflowSnapshot,
+    mut inspect: impl FnMut(&TaskId, &Value) -> Result<(), PersistenceError>,
+) -> Result<(), PersistenceError> {
+    let mut remaining = snapshot.activity.task_count;
+    if remaining > 4096 {
+        return Err(invalid());
+    }
+    let mut after = None;
+    loop {
+        let rows = rows::page(
+            read,
+            &snapshot.workflow,
+            snapshot.generation,
+            after.as_ref(),
+            200,
+        )?;
+        for (task, document) in rows.items {
+            remaining = remaining.checked_sub(1).ok_or_else(invalid)?;
+            inspect(&task, &document)?;
+        }
+        after = rows.next;
+        if after.is_none() {
+            return if remaining == 0 {
+                Ok(())
+            } else {
+                Err(invalid())
+            };
+        }
+    }
+}
+
+pub(super) fn backfill(
+    write: &WriteTransaction,
+    read: &ReadTransaction,
+    snapshot: &WorkflowSnapshot,
+) -> Result<u64, PersistenceError> {
+    let base = rows::prefix(&snapshot.workflow);
+    let mut table = write.open_table(TASK_REFERENCES).map_err(error::redb)?;
+    let mut delta = links::begin(&mut table, &base, None, snapshot.generation)?;
+    visit(read, snapshot, |task, document| {
+        update(&mut table, &base, task, document, &mut delta)
+    })?;
+    delta.charge(0)
+}
+
+pub(super) fn check(
+    read: &ReadTransaction,
+    snapshot: &WorkflowSnapshot,
+) -> Result<u64, PersistenceError> {
+    let base = rows::prefix(&snapshot.workflow);
+    let table = read.open_table(TASK_REFERENCES).map_err(error::redb)?;
+    let generation = format!("{:020}", snapshot.generation);
+    links::require(&table, &base, &base, &generation)?;
+    let mut expected = links::charge(&base, &generation)?;
+    visit(read, snapshot, |task, document| {
+        let prefix = forward(&base, task);
+        for (token, identity) in Targets::project(document).map_err(|_| invalid())?.0 {
+            let key = format!("{prefix}{token}");
+            let opposite = reverse(&base, &token, task);
+            links::require(&table, &base, &key, &identity)?;
+            links::require(&table, &base, &opposite, "")?;
+            expected = add(expected, links::charge(&key, &identity)?)?;
+            expected = add(expected, links::charge(&opposite, "")?)?;
+        }
+        Ok(())
+    })?;
+    // Every expected key has been checked at its exact address. Any stray
+    // forward or reverse link would therefore raise the physical charge.
+    let mut actual = 0;
+    for entry in table.range(base.as_str()..).map_err(error::redb)? {
+        let (key, value) = entry.map_err(error::redb)?;
+        if !key.value().starts_with(&base) {
+            break;
+        }
+        actual = add(
+            actual,
+            add(key.value().len() as u64, value.value().len() as u64)?,
+        )?;
+        if actual > expected {
+            return Err(invalid());
+        }
+    }
+    if actual != expected {
+        return Err(invalid());
+    }
+    Ok(actual)
+}

@@ -412,9 +412,58 @@ pub struct WorkflowSettlement {
     pub invocation: InvocationId,
 }
 
+/// A retained target whose referring tasks can be read without opening the whole graph.
+#[derive(Clone, Copy, Debug)]
+pub enum WorkflowDependency<'a> {
+    /// An input slot that can still select a supplied value, including optional slots.
+    Input(&'a str),
+    /// A named producer or a task linked through a correction.
+    Task(&'a TaskId),
+    /// An artifact referenced in the current definition, frozen inputs or execution evidence.
+    Artifact(&'a str),
+}
+
+/// Time order for inspecting work. A timestamp alone cannot authorize an
+/// execution, prove that a worker stopped or permit deleting a result.
+#[derive(Clone, Copy, Debug)]
+pub enum WorkflowDeadline {
+    /// The saved dispatch lease of an unsettled start.
+    Lease,
+    /// When terminal evidence settled a task.
+    Settled,
+}
+
 /// Atomic task state/receipt port. Its implementation preserves exact requests, reserves
 /// settlement capacity, and refuses conflicting reuse before considering the supplied state.
 pub trait WorkflowStore: WorkflowReader {
+    /// Read up to 200 referring tasks in identity order, excluding `after`.
+    /// An empty page proves exhaustion. Each consumer occurs at most once.
+    ///
+    /// # Errors
+    /// Refuses stale generations, invalid limits and inconsistent links.
+    fn workflow_dependents(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        target: WorkflowDependency<'_>,
+        after: Option<&TaskId>,
+        limit: u16,
+    ) -> Result<Vec<TaskId>, PersistenceError>;
+
+    /// Read up to 200 task times in ascending time and identity order.
+    /// Continue after the last pair until an empty page proves exhaustion.
+    ///
+    /// # Errors
+    /// Refuses stale generations, invalid limits and inconsistent entries.
+    fn workflow_deadlines(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        selection: WorkflowDeadline,
+        after: Option<&(TimestampMillis, TaskId)>,
+        limit: u16,
+    ) -> Result<Vec<(TimestampMillis, TaskId)>, PersistenceError>;
+
     /// List outstanding terminal releases in task order, excluding `after`.
     /// Request 1 to 200 at a time. An empty page proves the end of the range.
     ///

@@ -43,7 +43,7 @@ fn every_initialized_table_is_required_and_type_checked_on_reopen()
         .map(|table| table.name().to_owned())
         .collect();
     // Independent physical-format expectation, never generated from the declaration macro.
-    assert_eq!(names.len(), 54);
+    assert_eq!(names.len(), 56);
     drop(database);
     for name in names {
         for malformed in [false, true] {
@@ -88,7 +88,7 @@ fn extra_physical_tables_are_refused_without_repair() -> Result<(), Box<dyn std:
         assert_corruption(validate(directory.path()));
         let database = Database::open(directory.path().join(DATABASE_FILENAME))?;
         let read = database.begin_read()?;
-        assert_eq!(read.list_tables()?.count(), 54 + usize::from(!multimap));
+        assert_eq!(read.list_tables()?.count(), 56 + usize::from(!multimap));
         assert_eq!(read.list_multimap_tables()?.count(), usize::from(multimap));
     }
     Ok(())
@@ -137,6 +137,8 @@ fn conversion_digest_allows_rewritten_workflow_rows_account_and_format()
         super::TASK_SETTLEMENTS,
         super::TASK_ADMISSIONS,
         super::TASK_DECISIONS,
+        super::TASK_REFERENCES,
+        super::TASK_INPUT_PINS,
     ];
     let write = db.begin_write()?;
     for table in projections {

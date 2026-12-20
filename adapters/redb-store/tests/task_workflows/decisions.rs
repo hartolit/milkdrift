@@ -1,10 +1,9 @@
-use super::{commit, config};
+use super::{check_charges, commit, config, failures};
 use milkdrift_blueprint::{TaskId, WorkflowId};
 use milkdrift_persistence::{
-    IntegrityScanRequest, PageSize, PersistenceError, StorageAdmin,
+    PersistenceError,
     WorkflowAdmissionSelection::{One, Page},
-    WorkflowCommit, WorkflowCommitOutcome, WorkflowReader, WorkflowStorageLimits,
-    WorkflowStorageUsage, WorkflowStore,
+    WorkflowCommit, WorkflowCommitOutcome, WorkflowReader, WorkflowStorageLimits, WorkflowStore,
 };
 use milkdrift_redb_store::RedbStore;
 use redb::{Database, ReadableTable, TableDefinition};
@@ -132,38 +131,6 @@ fn active(store: &RedbStore, id: &WorkflowId) -> TestResult<Value> {
 
 // Physical bytes are independent of the store's running account. Only the
 // decision and admission tables in this fixture charge both key and value.
-fn check_charges(root: &Path, usage: WorkflowStorageUsage) -> TestResult {
-    let db = Database::open(root.join("milkdrift.redb"))?;
-    let read = db.begin_read()?;
-    let mut history = 0;
-    for name in [
-        "milkdrift.v1.tasks.workflows",
-        "milkdrift.v2.tasks.headers",
-        "milkdrift.v2.tasks.settlements",
-        "milkdrift.v2.tasks.rows",
-    ] {
-        for row in read.open_table(Table::new(name))?.iter()? {
-            history += row?.1.value().len() as u64;
-        }
-    }
-    for table in [DECISIONS, ADMISSIONS] {
-        for row in read.open_table(table)?.iter()? {
-            let (key, value) = row?;
-            history += (key.value().len() + value.value().len()) as u64;
-        }
-    }
-    assert_eq!(usage.history_bytes, history);
-    let mut receipts = 0;
-    for row in read
-        .open_table(Table::new("milkdrift.v1.tasks.receipts"))?
-        .iter()?
-    {
-        receipts += row?.1.value().len() as u64;
-    }
-    assert_eq!(usage.receipt_bytes, receipts);
-    Ok(())
-}
-
 #[test]
 fn rejection_cannot_be_undone_and_repair_needs_an_eligible_rejection() -> TestResult {
     for prior in ["pending", "rejected", "ineligible"] {
@@ -442,27 +409,6 @@ fn one_byte_short_of_closure_capacity_preserves_the_pending_proposal() -> TestRe
     store.commit_workflow(change(2)?)?;
     assert_eq!(store.workflow_storage_usage()?, accepted);
     Ok(())
-}
-
-fn failures(store: &RedbStore) -> TestResult<Vec<String>> {
-    let mut cursor = None;
-    let mut failures = Vec::new();
-    for _ in 0..64 {
-        let report = store.scan_integrity(IntegrityScanRequest {
-            cursor,
-            limit: PageSize::new(1)?,
-            verify_artifact_content: false,
-        })?;
-        assert!(report.documents_checked <= 1);
-        for failure in report.failures {
-            failures.push(failure.component.as_str().to_owned());
-        }
-        cursor = report.next_cursor;
-        if cursor.is_none() {
-            return Ok(failures);
-        }
-    }
-    Err("decision scan did not finish".into())
 }
 
 #[test]

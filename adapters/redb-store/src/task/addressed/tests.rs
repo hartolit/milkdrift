@@ -119,8 +119,12 @@ fn seed(root: &Path, count: u8, tasks: BTreeMap<TaskId, Value>) -> TestResult {
 pub(super) fn previous_format(db: &Database, format: u64) -> TestResult {
     let read = db.begin_read()?;
     let write = db.begin_write()?;
-    assert!(write.delete_table(crate::schema::TASK_DECISIONS)?);
-    assert!(write.delete_table(crate::schema::TASK_ADMISSIONS)?);
+    assert!(write.delete_table(crate::schema::TASK_REFERENCES)?);
+    assert!(write.delete_table(crate::schema::TASK_INPUT_PINS)?);
+    if format < 30 {
+        assert!(write.delete_table(crate::schema::TASK_DECISIONS)?);
+        assert!(write.delete_table(crate::schema::TASK_ADMISSIONS)?);
+    }
     if format < 29 {
         assert!(write.delete_table(crate::schema::TASK_SETTLEMENTS)?);
     }
@@ -139,6 +143,17 @@ pub(super) fn previous_format(db: &Database, format: u64) -> TestResult {
     for row in read.open_table(TASK_WORKFLOWS)?.iter()? {
         let (key, original) = row?;
         let mut snapshot: WorkflowSnapshot = json::decode(original.value(), "task workflow")?;
+        let references = super::super::references::check(&read, &snapshot)?;
+        let pins = super::super::inputs::pins::check(&read, &snapshot.workflow)?;
+        totals.history_bytes = replace(totals.history_bytes, add(references, pins)?, 0)?;
+        totals.reserved_bytes = replace(
+            totals.reserved_bytes,
+            rows::reserve::inventory(&read, &snapshot)?,
+            0,
+        )?;
+        if format == 30 {
+            continue;
+        }
         let decisions = super::super::decisions::check(&read, &snapshot)?;
         totals.history_bytes = replace(totals.history_bytes, decisions, 0)?;
         if format == 29 {
@@ -452,12 +467,18 @@ fn only_the_newly_held_row_changes_and_its_bytes_are_charged_once() -> TestResul
                 .ok_or("missing record")?;
             used = add(used, bytes.value().len() as u64)?;
         }
-        for row in read.open_table(TASK_INPUTS)?.iter()? {
-            let (key, bytes) = row?;
-            used = add(
-                used,
-                add(key.value().len() as u64, bytes.value().len() as u64)?,
-            )?;
+        for definition in [
+            TASK_INPUTS,
+            crate::schema::TASK_REFERENCES,
+            crate::schema::TASK_INPUT_PINS,
+        ] {
+            for row in read.open_table(definition)?.iter()? {
+                let (key, bytes) = row?;
+                used = add(
+                    used,
+                    add(key.value().len() as u64, bytes.value().len() as u64)?,
+                )?;
+            }
         }
         let bytes = read
             .open_table(TASK_ACCOUNTING)?
