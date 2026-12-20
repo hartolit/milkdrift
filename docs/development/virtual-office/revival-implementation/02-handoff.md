@@ -1,12 +1,19 @@
 # 02 · Addressed storage and conversion
 
 **In progress.** [02](02-storage.md) still gates 03. Continue using the
-[orchestrator instructions](orchestrator.md). Tested through `232ebe09` on Windows.
+[orchestrator instructions](orchestrator.md). Tested through `90257e29` on Windows.
 [Open attempts and readiness](../../verification-evidence.md#open-attempts-and-readiness)
 passed 379 package tests and doctests, the connected CLI and all 41 connected
 browser cases. Chrome [reconnected during a restart](../../verification-evidence.md#restart-with-a-connected-observer)
 and a follow-up used the saved answer. At 513 admissions one waiting task
 kept a single 2 MiB output reservation.
+
+Physical 30 [separates workflow decisions](../../verification-evidence.md#workflow-decisions-and-proposal-history).
+Active proposals stay in metadata. Closed decisions link to their source and
+allocated tasks. The combined package run passed 434 cases, the daemon passed
+97 plus both ordinary peer cases, and ten Chromium cases and the CLI passed.
+Eighteen stopped fixtures stayed unchanged. A test caught and fixed a missing
+rejection check before repair. The previous binary refused an activated copy.
 
 Physical 29 [records unconfirmed executor releases](../../verification-evidence.md#pending-executor-releases)
 at settlement. Restart selects open attempts and pending terminal releases.
@@ -53,8 +60,9 @@ envelope. [Appending tasks](../../verification-evidence.md#adding-work-to-an-acc
 reads the direct producers, model source, inputs and open starts. It passed
 189 package cases, 47 control-plane cases, 11 Chromium cases and the CLI.
 Larger input values, changes to prior definitions, extending earlier corrective
-lineages and mixed batches still use a complete read. Separate workflow
-decisions and retain reverse references for dependencies, pins and expiry.
+lineages and mixed batches still use a complete read. Retain reverse references
+for dependencies, pins and expiry, then remove historical proof lists from
+ordinary writes without weakening artifact or managed execution checks.
 Check dependency and admission indexes, bounded reads, replay, host and peer
 dependencies and growth before advancing.
 The full gate remains assigned to [10](10-acceptance.md).
