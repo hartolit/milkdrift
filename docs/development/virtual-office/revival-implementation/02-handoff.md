@@ -1,12 +1,22 @@
 # 02 · Addressed storage and conversion
 
 **In progress.** [02](02-storage.md) still gates 03. Continue using the
-[orchestrator instructions](orchestrator.md). Tested through `d5281ae2` on Windows.
+[orchestrator instructions](orchestrator.md). Tested through `96dfd395` on Windows.
 [Open attempts and readiness](../../verification-evidence.md#open-attempts-and-readiness)
 passed 379 package tests and doctests, the connected CLI and all 41 connected
 browser cases. Chrome [reconnected during a restart](../../verification-evidence.md#restart-with-a-connected-observer)
 and a follow-up used the saved answer. At 513 admissions one waiting task
 kept a single 2 MiB output reservation.
+
+Physical 29 [records unconfirmed executor releases](../../verification-evidence.md#pending-executor-releases)
+at settlement. Restart selects open attempts and pending terminal releases.
+A 24-task fixture requested three rows on the first restart and one on the
+second. The integrated package run passed 413 cases before a final physical 28
+conversion refusal test, which passed separately. The daemon passed 97 cases,
+two ordinary peer cases, the CLI and six connected browser tests. Fourteen
+stopped fixtures retained their hashes and timestamps. The previous binary
+refused an activated disposable 29 copy. [Individual controls](../../verification-evidence.md#guarded-workflow-controls)
+read open clocks and at most one other subject.
 
 Physical 28 adds the work index to the [immutable task records](../../verification-evidence.md#immutable-task-records)
 from physical 27. [Resumable conversion and activation](../../verification-evidence.md#resumable-conversion-and-activation)
@@ -39,10 +49,9 @@ refuse a second hard link to a guarded database, artifact or staged file.
 A selected task still brings its history. Scheduling and worker transitions
 now read open attempts and selected tasks, including direct producers and
 a bounded planner page when needed. The index is still part of the workflow
-envelope. New, larger and mixed edits and startup recovery still read the
-complete task set. Next narrow singleton controls and retain outstanding
-cleanup across restart. A settled dispatch can still own a native claim
-after a failed release. Separate workflow decisions, claims, pins and expiry.
+envelope. Larger input values, graph edits and mixed batches still read the
+complete task set. Next narrow batches adding independent tasks. Separate
+workflow decisions and retain reverse references for dependencies, pins and expiry.
 Check dependency and admission indexes, bounded reads, replay, host and peer
 dependencies and growth before advancing.
 The full gate remains assigned to [10](10-acceptance.md).
