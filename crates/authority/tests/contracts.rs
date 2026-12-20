@@ -397,7 +397,11 @@ fn filesystem_scope_serialization_and_host_conversion_are_stable() -> TestResult
     assert_eq!(converted.access(), &set(AccessMode::Execute));
     #[cfg(windows)]
     assert!(
-        converted.root().as_bytes()[0].is_ascii_uppercase()
+        converted
+            .root()
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_uppercase)
             && converted.root().contains(":/")
             && !converted.root().contains('\\')
     );
