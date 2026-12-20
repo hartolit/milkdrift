@@ -547,26 +547,29 @@ fn worker_checks_selected_ownership_and_capacity_before_preparation() -> TestRes
             "active" => snapshot.activity.active_starts = 0,
             "schedule" => snapshot.activity.schedule = false,
             "output" => snapshot.unentered_output_bytes = 0,
-            "entry" => snapshot
-                .entered_invocations
-                .push(dispatch.request().invocation().clone()),
-            "managed" => {
-                // A regular selection cannot create a managed hold. The store
-                // rejects the forged proof before any worker can observe it.
-                snapshot
-                    .managed_executions
-                    .push(milkdrift_persistence::WorkflowManagedExecution {
-                        task: TaskId::new(dispatch.node().as_str())?,
-                        invocation: milkdrift_capability::InvocationId::new("other")?,
-                        accepted_generation: snapshot.generation,
-                        selection: dispatch.resolution().clone(),
-                        entered: false,
-                        settled: false,
-                    });
+            "entry" | "managed" => {
+                // Neither entry without output credit nor a fabricated
+                // managed selection can reach the worker.
+                if missing == "entry" {
+                    snapshot
+                        .entered_invocations
+                        .push(dispatch.request().invocation().clone());
+                } else {
+                    snapshot.managed_executions.push(
+                        milkdrift_persistence::WorkflowManagedExecution {
+                            task: TaskId::new(dispatch.node().as_str())?,
+                            invocation: milkdrift_capability::InvocationId::new("other")?,
+                            accepted_generation: snapshot.generation,
+                            selection: dispatch.resolution().clone(),
+                            entered: false,
+                            settled: false,
+                        },
+                    );
+                }
                 let expected = commit.expected_generation.ok_or("no prior generation")?;
                 assert!(matches!(
                     store.commit_workflow(commit),
-                    Err(PersistenceError::InvalidDocument(message)) if message.contains("managed task acceptance")
+                    Err(PersistenceError::InvalidDocument(message)) if message.contains("outstanding task entries")
                 ));
                 assert_eq!(
                     store.workflow(&id)?.ok_or("missing workflow")?.generation,
@@ -668,6 +671,15 @@ fn selected_rows_reject_an_entered_start_without_a_time_account() -> TestResult 
         .pointer_mut("/frozen/entered")
         .ok_or("missing entry")? = true.into();
     let mut commit = next_commit(&store, &id)?;
+    // Present the matching entry and credit so runtime must independently
+    // refuse the missing time account after the proof check succeeds.
+    let snapshot = &mut commit.snapshot;
+    let invocation = dispatch.request().invocation().clone();
+    snapshot.entered_invocations.push(invocation.clone());
+    snapshot.open_outputs.insert(
+        invocation,
+        std::mem::take(&mut snapshot.unentered_output_bytes),
+    );
     commit.task_rows.insert(task.clone(), value);
     store.commit_workflow(commit)?;
     for selection in [

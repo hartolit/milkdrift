@@ -94,6 +94,19 @@ fn recovery_visits_only_open_attempts_and_unacknowledged_terminal_dispatches() -
     // A short page must advance to its last task. Only an empty page proves completion.
     fixture.read_faults.next_settlements(vec![first.clone()])?;
     let snapshot = fixture.store.workflow(&id)?.ok_or("missing snapshot")?;
+    // Both releases still need their settled invocation proof. Only the
+    // unresolved start still has an entry and output credit in metadata.
+    assert_eq!(
+        snapshot.entered_invocations,
+        std::slice::from_ref(&unresolved.invocation)
+    );
+    assert_eq!(
+        snapshot.open_outputs,
+        BTreeMap::from([(
+            unresolved.invocation.clone(),
+            milkdrift_blueprint::MAX_TASK_OUTPUT_BYTES,
+        )])
+    );
     fixture.runtime.recover()?;
     assert_eq!(fixture.take_releases()?, exact);
     assert!(pending(&fixture, &id)?.is_empty());
@@ -141,6 +154,13 @@ fn restarting_a_proven_unentered_dispatch_requeues_only_its_frozen_task() -> Tes
     let frozen = row.frozen.as_ref().ok_or("lost frozen start")?;
     assert_eq!(frozen.dispatch, dispatch);
     assert!(!frozen.entered);
+    let snapshot = fixture.store.workflow(&id)?.ok_or("missing snapshot")?;
+    assert!(snapshot.entered_invocations.is_empty());
+    assert!(snapshot.open_outputs.is_empty());
+    assert_eq!(
+        snapshot.unentered_output_bytes,
+        23 * milkdrift_blueprint::MAX_TASK_OUTPUT_BYTES
+    );
     Ok(())
 }
 

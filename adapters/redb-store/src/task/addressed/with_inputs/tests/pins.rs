@@ -16,7 +16,7 @@ fn upload(id: &str) -> WorkflowInputBinding {
 }
 
 fn seed_uploads(root: &Path) -> TestResult<WorkflowSnapshot> {
-    let mut snapshot = create(root, true)?;
+    let mut snapshot = create(root)?;
     let store = RedbStore::open(root)?;
     let id = TaskId::new("review")?;
     let task = json!({

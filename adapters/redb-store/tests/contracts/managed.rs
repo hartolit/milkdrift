@@ -4,6 +4,7 @@ use milkdrift_capability::{
     CapabilityDescriptor, CapabilityDescriptorDocument, InvocationId, ResolvedCapabilitySnapshot,
     managed::*,
 };
+use milkdrift_persistence::WorkflowManagedExecution;
 use milkdrift_persistence::managed::*;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -197,8 +198,8 @@ fn receipt_replay_rechecks_scope_inside_the_acceptance_transaction() -> TestResu
     Ok(())
 }
 
-fn snapshot(store: &RedbStore, workflow: &WorkflowId) -> TestResult<WorkflowSnapshot> {
-    Ok(store.workflow(workflow)?.unwrap_or(WorkflowSnapshot {
+fn change(store: &RedbStore, workflow: &WorkflowId) -> TestResult<WorkflowCommit> {
+    let mut snapshot = store.workflow(workflow)?.unwrap_or(WorkflowSnapshot {
         work_index: None,
         input_heads: Default::default(),
         task_bytes: 0,
@@ -216,43 +217,70 @@ fn snapshot(store: &RedbStore, workflow: &WorkflowId) -> TestResult<WorkflowSnap
         open_outputs: Default::default(),
         reserved_bytes: 65536,
         reserved_receipts: 0,
-    }))
-}
-fn commit(store: &RedbStore, mut snapshot: WorkflowSnapshot) -> TestResult {
+    });
     let expected_generation = (snapshot.generation > 0).then_some(snapshot.generation);
     snapshot.generation += 1;
-    store.commit_workflow(WorkflowCommit {
+    snapshot.task_bytes = 0;
+    Ok(WorkflowCommit {
         input_bindings: Vec::new(),
         task_rows: Default::default(),
         expected_generation,
         snapshot,
         command: None,
-    })?;
-    Ok(())
+    })
 }
+
+fn row(workflow: &WorkflowId, fact: &WorkflowManagedExecution) -> serde_json::Value {
+    dispatch::row(
+        workflow,
+        &fact.task,
+        &fact.invocation,
+        fact.accepted_generation,
+        fact.entered,
+        Some(&fact.selection),
+    )
+}
+
+fn reservation(
+    store: &RedbStore,
+    workflow: &WorkflowId,
+    suffix: &str,
+    descriptor: &CapabilityDescriptor,
+) -> TestResult<WorkflowCommit> {
+    let mut next = change(store, workflow)?;
+    let fact = WorkflowManagedExecution {
+        task: TaskId::new(format!("task-{suffix}"))?,
+        invocation: InvocationId::new(format!("invocation-{suffix}"))?,
+        accepted_generation: next.snapshot.generation,
+        selection: ResolvedCapabilitySnapshot::from_descriptor(
+            descriptor,
+            &OperationId::new("model.generate")?,
+        )?,
+        entered: false,
+        settled: false,
+    };
+    next.task_rows
+        .insert(fact.task.clone(), row(workflow, &fact));
+    next.snapshot.activity.task_count += 1;
+    next.snapshot.managed_executions.push(fact);
+    next.snapshot
+        .managed_executions
+        .sort_by(|a, b| a.task.cmp(&b.task));
+    Ok(next)
+}
+
 fn schedule(
     store: &RedbStore,
     workflow: &WorkflowId,
     suffix: &str,
     descriptor: &CapabilityDescriptor,
 ) -> TestResult<String> {
-    let invocation = InvocationId::new(format!("invocation-{suffix}"))?;
-    let mut next = snapshot(store, workflow)?;
-    next.managed_executions
-        .push(milkdrift_persistence::WorkflowManagedExecution {
-            task: TaskId::new(format!("task-{suffix}"))?,
-            invocation: invocation.clone(),
-            accepted_generation: next.generation + 1,
-            selection: ResolvedCapabilitySnapshot::from_descriptor(
-                descriptor,
-                &OperationId::new("model.generate")?,
-            )?,
-            entered: false,
-            settled: false,
-        });
-    commit(store, next)?;
-    Ok(managed_use_id(&invocation))
+    store.commit_workflow(reservation(store, workflow, suffix, descriptor)?)?;
+    Ok(managed_use_id(&InvocationId::new(format!(
+        "invocation-{suffix}"
+    ))?))
 }
+
 fn enter(
     store: &RedbStore,
     workflow: &WorkflowId,
@@ -260,27 +288,42 @@ fn enter(
     id: &str,
     claim: u64,
 ) -> TestResult {
-    let mut next = snapshot(store, workflow)?;
+    let mut next = change(store, workflow)?;
     let invocation = InvocationId::new(format!("invocation-{suffix}"))?;
-    next.managed_executions
+    let fact = next
+        .snapshot
+        .managed_executions
         .iter_mut()
         .find(|fact| fact.invocation == invocation)
-        .ok_or("accepted task absent")?
-        .entered = true;
-    next.entered_invocations.push(invocation);
-    commit(store, next)?;
+        .ok_or("accepted task absent")?;
+    fact.entered = true;
+    next.task_rows
+        .insert(fact.task.clone(), row(workflow, fact));
+    next.snapshot.open_outputs.insert(invocation, 1024);
+    next.snapshot.entered_invocations = next.snapshot.open_outputs.keys().cloned().collect();
+    store.commit_workflow(next)?;
     store.enter_managed_use(id, claim, &format!("mdtask-{id}"))?;
     Ok(())
 }
-fn settle(store: &RedbStore, workflow: &WorkflowId, suffix: &str) -> TestResult {
-    let mut next = snapshot(store, workflow)?;
+fn settlement(
+    store: &RedbStore,
+    workflow: &WorkflowId,
+    suffix: &str,
+) -> TestResult<WorkflowCommit> {
+    let mut next = change(store, workflow)?;
     let invocation = InvocationId::new(format!("invocation-{suffix}"))?;
-    next.managed_executions
-        .iter_mut()
-        .find(|fact| fact.invocation == invocation)
-        .ok_or("accepted task absent")?
-        .settled = true;
-    commit(store, next)
+    let facts = &mut next.snapshot.managed_executions;
+    let index = facts
+        .iter()
+        .position(|fact| fact.invocation == invocation)
+        .ok_or("accepted task absent")?;
+    let fact = facts.remove(index);
+    let mut task = row(workflow, &fact);
+    dispatch::stop(&mut task)?;
+    next.task_rows.insert(fact.task, task);
+    next.snapshot.open_outputs.remove(&invocation);
+    next.snapshot.entered_invocations = next.snapshot.open_outputs.keys().cloned().collect();
+    Ok(next)
 }
 fn stopped(id: &str) -> QuiescenceEvidence {
     QuiescenceEvidence::PhysicalStop {
@@ -325,7 +368,12 @@ fn task_acceptance_and_resource_hold_commit_or_refuse_together() -> TestResult {
             .is_err()
     );
     enter(&store, &run, "first", &id, 1)?;
-    settle(&store, &run, "first")?;
+    store.commit_workflow(settlement(&store, &run, "first")?)?;
+    let closed = store.workflow(&run)?.ok_or("workflow absent")?;
+    assert!(closed.managed_executions.is_empty());
+    assert!(closed.entered_invocations.is_empty());
+    assert!(closed.open_outputs.is_empty());
+    store.verify_managed_integrity()?;
     assert!(
         store.managed_use(&id)?.is_some(),
         "terminal uncertainty is not stop evidence"
@@ -338,6 +386,20 @@ fn task_acceptance_and_resource_hold_commit_or_refuse_together() -> TestResult {
             expected_claim: 1,
         },
     )?;
+    assert!(
+        store
+            .begin_managed_resolution(
+                &resolve,
+                &authority(&resolve, AuthorityOperation::InspectCapabilityHealth)?,
+            )
+            .is_err()
+    );
+    assert!(
+        store
+            .managed_receipt("actor-test", &resolve.command)?
+            .is_none()
+    );
+    assert!(store.release_managed_use(&id, 1).is_err());
     let receipt = store.begin_managed_resolution(
         &resolve,
         &authority(&resolve, AuthorityOperation::AdministerCapabilities)?,
@@ -374,22 +436,154 @@ fn unentered_settlement_releases_hold_and_frozen_descriptor_survives_reopen() ->
     let accepted = store.workflow(&workflow)?.ok_or("workflow absent")?;
     drop(store);
     let store = RedbStore::open(root.path())?;
-    assert_eq!(store.workflow(&workflow)?, Some(accepted.clone()));
+    assert_eq!(store.workflow(&workflow)?, Some(accepted));
     store.verify_managed_integrity()?;
     assert!(store.managed_use(&id)?.is_some());
-    let mut altered = accepted;
+    let mut altered = change(&store, &workflow)?;
     altered
+        .snapshot
         .managed_executions
         .first_mut()
         .ok_or("managed fact absent")?
         .accepted_generation += 1;
-    assert!(commit(&store, altered).is_err());
-    settle(&store, &workflow, "reserved")?;
+    assert!(store.commit_workflow(altered).is_err());
+    store.commit_workflow(settlement(&store, &workflow, "reserved")?)?;
     assert!(
         store.managed_use(&id)?.is_none(),
         "durable never-entered settlement must release reserved editing"
     );
     schedule(&store, &workflow, "replacement", &descriptor)?;
     store.verify_managed_integrity()?;
+    Ok(())
+}
+
+#[test]
+fn mismatched_managed_dispatch_cannot_acquire_or_retire_a_hold() -> TestResult {
+    let root = TempDir::new()?;
+    let store = RedbStore::open(root.path())?;
+    let descriptor = setup(&store)?;
+    let workflow = WorkflowId::new("managed")?;
+    let task = TaskId::new("task-first")?;
+    let reservation = reservation(&store, &workflow, "first", &descriptor)?;
+    let original = store.managed_installation(&name("installation")?)?;
+    let mut missing = reservation.clone();
+    missing.snapshot.activity.task_count = 0;
+    missing.task_rows.clear();
+    assert!(store.commit_workflow(missing).is_err());
+    let mut missing = reservation.clone();
+    missing.snapshot.managed_executions.clear();
+    assert!(store.commit_workflow(missing).is_err());
+    let mut wrong = reservation.clone();
+    *wrong
+        .task_rows
+        .get_mut(&task)
+        .and_then(|row| row.pointer_mut("/frozen/dispatch/resolution"))
+        .ok_or("selection absent")? = json!(null);
+    assert!(store.commit_workflow(wrong).is_err());
+    assert_eq!(
+        store.managed_installation(&name("installation")?)?,
+        original
+    );
+    assert!(store.workflow(&workflow)?.is_none());
+    store.commit_workflow(reservation)?;
+    let before = store.workflow(&workflow)?.ok_or("workflow absent")?;
+    let held = store.managed_installation(&name("installation")?)?;
+    let usage = store.workflow_storage_usage()?;
+    let mut discarded = change(&store, &workflow)?;
+    discarded.snapshot.managed_executions.clear();
+    assert!(store.commit_workflow(discarded).is_err());
+    let close = settlement(&store, &workflow, "first")?;
+    let mut retained = close.clone();
+    let mut settled = before
+        .managed_executions
+        .first()
+        .ok_or("missing selection")?
+        .clone();
+    settled.settled = true;
+    retained.snapshot.managed_executions.push(settled);
+    assert!(store.commit_workflow(retained).is_err());
+    for (path, replacement) in [
+        ("/frozen/dispatch/resolution", json!(null)),
+        ("/frozen/entered", json!(true)),
+        ("/frozen/accepted_generation", json!(2)),
+        ("/frozen/dispatch/request/invocation", json!("other")),
+    ] {
+        let mut bad = close.clone();
+        *bad.task_rows
+            .get_mut(&task)
+            .and_then(|row| row.pointer_mut(path))
+            .ok_or("missing field")? = replacement;
+        assert!(store.commit_workflow(bad).is_err(), "accepted {path}");
+    }
+    assert_eq!(store.managed_installation(&name("installation")?)?, held);
+    assert_eq!(store.workflow(&workflow)?, Some(before));
+    assert_eq!(store.workflow_storage_usage()?, usage);
+    store.commit_workflow(close)?;
+    store.verify_managed_integrity()?;
+    Ok(())
+}
+
+#[test]
+fn interrupted_managed_settlement_keeps_the_physical_hold_across_restart() -> TestResult {
+    for point in [
+        FaultPoint::BeforeCommandCommit,
+        FaultPoint::AfterCommandCommit,
+    ] {
+        let root = TempDir::new()?;
+        let store = RedbStore::open(root.path())?;
+        let descriptor = setup(&store)?;
+        let workflow = WorkflowId::new("managed")?;
+        let id = schedule(&store, &workflow, "first", &descriptor)?;
+        enter(&store, &workflow, "first", &id, 1)?;
+        let close = settlement(&store, &workflow, "first")?;
+        let task = TaskId::new("task-first")?;
+        let before = store
+            .workflow_task(&workflow, 2, &task)?
+            .ok_or("missing task")?;
+        drop(store);
+        let store = RedbStore::open_with_config(
+            RedbStoreConfig::new(root.path()).with_fault_injector(Arc::new(FailOnce::new(point))),
+        )?;
+        assert!(matches!(
+            store.commit_workflow(close.clone()),
+            Err(PersistenceError::Storage { .. })
+        ));
+        drop(store);
+        let store = RedbStore::open(root.path())?;
+        store.verify_managed_integrity()?;
+        let applied = point == FaultPoint::AfterCommandCommit;
+        let snapshot = store.workflow(&workflow)?.ok_or("workflow absent")?;
+        assert_eq!(snapshot.generation, if applied { 3 } else { 2 });
+        assert_eq!(snapshot.managed_executions.is_empty(), applied);
+        assert_eq!(snapshot.entered_invocations.is_empty(), applied);
+        assert_eq!(snapshot.open_outputs.is_empty(), applied);
+        assert_eq!(
+            store.workflow_storage_usage()?.artifact_reserved_bytes,
+            if applied { 0 } else { 1024 }
+        );
+        let expected = if applied {
+            close.task_rows.get(&task)
+        } else {
+            Some(&before)
+        };
+        assert_eq!(
+            store
+                .workflow_task(&workflow, snapshot.generation, &task)?
+                .as_ref(),
+            expected
+        );
+        let held = store.managed_use(&id)?.ok_or("lost physical hold")?;
+        assert!(held.entry_committed);
+        assert_eq!(held.execution_terminal, applied);
+        assert!(store.release_managed_use(&id, 1).is_err());
+        if !applied {
+            store.commit_workflow(close)?;
+        }
+        assert!(schedule(&store, &workflow, "next", &descriptor).is_err());
+        store.quiesce_managed_use(&id, 1, &stopped(&id))?;
+        store.release_managed_use(&id, 1)?;
+        schedule(&store, &workflow, "next", &descriptor)?;
+        store.verify_managed_integrity()?;
+    }
     Ok(())
 }

@@ -1,5 +1,6 @@
 mod decisions;
 mod pins;
+mod proofs;
 mod releases;
 mod resume;
 use super::super::{
@@ -35,13 +36,13 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn task() -> Value {
     json!({
-        "id":"draft", "version":1, "definition":{"title":"First draft"},
+        "id":"draft", "state":"running","ended_at":null, "version":1, "definition":{"title":"First draft"},
         "previous_definitions":[], "result":null,
         "frozen":{
             "accepted_generation":1,
             "definition":{"title":"First draft"},
             "inputs":{"brief":{"kind":"text","text":"first"}},
-            "dispatch":{"entry_authorization":{}, "request":{"invocation":"entered"}},
+            "dispatch":{"run":"waiting","node":"draft","attempt":"draft-start","entry_authorization":{}, "request":{"invocation":"entered"}},
             "entered":true,
             "reports":[{"invocation":"entered","sequence":1,"kind":{"type":"progress"}}]
         }
@@ -55,7 +56,7 @@ fn binding(text: &str) -> WorkflowInputBinding {
     }
 }
 
-fn create(root: &Path, with_facts: bool) -> TestResult<WorkflowSnapshot> {
+fn create(root: &Path) -> TestResult<WorkflowSnapshot> {
     let store = RedbStore::open(root)?;
     let workflow = WorkflowId::new("waiting")?;
     let invocation = InvocationId::new("entered")?;
@@ -64,8 +65,8 @@ fn create(root: &Path, with_facts: bool) -> TestResult<WorkflowSnapshot> {
         (2, "edit", vec![binding("middle"), binding("last")]),
     ] {
         let mut task_rows = BTreeMap::new();
-        let preparing = with_facts && generation == 1;
-        if with_facts {
+        let preparing = generation == 1;
+        {
             let mut row = task();
             if preparing {
                 *row.pointer_mut("/frozen/entered").ok_or("missing entry")? = false.into();
@@ -89,7 +90,7 @@ fn create(root: &Path, with_facts: bool) -> TestResult<WorkflowSnapshot> {
                 document: json!({"schema_version":6}),
                 input_heads: BTreeMap::new(),
                 activity: milkdrift_persistence::WorkflowActivity {
-                    task_count: u32::from(with_facts),
+                    task_count: 1,
                     ..Default::default()
                 },
                 entered_invocations: if preparing {
@@ -127,13 +128,14 @@ fn create(root: &Path, with_facts: bool) -> TestResult<WorkflowSnapshot> {
 fn seed(root: &Path) -> TestResult {
     // The command, input and invocation tables have the same writers in 26.
     // The task row predates the second command and uses the old inline facts.
-    let saved = create(root, false)?;
+    let saved = create(root)?;
     let db = Database::open(root.join(DATABASE_FILENAME))?;
     let write = db.begin_write()?;
     let reference_bytes = crate::task::references::check(&db.begin_read()?, &saved)?;
     assert!(write.delete_table(crate::schema::TASK_REFERENCES)?);
     assert!(write.delete_table(crate::schema::TASK_INPUT_PINS)?);
     assert!(write.delete_table(TASK_FACTS)?);
+    assert!(write.delete_table(TASK_ROWS)?);
     let release_bytes = write
         .open_table(crate::schema::TASK_SETTLEMENTS)?
         .get(saved.workflow.as_str())?
@@ -170,9 +172,13 @@ fn seed(root: &Path) -> TestResult {
     )?;
     totals.history_bytes = replace(
         totals.history_bytes,
-        add(add(old_len as u64, release_bytes as u64)?, reference_bytes)?,
+        add(
+            add(add(old_len as u64, release_bytes as u64)?, reference_bytes)?,
+            saved.task_bytes,
+        )?,
         add(bytes.len() as u64, snapshot.task_bytes)?,
     )?;
+    totals.reserved_bytes = saved.reserved_bytes;
     totals.history_bytes = headers::replace(&write, Some(&saved), &snapshot, totals.history_bytes)?;
     accounts.insert(
         "global",
@@ -278,7 +284,7 @@ fn physical_27_indexes_only_the_workflow_and_preserves_every_original_fact() -> 
     let root = tempfile::tempdir()?;
     let scratch = private_test_directory()?;
     let path = root.path().join(DATABASE_FILENAME);
-    let mut expected = create(root.path(), true)?;
+    let mut expected = create(root.path())?;
     expected.work_index = Some(json!({"open":["draft"]}));
     previous_format(&Database::open(&path)?, 27)?;
     let original = std::fs::read(&path)?;
@@ -287,7 +293,7 @@ fn physical_27_indexes_only_the_workflow_and_preserves_every_original_fact() -> 
         RedbStore::open(root.path()),
         Err(PersistenceError::UnsupportedVersion {
             found: 27,
-            supported: 31,
+            supported: 32,
             ..
         })
     ));
@@ -329,7 +335,7 @@ fn physical_27_indexes_only_the_workflow_and_preserves_every_original_fact() -> 
                     .get(key)?
                     .ok_or("missing marker")?
                     .value(),
-                31
+                32
             );
         }
         let encoded = json::encode(&expected, "task workflow")?;
@@ -365,7 +371,10 @@ fn physical_27_indexes_only_the_workflow_and_preserves_every_original_fact() -> 
             "task accounting",
         )?;
         assert_eq!(totals.history_bytes, history);
-        add(history, 7 + 32)?
+        add(
+            history,
+            add(totals.reserved_bytes, totals.artifact_reserved_bytes)?,
+        )?
     };
     assert!(RedbStore::open(&copy).is_err());
     config.workflow_limits.history_bytes = limit.checked_sub(1).ok_or("zero capacity")?;
@@ -398,7 +407,7 @@ fn a_false_historical_marker_or_a_missing_index_cannot_adopt_a_workflow() -> Tes
     let root = tempfile::tempdir()?;
     let scratch = private_test_directory()?;
     let path = root.path().join(DATABASE_FILENAME);
-    create(root.path(), true)?;
+    create(root.path())?;
     let config = RedbStoreConfig::new(root.path());
     let set_version = |version: u64| -> TestResult {
         let db = Database::open(&path)?;
@@ -427,7 +436,7 @@ fn a_false_historical_marker_or_a_missing_index_cannot_adopt_a_workflow() -> Tes
     ), Err(PersistenceError::Storage { class: StorageFailureClass::Corruption, message })
         if message.contains("work index")));
     let unindexed = tempfile::tempdir()?;
-    create(unindexed.path(), true)?;
+    create(unindexed.path())?;
     let path = unindexed.path().join(DATABASE_FILENAME);
     previous_format(&Database::open(&path)?, 27)?;
     let config = RedbStoreConfig::new(unindexed.path());
@@ -443,7 +452,7 @@ fn a_false_historical_marker_or_a_missing_index_cannot_adopt_a_workflow() -> Tes
     }
     assert_eq!(std::fs::read(&path)?, before);
     let current = tempfile::tempdir()?;
-    create(current.path(), true)?;
+    create(current.path())?;
     {
         let db = Database::open(current.path().join(DATABASE_FILENAME))?;
         let write = db.begin_write()?;
@@ -593,9 +602,13 @@ fn splitting_charges_exact_retained_bytes_and_keeps_each_input_and_proof() -> Te
             totals.reserved_receipts,
             totals.artifact_reserved_bytes
         ),
-        (7, 1, 32)
+        // One time index, 64 named reports and 256 terminal outputs.
+        (7 + 321 * 2048, 1, 32)
     );
-    let limit = add(used, 39)?;
+    let limit = add(
+        used,
+        add(totals.reserved_bytes, totals.artifact_reserved_bytes)?,
+    )?;
     config.workflow_limits.history_bytes = limit.checked_sub(1).ok_or("zero capacity")?;
     assert!(matches!(
         inspect(&config, scratch.path(), |_, _| Ok(())),

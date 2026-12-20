@@ -1,10 +1,19 @@
 //! Exact invocation evidence for host and artifact transactions.
 //! Settling a producer closes its credit without withdrawing its entry proof.
-use super::{WorkflowSnapshot, bounds, replace};
+mod dispatch;
+mod inventory;
+mod online;
+
+pub(super) use dispatch::check_task;
+pub(super) use inventory::{active, compact, expand};
+pub(super) use online::{Delta, commit};
+
+use super::{WorkflowSnapshot, current_snapshot, headers};
 use crate::{
     error, json,
-    schema::{TASK_HEADERS, TASK_PROOFS},
+    schema::{TASK_HEADERS, TASK_PROOFS, TASK_WORKFLOWS},
 };
+use milkdrift_blueprint::WorkflowId;
 use milkdrift_capability::InvocationId;
 use milkdrift_persistence::{PersistenceError, WorkflowManagedExecution};
 use redb::ReadableTable;
@@ -61,32 +70,74 @@ fn read_proof(
     let Some(row) = table.get(key.as_str()).map_err(error::redb)? else {
         return Ok(None);
     };
-    let proof: Proof = json::decode(row.value(), "task invocation proof")?;
+    decode(row.value(), &key, invocation).map(Some)
+}
+
+fn decode(bytes: &[u8], key: &str, invocation: &InvocationId) -> Result<Proof, PersistenceError> {
+    let proof: Proof = json::decode(bytes, "task invocation proof")?;
     if proof.key != key
-        || proof
-            .managed
-            .as_ref()
-            .is_some_and(|fact| fact.invocation != *invocation || fact.entered != proof.entered)
+        || proof.output_limit == Some(0)
+        || proof.managed.as_ref().is_some_and(|fact| {
+            fact.invocation != *invocation
+                || fact.entered != proof.entered
+                || proof.output_limit.is_some() != (fact.entered && !fact.settled)
+        })
         || (!proof.entered && (proof.output_limit.is_some() || proof.managed.is_none()))
     {
         return Err(error::corruption(
             "task invocation proof has inconsistent identity or entry",
         ));
     }
-    Ok(Some(proof))
+    Ok(proof)
+}
+
+// An earlier copy of an invocation's row can have a valid checksum and the
+// right key. It cannot grant credit or restore a managed hold after settlement.
+fn current(
+    heads: &impl ReadableTable<&'static str, &'static [u8]>,
+    workflows: &impl ReadableTable<&'static str, &'static [u8]>,
+    proofs: &impl ReadableTable<&'static str, &'static [u8]>,
+    run: &str,
+    invocation: &InvocationId,
+) -> Result<Option<Proof>, PersistenceError> {
+    let row = workflows
+        .get(run)
+        .map_err(error::redb)?
+        .ok_or_else(|| error::corruption("task invocation lost its workflow"))?;
+    let snapshot = current_snapshot(row.value())?;
+    if snapshot.workflow.as_str() != run || snapshot.generation == 0 {
+        return Err(error::corruption("invalid task invocation owner"));
+    }
+    headers::check(heads, run, Some(&snapshot))?;
+    let proof = read_proof(proofs, run, invocation)?;
+    let managed = proof.as_ref().and_then(|saved| saved.managed.as_ref());
+    if proof.as_ref().and_then(|saved| saved.output_limit)
+        != snapshot.open_outputs.get(invocation).copied()
+        || managed.filter(|fact| !fact.settled)
+            != snapshot
+                .managed_executions
+                .iter()
+                .find(|fact| &fact.invocation == invocation)
+    {
+        return Err(error::corruption(
+            "task invocation differs from its outstanding obligations",
+        ));
+    }
+    Ok(proof)
 }
 
 pub(crate) fn managed_in_read(
     read: &redb::ReadTransaction,
-    workflow: &milkdrift_blueprint::WorkflowId,
+    workflow: &WorkflowId,
     invocation: &InvocationId,
 ) -> Result<Option<WorkflowManagedExecution>, PersistenceError> {
     let heads = read.open_table(TASK_HEADERS).map_err(error::redb)?;
-    if heads.get(workflow.as_str()).map_err(error::redb)?.is_none() {
-        return Err(error::corruption("managed task use lost its workflow"));
-    }
+    let workflows = read.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
     let table = read.open_table(TASK_PROOFS).map_err(error::redb)?;
-    Ok(read_proof(&table, workflow.as_str(), invocation)?.and_then(|proof| proof.managed))
+    Ok(
+        current(&heads, &workflows, &table, workflow.as_str(), invocation)?
+            .and_then(|proof| proof.managed),
+    )
 }
 
 /// A missing workflow can belong to another provenance domain. An existing
@@ -96,17 +147,15 @@ pub(super) fn entry(
     run: &str,
     invocation: &InvocationId,
 ) -> Result<Option<Entered>, PersistenceError> {
-    if write
-        .open_table(TASK_HEADERS)
-        .map_err(error::redb)?
-        .get(run)
-        .map_err(error::redb)?
-        .is_none()
+    let heads = write.open_table(TASK_HEADERS).map_err(error::redb)?;
+    let workflows = write.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
+    if heads.get(run).map_err(error::redb)?.is_none()
+        && workflows.get(run).map_err(error::redb)?.is_none()
     {
         return Ok(None);
     }
     let table = write.open_table(TASK_PROOFS).map_err(error::redb)?;
-    let proof = read_proof(&table, run, invocation)?
+    let proof = current(&heads, &workflows, &table, run, invocation)?
         .filter(|proof| proof.entered)
         .ok_or_else(|| PersistenceError::NotFound {
             entity: "task_artifact_provenance_invocation",
@@ -121,49 +170,19 @@ pub(super) struct Entered {
     pub(super) output_limit: Option<u64>,
 }
 
-pub(super) fn apply(
+// Only an inline source lacks per-invocation rows. The copier observes
+// historical evidence without re-entering the managed resource lifecycle.
+pub(super) fn import(
     write: &redb::WriteTransaction,
-    previous: Option<&WorkflowSnapshot>,
     snapshot: &WorkflowSnapshot,
-    mut history: u64,
+    history: u64,
 ) -> Result<u64, PersistenceError> {
     let mut table = write.open_table(TASK_PROOFS).map_err(error::redb)?;
-    let mut prior = previous.map(project).unwrap_or_default();
-    for (key, proof) in project(snapshot) {
-        let old = prior.remove(&key);
-        if old.as_ref() == Some(&proof) {
-            continue;
-        }
-        if old.as_ref().is_some_and(|old| {
-            old.entered
-                && (!proof.entered
-                    || proof.output_limit.is_some() && proof.output_limit != old.output_limit)
-        }) {
-            return Err(bounds("entered output cannot be reopened or repriced"));
-        }
-        let expected = old
-            .as_ref()
-            .map(|value| json::encode(value, "task invocation proof"))
-            .transpose()?;
-        let bytes = json::encode(&proof, "task invocation proof")?;
-        let replaced = table
-            .insert(key.as_str(), bytes.as_slice())
-            .map_err(error::redb)?;
-        if replaced.as_ref().map(redb::AccessGuard::value) != expected.as_deref() {
-            return Err(error::corruption(
-                "task invocation disagrees with prior acceptance",
-            ));
-        }
-        history = replace(
-            history,
-            expected.map_or(0, |row| row.len() as u64),
-            bytes.len() as u64,
-        )?;
+    let mut delta = Delta::default();
+    for proof in project(snapshot).values() {
+        delta.store(&mut table, None, proof)?;
     }
-    if !prior.is_empty() {
-        return Err(bounds("task invocation proof removed"));
-    }
-    Ok(history)
+    delta.charge(history)
 }
 
 pub(super) fn check(

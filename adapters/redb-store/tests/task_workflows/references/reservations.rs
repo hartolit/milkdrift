@@ -71,10 +71,17 @@ fn transition(generation: u64) -> TestResult<WorkflowCommit> {
         _ => return Err("unexpected generation".into()),
     };
     let mut change = request(generation, 2, None, rows)?;
-    change.snapshot.entered_invocations = vec![
-        InvocationId::new("invoke-first")?,
-        InvocationId::new("invoke-second")?,
-    ];
+    if generation < 3 {
+        change
+            .snapshot
+            .open_outputs
+            .insert(InvocationId::new("invoke-first")?, 4096);
+    }
+    change
+        .snapshot
+        .open_outputs
+        .insert(InvocationId::new("invoke-second")?, 4096);
+    change.snapshot.entered_invocations = change.snapshot.open_outputs.keys().cloned().collect();
     Ok(change)
 }
 
@@ -92,9 +99,10 @@ fn each_open_dispatch_can_publish_at_capacity_without_spending_anothers_reserve(
     store.commit_workflow(first)?;
     let initial = store.workflow_storage_usage()?;
     assert_eq!(initial.reserved_bytes, runtime + 2 * per_dispatch);
+    assert_eq!(initial.artifact_reserved_bytes, 8192);
     drop(store);
 
-    let exact = initial.history_bytes + initial.reserved_bytes;
+    let exact = initial.history_bytes + initial.reserved_bytes + initial.artifact_reserved_bytes;
     let settings = || {
         config(root.path()).with_workflow_limits(WorkflowStorageLimits {
             history_bytes: exact,
@@ -115,7 +123,11 @@ fn each_open_dispatch_can_publish_at_capacity_without_spending_anothers_reserve(
     let published = store.workflow_storage_usage()?;
     assert_eq!(published.reserved_bytes + pair, initial.reserved_bytes);
     assert!(published.history_bytes > initial.history_bytes);
-    assert!(published.history_bytes + published.reserved_bytes <= exact);
+    assert_eq!(published.artifact_reserved_bytes, 8192);
+    assert!(
+        published.history_bytes + published.reserved_bytes + published.artifact_reserved_bytes
+            <= exact
+    );
     assert_eq!(
         store.workflow_dependents(&workflow, 2, Artifact("excerpt-first"), None, 1)?,
         [TaskId::new("first")?]
@@ -128,6 +140,7 @@ fn each_open_dispatch_can_publish_at_capacity_without_spending_anothers_reserve(
     store.commit_workflow(transition(3)?)?;
     let settled = store.workflow_storage_usage()?;
     assert_eq!(settled.reserved_bytes, runtime + per_dispatch);
+    assert_eq!(settled.artifact_reserved_bytes, 4096);
     assert!(settled.history_bytes > published.history_bytes);
     for n in 0..InvocationRequest::MAX_INPUTS {
         let target = format!("terminal-{n}");
@@ -147,6 +160,7 @@ fn each_open_dispatch_can_publish_at_capacity_without_spending_anothers_reserve(
     store.commit_workflow(transition(4)?)?;
     let uncertain = store.workflow_storage_usage()?;
     assert_eq!(uncertain.reserved_bytes, runtime + pair);
+    assert_eq!(uncertain.artifact_reserved_bytes, 4096);
     assert_eq!(
         store.workflow_deadlines(&workflow, 4, Lease, None, 2)?,
         [at(30, "second")?]

@@ -73,7 +73,13 @@ checks historical rows in disposable stores only.
 to one supplied slot in the blueprint's escaped input budget. Runtime compares
 these counts per name before reusing a previously accepted size check.
 
-Implement both guarded `WorkflowStore` reads for physical 31.
+In a current `WorkflowSnapshot`, supply `entered_invocations` in the same order
+as the keys of `open_outputs` and only unsettled `managed_executions` in task
+order. Include the affected task row on each entry and settlement. Retain the
+invocation proof after settlement for artifact and managed execution checks.
+Offline projectors still present the full earlier inventories for comparison.
+
+Implement both guarded `WorkflowStore` reads introduced in physical 31.
 `workflow_dependents` returns the tasks referring to a `WorkflowDependency`.
 A supplied name still has consumers when its value is absent. A frozen start
 keeps its own artifact links. `workflow_deadlines` lists lease or settlement
@@ -137,7 +143,7 @@ starts a worker or grants a workflow permission.
 `WorkflowRecord::project_legacy` for inline tasks and `WorkflowRecord::project_addressed`
 for physical 25. Both receive the complete inventory of one workflow
 so they can identify planners whose replies require individual review, even before a
-reply exists. Physical 26 through 30 keep their previously recorded bindings and review
+reply exists. Physical 26 through 31 keep their previously recorded bindings and review
 flags without calling either historical projector. Supply
 `WorkflowRecord::project_work_index` and then `WorkflowRecord::verify_import`
 for every source format.

@@ -218,7 +218,11 @@ artifacts while its settlement time remains unknown.
 
 The storage owner reserves space for settlement and mandatory stop actions before ordinary
 admission can consume it. Artifact publication proves the entered task invocation in the same
-transaction that exposes its metadata. Pending and retained artifact bytes participate in capacity
+transaction that exposes its metadata. Each invocation keeps its own proof.
+The workflow lists open entries and unsettled managed selections. Storage
+compares each change with the task's frozen dispatch. Settlement closes
+output credit and keeps the entry evidence for later provenance checks.
+Pending and retained artifact bytes participate in capacity
 accounting. A full store refuses new ordinary work rather than silently discarding accepted facts.
 
 Restart restores the durable task records. A proven unentered start returns to ordinary

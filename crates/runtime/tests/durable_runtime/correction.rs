@@ -11,7 +11,7 @@ use milkdrift_capability::{
 use milkdrift_runtime::{DeterministicExecutor, ManualClock, TaskState, WorkflowState};
 use std::{collections::BTreeMap, sync::Arc};
 
-fn output(executor: &DeterministicExecutor, media_type: &str, size: u64) -> TestResult {
+pub(super) fn output(executor: &DeterministicExecutor, media_type: &str, size: u64) -> TestResult {
     let artifact = ArtifactReference::new(
         "corrective-result",
         blake3::hash(b"corrective result").to_hex().to_string(),

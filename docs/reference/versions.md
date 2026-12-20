@@ -12,9 +12,9 @@ version and redb format below.
 | Invocation request | 3 | Exact owning reader; incompatible input refused. |
 | Model document / endpoint profile | 1 / 2 | Exact owning reader; incompatible input refused. |
 | Authority grant / authorization decision | 5 / 3 | Exact owning reader; incompatible input refused. |
-| Administrative integrity cursor | 9 | Checks ownership of task records, workflow decisions, dependencies, timestamps and supplied artifact links. A position can occupy 1,062 bytes to accommodate the longest stored receipt key. Restart older scans from the beginning. |
+| Administrative integrity cursor | 10 | Checks ownership of task records, invocation proofs, workflow decisions, dependencies, timestamps and supplied artifact links. A position can occupy 1,062 bytes to accommodate the longest stored receipt key. Restart older scans from the beginning. |
 | Peer hot record / compact tombstone | 5 / 3 | Exact owning reader; incompatible input refused. |
-| Redb internal document format / physical schema | 31 / 31 | Task links identify consumers and retained artifacts. Separate time indexes order leases and settlements. Older generations require their matching owner. |
+| Redb internal document format / physical schema | 32 / 32 | Workflows list only open entries and managed selections. Separate invocation proofs survive settlement. Older generations require their matching owner. |
 | Runtime task workflow document | 6 | Tasks and supplied values live in separate rows. Only offline conversion reads versions 3, 4 and 5. |
 | Local-process profile / host materialization | 2 / 1 | Exact owning reader; incompatible input refused. |
 | Daemon configuration | 14 | Existing version-14 files remain valid; optional `name` seeds absent metadata and defaults to `Milkdrift`. |
@@ -24,7 +24,7 @@ version and redb format below.
 | Peer protocol and catalog messages | 1.6 | Exact owning reader; incompatible input refused. |
 
 The daemon refuses earlier formats, including project branch stores. The offline staging
-reader accepts physical 19 or 20 with internal format 22, physical 25 through 30 with
+reader accepts physical 19 or 20 with internal format 22, physical 25 through 31 with
 the matching internal format.
 It locks the stopped source,
 copies a bounded inventory to a new private destination and checks file digests. Only on
@@ -61,6 +61,10 @@ The destination indexes references in tasks and input bindings, including
 superseded uploads. It reserves index space for future captures, publications
 and terminal outputs and refuses conversion if these do not fit. Neither the
 settlement time nor the dispatch lease permits deleting any stored evidence.
+Physical 31 already records the links and their reservations. The check keeps
+both. It compares all entered invocations and managed selections with the
+frozen dispatches before removing closed entries from the workflow. Each
+proof keeps its key and bytes. A closed proof confers no output credit.
 The check writes current rows and markers on a disposable copy under an execution guard.
 It compares the reopened copy against the staged generation for all shared tables
 except the converted workflows, their single global balance and the two format keys.
@@ -74,7 +78,8 @@ Each workflow projection has a checksummed checkpoint. A second checkpoint
 covers the work index, pending releases and observed decisions. Restart checks
 the records against the staged task rows and restores closed proposals for the
 comparison with the earlier projection. It also checks the task and input
-indexes before reusing a completed step. Publishing physical 31 removes both
+indexes and each workflow's proof digest before reusing a completed step.
+Publishing physical 32 removes both
 tables. An external seal retains the expected digest of the converted records
 and their balance for reopen and activation. These files belong only to the
 named conversion. They cannot authorize a different generation or a backup.

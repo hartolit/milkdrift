@@ -7,13 +7,12 @@
 mod obligations;
 
 use super::{
-    TASK_OUTPUT_BYTES, TaskId, TaskInputValue, TaskRecord, TaskState, WorkflowId, WorkflowRecord,
-    WorkflowSnapshot, activity, capacity, checked_document, entered_invocations, inputs::Readiness,
-    managed_executions, output_reservations, policy, reserved_controls,
+    ProofScope, TASK_OUTPUT_BYTES, TaskId, TaskInputValue, TaskRecord, TaskState, WorkflowId,
+    WorkflowRecord, WorkflowSnapshot, activity, capacity, checked_document, inputs::Readiness,
+    policy, reserved_controls,
 };
 use crate::RuntimeError;
 use milkdrift_capability::InvocationId;
-use milkdrift_persistence::WorkflowManagedExecution;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,8 +26,6 @@ pub(super) use obligations::{outstanding_failures, workflow_state};
 #[derive(Clone, Debug)]
 pub(super) struct Baseline {
     index: WorkIndex,
-    entered: Vec<InvocationId>,
-    managed: Vec<WorkflowManagedExecution>,
     omitted: u32,
     reserved: u64,
 }
@@ -205,30 +202,14 @@ impl WorkIndex {
                 return Err(inconsistent());
             }
         }
-        let entered = snapshot
-            .entered_invocations
-            .iter()
-            .filter(|id| !selected.contains(*id))
-            .cloned()
-            .collect();
-        let managed = snapshot
-            .managed_executions
-            .iter()
-            .filter(|proof| {
-                !record.tasks.contains_key(&proof.task) && !selected.contains(&proof.invocation)
-            })
-            .cloned()
-            .collect();
         record.tasks.baseline = Some(Box::new(Baseline {
             index: self,
-            entered,
-            managed,
             omitted,
             reserved,
         }));
-        // Replacing the selected contributions with the exact rows just
-        // loaded must reproduce every total and proof for this generation.
-        let checked = project(record)?;
+        // Only unfrozen queued work may be absent. All open invocation
+        // proofs must follow directly from the selected rows.
+        let checked = project(record, ProofScope::Open)?;
         if checked.work_index != snapshot.work_index
             || checked.activity != snapshot.activity
             || checked.reserved_bytes != snapshot.reserved_bytes
@@ -359,12 +340,14 @@ pub(super) fn rebind(
     Ok(())
 }
 
-pub(super) fn project(record: &WorkflowRecord) -> Result<WorkflowSnapshot, RuntimeError> {
-    let (mut unentered, open_outputs) = output_reservations(record)?;
+pub(super) fn project(
+    record: &WorkflowRecord,
+    scope: ProofScope,
+) -> Result<WorkflowSnapshot, RuntimeError> {
+    let proofs = scope.project(record)?;
+    let mut unentered = proofs.unentered_bytes;
     let mut reserved_bytes = capacity::remaining(record)?;
     let mut controls = reserved_controls(record)?;
-    let mut entered = entered_invocations(record);
-    let mut managed = managed_executions(record);
     let mut activity = activity(record)?;
     if let Some(prior) = record.tasks.baseline.as_deref() {
         unentered = u64::from(prior.omitted)
@@ -379,13 +362,6 @@ pub(super) fn project(record: &WorkflowRecord) -> Result<WorkflowSnapshot, Runti
             .ok_or_else(inconsistent)?;
         activity.task_count = record.admitted_tasks;
         activity.schedule |= prior.omitted != 0 && !record.held();
-        entered.extend_from_slice(&prior.entered);
-        entered.sort();
-        if entered.windows(2).any(|pair| pair.first() == pair.last()) {
-            return Err(inconsistent());
-        }
-        managed.extend_from_slice(&prior.managed);
-        managed.sort_by(|left, right| left.task.cmp(&right.task));
     }
     Ok(WorkflowSnapshot {
         work_index: Some(derive(record)?),
@@ -400,11 +376,11 @@ pub(super) fn project(record: &WorkflowRecord) -> Result<WorkflowSnapshot, Runti
         document: checked_document(record, reserved_bytes)?,
         reserved_bytes,
         reserved_receipts: controls,
-        entered_invocations: entered,
-        managed_executions: managed,
+        entered_invocations: proofs.entered,
+        managed_executions: proofs.managed,
         activity,
         unentered_output_bytes: unentered,
-        open_outputs,
+        open_outputs: proofs.open_outputs,
     })
 }
 

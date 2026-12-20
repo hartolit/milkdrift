@@ -52,7 +52,10 @@ typed absence and for an explicit null. The saved binding still has to permit
 absence. Final entry, report writes and deferral also read the other open
 attempts so every clock advances together. The work index carries forward
 obligations outside that selection. A point read alone cannot supply a
-workflow to a writer.
+workflow to a writer. Runtime projects open entries and outstanding managed
+selections from these rows. During an offline upgrade it also checks closed
+entries against the earlier owner's complete list. Storage keeps separate
+proofs for those invocations after the upgrade.
 
 When a command only adds work, runtime checks new aliases and allocated identities
 against earlier tasks, including withdrawn ones. The graph check reads direct

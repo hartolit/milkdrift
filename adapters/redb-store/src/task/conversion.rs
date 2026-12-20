@@ -92,7 +92,7 @@ pub(crate) fn convert(
             add(snapshot.task_bytes, bytes.len() as u64)?,
         )?;
         totals.history_bytes = headers::replace(&write, None, &snapshot, totals.history_bytes)?;
-        totals.history_bytes = proofs::apply(&write, None, &snapshot, totals.history_bytes)?;
+        totals.history_bytes = proofs::import(&write, &snapshot, totals.history_bytes)?;
         totals.reserved_bytes = add(totals.reserved_bytes, snapshot.reserved_bytes)?;
         totals.artifact_reserved_bytes = add(
             totals.artifact_reserved_bytes,
@@ -349,7 +349,7 @@ fn index_workflows(
             .get(key.value())
             .map_err(error::redb)?
             .ok_or_else(|| error::corruption("workflow not present in the source generation"))?;
-        if matches!(version, 27..=30) && original.value() != accepted.value() {
+        if matches!(version, 27..=31) && original.value() != accepted.value() {
             return Err(error::corruption(
                 "untouched workflow changed before indexing",
             ));
@@ -369,6 +369,7 @@ fn index_workflows(
         } else {
             0
         };
+        super::proofs::compact(&mut snapshot)?;
         rows::require_size(&snapshot)?;
         let bytes = json::encode(&snapshot, "task workflow")?;
         totals.history_bytes = replace(
@@ -377,18 +378,20 @@ fn index_workflows(
             bytes.len() as u64,
         )?;
         totals.history_bytes = add(totals.history_bytes, decisions)?;
-        totals.history_bytes = add(
-            totals.history_bytes,
-            super::references::backfill(&write, &reader.0, &snapshot)?,
-        )?;
-        totals.history_bytes = add(
-            totals.history_bytes,
-            super::inputs::pins::backfill(&write, &reader.0, &snapshot.workflow)?,
-        )?;
-        totals.reserved_bytes = add(
-            totals.reserved_bytes,
-            rows::reserve::inventory(&reader.0, &snapshot)?,
-        )?;
+        if version < 31 {
+            totals.history_bytes = add(
+                totals.history_bytes,
+                super::references::backfill(&write, &reader.0, &snapshot)?,
+            )?;
+            totals.history_bytes = add(
+                totals.history_bytes,
+                super::inputs::pins::backfill(&write, &reader.0, &snapshot.workflow)?,
+            )?;
+            totals.reserved_bytes = add(
+                totals.reserved_bytes,
+                rows::reserve::inventory(&reader.0, &snapshot)?,
+            )?;
+        }
         if version < 29 {
             // Earlier owners never acknowledged executor releases. A newer
             // source must keep its exact set, including prior acknowledgments.

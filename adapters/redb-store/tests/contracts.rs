@@ -5,6 +5,8 @@ mod artifact;
 mod capacity;
 #[path = "contracts/clock.rs"]
 mod clock;
+#[path = "support/dispatch.rs"]
+mod dispatch;
 #[path = "contracts/fault_reopen.rs"]
 mod fault_reopen;
 #[path = "contracts/managed.rs"]

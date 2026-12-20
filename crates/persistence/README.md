@@ -16,7 +16,10 @@ header. Discovery can page through titles and counts without decoding task histo
 use the activity flags to choose workflows. Runtime's work index selects open clocks
 and candidates within that generation. Only runtime can decide whether
 work may proceed. Typed entry and managed-execution facts let storage enforce artifact
-provenance and resource holds in the same transaction, without becoming a second task state machine.
+provenance and resource holds in the same transaction. The workflow lists only
+open entries and unsettled managed selections. When closing an entry, include
+the task's settlement in the same commit. Storage keeps the invocation proof
+and releases its remaining output credit.
 
 `WorkflowReader` supplies task pages, input values, closed proposals and exact receipts to a verifier
 of a reopened copy. It has no operation to change that copy or schedule work.

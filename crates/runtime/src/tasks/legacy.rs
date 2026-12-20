@@ -6,10 +6,7 @@ mod reports;
 
 use std::collections::BTreeMap;
 
-use super::{
-    TASK_OUTPUT_BYTES, WorkflowLayout, WorkflowRecord, WorkflowTasks, entered_invocations,
-    managed_executions,
-};
+use super::{ProofScope, TASK_OUTPUT_BYTES, WorkflowLayout, WorkflowRecord, WorkflowTasks};
 use crate::RuntimeError;
 use milkdrift_blueprint::{MAX_WORKFLOW_INPUTS, TaskId};
 use milkdrift_persistence::{
@@ -19,8 +16,9 @@ use serde::Deserialize;
 
 impl WorkflowRecord {
     /// Build the runtime index from the rows of a copied generation, before it
-    /// can be selected for use. The copy may have no previous index. The final
-    /// [Self::verify_import] checks what was actually stored after reopening.
+    /// can be selected for use. The source still lists every invocation proof,
+    /// including settled work. After storage moves those proofs out of the
+    /// envelope, [Self::verify_import] checks the reopened copy.
     ///
     /// # Errors
     /// Refuses a generation conflict or inconsistent task evidence.
@@ -36,7 +34,7 @@ impl WorkflowRecord {
             &mut snapshot,
             WorkflowLayout::EmbeddedAdmissions(tasks),
         )?;
-        record.check_graph(&snapshot)?;
+        record.check_graph(&snapshot, ProofScope::Historical)?;
         super::index::derive(&record).map(Some)
     }
 
@@ -149,11 +147,7 @@ impl WorkflowRecord {
         record.tasks.check_starts(record.updated_at, false)?;
         // A new hold suppresses automatic assessment. Check the original flag
         // before clearing it so conversion cannot hide inconsistent activity.
-        if super::activity(&record)? != snapshot.activity {
-            return Err(RuntimeError::InvalidHistory(
-                "version 5 workflow activity differs from its tasks".into(),
-            ));
-        }
+        record.check_graph(&snapshot, ProofScope::Historical)?;
         let planners: Vec<_> = record.planners_to_hold().cloned().collect();
         for id in &planners {
             let fields = task_rows
@@ -229,7 +223,7 @@ impl WorkflowRecord {
     ) -> Result<WorkflowImport, RuntimeError> {
         let record = Self::inspect_legacy(snapshot)?;
         Ok(WorkflowImport {
-            snapshot: super::project(&record)?,
+            snapshot: super::project(&record, ProofScope::Historical)?,
             inputs: record.inputs,
             task_rows: record
                 .tasks
@@ -273,6 +267,7 @@ impl WorkflowRecord {
             )
         };
         let tasks = &record.tasks;
+        let proofs = ProofScope::Historical.project(&record)?;
         if record.id != snapshot.workflow
             || record.generation != snapshot.generation
             || record.title != snapshot.title
@@ -280,8 +275,8 @@ impl WorkflowRecord {
             || record.updated_at != snapshot.updated_at
             || record.owner_actor != snapshot.owner_actor
             || u32::try_from(tasks.len()).ok() != Some(record.admitted_tasks)
-            || entered_invocations(&record) != snapshot.entered_invocations
-            || managed_executions(&record) != snapshot.managed_executions
+            || proofs.entered != snapshot.entered_invocations
+            || proofs.managed != snapshot.managed_executions
         {
             return Err(invalid());
         }

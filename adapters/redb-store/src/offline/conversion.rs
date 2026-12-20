@@ -86,6 +86,8 @@ impl LegacyCopy {
     /// Separate closed admissions and retain only observed decisions at cutover.
     /// Physical 30 already has these records. Preserve the sequence and links
     /// and build references from the original tasks and supplied values.
+    /// Physical 31 already stores those links. Keep the invocation records
+    /// and remove settled entries from the active proof lists.
     /// Runtime builds the work index from the staged rows. An index returned by
     /// either earlier projection must match this independent read.
     /// Once the copy reopens, `verify_workflow` must check each snapshot against
@@ -154,7 +156,8 @@ impl LegacyCopy {
             ConversionSource::WithFacts
             | ConversionSource::WithWorkIndex
             | ConversionSource::WithSettlements
-            | ConversionSource::WithDecisions => {
+            | ConversionSource::WithDecisions
+            | ConversionSource::WithReferences => {
                 crate::task::addressed::with_facts(source, copy.format)?
             }
         };

@@ -5,7 +5,7 @@ use milkdrift_persistence::{AttemptId, WorkflowSettlement};
 // Keep the original entered draft open. Only this stopped, unentered
 // dispatch needs an idempotent release after upgrading from physical 28.
 fn stopped(root: &Path, format: u64) -> TestResult<(WorkflowSettlement, Vec<u8>)> {
-    let mut snapshot = create(root, true)?;
+    let mut snapshot = create(root)?;
     let item = WorkflowSettlement {
         workflow: snapshot.workflow.clone(),
         task: TaskId::new("stopped")?,

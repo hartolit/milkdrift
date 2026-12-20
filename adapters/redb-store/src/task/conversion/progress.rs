@@ -59,6 +59,7 @@ struct Checkpoint<A> {
     workflow: WorkflowId,
     previous: Option<String>,
     snapshot: String,
+    proofs: String,
     rows: Option<String>,
     totals: A,
     original_output: u64,
@@ -149,6 +150,12 @@ impl Progress {
             workflow,
             previous: self.previous.take(),
             snapshot: digest(bytes),
+            proofs: proof_digest(
+                &write
+                    .open_table(crate::schema::TASK_PROOFS)
+                    .map_err(error::redb)?,
+                key,
+            )?,
             rows,
             totals,
             original_output,
@@ -185,6 +192,16 @@ impl Progress {
 impl Checkpoint<Accounting> {
     fn verify(&self, read: &ReadTransaction, phase: Phase) -> Result<(), PersistenceError> {
         let key = self.workflow.as_str();
+        if self.proofs
+            != proof_digest(
+                &read
+                    .open_table(crate::schema::TASK_PROOFS)
+                    .map_err(error::redb)?,
+                key,
+            )?
+        {
+            return Err(invalid());
+        }
         let workflows = read.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
         let row = workflows
             .get(key)
@@ -208,6 +225,7 @@ impl Checkpoint<Accounting> {
             // Indexing also moves observed final decisions out of metadata.
             // Compare the projection with those same decisions restored.
             snapshot = crate::task::decisions::check_backfill(read, &snapshot)?;
+            snapshot = crate::task::proofs::expand(read, &snapshot)?;
             if self.snapshot != digest(&json::encode(&snapshot, "task workflow")?) {
                 snapshot.work_index = None;
                 if self.snapshot != digest(&json::encode(&snapshot, "task workflow")?) {
@@ -223,6 +241,7 @@ impl Checkpoint<Accounting> {
                 .map_err(error::redb)?
                 .ok_or_else(invalid)?
                 .value();
+            crate::task::proofs::expand(read, &snapshot)?;
             crate::task::references::check(read, &snapshot)?;
             crate::task::inputs::pins::check(read, &snapshot.workflow)?;
             if version < 30 {
@@ -247,6 +266,23 @@ impl Checkpoint<Accounting> {
         }
         Ok(())
     }
+}
+
+fn proof_digest(
+    table: &impl ReadableTable<&'static str, &'static [u8]>,
+    workflow: &str,
+) -> Result<String, PersistenceError> {
+    let prefix = format!("{}:{workflow}", workflow.len());
+    let mut hash = blake3::Hasher::new();
+    for row in table.range(prefix.as_str()..).map_err(error::redb)? {
+        let (key, value) = row.map_err(error::redb)?;
+        if !key.value().starts_with(&prefix) {
+            break;
+        }
+        crate::schema::frame(&mut hash, key.value().as_bytes());
+        crate::schema::frame(&mut hash, value.value());
+    }
+    Ok(hash.finalize().to_string())
 }
 
 fn digest(bytes: &[u8]) -> String {

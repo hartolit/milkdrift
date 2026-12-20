@@ -47,7 +47,8 @@ impl Row {
             }
             return Ok(());
         }
-        history::restore(&read.open_table(TASK_FACTS).map_err(error::redb)?, self)
+        history::restore(&read.open_table(TASK_FACTS).map_err(error::redb)?, self)?;
+        super::proofs::check_task(read, &self.workflow, &self.task, &self.document)
     }
 }
 
@@ -113,6 +114,25 @@ fn row(
         ));
     }
     Ok(saved)
+}
+
+// The immutable start and dispatch are compared by history::append in
+// this write transaction. Entry and settlement also need the prior state.
+pub(super) fn prior_document(
+    write: &redb::WriteTransaction,
+    workflow: &WorkflowId,
+    generation: u64,
+    task: &TaskId,
+) -> Result<Option<serde_json::Value>, PersistenceError> {
+    let table = write.open_table(TASK_ROWS).map_err(error::redb)?;
+    let address = format!("{}{task}", prefix(workflow));
+    table
+        .get(address.as_str())
+        .map_err(error::redb)?
+        .map(|value| {
+            row(value.value(), workflow, generation, task.as_str()).map(|saved| saved.document)
+        })
+        .transpose()
 }
 
 pub(super) fn get(

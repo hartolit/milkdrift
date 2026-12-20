@@ -128,13 +128,14 @@ fresh development stores only. Offline staging preserves the source and guards i
 Both inline and addressed offline projections hold existing and late proposals from
 legacy planners for individual review. Newly created planners still use the checked proposal path.
 The offline check keeps the input values visible in physical 19, 20 and 25. Older
-replacements are unavailable there. Physical 26 through 30 retain their binding
+replacements are unavailable there. Physical 26 through 31 retain their binding
 history and review flags. The check compares an existing work index with
 the copied tasks and builds one for earlier sources. It preserves executor
 release acknowledgments from physical 29 and decision history from physical 30. Conversion records the controls
 and model decisions still visible at cutover. The store indexes
 dependencies, captured artifacts, supplied uploads, leases and settlement times.
-These indexes do not expire any data. Subsequent changes to pauses,
+Conversion preserves these links from physical 31. Settled producers retain their
+entry proofs outside the workflow's open list. These indexes do not expire any data. Subsequent changes to pauses,
 waits, limits, finish requests and model decisions have a separate history.
 The offline check reopens its copy and compares dependencies, frozen execution decisions,
 reported results, charges and model receipts. It also checks the records that must

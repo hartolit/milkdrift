@@ -2,7 +2,7 @@
 //! Keep the accepted dependency graph and recheck each affected definition.
 mod consumers;
 
-use super::super::{WorkflowLayout, WorkflowTasks, checked_document, index};
+use super::super::{ProofScope, WorkflowLayout, WorkflowTasks, checked_document, index};
 use super::{
     MAX_TASK_BATCH_ACTIONS, TaskBatch, TaskChange, TaskInputValue, TaskRuntime, WorkflowId,
     WorkflowRecord, bind_input, invalid, stale_generation,
@@ -96,7 +96,7 @@ impl TaskRuntime {
                 prior.rebind_inputs(&record.inputs);
                 self.advance(&mut record)?;
                 record.decision_generation = record.generation;
-                snapshot = index::project(&record)?;
+                snapshot = index::project(&record, ProofScope::Open)?;
             } else {
                 // A previous acceptance already ran the policy check. No
                 // task changed, so keep all proofs and reservations intact.

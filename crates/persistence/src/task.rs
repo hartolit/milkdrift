@@ -129,10 +129,12 @@ pub struct WorkflowSnapshot {
     pub updated_at: TimestampMillis,
     /// Runtime metadata. Task records and supplied values have separate guarded reads.
     pub document: serde_json::Value,
-    /// Runtime-certified external entries, retained monotonically for artifact provenance.
+    /// Current writers list exactly the invocation IDs in `open_outputs`, in key order.
+    /// A historical projection includes settled entries until conversion checks their proofs.
     #[serde(default)]
     pub entered_invocations: Vec<InvocationId>,
-    /// Frozen managed selections and monotonic entry/settlement facts certified by runtime.
+    /// Unsettled managed selections in task order, including starts awaiting entry.
+    /// Historical projections also include closed selections until the same check.
     pub managed_executions: Vec<WorkflowManagedExecution>,
     /// Bounded runtime facts used for discovery and selecting work to examine.
     pub activity: WorkflowActivity,

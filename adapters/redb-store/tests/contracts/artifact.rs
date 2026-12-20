@@ -104,7 +104,7 @@ fn artifact_commit_accepts_an_authoritative_invocation_provenance_fact()
     let run = RunId::new("run-invocation-provenance")?;
     let budget = WorkspaceBudget::new(1, 1024, 1024)?;
     let invocation = milkdrift_capability::InvocationId::new("invocation-provenance-known")?;
-    let snapshot = WorkflowSnapshot {
+    let mut snapshot = WorkflowSnapshot {
         work_index: None,
         input_heads: Default::default(),
         task_bytes: 0,
@@ -119,10 +119,13 @@ fn artifact_commit_accepts_an_authoritative_invocation_provenance_fact()
         managed_executions: Vec::new(),
         activity: Default::default(),
         unentered_output_bytes: 0,
-        open_outputs: Default::default(),
+        open_outputs: [(invocation.clone(), 1024)].into(),
         reserved_bytes: 0,
         reserved_receipts: 0,
     };
+    snapshot.activity.task_count = 1;
+    let task = TaskId::new("producer")?;
+    let row = dispatch::row(&snapshot.workflow, &task, &invocation, 1, true, None);
     let bytes = b"invocation-produced";
     let base = artifact_metadata(
         "artifact-invocation-provenance",
@@ -146,7 +149,7 @@ fn artifact_commit_accepts_an_authoritative_invocation_provenance_fact()
     let store = RedbStore::open(directory.path())?;
     store.commit_workflow(WorkflowCommit {
         input_bindings: Vec::new(),
-        task_rows: Default::default(),
+        task_rows: [(task, row)].into(),
         expected_generation: None,
         snapshot,
         command: None,

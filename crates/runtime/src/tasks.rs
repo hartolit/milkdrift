@@ -13,6 +13,7 @@ mod inputs;
 mod legacy;
 mod model_actions;
 mod policy;
+mod proofs;
 mod recovery;
 mod reports;
 mod rows;
@@ -37,6 +38,7 @@ use milkdrift_persistence::{
     TimestampMillis, WorkflowCommandAcceptance, WorkflowCommit, WorkflowCommitOutcome,
     WorkflowInputBinding, WorkflowReader, WorkflowSnapshot, WorkflowStore,
 };
+use proofs::ProofScope;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -415,17 +417,21 @@ impl WorkflowRecord {
     ) -> Result<Self, RuntimeError> {
         let tasks = WorkflowTasks::read(store, snapshot)?;
         let record = Self::read_envelope(store, snapshot, WorkflowLayout::Current(tasks))?;
-        record.check_graph(snapshot)?;
+        record.check_graph(snapshot, ProofScope::Open)?;
         Ok(record)
     }
 
-    fn check_graph(&self, snapshot: &WorkflowSnapshot) -> Result<(), RuntimeError> {
-        let (unentered, outputs) = output_reservations(self)?;
+    fn check_graph(
+        &self,
+        snapshot: &WorkflowSnapshot,
+        scope: ProofScope,
+    ) -> Result<(), RuntimeError> {
+        let proofs = scope.project(self)?;
         if activity(self)? != snapshot.activity
-            || unentered != snapshot.unentered_output_bytes
-            || outputs != snapshot.open_outputs
-            || entered_invocations(self) != snapshot.entered_invocations
-            || managed_executions(self) != snapshot.managed_executions
+            || proofs.unentered_bytes != snapshot.unentered_output_bytes
+            || proofs.open_outputs != snapshot.open_outputs
+            || proofs.entered != snapshot.entered_invocations
+            || proofs.managed != snapshot.managed_executions
         {
             return Err(RuntimeError::InvalidHistory(
                 "task workflow envelope or pause differs from its durable document".into(),
@@ -574,7 +580,7 @@ impl TaskRuntime {
             None => (None, Vec::new()),
         };
         self.commit(WorkflowCommit {
-            snapshot: project(record)?,
+            snapshot: project(record, ProofScope::Open)?,
             task_rows: record.tasks.changes()?,
             expected_generation,
             input_bindings,
@@ -724,73 +730,6 @@ fn active_starts(record: &WorkflowRecord) -> Result<u64, RuntimeError> {
 
 /// Enforceable maximum aggregate output bytes of one ordinary task.
 pub(crate) const TASK_OUTPUT_BYTES: u64 = milkdrift_blueprint::MAX_TASK_OUTPUT_BYTES;
-
-fn managed_executions(
-    record: &WorkflowRecord,
-) -> Vec<milkdrift_persistence::WorkflowManagedExecution> {
-    record
-        .tasks
-        .values()
-        .filter_map(|task| {
-            let frozen = task.frozen.as_ref()?;
-            let selection = frozen.dispatch.resolution();
-            if !selection
-                .descriptor_extensions()
-                .keys()
-                .any(|key| key.as_str() == milkdrift_capability::managed::MANAGED_BINDING_EXTENSION)
-            {
-                return None;
-            }
-            Some(milkdrift_persistence::WorkflowManagedExecution {
-                task: task.id.clone(),
-                invocation: frozen.dispatch.request().invocation().clone(),
-                accepted_generation: frozen.accepted_generation,
-                selection: selection.clone(),
-                entered: frozen.entered,
-                settled: task.state.is_settled(),
-            })
-        })
-        .collect()
-}
-
-fn output_reservations(
-    record: &WorkflowRecord,
-) -> Result<(u64, BTreeMap<milkdrift_capability::InvocationId, u64>), RuntimeError> {
-    let mut unentered = 0u64;
-    let mut outputs = BTreeMap::new();
-    for task in record
-        .tasks
-        .values()
-        .filter(|task| !task.state.is_settled())
-    {
-        if let Some(start) = task.frozen.as_ref().filter(|start| start.entered) {
-            let id = start.dispatch.request().invocation().clone();
-            if outputs.insert(id, TASK_OUTPUT_BYTES).is_some() {
-                return Err(RuntimeError::InvalidHistory(
-                    "multiple obligations share one output invocation".into(),
-                ));
-            }
-        } else {
-            unentered = unentered.checked_add(TASK_OUTPUT_BYTES).ok_or_else(|| {
-                RuntimeError::InvalidTransition("artifact reservation overflow".into())
-            })?;
-        }
-    }
-    Ok((unentered, outputs))
-}
-
-fn entered_invocations(record: &WorkflowRecord) -> Vec<milkdrift_capability::InvocationId> {
-    let mut invocations: Vec<_> = record
-        .tasks
-        .values()
-        .filter_map(|task| task.frozen.as_ref())
-        .filter(|start| start.entered)
-        .map(|start| start.dispatch.request().invocation().clone())
-        .collect();
-    invocations.sort();
-    invocations.dedup();
-    invocations
-}
 
 fn output_contract_failure(
     definition: &milkdrift_blueprint::TaskDefinition,

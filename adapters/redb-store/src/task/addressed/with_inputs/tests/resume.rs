@@ -127,7 +127,7 @@ fn resume_after_each_commit(format: u64) -> TestResult {
     if format == 26 {
         seed(root)?;
     } else {
-        create(root, true)?;
+        create(root)?;
         previous_format(&Database::open(&source_file)?, format)?;
     }
     let pending = Path::new(ARTIFACT_DIRECTORY)
@@ -250,4 +250,9 @@ fn physical_29_preserves_settlements_and_resumes_decision_backfill() -> TestResu
 #[test]
 fn physical_30_keeps_the_decision_chain_and_resumes_reference_indexing() -> TestResult {
     resume_after_each_commit(30)
+}
+
+#[test]
+fn physical_31_preserves_existing_references_when_compacting_the_proof_lists() -> TestResult {
+    resume_after_each_commit(31)
 }

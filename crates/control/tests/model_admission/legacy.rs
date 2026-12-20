@@ -36,6 +36,16 @@ fn project_fixture(fixture: &Fixture, workflow: &WorkflowId, source: Source) -> 
         .runtime
         .workflow(workflow)?
         .ok_or("missing workflow")?;
+    // The historical envelope included every entry, including planners
+    // whose replies were already available when the owner stopped.
+    saved.entered_invocations = record
+        .tasks
+        .values()
+        .filter_map(|task| task.frozen.as_ref())
+        .filter(|start| start.entered)
+        .map(|start| start.dispatch.request().invocation().clone())
+        .collect();
+    saved.entered_invocations.sort();
     let generation = saved.generation;
     let fields = saved.document.as_object_mut().ok_or("missing metadata")?;
     fields.insert("inputs".into(), serde_json::to_value(&record.inputs)?);
@@ -81,6 +91,8 @@ fn project_fixture(fixture: &Fixture, workflow: &WorkflowId, source: Source) -> 
     // Install the projection in this disposable store. Only this guarded write
     // advances the generation, so conversion itself must preserve it above.
     let next = generation.checked_add(1).ok_or("generation overflow")?;
+    projected.snapshot.entered_invocations =
+        projected.snapshot.open_outputs.keys().cloned().collect();
     projected.snapshot.generation = next;
     projected
         .snapshot

@@ -89,29 +89,40 @@ fn consumer(source: &str) -> Value {
     }})
 }
 
-fn change(generation: u64) -> TestResult<WorkflowCommit> {
-    let original = consumer("source");
-    let mut source = queued("source", &json!({"outputs":{"summary":{"max_bytes":64}}}));
-    *source.get_mut("state").ok_or("source")? = json!("failed");
-    *source.get_mut("ended_at").ok_or("source")? = json!(1);
-    let mut withdrawn = queued("draft", &original);
-    let mut request = if generation == 1 {
-        let correction = json!({"corrective_of":"source", "outputs":{"summary":{"max_bytes":64}}});
+fn repair(completed: bool) -> TestResult<Value> {
+    let correction = json!({"corrective_of":"source", "outputs":{"summary":{"max_bytes":64}}});
+    let mut frozen = start("repair", &correction, 20);
+    *frozen.get_mut("entered").ok_or("entry")? = json!(true);
+    let result = if completed {
         let output = artifact("corrected");
         let terminal = json!({"status":"success","outputs":[output],"failure":null,
             "usage":null,"side_effect":"none"});
-        let mut frozen = start("repair", &correction, 20);
-        *frozen.get_mut("entered").ok_or("entry")? = json!(true);
         *frozen.get_mut("reports").ok_or("reports")? = json!([
             {"invocation":"invoke-repair","sequence":1,
                 "kind":{"type":"output","name":"summary","reference":output}},
             {"invocation":"invoke-repair","sequence":2,"kind":{"type":"terminal","terminal":terminal}}
         ]);
-        let repaired = json!({
-            "id":"repair", "version":1, "definition":correction, "previous_definitions":[],
-            "state":"completed", "removed":false, "ended_at":4, "frozen":frozen,
-            "result":{"outputs":{"summary":output},"terminal":terminal,"recorded_at":4}
-        });
+        json!({"outputs":{"summary":output},"terminal":terminal,"recorded_at":4})
+    } else {
+        Value::Null
+    };
+    Ok(json!({
+        "id":"repair", "version":1, "definition":correction, "previous_definitions":[],
+        "state":if completed {"completed"} else {"running"}, "removed":false,
+        "ended_at":completed.then_some(4), "frozen":frozen, "result":result
+    }))
+}
+
+fn change(generation: u64) -> TestResult<WorkflowCommit> {
+    if generation == 2 {
+        return request(2, 5, None, [repair(true)?]);
+    }
+    let original = consumer("source");
+    let mut source = queued("source", &json!({"outputs":{"summary":{"max_bytes":64}}}));
+    *source.get_mut("state").ok_or("source")? = json!("failed");
+    *source.get_mut("ended_at").ok_or("source")? = json!(1);
+    let mut withdrawn = queued("draft", &original);
+    if generation == 1 {
         let stopped = json!({
             "id":"stopped", "version":1, "previous_definitions":[],
             "definition":{"dependencies":["repair"],
@@ -119,25 +130,28 @@ fn change(generation: u64) -> TestResult<WorkflowCommit> {
             "state":"stopped", "removed":false, "stop_requested":true,
             "ended_at":8, "frozen":null, "result":null
         });
-        let create = request(
+        let mut create = request(
             1,
             5,
             Some("create"),
             [
                 source,
-                repaired,
+                repair(false)?,
                 stopped,
                 withdrawn,
                 queued("draft:2", &original),
             ],
         )?;
+        let invocation = InvocationId::new("invoke-repair")?;
+        create.snapshot.entered_invocations.push(invocation.clone());
+        create.snapshot.open_outputs.insert(invocation, 64);
         with_input(
             create,
             "source",
             TaskInputValue::Text {
                 text: "question".into(),
             },
-        )?
+        )
     } else {
         *source.get_mut("adopted_correction").ok_or("adoption")? = json!("repair");
         *withdrawn.get_mut("removed").ok_or("removed")? = json!(true);
@@ -154,13 +168,14 @@ fn change(generation: u64) -> TestResult<WorkflowCommit> {
             "follow-up",
             &json!({"inputs":{"detail":{"kind":"supplied","name":"detail","optional":true}}}),
         );
-        request(2, 6, Some("adopt"), [source, withdrawn, revised, follow_up])?
-    };
-    request
-        .snapshot
-        .entered_invocations
-        .push(InvocationId::new("invoke-repair")?);
-    Ok(request)
+        request(3, 6, Some("adopt"), [source, withdrawn, revised, follow_up])
+    }
+}
+
+fn complete_repair(store: &RedbStore) -> TestResult {
+    store.commit_workflow(change(1)?)?;
+    store.commit_workflow(change(2)?)?;
+    Ok(())
 }
 
 fn check_change(store: &RedbStore, generation: u64) -> TestResult {
@@ -175,7 +190,7 @@ fn check_change(store: &RedbStore, generation: u64) -> TestResult {
             .collect())
     };
     let mut settled = vec![at(1, "source")?, at(4, "repair")?, at(8, "stopped")?];
-    if generation == 1 {
+    if generation == 2 {
         assert_eq!(
             dependents(Input("source"))?,
             ["draft", "draft:2", "stopped"]
@@ -219,9 +234,9 @@ fn adoption_and_removal_replace_only_the_current_links_with_the_receipt() -> Tes
     let root = tempfile::tempdir()?;
     let workflow = WorkflowId::new("brief")?;
     let store = RedbStore::open_with_config(config(root.path()))?;
-    store.commit_workflow(change(1)?)?;
-    check_change(&store, 1)?;
-    store.commit_workflow(change(2)?)?;
+    complete_repair(&store)?;
+    check_change(&store, 2)?;
+    store.commit_workflow(change(3)?)?;
     let usage = store.workflow_storage_usage()?;
     drop(store);
     check_charges(root.path(), usage)?;
@@ -233,14 +248,14 @@ fn adoption_and_removal_replace_only_the_current_links_with_the_receipt() -> Tes
         store.commit_workflow(change(1)?)?,
         WorkflowCommitOutcome::Replay(receipt)
     );
-    let mut stale = change(2)?;
+    let mut stale = change(3)?;
     stale.command.as_mut().ok_or("command")?.key = "retry".into();
     assert!(matches!(
         store.commit_workflow(stale),
         Err(PersistenceError::WorkflowGenerationConflict { .. })
     ));
     assert!(store.workflow_receipt("alice", "retry")?.is_none());
-    let mut conflict = change(2)?;
+    let mut conflict = change(3)?;
     conflict
         .command
         .as_mut()
@@ -265,7 +280,7 @@ fn adoption_and_removal_replace_only_the_current_links_with_the_receipt() -> Tes
         Err(PersistenceError::WorkflowGenerationConflict { .. })
     ));
     assert_eq!(store.workflow_storage_usage()?, usage);
-    check_change(&store, 2)
+    check_change(&store, 3)
 }
 
 #[test]
@@ -387,10 +402,12 @@ fn dispatches(generation: u64) -> TestResult<WorkflowCommit> {
         }));
     }
     let mut request = request(generation, 4, None, rows)?;
+    let invocation = InvocationId::new("invoke-open")?;
     request
         .snapshot
         .entered_invocations
-        .push(InvocationId::new("invoke-open")?);
+        .push(invocation.clone());
+    request.snapshot.open_outputs.insert(invocation, 64);
     Ok(request)
 }
 
@@ -585,9 +602,9 @@ fn invalid_targets_and_malformed_references_cannot_be_mistaken_for_absence() -> 
 fn one_byte_short_of_a_revision_preserves_the_prior_links_and_charges() -> TestResult {
     let reference = tempfile::tempdir()?;
     let store = RedbStore::open_with_config(config(reference.path()))?;
-    store.commit_workflow(change(1)?)?;
+    complete_repair(&store)?;
     let before = store.workflow_storage_usage()?;
-    store.commit_workflow(change(2)?)?;
+    store.commit_workflow(change(3)?)?;
     let after = store.workflow_storage_usage()?;
     assert_eq!(before.reserved_bytes, after.reserved_bytes);
     assert!(after.history_bytes > before.history_bytes);
@@ -602,10 +619,13 @@ fn one_byte_short_of_a_revision_preserves_the_prior_links_and_charges() -> TestR
         })
     };
     let exact = after.history_bytes + after.reserved_bytes;
+    // Close the producer before measuring the boundary for the adoption.
+    let store = RedbStore::open_with_config(config(root.path()))?;
+    complete_repair(&store)?;
+    drop(store);
     let store = RedbStore::open_with_config(settings(exact - 1))?;
-    store.commit_workflow(change(1)?)?;
     assert!(matches!(
-        store.commit_workflow(change(2)?),
+        store.commit_workflow(change(3)?),
         Err(PersistenceError::Bounds { .. })
     ));
     assert_eq!(store.workflow_storage_usage()?, before);
@@ -613,10 +633,10 @@ fn one_byte_short_of_a_revision_preserves_the_prior_links_and_charges() -> TestR
     drop(store);
     check_charges(root.path(), before)?;
     let store = RedbStore::open_with_config(settings(exact))?;
-    check_change(&store, 1)?;
-    store.commit_workflow(change(2)?)?;
+    check_change(&store, 2)?;
+    store.commit_workflow(change(3)?)?;
     assert_eq!(store.workflow_storage_usage()?, after);
-    check_change(&store, 2)
+    check_change(&store, 3)
 }
 
 #[cfg(feature = "test-admin")]
@@ -626,7 +646,7 @@ fn interrupted_replacement_recovers_exactly_one_set_of_links_and_charges() -> Te
     for point in [BeforeCommandCommit, AfterCommandCommit] {
         let root = tempfile::tempdir()?;
         let store = RedbStore::open_with_config(config(root.path()))?;
-        store.commit_workflow(change(1)?)?;
+        complete_repair(&store)?;
         let before = store.workflow_storage_usage()?;
         drop(store);
         let store = RedbStore::open_with_config(
@@ -634,7 +654,7 @@ fn interrupted_replacement_recovers_exactly_one_set_of_links_and_charges() -> Te
                 .with_fault_injector(std::sync::Arc::new(super::fault::FailOnce::new(point))),
         )?;
         assert!(matches!(
-            store.commit_workflow(change(2)?),
+            store.commit_workflow(change(3)?),
             Err(PersistenceError::Storage { .. })
         ));
         drop(store);
@@ -645,21 +665,21 @@ fn interrupted_replacement_recovers_exactly_one_set_of_links_and_charges() -> Te
         if point == BeforeCommandCommit {
             assert_eq!(observed, before);
             assert!(receipt.is_none());
-            check_change(&store, 1)?;
+            check_change(&store, 2)?;
             assert!(matches!(
-                store.commit_workflow(change(2)?)?,
+                store.commit_workflow(change(3)?)?,
                 WorkflowCommitOutcome::Applied(Some(_))
             ));
         } else {
-            check_change(&store, 2)?;
+            check_change(&store, 3)?;
             let receipt = receipt.ok_or("lost adoption receipt")?;
             assert_eq!(
-                store.commit_workflow(change(2)?)?,
+                store.commit_workflow(change(3)?)?,
                 WorkflowCommitOutcome::Replay(receipt)
             );
             assert_eq!(store.workflow_storage_usage()?, observed);
         }
-        check_change(&store, 2)?;
+        check_change(&store, 3)?;
         let after = store.workflow_storage_usage()?;
         assert_eq!(after.receipt_entries, 2);
         drop(store);
@@ -750,7 +770,7 @@ fn missing_or_damaged_links_refuse_empty_pages_and_cannot_be_replaced_silently()
     for damage in [Damage::Alter, Damage::DeleteLinks, Damage::DeleteRange] {
         let root = tempfile::tempdir()?;
         let store = RedbStore::open_with_config(config(root.path()))?;
-        store.commit_workflow(change(1)?)?;
+        complete_repair(&store)?;
         let before = store.workflow_storage_usage()?;
         assert!(failures(&store)?.is_empty());
         drop(store);
@@ -784,15 +804,15 @@ fn missing_or_damaged_links_refuse_empty_pages_and_cannot_be_replaced_silently()
         assert!(!failures(&store)?.is_empty());
         assert!(
             store
-                .workflow_dependents(&workflow, 1, Input("source"), None, 1)
+                .workflow_dependents(&workflow, 2, Input("source"), None, 1)
                 .is_err()
         );
         assert!(
             store
-                .workflow_deadlines(&workflow, 1, Settled, None, 1)
+                .workflow_deadlines(&workflow, 2, Settled, None, 1)
                 .is_err()
         );
-        assert!(store.commit_workflow(change(2)?).is_err());
+        assert!(store.commit_workflow(change(3)?).is_err());
         assert!(store.workflow_receipt("alice", "adopt")?.is_none());
         assert_eq!(store.workflow_storage_usage()?, before);
     }
@@ -804,8 +824,8 @@ fn a_gap_just_after_the_cursor_cannot_skip_a_consumer() -> TestResult {
     let root = tempfile::tempdir()?;
     let store = RedbStore::open_with_config(config(root.path()))?;
     let workflow = WorkflowId::new("brief")?;
-    store.commit_workflow(change(1)?)?;
-    let first = store.workflow_dependents(&workflow, 1, Input("source"), None, 1)?;
+    complete_repair(&store)?;
+    let first = store.workflow_dependents(&workflow, 2, Input("source"), None, 1)?;
     assert_eq!(first, [TaskId::new("draft")?]);
     drop(store);
     let db = Database::open(root.path().join("milkdrift.redb"))?;
@@ -819,11 +839,11 @@ fn a_gap_just_after_the_cursor_cannot_skip_a_consumer() -> TestResult {
     let store = RedbStore::open_with_config(config(root.path()))?;
     assert!(
         store
-            .workflow_dependents(&workflow, 1, Input("source"), first.last(), 1)
+            .workflow_dependents(&workflow, 2, Input("source"), first.last(), 1)
             .is_err()
     );
     assert_eq!(
-        store.workflow_deadlines(&workflow, 1, Settled, None, 1)?,
+        store.workflow_deadlines(&workflow, 2, Settled, None, 1)?,
         [at(1, "source")?]
     );
     assert!(!failures(&store)?.is_empty());
@@ -834,7 +854,7 @@ fn a_gap_just_after_the_cursor_cannot_skip_a_consumer() -> TestResult {
 fn integrity_pages_find_unowned_links_while_the_original_workflow_remains_readable() -> TestResult {
     let root = tempfile::tempdir()?;
     let store = RedbStore::open_with_config(config(root.path()))?;
-    store.commit_workflow(change(1)?)?;
+    complete_repair(&store)?;
     drop(store);
     let db = Database::open(root.path().join("milkdrift.redb"))?;
     let write = db.begin_write()?;
@@ -851,5 +871,5 @@ fn integrity_pages_find_unowned_links_while_the_original_workflow_remains_readab
     drop(db);
     let store = RedbStore::open_with_config(config(root.path()))?;
     assert_eq!(failures(&store)?, ["task_references"]);
-    check_change(&store, 1)
+    check_change(&store, 2)
 }

@@ -27,7 +27,7 @@ fn legacy(status: &str) -> Value {
 // Use the unchanged task and receipt writers. Only the stopped fixture gets
 // the physical 29 envelope, where every proposal was still inline.
 fn source(root: &Path) -> TestResult<(WorkflowSnapshot, WorkflowCommandReceipt, Vec<u8>)> {
-    let mut snapshot = create(root, true)?;
+    let mut snapshot = create(root)?;
     let store = RedbStore::open(root)?;
     for generation in 3..=5 {
         snapshot.generation = generation;

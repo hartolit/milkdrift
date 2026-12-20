@@ -408,15 +408,6 @@ impl WorkflowStore for RedbStore {
                 "workflow work index cannot be removed".into(),
             ));
         }
-        if old.as_ref().is_some_and(|old| {
-            old.entered_invocations
-                .iter()
-                .any(|invocation| !commit.snapshot.entered_invocations.contains(invocation))
-        }) {
-            return Err(PersistenceError::InvalidDocument(
-                "workflow entered invocation evidence cannot be removed".to_owned(),
-            ));
-        }
         let mut action_owners = write.open_table(TASK_ACTION_OWNERS).map_err(error::redb)?;
         if let Some(command) = &commit.command
             && let Some(action) = &command.reserved_action
@@ -467,6 +458,8 @@ impl WorkflowStore for RedbStore {
         let mut pending = settlements::Pending::begin(&write, old.as_ref(), &commit.snapshot)?;
         let references =
             references::apply(&write, old.as_ref(), &commit.snapshot, &commit.task_rows)?;
+        let proof_changes =
+            proofs::commit(&write, old.as_ref(), &commit.snapshot, &commit.task_rows)?;
         let slots = rows::commit(
             &write,
             old.as_ref(),
@@ -481,7 +474,6 @@ impl WorkflowStore for RedbStore {
             receipt_key.as_deref().zip(commit.command.as_ref()),
         )?;
         let bytes = json::encode(&commit.snapshot, "task workflow")?;
-        crate::managed::apply_task_resources(&write, old.as_ref(), &commit.snapshot)?;
         let receipt = commit.command.map(|acceptance| WorkflowCommandReceipt {
             workflow: commit.snapshot.workflow.clone(),
             generation: commit.snapshot.generation,
@@ -529,12 +521,7 @@ impl WorkflowStore for RedbStore {
             &commit.snapshot,
             accounting.history_bytes,
         )?;
-        accounting.history_bytes = proofs::apply(
-            &write,
-            old.as_ref(),
-            &commit.snapshot,
-            accounting.history_bytes,
-        )?;
+        accounting.history_bytes = proof_changes.charge(accounting.history_bytes)?;
         accounting.history_bytes = pending.save(&write, accounting.history_bytes)?;
         accounting.reserved_bytes = replace(
             accounting.reserved_bytes,
@@ -624,6 +611,7 @@ fn require_work_index(snapshot: &WorkflowSnapshot) -> Result<(), PersistenceErro
 fn current_snapshot(bytes: &[u8]) -> Result<WorkflowSnapshot, PersistenceError> {
     let snapshot = json::decode(bytes, "task workflow")?;
     require_work_index(&snapshot).map_err(|_| error::corruption("missing workflow work index"))?;
+    proofs::active(&snapshot).map_err(|_| error::corruption("invalid active workflow proofs"))?;
     Ok(snapshot)
 }
 
@@ -744,7 +732,7 @@ pub(crate) fn validate_snapshot_row(
     decisions::check(read, &snapshot)?;
     references::check(read, &snapshot)?;
     inputs::pins::check(read, &snapshot.workflow)?;
-    validate_snapshot(read, key, snapshot)
+    validate_snapshot(read, key, proofs::expand(read, &snapshot)?)
 }
 
 fn validate_snapshot(

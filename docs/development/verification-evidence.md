@@ -706,6 +706,29 @@ An activated copy had three workflows and six receipts. The physical 30
 owner refused it without changing the new database. No live owner was
 converted. No test exercised deletion on expiry.
 
+### Retained invocation proofs
+
+On Windows the settlement tests closed an entered task, replayed its
+receipt and revised other work without putting the invocation back into
+workflow metadata. A stale copy of the proof could not restore its output
+credit. A late publication required the retained proof and available space.
+Interrupted managed settlement preserved the physical hold across restart.
+A guarded task read also refused an entered dispatch with no time account
+even when storage had accepted the matching invocation proof.
+
+A physical 31 conversion stopped just after committing the work index.
+Removing a closed proof prevented resume. Restoring its original bytes
+allowed the copy to activate. A subsequent edit preserved those bytes.
+The offline check left the hashes and timestamps of 22 stopped fixtures
+unchanged. A disposable activation checked three workflows and six receipts.
+The earlier binary refused physical 32 without changing the new database.
+
+The eight package suites passed 465 tests and doctests. The daemon passed
+97 library, control plane and storage administration tests plus both ordinary
+two-daemon cases. The manual peer longevity case was excluded. The connected
+CLI, 17 Chromium cases and 30 repository contracts passed. No live owner
+was converted. These interruption tests use injected faults and reopening.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.

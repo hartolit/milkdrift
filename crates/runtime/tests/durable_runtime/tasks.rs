@@ -59,6 +59,9 @@ mod policy;
 #[path = "correction.rs"]
 mod correction;
 
+#[path = "invocation_proofs.rs"]
+mod invocation_proofs;
+
 #[path = "historical_outputs.rs"]
 mod historical_outputs;
 

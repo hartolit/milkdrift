@@ -101,11 +101,13 @@ fn change(generation: u64, value: Value, key: Option<&str>) -> TestResult<Workfl
     request.snapshot.document = json!({"schema_version":6});
     request.snapshot.work_index = Some(work_index(generation));
     request.snapshot.activity.task_count = 1;
-    if generation >= 5 {
+    if (5..9).contains(&generation) {
+        let invocation = InvocationId::new("compare-1")?;
         request
             .snapshot
             .entered_invocations
-            .push(InvocationId::new("compare-1")?);
+            .push(invocation.clone());
+        request.snapshot.open_outputs.insert(invocation, 1000);
     }
     if let Some(command) = &mut request.command {
         command.canonical_request = serde_json::to_vec(&value)?;
@@ -127,6 +129,25 @@ fn check_reads(store: &RedbStore, generation: u64) -> TestResult {
     let snapshot = store.workflow(&id)?.ok_or("missing work index")?;
     assert_eq!(snapshot.generation, generation);
     assert_eq!(snapshot.work_index, Some(work_index(generation)));
+    let open = (5..9).contains(&generation);
+    let invocation = InvocationId::new("compare-1")?;
+    if open {
+        assert_eq!(
+            snapshot.entered_invocations,
+            std::slice::from_ref(&invocation)
+        );
+        assert_eq!(
+            snapshot.open_outputs,
+            std::collections::BTreeMap::from([(invocation, 1000)])
+        );
+    } else {
+        assert!(snapshot.entered_invocations.is_empty());
+        assert!(snapshot.open_outputs.is_empty());
+    }
+    assert_eq!(
+        store.workflow_storage_usage()?.artifact_reserved_bytes,
+        if open { 1000 } else { 0 }
+    );
     let pending = store.workflow_settlements(&id, generation, None, 2)?;
     if generation < 9 {
         assert!(pending.is_empty());

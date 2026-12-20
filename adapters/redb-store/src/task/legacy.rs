@@ -131,7 +131,11 @@ mod tests {
                 },
                 task_bytes: 0,
                 unentered_output_bytes: 0,
-                open_outputs: Default::default(),
+                open_outputs: std::collections::BTreeMap::from([(
+                    InvocationId::new("one-entry")
+                        .map_err(|_| error::corruption("invalid test entry"))?,
+                    32,
+                )]),
             },
         })
     }
@@ -186,7 +190,15 @@ mod tests {
             updated_at: TimestampMillis::new(1),
             document: serde_json::json!({
                 "schema_version": 4,
-                "tasks": {"one-task": {"id":"one-task"}},
+                "tasks": {"one-task": {
+                    "id":"one-task", "version":1,"definition":{},"previous_definitions":[],
+                    "state":"running","ended_at":null,"result":null,
+                    "frozen":{
+                        "accepted_generation":1,"definition":{},"inputs":{},"reports":[],
+                        "entered":true,"dispatch":{"run":"one","node":"one-task","attempt":"one-start",
+                            "entry_authorization":{}, "request":{"invocation":"one-entry"}}
+                    }
+                }},
                 "inputs": {
                     "summary": {"kind":"text","text":"current value"},
                     "appendix": {"kind":"absent"}
@@ -194,7 +206,7 @@ mod tests {
             }),
             entered_invocations: vec![InvocationId::new("one-entry")?],
             managed_executions: vec![],
-            artifact_capacity: 0,
+            artifact_capacity: 32,
             reserved_bytes: 0,
             reserved_receipts: 0,
         };
@@ -219,6 +231,7 @@ mod tests {
             .insert("5:actorcreate", replay.as_slice())?;
         let totals = Accounting {
             history_bytes: row.len() as u64,
+            artifact_reserved_bytes: snapshot.artifact_capacity,
             receipt_bytes: replay.len() as u64,
             receipt_entries: 1,
             ..Accounting::default()

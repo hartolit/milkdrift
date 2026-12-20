@@ -12,8 +12,13 @@ mod accounting;
 use accounting::{check_charges, failures};
 #[path = "task_workflows/decisions.rs"]
 mod decisions;
+#[path = "support/dispatch.rs"]
+mod dispatch;
 #[path = "task_workflows/facts.rs"]
 mod facts;
+#[path = "task_workflows/proofs.rs"]
+mod proofs;
+use proofs::{producer, settle};
 #[path = "task_workflows/references.rs"]
 mod references;
 #[path = "task_workflows/settlements.rs"]
@@ -92,9 +97,21 @@ fn task_output_requires_durable_entry_proof_in_the_same_workflow()
     let root = tempfile::tempdir()?;
     let store = RedbStore::open_with_config(config(root.path()))?;
     let invocation = InvocationId::new("entered-task")?;
-    store.commit_workflow(commit("workflow-provenance", 1, Some("create-proof"))?)?;
+    let task = milkdrift_blueprint::TaskId::new("report")?;
+    let mut prepared = commit("workflow-provenance", 1, Some("create-proof"))?;
+    prepared.snapshot.activity.task_count = 1;
+    let row = dispatch::row(
+        &prepared.snapshot.workflow,
+        &task,
+        &invocation,
+        1,
+        false,
+        None,
+    );
+    prepared.task_rows.insert(task.clone(), row);
+    store.commit_workflow(prepared)?;
     let mut other = commit("workflow-other", 1, None)?;
-    other.snapshot.entered_invocations.push(invocation.clone());
+    producer(&mut other, invocation.as_str(), 64)?;
     store.commit_workflow(other)?;
     let bytes = b"task report";
     let reference = ArtifactReference::new(
@@ -131,16 +148,21 @@ fn task_output_requires_durable_entry_proof_in_the_same_workflow()
     ));
     assert!(!store.is_committed(&reference)?);
     let mut entry = commit("workflow-provenance", 2, None)?;
+    entry.snapshot.activity.task_count = 1;
     entry.snapshot.entered_invocations.push(invocation.clone());
+    entry.snapshot.open_outputs.insert(invocation.clone(), 64);
+    let row = dispatch::row(&entry.snapshot.workflow, &task, &invocation, 1, true, None);
+    entry.task_rows.insert(task, row);
     store.commit_workflow(entry)?;
     store.commit_publication(request.publication())?;
     assert!(store.is_committed(&reference)?);
-    assert!(
-        store
-            .commit_workflow(commit("workflow-provenance", 3, None)?)
-            .is_err()
-    );
     let mut duplicate = commit("workflow-provenance", 3, None)?;
+    duplicate.snapshot.activity.task_count = 1;
+    assert!(store.commit_workflow(duplicate.clone()).is_err());
+    duplicate
+        .snapshot
+        .open_outputs
+        .insert(invocation.clone(), 64);
     duplicate.snapshot.entered_invocations = vec![invocation.clone(), invocation];
     assert!(store.commit_workflow(duplicate).is_err());
     drop(store);
@@ -160,7 +182,6 @@ fn task_output_requires_durable_entry_proof_in_the_same_workflow()
 #[test]
 fn an_absent_or_transplanted_entry_proof_cannot_fund_output()
 -> Result<(), Box<dyn std::error::Error>> {
-    use milkdrift_capability::InvocationId;
     use milkdrift_persistence::ArtifactStore;
 
     use redb::ReadableTable;
@@ -169,9 +190,7 @@ fn an_absent_or_transplanted_entry_proof_cannot_fund_output()
         let store = RedbStore::open_with_config(config(root.path()))?;
         for run in ["one", "two"] {
             let mut work = commit(run, 1, None)?;
-            let id = InvocationId::new("producer")?;
-            work.snapshot.entered_invocations.push(id.clone());
-            work.snapshot.open_outputs.insert(id, 1000);
+            producer(&mut work, "producer", 1000)?;
             store.commit_workflow(work)?;
         }
         let before = store.workflow_storage_usage()?;
@@ -332,7 +351,7 @@ fn old_schema_refusal_preserves_database_bytes_and_modification_time()
         Err(PersistenceError::UnsupportedVersion {
             document: "storage",
             found: 17,
-            supported: 31
+            supported: 32
         })
     ));
     assert_eq!(std::fs::read(&path)?, before);
@@ -427,29 +446,27 @@ fn artifact_uploads_share_capacity_with_protected_work_and_pending_writes_surviv
 -> Result<(), Box<dyn std::error::Error>> {
     use milkdrift_persistence::ArtifactStore;
     let root = tempfile::tempdir()?;
+    let store = RedbStore::open_with_config(config(root.path()))?;
+    let mut accepted = commit("capacity-workflow", 1, Some("capacity-create"))?;
+    accepted.snapshot.unentered_output_bytes = 8_000;
+    producer(&mut accepted, "capacity-invocation", 22_000)?;
+    store.commit_workflow(accepted.clone())?;
+    let reserve = store.workflow_storage_usage()?;
+    assert_eq!(reserve.artifact_reserved_bytes, 30_000);
+    drop(store);
+    // Include the task's reference reservations and leave room for one
+    // pending input. The output must then use its own reserved capacity.
     let settings = || {
         config(root.path()).with_workflow_limits(WorkflowStorageLimits {
-            history_bytes: 60_000,
+            history_bytes: reserve.history_bytes
+                + reserve.reserved_bytes
+                + reserve.artifact_reserved_bytes
+                + 20_000,
             receipt_bytes: 50_000,
             receipt_entries: 8,
         })
     };
     let store = RedbStore::open_with_config(settings())?;
-    let mut accepted = commit("capacity-workflow", 1, Some("capacity-create"))?;
-    accepted.snapshot.unentered_output_bytes = 8_000;
-    accepted.snapshot.open_outputs.insert(
-        milkdrift_capability::InvocationId::new("capacity-invocation")?,
-        22_000,
-    );
-    accepted
-        .snapshot
-        .entered_invocations
-        .push(milkdrift_capability::InvocationId::new(
-            "capacity-invocation",
-        )?);
-    store.commit_workflow(accepted.clone())?;
-    let reserve = store.workflow_storage_usage()?;
-    assert_eq!(reserve.artifact_reserved_bytes, 30_000);
     let excessive = output_request(
         &store,
         "excess-input",
@@ -532,11 +549,8 @@ fn artifact_uploads_share_capacity_with_protected_work_and_pending_writes_surviv
     store.abort_publication(input.publication())?;
     assert_eq!(store.workflow_storage_usage()?.pending_artifact_bytes, 0);
     let mut settled = accepted;
-    settled.expected_generation = Some(1);
-    settled.snapshot.generation = 2;
-    settled.command = None;
+    settle(&mut settled, "capacity-invocation")?;
     settled.snapshot.unentered_output_bytes = 0;
-    settled.snapshot.open_outputs.clear();
     settled.snapshot.reserved_bytes = 0;
     settled.snapshot.reserved_receipts = 0;
     store.commit_workflow(settled)?;
@@ -555,18 +569,17 @@ fn artifact_uploads_share_capacity_with_protected_work_and_pending_writes_surviv
 #[test]
 fn settling_one_producer_never_consumes_or_replenishes_anothers_output()
 -> Result<(), Box<dyn std::error::Error>> {
-    use milkdrift_capability::InvocationId;
     use milkdrift_persistence::ArtifactStore;
 
     let root = tempfile::tempdir()?;
     let store = RedbStore::open_with_config(config(root.path()))?;
     let workflow = "parallel-outputs";
-    let first = InvocationId::new("one")?;
-    let second = InvocationId::new("two")?;
     let mut work = commit(workflow, 1, Some("both"))?;
-    work.snapshot.open_outputs = [(first.clone(), 1000), (second.clone(), 2000)].into();
-    assert!(store.commit_workflow(work.clone()).is_err());
-    work.snapshot.entered_invocations = vec![first.clone(), second];
+    producer(&mut work, "one", 1000)?;
+    producer(&mut work, "two", 2000)?;
+    let mut missing = work.clone();
+    missing.snapshot.entered_invocations.clear();
+    assert!(store.commit_workflow(missing).is_err());
     store.commit_workflow(work.clone())?;
     let wrong = output_request(
         &store,
@@ -601,10 +614,9 @@ fn settling_one_producer_never_consumes_or_replenishes_anothers_output()
         store.workflow_storage_usage()?.artifact_reserved_bytes,
         2100
     );
-    work.snapshot.open_outputs.remove(&first);
-    work.expected_generation = Some(1);
-    work.snapshot.generation = 2;
-    work.command = None;
+    settle(&mut work, "one")?;
+    work.task_rows
+        .remove(&milkdrift_blueprint::TaskId::new("task-two")?);
     store.commit_workflow(work.clone())?;
     drop(store);
 
@@ -622,6 +634,7 @@ fn settling_one_producer_never_consumes_or_replenishes_anothers_output()
     store.begin_publication(&next)?;
     work.expected_generation = Some(2);
     work.snapshot.generation = 3;
+    work.task_rows.clear();
     store.commit_workflow(work)?;
     assert_eq!(
         store.workflow_storage_usage()?.artifact_reserved_bytes,
@@ -642,16 +655,7 @@ fn pending_outputs_remain_charged_after_workflow_releases_its_reservation()
     let root = tempfile::tempdir()?;
     let store = RedbStore::open_with_config(config(root.path()))?;
     let mut accepted = commit("pending-workflow", 1, None)?;
-    accepted.snapshot.open_outputs.insert(
-        milkdrift_capability::InvocationId::new("pending-invocation")?,
-        1000,
-    );
-    accepted
-        .snapshot
-        .entered_invocations
-        .push(milkdrift_capability::InvocationId::new(
-            "pending-invocation",
-        )?);
+    producer(&mut accepted, "pending-invocation", 1000)?;
     store.commit_workflow(accepted.clone())?;
     let report = output_request(
         &store,
@@ -662,9 +666,7 @@ fn pending_outputs_remain_charged_after_workflow_releases_its_reservation()
         Some(1000),
     )?;
     store.begin_publication(&report)?;
-    accepted.expected_generation = Some(1);
-    accepted.snapshot.generation = 2;
-    accepted.snapshot.open_outputs.clear();
+    settle(&mut accepted, "pending-invocation")?;
     store.commit_workflow(accepted)?;
     let pending = store.workflow_storage_usage()?;
     assert_eq!(pending.artifact_reserved_bytes, 0);

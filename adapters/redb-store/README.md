@@ -66,6 +66,12 @@ an empty range. Input history separately retains a link per uploaded artifact
 and binding position. Physical 30 already has the decision sequence. Conversion
 checks and preserves it before building the new links.
 
+Physical 31 already carries these links and their reservations. Conversion
+checks the [invocation proofs](src/task/proofs.rs) in both directions against
+frozen dispatches. A settled entry leaves the workflow's active inventory.
+The proof stays at its original address. Publishing a late artifact still
+requires that proof but can no longer draw on an output reservation.
+
 Space for future references comes from the same history allowance. Each
 unsettled task protects 2 KiB per possible input capture, named publication,
 terminal output and time entry. Freezing releases input credits. Publishing

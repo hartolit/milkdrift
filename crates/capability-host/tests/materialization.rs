@@ -375,9 +375,20 @@ fn seed_invocation(
             .run()
             .as_str(),
     )?;
+    let selected = context.workflow().ok_or("workflow context missing")?;
+    let task = milkdrift_blueprint::TaskId::new(selected.node().as_str())?;
+    let row = json!({
+        "id":task,"version":1,"definition":{},"previous_definitions":[],
+        "state":"running","ended_at":null,"result":null,
+        "frozen":{
+            "accepted_generation":1,"definition":{},"inputs":{},"entered":true,"reports":[],
+            "dispatch":{"run":workflow, "node":task, "attempt":selected.attempt().as_str(),
+                "entry_authorization":{}, "request":{"invocation":request.invocation()}}
+        }
+    });
     store.commit_workflow(WorkflowCommit {
         input_bindings: Vec::new(),
-        task_rows: Default::default(),
+        task_rows: [(task, row)].into(),
         expected_generation: None,
         snapshot: WorkflowSnapshot {
             work_index: None,
@@ -392,7 +403,10 @@ fn seed_invocation(
             document: json!({"fixture":"accepted task entry"}),
             entered_invocations: vec![request.invocation().clone()],
             managed_executions: Vec::new(),
-            activity: Default::default(),
+            activity: milkdrift_persistence::WorkflowActivity {
+                task_count: 1,
+                ..Default::default()
+            },
             unentered_output_bytes: 0,
             open_outputs: [(
                 request.invocation().clone(),

@@ -89,6 +89,11 @@ pub(super) fn scan(context: &mut ScanContext<'_, '_>) -> Result<(), PersistenceE
             crate::schema::TASK_INPUT_PINS,
             "task_input_pins",
         ),
+        (
+            super::phase::TASK_PROOFS,
+            crate::schema::TASK_PROOFS,
+            "task_proofs",
+        ),
     ] {
         context.string_bytes(
             phase,

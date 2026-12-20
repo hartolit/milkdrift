@@ -287,13 +287,14 @@ fn check_accounts(
     let totals: Accounting = json::decode(global.value(), "task accounting")?;
     let workflows = read.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
     let has_inputs = source != Some(ConversionSource::AddressedTasks);
-    let decisions = matches!(source, None | Some(ConversionSource::WithDecisions));
+    let references = matches!(source, None | Some(ConversionSource::WithReferences));
+    let decisions = references || source == Some(ConversionSource::WithDecisions);
     let releases = decisions || source == Some(ConversionSource::WithSettlements);
     let indexed = releases || source == Some(ConversionSource::WithWorkIndex);
     if decisions {
         super::decisions::check_owners(read)?;
     }
-    if source.is_none() {
+    if references {
         for definition in [
             crate::schema::TASK_REFERENCES,
             crate::schema::TASK_INPUT_PINS,
@@ -343,7 +344,7 @@ fn check_accounts(
         if decisions {
             history = add(history, super::decisions::check(read, &saved)?)?;
         }
-        if source.is_none() {
+        if references {
             history = add(history, super::references::check(read, &saved)?)?;
             history = add(history, super::inputs::pins::check(read, &saved.workflow)?)?;
             reserved = add(reserved, rows::reserve::inventory(read, &saved)?)?;
@@ -355,6 +356,13 @@ fn check_accounts(
         tasks = add(tasks, u64::from(saved.activity.task_count))?;
         // A managed invocation and its entry share one proof. Per-workflow
         // checks verify their contents but cannot see a proof with no owner.
+        let inventory;
+        let saved = if source.is_none() {
+            inventory = super::proofs::expand(read, &saved)?;
+            &inventory
+        } else {
+            &saved
+        };
         let mut invocations: BTreeSet<_> = saved.entered_invocations.iter().collect();
         invocations.extend(saved.managed_executions.iter().map(|item| &item.invocation));
         proofs = add(proofs, invocations.len() as u64)?;

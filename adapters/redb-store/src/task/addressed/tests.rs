@@ -119,8 +119,10 @@ fn seed(root: &Path, count: u8, tasks: BTreeMap<TaskId, Value>) -> TestResult {
 pub(super) fn previous_format(db: &Database, format: u64) -> TestResult {
     let read = db.begin_read()?;
     let write = db.begin_write()?;
-    assert!(write.delete_table(crate::schema::TASK_REFERENCES)?);
-    assert!(write.delete_table(crate::schema::TASK_INPUT_PINS)?);
+    if format < 31 {
+        assert!(write.delete_table(crate::schema::TASK_REFERENCES)?);
+        assert!(write.delete_table(crate::schema::TASK_INPUT_PINS)?);
+    }
     if format < 30 {
         assert!(write.delete_table(crate::schema::TASK_DECISIONS)?);
         assert!(write.delete_table(crate::schema::TASK_ADMISSIONS)?);
@@ -143,6 +145,9 @@ pub(super) fn previous_format(db: &Database, format: u64) -> TestResult {
     for row in read.open_table(TASK_WORKFLOWS)?.iter()? {
         let (key, original) = row?;
         let mut snapshot: WorkflowSnapshot = json::decode(original.value(), "task workflow")?;
+        if format == 31 {
+            continue;
+        }
         let references = super::super::references::check(&read, &snapshot)?;
         let pins = super::super::inputs::pins::check(&read, &snapshot.workflow)?;
         totals.history_bytes = replace(totals.history_bytes, add(references, pins)?, 0)?;

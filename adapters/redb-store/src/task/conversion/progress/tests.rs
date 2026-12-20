@@ -59,7 +59,7 @@ fn project(db: &Database, pass: &mut Progress, key: &str) -> TestResult<Workflow
     let inputs = inputs("old");
     import_inputs(&write, &mut snapshot, &inputs)?;
     headers::replace(&write, None, &snapshot, 0)?;
-    proofs::apply(&write, None, &snapshot, 0)?;
+    proofs::import(&write, &snapshot, 0)?;
     let bytes = json::encode(&snapshot, "task workflow")?;
     write
         .open_table(TASK_WORKFLOWS)?

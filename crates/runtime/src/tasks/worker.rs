@@ -1,9 +1,8 @@
 //! Verify a worker's own start at one generation. A partial selection never
 //! crosses this boundary as a workflow that could be saved.
 use super::{
-    TaskId, TaskRecord, TaskRuntime, TaskSelection, TaskState, WorkflowId, WorkflowLayout,
-    WorkflowRecord, WorkflowSnapshot, activity, dispatch, entered_invocations, managed_executions,
-    output_reservations, reports,
+    ProofScope, TaskId, TaskRecord, TaskRuntime, TaskSelection, TaskState, WorkflowId,
+    WorkflowLayout, WorkflowRecord, WorkflowSnapshot, activity, dispatch, reports,
 };
 use crate::{ExecutionDispatch, RuntimeError};
 
@@ -65,9 +64,9 @@ impl TaskRuntime {
     }
 }
 
-// Check the same projections as a complete read, restricted to this task
-// and invocation. A sibling may contribute to totals but cannot own any
-// part of this invocation's entry, output or managed execution proof.
+// The guarded row read checks the durable invocation proof even after
+// settlement. Only this task can contribute its open entry, output credit
+// or managed selection to the workflow totals.
 fn check_proofs(
     record: &WorkflowRecord,
     snapshot: &WorkflowSnapshot,
@@ -77,23 +76,23 @@ fn check_proofs(
     let invocation = dispatch.request().invocation();
     let selected = activity(record)?;
     let total = &snapshot.activity;
-    let (unentered, outputs) = output_reservations(record)?;
+    let proofs = ProofScope::Open.project(record)?;
     if selected.active_starts > total.active_starts
         || selected.schedule && !total.schedule
         || selected.cancel && !total.cancel
         || selected.assess && !total.assess
-        || unentered > snapshot.unentered_output_bytes
-        || outputs.get(invocation) != snapshot.open_outputs.get(invocation)
+        || proofs.unentered_bytes > snapshot.unentered_output_bytes
+        || proofs.open_outputs.get(invocation) != snapshot.open_outputs.get(invocation)
         || snapshot
             .entered_invocations
             .iter()
             .filter(|id| *id == invocation)
-            .ne(entered_invocations(record).iter())
+            .ne(proofs.entered.iter())
         || snapshot
             .managed_executions
             .iter()
             .filter(|entry| &entry.task == task || &entry.invocation == invocation)
-            .ne(managed_executions(record).iter())
+            .ne(proofs.managed.iter())
     {
         return Err(RuntimeError::InvalidHistory(
             "worker start differs from its workflow proofs".into(),
