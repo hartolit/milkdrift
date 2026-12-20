@@ -542,6 +542,38 @@ create replayed exactly. One waiting task retained one 2 MiB output
 reservation throughout. This measures only the existing input replacement
 case. See `target/revival-02/indexes/growth/baseline.json`.
 
+### Resumable conversion and activation
+
+On Windows, five same-destination tests covered historical formats 19, 20,
+25, 26 and 27. They interrupted adoption, workflow projection, work indexing
+and publication of the final markers. A committed workflow did not invoke
+its projector a second time. The checks refused a changed untouched row,
+an altered binding, another task generation, missing progress and changed
+source files. A separate set interrupted directory creation, file copying,
+journal writes, sealing and release. A retry of a partial file had to match
+the original bytes. Once the source was fenced, a different destination or
+database digest could not finish the handover.
+
+The previous Windows debug daemon created a disposable physical 27
+database. It retained 513
+admissions and 89 receipts. The new executable prepared the guarded copy,
+refused a wrong target hash, activated the selected pair and refused to
+activate it again. The reopened destination reported physical and internal
+28. The old database hash and modification time stayed unchanged. The source
+directory gained an inspection guard. Separate adapter tests reopened the
+new owner and recovered the original create and edit receipts, while changed
+requests conflicted. Eleven disposable checks again preserved the source
+databases. No live owner was converted.
+
+All 152 redb cases, 97 daemon library, control-plane and maintenance cases,
+both ordinary two-daemon cases and 30 repository contracts passed. The manual
+peer longevity case was excluded. Logs are under `target/revival-02/indexes/`.
+Default and all-feature inventories in `target/public-api/02-conversion/`
+show the offline operation, report and conversion entry point in redb.
+The daemon and evidence library inventories were unchanged.
+These are software interruption tests on one Windows host. They do not
+establish power-loss behavior, remote quiescence or a physical Linux handover.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.

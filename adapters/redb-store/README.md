@@ -32,6 +32,15 @@ receives a read-only view of that copy. The scan
 must reach the original workflow count in identity order while the source stays locked.
 An interrupted rehearsal has no serving owner and must start over.
 
+For a [resumable cutover](../../docs/operations/daemon.md#convert-a-stopped-task-store),
+use `LegacyCopy::convert_tasks` with `ConversionOperation::Prepare`. A fresh
+reference copy keeps the original rows available while each transaction
+records a verified workflow and its running balance. The temporary tables
+disappear when the current format commits. A separate seal lets a retry
+check the result even after that commit. Activation requires the two
+reported database fingerprints and both file locks. It fences the original
+root permanently before releasing the new one.
+
 For physical 25, runtime identifies the planners whose replies require review.
 Only that added flag may change a task's content. Physical 26 already records
 the holds and ordered input changes. Its conversion checks all those rows,

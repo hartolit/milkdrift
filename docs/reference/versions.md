@@ -53,6 +53,15 @@ except the converted workflows, their single global balance and the two format k
 It checks the projected task rows and counters separately.
 It leaves no converted installation. After an interruption use fresh scratch and run again.
 
+[Resumable preparation](../operations/daemon.md#convert-a-stopped-task-store)
+uses the same readers. A private copy journal binds the ordered source files.
+The start marker binds the source digest, destination and required format.
+Each workflow projection and work index has a checksummed checkpoint in a
+temporary table. The transaction that publishes physical 28 removes both
+tables. An external seal retains the expected digest of the converted records
+and their balance for reopen and activation. These files belong only to the
+named conversion. They cannot authorize a different generation or a backup.
+
 Control 3.2 adds required session name fields, naming routes and the explicit daemon-identity
 mismatch code; daemon and clients upgrade together. Grant schema 5 is unchanged, but adding
 `RenameDaemon` changes the Controller preset's grant content. Existing immutable grant claims are

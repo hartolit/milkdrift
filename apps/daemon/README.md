@@ -27,7 +27,9 @@ prepare credentials, check configuration and start the binary. Existing stores a
 be preserved during an incompatible format change. [Daemon operations](../../docs/operations/daemon.md)
 owns startup, shutdown, retention and offline administration; [authority configuration](../../docs/operations/authority.md)
 owns credential scopes. The `storage-admin` executable path opens the offline store owner without
-starting adapters or workers.
+starting adapters or workers. The [conversion commands](../../docs/operations/daemon.md#convert-a-stopped-task-store)
+prepare a guarded copy first. A separate activation checks both database
+fingerprints and transfers ownership. Neither command starts the new daemon.
 
 ## Follow ordinary work
 

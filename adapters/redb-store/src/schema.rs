@@ -145,7 +145,7 @@ fn digest_preserved_table<K: redb::Key, V: redb::Value>(
 }
 
 // Keys and values may contain arbitrary bytes, including the table and row tags.
-fn frame(hash: &mut blake3::Hasher, bytes: &[u8]) {
+pub(crate) fn frame(hash: &mut blake3::Hasher, bytes: &[u8]) {
     hash.update(&(bytes.len() as u64).to_be_bytes());
     hash.update(bytes);
 }

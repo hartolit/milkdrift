@@ -1,4 +1,5 @@
 //! Complete, create-new generation copies, with completion recorded last.
+mod resume;
 use super::{EXECUTION_DIRECTORY, INSPECTION_MARKER, OfflineStore, copy_database, paths};
 use crate::{
     error,
@@ -6,6 +7,7 @@ use crate::{
     store::{ARTIFACT_DIRECTORY, DATABASE_FILENAME},
 };
 use milkdrift_persistence::{IntegrityScanRequest, PageSize, PersistenceError};
+pub(super) use resume::{resume_generation, verify_source};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -319,7 +321,7 @@ fn inventory(root: &Path) -> Result<(Vec<String>, Vec<FileEntry>), PersistenceEr
     Ok((directories, files))
 }
 
-fn verify_guard(root: &Path, expected_source: &str) -> Result<(), PersistenceError> {
+pub(super) fn verify_guard(root: &Path, expected_source: &str) -> Result<(), PersistenceError> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Guard {

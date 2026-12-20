@@ -1,0 +1,256 @@
+//! A private copy can contain a prefix of converted workflows after a crash.
+//! Keep the proof and running account in the same commit as each workflow.
+//! Recheck that prefix in source order before using any of its totals.
+#![deny(clippy::arithmetic_side_effects)]
+
+use super::stored_task_digest;
+use crate::{
+    error, json,
+    schema::{TASK_ROWS, TASK_WORKFLOWS},
+    task::{Accounting, read_inputs, rows::prefix, validate_snapshot},
+};
+use milkdrift_blueprint::{TaskInputValue, WorkflowId};
+use milkdrift_persistence::{PersistenceError, WorkflowSnapshot};
+use redb::{
+    Database, ReadTransaction, ReadableTable, ReadableTableMetadata, TableDefinition,
+    WriteTransaction,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[cfg(test)]
+mod tests;
+
+type Table = TableDefinition<'static, &'static str, &'static [u8]>;
+type Rows<'a> = (blake3::Hash, &'a BTreeMap<String, TaskInputValue>);
+
+const FAMILY: &str = "offline task checkpoint";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::task) enum Phase {
+    Projection,
+    Index,
+}
+
+impl Phase {
+    fn table(self) -> Table {
+        match self {
+            Self::Projection => TableDefinition::new("milkdrift.offline.projection.v1"),
+            Self::Index => TableDefinition::new("milkdrift.offline.index.v1"),
+        }
+    }
+
+    fn count(self, read: &ReadTransaction) -> Result<Option<u64>, PersistenceError> {
+        match read.open_table(self.table()) {
+            Ok(table) => table.len().map(Some).map_err(error::redb),
+            Err(redb::TableError::TableDoesNotExist(_)) => Ok(None),
+            Err(cause) => Err(error::redb(cause)),
+        }
+    }
+}
+
+pub(in crate::task) fn has_progress(read: &ReadTransaction) -> Result<bool, PersistenceError> {
+    Ok(Phase::Projection.count(read)?.is_some() || Phase::Index.count(read)?.is_some())
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Checkpoint<A> {
+    workflow: WorkflowId,
+    previous: Option<String>,
+    snapshot: String,
+    rows: Option<String>,
+    totals: A,
+    original_output: u64,
+}
+
+pub(in crate::task) struct Progress {
+    phase: Phase,
+    remaining: u64,
+    indexing_started: bool,
+    key: String,
+    previous: Option<String>,
+    pending: bool,
+}
+
+impl Progress {
+    pub(in crate::task) fn load(db: &Database, phase: Phase) -> Result<Self, PersistenceError> {
+        let read = db.begin_read().map_err(error::redb)?;
+        let remaining = match phase.count(&read)? {
+            None => 0,
+            Some(0) => return Err(invalid()),
+            Some(count) => count,
+        };
+        Ok(Self {
+            phase,
+            remaining,
+            indexing_started: phase == Phase::Projection && Phase::Index.count(&read)?.is_some(),
+            key: String::new(),
+            previous: None,
+            pending: false,
+        })
+    }
+
+    pub(in crate::task) fn restore(
+        &mut self,
+        db: &Database,
+        key: &str,
+        totals: &mut Accounting,
+        original_output: &mut u64,
+    ) -> Result<bool, PersistenceError> {
+        if self.pending || self.key.as_str() >= key {
+            return Err(invalid());
+        }
+        key.clone_into(&mut self.key);
+        if self.remaining == 0 {
+            // Indexing only starts once all required projections have committed.
+            if self.indexing_started {
+                return Err(invalid());
+            }
+            self.pending = true;
+            return Ok(false);
+        }
+        let read = db.begin_read().map_err(error::redb)?;
+        let pages = read.open_table(self.phase.table()).map_err(error::redb)?;
+        let page = pages.get(key).map_err(error::redb)?.ok_or_else(invalid)?;
+        let saved: Checkpoint<Accounting> = json::decode(page.value(), FAMILY)?;
+        if saved.workflow.as_str() != key || saved.previous != self.previous {
+            return Err(invalid());
+        }
+        saved.verify(&read, self.phase)?;
+        self.previous = Some(digest(page.value()));
+        self.remaining = self.remaining.checked_sub(1).ok_or_else(invalid)?;
+        *totals = saved.totals;
+        *original_output = saved.original_output;
+        Ok(true)
+    }
+
+    pub(in crate::task) fn record(
+        &mut self,
+        write: &WriteTransaction,
+        key: &str,
+        bytes: &[u8],
+        totals: &Accounting,
+        original_output: u64,
+        rows: Option<Rows<'_>>,
+    ) -> Result<(), PersistenceError> {
+        if !self.pending || key != self.key || (self.phase == Phase::Projection) != rows.is_some() {
+            return Err(invalid());
+        }
+        let workflow = WorkflowId::new(key).map_err(|_| invalid())?;
+        let rows = match rows {
+            Some(approved) => {
+                let table = write.open_table(TASK_ROWS).map_err(error::redb)?;
+                Some(row_digest(&table, &workflow, approved)?)
+            }
+            None => None,
+        };
+        let checkpoint = Checkpoint {
+            workflow,
+            previous: self.previous.take(),
+            snapshot: digest(bytes),
+            rows,
+            totals,
+            original_output,
+        };
+        let page = json::encode(&checkpoint, FAMILY)?;
+        let mut table = write.open_table(self.phase.table()).map_err(error::redb)?;
+        if table
+            .insert(key, page.as_slice())
+            .map_err(error::redb)?
+            .is_some()
+        {
+            return Err(invalid());
+        }
+        self.previous = Some(digest(&page));
+        self.pending = false;
+        Ok(())
+    }
+
+    pub(in crate::task) fn finish(self) -> Result<(), PersistenceError> {
+        if self.remaining != 0 || self.pending {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    pub(in crate::task) fn clear(write: &WriteTransaction) -> Result<(), PersistenceError> {
+        for phase in [Phase::Projection, Phase::Index] {
+            write.delete_table(phase.table()).map_err(error::redb)?;
+        }
+        Ok(())
+    }
+}
+
+impl Checkpoint<Accounting> {
+    fn verify(&self, read: &ReadTransaction, phase: Phase) -> Result<(), PersistenceError> {
+        let key = self.workflow.as_str();
+        let workflows = read.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
+        let row = workflows
+            .get(key)
+            .map_err(error::redb)?
+            .ok_or_else(invalid)?;
+        let mut snapshot: WorkflowSnapshot = json::decode(row.value(), "task workflow")?;
+        if snapshot.workflow.as_str() != key || (phase == Phase::Projection) != self.rows.is_some()
+        {
+            return Err(invalid());
+        }
+        // A later index commit can add an index to an originally unindexed
+        // envelope. Its own checkpoint checks the exact indexed bytes.
+        if self.snapshot != digest(row.value()) {
+            if phase != Phase::Projection || snapshot.work_index.take().is_none() {
+                return Err(invalid());
+            }
+            let indexes = read.open_table(Phase::Index.table()).map_err(error::redb)?;
+            if indexes.get(key).map_err(error::redb)?.is_none()
+                || self.snapshot != digest(&json::encode(&snapshot, "task workflow")?)
+            {
+                return Err(invalid());
+            }
+        }
+        if let Some(expected) = &self.rows {
+            let tasks = stored_task_digest(read, &snapshot)?;
+            let inputs = read_inputs(read, &snapshot)?;
+            let table = read.open_table(TASK_ROWS).map_err(error::redb)?;
+            if row_digest(&table, &snapshot.workflow, (tasks, &inputs))? != *expected {
+                return Err(invalid());
+            }
+            validate_snapshot(read, key, snapshot)?;
+        }
+        Ok(())
+    }
+}
+
+fn digest(bytes: &[u8]) -> String {
+    blake3::hash(bytes).to_hex().to_string()
+}
+
+// The approved documents omit each task row's generation. Bind the exact
+// stored bytes too, so another valid generation cannot pass on retry.
+fn row_digest(
+    table: &impl ReadableTable<&'static str, &'static [u8]>,
+    workflow: &WorkflowId,
+    (tasks, inputs): Rows<'_>,
+) -> Result<String, PersistenceError> {
+    let mut hash = blake3::Hasher::new();
+    hash.update(tasks.as_bytes());
+    let prefix = prefix(workflow);
+    for row in table.range(prefix.as_str()..).map_err(error::redb)? {
+        let (key, bytes) = row.map_err(error::redb)?;
+        if !key.value().starts_with(&prefix) {
+            break;
+        }
+        hash.update(b"row");
+        for field in [key.value().as_bytes(), bytes.value()] {
+            hash.update(&(field.len() as u64).to_be_bytes());
+            hash.update(field);
+        }
+    }
+    hash.update(b"inputs");
+    serde_json::to_writer(&mut hash, inputs)?;
+    Ok(hash.finalize().to_hex().to_string())
+}
+
+fn invalid() -> PersistenceError {
+    error::corruption("conversion checkpoint differs from the ordered workflow prefix")
+}

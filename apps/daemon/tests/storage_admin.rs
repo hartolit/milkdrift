@@ -1,4 +1,7 @@
 //! Actual executable composition: no configuration/credentials/host are required offline.
+#[path = "storage_admin/conversion.rs"]
+mod conversion;
+
 use milkdrift_blueprint::WorkflowId;
 use milkdrift_persistence::{
     TimestampMillis, WorkflowCommandAcceptance, WorkflowCommit, WorkflowCommitOutcome,

@@ -3,7 +3,9 @@ mod scan;
 
 use clap::{Args, Subcommand, ValueEnum};
 use milkdrift_persistence::PageSize;
-use milkdrift_redb_store::offline::{BackupProducer, InspectionFamily, OfflineStore};
+use milkdrift_redb_store::offline::{
+    BackupProducer, ConversionOperation, InspectionFamily, LegacyCopy, OfflineStore,
+};
 use serde_json::{Value, json};
 use std::{
     io::{Read, Write},
@@ -28,6 +30,24 @@ pub(super) struct Arguments {
 enum Operation {
     /// Check task and receipt evidence on a temporary copy of a physical 19, 20, 25, 26 or 27 store.
     CheckLegacyTasks,
+    /// Prepare or resume a private converted generation without enabling execution.
+    PrepareTaskConversion {
+        /// Directory under a private parent, outside the stopped source.
+        #[arg(long)]
+        destination: PathBuf,
+    },
+    /// Permanently fence the stopped source and release the verified converted generation.
+    ActivateTaskConversion {
+        /// Same guarded directory returned by preparation.
+        #[arg(long)]
+        destination: PathBuf,
+        /// Original database BLAKE3 reported by preparation.
+        #[arg(long)]
+        source_digest: String,
+        /// Converted database BLAKE3 reported by preparation.
+        #[arg(long)]
+        destination_digest: String,
+    },
     /// Schema, durable clock and table counts; no whole-history logical scan.
     Overview,
     /// Bounded redacted lease/account/receipt/peer/artifact records.
@@ -99,30 +119,27 @@ pub(super) fn run(arguments: Arguments) -> Result<()> {
         operation,
     } = arguments;
     let report = match operation {
-        Operation::CheckLegacyTasks => {
-            let (digest, workflows, receipts) =
-                milkdrift_redb_store::offline::LegacyCopy::inspect_tasks(
-                    &milkdrift_redb_store::RedbStoreConfig::new(&root),
-                    &scratch,
-                    |snapshot| {
-                        milkdrift_runtime::WorkflowRecord::project_legacy(snapshot)
-                            .map_err(invalid_history)
-                    },
-                    |snapshot, rows| {
-                        milkdrift_runtime::WorkflowRecord::project_addressed(snapshot, rows)
-                            .map_err(invalid_history)
-                    },
-                    |reader, snapshot| {
-                        milkdrift_runtime::WorkflowRecord::project_work_index(reader, snapshot)
-                            .map_err(invalid_history)
-                    },
-                    |reader, snapshot| {
-                        milkdrift_runtime::WorkflowRecord::verify_import(reader, snapshot)
-                            .map_err(invalid_history)
-                    },
-                )?;
-            json!({"source_database_blake3": digest, "workflows_checked": workflows, "receipts_checked": receipts})
-        }
+        Operation::CheckLegacyTasks => conversion(&root, &scratch, None)?,
+        Operation::PrepareTaskConversion { destination } => conversion(
+            &root,
+            &scratch,
+            Some(ConversionOperation::Prepare {
+                destination: &destination,
+            }),
+        )?,
+        Operation::ActivateTaskConversion {
+            destination,
+            source_digest,
+            destination_digest,
+        } => conversion(
+            &root,
+            &scratch,
+            Some(ConversionOperation::Activate {
+                destination: &destination,
+                source_digest: &source_digest,
+                destination_digest: &destination_digest,
+            }),
+        )?,
         Operation::VerifyBackup => backup_report(OfflineStore::verify_backup(&root, &scratch)?),
         Operation::Restore { destination } => {
             backup_report(OfflineStore::restore(&root, &destination, &scratch)?)
@@ -151,6 +168,8 @@ pub(super) fn run(arguments: Arguments) -> Result<()> {
                     backup_report(store.backup(&destination, &scratch, producer()?)?)
                 }
                 Operation::CheckLegacyTasks
+                | Operation::PrepareTaskConversion { .. }
+                | Operation::ActivateTaskConversion { .. }
                 | Operation::VerifyBackup
                 | Operation::Restore { .. } => {
                     return Err("invalid maintenance dispatch".into());
@@ -169,6 +188,36 @@ pub(super) fn run(arguments: Arguments) -> Result<()> {
     output.write_all(&bytes)?;
     writeln!(output)?;
     Ok(())
+}
+
+fn conversion(
+    root: &std::path::Path,
+    scratch: &std::path::Path,
+    operation: Option<ConversionOperation<'_>>,
+) -> Result<Value> {
+    use milkdrift_persistence::{WorkflowReader, WorkflowSnapshot};
+    use milkdrift_runtime::WorkflowRecord;
+    let config = milkdrift_redb_store::RedbStoreConfig::new(root);
+    let inline = |snapshot| WorkflowRecord::project_legacy(snapshot).map_err(invalid_history);
+    let addressed =
+        |snapshot, rows| WorkflowRecord::project_addressed(snapshot, rows).map_err(invalid_history);
+    let index = |reader: &dyn WorkflowReader, snapshot: WorkflowSnapshot| {
+        WorkflowRecord::project_work_index(reader, snapshot).map_err(invalid_history)
+    };
+    let verify = |reader: &dyn WorkflowReader, snapshot: WorkflowSnapshot| {
+        WorkflowRecord::verify_import(reader, snapshot).map_err(invalid_history)
+    };
+    if let Some(operation) = operation {
+        let report = LegacyCopy::convert_tasks(
+            &config, scratch, operation, inline, addressed, index, verify,
+        )?;
+        return Ok(serde_json::to_value(report)?);
+    }
+    let (digest, workflows, receipts) =
+        LegacyCopy::inspect_tasks(&config, scratch, inline, addressed, index, verify)?;
+    Ok(
+        json!({"source_database_blake3": digest, "workflows_checked": workflows, "receipts_checked": receipts}),
+    )
 }
 
 fn backup_report(manifest: milkdrift_redb_store::offline::BackupManifest) -> Value {

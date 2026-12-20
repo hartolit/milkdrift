@@ -100,6 +100,11 @@ Unentered tasks reserve their future output together. Each entered, unsettled in
 carries its own ceiling so that another producer's retained bytes never reduce its allowance.
 `LegacyCopy::stage` holds the source database lock while preparing an inspection-only copy.
 Dropping the handle releases that lock without selecting an execution owner.
+`LegacyCopy::convert_tasks` serves the daemon's offline administration commands.
+`ConversionOperation` separates resumable preparation from the file owner's
+decision to activate the exact two fingerprints in `ConversionReport`. The
+report distinguishes verified inventory from an activated root. No call
+starts a worker or grants a workflow permission.
 `LegacyWorkflowSnapshot` keeps the historical envelope field order for
 `LegacyCopy::inspect_tasks`. Pass the destination limits in `RedbStoreConfig` and supply
 `WorkflowRecord::project_legacy` for inline tasks and `WorkflowRecord::project_addressed`

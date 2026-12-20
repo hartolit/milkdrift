@@ -125,7 +125,11 @@ history and review flags. The copied tasks supply the new work index.
 The offline check reopens its copy and compares dependencies, frozen execution decisions,
 reported results, charges and model receipts. It also checks the records that must
 remain unchanged, including host identity and peer holds, and rechecks the copied files.
-Resumable conversion and activation are unfinished. The expanded Controller preset changes its grant digest. Old frozen grants
+File owners can [resume an interrupted conversion and activate the verified
+copy](../operations/daemon.md#convert-a-stopped-task-store). Activation keeps
+the original database intact and fences its root before releasing the new one.
+The operator must still quiesce the old installation and verify external ownership.
+The expanded Controller preset changes its grant digest. Old frozen grants
 can refuse later entry. Follow the
 [upgrade guidance](../operations/daemon.md) and retain matching binaries/configurations for old work.
 Generic managed lifecycle operations lack an enforced total deadline and refuse bounded task/peer

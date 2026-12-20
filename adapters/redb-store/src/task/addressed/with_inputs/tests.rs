@@ -1,3 +1,4 @@
+mod resume;
 use super::super::{
     convert_with_inputs,
     tests::{Interrupt, previous_format},
@@ -285,8 +286,11 @@ fn physical_27_indexes_only_the_workflow_and_preserves_every_original_fact() -> 
         drop(exclusive);
         let db = Database::open(copy.join(DATABASE_FILENAME))?;
         let before = db.begin_read()?;
-        let staged = with_facts(&db)?;
-        assert_eq!(conversion::finish(&db, &config, staged, index)?, (1, 2));
+        let staged = with_facts(db.begin_read()?)?;
+        assert_eq!(
+            conversion::finish(&db, &config, staged, index, |_| Ok(()))?,
+            (1, 2)
+        );
         let after = db.begin_read()?;
         for key in [SCHEMA_VERSION_KEY, INTERNAL_DOCUMENT_FORMAT_VERSION_KEY] {
             assert_eq!(
@@ -484,8 +488,11 @@ fn splitting_charges_exact_retained_bytes_and_keeps_each_input_and_proof() -> Te
     drop(LegacyCopy::stage(&config, &copy)?);
     let db = Database::open(copy.join(DATABASE_FILENAME))?;
     let before = db.begin_read()?;
-    let staged = convert_with_inputs(&db, &config)?;
-    assert_eq!(conversion::finish(&db, &config, staged, index)?, (1, 2));
+    let staged = convert_with_inputs(&db, db.begin_read()?, &config)?;
+    assert_eq!(
+        conversion::finish(&db, &config, staged, index, |_| Ok(()))?,
+        (1, 2)
+    );
     let read = db.begin_read()?;
     let mut used = preserved_history(&before, &read, false)?;
     // The source recorded only the final authorization. No earlier decision

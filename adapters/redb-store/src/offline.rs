@@ -11,7 +11,7 @@
 
 mod backup;
 mod conversion;
-pub use conversion::LegacyCopy;
+pub use conversion::{ConversionOperation, ConversionReport, LegacyCopy};
 mod paths;
 #[cfg(any(test, feature = "test-admin"))]
 pub(crate) use paths::private_test_directory;

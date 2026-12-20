@@ -253,6 +253,12 @@ through a read-only port to check task relationships and execution evidence. Thi
 cannot release a hold or submit a saved proposal. Online open checks
 the current markers on a private copy before opening an existing source for writes. Keep
 the old executable and installation together until a replacement is verified.
+Resumable conversion binds the copied inventory to the stopped source. Each
+converted workflow commits with its progress record and charge. The final
+transaction replaces temporary progress with the current counters and format
+markers. The file owner must select the verified database pair for activation.
+Storage fences the original before releasing the destination. A retry can
+complete that handover but cannot switch back to the original.
 Daemon configuration stays at version 14 because the optional name seed preserves existing reads;
 the [current control protocol](reference/versions.md) requires coordinated client upgrades. Do not stop existing services, reset a
 store or repoint an existing installation merely to try the new task client. See

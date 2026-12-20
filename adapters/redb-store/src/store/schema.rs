@@ -71,7 +71,7 @@ fn check_headers(read: &redb::ReadTransaction) -> Result<(), PersistenceError> {
     Ok(())
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ConversionSource {
     InlineTasks,
     AddressedTasks,

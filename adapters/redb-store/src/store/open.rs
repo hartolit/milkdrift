@@ -57,6 +57,9 @@ impl RedbStore {
         crate::offline::preflight_format(&config.root)?;
         let database = Database::create(&database_path).map_err(error::database)?;
 
+        // A converter may have fenced the old root between preflight and the
+        // writable database lock. Never start a second owner in that window.
+        crate::offline::refuse_inspection_clone(&config.root)?;
         if database_is_uninitialized(&database)? {
             initialize_schema(&database, config.faults.as_ref(), startup_observation)?;
             sync_owned_directory(&config.root)?;

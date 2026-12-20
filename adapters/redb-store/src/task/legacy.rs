@@ -66,6 +66,8 @@ pub(crate) fn inspect(read: &redb::ReadTransaction) -> Result<(u64, u64), Persis
 
 #[cfg(test)]
 mod tests {
+    mod resume;
+
     use super::*;
     use crate::{
         RedbStore, RedbStoreConfig,
@@ -224,22 +226,25 @@ mod tests {
         Ok((snapshot, receipt))
     }
 
+    fn before_daemon_metadata(path: &Path) -> TestResult {
+        let db = redb::Database::open(path)?;
+        let write = db.begin_write()?;
+        assert!(write.delete_table(schema::DAEMON_METADATA)?);
+        assert!(write.delete_table(schema::DAEMON_RENAME_RECEIPTS)?);
+        write
+            .open_table(schema::METADATA)?
+            .insert(schema::SCHEMA_VERSION_KEY, 19)?;
+        write.commit()?;
+        Ok(())
+    }
+
     #[test]
     fn physical_19_adopts_daemon_metadata_before_indexing_the_copied_workflow() -> TestResult {
         let root = tempfile::tempdir()?;
         let scratch = crate::offline::private_test_directory()?;
         let (source, receipt) = seed(root.path())?;
         let path = root.path().join(crate::store::DATABASE_FILENAME);
-        {
-            let db = redb::Database::open(&path)?;
-            let write = db.begin_write()?;
-            assert!(write.delete_table(schema::DAEMON_METADATA)?);
-            assert!(write.delete_table(schema::DAEMON_RENAME_RECEIPTS)?);
-            write
-                .open_table(schema::METADATA)?
-                .insert(schema::SCHEMA_VERSION_KEY, 19)?;
-            write.commit()?;
-        }
+        before_daemon_metadata(&path)?;
         let before = std::fs::read(&path)?;
         let (_, workflows, receipts) = LegacyCopy::inspect_tasks(
             &RedbStoreConfig::new(root.path()),

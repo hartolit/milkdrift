@@ -1,0 +1,238 @@
+use super::*;
+use crate::{
+    fault::FaultInjector,
+    offline::{ConversionOperation, ConversionReport, INSPECTION_MARKER},
+    store::{ARTIFACT_DIRECTORY, TEMP_DIRECTORY},
+};
+use milkdrift_persistence::WorkflowCommitOutcome;
+use redb::backends::FileBackend;
+use std::fs;
+
+struct StopAt {
+    before: FaultPoint,
+    stop: FaultPoint,
+}
+
+impl FaultInjector for StopAt {
+    fn check(&self, point: FaultPoint) -> Result<(), PersistenceError> {
+        if matches!(
+            point,
+            FaultPoint::BeforeTaskProjectionCommit
+                | FaultPoint::BeforeWorkIndexCommit
+                | FaultPoint::BeforeTaskFormatCommit
+        ) && point != self.before
+        {
+            return Err(error::corruption("retry repeated an earlier task commit"));
+        }
+        Interrupt(self.stop).check(point)
+    }
+}
+
+fn convert(
+    config: &RedbStoreConfig,
+    scratch: &Path,
+    operation: ConversionOperation<'_>,
+    build_index: bool,
+) -> Result<ConversionReport, PersistenceError> {
+    let mut verified = false;
+    let report = LegacyCopy::convert_tasks(
+        config,
+        scratch,
+        operation,
+        |_| Err(error::corruption("unexpected inline projection")),
+        |_, _| Err(error::corruption("unexpected input cutover")),
+        |reader, snapshot| {
+            if !build_index {
+                return Err(error::corruption("unexpected work index projection"));
+            }
+            index(reader, snapshot)
+        },
+        |reader, snapshot| {
+            if snapshot.work_index != Some(json!({"open":["draft"]})) {
+                return Err(error::corruption("wrong work index on reopened copy"));
+            }
+            assert_eq!(snapshot.generation, 2);
+            assert_eq!(
+                reader.workflow_inputs(&snapshot.workflow, 2)?.get("brief"),
+                Some(&binding("last").value)
+            );
+            let rows = reader.workflow_tasks(&snapshot.workflow, 2, None, 1)?;
+            assert_eq!(rows.items.first().map(|(_, row)| row), Some(&task()));
+            assert!(rows.next.is_none());
+            verified = true;
+            Ok(())
+        },
+    )?;
+    assert!(verified);
+    assert_eq!((report.workflows_checked, report.receipts_checked), (1, 2));
+    Ok(report)
+}
+
+fn check_replay(store: &RedbStore) -> TestResult {
+    let workflow = WorkflowId::new("waiting")?;
+    let snapshot = store.workflow(&workflow)?.ok_or("lost workflow")?;
+    for (generation, key, bindings) in [
+        (1, "create", vec![binding("first")]),
+        (2, "edit", vec![binding("middle"), binding("last")]),
+    ] {
+        let receipt = store
+            .workflow_receipt("actor", key)?
+            .ok_or("lost receipt")?;
+        assert_eq!(receipt.workflow, workflow);
+        assert_eq!(receipt.generation, generation);
+        assert_eq!(receipt.acceptance.result, json!({"generation":generation}));
+        let mut retry = WorkflowCommit {
+            expected_generation: None,
+            snapshot: snapshot.clone(),
+            task_rows: BTreeMap::new(),
+            command: Some(WorkflowCommandAcceptance {
+                actor: "actor".into(),
+                key: key.into(),
+                reserved_action: None,
+                canonical_request: serde_json::to_vec(&json!(bindings))?,
+                result: Value::Null,
+            }),
+            input_bindings: bindings,
+        };
+        assert_eq!(
+            store.commit_workflow(retry.clone())?,
+            WorkflowCommitOutcome::Replay(receipt)
+        );
+        retry
+            .command
+            .as_mut()
+            .ok_or("missing request")?
+            .canonical_request
+            .push(b' ');
+        assert!(matches!(
+            store.commit_workflow(retry),
+            Err(PersistenceError::WorkflowIdempotencyConflict { .. })
+        ));
+    }
+    assert_eq!(store.workflow(&workflow)?, Some(snapshot));
+    Ok(())
+}
+
+fn resume_after_each_commit(format: u64) -> TestResult {
+    use FaultPoint::{
+        AfterTaskFormatCommit, AfterTaskProjectionCommit, AfterWorkIndexCommit,
+        BeforeTaskFormatCommit, BeforeTaskProjectionCommit, BeforeWorkIndexCommit,
+    };
+    let original = private_test_directory()?;
+    let scratch = private_test_directory()?;
+    let root = original.path();
+    let destination = &scratch.path().join("converted");
+    let source_file = root.join(DATABASE_FILENAME);
+    let target_file = destination.join(DATABASE_FILENAME);
+    if format == 26 {
+        seed(root)?;
+    } else {
+        create(root, true)?;
+        previous_format(&Database::open(&source_file)?, format)?;
+    }
+    let pending = Path::new(ARTIFACT_DIRECTORY)
+        .join(TEMP_DIRECTORY)
+        .join("upload");
+    fs::write(root.join(&pending), b"saved")?;
+    let bytes = fs::read(&source_file)?;
+    let mut config = RedbStoreConfig::new(root);
+    for (before, after) in [
+        (BeforeTaskProjectionCommit, AfterTaskProjectionCommit),
+        (BeforeWorkIndexCommit, AfterWorkIndexCommit),
+        (BeforeTaskFormatCommit, AfterTaskFormatCommit),
+    ] {
+        // Physical 27 already stores each execution fact separately.
+        if format == 27 && before == BeforeTaskProjectionCommit {
+            continue;
+        }
+        for stop in [before, after] {
+            config.faults = Arc::new(StopAt { before, stop });
+            let result = convert(
+                &config,
+                scratch.path(),
+                ConversionOperation::Prepare { destination },
+                before == BeforeWorkIndexCommit,
+            )
+            .map(|_| ());
+            assert!(
+                matches!(&result, Err(PersistenceError::Corruption(message))
+                if message == "injected conversion interruption"),
+                "physical {format} at {stop:?} returned {result:?}"
+            );
+            assert_eq!(fs::read(&source_file)?, bytes);
+            assert!(!root.join(INSPECTION_MARKER).try_exists()?);
+            assert!(destination.join(INSPECTION_MARKER).is_file());
+            assert!(RedbStore::open(destination).is_err());
+        }
+    }
+
+    config.faults = Arc::new(Interrupt(BeforeTaskFormatCommit));
+    let prepared = convert(
+        &config,
+        scratch.path(),
+        ConversionOperation::Prepare { destination },
+        false,
+    )?;
+    assert!(!prepared.activated);
+    let source = blake3::hash(&bytes).to_string();
+    let target = blake3::hash(&fs::read(&target_file)?).to_string();
+    assert_ne!(source, target);
+    assert_eq!(prepared.source_database_blake3, source);
+    assert_eq!(prepared.destination_database_blake3, target);
+    assert!(RedbStore::open(destination).is_err());
+    let activate = |source_digest: &str, destination_digest: &str| {
+        convert(
+            &config,
+            scratch.path(),
+            ConversionOperation::Activate {
+                destination,
+                source_digest,
+                destination_digest,
+            },
+            false,
+        )
+    };
+    let stale = blake3::hash(b"stale generation").to_string();
+    assert!(activate(&stale, &target).is_err());
+    assert!(activate(&source, &stale).is_err());
+    for generation in [root, destination.as_path()] {
+        let lock = FileBackend::new(fs::File::open(generation.join(DATABASE_FILENAME))?)?;
+        assert!(activate(&source, &target).is_err());
+        drop(lock);
+
+        // The database fingerprints still match if a pending file changed in place.
+        let file = generation.join(&pending);
+        assert_eq!(fs::read(&file)?, b"saved");
+        fs::write(&file, b"other")?;
+        assert!(activate(&source, &target).is_err());
+        assert_eq!(fs::read(&file)?, b"other");
+        fs::write(&file, b"saved")?;
+    }
+    assert!(!root.join(INSPECTION_MARKER).try_exists()?);
+    assert!(destination.join(INSPECTION_MARKER).is_file());
+    assert_eq!(blake3::hash(&fs::read(&target_file)?).to_string(), target);
+
+    let active = activate(&source, &target)?;
+    assert!(active.activated);
+    assert_eq!(active.source_database_blake3, source);
+    assert_eq!(active.destination_database_blake3, target);
+    assert_eq!(blake3::hash(&fs::read(&target_file)?).to_string(), target);
+    assert!(!destination.join(INSPECTION_MARKER).try_exists()?);
+    assert!(root.join(INSPECTION_MARKER).is_file());
+    assert!(RedbStore::open(root).is_err());
+    assert_eq!(fs::read(&source_file)?, bytes);
+    check_replay(&RedbStore::open(destination)?)?;
+    assert!(activate(&source, &target).is_err());
+    assert!(root.join(INSPECTION_MARKER).is_file());
+    Ok(())
+}
+
+#[test]
+fn physical_26_resumes_the_split_index_and_format_then_replays_after_activation() -> TestResult {
+    resume_after_each_commit(26)
+}
+
+#[test]
+fn physical_27_resumes_the_index_and_format_without_splitting_entered_facts() -> TestResult {
+    resume_after_each_commit(27)
+}

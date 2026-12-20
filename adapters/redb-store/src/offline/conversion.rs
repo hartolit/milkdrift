@@ -1,17 +1,24 @@
 //! Stage an old generation under the same exclusive file ownership as backup.
 //! Only the guarded destination is ever opened by redb.
+mod activation;
+mod generation;
+mod seal;
+
 use super::{MAX_OFFLINE_DATABASE_BYTES, backup, paths, refuse_inspection_clone};
 use crate::{
     RedbStoreConfig, error,
     store::{DATABASE_FILENAME, schema::ConversionSource},
 };
+pub use generation::{ConversionOperation, ConversionReport};
 use milkdrift_blueprint::TaskId;
 use milkdrift_persistence::{
     LegacyWorkflowSnapshot, PersistenceError, WorkflowImport, WorkflowPage, WorkflowReader,
     WorkflowSnapshot, WorkflowStore,
 };
 use redb::{Database, StorageBackend, backends::FileBackend};
+use std::io;
 use std::{collections::BTreeMap, fs, path::Path};
+use tempfile::NamedTempFile;
 
 /// An isolated conversion input. The original owner stays locked until this
 /// handle drops. Staging alone never grants the destination permission to serve.
@@ -93,7 +100,7 @@ impl LegacyCopy {
             &dyn WorkflowReader,
             WorkflowSnapshot,
         ) -> Result<Option<serde_json::Value>, PersistenceError>,
-        mut verify_workflow: impl FnMut(
+        verify_workflow: impl FnMut(
             &dyn WorkflowReader,
             WorkflowSnapshot,
         ) -> Result<(), PersistenceError>,
@@ -127,20 +134,21 @@ impl LegacyCopy {
             &copy.database.begin_read().map_err(error::redb)?,
             copy.format,
         )?;
+        let source = copy.database.begin_read().map_err(error::redb)?;
         let projected = match copy.format {
             ConversionSource::InlineTasks => {
-                crate::task::conversion::convert(&copy.database, config, project)?
+                crate::task::conversion::convert(&copy.database, source, config, project)?
             }
             ConversionSource::AddressedTasks => {
-                crate::task::addressed::convert(&copy.database, config, project_addressed)?
+                crate::task::addressed::convert(&copy.database, source, config, project_addressed)?
             }
             ConversionSource::WithInputs => {
-                crate::task::addressed::convert_with_inputs(&copy.database, config)?
+                crate::task::addressed::convert_with_inputs(&copy.database, source, config)?
             }
-            ConversionSource::WithFacts => crate::task::addressed::with_facts(&copy.database)?,
+            ConversionSource::WithFacts => crate::task::addressed::with_facts(source)?,
         };
         let (workflows, receipts) =
-            crate::task::conversion::finish(&copy.database, config, projected, index)?;
+            crate::task::conversion::finish(&copy.database, config, projected, index, |_| Ok(()))?;
         // Close redb, retaining the original file lock. Reopen through the
         // ordinary offline owner to verify the committed copy and its blobs.
         drop(copy.database);
@@ -155,25 +163,8 @@ impl LegacyCopy {
             ));
         }
         backup::verify_conversion_files(&destination, &copy.directories, &copy.files)?;
-        let (_, _, failures) = backup::verify_readers(&converted)?;
-        if failures != 0 {
-            return Err(error::corruption(
-                "converted copy failed retained document or artifact checks",
-            ));
-        }
-        let mut remaining = workflows;
-        let mut after = None;
-        loop {
-            let page = converted.store.workflows(after.as_deref(), 32)?;
-            remaining = remaining_after(&page, after.as_deref(), remaining)?;
-            for snapshot in page.items {
-                verify_workflow(&converted.store, snapshot)?;
-            }
-            after = page.next;
-            if after.is_none() {
-                break;
-            }
-        }
+        crate::task::addressed::check_current(&converted.store.database, config)?;
+        verify_readers(&converted, workflows, verify_workflow)?;
         Ok((copy.digest, workflows, receipts))
     }
 
@@ -182,6 +173,73 @@ impl LegacyCopy {
     pub fn source_digest(&self) -> &str {
         &self.digest
     }
+}
+
+fn verify_readers(
+    converted: &super::OfflineStore,
+    workflows: u64,
+    mut verify_workflow: impl FnMut(
+        &dyn WorkflowReader,
+        WorkflowSnapshot,
+    ) -> Result<(), PersistenceError>,
+) -> Result<(), PersistenceError> {
+    let (_, _, failures) = backup::verify_readers(converted)?;
+    if failures != 0 {
+        return Err(error::corruption(
+            "converted copy failed retained document or artifact checks",
+        ));
+    }
+    let mut remaining = workflows;
+    let mut after = None;
+    loop {
+        let page = converted.store.workflows(after.as_deref(), 32)?;
+        remaining = remaining_after(&page, after.as_deref(), remaining)?;
+        for snapshot in page.items {
+            verify_workflow(&converted.store, snapshot)?;
+        }
+        after = page.next;
+        if after.is_none() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+// Require one no-replace rename. A hard-link fallback could leave two names
+// after a crash, making the fence fail the single-owner check on restart.
+#[cfg(any(
+    target_vendor = "apple",
+    target_os = "linux",
+    target_os = "android",
+    target_os = "redox"
+))]
+fn publish(mut staged: NamedTempFile, marker: &Path) -> io::Result<()> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    renameat_with(CWD, staged.path(), CWD, marker, RenameFlags::NOREPLACE)?;
+    staged.disable_cleanup(true);
+    Ok(())
+}
+
+#[cfg(windows)]
+fn publish(staged: NamedTempFile, marker: &Path) -> io::Result<()> {
+    staged
+        .persist_noclobber(marker)
+        .map(drop)
+        .map_err(|cause| cause.error)
+}
+
+#[cfg(not(any(
+    windows,
+    target_vendor = "apple",
+    target_os = "linux",
+    target_os = "android",
+    target_os = "redox"
+)))]
+fn publish(_staged: NamedTempFile, _marker: &Path) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "atomic conversion fencing is unavailable",
+    ))
 }
 
 // The source count bounds the scan. Even a short page must advance to its

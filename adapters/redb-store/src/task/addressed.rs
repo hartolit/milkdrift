@@ -4,6 +4,7 @@
 //! separates immutable facts. Preserve those rows at their existing addresses.
 #![deny(clippy::arithmetic_side_effects)]
 
+use super::conversion::progress::{Phase, Progress};
 use super::{Accounting, add, capacity, conversion, headers, import_inputs, replace, rows};
 use crate::{
     RedbStoreConfig, error,
@@ -33,25 +34,28 @@ enum Layout<'a> {
 
 pub(crate) fn convert(
     db: &Database,
+    source: ReadTransaction,
     config: &RedbStoreConfig,
     mut project: impl FnMut(
         WorkflowSnapshot,
         BTreeMap<TaskId, Value>,
     ) -> Result<WorkflowImport, PersistenceError>,
 ) -> Result<conversion::Projected, PersistenceError> {
-    convert_rows(db, config, Layout::EmbeddedInputs(&mut project))
+    convert_rows(db, source, config, Layout::EmbeddedInputs(&mut project))
 }
 
 pub(crate) fn convert_with_inputs(
     db: &Database,
+    source: ReadTransaction,
     config: &RedbStoreConfig,
 ) -> Result<conversion::Projected, PersistenceError> {
-    convert_rows(db, config, Layout::InputHistory)
+    convert_rows(db, source, config, Layout::InputHistory)
 }
 
-pub(crate) fn with_facts(db: &Database) -> Result<conversion::Projected, PersistenceError> {
-    let source = db.begin_read().map_err(error::redb)?;
-    let totals = check_accounts(&source, true)?;
+pub(crate) fn with_facts(
+    source: ReadTransaction,
+) -> Result<conversion::Projected, PersistenceError> {
+    let totals = check_accounts(&source, true, false)?;
     let records = source.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
     for row in records.iter().map_err(error::redb)? {
         let (key, value) = row.map_err(error::redb)?;
@@ -71,16 +75,46 @@ pub(crate) fn with_facts(db: &Database) -> Result<conversion::Projected, Persist
 
 fn convert_rows(
     db: &Database,
+    source: ReadTransaction,
     config: &RedbStoreConfig,
     mut layout: Layout<'_>,
 ) -> Result<conversion::Projected, PersistenceError> {
-    let source = db.begin_read().map_err(error::redb)?;
-    let mut totals = check_accounts(&source, matches!(layout, Layout::InputHistory))?;
+    let mut totals = check_accounts(&source, matches!(layout, Layout::InputHistory), false)?;
     let records = source.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
+    let mut progress = Progress::load(db, Phase::Projection)?;
     for row in records.iter().map_err(error::redb)? {
         let (key, original) = row.map_err(error::redb)?;
+        if progress.restore(db, key.value(), &mut totals, &mut 0)? {
+            continue;
+        }
+        conversion::check_committed(db, key.value(), original.value())?;
         let old: WorkflowSnapshot = json::decode(original.value(), "task workflow")?;
         let tasks = read_tasks(&source, &old)?;
+        let prior = source.open_table(TASK_ROWS).map_err(error::redb)?;
+        let staged = db
+            .begin_read()
+            .map_err(error::redb)?
+            .open_table(TASK_ROWS)
+            .map_err(error::redb)?;
+        let prefix = rows::prefix(&old.workflow);
+        for id in tasks.keys() {
+            let address = format!("{prefix}{id}");
+            if staged
+                .get(address.as_str())
+                .map_err(error::redb)?
+                .as_ref()
+                .map(redb::AccessGuard::value)
+                != prior
+                    .get(address.as_str())
+                    .map_err(error::redb)?
+                    .as_ref()
+                    .map(redb::AccessGuard::value)
+            {
+                return Err(error::corruption(
+                    "untouched task evidence differs from the original generation",
+                ));
+            }
+        }
         let (mut next, task_rows, inputs) = match &mut layout {
             Layout::EmbeddedInputs(project) => {
                 let projected = project(old.clone(), tasks)?;
@@ -112,6 +146,14 @@ fn convert_rows(
             .map_err(error::redb)?
             .insert(key.value(), bytes.as_slice())
             .map_err(error::redb)?;
+        progress.record(
+            &write,
+            key.value(),
+            &bytes,
+            &totals,
+            0,
+            Some((expected, &inputs)),
+        )?;
         config
             .faults
             .check(FaultPoint::BeforeTaskProjectionCommit)?;
@@ -120,6 +162,7 @@ fn convert_rows(
 
         conversion::verify(db, &next, &bytes, expected, &inputs)?;
     }
+    progress.finish()?;
     Ok(conversion::Projected {
         source,
         workflows: records.len().map_err(error::redb)?,
@@ -215,9 +258,21 @@ fn check_projection(
     })
 }
 
+pub(crate) fn check_current(
+    db: &Database,
+    config: &RedbStoreConfig,
+) -> Result<(), PersistenceError> {
+    let read = db.begin_read().map_err(error::redb)?;
+    let totals = check_accounts(&read, true, true)?;
+    let write = db.begin_write().map_err(error::redb)?;
+    super::require_capacity(&write, &totals, config.workflow_limits)?;
+    write.abort().map_err(error::redb)
+}
+
 fn check_accounts(
     read: &ReadTransaction,
     has_inputs: bool,
+    current: bool,
 ) -> Result<Accounting, PersistenceError> {
     let accounts = read.open_table(TASK_ACCOUNTING).map_err(error::redb)?;
     let global = accounts
@@ -245,11 +300,14 @@ fn check_accounts(
         if saved.workflow.as_str() != key.value()
             || saved.generation == 0
             || !has_inputs && !saved.input_heads.is_empty()
-            || saved.work_index.is_some()
+            || !current && saved.work_index.is_some()
         {
             return Err(error::corruption(
                 "unexpected addressed workflow identity, input history or work index",
             ));
+        }
+        if current {
+            super::require_work_index(&saved)?;
         }
         outputs = add(outputs, capacity::remaining_output_in(&usage, &saved)?)?;
         history = add(history, add(value.value().len() as u64, saved.task_bytes)?)?;

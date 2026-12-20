@@ -329,6 +329,15 @@ Rollback to the source is safe only before the new owner accepts work or effects
 forward recovery. Retire the online snapshot writer and full-scan consumers together. Keep the
 bounded old reader only at the offline conversion boundary.
 
+Bind a conversion to the stopped files and a single private destination.
+Recreate a reference reader from the source on each retry. This costs a
+database copy but keeps the original evidence available after some workflow
+rows have been replaced. Seal the predicted tables before the format commit
+so the final check can survive loss of that commit's reply. Activation first
+publishes a permanent source guard naming the chosen generation. Both roots
+may therefore be fenced after interruption. Recovery can finish the same
+handover without authorizing a second installation.
+
 Old clients need upgrading. An exact older request can be recovered by key and replayed through
 a scoped recovery operation carrying its original version and bytes. It can only look up a prior
 acceptance, never execute a missing old request. Preserve this distinction in the old-client guide.

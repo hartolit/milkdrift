@@ -50,7 +50,7 @@ impl Row {
     }
 }
 
-fn prefix(workflow: &WorkflowId) -> String {
+pub(super) fn prefix(workflow: &WorkflowId) -> String {
     format!("{}:{workflow}", workflow.as_str().len())
 }
 

@@ -39,8 +39,8 @@ remain owned until durable settlement or an authorized prospective decision reso
 Use a fresh private directory for this development build. It refuses earlier storage formats,
 including the separate project branch. Keep each existing generation with its matching binary
 and configuration for use, inspection and backup. Do not copy data over a live store or remove
-a clone's inspection guard. [Offline staging](../reference/versions.md) does not produce an
-executable replacement. Upgrade clients and daemon together.
+a clone's inspection guard by hand. Only the [explicit cutover](#convert-a-stopped-task-store)
+can release a verified generation. Upgrade clients and daemon together.
 
 The optional top-level `name` seeds shared metadata only when absent; existing schema-14
 configurations without it seed `Milkdrift`. Restart never overwrites an accepted rename. Names
@@ -165,6 +165,57 @@ The destination accepts up to 256 distinct supplied names per workflow, each 1â€
 bytes. A source outside those bounds fails the check. Keep its original owner and files
 together. Restart interrupted checks with fresh scratch. A previous integrity scan cursor
 cannot continue across this format change.
+
+### Convert a stopped task store
+
+Stop the old daemon and disable automatic restarts. Keep its matching binary,
+profiles, grant revisions and configuration. Check that the host identity, peer
+relationships and managed resources still belong to this installation. Resolve
+unverified owners or resource holds with the old owner before conversion.
+The command checks stored evidence. It cannot stop an external process or
+confirm that another machine has stopped using a resource.
+
+Use the same [supported source formats](../reference/versions.md) as the
+disposable check. Choose an unused destination under a private parent on the
+same filesystem as the source. Keep scratch outside both data roots. Allow
+space for the copied files, converted rows, progress records, a reference
+database and a second database copy for verification. A storage failure can
+leave a guarded partial copy.
+
+```sh
+milkdrift-daemon storage-admin --root OLD --scratch PRIVATE prepare-task-conversion --destination PRIVATE/NEW
+```
+
+Preparation retains the old database and leaves the new one guarded.
+Keep the three sibling files ending in `.milkdrift-copy`, `.milkdrift-start`
+and `.milkdrift-seal` with that directory. If interrupted, repeat the same
+command. It compares the source inventory and completed files, checks the
+copied prefix of an interrupted file, and verifies committed workflows before
+continuing. A changed source, partial evidence that cannot be verified or an
+unrelated folder requires investigation. If the old owner has done more work,
+prepare a new destination from the newly stopped source.
+
+Read the workflow and receipt counts. For deliberate cutover, use the
+`source_database_blake3` and `destination_database_blake3` from the last
+successful preparation as `SOURCE` and `DESTINATION` below.
+
+```sh
+milkdrift-daemon storage-admin --root OLD --scratch PRIVATE activate-task-conversion --destination PRIVATE/NEW --source-digest SOURCE --destination-digest DESTINATION
+```
+
+Activation verifies the closed databases again, writes a permanent inspection
+guard in `OLD` and only then releases `PRIVATE/NEW`. Neither command starts
+a service. A report with `activated` true means the new root may be opened
+by the current daemon. Point the upgraded configuration at that root, keep
+the same installation identity and verify recovery before enabling automatic
+restart. An uncertain invocation still needs evidence or authorized
+reconciliation. A held model response still needs individual review.
+
+If activation stops with both roots guarded, repeat activation with the same
+paths and hashes. If the source is fenced and the destination guard is absent,
+the new owner may already have accepted work. Inspect the new root and recover
+there. Never remove the old guard or restore a stale source. A backup or
+inspection clone cannot be activated with these commands.
 
 Keep database files, immutable artifact blobs, native claim records and their identity/accounting
 metadata together. Copying only a database file can lose retained output. A successful backup check

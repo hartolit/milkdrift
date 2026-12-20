@@ -1,3 +1,5 @@
+mod resume;
+
 use super::*;
 use crate::{
     RedbStore,
@@ -401,8 +403,11 @@ fn only_the_newly_held_row_changes_and_its_bytes_are_charged_once() -> TestResul
         let db = Database::open(copy.join(crate::store::DATABASE_FILENAME))?;
         let source = db.begin_read()?;
         let previous = source.open_table(TASK_ROWS)?;
-        let staged = convert(&db, &config, project)?;
-        assert_eq!(conversion::finish(&db, &config, staged, index)?, (1, 1));
+        let staged = convert(&db, db.begin_read()?, &config, project)?;
+        assert_eq!(
+            conversion::finish(&db, &config, staged, index, |_| Ok(()))?,
+            (1, 1)
+        );
         let read = db.begin_read()?;
         for row in read.open_table(TASK_ROWS)?.iter()? {
             let (key, bytes) = row?;
