@@ -105,6 +105,7 @@ fn artifact_commit_accepts_an_authoritative_invocation_provenance_fact()
     let budget = WorkspaceBudget::new(64, 1024, 1024)?;
     let invocation = milkdrift_capability::InvocationId::new("invocation-provenance-known")?;
     let mut snapshot = WorkflowSnapshot {
+        load: None,
         work_index: None,
         input_heads: Default::default(),
         task_bytes: 0,

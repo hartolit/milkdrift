@@ -6,6 +6,7 @@ use milkdrift_authority::{
 };
 use milkdrift_capability::SideEffectClass;
 use milkdrift_peer_protocol::{PROTOCOL_MINOR_V1, PeerAction};
+use milkdrift_persistence::WorkflowLoad;
 use milkdrift_workspace::ArtifactSensitivity;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, collections::BTreeSet, net::SocketAddr, path::PathBuf};
@@ -151,6 +152,28 @@ pub struct RuntimeHostConfig {
     pub maximum_effect_claim: u16,
     /// Lease duration recorded by runtime.
     pub lease_duration_ms: u64,
+    /// Ceilings shared by all workflows, including queued work and pending cleanup.
+    /// Omit the entire table for [WorkflowLoad::DEFAULT_LIMITS]. Lowering a ceiling
+    /// blocks further growth above it while accepted work can still settle.
+    #[serde(
+        default = "default_active_limits",
+        deserialize_with = "active_limits_table"
+    )]
+    pub active_limits: WorkflowLoad,
+}
+
+const fn default_active_limits() -> WorkflowLoad {
+    WorkflowLoad::DEFAULT_LIMITS
+}
+
+// Serde can also fill a struct from a positional array. Each ceiling
+// needs its own name so a misplaced byte count cannot change a row limit.
+fn active_limits_table<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<WorkflowLoad, D::Error> {
+    toml::Table::deserialize(input)?
+        .try_into()
+        .map_err(serde::de::Error::custom)
 }
 
 impl Default for RuntimeHostConfig {
@@ -164,6 +187,7 @@ impl Default for RuntimeHostConfig {
             cancellation_queue: 32,
             maximum_effect_claim: 32,
             lease_duration_ms: 30_000,
+            active_limits: default_active_limits(),
         }
     }
 }

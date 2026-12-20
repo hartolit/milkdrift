@@ -41,7 +41,7 @@ fn convert(
         operation,
         |_| Err(error::corruption("unexpected inline projection")),
         |_, _| Err(error::corruption("unexpected input cutover")),
-        |reader, snapshot| {
+        |reader, snapshot, physical| {
             let Some(format) = build_index_from else {
                 return Err(error::corruption("unexpected work index projection"));
             };
@@ -50,9 +50,11 @@ fn convert(
             } else {
                 assert_eq!(snapshot.document, current_document()?);
             }
-            index(reader, snapshot)
+            assert_eq!(u64::from(physical), format);
+            index(reader, snapshot, physical)
         },
         |reader, snapshot| {
+            assert_eq!(snapshot.load, Some(ENTERED));
             if snapshot.work_index != Some(json!({"open":["draft"]})) {
                 return Err(error::corruption("wrong work index on reopened copy"));
             }
@@ -123,6 +125,7 @@ fn check_replay(store: &RedbStore) -> TestResult {
 // previously supplied name must leave the already entered draft untouched.
 fn edit_after_activation(destination: &Path) -> TestResult {
     let store = RedbStore::open(destination)?;
+    assert_eq!(store.workflow_storage_usage()?.active, ENTERED);
     check_replay(&store)?;
     let id = WorkflowId::new("waiting")?;
     let mut snapshot = store.workflow(&id)?.ok_or("lost workflow")?;
@@ -341,6 +344,11 @@ fn physical_32_rechecks_both_work_indexes_and_resumes_with_open_proofs() -> Test
 #[test]
 fn physical_33_resumes_account_adoption_and_replays_both_original_acceptances() -> TestResult {
     resume_after_each_commit(33)
+}
+
+#[test]
+fn physical_36_resumes_with_the_original_retries_and_charges_the_workflow_once() -> TestResult {
+    resume_after_each_commit(36)
 }
 
 #[test]

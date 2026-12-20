@@ -7,7 +7,7 @@ use milkdrift_capability::{
     InvocationEvent, InvocationEventKind, InvocationTerminal, SideEffectClass, TerminalStatus,
 };
 use milkdrift_control::TaskControlService;
-use milkdrift_persistence::PersistenceError;
+use milkdrift_persistence::{PersistenceError, WorkflowStore};
 use milkdrift_redb_store::{
     FaultInjector, FaultPoint, RedbStore, RedbStoreConfig, injected_failure,
 };
@@ -124,6 +124,7 @@ impl TaskExecutor for Executor {
 
 struct Fixture {
     engine: Arc<TaskRuntime>,
+    store: Arc<RedbStore>,
     executor: Arc<Executor>,
     control: TaskControlService,
     faults: Arc<Fault>,
@@ -155,9 +156,10 @@ impl Fixture {
             clock.clone(),
             Arc::new(SequentialIdGenerator::new(label, 1)?),
         ));
-        let control = TaskControlService::new(engine.clone(), authority, clock, store);
+        let control = TaskControlService::new(engine.clone(), authority, clock, store.clone());
         Ok(Self {
             engine,
+            store,
             executor,
             control,
             faults,
@@ -321,10 +323,15 @@ fn response_save_fault_preserves_pending_bytes_without_manufacturing_terminal_pr
         FaultPoint::AfterCommandCommit,
     ] {
         let root = tempfile::tempdir()?;
-        let id;
+        let (id, planned);
         {
             let fixture = Fixture::open(root.path(), "response-before")?;
             id = fixture.create()?;
+            planned = fixture.store.workflow_storage_usage()?.active;
+            assert_eq!(
+                (planned.rows, planned.checks, planned.reservations),
+                (2, 2, 1)
+            );
             *fixture
                 .executor
                 .response_fault
@@ -345,6 +352,9 @@ fn response_save_fault_preserves_pending_bytes_without_manufacturing_terminal_pr
         let record = fixture.engine.workflow(&id)?.ok_or("workflow absent")?;
         let source = record.tasks.values().next().ok_or("source absent")?;
         assert_eq!(source.state, TaskState::Uncertain);
+        // A pending response still belongs to the live planner. Keeping or
+        // losing that observation across a fault must leave its charge intact.
+        assert_eq!(fixture.store.workflow_storage_usage()?.active, planned);
         assert!(source.result.is_none());
         assert!(fixture.engine.tick(1)?.is_empty());
         if point == FaultPoint::BeforeCommandCommit {

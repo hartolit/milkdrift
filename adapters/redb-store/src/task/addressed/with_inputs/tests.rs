@@ -1,3 +1,4 @@
+mod active;
 mod decisions;
 mod pins;
 mod proofs;
@@ -8,7 +9,7 @@ use super::super::{
     tests::{Interrupt, previous_format},
     with_facts,
 };
-use crate::task::conversion::tests::{current_document, prior_document, projected};
+use crate::task::conversion::tests::{ENTERED, current_document, prior_document, projected};
 use crate::{
     RedbStore, RedbStoreConfig, error,
     fault::FaultPoint,
@@ -93,6 +94,11 @@ fn create_with_document(
         store.commit_workflow(WorkflowCommit {
             expected_generation: (generation == 2).then_some(1),
             snapshot: WorkflowSnapshot {
+                load: Some(if preparing {
+                    Default::default()
+                } else {
+                    ENTERED
+                }),
                 work_index: Some(json!({"open":["draft"]})),
                 workflow: workflow.clone(),
                 generation,
@@ -164,7 +170,11 @@ fn seed(root: &Path) -> TestResult {
     for key in [SCHEMA_VERSION_KEY, INTERNAL_DOCUMENT_FORMAT_VERSION_KEY] {
         write.open_table(METADATA)?.insert(key, 26)?;
     }
+    write
+        .open_table(METADATA)?
+        .remove(crate::schema::ACTIVE_WORKFLOW_CHECK_KEY)?;
     let mut snapshot = saved.clone();
+    snapshot.load = None;
     snapshot.work_index = None;
     snapshot.generation = 1;
     snapshot.activity.task_count = 1;
@@ -195,6 +205,7 @@ fn seed(root: &Path) -> TestResult {
         add(bytes.len() as u64, snapshot.task_bytes)?,
     )?;
     totals.active_starts = 0;
+    totals.active = None;
     totals.history_bytes = replace(totals.history_bytes, wakes, 0)?;
     totals.reserved_bytes = saved.reserved_bytes;
     totals.history_bytes = replace(totals.history_bytes, decision_bytes, 0)?;
@@ -211,7 +222,10 @@ fn seed(root: &Path) -> TestResult {
 fn index(
     reader: &dyn WorkflowReader,
     snapshot: WorkflowSnapshot,
+    physical: u32,
 ) -> Result<milkdrift_persistence::WorkflowIndexUpgrade, PersistenceError> {
+    assert!((26..=36).contains(&physical));
+    assert!(snapshot.load.is_none());
     if let Some(index) = &snapshot.work_index {
         assert_eq!(index, &json!({"open":["draft"]}));
     }
@@ -328,7 +342,7 @@ fn physical_27_indexes_only_the_workflow_and_preserves_every_original_fact() -> 
         RedbStore::open(root.path()),
         Err(PersistenceError::UnsupportedVersion {
             found: 27,
-            supported: 36,
+            supported: 37,
             ..
         })
     ));
@@ -370,7 +384,7 @@ fn physical_27_indexes_only_the_workflow_and_preserves_every_original_fact() -> 
                     .get(key)?
                     .ok_or("missing marker")?
                     .value(),
-                36
+                37
             );
         }
         let encoded = json::encode(&expected, "task workflow")?;
@@ -466,7 +480,7 @@ fn a_false_historical_marker_or_a_missing_index_cannot_adopt_a_workflow() -> Tes
         &config, scratch.path(),
         |_| Err(error::corruption("unexpected inline reader")),
         |_, _| Err(error::corruption("unexpected input cutover")),
-        |_, prior| Ok(projected(&prior, Some(json!({"open":[]})))),
+        |_, prior, _| Ok(projected(&prior, Some(json!({"open":[]})))),
         |_, _| Ok(()),
     ), Err(PersistenceError::Storage { class: StorageFailureClass::Corruption, message })
         if message.contains("work index")));
@@ -481,7 +495,7 @@ fn a_false_historical_marker_or_a_missing_index_cannot_adopt_a_workflow() -> Tes
             &config, scratch.path(),
             |_| Err(error::corruption("unexpected inline reader")),
             |_, _| Err(error::corruption("unexpected input cutover")),
-            |_, prior| Ok(projected(&prior, invalid.clone())),
+            |_, prior, _| Ok(projected(&prior, invalid.clone())),
             |_, _| Ok(()),
         ), Err(PersistenceError::InvalidDocument(message)) if message.contains("work index")));
     }

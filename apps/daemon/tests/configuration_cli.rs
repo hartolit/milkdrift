@@ -1,4 +1,5 @@
 //! Configuration paths are resolved by the production executable in the operator's directory.
+use milkdrift_persistence::WorkflowLoad;
 use std::{fs, path::Path, process::Command};
 
 #[test]
@@ -27,6 +28,12 @@ fn operator_configuration_accepts_bare_relative_and_absolute_paths_before_storag
             String::from_utf8_lossy(&output.stderr)
         );
         let document: toml::Value = toml::from_str(std::str::from_utf8(&output.stdout)?)?;
+        assert_eq!(
+            document
+                .get("runtime")
+                .and_then(|runtime| runtime.get("active_limits")),
+            Some(&toml::Value::try_from(WorkflowLoad::DEFAULT_LIMITS)?)
+        );
         assert_eq!(
             Path::new(
                 document

@@ -213,6 +213,11 @@ fn update(
         .map(|value| json::decode(value.value(), "task accounting"))
         .transpose()?
         .ok_or_else(|| error::corruption("task accounting is missing"))?;
+    accounting.verified_load(
+        &write
+            .open_table(crate::schema::METADATA)
+            .map_err(error::redb)?,
+    )?;
     change(&mut accounting)?;
     if let Some(limit) = limit {
         require_history_capacity(write, &accounting, limit)?;

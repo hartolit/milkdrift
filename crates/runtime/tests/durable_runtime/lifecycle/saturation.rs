@@ -24,6 +24,7 @@ fn exact_limits(usage: WorkflowStorageUsage) -> TestResult<WorkflowStorageLimits
 
 fn check_receipts(fixture: &Fixture, original: WorkflowStorageUsage) -> TestResult {
     let usage = fixture.store.workflow_storage_usage()?;
+    assert_eq!(usage.active, original.active);
     assert_eq!(usage.receipt_entries, original.receipt_entries);
     assert_eq!(usage.receipt_bytes, original.receipt_bytes);
     assert_eq!(usage.reserved_receipts, original.reserved_receipts);
@@ -292,6 +293,7 @@ fn frozen_retry_can_enter_or_expire_during_preparation_at_full_capacity() -> Tes
             assert!(task.result.is_some());
             assert_eq!(settled.committed_allowance.invocations, Some(1));
             let settled_usage = fixture.store.workflow_storage_usage()?;
+            assert_eq!(settled_usage.active, Default::default());
             assert_eq!(settled_usage.reserved_receipts, 0);
             assert_eq!(settled_usage.reserved_bytes, 0);
             assert_eq!(settled_usage.artifact_reserved_bytes, 0);

@@ -106,7 +106,7 @@ fn physical_32_requires_the_uncertain_writers_native_claim_before_activation() -
                 operation,
                 |_| Err(error::corruption("unexpected inline projection")),
                 |_, _| Err(error::corruption("unexpected input cutover")),
-                |_, prior| Ok(projected(&prior, snapshot.work_index.clone())),
+                |_, prior, _| Ok(projected(&prior, snapshot.work_index.clone())),
                 |_, current| {
                     assert_eq!(current, snapshot);
                     Ok(())
@@ -169,6 +169,7 @@ fn settle(root: &Path) -> TestResult<WorkflowSnapshot> {
     snapshot.task_bytes = 0;
     snapshot.input_heads.clear();
     snapshot.open_outputs.clear();
+    snapshot.load = Some(Default::default());
     snapshot.entered_invocations.clear();
     snapshot.work_index = Some(json!({"open":[]}));
     let store = RedbStore::open(root)?;
@@ -202,7 +203,7 @@ fn physical_33_expands_closed_proofs_before_comparing_and_rebuilding_the_complet
             scratch.path(),
             |_| Err(error::corruption("unexpected inline projection")),
             |_, _| Err(error::corruption("unexpected input cutover")),
-            |_, snapshot| {
+            |_, snapshot, _| {
                 assert!(!compared);
                 compared = true;
                 assert_eq!(snapshot.document, expected.document);
@@ -301,7 +302,7 @@ fn physical_31_cannot_resume_without_the_original_closed_proof() -> TestResult {
             operation,
             |_| Err(error::corruption("unexpected inline projection")),
             |_, _| Err(error::corruption("unexpected input cutover")),
-            |_, prior| {
+            |_, prior, _| {
                 assert_eq!(prior.entered_invocations.len(), 1);
                 Ok(projected(&prior, snapshot.work_index.clone()))
             },

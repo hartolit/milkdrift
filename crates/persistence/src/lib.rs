@@ -19,9 +19,9 @@ pub use task::{
     WorkflowAdmissionSelection, WorkflowCommandAcceptance, WorkflowCommandReceipt, WorkflowCommit,
     WorkflowCommitOutcome, WorkflowDeadline, WorkflowDependency, WorkflowHeader, WorkflowHeaders,
     WorkflowImport, WorkflowIndexUpgrade, WorkflowInputBinding, WorkflowInputPosition,
-    WorkflowManagedExecution, WorkflowPage, WorkflowReader, WorkflowSettlement, WorkflowSnapshot,
-    WorkflowStorageLimits, WorkflowStorageUsage, WorkflowStore, WorkflowWake, WorkflowWakeReason,
-    WorkflowWakeTimes, WorkflowWakes,
+    WorkflowLoad, WorkflowManagedExecution, WorkflowPage, WorkflowReader, WorkflowSettlement,
+    WorkflowSnapshot, WorkflowStorageLimits, WorkflowStorageUsage, WorkflowStore, WorkflowWake,
+    WorkflowWakeReason, WorkflowWakeTimes, WorkflowWakes,
 };
 
 pub use admin::{

@@ -47,6 +47,9 @@ mod control_reads;
 #[path = "work_reads.rs"]
 mod work_reads;
 
+#[path = "load.rs"]
+mod load;
+
 #[path = "legacy_graph.rs"]
 mod legacy_graph;
 

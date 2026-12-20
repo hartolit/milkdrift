@@ -107,6 +107,7 @@ fn project_fixture(fixture: &Fixture, workflow: &WorkflowId, source: Source) -> 
     // The old sources reserved only the stop and remaining execution
     // records. These fixtures have no tools, inputs or progress reports.
     saved.activity.wakes = None;
+    saved.load = None;
     saved.reserved_bytes = 0;
     saved.reserved_receipts = 0;
     for task in record
@@ -170,12 +171,20 @@ fn project_fixture(fixture: &Fixture, workflow: &WorkflowId, source: Source) -> 
     assert!(!projected.snapshot.activity.assess);
     assert_eq!(projected.snapshot.generation, generation);
     assert!(projected.inputs.is_empty());
-    let upgrade =
-        WorkflowRecord::upgrade_work_index(&Staged(&projected), projected.snapshot.clone())?;
+    let physical = match source {
+        Source::Embedded => 20,
+        Source::Addressed => 25,
+    };
+    let upgrade = WorkflowRecord::upgrade_work_index(
+        &Staged(&projected),
+        projected.snapshot.clone(),
+        physical,
+    )?;
     assert_eq!(upgrade.previous, projected.snapshot.work_index);
     assert!(upgrade.reserved_bytes > historical.0);
     assert!(upgrade.reserved_receipts > historical.1);
     projected.snapshot.work_index = upgrade.work_index;
+    projected.snapshot.load = Some(upgrade.load);
     projected.snapshot.reserved_bytes = upgrade.reserved_bytes;
     projected.snapshot.reserved_receipts = upgrade.reserved_receipts;
     // Install the projection in this disposable store. Only this guarded write

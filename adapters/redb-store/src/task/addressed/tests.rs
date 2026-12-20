@@ -54,6 +54,7 @@ fn source_tasks() -> TestResult<BTreeMap<TaskId, Value>> {
 fn insert_workflow(store: &RedbStore, index: u8, task_rows: BTreeMap<TaskId, Value>) -> TestResult {
     let key = format!("waiting-{index:02}");
     let snapshot = WorkflowSnapshot {
+        load: Some(Default::default()),
         work_index: Some(json!({})),
         workflow: WorkflowId::new(key.clone())?,
         generation: 1,
@@ -142,15 +143,39 @@ pub(super) fn previous_format(db: &Database, format: u64) -> TestResult {
     for key in [SCHEMA_VERSION_KEY, INTERNAL_DOCUMENT_FORMAT_VERSION_KEY] {
         write.open_table(METADATA)?.insert(key, format)?;
     }
+    write
+        .open_table(METADATA)?
+        .remove(crate::schema::ACTIVE_WORKFLOW_CHECK_KEY)?;
     let mut accounts = write.open_table(TASK_ACCOUNTING)?;
     let mut totals: Accounting = json::decode(
         accounts.get("global")?.ok_or("missing account")?.value(),
         "task accounting",
     )?;
+    totals.active = None;
     for row in read.open_table(TASK_WORKFLOWS)?.iter()? {
         let (key, original) = row?;
         let mut snapshot: WorkflowSnapshot = json::decode(original.value(), "task workflow")?;
-        if format == 35 {
+        let current_counters = rows::reserve::counters(&read, &snapshot)?;
+        snapshot.load = None;
+        if format < 28 {
+            assert!(snapshot.work_index.take().is_some());
+        }
+        let counters = if format >= 36 {
+            rows::reserve::counters(&read, &snapshot)?
+        } else {
+            0
+        };
+        totals.reserved_bytes = replace(totals.reserved_bytes, current_counters, counters)?;
+        let bytes = json::encode(&snapshot, "task workflow")?;
+        write
+            .open_table(TASK_WORKFLOWS)?
+            .insert(key.value(), bytes.as_slice())?;
+        totals.history_bytes = replace(
+            totals.history_bytes,
+            original.value().len() as u64,
+            bytes.len() as u64,
+        )?;
+        if format >= 35 {
             continue;
         }
         let wakes = super::super::wakes::check(&read, &snapshot)?;
@@ -178,19 +203,6 @@ pub(super) fn previous_format(db: &Database, format: u64) -> TestResult {
         let releases = read.open_table(crate::schema::TASK_SETTLEMENTS)?;
         let bytes = releases.get(key.value())?.ok_or("missing release index")?;
         totals.history_bytes = replace(totals.history_bytes, bytes.value().len() as u64, 0)?;
-        if format == 28 {
-            continue;
-        }
-        assert!(snapshot.work_index.take().is_some());
-        let bytes = json::encode(&snapshot, "task workflow")?;
-        write
-            .open_table(TASK_WORKFLOWS)?
-            .insert(key.value(), bytes.as_slice())?;
-        totals.history_bytes = replace(
-            totals.history_bytes,
-            original.value().len() as u64,
-            bytes.len() as u64,
-        )?;
     }
     accounts.insert(
         "global",
@@ -239,7 +251,9 @@ fn project(
 fn index(
     _: &dyn WorkflowReader,
     snapshot: WorkflowSnapshot,
+    physical: u32,
 ) -> Result<milkdrift_persistence::WorkflowIndexUpgrade, PersistenceError> {
+    assert_eq!(physical, 25);
     Ok(crate::task::conversion::tests::projected(
         &snapshot,
         Some(json!({"tasks": snapshot.activity.task_count})),

@@ -124,7 +124,7 @@ impl Progress {
         if saved.workflow.as_str() != key || saved.previous != self.previous {
             return Err(invalid());
         }
-        saved.verify(&read, self.phase)?;
+        saved.verify(&read, self.phase, totals)?;
         self.previous = Some(digest(page.value()));
         self.remaining = self.remaining.checked_sub(1).ok_or_else(invalid)?;
         *totals = saved.totals;
@@ -198,7 +198,12 @@ impl Progress {
 }
 
 impl Checkpoint<Accounting> {
-    fn verify(&self, read: &ReadTransaction, phase: Phase) -> Result<(), PersistenceError> {
+    fn verify(
+        &self,
+        read: &ReadTransaction,
+        phase: Phase,
+        previous: &Accounting,
+    ) -> Result<(), PersistenceError> {
         let key = self.workflow.as_str();
         if self.proofs
             != proof_digest(
@@ -285,6 +290,17 @@ impl Checkpoint<Accounting> {
                 crate::task::wakes::check_backfill(read, &snapshot)?;
             } else {
                 crate::task::wakes::check(read, &snapshot)?;
+            }
+            // The aggregate is only published when the last checkpoint has
+            // committed. Rebuild its prefix in order before trusting it here.
+            let charge = crate::task::active::stored(read, &snapshot)?;
+            let prior = if self.previous.is_none() {
+                Default::default()
+            } else {
+                previous.active_load()?
+            };
+            if prior.checked_add(charge).ok_or_else(invalid)? != self.totals.active_load()? {
+                return Err(invalid());
             }
         }
         if let Some(expected) = &self.rows {

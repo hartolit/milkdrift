@@ -53,6 +53,7 @@ fn seed_maximum_receipts(root: &Path) -> TestResult<(String, [String; 2])> {
             input_bindings: Vec::new(),
             task_rows: Default::default(),
             snapshot: WorkflowSnapshot {
+                load: None,
                 work_index: None,
                 workflow: WorkflowId::new("receipt-pages")?,
                 generation,

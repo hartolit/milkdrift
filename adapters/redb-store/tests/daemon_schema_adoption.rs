@@ -26,6 +26,7 @@ fn task_commit() -> Result<WorkflowCommit, Box<dyn std::error::Error>> {
         task_rows: Default::default(),
         expected_generation: None,
         snapshot: WorkflowSnapshot {
+            load: None,
             work_index: None,
             input_heads: Default::default(),
             task_bytes: 0,
@@ -102,6 +103,9 @@ fn create_previous(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     write
         .open_table(METADATA)?
         .insert("internal_document_format_version", 22)?;
+    write
+        .open_table(METADATA)?
+        .remove("active_workflow_check")?;
     write.commit()?;
     assert_eq!(db.begin_read()?.list_tables()?.count(), 44);
     Ok(())

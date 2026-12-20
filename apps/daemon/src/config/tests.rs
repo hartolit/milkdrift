@@ -1,4 +1,5 @@
 use super::*;
+use milkdrift_persistence::WorkflowLoad;
 
 fn fixture_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/daemon-config-v14.toml")
@@ -62,6 +63,77 @@ fn maintained_operator_configuration_uses_the_production_reader()
         plan.storage.data_root,
         path.parent().ok_or("parent")?.canonicalize()?.join("data")
     );
+    Ok(())
+}
+
+#[test]
+fn active_limits_default_only_when_omitted_and_appear_in_effective_config()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("daemon.toml");
+    let source = fs::read_to_string(fixture_path())?;
+    fs::write(&path, &source)?;
+    let default = DaemonConfig::load(&path)?;
+    assert_eq!(default.runtime.active_limits, WorkflowLoad::DEFAULT_LIMITS);
+    assert_eq!(
+        RuntimeHostConfig::default().active_limits,
+        default.runtime.active_limits
+    );
+    fs::write(&path, toml::to_string(&fixture_document()?)?)?;
+    assert_eq!(
+        DaemonConfig::load(&path)?.normalized_digest(),
+        default.normalized_digest()
+    );
+
+    let limits = WorkflowLoad {
+        rows: 300,
+        edges: 700,
+        checks: 800,
+        reservations: 90,
+        bytes: 1_000_000_000,
+    };
+    let table = toml::to_string(&limits)?;
+    fs::write(&path, format!("{source}\n[runtime.active_limits]\n{table}"))?;
+    let plan = DaemonConfig::load(&path)?;
+    assert_eq!(plan.runtime.active_limits, limits);
+    assert_ne!(plan.normalized_digest(), default.normalized_digest());
+    let effective: toml::Table = toml::from_str(plan.redacted_toml())?;
+    let runtime: RuntimeHostConfig = effective
+        .get("runtime")
+        .ok_or("runtime absent")?
+        .clone()
+        .try_into()?;
+    assert_eq!(runtime.active_limits, limits);
+    Ok(())
+}
+
+#[test]
+fn active_limits_reject_incomplete_unknown_and_invalid_ceilings()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("daemon.toml");
+    let source = fs::read_to_string(fixture_path())?;
+    let table = format!("{source}\n[runtime.active_limits]\n");
+    let complete = toml::to_string(&WorkflowLoad::DEFAULT_LIMITS)?;
+    for invalid in [
+        format!("{table}rows = 12"),
+        format!("{table}{complete}\nunknown = 1"),
+        source.replace("[runtime]", "[runtime]\nactive_limits = [1, 2, 3, 4, 5]"),
+    ] {
+        fs::write(&path, invalid)?;
+        assert!(matches!(
+            DaemonConfig::load(&path),
+            Err(ConfigError::Toml(_))
+        ));
+    }
+    for bytes in [0, u64::MAX] {
+        let mut config = fixture_document()?;
+        config.runtime.active_limits.bytes = bytes;
+        assert!(matches!(
+            config.validate(directory.path()),
+            Err(ConfigError::Invalid(reason)) if reason.contains("workflow.active.bytes")
+        ));
+    }
     Ok(())
 }
 

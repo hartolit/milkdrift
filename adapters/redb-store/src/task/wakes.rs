@@ -140,7 +140,7 @@ fn may_delay(
     }
 }
 
-fn pending(
+pub(super) fn pending(
     table: &impl ReadableTable<&'static str, &'static [u8]>,
     snapshot: &WorkflowSnapshot,
 ) -> Result<u32, PersistenceError> {

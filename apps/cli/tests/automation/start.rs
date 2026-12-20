@@ -57,6 +57,54 @@ fn renewal_args(digest: &str) -> Vec<&str> {
 }
 
 #[test]
+fn start_names_only_known_active_limits_without_echoing_diagnostics() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let file = root.path().join("manifest.txt");
+    std::fs::write(&file, "fixture")?;
+    for (limit, message) in [
+        ("workflow.active.rows", "active task or wait"),
+        ("workflow.active.edges", "active dependency"),
+        ("workflow.active.checks", "active check"),
+        ("workflow.active.reservations", "executor cleanup"),
+        ("workflow.active.bytes", "active byte"),
+        ("workflow.active.private-fixture", "may still be running"),
+    ] {
+        let refusal = json!({"protocol":super::ProtocolVersion::CURRENT,"request_id":null,
+            "code":"overload","message":"private-fixture","retryable":true,"details":{"limit":limit}});
+        let server = Server::new(vec![
+            negotiation(),
+            response(choices()?),
+            super::http(429, refusal.to_string()),
+        ])?;
+        let (exit, records, stderr) = server.invoke(
+            &[
+                "workflow",
+                "start",
+                "Inspect",
+                "--text-file",
+                file.to_str().ok_or("invalid path")?,
+            ],
+            false,
+        )?;
+        assert_eq!(exit, 5);
+        let error = records
+            .first()
+            .and_then(|item| item.get("error"))
+            .ok_or("missing error")?;
+        assert_eq!(error.get("retryable"), Some(&json!(true)));
+        assert!(
+            error
+                .get("detail")
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.contains(message)),
+            "{records:?}"
+        );
+        assert!(!format!("{records:?}{stderr:?}").contains("private-fixture"));
+    }
+    Ok(())
+}
+
+#[test]
 fn grant_renewal_requires_every_field_before_contacting_the_daemon() -> TestResult {
     let digest = format!("b3_{}", "2".repeat(64));
     for missing in [

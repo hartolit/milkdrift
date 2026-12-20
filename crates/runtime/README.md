@@ -148,6 +148,12 @@ a proposal before settling. A batch that closes the proposal can use the
 freed position for its replacement. Neither closure nor removal restores an
 admission. The separate retained row bound includes closed tasks.
 
+Each live task keeps a [charge](src/tasks/index/load.rs) for its definition
+history, checks and potential execution. A guarded change reuses the charge
+for each queued task it skipped. A freeze or retry draws on the same
+allowance. A required failure can still need a check after settlement,
+and an unresolved planner response keeps its review slot.
+
 A producer that settles with many waiting consumers leaves a durable
 [continuation](src/tasks/index/fanout.rs). Until a consumer's page is
 visited, it stays blocked on that outcome. Pages rotate across producers.

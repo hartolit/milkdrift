@@ -79,7 +79,7 @@ Admission and publication check both the logical bytes and the number
 of output records still promised, including a pending upload. A partial
 upload uses one slot and reserves its entire declared size.
 
-Physical 32 through 35 already have the compact proof list. For historical work
+Physical 32 through 36 already have the compact proof list. For historical work
 indexes, the converter compares the earlier projection with the saved
 one before asking runtime to derive current failure and obligation counts.
 An interruption after this step must preserve the new index byte for byte.
@@ -104,6 +104,13 @@ timestamps and generation numbers occupy more digits. A longer diagnostic
 likewise draws on the remaining space for that task. Conversion checks
 the previous balances before adding these charges and preserves a saved
 retry or an already acknowledged release.
+
+Physical 37 adds [active charges](src/task/active.rs) across workflows.
+Updating a workflow replaces its previous contribution under the same
+generation check. A terminal start transfers its reservation to the pending
+release list until the executor confirms cleanup. Conversion checks the
+previous task and proposal reserves before building the total. Restarting
+a conversion under lower ceilings still checks the combined inventory.
 
 During [scheduling](src/task/scheduling.rs) the adapter charges encoded
 values before decoding them, including the header used to guard a task

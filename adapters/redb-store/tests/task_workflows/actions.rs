@@ -104,6 +104,7 @@ fn a_reserved_action_requires_the_named_transition() -> TestResult {
     let store = RedbStore::open_with_config(config(root.path()))?;
     let mut initial = commit("job", 1, None)?;
     initial.snapshot.document = json!({"schema_version":7});
+    initial.snapshot.load = Some(Default::default());
     initial.snapshot.work_index = Some(json!({}));
     initial.snapshot.activity.task_count = 1;
     let task = TaskId::new("one")?;
@@ -113,6 +114,7 @@ fn a_reserved_action_requires_the_named_transition() -> TestResult {
     );
     let mut request = action("job", 2, "stop-now", "stop:job:one")?;
     request.snapshot.document = initial.snapshot.document.clone();
+    request.snapshot.load = initial.snapshot.load;
     request.snapshot.work_index = initial.snapshot.work_index.clone();
     request.snapshot.activity.task_count = 1;
     store.commit_workflow(initial)?;

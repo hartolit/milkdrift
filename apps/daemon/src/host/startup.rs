@@ -338,6 +338,7 @@ impl Owner {
             RedbStore::open_with_config(
                 RedbStoreConfig::new(&storage.data_root)
                     .with_security_audit_limit(storage.security_audit_record_bound)
+                    .with_active_limits(runtime_plan.active_limits)
                     .with_clock(Arc::new(StoreClockAdapter(clock_source.clone()))),
             )
             .map_err(|error| error.to_string())?,

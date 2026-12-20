@@ -913,12 +913,14 @@ fn unresolved_pre_entry_cleanup_remains_uncertain_after_stop_and_restart() -> Te
     let root = tempfile::tempdir()?;
     let clock = Arc::new(ManualClock::new(1000));
     let authority = Arc::new(InvocationAllowance(Some(8)));
-    let (workflow, frozen) = {
+    let (workflow, frozen, charged) = {
         let fixture = Fixture::open(root.path(), authority.clone(), clock.clone())?;
         let workflow = fixture
             .control
             .create(&context()?, "create", ready()?)?
             .workflow;
+        let charged = fixture.store.workflow_storage_usage()?.active;
+        assert_eq!((charged.rows, charged.reservations), (2, 1));
         let dispatch = fixture.runtime.tick(1)?.pop().ok_or("start absent")?;
         let task = TaskId::new(dispatch.node().as_str())?;
         *fixture.executor.busy.lock().map_err(|_| "busy lock")? =
@@ -939,7 +941,8 @@ fn unresolved_pre_entry_cleanup_remains_uncertain_after_stop_and_restart() -> Te
         assert!(frozen.execution_duration.is_some());
         assert_eq!(fixture.executor.inner.entry_count(), 0);
         assert_eq!(fixture.executor.settlements.load(Ordering::SeqCst), 0);
-        (workflow, frozen)
+        assert_eq!(fixture.store.workflow_storage_usage()?.active, charged);
+        (workflow, frozen, charged)
     };
     let fixture = Fixture::open(root.path(), authority, clock)?;
     fixture.runtime.recover()?;
@@ -947,6 +950,7 @@ fn unresolved_pre_entry_cleanup_remains_uncertain_after_stop_and_restart() -> Te
     let task = record.tasks.values().next().ok_or("task absent")?;
     assert_eq!(task.state, TaskState::Uncertain);
     assert_eq!(task.frozen.as_ref(), Some(&frozen));
+    assert_eq!(fixture.store.workflow_storage_usage()?.active, charged);
     assert!(fixture.runtime.tick(1)?.is_empty());
     assert_eq!(fixture.executor.inner.entry_count(), 0);
     assert_eq!(fixture.executor.deferrals.load(Ordering::SeqCst), 0);
@@ -970,7 +974,6 @@ fn offline_legacy_wait_keeps_a_pause_start_and_receipt_at_row_cutover() -> TestR
     let dispatch = fixture.runtime.tick(1)?.pop().ok_or("missing dispatch")?;
     let mut snapshot = fixture.store.workflow(workflow)?.ok_or("workflow absent")?;
     let prior = snapshot.generation;
-    snapshot.generation += 1;
     let doc = snapshot.document.as_object_mut().ok_or("document absent")?;
     doc.remove("pause");
     doc.remove("account").ok_or("account absent")?;
@@ -1051,8 +1054,23 @@ fn offline_legacy_wait_keeps_a_pause_start_and_receipt_at_row_cutover() -> TestR
     assert!(projected.snapshot.activity.wakes.is_none());
     assert_eq!(projected.snapshot.reserved_bytes, historical.reserved_bytes);
     assert!(snapshot.reserved_bytes > projected.snapshot.reserved_bytes);
-    snapshot.work_index = projected.snapshot.work_index;
+    let mut staged = projected.snapshot.clone();
+    staged.input_heads.clone_from(&snapshot.input_heads);
+    let upgrade = WorkflowRecord::upgrade_work_index(fixture.store.as_ref(), staged, 20)?;
+    assert_eq!(upgrade.previous, projected.snapshot.work_index);
+    snapshot.work_index = upgrade.work_index;
+    snapshot.load = Some(upgrade.load);
+    snapshot.activity = projected.snapshot.activity;
+    snapshot.reserved_receipts = upgrade.reserved_receipts;
+    snapshot.reserved_bytes = upgrade.reserved_bytes;
     snapshot.document = projected.snapshot.document;
+    // The test store already has this generation's task rows. Use its
+    // next guarded write to install the verified converted metadata.
+    snapshot.generation += 1;
+    *snapshot
+        .document
+        .get_mut("generation")
+        .ok_or("missing generation")? = snapshot.generation.into();
     assert!(snapshot.document.get("inputs").is_none());
     assert!(snapshot.document.get("tasks").is_none());
     let mut wrong_proof = historical.clone();

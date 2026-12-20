@@ -68,6 +68,7 @@ pub struct StorageEvidence {
 
 fn workflow_snapshot(name: &str, generation: u64, items: u32) -> EvidenceResult<WorkflowSnapshot> {
     Ok(WorkflowSnapshot {
+        load: None,
         work_index: None,
         input_heads: Default::default(),
         task_bytes: 0,

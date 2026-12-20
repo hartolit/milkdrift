@@ -1,7 +1,7 @@
 //! Interrupt one task read between actual worker decisions. Only an open
 //! attempt can contribute another task's clock to an entry or settlement.
 use super::super::{replace_task, task_reads::next_commit};
-use super::{Fixture, TestResult};
+use super::{Fixture, TestResult, WorkflowRecord};
 use milkdrift_blueprint::{TaskId, WorkflowId};
 use milkdrift_persistence::WorkflowStore;
 use milkdrift_redb_store::RedbStore;
@@ -102,11 +102,13 @@ fn completion_without_entry_during_preparation_cannot_release_the_claim() -> Tes
     let dispatch = fixture.runtime.tick(1)?.pop().ok_or("start absent")?;
     let mut task = fixture.task(&dispatch)?;
     let store = fixture.store.clone();
+    let faults = fixture.read_faults.clone();
     let executor = &fixture.executor;
     executor.after_preparation.arm(move || {
         let mut broken = next_commit(&store, &id)?;
         task.state = TaskState::Completed;
         task.ended_at = task.started_at;
+        faults.replace_on_read(&id, &task)?;
         broken
             .task_rows
             .insert(task.id.clone(), serde_json::to_value(task)?);
@@ -117,16 +119,30 @@ fn completion_without_entry_during_preparation_cannot_release_the_claim() -> Tes
         *snapshot.document.get_mut("state").ok_or("state absent")? = "completed".into();
         snapshot.activity.active_starts = 0;
         snapshot.activity.schedule = false;
+        snapshot.activity.wakes = Some(Default::default());
         snapshot.unentered_output_bytes = 0;
         snapshot.reserved_receipts = 0;
         snapshot.reserved_bytes = 0;
+        snapshot.load = Some(Default::default());
+        // Rebuild against the selected task generation before the write.
+        // The worker must reject the missing proof even with a valid index.
+        let mut source = snapshot.clone();
+        source.generation = broken.expected_generation.ok_or("generation absent")?;
+        *source
+            .document
+            .get_mut("generation")
+            .ok_or("generation absent")? = source.generation.into();
+        source.work_index = None;
+        snapshot.work_index = WorkflowRecord::project_work_index(faults.as_ref(), source)?;
+        faults.clear()?;
         store.commit_workflow(broken)?;
         Ok(())
     })?;
-    assert!(matches!(
-        fixture.runtime.execute(dispatch),
-        Err(RuntimeError::InvalidHistory(_))
-    ));
+    let result = fixture.runtime.execute(dispatch);
+    assert!(
+        matches!(&result, Err(RuntimeError::InvalidHistory(message)) if message.contains("unentered task contradicts")),
+        "{result:?}"
+    );
     assert!(fixture.runtime.tick(1).is_err());
     assert!(executor.claim_held.load(Ordering::SeqCst));
     assert_eq!(executor.prepared.load(Ordering::SeqCst), 0);

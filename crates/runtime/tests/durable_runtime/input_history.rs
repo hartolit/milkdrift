@@ -454,6 +454,29 @@ fn version_five(
     let mut historical = current.clone();
     historical.input_heads.clear();
     historical.work_index = None;
+    historical.load = None;
+    // The version 5 owner reserved one stop per unfinished task, plus
+    // growth for its frozen inputs, reports and terminal record. The only
+    // frozen planner in these fixtures has no reports or tools.
+    historical.reserved_receipts = 0;
+    historical.reserved_bytes = 0;
+    for work in current
+        .work_index
+        .as_ref()
+        .and_then(|index| index.pointer("/0/live"))
+        .and_then(serde_json::Value::as_object)
+        .ok_or("missing live index")?
+        .values()
+    {
+        historical.reserved_receipts += 1;
+        historical.reserved_bytes += if let Some(reserved) = work.pointer("/stage/queued/reserved")
+        {
+            reserved.as_u64().ok_or("missing queue reservation")?
+        } else {
+            assert!(work.pointer("/stage/frozen").is_some());
+            2 * 262_144 - 2
+        };
+    }
     let document = historical
         .document
         .as_object_mut()
@@ -512,6 +535,7 @@ fn offline_v5_splits_only_the_observed_values_and_preserves_a_refused_source() -
         "digest",
         "heads",
         "index",
+        "load",
         "generation",
         "task_count",
         "assess",
@@ -552,6 +576,7 @@ fn offline_v5_splits_only_the_observed_values_and_preserves_a_refused_source() -
             }
             "heads" => bad.input_heads.clone_from(&current.input_heads),
             "index" => bad.work_index.clone_from(&current.work_index),
+            "load" => bad.load = current.load,
             "generation" => bad.generation += 1,
             "task_count" => bad.activity.task_count += 1,
             "assess" => bad.activity.assess = true,
@@ -583,9 +608,17 @@ fn offline_v5_splits_only_the_observed_values_and_preserves_a_refused_source() -
     assert_eq!(projected.inputs, observed);
     assert_eq!(projected.task_rows, rows);
     assert_eq!(store.workflow(&id)?.as_ref(), Some(&current));
-    let mut expected = current;
-    expected.input_heads.clear();
-    assert_eq!(projected.snapshot, expected);
+    assert!(projected.snapshot.input_heads.is_empty());
+    let mut destination = projected.snapshot.clone();
+    // At indexing time the copied input rows already have addresses.
+    destination.input_heads.clone_from(&current.input_heads);
+    let upgrade = WorkflowRecord::upgrade_work_index(store.as_ref(), destination.clone(), 25)?;
+    assert_eq!(upgrade.previous, destination.work_index);
+    destination.work_index = upgrade.work_index;
+    destination.load = Some(upgrade.load);
+    destination.reserved_receipts = upgrade.reserved_receipts;
+    destination.reserved_bytes = upgrade.reserved_bytes;
+    assert_eq!(destination, current);
     assert!(WorkflowRecord::project_addressed(projected.snapshot, projected.task_rows).is_err());
     Ok(())
 }
@@ -623,28 +656,8 @@ fn offline_v5_adds_only_missing_planner_holds_before_any_reply() -> TestResult {
             assert_eq!(runtime.tick(1)?.len(), 1);
         }
         let current = store.workflow(&id)?.ok_or("missing workflow")?;
-        let mut historical = version_five(&current, &BTreeMap::new())?;
-        // The intermediate copy still has the old record and stop
-        // allowances. A frozen planner in this fixture has empty reports
-        // and the full 256 KiB terminal allowance still available.
-        historical.reserved_receipts = 2;
-        historical.reserved_bytes = 0;
-        for work in current
-            .work_index
-            .as_ref()
-            .and_then(|index| index.pointer("/0/live"))
-            .and_then(serde_json::Value::as_object)
-            .ok_or("missing live index")?
-            .values()
-        {
-            historical.reserved_bytes +=
-                if let Some(reserved) = work.pointer("/stage/queued/reserved") {
-                    reserved.as_u64().ok_or("missing queue reservation")?
-                } else {
-                    assert!(frozen && work.pointer("/stage/frozen").is_some());
-                    2 * 262_144 - 2
-                };
-        }
+        let historical = version_five(&current, &BTreeMap::new())?;
+        assert_eq!(historical.reserved_receipts, 2);
         let mut rows: BTreeMap<_, _> = store
             .workflow_tasks(&id, current.generation, None, 2)?
             .items
@@ -668,9 +681,10 @@ fn offline_v5_adds_only_missing_planner_holds_before_any_reply() -> TestResult {
         assert_eq!(fields.remove("reason"), Some(serde_json::Value::Null));
         let projected = WorkflowRecord::project_addressed(historical.clone(), rows.clone())?;
         let mut destination = projected.snapshot.clone();
-        let upgrade = WorkflowRecord::upgrade_work_index(store.as_ref(), destination.clone())?;
+        let upgrade = WorkflowRecord::upgrade_work_index(store.as_ref(), destination.clone(), 25)?;
         assert_eq!(upgrade.previous, destination.work_index);
         destination.work_index = upgrade.work_index;
+        destination.load = Some(upgrade.load);
         destination.reserved_receipts = upgrade.reserved_receipts;
         destination.reserved_bytes = upgrade.reserved_bytes;
         assert_eq!(destination, current);
@@ -678,7 +692,7 @@ fn offline_v5_adds_only_missing_planner_holds_before_any_reply() -> TestResult {
         assert!(destination.reserved_bytes > projected.snapshot.reserved_bytes);
         let mut wrong = projected.snapshot.clone();
         wrong.reserved_receipts = destination.reserved_receipts;
-        assert!(WorkflowRecord::upgrade_work_index(store.as_ref(), wrong).is_err());
+        assert!(WorkflowRecord::upgrade_work_index(store.as_ref(), wrong, 25).is_err());
         let fields = rows
             .get_mut(&source)
             .and_then(serde_json::Value::as_object_mut)

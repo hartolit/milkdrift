@@ -38,6 +38,7 @@ impl WorkIndex {
             return Err(inconsistent());
         }
         for (id, work) in &mut self.live {
+            work.charge = None;
             work.reason_bytes = None;
             if let Stage::Queued {
                 planner, readiness, ..
@@ -56,10 +57,19 @@ impl WorkIndex {
 pub(in crate::tasks) fn reconstruct_previous(
     record: &WorkflowRecord,
     snapshot: &WorkflowSnapshot,
+    physical: u32,
 ) -> Result<Value, RuntimeError> {
     let mut index = reconstructed(record, snapshot)?;
-    index.previous_fields(record)?;
-    encode(&index, &record.id, record.decision_generation)
+    if physical == 36 {
+        // Fan-out, planner markers and diagnostic credits all predate the
+        // active account. Preserve them in the stopped-source comparison.
+        for work in index.live.values_mut() {
+            work.charge = None;
+        }
+    } else {
+        index.previous_fields(record)?;
+    }
+    encode(&index, &record.id, record.decision_generation, None)
 }
 
 pub(in crate::tasks) fn derive_historical(record: &WorkflowRecord) -> Result<Value, RuntimeError> {
@@ -105,5 +115,5 @@ pub(in crate::tasks) fn derive_historical(record: &WorkflowRecord) -> Result<Val
         settled,
         pending: index.pending,
     };
-    encode(&historical, &record.id, record.decision_generation)
+    encode(&historical, &record.id, record.decision_generation, None)
 }

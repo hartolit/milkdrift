@@ -32,6 +32,7 @@ fn project(db: &Database, pass: &mut Progress, key: &str) -> TestResult<Workflow
     assert!(!pass.restore(db, key, &mut totals, &mut 0)?);
     let mut snapshot = WorkflowSnapshot {
         workflow: WorkflowId::new(key)?,
+        load: None,
         work_index: None,
         input_heads: Default::default(),
         generation: 2,
@@ -97,6 +98,8 @@ fn retry_checks_both_snapshots_and_restores_each_account_once() -> TestResult {
     snapshot.reserved_bytes = 9000;
     snapshot.reserved_receipts = 2;
     snapshot.work_index = Some(serde_json::json!({"ready":["one"]}));
+    snapshot.load = Some(Default::default());
+    totals.active = snapshot.load;
     let bytes = json::encode(&snapshot, "task workflow")?;
     let write = db.begin_write()?;
     write

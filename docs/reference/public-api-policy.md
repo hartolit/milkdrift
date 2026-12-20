@@ -157,6 +157,15 @@ absent on an older copy before `WorkflowRecord::upgrade_work_index` builds it.
 Storage accounts for its bytes. Runtime checks the projection and determines
 whether any task may start.
 
+Use `WorkflowLoad` to carry active charges and their host-wide ceilings.
+Runtime supplies `WorkflowSnapshot::load` for current workflows and
+`WorkflowIndexUpgrade::load` during offline conversion. Validate it
+against the inventory and the work index. Include pending executor
+releases in `WorkflowStorageUsage::active` until acknowledgment.
+`RedbStoreConfig::with_active_limits` sets the ceilings for this owner.
+Read them with `RedbStore::active_limits`. The zero default is an empty
+charge. Use `WorkflowLoad::DEFAULT_LIMITS` for host defaults.
+
 Storage adapters must implement `WorkflowStore::workflow_wakes` with an
 exclusive time and workflow cursor and an inclusive due time. Return the
 earliest time with `next_workflow_wake`. Only reschedule a matching time
@@ -202,10 +211,11 @@ starts a worker or grants a workflow permission.
 `WorkflowRecord::project_legacy` for inline tasks and `WorkflowRecord::project_addressed`
 for physical 25. Both receive the complete inventory of one workflow
 so they can identify planners whose replies require individual review, even before a
-reply exists. Physical 26 through 35 keep their previously recorded bindings and review
+reply exists. Physical 26 through 36 keep their previously recorded bindings and review
 flags without calling either historical projector. Supply
 `WorkflowRecord::upgrade_work_index` and then `WorkflowRecord::verify_import`
-for every source format. Pass the original index, if present, with the
+for every source format. Pass the source physical version to the upgrade
+and supply the original index, if present, with the
 complete invocation inventory. The first call checks the outstanding
 reservations and returns a `WorkflowIndexUpgrade`. Compare its reconstructed
 prior projection with the stored one before applying the new index and

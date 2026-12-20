@@ -27,6 +27,7 @@ fn offline_checks_count_a_closed_entry_only_as_a_pending_release()
             task_count: MAX_LIVE_WORKFLOW_TASKS,
             ..Default::default()
         },
+        load: None,
         work_index: None,
         input_heads: Default::default(),
         entered_invocations: vec![InvocationId::new("closed")?],

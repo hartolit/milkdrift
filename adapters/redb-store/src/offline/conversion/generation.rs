@@ -82,6 +82,7 @@ impl LegacyCopy {
         index: impl FnMut(
             &dyn WorkflowReader,
             WorkflowSnapshot,
+            u32,
         )
             -> Result<milkdrift_persistence::WorkflowIndexUpgrade, PersistenceError>,
         verify_workflow: impl FnMut(
@@ -89,6 +90,7 @@ impl LegacyCopy {
             WorkflowSnapshot,
         ) -> Result<(), PersistenceError>,
     ) -> Result<ConversionReport, PersistenceError> {
+        config.active_limits.validate_limits()?;
         let destination = match operation {
             ConversionOperation::Prepare { destination } => {
                 refuse_inspection_clone(&config.root)?;
@@ -166,7 +168,8 @@ impl LegacyCopy {
                     | ConversionSource::WithOpenProofs
                     | ConversionSource::WithLineageAccounts
                     | ConversionSource::WithRenewals
-                    | ConversionSource::WithWakes => {
+                    | ConversionSource::WithWakes
+                    | ConversionSource::WithFanout => {
                         addressed::with_facts(source, original.format)?
                     }
                 };

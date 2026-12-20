@@ -60,6 +60,14 @@ permit the action, and `not_found` means no permitted retained object is availab
 requires inspecting current state before choosing a new request. Capacity/overload refusals are
 explicit; retryability never authorizes changing or blindly repeating a semantic action.
 
+When a workflow change would exceed an aggregate active limit, HTTP 429
+returns `overload` and a named `details.limit`. The possible values are
+`workflow.active.rows`, `workflow.active.edges`, `workflow.active.checks`,
+`workflow.active.reservations` and `workflow.active.bytes`.
+The daemon did not accept the change. Another workflow can free space.
+Check the current generation before retrying. This signal is distinct
+from a lost reply, which requires receipt lookup or exact recovery.
+
 ## Shared daemon name
 
 The daemon owns one display name; clients have no competing local rename operation. Duplicate

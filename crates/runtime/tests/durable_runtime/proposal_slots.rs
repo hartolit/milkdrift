@@ -24,7 +24,20 @@ fn feedback_and_manual_replacement_close_their_own_sources_without_refunds() -> 
         automatic_repair: true,
     });
     let id = control.create(&actor, "initial", create)?.workflow;
+    let planned = store.workflow_storage_usage()?.active;
+    // Eight tasks still need their input and their required outcome.
+    // The ninth needs a required outcome and room for one proposal.
+    assert_eq!(
+        (planned.rows, planned.checks, planned.reservations),
+        (10, 18, 9)
+    );
     runtime.execute(runtime.tick(1)?.pop().ok_or("missing planner start")?)?;
+    let review = store.workflow_storage_usage()?.active;
+    assert_eq!(
+        (review.rows, review.checks, review.reservations),
+        (10, 17, 8)
+    );
+    assert!(review.bytes < planned.bytes);
 
     // The controlled model finishes without a structured response. The
     // first pass rejects it and the second admits one ordinary feedback task.
@@ -35,6 +48,7 @@ fn feedback_and_manual_replacement_close_their_own_sources_without_refunds() -> 
     let source = rejected.task.id;
     assert_eq!(rejected.admission.status, ModelAdmissionStatus::Rejected);
     assert!(rejected.admission.repair_allowed);
+    assert_eq!(store.workflow_storage_usage()?.active, review);
     faults.take_reads()?;
     control.process_model_admissions(store.as_ref())?;
     assert!(faults.take_reads()?.keys().eq([&source]));
@@ -92,6 +106,11 @@ fn feedback_and_manual_replacement_close_their_own_sources_without_refunds() -> 
     );
     assert!(faults.take_decision_reads()?.is_empty());
     let saved = store.workflow(&id)?.ok_or("missing workflow")?;
+    let replaced = store.workflow_storage_usage()?.active;
+    assert_eq!(
+        (replaced.rows, replaced.checks, replaced.reservations),
+        (10, 17, 9)
+    );
     assert_eq!(
         saved.document.get("admissions"),
         Some(&serde_json::json!({}))
@@ -101,6 +120,7 @@ fn feedback_and_manual_replacement_close_their_own_sources_without_refunds() -> 
     let (runtime, control, store, _) = model_fixture(root.path())?;
     runtime.recover()?;
     assert_eq!(control.edit(&actor, "replace", &id, edit)?, receipt);
+    assert_eq!(store.workflow_storage_usage()?.active, replaced);
     let after = runtime.workflow(&id)?.ok_or("missing workflow")?;
     assert_eq!(after.admitted_tasks, 11);
     assert_eq!(after.admitted_model_batches, 1);

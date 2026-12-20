@@ -305,12 +305,19 @@ pub(super) fn acknowledge(
             .value(),
         "task accounting",
     )?;
+    totals.verified_load(
+        &read
+            .open_table(crate::schema::METADATA)
+            .map_err(error::redb)?,
+    )?;
     let history = pending.persist(&write, totals.history_bytes)?;
     super::wakes::released(&write, workflow, generation, pending.tasks.len())?;
     if history >= totals.history_bytes {
         return Err(invalid());
     }
     totals.history_bytes = history;
+    totals.acknowledge_release()?;
+    totals.write_load_check(&write)?;
     table
         .insert(
             "global",

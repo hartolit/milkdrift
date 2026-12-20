@@ -82,6 +82,11 @@ fn transition(generation: u64) -> TestResult<WorkflowCommit> {
         .open_outputs
         .insert(InvocationId::new("invoke-second")?, 4096);
     change.snapshot.entered_invocations = change.snapshot.open_outputs.keys().cloned().collect();
+    change.snapshot.load = Some(super::super::active::occupied(if generation < 3 {
+        2
+    } else {
+        1
+    }));
     Ok(change)
 }
 

@@ -200,6 +200,7 @@ fn receipt_replay_rechecks_scope_inside_the_acceptance_transaction() -> TestResu
 
 fn change(store: &RedbStore, workflow: &WorkflowId) -> TestResult<WorkflowCommit> {
     let mut snapshot = store.workflow(workflow)?.unwrap_or(WorkflowSnapshot {
+        load: None,
         work_index: None,
         input_heads: Default::default(),
         task_bytes: 0,

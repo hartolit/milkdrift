@@ -25,7 +25,7 @@ pub(super) fn scan(context: &mut ScanContext<'_, '_>) -> Result<(), PersistenceE
         1,
         &read.open_table(TASK_ACCOUNTING).map_err(error::redb)?,
         "task_accounting",
-        crate::task::validate_accounting_row,
+        |key, bytes| crate::task::validate_accounting_row(read, key, bytes),
     )?;
     context.string_string(
         2,

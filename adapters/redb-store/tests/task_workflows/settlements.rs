@@ -40,6 +40,7 @@ fn request(generation: u64, count: u32) -> TestResult<WorkflowCommit> {
     request.snapshot.activity.task_count = count;
     request.snapshot.document = json!({"schema_version":6});
     request.snapshot.work_index = Some(json!({}));
+    request.snapshot.load = Some(Default::default());
     Ok(request)
 }
 
@@ -72,6 +73,7 @@ fn settlement_keeps_its_slot_until_cleanup_even_when_admission_races_the_termina
     first.snapshot.activity.active_starts = 2;
     super::producer(&mut first, "closing", 1)?;
     super::producer(&mut first, "running", 1)?;
+    first.snapshot.load = Some(super::active::occupied(u64::from(MAX_LIVE_WORKFLOW_TASKS)));
     let mut close = first.clone();
     for number in 0..queued {
         let task = TaskId::new(format!("waiting-{number}"))?;
@@ -81,12 +83,16 @@ fn settlement_keeps_its_slot_until_cleanup_even_when_admission_races_the_termina
     }
     store.commit_workflow(first)?;
     super::settle(&mut close, "closing")?;
+    close.snapshot.load = Some(super::active::occupied(u64::from(
+        MAX_LIVE_WORKFLOW_TASKS - 1,
+    )));
     close.snapshot.activity.active_starts = 1;
     let workflow = close.snapshot.workflow.clone();
     let mut add = close.clone();
     add.command = commit("brief", 2, Some("append"))?.command;
     add.snapshot.activity.task_count += 1;
     add.snapshot.unentered_output_bytes += MAX_TASK_OUTPUT_BYTES;
+    add.snapshot.load = Some(super::active::occupied(u64::from(MAX_LIVE_WORKFLOW_TASKS)));
     add.task_rows.insert(
         TaskId::new("extra")?,
         json!({"id":"extra","state":"queued"}),
@@ -263,6 +269,12 @@ fn only_the_exact_terminal_attempt_can_be_acknowledged_and_refunded_once() -> Te
     let refund = pending.len().checked_sub(empty.len()).ok_or("index grew")?;
     assert!(refund > 0);
     let mut expected = before;
+    assert_eq!(before.active.reservations, 1);
+    assert_eq!(
+        before.active.bytes,
+        milkdrift_persistence::WorkflowLoad::RELEASE_BYTES
+    );
+    expected.active = Default::default();
     expected.history_bytes = expected
         .history_bytes
         .checked_sub(refund as u64)
@@ -421,6 +433,7 @@ fn interrupted_ack_reopens_with_both_the_obligation_and_its_charge_or_neither() 
         store.acknowledge_workflow_settlement(&item)?;
         let after = store.workflow_storage_usage()?;
         assert!(after.history_bytes < before.history_bytes);
+        assert_eq!(after.active, milkdrift_persistence::WorkflowLoad::default());
         if point == AfterSettlementAckCommit {
             assert_eq!(after, observed);
         }

@@ -148,6 +148,7 @@ fn conversion_digest_allows_rewritten_workflow_rows_account_and_format()
     {
         let mut metadata = write.open_table(super::METADATA)?;
         metadata.insert(super::SCHEMA_VERSION_KEY, 20)?;
+        metadata.remove(super::ACTIVE_WORKFLOW_CHECK_KEY)?;
         metadata.insert(super::INTERNAL_DOCUMENT_FORMAT_VERSION_KEY, 22)?;
         metadata.insert(super::CLOCK_WATERMARK_UNIX_MS_KEY, 55)?;
     }
@@ -169,6 +170,7 @@ fn conversion_digest_allows_rewritten_workflow_rows_account_and_format()
     {
         let mut metadata = write.open_table(super::METADATA)?;
         metadata.insert(super::SCHEMA_VERSION_KEY, super::STORAGE_SCHEMA_VERSION)?;
+        metadata.insert(super::ACTIVE_WORKFLOW_CHECK_KEY, 1)?;
         metadata.insert(
             super::INTERNAL_DOCUMENT_FORMAT_VERSION_KEY,
             super::INTERNAL_DOCUMENT_FORMAT_VERSION,

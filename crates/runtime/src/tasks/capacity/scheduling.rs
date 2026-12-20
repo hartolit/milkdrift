@@ -10,11 +10,11 @@ use serde_json::Value;
 
 // A runtime diagnostic is truncated at 4 KiB. Escaped ASCII control
 // characters need six JSON bytes per source byte.
-const REASON: u64 = 6 * 4096 + 2;
+pub(in crate::tasks) const REASON: u64 = 6 * 4096 + 2;
 // Optional ready order, contention times, reason digest and length,
-// invocation state, stop flag and clock. All timestamps fit in 20 digits.
-const POSITION: u64 = 1024;
-const ENTRY: u64 = super::MAX_DISPATCH_BYTES as u64 + 8192;
+// invocation state, stop flag, definition charges and clock. All timestamps fit in 20 digits.
+pub(in crate::tasks) const POSITION: u64 = 1024;
+pub(in crate::tasks) const ENTRY: u64 = super::MAX_DISPATCH_BYTES as u64 + 8192;
 
 fn invalid() -> RuntimeError {
     RuntimeError::InvalidHistory("invalid scheduling reservation".into())

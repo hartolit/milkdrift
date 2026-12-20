@@ -7,7 +7,7 @@ use crate::{
         MANAGED_ACTIVE_COUNT_KEY, MANAGED_ACTIVE_INSTALLATIONS, MANAGED_PENDING_EVALUATIONS,
         METADATA, PEER_EXECUTION_ACCOUNTING, PEER_EXECUTION_GLOBAL_ACCOUNTING_KEY,
         SCHEMA_VERSION_KEY, SECURITY_AUDIT, SECURITY_AUDIT_COUNT_KEY,
-        SECURITY_AUDIT_NEXT_SEQUENCE_KEY, STORAGE_SCHEMA_VERSION, TASK_ACCOUNTING,
+        SECURITY_AUDIT_NEXT_SEQUENCE_KEY, STORAGE_SCHEMA_VERSION,
     },
 };
 use milkdrift_persistence::{PersistenceError, TimestampMillis};
@@ -21,7 +21,7 @@ pub(crate) fn validate_format(database: &Database) -> Result<(), PersistenceErro
         INTERNAL_DOCUMENT_FORMAT_VERSION,
     )?;
     crate::schema::validate_tables(&read)?;
-    crate::task::validate_input_count(&read)?;
+    crate::task::validate_accounting(&read, STORAGE_SCHEMA_VERSION)?;
     check_headers(&read)?;
     crate::task::validate_wake_count(&read)?;
     check_settlement_count(&read)
@@ -110,6 +110,7 @@ pub(crate) enum ConversionSource {
     WithLineageAccounts = 33,
     WithRenewals = 34,
     WithWakes = 35,
+    WithFanout = 36,
 }
 
 /// Only a private offline copy enters this reader. Physical 19 first gains the
@@ -141,14 +142,12 @@ pub(crate) fn prepare_conversion(
         26 => {
             require_format(&read, 26, 26)?;
             crate::schema::validate_input_tables(&read)?;
-            crate::task::validate_input_count(&read)?;
             check_headers(&read)?;
             ConversionSource::WithInputs
         }
         27 | 28 => {
             require_format(&read, physical, physical)?;
             crate::schema::validate_fact_tables(&read)?;
-            crate::task::validate_input_count(&read)?;
             check_headers(&read)?;
             if physical == 27 {
                 ConversionSource::WithFacts
@@ -156,17 +155,21 @@ pub(crate) fn prepare_conversion(
                 ConversionSource::WithWorkIndex
             }
         }
-        29..=35 => {
+        29..=36 => {
             require_format(&read, physical, physical)?;
             let source = match physical {
                 29 => {
                     crate::schema::validate_settlement_tables(&read)?;
                     ConversionSource::WithSettlements
                 }
-                35 => {
+                35 | 36 => {
                     crate::schema::validate_tables(&read)?;
                     crate::task::validate_wake_count(&read)?;
-                    ConversionSource::WithWakes
+                    if physical == 35 {
+                        ConversionSource::WithWakes
+                    } else {
+                        ConversionSource::WithFanout
+                    }
                 }
                 30 => {
                     crate::schema::validate_decision_tables(&read)?;
@@ -182,17 +185,17 @@ pub(crate) fn prepare_conversion(
                     }
                 }
             };
-            crate::task::validate_input_count(&read)?;
             check_headers(&read)?;
             check_settlement_count(&read)?;
             source
         }
         _ => {
             return Err(PersistenceError::InvalidDocument(
-                "offline conversion requires physical 19, 20 or 25 through 35".into(),
+                "offline conversion requires physical 19, 20 or 25 through 36".into(),
             ));
         }
     };
+    crate::task::validate_accounting(&read, physical)?;
     validate_shared_state(database)?;
     if physical != 19 {
         crate::daemon::validate(&read)?;
@@ -305,17 +308,6 @@ fn validate_shared_state(database: &Database) -> Result<(), PersistenceError> {
             "security audit accounting differs from retained records",
         ));
     }
-    let tasks = read.open_table(TASK_ACCOUNTING).map_err(error::redb)?;
-    if tasks.len().map_err(error::redb)? != 1 {
-        return Err(error::corruption(
-            "task accounting must contain only the global balance",
-        ));
-    }
-    let task_bytes = tasks
-        .get("global")
-        .map_err(error::redb)?
-        .ok_or_else(|| error::corruption("task accounting missing"))?;
-    crate::task::validate_accounting_row("global", task_bytes.value())?;
     let accounting = read
         .open_table(PEER_EXECUTION_ACCOUNTING)
         .map_err(error::redb)?;

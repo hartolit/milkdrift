@@ -2,15 +2,16 @@ use crate::store::schema::ConversionSource;
 use milkdrift_persistence::PersistenceError;
 use redb::{ReadTransaction, ReadableTable, TableDefinition, TableHandle as _};
 
-pub(crate) const STORAGE_SCHEMA_VERSION: u64 = 36;
+pub(crate) const STORAGE_SCHEMA_VERSION: u64 = 37;
 pub(crate) const SCHEMA_VERSION_KEY: &str = "storage_schema_version";
-pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION: u64 = 36;
+pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION: u64 = 37;
 pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION_KEY: &str = "internal_document_format_version";
 pub(crate) const CLOCK_WATERMARK_UNIX_MS_KEY: &str = "boundary_clock_high_water_unix_ms";
 pub(crate) const SECURITY_AUDIT_NEXT_SEQUENCE_KEY: &str = "security_audit_next_sequence";
 pub(crate) const SECURITY_AUDIT_COUNT_KEY: &str = "security_audit_count";
 pub(crate) const MANAGED_ACTIVE_COUNT_KEY: &str = "managed_active_count";
 pub(crate) const EVALUATION_PENDING_COUNT_KEY: &str = "evaluation_pending_count";
+pub(crate) const ACTIVE_WORKFLOW_CHECK_KEY: &str = "active_workflow_check";
 pub(crate) const PEER_EXECUTION_GLOBAL_ACCOUNTING_KEY: &str = "global";
 
 enum TaskTables {
@@ -197,7 +198,8 @@ fn digest_preserved_table<K: redb::Key, V: redb::Value>(
         let bytes = encoded.as_ref();
         if name == METADATA.name()
             && (bytes == SCHEMA_VERSION_KEY.as_bytes()
-                || bytes == INTERNAL_DOCUMENT_FORMAT_VERSION_KEY.as_bytes())
+                || bytes == INTERNAL_DOCUMENT_FORMAT_VERSION_KEY.as_bytes()
+                || bytes == ACTIVE_WORKFLOW_CHECK_KEY.as_bytes())
         {
             continue;
         }

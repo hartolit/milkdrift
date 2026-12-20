@@ -81,6 +81,7 @@ fn change(generation: u64) -> TestResult<WorkflowCommit> {
         "finish_when_settled":false
     });
     request.snapshot.work_index = Some(json!({}));
+    request.snapshot.load = Some(Default::default());
     request.snapshot.activity.task_count = match generation {
         1 => 2,
         2..=4 => 4,

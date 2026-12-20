@@ -653,7 +653,7 @@ fn task_rows_distinguish_missing_workflow_and_task_and_refuse_unknown_headers() 
 fn worker_checks_selected_ownership_and_capacity_before_preparation() -> TestResult {
     for missing in ["active", "schedule", "output", "entry", "managed"] {
         let root = tempfile::tempdir()?;
-        let (runtime, executor, control, store) = runtime_and_store(
+        let ((runtime, executor, control, store), faults) = super::read_faults::fixture(
             root.path(),
             Arc::new(RevocableAuthority(AtomicBool::new(false))),
             Arc::new(ManualClock::new(1000)),
@@ -702,11 +702,26 @@ fn worker_checks_selected_ownership_and_capacity_before_preparation() -> TestRes
             }
             _ => unreachable!(),
         }
-        let generation = snapshot.generation;
-        store.commit_workflow(commit)?;
+        let generation = if missing == "output" {
+            // The writer refuses a mismatch between live charges and output
+            // credit. Also check the worker against a damaged observation.
+            let expected = commit.expected_generation.ok_or("no prior generation")?;
+            assert!(matches!(
+                store.commit_workflow(commit),
+                Err(PersistenceError::InvalidDocument(message)) if message.contains("live task reservations")
+            ));
+            // Both the worker and its reconciliation read must see the
+            // damage. A healthy second read would allow a safe deferral.
+            faults.hide_output_credit();
+            expected
+        } else {
+            let generation = snapshot.generation;
+            store.commit_workflow(commit)?;
+            generation
+        };
         let result = runtime.execute(dispatch);
         assert!(
-            matches!(&result, Err(RuntimeError::InvalidHistory(_))),
+            matches!(&result, Err(RuntimeError::InvalidHistory(message)) if message.contains("worker start differs")),
             "{missing}: {result:?}"
         );
         assert_eq!(executor.entry_count(), 0);

@@ -16,7 +16,7 @@ use crate::{
     },
 };
 use milkdrift_blueprint::TaskId;
-use milkdrift_persistence::{PersistenceError, WorkflowImport, WorkflowSnapshot};
+use milkdrift_persistence::{PersistenceError, WorkflowImport, WorkflowLoad, WorkflowSnapshot};
 use redb::{Database, ReadTransaction, ReadableTable, ReadableTableMetadata};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -267,6 +267,13 @@ pub(crate) fn check_current(
 ) -> Result<(), PersistenceError> {
     let read = db.begin_read().map_err(error::redb)?;
     let totals = check_accounts(&read, None)?;
+    totals
+        .verified_load(
+            &read
+                .open_table(crate::schema::METADATA)
+                .map_err(error::redb)?,
+        )?
+        .require_room(WorkflowLoad::default(), config.active_limits)?;
     if totals.pending_artifact_bytes != crate::artifact::pending_bytes(&read)? {
         return Err(error::corruption(
             "pending artifact bytes differ from writable publications",
@@ -321,6 +328,7 @@ fn check_accounts(
     let mut reserved = 0;
     let mut stops = 0;
     let mut active_starts = 0;
+    let mut active = source.is_none().then(WorkflowLoad::default);
     let mut tasks = 0;
     let mut proofs = 0;
     let mut outputs = 0;
@@ -332,6 +340,11 @@ fn check_accounts(
         let (key, value) = row.map_err(error::redb)?;
         let saved: WorkflowSnapshot = json::decode(value.value(), "task workflow")?;
         headers::check(&header, key.value(), Some(&saved))?;
+        if source.is_some() && saved.load.is_some() {
+            return Err(error::corruption(
+                "unexpected historical active workflow load",
+            ));
+        }
         if source.is_none_or(|format| format >= ConversionSource::WithWakes) {
             history = add(history, super::wakes::check(read, &saved)?)?;
             active_starts = add(active_starts, u64::from(saved.activity.active_starts))?;
@@ -364,8 +377,14 @@ fn check_accounts(
         }
         outputs = add(outputs, capacity::remaining_output_in(&usage, &saved)?)?;
         history = add(history, add(value.value().len() as u64, saved.task_bytes)?)?;
-        if source.is_none() {
+        if source.is_none_or(|format| format >= ConversionSource::WithFanout) {
             reserved = add(reserved, rows::reserve::counters(read, &saved)?)?;
+        }
+        if let Some(total) = &mut active {
+            let charge = super::active::stored(read, &saved)?;
+            *total = total
+                .checked_add(charge)
+                .ok_or_else(|| error::corruption("active workflow inventory overflow"))?;
         }
         reserved = add(reserved, saved.reserved_bytes)?;
         stops = add(stops, u64::from(saved.reserved_receipts))?;
@@ -399,7 +418,8 @@ fn check_accounts(
             history = add(history, bytes.value().len() as u64)?;
         }
     }
-    if totals.active_starts != active_starts
+    if totals.active != active
+        || totals.active_starts != active_starts
         || totals.input_count != input_count
         || totals.history_bytes != history
         || totals.reserved_bytes != reserved

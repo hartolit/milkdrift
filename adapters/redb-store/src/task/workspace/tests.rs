@@ -36,6 +36,7 @@ fn snapshot() -> TestResult<WorkflowSnapshot> {
             active_starts: 1,
             ..Default::default()
         },
+        load: None,
         work_index: None,
         input_heads: Default::default(),
         entered_invocations: Vec::new(),

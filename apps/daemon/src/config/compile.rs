@@ -445,7 +445,10 @@ fn validate_runtime(config: &RuntimeHostConfig) -> Result<(), ConfigError> {
             "runtime scheduler, queue, lease, or worker bounds are invalid".to_owned(),
         ));
     }
-    Ok(())
+    config
+        .active_limits
+        .validate_limits()
+        .map_err(|error| ConfigError::Invalid(format!("runtime.active_limits: {error}")))
 }
 
 fn normalize_owned_path(base: &Path, path: &Path) -> Result<PathBuf, ConfigError> {

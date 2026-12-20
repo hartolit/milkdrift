@@ -77,12 +77,42 @@ pub(crate) fn report(
     })
 }
 
+// Only a known structured limit can establish this refusal. Never echo
+// arbitrary server diagnostics, limit names or other response details.
+fn active_limit(error: &CliError) -> Option<&'static str> {
+    let CliError::Client(ClientError::Api(api)) = error else {
+        return None;
+    };
+    if api.code != ErrorCode::Overload {
+        return None;
+    }
+    match api.details.get("limit")?.as_str() {
+        "workflow.active.rows" => {
+            Some("active task or wait limit reached. Finish outstanding work or submit fewer tasks")
+        }
+        "workflow.active.edges" => Some(
+            "active dependency limit reached. Narrow the dependency set or wait for work to settle",
+        ),
+        "workflow.active.checks" => {
+            Some("active check limit reached. Resolve outstanding checks or narrow the change")
+        }
+        "workflow.active.reservations" => Some(
+            "execution reservation limit reached. Wait for tasks and executor cleanup to finish",
+        ),
+        "workflow.active.bytes" => {
+            Some("active byte limit reached. Narrow the change or wait for work to settle")
+        }
+        _ => None,
+    }
+}
+
 fn emit_error(
     json: bool,
     operation: &str,
     command_id: Option<&str>,
     error: &CliError,
 ) -> Result<(), CliError> {
+    let limit = active_limit(error);
     let (classification, detail) = match error {
         CliError::Guidance(message) => ("invalid_input", *message),
         CliError::Invalid(_) | CliError::Client(ClientError::Configuration(_)) => (
@@ -135,7 +165,12 @@ fn emit_error(
                 "operation outcome is unknown; inspect retained evidence and recover with the exact original request and command ID",
             ),
             ErrorCode::NotFound => ("not_found", "resource not found"),
-            ErrorCode::Overload | ErrorCode::Unavailable | ErrorCode::Timeout => (
+            ErrorCode::Overload => (
+                "unavailable",
+                limit
+                    .unwrap_or("control endpoint unavailable; submitted work may still be running"),
+            ),
+            ErrorCode::Unavailable | ErrorCode::Timeout => (
                 "unavailable",
                 "control endpoint unavailable; submitted work may still be running",
             ),
@@ -156,6 +191,7 @@ fn emit_error(
             _ => writeln!(stderr, "milkdrift: {detail}")?,
         }
         if matches!(operation, "workflow.start" | "workflow.follow-up")
+            && limit.is_none()
             && !matches!(error, CliError::Guidance(_) | CliError::Invalid(_))
             && let Some(id) = command_id
         {

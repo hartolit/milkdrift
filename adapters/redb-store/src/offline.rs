@@ -136,7 +136,8 @@ impl OfflineStore {
         let temp_root = artifact_root.join(TEMP_DIRECTORY);
         paths::directory(&temp_root)?;
         let store = RedbStore {
-            workflow_limits: milkdrift_persistence::WorkflowStorageLimits::default(),
+            active_limits: config.active_limits,
+            workflow_limits: config.workflow_limits,
             max_active_installations: config.max_active_installations,
             max_pending_evaluations: config.max_pending_evaluations,
             database,

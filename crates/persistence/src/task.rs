@@ -1,6 +1,8 @@
 //! Atomic storage of workflow metadata, changed tasks and recoverable receipts.
 
+mod load;
 mod scheduling;
+pub use load::WorkflowLoad;
 pub use scheduling::{SchedulingBudget, SchedulingRead};
 
 use std::collections::BTreeMap;
@@ -67,6 +69,8 @@ pub struct WorkflowImport {
 /// The converter compares the earlier index before replacing it and charges
 /// any additional reservations before publishing the new store.
 pub struct WorkflowIndexUpgrade {
+    /// Active obligations at adoption, before adding storage-owned pending releases.
+    pub load: WorkflowLoad,
     /// Reconstructed earlier index, absent when the source had none.
     pub previous: Option<serde_json::Value>,
     /// Work and pending dependency pages for the destination.
@@ -123,6 +127,10 @@ pub struct WorkflowInputPosition {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowSnapshot {
+    /// Active obligations at this generation, reconstructed during offline
+    /// conversion for earlier workflows which did not record their charge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load: Option<WorkflowLoad>,
     /// Runtime's selection of open attempts, queued work and outstanding obligations.
     /// It belongs to this generation and changes atomically with the contributing rows.
     /// Offline readers encounter earlier envelopes before runtime builds the index.
@@ -392,6 +400,8 @@ impl Default for WorkflowStorageLimits {
 /// Current retained usage and capacity promised to accepted work.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct WorkflowStorageUsage {
+    /// Aggregate commitments, including dispatches awaiting executor release.
+    pub active: WorkflowLoad,
     /// Encoded workflow, task, discovery and provenance bytes.
     pub history_bytes: u64,
     /// Exact retained command receipt bytes.

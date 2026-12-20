@@ -23,7 +23,8 @@ use crate::{
 };
 use milkdrift_blueprint::{WorkflowAccount, WorkflowLimits};
 use milkdrift_persistence::{
-    LegacyWorkflowSnapshot, PersistenceError, WorkflowImport, WorkflowReader, WorkflowSnapshot,
+    LegacyWorkflowSnapshot, PersistenceError, WorkflowImport, WorkflowLoad, WorkflowReader,
+    WorkflowSnapshot,
 };
 use milkdrift_workspace::{ArtifactOwner, RunId};
 use redb::{Database, ReadableTable, ReadableTableMetadata};
@@ -268,6 +269,7 @@ pub(crate) fn finish(
     index: impl FnMut(
         &dyn WorkflowReader,
         WorkflowSnapshot,
+        u32,
     ) -> Result<milkdrift_persistence::WorkflowIndexUpgrade, PersistenceError>,
     bind: impl FnOnce(blake3::Hash) -> Result<(), PersistenceError>,
 ) -> Result<(u64, u64), PersistenceError> {
@@ -278,6 +280,11 @@ pub(crate) fn finish(
         receipts,
     } = projected;
     index_workflows(db, config, &mut totals, workflows, &source, index)?;
+    // On resume every workflow may already have a durable checkpoint.
+    // Recheck the combined load under today's limits before publication.
+    totals
+        .active_load()?
+        .require_room(WorkflowLoad::default(), config.active_limits)?;
     let write = db.begin_write().map_err(error::redb)?;
     // Empty stores also need the destination tables.
     drop(write.open_table(schema::TASK_WAKES).map_err(error::redb)?);
@@ -350,6 +357,7 @@ pub(crate) fn finish(
     }
     drop(after);
     super::require_capacity(&write, &totals, config.workflow_limits)?;
+    totals.write_load_check(&write)?;
     let bytes = json::encode(&totals, "task accounting")?;
     write
         .open_table(TASK_ACCOUNTING)
@@ -392,9 +400,11 @@ fn index_workflows(
     mut index: impl FnMut(
         &dyn WorkflowReader,
         WorkflowSnapshot,
+        u32,
     ) -> Result<milkdrift_persistence::WorkflowIndexUpgrade, PersistenceError>,
 ) -> Result<(), PersistenceError> {
     let mut progress = Progress::load(db, Phase::Index)?;
+    totals.active = Some(WorkflowLoad::default());
     let source_workflows = source.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
     let version = source
         .open_table(METADATA)
@@ -403,6 +413,8 @@ fn index_workflows(
         .map_err(error::redb)?
         .ok_or_else(|| error::corruption("missing conversion version"))?
         .value();
+    let physical =
+        u32::try_from(version).map_err(|_| error::corruption("source format exceeds u32"))?;
     let reader = TaskRead::new(db)?;
     let records = reader.0.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
     if records.len().map_err(error::redb)? != workflows {
@@ -446,7 +458,7 @@ fn index_workflows(
         if version == 33 {
             adopt_account(&mut snapshot.document, 6)?;
         }
-        let upgrade = index(&reader, snapshot.clone())?;
+        let upgrade = index(&reader, snapshot.clone(), physical)?;
         if version >= 28 && snapshot.work_index.is_none() || upgrade.previous != snapshot.work_index
         {
             return Err(error::corruption(if version < 27 {
@@ -459,6 +471,7 @@ fn index_workflows(
             adopt_account(&mut snapshot.document, 6)?;
         }
         snapshot.work_index = upgrade.work_index;
+        snapshot.load = Some(upgrade.load);
         super::require_work_index(&snapshot)?;
         totals.reserved_bytes = replace(
             totals.reserved_bytes,
@@ -513,9 +526,30 @@ fn index_workflows(
                 super::settlements::backfill(&write, &reader.0, &snapshot)?,
             )?;
         }
-        totals.reserved_bytes = add(
-            totals.reserved_bytes,
-            rows::reserve::counters(&reader.0, &snapshot)?,
+        // Physical 36 already charged task counters and the unused digits
+        // in workflow metadata. Only the workflow projection changes here.
+        totals.reserved_bytes = if version >= 36 {
+            replace(
+                totals.reserved_bytes,
+                rows::reserve::workflow_counters(&prior)?,
+                rows::reserve::workflow_counters(&snapshot)?,
+            )?
+        } else {
+            add(
+                totals.reserved_bytes,
+                rows::reserve::counters(&reader.0, &snapshot)?,
+            )?
+        };
+        let pending = super::wakes::pending(
+            &write
+                .open_table(schema::TASK_SETTLEMENTS)
+                .map_err(error::redb)?,
+            &snapshot,
+        )?;
+        totals.replace_load(
+            WorkflowLoad::default(),
+            super::active::contribution(&snapshot, u64::from(pending))?,
+            config.active_limits,
         )?;
         if version < 35 {
             super::wakes::backfill(&write, &snapshot, totals)?;

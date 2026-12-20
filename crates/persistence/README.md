@@ -29,6 +29,13 @@ and releases its remaining output credit.
 
 `WorkflowReader` supplies task pages, input values, closed proposals and exact receipts to a verifier
 of a reopened copy. It has no operation to change that copy or schedule work.
+[Active charges](src/task/load.rs) protect the unfinished work of all
+workflows sharing a store. Combine a workflow's charge with its outstanding
+executor releases. Replace the previous contribution before checking
+growth against the current limits. This lets a stop or cleanup proceed
+after an operator lowers a limit. Keep retained history and command
+receipts in their separate accounts.
+
 The workflow keeps the address of the latest supplied value for each name. Use
 `workflow_inputs` with the selected generation to get those values. If an edit wins
 the race, discard the partial read and select the workflow again. The address identifies

@@ -25,7 +25,7 @@ const DISMISSAL: u64 = ESCAPED_REASON + 20 * 1024;
 const PENDING: u64 = 2 * REFUSAL + DISMISSAL;
 // Publication can write the response reference in both the current proposal
 // and its immutable decision before the source reports a terminal outcome.
-const PLANNER: u64 = 32 * 1024 + PENDING;
+pub(super) const PLANNER: u64 = 32 * 1024 + PENDING;
 
 // Each item also protects one dismissal receipt. A response replaces its
 // planner's credit even if the source stays uncertain. A late review can be
@@ -100,53 +100,63 @@ pub(super) fn reservation(task: &TaskRecord, step_accounts: bool) -> Result<u64,
     if task.state.is_settled() {
         return Ok(0);
     }
+    let Some(frozen) = &task.frozen else {
+        return queued_reservation(task, step_accounts);
+    };
     let steps = if !step_accounts || task.definition.tools.is_empty() {
         0
     } else {
-        let used = task
-            .frozen
+        let used = frozen
+            .steps
             .as_ref()
-            .and_then(|start| start.steps.as_ref())
             .map(super::steps::StepAccount::bytes)
             .transpose()?
             .unwrap_or(0);
         super::steps::MAX_STEP_BYTES.saturating_sub(used)
     };
-    task_remaining(task)?
-        .checked_add(steps)
+    let used = u64::try_from(serde_json::to_vec(&frozen.reports)?.len()).map_err(invalid)?;
+    REPORT_BYTES
+        .saturating_sub(used)
+        .checked_add(TERMINAL_BYTES)
+        .and_then(|bytes| bytes.checked_add(steps))
         .ok_or_else(|| invalid("step reservation overflow"))
 }
 
-fn task_remaining(task: &TaskRecord) -> Result<u64, RuntimeError> {
-    let Some(frozen) = &task.frozen else {
-        let definition =
-            u64::try_from(serde_json::to_vec(&task.definition)?.len()).map_err(invalid)?;
-        let inputs =
-            task.definition
-                .inputs
-                .values()
-                .try_fold(0_u64, |sum, input| {
-                    let bytes = match input {
-                        TaskInputBinding::Inline { value } => {
-                            u64::try_from(serde_json::to_vec(value)?.len()).map_err(invalid)?
-                        }
-                        TaskInputBinding::TaskOutput { .. } => 2048,
-                        TaskInputBinding::Supplied { .. }
-                        | TaskInputBinding::SettledOutcome { .. } => 1_048_576,
-                    };
-                    sum.checked_add(bytes)
-                        .ok_or_else(|| invalid("frozen input reservation overflow"))
-                })?;
-        // Dispatch has a checked byte ceiling; names, timestamps and stop facts have bounded slack.
-        return definition
-            .checked_add(inputs)
-            .and_then(|n| n.checked_add(131_072 + REPORT_BYTES + TERMINAL_BYTES))
-            .ok_or_else(|| invalid("frozen start reservation overflow"));
+// The active window keeps this original maximum through settlement. The
+// retained storage account instead spends it as each new record arrives.
+pub(super) fn queued_reservation(
+    task: &TaskRecord,
+    step_accounts: bool,
+) -> Result<u64, RuntimeError> {
+    let definition = u64::try_from(serde_json::to_vec(&task.definition)?.len()).map_err(invalid)?;
+    let inputs = task
+        .definition
+        .inputs
+        .values()
+        .try_fold(0_u64, |sum, input| {
+            let bytes = match input {
+                TaskInputBinding::Inline { value } => {
+                    u64::try_from(serde_json::to_vec(value)?.len()).map_err(invalid)?
+                }
+                TaskInputBinding::TaskOutput { .. } => 2048,
+                TaskInputBinding::Supplied { .. } | TaskInputBinding::SettledOutcome { .. } => {
+                    1_048_576
+                }
+            };
+            sum.checked_add(bytes)
+                .ok_or_else(|| invalid("frozen input reservation overflow"))
+        })?;
+    let steps = if step_accounts && !task.definition.tools.is_empty() {
+        super::steps::MAX_STEP_BYTES
+    } else {
+        0
     };
-    let used = u64::try_from(serde_json::to_vec(&frozen.reports)?.len()).map_err(invalid)?;
-    Ok(REPORT_BYTES
-        .saturating_sub(used)
-        .saturating_add(TERMINAL_BYTES))
+    // Dispatch has a checked byte ceiling; names, timestamps and stop facts have bounded slack.
+    definition
+        .checked_add(inputs)
+        .and_then(|n| n.checked_add(131_072 + REPORT_BYTES + TERMINAL_BYTES))
+        .and_then(|n| n.checked_add(steps))
+        .ok_or_else(|| invalid("frozen start reservation overflow"))
 }
 
 // The observation count, encoded bytes and output charges only grow. Checking

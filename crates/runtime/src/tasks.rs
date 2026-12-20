@@ -420,7 +420,8 @@ impl WorkflowRecord {
     }
 
     fn check_work_index(&self, snapshot: &WorkflowSnapshot) -> Result<(), RuntimeError> {
-        if snapshot.work_index.as_ref() != Some(&index::reconstruct(self, snapshot)?) {
+        let (index, load) = index::reconstruct(self, snapshot)?;
+        if snapshot.work_index.as_ref() != Some(&index) || snapshot.load != Some(load) {
             return Err(RuntimeError::InvalidHistory(
                 "work index differs from the accepted task evidence".into(),
             ));

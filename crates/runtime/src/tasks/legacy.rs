@@ -56,17 +56,38 @@ impl WorkflowRecord {
     /// from the same task evidence. The offline converter compares the old
     /// bytes before charging the new reservations. Queue positions and
     /// pending retries survive wherever the source actually recorded them.
+    /// Pass the stopped source's physical version. An older copy converted
+    /// to physical 36 may still lack exact wake times, but it already owns
+    /// the expanded scheduling and proposal reservations.
     ///
     /// # Errors
     /// Refuses inconsistent historical reservations, old evidence or queue metadata.
     pub fn upgrade_work_index(
         store: &dyn WorkflowReader,
         mut snapshot: WorkflowSnapshot,
+        physical: u32,
     ) -> Result<WorkflowIndexUpgrade, RuntimeError> {
-        let record = Self::projection_record(store, &mut snapshot)?;
-        if snapshot.reserved_bytes != capacity::remaining_for_format(&record, true)?
-            || snapshot.reserved_receipts != super::reserved_controls(&record)?
+        if !matches!(physical, 19 | 20 | 25..=36)
+            || snapshot.load.is_some()
+            || physical >= 28 && snapshot.work_index.is_none()
         {
+            return Err(RuntimeError::InvalidHistory(
+                "unsupported source format for work index conversion".into(),
+            ));
+        }
+        let record = Self::projection_record(store, &mut snapshot)?;
+        let reservations = if physical == 36 {
+            (
+                index::remaining_for_check(&record, &snapshot)?,
+                capacity::controls(&record)?,
+            )
+        } else {
+            (
+                capacity::remaining_for_format(&record, true)?,
+                super::reserved_controls(&record)?,
+            )
+        };
+        if (snapshot.reserved_bytes, snapshot.reserved_receipts) != reservations {
             return Err(RuntimeError::InvalidHistory(
                 "historical reservations differ from outstanding work".into(),
             ));
@@ -76,10 +97,18 @@ impl WorkflowRecord {
         } else if record.schema_version == 6 {
             Some(index::derive_historical(&record)?)
         } else {
-            Some(index::reconstruct_previous(&record, &snapshot)?)
+            Some(index::reconstruct_previous(&record, &snapshot, physical)?)
         };
-        snapshot.work_index = Some(index::reconstruct(&record, &snapshot)?);
+        if previous != snapshot.work_index {
+            return Err(RuntimeError::InvalidHistory(
+                "historical work index differs from the accepted task evidence".into(),
+            ));
+        }
+        let (index, load) = index::reconstruct(&record, &snapshot)?;
+        snapshot.work_index = Some(index);
+        snapshot.load = Some(load);
         Ok(WorkflowIndexUpgrade {
+            load,
             previous,
             reserved_bytes: index::remaining_for_check(&record, &snapshot)?,
             reserved_receipts: capacity::controls(&record)?,
@@ -101,7 +130,7 @@ impl WorkflowRecord {
         if record.schema_version == 6 && snapshot.work_index.is_some() {
             super::index::derive_historical(&record).map(Some)
         } else {
-            super::index::reconstruct(&record, &snapshot).map(Some)
+            super::index::reconstruct(&record, &snapshot).map(|(index, _)| Some(index))
         }
     }
 
@@ -192,9 +221,13 @@ impl WorkflowRecord {
         mut snapshot: WorkflowSnapshot,
         mut task_rows: BTreeMap<TaskId, serde_json::Value>,
     ) -> Result<WorkflowImport, RuntimeError> {
-        if !snapshot.input_heads.is_empty() || snapshot.work_index.is_some() {
+        if !snapshot.input_heads.is_empty()
+            || snapshot.work_index.is_some()
+            || snapshot.load.is_some()
+        {
             return Err(RuntimeError::InvalidHistory(
-                "version 5 cannot already have input history or a work index".into(),
+                "version 5 cannot already have input history, a work index or active charges"
+                    .into(),
             ));
         }
         let mut record =
@@ -233,7 +266,7 @@ impl WorkflowRecord {
                 .ok_or_else(|| RuntimeError::InvalidHistory("planner row missing".into()))?
                 .legacy_planner = true;
         }
-        snapshot.work_index = Some(index::reconstruct_previous(&record, &snapshot)?);
+        snapshot.work_index = Some(index::reconstruct_previous(&record, &snapshot, 25)?);
         snapshot.activity.assess = false;
         let fields = snapshot.document.as_object_mut().ok_or_else(|| {
             RuntimeError::InvalidHistory("workflow metadata must be an object".into())

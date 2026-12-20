@@ -1,13 +1,27 @@
 use super::{WorkflowAccount, WorkflowLimits, adopt_account, check_initial_account};
 use crate::error;
-use milkdrift_persistence::PersistenceError;
+use milkdrift_persistence::{PersistenceError, WorkflowLoad};
 use serde_json::{Value, json};
+
+// The stopped fixtures with output commitments have one entered producer.
+pub(in crate::task) const ENTERED: WorkflowLoad = WorkflowLoad {
+    rows: 2,
+    edges: 0,
+    checks: 1,
+    reservations: 1,
+    bytes: 4 * 1024 * 1024,
+};
 
 pub(in crate::task) fn projected(
     snapshot: &milkdrift_persistence::WorkflowSnapshot,
     work_index: Option<Value>,
 ) -> milkdrift_persistence::WorkflowIndexUpgrade {
     milkdrift_persistence::WorkflowIndexUpgrade {
+        load: if snapshot.open_outputs.is_empty() {
+            WorkflowLoad::default()
+        } else {
+            ENTERED
+        },
         previous: snapshot.work_index.as_ref().and(work_index.clone()),
         work_index,
         reserved_bytes: snapshot.reserved_bytes,

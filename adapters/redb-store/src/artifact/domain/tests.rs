@@ -27,6 +27,7 @@ fn commit(store: &RedbStore, workflow: &WorkflowId, generation: u64) -> TestResu
             updated_at: TimestampMillis::new(generation),
             document: serde_json::json!({}),
             activity: Default::default(),
+            load: None,
             work_index: None,
             input_heads: Default::default(),
             entered_invocations: Vec::new(),

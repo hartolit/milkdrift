@@ -18,7 +18,7 @@ use std::{
     collections::BTreeMap,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
@@ -42,6 +42,7 @@ pub(super) struct ReadFaults {
     store: Arc<RedbStore>,
     fault: Mutex<Option<(WorkflowId, TaskId, Value)>>,
     document: Mutex<Option<Value>>,
+    hide_output_credit: AtomicBool,
     decisions: Mutex<Option<BTreeMap<TaskId, Value>>>,
     decision_reads: Mutex<Vec<Vec<TaskId>>>,
     dependents: Mutex<Option<Vec<TaskId>>>,
@@ -60,6 +61,7 @@ impl ReadFaults {
             store,
             fault: Mutex::default(),
             document: Mutex::default(),
+            hide_output_credit: AtomicBool::default(),
             decisions: Mutex::default(),
             decision_reads: Mutex::default(),
             dependents: Mutex::default(),
@@ -124,6 +126,10 @@ impl ReadFaults {
         Ok(())
     }
 
+    pub(super) fn hide_output_credit(&self) {
+        self.hide_output_credit.store(true, Ordering::SeqCst);
+    }
+
     pub(super) fn next_decisions(&self, rows: BTreeMap<TaskId, Value>) -> TestResult {
         *self
             .decisions
@@ -182,7 +188,7 @@ impl ReadFaults {
         result
     }
 
-    fn inject_document(&self, snapshot: &mut WorkflowSnapshot) -> Result<(), PersistenceError> {
+    fn inject_snapshot(&self, snapshot: &mut WorkflowSnapshot) -> Result<(), PersistenceError> {
         let fault = self
             .document
             .lock()
@@ -190,6 +196,9 @@ impl ReadFaults {
             .take();
         if let Some(document) = fault {
             snapshot.document = document;
+        }
+        if self.hide_output_credit.load(Ordering::SeqCst) {
+            snapshot.unentered_output_bytes = 0;
         }
         Ok(())
     }
@@ -318,7 +327,7 @@ impl WorkflowStore for ReadFaults {
     ) -> Result<SchedulingRead<Option<WorkflowSnapshot>>, PersistenceError> {
         let mut result = self.measure(budget, |turn| self.store.scheduling_snapshot(id, turn))?;
         if let SchedulingRead::Ready(Some(snapshot)) = &mut result {
-            self.inject_document(snapshot)?;
+            self.inject_snapshot(snapshot)?;
         }
         Ok(result)
     }
@@ -499,7 +508,7 @@ impl WorkflowStore for ReadFaults {
     ) -> Result<Option<WorkflowSnapshot>, PersistenceError> {
         let mut snapshot = self.store.workflow(workflow)?;
         if let Some(snapshot) = snapshot.as_mut() {
-            self.inject_document(snapshot)?;
+            self.inject_snapshot(snapshot)?;
         }
         Ok(snapshot)
     }

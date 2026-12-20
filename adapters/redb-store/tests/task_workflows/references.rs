@@ -27,6 +27,7 @@ fn request(
     let mut request = commit("brief", generation, key)?;
     request.snapshot.document = json!({"schema_version":6});
     request.snapshot.work_index = Some(json!({}));
+    request.snapshot.load = Some(Default::default());
     request.snapshot.activity.task_count = count;
     for row in rows {
         let task = TaskId::new(row.get("id").and_then(Value::as_str).ok_or("missing id")?)?;
@@ -145,6 +146,7 @@ fn change(generation: u64) -> TestResult<WorkflowCommit> {
         let invocation = InvocationId::new("invoke-repair")?;
         create.snapshot.entered_invocations.push(invocation.clone());
         create.snapshot.open_outputs.insert(invocation, 64);
+        create.snapshot.load = Some(super::active::occupied(1));
         with_input(
             create,
             "source",
@@ -408,6 +410,7 @@ fn dispatches(generation: u64) -> TestResult<WorkflowCommit> {
         .entered_invocations
         .push(invocation.clone());
     request.snapshot.open_outputs.insert(invocation, 64);
+    request.snapshot.load = Some(super::active::occupied(1));
     Ok(request)
 }
 

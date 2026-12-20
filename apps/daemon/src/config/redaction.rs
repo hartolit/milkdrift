@@ -13,6 +13,7 @@ pub(super) fn redacted_value(config: &DaemonConfig) -> Result<serde_json::Value,
             "actors_authority_budget": "per-command/per-request permission ceiling; not lifetime consumption",
             "adapter_profiles": "per-attempt enforceable limits; provider estimates and missing metering are separate",
             "runtime_concurrency_and_queues": "worker capacity; not cumulative usage",
+            "runtime_active_limits": "all workflows share capacity for pending work and executor cleanup",
             "controller_accounting": "immutable cumulative account: committed = settled + outstanding reservations; remaining is unknown when blocked",
             "application_receipts_and_audits": "retained storage bounds; cold exact-replay history can grow"
         }),

@@ -5,6 +5,11 @@ results. The daemon keeps working when the CLI exits. The CLI uses the
 [control client](../../crates/control-client/README.md) and never opens the daemon database.
 Start with the [operator recipe](../../examples/operator/README.md) for a fresh private installation.
 
+If the daemon refuses a change at an active limit, the CLI identifies
+the affected resource. Check for outstanding work or executor cleanup
+before retrying. Narrow a large batch if it cannot fit. Workflow renewal
+does not change the [host limits](../../docs/operations/daemon.md#configuration-and-startup).
+
 ## Review an allowance or replace the execution grant
 
 `workflow show ID` reports spending, active limits and approved totals.

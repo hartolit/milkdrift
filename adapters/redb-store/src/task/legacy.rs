@@ -31,7 +31,8 @@ pub(crate) fn inspect(read: &redb::ReadTransaction) -> Result<(u64, u64), Persis
         remaining = add(remaining, saved.reserved_bytes)?;
         stops = add(stops, u64::from(saved.reserved_receipts))?;
     }
-    if account.input_count != 0
+    if account.active.is_some()
+        || account.input_count != 0
         || history != account.history_bytes
         || remaining != account.reserved_bytes
         || stops != account.reserved_receipts
@@ -113,6 +114,7 @@ mod tests {
                     .ok_or_else(|| error::corruption("missing legacy task map"))?,
             )?,
             snapshot: WorkflowSnapshot {
+                load: None,
                 work_index: Some(serde_json::json!({"ready":["one-task"]})),
                 input_heads: Default::default(),
                 workflow: old.workflow,
@@ -151,7 +153,9 @@ mod tests {
     fn index(
         reader: &dyn WorkflowReader,
         snapshot: WorkflowSnapshot,
+        physical: u32,
     ) -> Result<milkdrift_persistence::WorkflowIndexUpgrade, PersistenceError> {
+        assert_eq!(physical, 20);
         let page = reader.workflow_tasks(&snapshot.workflow, snapshot.generation, None, 1)?;
         let task = page
             .items
@@ -184,6 +188,9 @@ mod tests {
         write
             .open_table(schema::METADATA)?
             .insert(schema::INTERNAL_DOCUMENT_FORMAT_VERSION_KEY, 22)?;
+        write
+            .open_table(schema::METADATA)?
+            .remove(schema::ACTIVE_WORKFLOW_CHECK_KEY)?;
         let workflow = WorkflowId::new("one")?;
         let snapshot = LegacyWorkflowSnapshot {
             workflow: workflow.clone(),

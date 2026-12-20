@@ -43,6 +43,7 @@ impl StoreClock for SystemStoreClock {
 /// happens at [`RedbStore::open_with_config`]. Artifact limits apply in addition to each
 /// run's workspace budget; receipt archival and audit eviction have separate lifecycles.
 pub struct RedbStoreConfig {
+    pub(crate) active_limits: milkdrift_persistence::WorkflowLoad,
     pub(crate) workflow_limits: milkdrift_persistence::WorkflowStorageLimits,
     pub(crate) root: PathBuf,
     pub(crate) max_artifact_bytes: u64,
@@ -76,6 +77,7 @@ impl RedbStoreConfig {
     #[must_use]
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
+            active_limits: milkdrift_persistence::WorkflowLoad::DEFAULT_LIMITS,
             workflow_limits: milkdrift_persistence::WorkflowStorageLimits::default(),
             root: root.into(),
             max_artifact_bytes: DEFAULT_MAX_ARTIFACT_BYTES,
@@ -96,6 +98,15 @@ impl RedbStoreConfig {
         limits: milkdrift_persistence::WorkflowStorageLimits,
     ) -> Self {
         self.workflow_limits = limits;
+        self
+    }
+
+    /// Bounds active work across all workflows in this store. Reducing a limit
+    /// on reopen preserves earlier obligations. Only increases beyond the
+    /// new ceiling refuse, so settlement and cleanup can make room again.
+    #[must_use]
+    pub fn with_active_limits(mut self, limits: milkdrift_persistence::WorkflowLoad) -> Self {
+        self.active_limits = limits;
         self
     }
 
@@ -162,6 +173,7 @@ impl RedbStoreConfig {
 /// final owner releases storage; the application must first drain workers that may still
 /// publish observations or artifacts.
 pub struct RedbStore {
+    pub(crate) active_limits: milkdrift_persistence::WorkflowLoad,
     pub(crate) workflow_limits: milkdrift_persistence::WorkflowStorageLimits,
     pub(crate) database: Database,
     pub(crate) root: PathBuf,

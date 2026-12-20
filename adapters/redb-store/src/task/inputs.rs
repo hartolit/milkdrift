@@ -4,12 +4,12 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 use super::{
-    Accounting, WorkflowSnapshot, add, bounds, read_receipt,
+    WorkflowSnapshot, add, bounds, read_receipt,
     scheduling::{Read, complete},
 };
 use crate::{
     error, json,
-    schema::{TASK_ACCOUNTING, TASK_INPUTS, TASK_RECEIPTS, TASK_WORKFLOWS},
+    schema::{TASK_INPUTS, TASK_RECEIPTS, TASK_WORKFLOWS},
 };
 use milkdrift_blueprint::{
     MAX_TASK_BATCH_ACTIONS, MAX_WORKFLOW_INPUTS, TaskInputValue, WorkflowId,
@@ -276,19 +276,16 @@ fn append(
     Ok(added)
 }
 
-pub(crate) fn validate_input_count(read: &ReadTransaction) -> Result<(), PersistenceError> {
-    let table = read.open_table(TASK_ACCOUNTING).map_err(error::redb)?;
-    let bytes = table
-        .get("global")
-        .map_err(error::redb)?
-        .ok_or_else(|| error::corruption("task accounting is missing"))?;
-    let accounting: Accounting = json::decode(bytes.value(), "task accounting")?;
+pub(super) fn validate_input_count(
+    read: &ReadTransaction,
+    expected: u64,
+) -> Result<(), PersistenceError> {
     if read
         .open_table(TASK_INPUTS)
         .map_err(error::redb)?
         .len()
         .map_err(error::redb)?
-        != accounting.input_count
+        != expected
     {
         return Err(error::corruption(
             "workflow input count differs from accounting",

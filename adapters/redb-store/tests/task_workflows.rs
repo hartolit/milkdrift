@@ -12,6 +12,8 @@ mod accounting;
 use accounting::{check_charges, failures};
 #[path = "task_workflows/actions.rs"]
 mod actions;
+#[path = "task_workflows/active.rs"]
+mod active;
 #[path = "task_workflows/decisions.rs"]
 mod decisions;
 #[path = "support/dispatch.rs"]
@@ -62,6 +64,7 @@ fn commit(
             generation.checked_sub(1)
         },
         snapshot: WorkflowSnapshot {
+            load: None,
             work_index: None,
             input_heads: Default::default(),
             task_bytes: 0,
@@ -436,7 +439,7 @@ fn old_schema_refusal_preserves_database_bytes_and_modification_time()
         Err(PersistenceError::UnsupportedVersion {
             document: "storage",
             found: 17,
-            supported: 36
+            supported: 37
         })
     ));
     assert_eq!(std::fs::read(&path)?, before);

@@ -401,6 +401,7 @@ fn seed_invocation(
         task_rows: [(task, row)].into(),
         expected_generation: None,
         snapshot: WorkflowSnapshot {
+            load: None,
             work_index: None,
             input_heads: Default::default(),
             task_bytes: 0,

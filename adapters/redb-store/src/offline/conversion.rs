@@ -41,6 +41,7 @@ impl LegacyCopy {
     /// existing destinations, failed writes and checksum or metadata failures.
     /// An interrupted destination is guarded and must not be used for execution.
     pub fn stage(config: &RedbStoreConfig, destination: &Path) -> Result<Self, PersistenceError> {
+        config.active_limits.validate_limits()?;
         paths::directory(&config.root)?;
         let root = fs::canonicalize(&config.root).map_err(error::io)?;
         refuse_inspection_clone(&root)?;
@@ -93,7 +94,9 @@ impl LegacyCopy {
     /// corrective lineages from 33. Through physical 33 the workflow account
     /// starts with the accepted limits. Physical 34 retains its prior approvals.
     /// Conversion counts open starts and indexes wake and release obligations
-    /// without granting a renewal or changing spending.
+    /// without granting a renewal or changing spending. The index reader
+    /// receives the source format so it can also verify physical 36's
+    /// pending fan-out before reserving space for active work.
     /// An index returned by either earlier projection must also match the rows.
     /// Once the copy reopens, `verify_workflow` must check each snapshot against
     /// the task rows, inputs and receipts the current runtime will read.
@@ -112,6 +115,7 @@ impl LegacyCopy {
         index: impl FnMut(
             &dyn WorkflowReader,
             WorkflowSnapshot,
+            u32,
         )
             -> Result<milkdrift_persistence::WorkflowIndexUpgrade, PersistenceError>,
         verify_workflow: impl FnMut(
@@ -167,7 +171,8 @@ impl LegacyCopy {
             | ConversionSource::WithOpenProofs
             | ConversionSource::WithLineageAccounts
             | ConversionSource::WithRenewals
-            | ConversionSource::WithWakes => {
+            | ConversionSource::WithWakes
+            | ConversionSource::WithFanout => {
                 crate::task::addressed::with_facts(source, copy.format)?
             }
         };

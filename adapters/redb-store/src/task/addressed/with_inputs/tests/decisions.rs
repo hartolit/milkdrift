@@ -64,6 +64,7 @@ fn source(root: &Path) -> TestResult<(WorkflowSnapshot, WorkflowCommandReceipt, 
     drop(store);
     let db = Database::open(root.join(DATABASE_FILENAME))?;
     previous_format(&db, 29)?;
+    original.load = None;
     original.document = json!({
         "schema_version":6,
         "limits":crate::task::conversion::tests::limits(),
@@ -111,6 +112,7 @@ fn physical_29_resume_requires_the_observed_decisions_and_keeps_the_earlier_rece
     let target = destination.join(DATABASE_FILENAME);
     let (original, receipt, settlements) = source(root.path())?;
     let mut upgraded = original.clone();
+    upgraded.load = Some(ENTERED);
     upgraded
         .document
         .as_object_mut()
@@ -135,7 +137,7 @@ fn physical_29_resume_requires_the_observed_decisions_and_keeps_the_earlier_rece
             operation,
             |_| Err(error::corruption("unexpected inline projection")),
             |_, _| Err(error::corruption("unexpected input cutover")),
-            |_, snapshot| {
+            |_, snapshot, _| {
                 assert_eq!(snapshot.document, original.document);
                 Ok(projected(&snapshot, original.work_index.clone()))
             },

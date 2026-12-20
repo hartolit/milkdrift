@@ -104,6 +104,9 @@ fn change(generation: u64, value: Value, key: Option<&str>) -> TestResult<Workfl
     let mut request = commit("brief", generation, key)?;
     request.snapshot.document = json!({"schema_version":6});
     request.snapshot.work_index = Some(work_index(generation));
+    request.snapshot.load = Some(super::active::occupied(u64::from(
+        (5..9).contains(&generation),
+    )));
     request.snapshot.activity.task_count = 1;
     if (5..9).contains(&generation) {
         let invocation = InvocationId::new("compare-1")?;

@@ -201,8 +201,8 @@ fn conversion(
     let inline = |snapshot| WorkflowRecord::project_legacy(snapshot).map_err(invalid_history);
     let addressed =
         |snapshot, rows| WorkflowRecord::project_addressed(snapshot, rows).map_err(invalid_history);
-    let index = |reader: &dyn WorkflowReader, snapshot: WorkflowSnapshot| {
-        WorkflowRecord::upgrade_work_index(reader, snapshot).map_err(invalid_history)
+    let index = |reader: &dyn WorkflowReader, snapshot: WorkflowSnapshot, physical: u32| {
+        WorkflowRecord::upgrade_work_index(reader, snapshot, physical).map_err(invalid_history)
     };
     let verify = |reader: &dyn WorkflowReader, snapshot: WorkflowSnapshot| {
         WorkflowRecord::verify_import(reader, snapshot).map_err(invalid_history)

@@ -135,6 +135,14 @@ pub(super) fn public_control(error: ControlError) -> PublicFailure {
 
 pub(super) fn public_persistence(error: PersistenceError) -> PublicFailure {
     match error {
+        // A different workflow can release space without changing the
+        // caller's generation. This refusal leaves no accepted command.
+        PersistenceError::Bounds { location, .. } if location.starts_with("workflow.active.") => {
+            let mut failure =
+                PublicFailure::new(ErrorCode::Overload, bounded(&error.to_string()), true);
+            failure.details.insert("limit".into(), location.into());
+            failure
+        }
         PersistenceError::NativePathContention => {
             PublicFailure::new(ErrorCode::Unavailable, "Project is in use", true)
         }

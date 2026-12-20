@@ -6,6 +6,7 @@
 
 mod fanout;
 mod historical;
+mod load;
 mod obligations;
 mod queue;
 
@@ -17,7 +18,7 @@ use super::{
 use crate::RuntimeError;
 use milkdrift_blueprint::MAX_LIVE_WORKFLOW_TASKS;
 use milkdrift_capability::InvocationId;
-use milkdrift_persistence::{PersistenceError, WorkflowActivity};
+use milkdrift_persistence::{PersistenceError, WorkflowActivity, WorkflowLoad};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -79,6 +80,9 @@ struct Work {
     busy: Option<queue::Contention>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reason_bytes: Option<u32>,
+    // Absent only when checking an earlier physical layout.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    charge: Option<load::TaskCharge>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -118,6 +122,13 @@ impl WorkIndex {
             .ok_or_else(inconsistent)
     }
 
+    fn settled_sources(&self, admissions: &BTreeMap<TaskId, ModelAdmission>) -> usize {
+        admissions
+            .iter()
+            .filter(|(id, entry)| entry.status.blocks_completion() && !self.live.contains_key(*id))
+            .count()
+    }
+
     // Reserve room for a response before the task can start. Publication
     // and settlement can then transfer that slot to a pending proposal.
     // Even a rejection with no automatic feedback keeps its slot until closed.
@@ -129,11 +140,7 @@ impl WorkIndex {
             location: "workflow.live",
             reason: format!("workflow exceeds the limit of {MAX_LIVE_WORKFLOW_TASKS} live tasks"),
         })?;
-        let settled_sources = admissions
-            .iter()
-            .filter(|(id, entry)| entry.status.blocks_completion() && !self.live.contains_key(*id))
-            .count();
-        if slot_count(settled_sources, live).is_none() {
+        if slot_count(self.settled_sources(admissions), live).is_none() {
             return Err(PersistenceError::Bounds {
                 location: "workflow.admissions",
                 reason: format!(
@@ -146,6 +153,9 @@ impl WorkIndex {
     }
 
     pub(super) fn read(snapshot: &WorkflowSnapshot) -> Result<Self, RuntimeError> {
+        if snapshot.load.is_none() {
+            return Err(inconsistent());
+        }
         let decision = snapshot
             .document
             .get("decision_generation")
@@ -173,7 +183,11 @@ impl WorkIndex {
         index.check_queue(snapshot)?;
         index.check_fanout(snapshot)?;
         if !(1..=snapshot.generation).contains(&decision)
-            || digest != index_digest(&index, &snapshot.workflow, decision)?
+            || index
+                .live
+                .values()
+                .any(|work| work.charge.is_some() != snapshot.load.is_some())
+            || digest != index_digest(&index, &snapshot.workflow, decision, snapshot.load)?
             || index.task_count()? != snapshot.activity.task_count
             || index.pending.is_empty() && snapshot.activity.assess
             || snapshot.activity.cancel && index.requested_stops(None).next().is_none()
@@ -264,6 +278,7 @@ impl WorkIndex {
             adjust_credit(&mut checked, old, current)?;
         }
         if checked.work_index != snapshot.work_index
+            || checked.load != snapshot.load
             || checked.activity != snapshot.activity
             || checked.reserved_bytes != snapshot.reserved_bytes
             || checked.reserved_receipts != snapshot.reserved_receipts
@@ -303,14 +318,24 @@ fn index_digest(
     index: &impl Serialize,
     id: &WorkflowId,
     decision: u64,
+    load: Option<WorkflowLoad>,
 ) -> Result<String, RuntimeError> {
-    Ok(blake3::hash(&serde_json::to_vec(&(id, decision, index))?).to_string())
+    let bytes = match load {
+        Some(active) => serde_json::to_vec(&(id, decision, index, active))?,
+        None => serde_json::to_vec(&(id, decision, index))?,
+    };
+    Ok(blake3::hash(&bytes).to_string())
 }
 
-fn encode(index: &impl Serialize, id: &WorkflowId, decision: u64) -> Result<Value, RuntimeError> {
+fn encode(
+    index: &impl Serialize,
+    id: &WorkflowId,
+    decision: u64,
+    load: Option<WorkflowLoad>,
+) -> Result<Value, RuntimeError> {
     Ok(serde_json::to_value((
         index,
-        index_digest(index, id, decision)?,
+        index_digest(index, id, decision, load)?,
     ))?)
 }
 
@@ -381,9 +406,11 @@ fn stage(
 pub(super) fn reconstruct(
     record: &WorkflowRecord,
     snapshot: &WorkflowSnapshot,
-) -> Result<Value, RuntimeError> {
+) -> Result<(Value, WorkflowLoad), RuntimeError> {
     let index = reconstructed(record, snapshot)?;
-    encode(&index, &record.id, record.decision_generation)
+    let load = index.load(record)?;
+    let value = encode(&index, &record.id, record.decision_generation, Some(load))?;
+    Ok((value, load))
 }
 
 // Task rows prove current predicates. Only the index records when a
@@ -445,9 +472,11 @@ fn build(record: &WorkflowRecord) -> Result<WorkIndex, RuntimeError> {
         } else {
             None
         };
+        let stage = stage(record, task, prior)?;
         let mut work = Work {
             root,
-            stage: stage(record, task, prior)?,
+            charge: Some(load::TaskCharge::for_task(task, &stage)?),
+            stage,
             ready_since: None,
             busy: None,
             reason_bytes: task
@@ -485,6 +514,11 @@ pub(super) fn rebind(
     previous_decision: u64,
 ) -> Result<(), RuntimeError> {
     let mut index = WorkIndex::at_decision(snapshot, previous_decision)?;
+    // Input replacement changes readiness but not the declared slots or
+    // capture allowances. Verify even the tasks outside this edit.
+    if snapshot.load != Some(index.load(record)?) {
+        return Err(inconsistent());
+    }
     let prior = scheduling_credit(snapshot)?
         .checked_add(index.cursor_credit()?)
         .ok_or_else(inconsistent)?;
@@ -498,6 +532,7 @@ pub(super) fn rebind(
         &index,
         &snapshot.workflow,
         record.decision_generation,
+        snapshot.load,
     )?);
     let current = scheduling_credit(snapshot)?
         .checked_add(index.cursor_credit()?)
@@ -568,12 +603,14 @@ pub(super) fn project(
         activity.task_count = index.task_count()?;
         activity.schedule |= prior.omitted != 0 && !record.held();
     }
-    if historical {
+    let load = if historical {
         index.previous_fields(record)?;
+        None
     } else {
         activity.wakes = Some(index.wakes(record, activity.active_starts)?);
-    }
-    let work_index = encode(&index, &record.id, record.decision_generation)?;
+        Some(index.load(record)?)
+    };
+    let work_index = encode(&index, &record.id, record.decision_generation, load)?;
     if !historical {
         let credit = capacity::scheduling::credit(&work_index, &activity)?;
         reserved_bytes = reserved_bytes
@@ -582,6 +619,7 @@ pub(super) fn project(
             .ok_or_else(inconsistent)?;
     }
     Ok(WorkflowSnapshot {
+        load,
         work_index: Some(work_index),
         input_heads: BTreeMap::new(),
         task_bytes: 0,
@@ -620,6 +658,7 @@ fn live_limit_includes_unselected_work_but_excludes_settled_rows()
             TaskId::new("unresolved")?,
             Work {
                 root: None,
+                charge: None,
                 reason_bytes: None,
                 ready_since: None,
                 busy: None,
@@ -654,6 +693,7 @@ fn publication_and_settlement_share_the_source_slot_until_a_decision_closes_it()
 
     let queued = Work {
         root: None,
+        charge: None,
         reason_bytes: None,
         ready_since: None,
         busy: None,
@@ -674,6 +714,7 @@ fn publication_and_settlement_share_the_source_slot_until_a_decision_closes_it()
                 source.clone(),
                 Work {
                     root: None,
+                    charge: None,
                     reason_bytes: None,
                     ready_since: None,
                     busy: None,

@@ -73,6 +73,7 @@ impl RedbStore {
         prepare_owned_directory(&temp_root, "artifact temporary directory")?;
 
         let store = Self {
+            active_limits: config.active_limits,
             workflow_limits: config.workflow_limits,
             database,
             root: config.root,
@@ -93,12 +94,20 @@ impl RedbStore {
         Ok(store)
     }
 
+    /// Store-wide limits charged before work is accepted. An existing
+    /// balance may exceed them if the operator lowered a limit at reopen.
+    #[must_use]
+    pub const fn active_limits(&self) -> milkdrift_persistence::WorkflowLoad {
+        self.active_limits
+    }
+
     pub(crate) const fn database(&self) -> &Database {
         &self.database
     }
 }
 
 pub(crate) fn validate_config(config: &RedbStoreConfig) -> Result<(), PersistenceError> {
+    config.active_limits.validate_limits()?;
     if config.workflow_limits.history_bytes == 0
         || config.workflow_limits.receipt_bytes == 0
         || config.workflow_limits.receipt_entries == 0

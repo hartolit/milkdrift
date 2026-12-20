@@ -1,5 +1,7 @@
 //! Loopback-only integration tests of ordinary tasks and retained independent serving.
 
+#[path = "control_plane/active_limits.rs"]
+mod active_limits;
 #[path = "control_plane/binary.rs"]
 mod binary;
 #[path = "control_plane/controller_upgrade.rs"]

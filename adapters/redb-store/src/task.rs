@@ -5,15 +5,15 @@ use milkdrift_persistence::{
     MAX_WORKFLOW_DOCUMENT_BYTES, MAX_WORKFLOW_REQUEST_BYTES, PersistenceError, SchedulingBudget,
     SchedulingRead, StoredTaskPage, TimestampMillis, WorkflowAdmissionSelection,
     WorkflowCommandReceipt, WorkflowCommit, WorkflowCommitOutcome, WorkflowDeadline,
-    WorkflowDependency, WorkflowPage, WorkflowReader, WorkflowSettlement, WorkflowSnapshot,
-    WorkflowStore, WorkflowWake, WorkflowWakeReason, WorkflowWakes,
+    WorkflowDependency, WorkflowLoad, WorkflowPage, WorkflowReader, WorkflowSettlement,
+    WorkflowSnapshot, WorkflowStore, WorkflowWake, WorkflowWakeReason, WorkflowWakes,
 };
 use redb::{ReadableTable, ReadableTableMetadata};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     RedbStore, error, json,
-    schema::{TASK_ACCOUNTING, TASK_HEADERS, TASK_RECEIPTS, TASK_WORKFLOWS},
+    schema::{METADATA, TASK_ACCOUNTING, TASK_HEADERS, TASK_RECEIPTS, TASK_WORKFLOWS},
 };
 
 /// A control action's reserved receipt cannot consume an unbounded request/result body.
@@ -27,6 +27,7 @@ pub(crate) const MAX_RECEIPT_KEY_BYTES: usize =
 const MAX_WORKFLOW_PAGE_BYTES: usize = 4 * 1024 * 1024;
 
 pub(crate) mod actions;
+mod active;
 pub(crate) mod addressed;
 mod capacity;
 pub(crate) mod conversion;
@@ -44,7 +45,7 @@ pub(crate) use wakes::validate_count as validate_wake_count;
 mod workspace;
 pub(crate) use capacity::validate_output_usage;
 pub(crate) use capacity::{begin_artifact, commit_artifact, release_artifact};
-pub(crate) use inputs::{import_inputs, read_inputs, validate_input_count, validate_input_row};
+pub(crate) use inputs::{import_inputs, read_inputs, validate_input_row};
 pub(crate) use proofs::managed_in_read;
 pub(crate) use rows::validate_fact_owner;
 pub(crate) use workspace::publish as check_published_usage;
@@ -57,6 +58,10 @@ struct Accounting {
     input_count: u64,
     #[serde(default, skip_serializing_if = "is_zero")]
     active_starts: u64,
+    // Missing only on pre-37 offline sources. Current stores must carry an
+    // explicit balance, including when there are no active workflows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    active: Option<WorkflowLoad>,
     history_bytes: u64,
     receipt_bytes: u64,
     receipt_entries: u64,
@@ -271,14 +276,7 @@ impl WorkflowStore for RedbStore {
 
     fn active_workflow_starts(&self) -> Result<u64, PersistenceError> {
         let read = self.database().begin_read().map_err(error::redb)?;
-        let table = read.open_table(TASK_ACCOUNTING).map_err(error::redb)?;
-        let a: Accounting = table
-            .get("global")
-            .map_err(error::redb)?
-            .map(|v| json::decode(v.value(), "task accounting"))
-            .transpose()?
-            .ok_or_else(|| error::corruption("task accounting is missing"))?;
-        Ok(a.active_starts)
+        Ok(read_accounting(&read)?.active_starts)
     }
 
     fn workflow_artifact_budget(
@@ -354,13 +352,7 @@ impl WorkflowStore for RedbStore {
         &self,
     ) -> Result<milkdrift_persistence::WorkflowStorageUsage, PersistenceError> {
         let read = self.database().begin_read().map_err(error::redb)?;
-        let table = read.open_table(TASK_ACCOUNTING).map_err(error::redb)?;
-        let a: Accounting = table
-            .get("global")
-            .map_err(error::redb)?
-            .map(|v| json::decode(v.value(), "task accounting"))
-            .transpose()?
-            .ok_or_else(|| error::corruption("task accounting is missing"))?;
+        let a = read_accounting(&read)?;
         let artifacts = read
             .open_table(crate::schema::ARTIFACT_ACCOUNTING)
             .map_err(error::redb)?;
@@ -371,6 +363,7 @@ impl WorkflowStore for RedbStore {
         let artifact: crate::artifact::ArtifactAccountingRecord =
             json::decode(a_bytes.value(), "artifact accounting")?;
         Ok(milkdrift_persistence::WorkflowStorageUsage {
+            active: a.active_load()?,
             history_bytes: a.history_bytes,
             receipt_bytes: a.receipt_bytes,
             receipt_entries: a.receipt_entries,
@@ -496,6 +489,7 @@ impl WorkflowStore for RedbStore {
             return Ok(WorkflowCommitOutcome::Replay(receipt));
         }
         require_work_index(&commit.snapshot)?;
+        active::projection(&commit.snapshot)?;
         validate(&commit)?;
         crate::clock::require_clock_in_transaction(&write, self.clock.now()?)?;
         let mut workflows = write.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
@@ -528,6 +522,11 @@ impl WorkflowStore for RedbStore {
         {
             return Err(PersistenceError::InvalidDocument(
                 "workflow work index cannot be removed".into(),
+            ));
+        }
+        if commit.snapshot.load.is_none() && old.as_ref().is_some_and(|s| s.load.is_some()) {
+            return Err(PersistenceError::InvalidDocument(
+                "active workflow load cannot be removed".into(),
             ));
         }
         let owner_bytes = actions::claim(
@@ -598,6 +597,8 @@ impl WorkflowStore for RedbStore {
             .map(|value| json::decode(value.value(), "task accounting"))
             .transpose()?
             .ok_or_else(|| error::corruption("task accounting is missing"))?;
+        let old_load =
+            accounting.verified_load(&write.open_table(METADATA).map_err(error::redb)?)?;
         if accounting.receipt_entries != receipts.len().map_err(error::redb)? {
             return Err(error::corruption(
                 "task receipt count differs from accounting",
@@ -626,6 +627,14 @@ impl WorkflowStore for RedbStore {
         accounting.history_bytes = proof_changes.charge(accounting.history_bytes)?;
         accounting.history_bytes =
             pending.save(&write, accounting.history_bytes, &commit.snapshot)?;
+        accounting.replace_load(
+            old.as_ref()
+                .map(|prior| active::contribution(prior, previous_releases as u64))
+                .transpose()?
+                .unwrap_or_default(),
+            active::contribution(&commit.snapshot, pending.len() as u64)?,
+            self.active_limits,
+        )?;
         wakes::apply(
             &write,
             old.as_ref(),
@@ -683,6 +692,9 @@ impl WorkflowStore for RedbStore {
                 .map_err(error::redb)?;
         }
         let accounting_bytes = json::encode(&accounting, "task accounting")?;
+        if accounting.active_load()? != old_load {
+            accounting.write_load_check(&write)?;
+        }
         accounting_table
             .insert("global", accounting_bytes.as_slice())
             .map_err(error::redb)?;
@@ -744,6 +756,7 @@ fn require_work_index(snapshot: &WorkflowSnapshot) -> Result<(), PersistenceErro
 fn current_snapshot(bytes: &[u8]) -> Result<WorkflowSnapshot, PersistenceError> {
     let snapshot = json::decode(bytes, "task workflow")?;
     require_work_index(&snapshot).map_err(|_| error::corruption("missing workflow work index"))?;
+    active::projection(&snapshot).map_err(|_| error::corruption("invalid active workflow load"))?;
     proofs::active(&snapshot).map_err(|_| error::corruption("invalid active workflow proofs"))?;
     Ok(snapshot)
 }
@@ -930,18 +943,73 @@ fn read_receipt(key: &str, bytes: &[u8]) -> Result<WorkflowCommandReceipt, Persi
     Ok(receipt)
 }
 
-pub(crate) fn validate_accounting_row(key: &str, bytes: &[u8]) -> Result<(), PersistenceError> {
+fn read_accounting(read: &redb::ReadTransaction) -> Result<Accounting, PersistenceError> {
+    let table = read.open_table(TASK_ACCOUNTING).map_err(error::redb)?;
+    let bytes = table
+        .get("global")
+        .map_err(error::redb)?
+        .ok_or_else(|| error::corruption("task accounting is missing"))?;
+    let totals: Accounting = json::decode(bytes.value(), "task accounting")?;
+    totals.verified_load(&read.open_table(METADATA).map_err(error::redb)?)?;
+    Ok(totals)
+}
+
+pub(crate) fn validate_accounting_row(
+    read: &redb::ReadTransaction,
+    key: &str,
+    bytes: &[u8],
+) -> Result<(), PersistenceError> {
     if key != "global" {
         return Err(error::corruption("unknown task accounting identity"));
     }
-    let _: Accounting = json::decode(bytes, "task accounting")?;
+    let totals: Accounting = json::decode(bytes, "task accounting")?;
+    totals
+        .verified_load(&read.open_table(METADATA).map_err(error::redb)?)
+        .map(drop)
+}
+
+pub(crate) fn validate_accounting(
+    read: &redb::ReadTransaction,
+    physical: u64,
+) -> Result<(), PersistenceError> {
+    let tasks = read.open_table(TASK_ACCOUNTING).map_err(error::redb)?;
+    if tasks.len().map_err(error::redb)? != 1 {
+        return Err(error::corruption(
+            "task accounting must contain only the global balance",
+        ));
+    }
+    let bytes = tasks
+        .get("global")
+        .map_err(error::redb)?
+        .ok_or_else(|| error::corruption("task accounting missing"))?;
+    let totals: Accounting = json::decode(bytes.value(), "task accounting")?;
+    let metadata = read.open_table(METADATA).map_err(error::redb)?;
+    if physical >= 37 {
+        totals.verified_load(&metadata)?;
+    } else if metadata
+        .get(crate::schema::ACTIVE_WORKFLOW_CHECK_KEY)
+        .map_err(error::redb)?
+        .is_some()
+    {
+        return Err(error::corruption(
+            "unexpected historical active workflow check",
+        ));
+    }
+    if physical >= 26 {
+        inputs::validate_input_count(read, totals.input_count)?;
+    }
     Ok(())
 }
 
 pub(crate) fn initialize_accounting(
     write: &redb::WriteTransaction,
 ) -> Result<(), PersistenceError> {
-    let bytes = json::encode(&Accounting::default(), "task accounting")?;
+    let totals = Accounting {
+        active: Some(WorkflowLoad::default()),
+        ..Accounting::default()
+    };
+    totals.write_load_check(write)?;
+    let bytes = json::encode(&totals, "task accounting")?;
     write
         .open_table(TASK_ACCOUNTING)
         .map_err(error::redb)?
