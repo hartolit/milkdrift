@@ -1,16 +1,18 @@
 # 02 · Addressed storage and conversion
 
 **In progress.** [02](02-storage.md) still gates 03. Continue using the
-[orchestrator instructions](orchestrator.md). Tested through `2217585c`. On Windows,
-373 focused package tests and doctests, 94 daemon cases, both ordinary
-[two-daemon cases](../../verification-evidence.md#retained-peer-and-controller-tasks),
-30 repository contracts, the connected CLI and 41 connected browser cases passed.
+[orchestrator instructions](orchestrator.md). Tested through `d5281ae2` on Windows.
+[Open attempts and readiness](../../verification-evidence.md#open-attempts-and-readiness)
+passed 379 package tests and doctests, the connected CLI and all 41 connected
+browser cases. Chrome [reconnected during a restart](../../verification-evidence.md#restart-with-a-connected-observer)
+and a follow-up used the saved answer. At 513 admissions one waiting task
+kept a single 2 MiB output reservation.
 
-Physical 27 separates [immutable task records](../../verification-evidence.md#immutable-task-records)
-from live state. One waiting task kept a single 2 MiB output reservation through
-513 admissions. Eight disposable copies from physical 20, 25 and 26 passed checks
-across 114 workflows and 479 receipts. No live store was migrated. Keep the old binary
-with its stopped source.
+Physical 28 adds the work index to the [immutable task records](../../verification-evidence.md#immutable-task-records)
+from physical 27. [Resumable conversion and activation](../../verification-evidence.md#resumable-conversion-and-activation)
+passed 152 storage cases, 97 daemon cases, both ordinary two-daemon cases and
+30 repository contracts. The CLI activated a disposable 27 copy and fenced
+the original. No live owner was converted.
 
 Control 3.9 [checks retained requests](../../verification-evidence.md#exact-receipt-lookup)
 without executing a miss. [Input history](../../verification-evidence.md#supplied-input-history)
@@ -34,11 +36,13 @@ read one task before preparation, on return and during reconciliation.
 [File ownership checks](../../verification-evidence.md#file-ownership-during-staging)
 refuse a second hard link to a guarded database, artifact or staged file.
 
-A task read still assembles its history. New, larger and mixed edits, scheduling,
-final entry, report writes and startup recovery still read the complete task set.
-Next, index open attempts and readiness in the same guarded commit so scheduling
-and clock accounting can select live work directly. Finish dependency, pending
-admission, claim, pin and expiry indexes and separate workflow decisions.
-Verify bounded reads, resumable conversion, replay, host and peer dependencies
-and exclusive activation before advancing.
+A selected task still brings its history. Scheduling and worker transitions
+now read open attempts and selected tasks, including direct producers and
+a bounded planner page when needed. The index is still part of the workflow
+envelope. New, larger and mixed edits and startup recovery still read the
+complete task set. Next narrow singleton controls and retain outstanding
+cleanup across restart. A settled dispatch can still own a native claim
+after a failed release. Separate workflow decisions, claims, pins and expiry.
+Check dependency and admission indexes, bounded reads, replay, host and peer
+dependencies and growth before advancing.
 The full gate remains assigned to [10](10-acceptance.md).
