@@ -842,6 +842,45 @@ warnings remained in managed Linux. These checks cover spending approval only.
 They do not establish prospective grant changes, idle scheduling or expiry.
 Raw output is under `target/revival-03/`.
 
+### Growing past the initial allowance
+
+The Windows release run at `b6553f40` used the same paused workflow
+through two approvals of 2,048 additional admissions. It tried one
+addition beyond each approved total of 4,096, 6,144 and 8,192. All three
+failed without changing the generation or leaving a receipt. The original
+creation and both approvals replayed exactly after restart. A changed
+title or reason conflicted. Each observation walked every public page and
+confirmed one waiting task and one 2,097,152-byte output reservation.
+
+Times are median microseconds across eleven loopback requests of each
+kind. The last column is one process restart including the readiness poll.
+
+| Admitted | Input edit | Waiting task | First page | Pages | Restart to ready |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1,876 | 1,005 | 1,592 | 1 | 510,495 |
+| 33 | 2,361 | 1,028 | 3,076 | 1 | 513,103 |
+| 257 | 2,031 | 1,078 | 3,655 | 6 | 510,480 |
+| 481 | 2,038 | 1,133 | 3,755 | 10 | 512,980 |
+| 513 | 2,140 | 1,133 | 3,420 | 11 | 513,880 |
+| 4,096 | 2,210 | 1,023 | 2,951 | 82 | 516,215 |
+| 8,192 | 2,449 | 1,174 | 3,269 | 164 | 523,893 |
+
+The work index grew from 318 to 321 bytes and the workflow document
+from 1,897 to 1,902 bytes. Retained task rows reached 10,419,493 bytes.
+The 593 receipts took 15,620,136 bytes. The raw repetitions are under
+`target/revival-03/growth34/baseline.json`. This workload withdrew the
+added tasks before start. It measures neither physical writes nor
+scheduling delay under load.
+
+The targeted runtime and redb suites passed 146 and 198 cases. A revoked
+redispatch previously left cleanup until restart. The regression observed
+no release on the next scheduling turn before repair and one afterward.
+The tests also cover the live proposal and pending release limits,
+refusal at capacity and cleanup after reopening. Workspace compilation,
+formatting, targeted strict Clippy and 30 repository contracts passed.
+Public API review found the shared persistence row limit in both feature
+sets and no other change since the renewal checks.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.
