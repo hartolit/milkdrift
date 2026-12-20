@@ -815,6 +815,33 @@ grew from 13 to 89. These timings describe this fixture on this machine.
 They do not measure scheduling under contention or physical write volume.
 Raw observations are in `target/revival-02/indexes/budget-growth/baseline.json`.
 
+### Independent workflow renewal
+
+The Windows checks at `4536f39f` covered protocol 3.10, workflow document
+7 and physical 34. Four stopped physical 33 fixtures contained 39 workflows
+and 166 receipts. Checking their copies left the source hashes and timestamps
+unchanged. Conversion tests interrupted the copy, resumed it and rejected
+changed headers. No live owner was migrated.
+
+In Chrome an independent reviewer opened a paused workflow on the controlled
+fixture. Approval stayed disabled with an empty request and with eight task
+admissions but no reason. The receipt showed 256 plus eight approved, one
+spent and 263 remaining. The pause survived a daemon restart. The reviewer
+had no edit or resume controls. The CLI and control-plane tests also exercised
+replay and a change of grant. The browser suite caught a missing pause
+question and a delayed response that could close the selected inspector.
+All 42 Chromium cases passed on a new fixture after repair. The web checks
+included 116 unit tests, type checking, lint and a production build.
+
+The combined package run passed 545 tests and doctests. After the permission
+changes the affected packages passed 250 cases, the daemon passed 101 with
+manual peer longevity excluded, the connected fixture passed ten and repository
+contracts passed 30. Formatting, workspace compilation, targeted strict Clippy,
+rustdoc and public API inspection covered the changed interfaces. Five Windows
+warnings remained in managed Linux. These checks cover spending approval only.
+They do not establish prospective grant changes, idle scheduling or expiry.
+Raw output is under `target/revival-03/`.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.
