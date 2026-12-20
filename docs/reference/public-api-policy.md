@@ -100,6 +100,11 @@ Storage reopens the temporary generation under the inspection guard. Runtime che
 reassembled workflow against its original starts, observations, charges and model decisions.
 A refusal on any page prevents returning a successful count.
 
+Administrative clients should use `MAX_INTEGRITY_SCAN_CURSOR_KEY_BYTES` for the
+opaque position in `IntegrityScanCursor`. The bound increased from 512 to 1,062
+bytes so a scan can advance past a receipt with two full-width identities. The
+cursor encoding and the public workflow admission limits are unchanged.
+
 Use `ControlClient::verify_workflow_receipt` with `WorkflowReceiptQuery` and the original JSON
 to compare a retained request. Decoding it into today's authoring types first could add
 defaults and turn a match into a conflict.

@@ -1,7 +1,8 @@
 use super::*;
 use milkdrift_persistence::{
-    ClockWatermarkStore, PageSize, StorageFailureClass, TimestampMillis, WorkflowCommandAcceptance,
-    WorkflowCommit, WorkflowCommitOutcome, WorkflowReader, WorkflowSnapshot, WorkflowStore,
+    ClockWatermarkStore, IntegrityScanCursor, IntegrityScanFamily, PageSize, StorageFailureClass,
+    TimestampMillis, WorkflowCommandAcceptance, WorkflowCommit, WorkflowCommitOutcome,
+    WorkflowReader, WorkflowSnapshot, WorkflowStore,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -64,6 +65,201 @@ fn seed(root: &Path) -> Result<WorkflowCommit, Box<dyn std::error::Error>> {
     second.snapshot.generation = 2;
     store.commit_workflow(second)?;
     Ok(first)
+}
+
+fn seed_maximum_receipts(root: &Path) -> Result<[WorkflowCommit; 2], Box<dyn std::error::Error>> {
+    let store = RedbStore::open(root)?;
+    // Both components occupy 512 UTF-8 bytes. Only the last byte distinguishes the keys.
+    let actor = "é".repeat(256);
+    let prefix = "x".repeat(511);
+    let mut first = receipt(&format!("{prefix}a"), b"original")?;
+    let mut second = receipt(&format!("{prefix}b"), b"replacement")?;
+    second.expected_generation = Some(1);
+    second.snapshot.generation = 2;
+    for request in [&mut first, &mut second] {
+        request.snapshot.owner_actor.clone_from(&actor);
+        request
+            .command
+            .as_mut()
+            .ok_or("command")?
+            .actor
+            .clone_from(&actor);
+        assert!(matches!(
+            store.commit_workflow(request.clone())?,
+            WorkflowCommitOutcome::Applied(Some(_))
+        ));
+    }
+    Ok([first, second])
+}
+
+#[test]
+fn inspection_resumes_after_a_maximum_receipt_and_preserves_exact_replay() -> TestResult {
+    let parent = super::private_test_directory()?;
+    let root = parent.path().join("source");
+    let requests = seed_maximum_receipts(&root)?;
+    let before = fs::read(root.join(DATABASE_FILENAME))?;
+    let offline = OfflineStore::open(&root, parent.path())?;
+    let mut cursor = None;
+    for request in &requests {
+        let expected = request.command.as_ref().ok_or("command")?;
+        let page = offline.inspect(
+            InspectionFamily::Receipts,
+            PageSize::new(1)?,
+            cursor.as_deref(),
+            false,
+        )?;
+        assert!(matches!(
+            page.records.as_slice(),
+            [InspectionRecord::Receipt { actor, command, generation, .. }]
+                if *actor == expected.actor && *command == expected.key && *generation == request.snapshot.generation
+        ));
+        cursor = page.next;
+    }
+    assert!(cursor.is_none());
+    drop(offline);
+    assert_eq!(before, fs::read(root.join(DATABASE_FILENAME))?);
+
+    let store = RedbStore::open(&root)?;
+    let usage = store.workflow_storage_usage()?;
+    let [mut first, second] = requests;
+    let saved = first.command.as_mut().ok_or("command")?;
+    let retained = store
+        .workflow_receipt(&saved.actor, &saved.key)?
+        .ok_or("missing receipt")?;
+    assert_eq!(retained.acceptance, *saved);
+    assert_eq!(retained.generation, 1);
+    assert_eq!(
+        store.commit_workflow(first.clone())?,
+        WorkflowCommitOutcome::Replay(retained)
+    );
+    first.command.as_mut().ok_or("command")?.canonical_request =
+        second.command.ok_or("command")?.canonical_request;
+    assert!(matches!(
+        store.commit_workflow(first),
+        Err(PersistenceError::WorkflowIdempotencyConflict { .. })
+    ));
+    assert_eq!(usage, store.workflow_storage_usage()?);
+    Ok(())
+}
+
+#[test]
+fn integrity_resumes_after_each_maximum_receipt() -> TestResult {
+    let parent = super::private_test_directory()?;
+    let root = parent.path().join("source");
+    let requests = seed_maximum_receipts(&root)?;
+    let offline = OfflineStore::open(&root, parent.path())?;
+    let mut cursor = None;
+    let mut documents = 0;
+    let mut receipts = requests.iter();
+    for _ in 0..32 {
+        let page = offline.scan_integrity(IntegrityScanRequest {
+            limit: PageSize::new(1)?,
+            verify_artifact_content: true,
+            cursor,
+        })?;
+        assert_eq!(page.documents_checked, 1);
+        assert!(page.failures.is_empty(), "{:?}", page.failures);
+        documents += page.documents_checked;
+        cursor = page.next_cursor;
+        let Some(next) = &cursor else { break };
+        if next.after_key().len() == 1062 {
+            let expected = receipts
+                .next()
+                .ok_or("duplicate receipt")?
+                .command
+                .as_ref()
+                .ok_or("command")?;
+            let key = format!("512:{}{}", expected.actor, expected.key);
+            assert_eq!(next.family(), IntegrityScanFamily::Indexes);
+            assert_eq!(next.after_key().get(34..), Some(key.as_bytes()));
+            assert!(matches!(
+                offline.scan_integrity(IntegrityScanRequest {
+                    limit: PageSize::new(1)?,
+                    verify_artifact_content: false,
+                    cursor: Some(next.clone()),
+                }),
+                Err(PersistenceError::InvalidCursor(_))
+            ));
+            let mut oversized = next.after_key().to_vec();
+            oversized.push(b'x');
+            assert!(matches!(
+                IntegrityScanCursor::new(next.family(), oversized, true),
+                Err(PersistenceError::InvalidCursor(_))
+            ));
+        }
+    }
+    assert!(cursor.is_none(), "integrity did not finish");
+    assert!(receipts.next().is_none(), "skipped a maximum receipt");
+    assert_eq!(backup::verify_readers(&offline)?, (documents, 0, 0));
+    Ok(())
+}
+
+#[test]
+fn inspection_bounds_physical_keys_and_continuations_by_family() -> TestResult {
+    let parent = super::private_test_directory()?;
+    let root = parent.path().join("source");
+    let store = RedbStore::open(&root)?;
+    let write = store.database.begin_write()?;
+    // Name real rows so the cursor cannot fail merely because its key is missing.
+    let oversized = [
+        (
+            InspectionFamily::Receipts,
+            crate::schema::TASK_RECEIPTS,
+            "r".repeat(1029),
+        ),
+        (
+            InspectionFamily::Artifacts,
+            crate::schema::ARTIFACT_METADATA,
+            "a".repeat(513),
+        ),
+    ];
+    for (_, table, key) in &oversized {
+        write
+            .open_table(*table)?
+            .insert(key.as_str(), b"broken".as_slice())?;
+    }
+    for key in ["a".repeat(512), "b".repeat(512)] {
+        write
+            .open_table(crate::schema::MANAGED_INSTALLATIONS)?
+            .insert(key.as_str(), b"broken".as_slice())?;
+    }
+    write.commit()?;
+    drop(store);
+    let offline = OfflineStore::open(&root, parent.path())?;
+    let limit = PageSize::new(1)?;
+    for (family, _, key) in oversized {
+        assert!(matches!(
+            offline.inspect(family, limit, None, false),
+            Err(PersistenceError::Bounds {
+                location: "offline_record_key",
+                ..
+            })
+        ));
+        let cursor = serde_json::json!({
+            "source": offline.database_digest(), "family": family,
+            "hash_artifacts": false, "after": key.as_bytes()
+        })
+        .to_string();
+        assert!(matches!(
+            offline.inspect(family, limit, Some(&cursor), false),
+            Err(PersistenceError::InvalidCursor(_))
+        ));
+    }
+    let page = offline.inspect(InspectionFamily::Managed, limit, None, false)?;
+    assert!(matches!(
+        page.records.as_slice(),
+        [InspectionRecord::Failure { .. }]
+    ));
+    let next = page
+        .next
+        .ok_or("missing continuation past damaged record")?;
+    let last = offline.inspect(InspectionFamily::Managed, limit, Some(&next), false)?;
+    assert!(matches!(
+        last.records.as_slice(),
+        [InspectionRecord::Failure { .. }]
+    ));
+    assert!(last.next.is_none());
+    Ok(())
 }
 
 #[test]
@@ -164,6 +360,29 @@ fn inspection_preserves_bytes_clock_retention_and_refuses_live_writer() -> TestR
     let page = offline.inspect(InspectionFamily::Receipts, PageSize::new(1)?, None, false)?;
     assert_eq!(page.records.len(), 1);
     assert!(!serde_json::to_string(&page)?.contains("never-export-this"));
+    let cursor = page.next.as_deref().ok_or("missing receipt cursor")?;
+    for (field, value) in [
+        ("source", serde_json::json!("another source")),
+        ("hash_artifacts", serde_json::json!(true)),
+        ("after", serde_json::json!([])),
+        ("after", serde_json::json!([255])),
+        ("after", serde_json::json!(b"16:operator:offlinemissing")),
+    ] {
+        let mut damaged: serde_json::Value = serde_json::from_str(cursor)?;
+        *damaged.get_mut(field).ok_or("missing cursor field")? = value;
+        assert!(
+            matches!(
+                offline.inspect(
+                    InspectionFamily::Receipts,
+                    PageSize::new(1)?,
+                    Some(&damaged.to_string()),
+                    false
+                ),
+                Err(PersistenceError::InvalidCursor(_))
+            ),
+            "accepted damaged {field}"
+        );
+    }
     assert!(
         offline
             .inspect(

@@ -1,6 +1,31 @@
 use super::*;
 
 #[test]
+fn receipt_index_cursor_fits_both_command_identities_with_its_anchor()
+-> Result<(), PersistenceError> {
+    let actor = "ø".repeat(256);
+    let command = "界".repeat(170) + "ab";
+    let key = format!("{}:{actor}{command}", actor.len());
+    assert_eq!(key.len(), 1_028);
+    let anchor = [19; 32];
+    let prior = make_integrity_cursor(IntegrityScanFamily::Tasks, b"workflow", true, anchor)?;
+    let cursor = make_index_cursor(0, key.as_bytes(), true, Some(&prior))?;
+    assert_eq!(cursor.after_key().len(), 1_062);
+    assert_eq!(cursor.family(), IntegrityScanFamily::Indexes);
+    assert_eq!(integrity_cursor_anchor(Some(&cursor))?, anchor);
+    assert!(cursor.verify_artifact_content());
+    assert_eq!(
+        index_cursor_position(Some(&cursor))?,
+        (0, Some(key.as_bytes()))
+    );
+    assert!(matches!(
+        make_index_cursor(0, format!("{key}a").as_bytes(), true, Some(&prior)),
+        Err(PersistenceError::InvalidCursor(_))
+    ));
+    Ok(())
+}
+
+#[test]
 fn cursor_headers_require_complete_payloads() -> Result<(), PersistenceError> {
     let anchor = [7; 32];
     let cursor = make_integrity_cursor(IntegrityScanFamily::Indexes, b"key", false, anchor)?;

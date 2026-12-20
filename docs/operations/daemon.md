@@ -113,6 +113,11 @@ integrity checks and manifest-backed backup read the current storage owner. They
 work or reconstruct removed graph projections. Use `storage-admin --help` for exact subcommands;
 record families include workflows, receipts, peers, peer tombstones, artifacts and managed state.
 
+For `records` and `scan`, pass the entire returned `next` string as `--after` until
+`next` is null. Keep the same stopped source, record family and artifact hashing
+choice. A receipt position includes the actor and command key. A truncated position
+can lose the final distinguishing bytes. Use the same binary for the whole scan.
+
 For a stopped physical 19 or 20 task store with internal format 22, or physical 25
 with internal format 25, use a private scratch directory outside the
 data root with space for the complete store, the new task rows and an additional database

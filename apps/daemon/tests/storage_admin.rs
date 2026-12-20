@@ -1,12 +1,18 @@
 //! Actual executable composition: no configuration/credentials/host are required offline.
+use milkdrift_blueprint::WorkflowId;
+use milkdrift_persistence::{
+    TimestampMillis, WorkflowCommandAcceptance, WorkflowCommit, WorkflowCommitOutcome,
+    WorkflowSnapshot, WorkflowStore,
+};
 use milkdrift_redb_store::RedbStore;
+use serde_json::{Value, json};
 use std::{
     fs,
     path::Path,
     process::{Command, Output},
 };
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn admin(root: &Path, scratch: &Path, args: &[&str]) -> std::io::Result<Output> {
     Command::new(env!("CARGO_BIN_EXE_milkdrift-daemon"))
@@ -17,6 +23,150 @@ fn admin(root: &Path, scratch: &Path, args: &[&str]) -> std::io::Result<Output> 
         .arg(scratch)
         .args(args)
         .output()
+}
+
+fn report(root: &Path, scratch: &Path, args: &[&str]) -> TestResult<Value> {
+    let output = admin(root, scratch, args)?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut envelope: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(envelope.get("kind"), Some(&json!("inspection_report")));
+    assert_eq!(envelope.get("execution_authorized"), Some(&json!(false)));
+    Ok(envelope.get_mut("report").ok_or("missing report")?.take())
+}
+
+fn seed_maximum_receipts(root: &Path) -> TestResult<(String, [String; 2])> {
+    // The storage contract permits wider identities than authenticated daemon requests.
+    // The final byte distinguishes the commands even with a common 1,027-byte key prefix.
+    let actor = "α".repeat(256);
+    let keys = ["β", "γ"].map(|suffix| format!("{}{suffix}", "β".repeat(255)));
+    let writer = RedbStore::open(root)?;
+    for (generation, key) in [1, 2].into_iter().zip(&keys) {
+        let outcome = writer.commit_workflow(WorkflowCommit {
+            expected_generation: (generation == 2).then_some(1),
+            input_bindings: Vec::new(),
+            task_rows: Default::default(),
+            snapshot: WorkflowSnapshot {
+                workflow: WorkflowId::new("receipt-pages")?,
+                generation,
+                title: "Offline receipt inspection".into(),
+                description: String::new(),
+                owner_actor: actor.clone(),
+                updated_at: TimestampMillis::new(generation),
+                document: json!({"generation": generation}),
+                input_heads: Default::default(),
+                task_bytes: 0,
+                entered_invocations: Vec::new(),
+                managed_executions: Vec::new(),
+                activity: Default::default(),
+                unentered_output_bytes: 0,
+                open_outputs: Default::default(),
+                reserved_bytes: 0,
+                reserved_receipts: 0,
+            },
+            command: Some(WorkflowCommandAcceptance {
+                actor: actor.clone(),
+                key: key.clone(),
+                reserved_action: None,
+                canonical_request: serde_json::to_vec(&json!({"command": key}))?,
+                result: json!({"generation": generation}),
+            }),
+        })?;
+        assert!(matches!(outcome, WorkflowCommitOutcome::Applied(Some(_))));
+    }
+    Ok((actor, keys))
+}
+
+#[test]
+fn receipt_records_resume_after_a_maximum_key() -> TestResult {
+    let parent = milkdrift_redb_store::testing::private_offline_directory()?;
+    let root = parent.path().join("source");
+    let (actor, [first, second]) = seed_maximum_receipts(&root)?;
+    let mut args = vec!["records", "--family", "receipts", "--limit", "1"];
+    let page = report(&root, parent.path(), &args)?;
+    let cursor = page
+        .pointer("/data/next")
+        .and_then(Value::as_str)
+        .ok_or("missing receipt cursor")?;
+    assert!(cursor.len() <= 8192);
+    args.extend(["--after", cursor]);
+    let last = report(&root, parent.path(), &args)?;
+    assert_eq!(last.pointer("/data/next"), Some(&Value::Null));
+    for (page, key, generation) in [(&page, first, 1), (&last, second, 2)] {
+        let records = page
+            .pointer("/data/records")
+            .and_then(Value::as_array)
+            .ok_or("missing receipt records")?;
+        let [receipt] = records.as_slice() else {
+            return Err("expected one receipt per page".into());
+        };
+        assert_eq!(receipt.get("type"), Some(&json!("receipt")));
+        assert_eq!(receipt.get("actor"), Some(&json!(actor)));
+        assert_eq!(receipt.get("command"), Some(&json!(key)));
+        assert_eq!(receipt.get("generation"), Some(&json!(generation)));
+    }
+    Ok(())
+}
+
+#[test]
+fn scan_and_guarded_backup_cover_maximum_receipt_keys() -> TestResult {
+    let parent = milkdrift_redb_store::testing::private_offline_directory()?;
+    let root = parent.path().join("source");
+    seed_maximum_receipts(&root)?;
+    let before = fs::read(root.join("milkdrift.redb"))?;
+    // One workflow and its first receipt fill the page, leaving the second receipt to resume.
+    let first = report(
+        &root,
+        parent.path(),
+        &["scan", "--limit", "2", "--hash-artifacts"],
+    )?;
+    assert_eq!(first.pointer("/data/documents_checked"), Some(&json!(2)));
+    let cursor = first
+        .pointer("/data/next")
+        .and_then(Value::as_str)
+        .ok_or("missing scan cursor")?;
+    assert!(cursor.len() <= 8192);
+    let wrong_mode = admin(&root, parent.path(), &["scan", "--after", cursor])?;
+    assert!(!wrong_mode.status.success());
+    assert!(String::from_utf8_lossy(&wrong_mode.stderr).contains("hash mode"));
+    let last = report(
+        &root,
+        parent.path(),
+        &["scan", "--hash-artifacts", "--after", cursor],
+    )?;
+    assert_eq!(last.pointer("/data/next"), Some(&Value::Null));
+    for page in [&first, &last] {
+        assert_eq!(page.pointer("/data/failures"), Some(&json!([])));
+    }
+    let remaining = last
+        .pointer("/data/documents_checked")
+        .and_then(Value::as_u64)
+        .ok_or("missing scan count")?;
+    assert!(
+        remaining >= 2,
+        "second receipt and accounting row must be checked"
+    );
+
+    let backup = parent.path().join("backup");
+    let copy = report(
+        &root,
+        parent.path(),
+        &["backup", "--destination", backup.to_str().ok_or("path")?],
+    )?;
+    let verified = report(&backup, parent.path(), &["verify-backup"])?;
+    assert_eq!(copy.get("data"), Some(&verified));
+    assert_eq!(verified.get("copy_complete"), Some(&json!(true)));
+    assert_eq!(
+        verified.get("documents_checked"),
+        Some(&json!(2 + remaining))
+    );
+    assert_eq!(verified.get("integrity_failures"), Some(&json!(0)));
+    assert!(RedbStore::open(&backup).is_err());
+    assert_eq!(before, fs::read(root.join("milkdrift.redb"))?);
+    Ok(())
 }
 
 #[test]
@@ -30,30 +180,11 @@ fn maintenance_binary_inspects_backs_up_restores_and_refuses_existing_destinatio
     for args in [
         vec!["overview"],
         vec!["records", "--family", "workflows", "--limit", "1"],
-        vec!["records", "--family", "workflows", "--limit", "1"],
         vec!["records", "--family", "receipts"],
         vec!["records", "--family", "peer-tombstones"],
         vec!["scan", "--hash-artifacts"],
     ] {
-        let output = admin(&root, parent.path(), &args)?;
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let report: serde_json::Value = serde_json::from_slice(&output.stdout)?;
-        assert_eq!(
-            report
-                .pointer("/kind")
-                .ok_or("fixture field /kind absent")?,
-            "inspection_report"
-        );
-        assert_eq!(
-            report
-                .pointer("/execution_authorized")
-                .ok_or("fixture field /execution_authorized absent")?,
-            false
-        );
+        report(&root, parent.path(), &args)?;
     }
     let backup = parent.path().join("backup");
     let restored = parent.path().join("restored");

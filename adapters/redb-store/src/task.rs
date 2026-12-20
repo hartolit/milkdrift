@@ -17,6 +17,10 @@ use crate::{
 /// A control action's reserved receipt cannot consume an unbounded request/result body.
 const ACTION_RECEIPT_BYTES: u64 = 8192;
 const MAX_RECEIPT_RESULT_BYTES: usize = 64 * 1024;
+const MAX_IDENTITY_BYTES: usize = 512;
+// The decimal actor length and colon disambiguate two independently bounded identities.
+pub(crate) const MAX_RECEIPT_KEY_BYTES: usize =
+    2 * MAX_IDENTITY_BYTES + MAX_IDENTITY_BYTES.ilog10() as usize + 2;
 // One oversized valid snapshot may be returned alone; combining records stays below this target.
 const MAX_WORKFLOW_PAGE_BYTES: usize = 4 * 1024 * 1024;
 
@@ -533,10 +537,10 @@ fn receipt_key(actor: &str, key: &str) -> Result<String, PersistenceError> {
 }
 
 fn identity(value: &str) -> Result<(), PersistenceError> {
-    if value.is_empty() || value.len() > 512 || value.chars().any(char::is_control) {
-        return Err(bounds(
-            "task identity must contain 1..=512 bytes without control characters",
-        ));
+    if value.is_empty() || value.len() > MAX_IDENTITY_BYTES || value.chars().any(char::is_control) {
+        return Err(bounds(&format!(
+            "task identity must contain 1..={MAX_IDENTITY_BYTES} bytes without control characters",
+        )));
     }
     Ok(())
 }

@@ -2,7 +2,7 @@
 
 **In progress.** [02](02-storage.md) still gates 03. Continue using the
 [orchestrator instructions](orchestrator.md). The last tested executable commit is
-`c7313f5d`. Control 3.9 checks a retained create or edit without executing a miss.
+`a4184c2b`. Control 3.9 checks a retained create or edit without executing a miss.
 [Client evidence](../../verification-evidence.md#exact-receipt-lookup) includes the CLI,
 independent JSON and 40 connected browser cases.
 
@@ -26,6 +26,8 @@ now covers queued, frozen and saved planners in physical 25.
 across bounded pages and checks the named task at delivery.
 [Copy checks](../../verification-evidence.md#preserving-the-rest-of-a-generation) compare
 unchanged records and files and reject receipts ahead of their workflow.
+[Receipt pages](../../verification-evidence.md#complete-receipt-pages) now cover
+both full-width storage identities during inspection and backup.
 
 Edits and active workers still reconstruct task history.
 Finish separate history and decision records, guarded indexes and bounded reads.

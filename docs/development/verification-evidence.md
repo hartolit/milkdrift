@@ -338,6 +338,22 @@ stopped fixtures. The source database hashes and modification times matched afte
 Logs are under `target/revival-02/preservation/`. These comparisons leave external
 host readiness and ownership transfer untested.
 
+### Complete receipt pages
+
+On Windows the storage writer accepted a 512-byte actor and two 512-byte command
+keys differing in the last byte. The authenticated daemon uses narrower identities,
+so the fixture wrote through the Rust storage port. At `a4184c2b` the real
+`storage-admin records` and `scan` commands both failed at the earlier 512-byte
+cursor limit. The record reader also accepted a continuation for a missing key.
+
+The revised commands returned both receipts across pages, rejected a changed
+hash mode and verified a guarded backup with the same document count. The original
+database bytes matched. Direct storage tests exercised the 1,028-byte key and
+1,062-byte integrity position, refused one extra byte and rejected a missing
+position. Exact replay after reopening returned the earlier acceptance and a
+different request conflicted without changing usage. The 512-byte limit still
+applies to other record families. Logs are under `target/revival-02/cursors/`.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.

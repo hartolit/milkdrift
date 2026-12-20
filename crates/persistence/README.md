@@ -52,6 +52,11 @@ grant access, and corruption remains an error rather than an empty result.
 | Remember observed time | [`ClockWatermarkStore`](src/clock.rs) compares observations against durable high-water evidence; a rejected rollback cannot be used as current time. |
 | Inspect storage | [`StorageAdmin`](src/admin.rs) exposes schema, sampled health and resumable integrity scans. A health sample is not a full historical scan. |
 
+Retain an integrity cursor intact between pages. Its opaque position can occupy
+[`MAX_INTEGRITY_SCAN_CURSOR_KEY_BYTES`](src/admin.rs) bytes because a command receipt
+can include both a full actor identity and a full command key. Truncating the position
+can lose the distinction between adjacent acceptances.
+
 Native claims do not expire on elapsed time or restart. The host captures canonical physical roots;
 runtime releases claims only after durable settlement. An uncertain writer continues to block
 conflicting work. Managed holds likewise distinguish physical stop evidence from a workflow's logical

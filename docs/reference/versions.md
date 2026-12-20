@@ -12,7 +12,7 @@ version and redb format below.
 | Invocation request | 3 | Exact owning reader; incompatible input refused. |
 | Model document / endpoint profile | 1 / 2 | Exact owning reader; incompatible input refused. |
 | Authority grant / authorization decision | 5 / 3 | Exact owning reader; incompatible input refused. |
-| Administrative integrity cursor | 6 | Includes the supplied input scan. Restart older scans from the beginning. |
+| Administrative integrity cursor | 6 | Includes the supplied input scan. A position can now occupy 1,062 bytes to accommodate the longest stored receipt key. Restart older cursor versions from the beginning. |
 | Peer hot record / compact tombstone | 5 / 3 | Exact owning reader; incompatible input refused. |
 | Redb internal document format / physical schema | 26 / 26 | Fresh development stores only. Older generations require their matching owner. |
 | Runtime task workflow document | 6 | Tasks and supplied values live in separate rows. Only offline conversion reads versions 3, 4 and 5. |

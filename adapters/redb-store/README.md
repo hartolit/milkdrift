@@ -35,6 +35,9 @@ Lookup and replay verify that the receipt belongs to the requested actor and key
 They read its workflow header in the same transaction. An earlier acceptance remains
 valid after later changes. A missing workflow or a receipt ahead of its generation
 fails the read. The offline receipt inventory and integrity check use the same test.
+Receipt positions include both identities and the actor length. Inspection accepts
+the full composite key and requires the previous row to exist on the stopped copy.
+Other record families keep their 512-byte inspection key limit.
 
 Input values occupy immutable rows. The latest address per name lives with the workflow.
 The same transaction charges the new keys and rows and saves the command receipt.

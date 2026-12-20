@@ -1,7 +1,8 @@
 use crate::{BoundedDetail, PageSize, PersistenceError, TimestampMillis};
 
-/// Maximum opaque key bytes retained by one resumable integrity-scan cursor.
-pub const MAX_INTEGRITY_SCAN_CURSOR_KEY_BYTES: usize = 512;
+/// Maximum opaque bytes in a resumable integrity cursor. An index position
+/// must fit both full-width receipt identities and the adapter's resume metadata.
+pub const MAX_INTEGRITY_SCAN_CURSOR_KEY_BYTES: usize = 1_062;
 
 /// Compatibility of durable physical schema with this binary.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -197,6 +198,9 @@ mod tests {
     #[test]
     fn integrity_cursor_is_bounded_and_opaque() -> Result<(), PersistenceError> {
         assert!(IntegrityScanCursor::new(IntegrityScanFamily::Tasks, Vec::new(), false).is_err());
+        let full = vec![0xff; MAX_INTEGRITY_SCAN_CURSOR_KEY_BYTES];
+        let index = IntegrityScanCursor::new(IntegrityScanFamily::Indexes, full.clone(), false)?;
+        assert_eq!(index.after_key(), full);
         assert!(
             IntegrityScanCursor::new(
                 IntegrityScanFamily::Tasks,

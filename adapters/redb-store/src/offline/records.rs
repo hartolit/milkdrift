@@ -196,6 +196,10 @@ impl OfflineStore {
                 "inspection requires 1..128 records and artifact hashing only for the artifact family",
             ));
         }
+        let key_limit = match family {
+            InspectionFamily::Receipts => crate::task::MAX_RECEIPT_KEY_BYTES,
+            _ => 512,
+        };
         let cursor = after
             .map(|value| -> Result<Cursor, PersistenceError> {
                 if value.len() > 8192 {
@@ -207,7 +211,7 @@ impl OfflineStore {
                 if cursor.source != self.database_digest
                     || cursor.family != family
                     || cursor.hash_artifacts != hash_artifacts
-                    || cursor.after.len() > 512
+                    || cursor.after.len() > key_limit
                     || cursor.after.is_empty()
                 {
                     return Err(PersistenceError::InvalidCursor(
@@ -227,10 +231,10 @@ impl OfflineStore {
         };
         let mut last = None;
         let mut visit = |key: &[u8], bytes: &[u8]| -> Result<bool, PersistenceError> {
-            if key.len() > 512 {
+            if key.len() > key_limit {
                 return Err(PersistenceError::Bounds {
                     location: "offline_record_key",
-                    reason: "record key exceeds 512 bytes".into(),
+                    reason: format!("record key exceeds {key_limit} bytes"),
                 });
             }
             if result.records.len() == limit.get() as usize
@@ -277,6 +281,13 @@ impl OfflineStore {
                     .transpose()
                     .map_err(|_| PersistenceError::InvalidCursor("invalid text key".into()))?;
                 let table = read.open_table(schema::$table).map_err(error::redb)?;
+                if let Some(key) = lower
+                    && table.get(key).map_err(error::redb)?.is_none()
+                {
+                    return Err(PersistenceError::InvalidCursor(
+                        "inspection cursor does not name a retained record".into(),
+                    ));
+                }
                 for row in table
                     .range::<&str>((
                         lower.map_or(Bound::Unbounded, Bound::Excluded),
