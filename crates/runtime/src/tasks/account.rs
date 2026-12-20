@@ -3,7 +3,39 @@
 use super::WorkflowRecord;
 use crate::{ExecutionDispatch, RuntimeError};
 use milkdrift_authority::AuthorityBudget;
-use milkdrift_capability::{AdmissionBound, InvocationAdmissionEnvelope};
+use milkdrift_capability::{AdmissionBound, AdmissionMonetaryBound, InvocationAdmissionEnvelope};
+
+// Each read needs these checks before the account can authorize further
+// spending. Offline verification also compares the ledger to every entry.
+pub(super) fn check(record: &WorkflowRecord) -> Result<(), RuntimeError> {
+    record.account.check(&record.limits).map_err(|error| {
+        RuntimeError::InvalidHistory(format!("invalid workflow account or limits: {error}"))
+    })?;
+    if record.account.revision > record.decision_generation {
+        return Err(RuntimeError::InvalidHistory(
+            "workflow account is newer than its last decision".into(),
+        ));
+    }
+    if record.admitted_tasks > record.limits.tasks
+        || record.admitted_model_batches > record.limits.model_batches
+        || record.admitted_model_batches > record.admitted_tasks
+    {
+        return Err(RuntimeError::InvalidHistory(
+            "workflow admissions exceed the accepted limits or available model sources".into(),
+        ));
+    }
+    if record.committed_allowance.cost_minor.is_some() && record.spending_currency.is_none()
+        || record
+            .spending_currency
+            .as_ref()
+            .is_some_and(|code| AdmissionMonetaryBound::new(0, code).is_err())
+    {
+        return Err(RuntimeError::InvalidHistory(
+            "workflow spending currency is invalid or missing from a monetary charge".into(),
+        ));
+    }
+    Ok(())
+}
 
 pub(super) fn charge_duration(dispatch: &ExecutionDispatch, maximum_ms: u64) -> u64 {
     let required = dispatch.entry_authorization().request().budget;

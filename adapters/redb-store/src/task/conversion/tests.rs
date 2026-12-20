@@ -1,0 +1,57 @@
+use super::{WorkflowAccount, WorkflowLimits, adopt_account, check_initial_account};
+use crate::error;
+use milkdrift_persistence::PersistenceError;
+use serde_json::{Value, json};
+
+// Keep the fixture ceilings distinct from the ordinary creation defaults.
+pub(in crate::task) fn limits() -> WorkflowLimits {
+    WorkflowLimits {
+        tasks: 311,
+        model_batches: 7,
+        active_execution_ms: 123_456,
+        ..WorkflowLimits::default()
+    }
+}
+
+pub(in crate::task) fn prior_document() -> Value {
+    json!({"schema_version":6, "limits":limits(), "spending_currency":null})
+}
+
+pub(in crate::task) fn current_document() -> Result<Value, PersistenceError> {
+    let limits = limits();
+    let account = WorkflowAccount::initial(&limits)
+        .map_err(|_| error::corruption("invalid conversion fixture limits"))?;
+    Ok(json!({"schema_version":7, "limits":limits, "spending_currency":null, "account":account}))
+}
+
+#[test]
+fn adoption_requires_the_previous_version_and_original_valid_limits() -> Result<(), PersistenceError>
+{
+    let mut excessive = limits();
+    excessive.tasks = 4097;
+    for mut document in [
+        json!({"schema_version":5, "limits":limits()}),
+        json!({"schema_version":7, "limits":limits()}),
+        json!({"limits":limits()}),
+        json!({"schema_version":6}),
+        json!({"schema_version":6, "limits":{}}),
+        json!({"schema_version":6, "limits":[311,4,7,3,3,123_456,16]}),
+        json!({"schema_version":6, "limits":excessive}),
+        json!({"schema_version":6, "limits":limits(), "account":null}),
+        current_document()?,
+    ] {
+        let before = document.clone();
+        assert!(adopt_account(&mut document, 6).is_err());
+        assert_eq!(document, before);
+    }
+    let mut document = prior_document();
+    adopt_account(&mut document, 6)?;
+    assert_eq!(document, current_document()?);
+    assert_eq!(
+        document.get("account"),
+        Some(&json!({"revision":1,"tasks":311,"model_batches":7,"active_execution_ms":123_456}))
+    );
+    check_initial_account(&document)?;
+    assert!(adopt_account(&mut document, 6).is_err());
+    Ok(())
+}

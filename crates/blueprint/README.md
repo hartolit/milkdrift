@@ -49,5 +49,10 @@ A workflow starts with at most 4,096 admissions. Separately, at most
 and attempts whose outcomes are uncertain. Settling an attempt frees
 a live slot while its admission still counts against the allowance.
 
+`WorkflowAccount::initial` captures the accepted limits at creation or
+offline adoption. `check` compares a proposed policy to that account.
+`renew` adds a bounded increment to both the account and policy together.
+The runtime owns the spending, authority and decision record.
+
 The [task contract tests](tests/tasks.rs) exercise invalid references, cycles, captured-byte integrity
 and output declarations. Runtime tests cover admission races, execution and persistence.

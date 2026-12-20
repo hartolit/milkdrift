@@ -21,7 +21,8 @@ mod integrity;
 pub(super) use admissions::read;
 pub(super) use integrity::{check, check_backfill, check_owner, check_owners};
 
-const CONTROL_FIELDS: [&str; 5] = [
+const CONTROL_FIELDS: [&str; 6] = [
+    "account",
     "pause",
     "wait_question",
     "model_admission_wait",
@@ -66,6 +67,38 @@ impl Projection {
             controls,
             admissions,
         }))
+    }
+
+    // A copy of physical 30–33 has an original head with no account.
+    // Accept that head only for the exact policy already approved at
+    // cutover. The first subsequent write records the account alongside
+    // its other changes, without editing any historical decision.
+    fn at_head(
+        snapshot: &WorkflowSnapshot,
+        saved: Option<&Head>,
+    ) -> Result<Option<Self>, PersistenceError> {
+        let Some(mut projection) = Self::from_snapshot(snapshot)? else {
+            return if saved.is_none() {
+                Ok(None)
+            } else {
+                Err(invalid())
+            };
+        };
+        let saved = saved.ok_or_else(invalid)?;
+        if saved.owner != snapshot.owner_actor {
+            return Err(invalid());
+        }
+        if saved.current != projection.digest()? {
+            let account = projection.controls.remove("account").ok_or_else(invalid)?;
+            let limits = projection.controls.get("limits").ok_or_else(invalid)?;
+            let limits = serde_json::from_value(limits.clone()).map_err(|_| invalid())?;
+            let initial =
+                milkdrift_blueprint::WorkflowAccount::initial(&limits).map_err(|_| invalid())?;
+            if serde_json::to_value(initial)? != account || saved.current != projection.digest()? {
+                return Err(invalid());
+            }
+        }
+        Ok(Some(projection))
     }
 
     fn digest(&self) -> Result<String, PersistenceError> {
@@ -209,14 +242,16 @@ fn save(
     let mut decisions = write.open_table(TASK_DECISIONS).map_err(error::redb)?;
     let mut index = write.open_table(TASK_ADMISSIONS).map_err(error::redb)?;
     let saved = head(&decisions, workflow, generation)?;
-    let prior = old.map(Projection::from_snapshot).transpose()?.flatten();
-    if let (Some(saved), Some(prior)) = (&saved, &prior) {
-        if saved.owner != next.owner_actor || saved.current != prior.digest()? {
-            return Err(invalid());
-        }
-    } else if saved.is_some() != prior.is_some() {
+    if saved
+        .as_ref()
+        .is_some_and(|head| head.owner != next.owner_actor)
+    {
         return Err(invalid());
     }
+    let prior = old
+        .map(|snapshot| Projection::at_head(snapshot, saved.as_ref()))
+        .transpose()?
+        .flatten();
     let Some(mut current) = Projection::from_snapshot(next)? else {
         return if prior.is_some() {
             Err(invalid())

@@ -48,6 +48,7 @@ fn project_fixture(fixture: &Fixture, workflow: &WorkflowId, source: Source) -> 
     saved.entered_invocations.sort();
     let generation = saved.generation;
     let fields = saved.document.as_object_mut().ok_or("missing metadata")?;
+    fields.remove("account").ok_or("missing current account")?;
     fields.insert("inputs".into(), serde_json::to_value(&record.inputs)?);
     let mut projected = match source {
         Source::Embedded => {

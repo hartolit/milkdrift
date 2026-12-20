@@ -88,8 +88,11 @@ impl LegacyCopy {
     /// and build references from the original tasks and supplied values.
     /// Physical 31 already stores those links. Keep the invocation records
     /// and remove settled entries from the active proof lists.
-    /// Runtime builds the work index from the staged rows. An index returned by
-    /// either earlier projection must match this independent read.
+    /// Physical 32 and 33 already keep closed proofs separately. Runtime
+    /// checks the saved work index against the copied tasks, including closed
+    /// corrective lineages from 33. The new workflow account starts with the
+    /// accepted limits. Conversion grants no renewal and changes no spending.
+    /// An index returned by either earlier projection must also match the rows.
     /// Once the copy reopens, `verify_workflow` must check each snapshot against
     /// the task rows, inputs and receipts the current runtime will read.
     ///
@@ -158,7 +161,8 @@ impl LegacyCopy {
             | ConversionSource::WithSettlements
             | ConversionSource::WithDecisions
             | ConversionSource::WithReferences
-            | ConversionSource::WithOpenProofs => {
+            | ConversionSource::WithOpenProofs
+            | ConversionSource::WithLineageAccounts => {
                 crate::task::addressed::with_facts(source, copy.format)?
             }
         };

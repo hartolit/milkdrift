@@ -430,7 +430,7 @@ fn old_schema_refusal_preserves_database_bytes_and_modification_time()
         Err(PersistenceError::UnsupportedVersion {
             document: "storage",
             found: 17,
-            supported: 33
+            supported: 34
         })
     ));
     assert_eq!(std::fs::read(&path)?, before);

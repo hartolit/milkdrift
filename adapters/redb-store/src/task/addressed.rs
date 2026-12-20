@@ -62,7 +62,7 @@ pub(crate) fn with_facts(
     for row in records.iter().map_err(error::redb)? {
         let (key, value) = row.map_err(error::redb)?;
         let mut snapshot = json::decode(value.value(), "task workflow")?;
-        if format == ConversionSource::WithOpenProofs {
+        if format >= ConversionSource::WithOpenProofs {
             snapshot = super::proofs::expand(&source, &snapshot)?;
         }
         super::validate_snapshot(&source, key.value(), snapshot)?;
@@ -127,7 +127,13 @@ fn convert_rows(
                 check_projection(&source, &old, &projected)?;
                 (projected.snapshot, projected.task_rows, projected.inputs)
             }
-            Layout::InputHistory => (old.clone(), tasks, super::read_inputs(&source, &old)?),
+            Layout::InputHistory => {
+                // Physical 26 has no work index to compare. Upgrade the
+                // header here so the split checkpoint covers the new account.
+                let mut next = old.clone();
+                conversion::adopt_account(&mut next.document, 6)?;
+                (next, tasks, super::read_inputs(&source, &old)?)
+            }
         };
         let expected = conversion::task_digest(&task_rows)?;
         let write = db.begin_write().map_err(error::redb)?;
@@ -137,9 +143,8 @@ fn convert_rows(
             let input_bytes = import_inputs(&write, &mut next, &inputs)?;
             totals.input_count = add(totals.input_count, inputs.len() as u64)?;
             totals.history_bytes = add(totals.history_bytes, input_bytes)?;
-            totals.history_bytes =
-                headers::replace(&write, Some(&old), &next, totals.history_bytes)?;
         }
+        totals.history_bytes = headers::replace(&write, Some(&old), &next, totals.history_bytes)?;
         let bytes = json::encode(&next, "task workflow")?;
         totals.history_bytes = replace(
             totals.history_bytes,
@@ -218,26 +223,18 @@ fn check_projection(
     old: &WorkflowSnapshot,
     projected: &WorkflowImport,
 ) -> Result<(), PersistenceError> {
-    let mut restored = projected.snapshot.clone();
+    let mut expected = old.clone();
     // The new index is checked against the converted task rows before format commit.
-    restored.work_index = None;
-    restored.activity.assess = old.activity.assess;
-    let version = old
-        .document
-        .get("schema_version")
-        .ok_or_else(|| error::corruption("missing workflow version"))?;
-    let fields = restored
+    expected
+        .work_index
+        .clone_from(&projected.snapshot.work_index);
+    expected.activity.assess = false;
+    conversion::adopt_account(&mut expected.document, 5)?;
+    let observed = expected
         .document
         .as_object_mut()
-        .ok_or_else(|| error::corruption("missing workflow metadata"))?;
-    if projected.snapshot.activity.assess
-        || fields
-            .insert("inputs".into(), serde_json::to_value(&projected.inputs)?)
-            .is_some()
-        || fields
-            .insert("schema_version".into(), version.clone())
-            .is_none_or(|next_version| next_version == *version)
-        || restored != *old
+        .and_then(|fields| fields.remove("inputs"));
+    if observed != Some(serde_json::to_value(&projected.inputs)?) || expected != projected.snapshot
     {
         return Err(error::corruption(
             "conversion changed original workflow evidence",
@@ -292,7 +289,7 @@ fn check_accounts(
     let totals: Accounting = json::decode(global.value(), "task accounting")?;
     let workflows = read.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
     let has_inputs = source != Some(ConversionSource::AddressedTasks);
-    let compact = matches!(source, None | Some(ConversionSource::WithOpenProofs));
+    let compact = source.is_none_or(|format| format >= ConversionSource::WithOpenProofs);
     let references = compact || source == Some(ConversionSource::WithReferences);
     let decisions = references || source == Some(ConversionSource::WithDecisions);
     let releases = decisions || source == Some(ConversionSource::WithSettlements);
@@ -329,9 +326,14 @@ fn check_accounts(
     let usage = read
         .open_table(crate::schema::TASK_OUTPUT_USAGE)
         .map_err(error::redb)?;
+    let header = read.open_table(TASK_HEADERS).map_err(error::redb)?;
     for row in workflows.iter().map_err(error::redb)? {
         let (key, value) = row.map_err(error::redb)?;
         let saved: WorkflowSnapshot = json::decode(value.value(), "task workflow")?;
+        headers::check(&header, key.value(), Some(&saved))?;
+        if source.is_none() {
+            conversion::check_initial_account(&saved.document)?;
+        }
         if saved.workflow.as_str() != key.value()
             || saved.generation == 0
             || !has_inputs && !saved.input_heads.is_empty()
@@ -411,7 +413,6 @@ fn check_accounts(
         ));
     }
     let receipts = read.open_table(TASK_RECEIPTS).map_err(error::redb)?;
-    let header = read.open_table(TASK_HEADERS).map_err(error::redb)?;
     let mut receipt_bytes = 0;
     for row in receipts.iter().map_err(error::redb)? {
         let (key, bytes) = row.map_err(error::redb)?;

@@ -26,6 +26,9 @@ use std::{
     sync::Arc,
 };
 
+#[path = "task_authority/renewal.rs"]
+mod renewal;
+
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn context(grant: &AuthorityGrant) -> TestResult<ActorAuthorityContext> {

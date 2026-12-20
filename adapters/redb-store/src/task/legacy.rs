@@ -74,6 +74,7 @@ mod tests {
         fault::{FaultInjector, FaultPoint},
         offline::LegacyCopy,
         schema,
+        task::conversion::tests::{current_document, limits},
     };
     use milkdrift_blueprint::{TaskId, WorkflowId};
     use milkdrift_capability::{InvocationId, ResolvedCapabilitySnapshotDocument};
@@ -120,7 +121,7 @@ mod tests {
                 description: old.description,
                 owner_actor: old.owner_actor,
                 updated_at: old.updated_at,
-                document: serde_json::json!({"schema_version":6}),
+                document: current_document()?,
                 entered_invocations: old.entered_invocations,
                 managed_executions: old.managed_executions,
                 reserved_bytes: old.reserved_bytes,
@@ -190,6 +191,8 @@ mod tests {
             updated_at: TimestampMillis::new(1),
             document: serde_json::json!({
                 "schema_version": 4,
+                "limits": limits(),
+                "spending_currency": null,
                 "tasks": {"one-task": {
                     "id":"one-task", "version":1,"definition":{},"previous_definitions":[],
                     "state":"running","ended_at":null,"result":null,
@@ -298,7 +301,7 @@ mod tests {
         let mut verified = Vec::new();
         let mut check = |reader: &dyn WorkflowReader, row: WorkflowSnapshot| {
             assert_eq!(row.generation, snapshot.generation);
-            assert_eq!(row.document, serde_json::json!({"schema_version":6}));
+            assert_eq!(row.document, current_document()?);
             assert_eq!(
                 row.work_index,
                 Some(serde_json::json!({"ready":["one-task"]}))
@@ -459,6 +462,11 @@ mod tests {
         refuse(workflow, &|p| p.snapshot.generation = 8);
         refuse(workflow, &|p| p.snapshot.reserved_receipts = 1);
         refuse(workflow, &|p| p.snapshot.activity.assess = true);
+        refuse("converted account differs from the accepted limits", &|p| {
+            if let Some(fields) = p.snapshot.document.as_object_mut() {
+                fields.remove("account");
+            }
+        });
         refuse("projected work index differs from staged rows", &|p| {
             p.snapshot.work_index = Some(serde_json::json!({"ready":["other"]}));
         });
@@ -497,7 +505,9 @@ mod tests {
                 .insert(other.clone(), serde_json::json!({"id":"another"}));
         });
         refuse(task, &|p| {
-            p.snapshot.document = serde_json::json!({"schema_version":6, "tasks":p.task_rows});
+            if let Some(fields) = p.snapshot.document.as_object_mut() {
+                fields.insert("tasks".into(), serde_json::json!(p.task_rows));
+            }
         });
         assert_eq!(std::fs::read(&path)?, before);
         assert_eq!(std::fs::read_dir(scratch.path())?.count(), 0);

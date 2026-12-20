@@ -189,7 +189,8 @@ fn inspect(
     if remaining != 0 {
         return Err(invalid());
     }
-    match (saved, previous, Projection::from_snapshot(snapshot)?) {
+    let expected = Projection::at_head(snapshot, saved.as_ref())?;
+    match (saved, previous, expected) {
         (None, None, None) => Ok(0),
         (Some(saved), Some(last), Some(expected))
             if saved.owner == snapshot.owner_actor

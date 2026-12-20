@@ -53,7 +53,12 @@ fn session_name_fields_require_the_current_coordinated_protocol()
     ));
     let fixture: serde_json::Value =
         serde_json::from_slice(include_bytes!("fixtures/task-session.json"))?;
-    for field in ["daemon_name", "daemon_name_generation", "can_rename_daemon"] {
+    for field in [
+        "daemon_name",
+        "daemon_name_generation",
+        "can_create",
+        "can_rename_daemon",
+    ] {
         let mut missing = fixture.clone();
         missing
             .get_mut("value")

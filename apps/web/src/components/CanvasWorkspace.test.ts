@@ -23,6 +23,66 @@ async function addTask(text: string) {
   await fireEvent.input(screen.getByLabelText('What should this task do?'), { target: { value: text } });
 }
 function inspector() { return screen.getByRole('complementary', { name: 'Selected item' }); }
+
+it('lets a renewer inspect a paused task, its input and its connections without editing or resuming', async () => {
+  const task = acceptedTask();
+  task.definition.inputs.context = { kind: 'supplied', name: 'brief', optional: false };
+  const configured = { ...session(), can_create: false, capabilities: [], authoring: [] };
+  const snapshot = { ...workflow([task]), can_edit: false, can_stop: false, can_renew: true,
+    pause: { generation: 4, question: 'Approve the investigation?' }, wait_question: 'Review the failed proposal' };
+  const { connection, request } = client(configured, [task]);
+  const { rerender } = render(CanvasWorkspaceTestHarness, { session: configured, client: connection, workflow: snapshot });
+  const node = await screen.findByRole('button', { name: 'Accepted task · queued' });
+  await fireEvent.click(node);
+  expect(within(inspector()).getByText('Timing & history')).toBeTruthy();
+  expect(screen.getByRole('region', { name: 'Workflow pause' }).textContent).toContain(snapshot.wait_question);
+  expect(screen.queryAllByRole('button', { name: /^(Resume workflow|Edit task|Remove unstarted task|Request stop|Create correction|Connect from |\+ )/ })).toHaveLength(0);
+  expect(screen.queryByLabelText('Attach text file')).toBeNull();
+  await fireEvent.drop(node.closest('article')!, { dataTransfer: { files: [new File(['test'], 'brief.txt')] } });
+  await fireEvent.click(screen.getByRole('button', { name: 'Required input · waiting' }));
+  expect(within(inspector()).getByText('Missing required input')).toBeTruthy();
+  expect(screen.queryByLabelText('Replacement text')).toBeNull();
+  await fireEvent.click(screen.getByRole('button', { name: 'List' }));
+  expect(screen.queryAllByRole('button', { name: 'Connect to…' })).toHaveLength(0);
+  await fireEvent.click(screen.getByRole('button', { name: 'Required input → Accepted task · Input' }));
+  expect(within(inspector()).getByText('Input')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Remove connection' })).toBeNull();
+  await rerender({ workflow: { ...snapshot, pause: null } });
+  expect(screen.getByRole('region', { name: 'Workflow hold' }).textContent).toContain(snapshot.wait_question);
+  expect(screen.queryAllByRole('button', { name: /^(Pause workflow|Continue after review)$/ })).toHaveLength(0);
+  await fireEvent.click(screen.getByRole('button', { name: 'Workflow' }));
+  expect(screen.getByRole('button', { name: 'Renew allowance' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Review limits' })).toBeNull();
+  expect(request.mock.calls.every(([, body]) => body === undefined)).toBe(true);
+});
+
+it('keeps task stop separate from editing and receipt lookup available after a grant changes', async () => {
+  const task = acceptedTask();
+  const configured = { ...session(), can_create: false };
+  const snapshot = workflow([task]);
+  const { connection, request } = client(configured, [task]);
+  const { rerender } = render(CanvasWorkspaceTestHarness, {
+    session: configured, client: connection, workflow: { ...snapshot, can_stop: false },
+  });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Accepted task · queued' }));
+  expect(screen.getByRole('button', { name: 'Edit task' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Request stop' })).toBeNull();
+  await rerender({ workflow: { ...snapshot, can_edit: false } });
+  expect(screen.queryByRole('button', { name: 'Edit task' })).toBeNull();
+  request.mockRejectedValueOnce(new Error('Stop reply lost'));
+  await fireEvent.click(screen.getByRole('button', { name: 'Request stop' }));
+  await screen.findByRole('button', { name: 'Replay exact submission' });
+  await rerender({ workflow: { ...snapshot, can_edit: false, can_stop: false } });
+  expect(screen.queryByRole('button', { name: 'Replay exact submission' })).toBeNull();
+  await fireEvent.click(screen.getByRole('button', { name: 'Find submission receipt' }));
+  await screen.findByText('Stop requested. Waiting for the daemon to report the outcome.');
+  const original = { request_id: task.stop_request_id, expected_generation: snapshot.generation, changes: [{ kind: 'stop', task: task.id }] };
+  expect(request.mock.calls.filter(([, body]) => body)).toEqual([
+    ['/v1/workflows/workflow-a/changes', original],
+    [`/v1/workflow-requests/${task.stop_request_id}/verify?${version}&workflow=workflow-a`, original],
+  ]);
+});
+
 it('pauses immediately without submitting an unfinished drawing or moving its selection', async () => {
   const existing = acceptedTask(), snapshot = workflow([existing]);
   const initial = createCanvas(session(), { kind: 'existing', workflowId: snapshot.id, title: snapshot.title, generation: snapshot.generation });

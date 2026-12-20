@@ -1,11 +1,144 @@
 //! Raising a limit leaves unknown execution and its elapsed-time watermark intact.
 
 use super::{Fixture, TestResult, context};
-use milkdrift_blueprint::{TaskBatch, TaskChange};
+use milkdrift_blueprint::{TaskBatch, TaskChange, WorkflowRenewal};
 use milkdrift_capability::TerminalStatus;
+use milkdrift_control::{ActorAuthorityContext, ControlError};
 use milkdrift_persistence::{WorkflowReader, WorkflowStorageLimits, WorkflowStore};
-use milkdrift_runtime::{ManualClock, TaskState, WorkflowState};
+use milkdrift_runtime::{ManualClock, RuntimeError, TaskSelection, TaskState, WorkflowState};
 use std::sync::Arc;
+
+fn approver() -> TestResult<ActorAuthorityContext> {
+    Ok(ActorAuthorityContext::new(
+        milkdrift_authority::ActorRef::new("human:approver")?,
+        super::claim()?,
+    ))
+}
+
+fn extension(expected_generation: u64, currency: Option<&str>) -> TaskBatch {
+    TaskBatch {
+        expected_generation,
+        changes: vec![TaskChange::Renew {
+            renewal: WorkflowRenewal {
+                expected_account: 1,
+                tasks: 0,
+                model_batches: 0,
+                active_execution_ms: 12_000,
+                currency: currency.map(str::to_owned),
+                reason: "Allow one follow-up while the first outcome remains open".into(),
+            },
+        }],
+    }
+}
+
+#[test]
+fn tightening_uses_elapsed_time_since_the_last_observation() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::open(root.path(), Arc::new(ManualClock::new(1_000)), 5_000)?;
+    let id = fixture.create(1)?;
+    let active = fixture.start(fixture.runtime.tick(1)?.pop().ok_or("dispatch absent")?)?;
+    let before = fixture.record(&id)?;
+    fixture.clock.advance(1_000)?;
+    let owner = context()?;
+    let change = |active_execution_ms| {
+        let mut limits = before.limits.clone();
+        limits.active_execution_ms = active_execution_ms;
+        fixture.control.edit(
+            &owner,
+            "tighten",
+            &id,
+            TaskBatch {
+                expected_generation: before.generation,
+                changes: vec![TaskChange::SetLimits { limits }],
+            },
+        )
+    };
+    assert!(change(999).is_err());
+    assert_eq!(fixture.record(&id)?, before);
+    change(1_000)?;
+    let stopped = fixture.record(&id)?;
+    assert_eq!(stopped.active_execution_ms, 1_000);
+    assert_eq!(stopped.account, before.account);
+    assert!(stopped.wait_question.is_some());
+    assert!(stopped.tasks.values().all(|task| task.stop_requested));
+    active.finish(TerminalStatus::Cancelled)
+}
+
+#[test]
+fn renewal_requires_current_spending_and_charges_both_clocks_before_raising_the_limit() -> TestResult
+{
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::open(root.path(), Arc::new(ManualClock::new(1_000)), 5_000)?;
+    let id = fixture.create(2)?;
+    let mut starts = fixture.runtime.tick(2)?;
+    let first = fixture.start(starts.pop().ok_or("first start absent")?)?;
+    let second = fixture.start(starts.pop().ok_or("second start absent")?)?;
+    let original = fixture.record(&id)?;
+    fixture.clock.advance(500)?;
+    assert!(first.heartbeat()?);
+    let current = fixture.record(&id)?;
+    assert_eq!(current.decision_generation, original.decision_generation);
+    assert!(current.generation > original.generation);
+    let approver = approver()?;
+    assert!(matches!(
+        fixture.control.edit(
+            &approver,
+            "stale",
+            &id,
+            extension(original.generation, Some("USD"))
+        ),
+        Err(ControlError::Runtime(RuntimeError::InvalidTransition(_)))
+    ));
+    for currency in [None, Some("EUR")] {
+        assert!(matches!(
+            fixture.control.edit(&approver, "renew", &id, extension(current.generation, currency)),
+            Err(ControlError::Runtime(RuntimeError::InvalidCommand(message))) if message.contains("currency")
+        ));
+    }
+    assert_eq!(fixture.record(&id)?, current);
+    fixture.clock.advance(4_500)?;
+    let batch = extension(current.generation, Some("USD"));
+    let accepted = fixture
+        .control
+        .edit(&approver, "renew", &id, batch.clone())?;
+    let renewed = fixture.record(&id)?;
+    assert_eq!(renewed.active_execution_ms, 10_000);
+    assert_eq!(renewed.limits.active_execution_ms, 22_000);
+    assert_eq!(renewed.committed_allowance, original.committed_allowance);
+    assert_eq!(renewed.committed_allowance.cost_minor, Some(2));
+    assert!(
+        renewed
+            .wait_question
+            .as_deref()
+            .is_some_and(|reason| reason.contains("exhausted"))
+    );
+    assert!(renewed.tasks.values().all(|task| task.stop_requested));
+    assert_eq!(fixture.runtime.cancellation_actions(2)?.len(), 2);
+    let page = fixture
+        .runtime
+        .task_window(
+            &id,
+            TaskSelection::Page {
+                after: None,
+                limit: 1,
+            },
+        )?
+        .ok_or("window absent")?;
+    assert_eq!(page.account, renewed.account);
+    assert_eq!(page.spending_currency.as_deref(), Some("USD"));
+    assert_eq!(page.owner_actor, context()?.actor().as_str());
+    first.finish(TerminalStatus::Cancelled)?;
+    second.finish(TerminalStatus::Cancelled)?;
+    assert_eq!(
+        fixture.control.edit(&approver, "renew", &id, batch)?,
+        accepted
+    );
+    let settled = fixture.record(&id)?;
+    assert_eq!(settled.account, renewed.account);
+    assert_eq!(settled.active_execution_ms, 10_000);
+    assert_eq!(settled.wait_question, renewed.wait_question);
+    Ok(())
+}
 
 #[test]
 fn prospective_duration_increase_preserves_unknown_clock_and_spent_allowance() -> TestResult {
@@ -56,28 +189,33 @@ fn prospective_duration_increase_preserves_unknown_clock_and_spent_allowance() -
                 &id,
                 TaskBatch {
                     expected_generation: record.generation,
-                    changes: vec![TaskChange::SetLimits {
-                        limits: limits.clone()
-                    }],
+                    changes: vec![TaskChange::SetLimits { limits }],
                 }
             )
             .is_err()
     );
-    limits.active_execution_ms = 22_000;
-    fixture.control.edit(
-        &context()?,
-        "raise_duration",
-        &id,
-        TaskBatch {
-            expected_generation: record.generation,
-            changes: vec![TaskChange::SetLimits { limits }, TaskChange::Continue],
-        },
-    )?;
+    let batch = extension(record.generation, Some("USD"));
+    let accepted = fixture
+        .control
+        .edit(&approver()?, "raise_duration", &id, batch)?;
     let raised = fixture.record(&id)?;
+    assert_eq!(raised.wait_question, record.wait_question);
+    assert!(raised.wait_question.is_some());
+    assert_eq!(raised.limits.active_execution_ms, 22_000);
+    assert_eq!(raised.account.revision, 2);
     assert_eq!(raised.active_execution_ms, record.active_execution_ms);
     assert_eq!(raised.committed_allowance, record.committed_allowance);
     assert_eq!(raised.allowance, record.allowance);
     assert_eq!(raised.tasks.get(&original), record.tasks.get(&original));
+    fixture.control.edit(
+        &context()?,
+        "continue",
+        &id,
+        TaskBatch {
+            expected_generation: accepted.generation,
+            changes: vec![TaskChange::Continue],
+        },
+    )?;
     fixture.add(&id, "future")?;
     let active = fixture.start(
         fixture

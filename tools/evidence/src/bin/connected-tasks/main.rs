@@ -47,7 +47,7 @@ enum Action {
         daemon: PathBuf,
         #[arg(long, default_value_t = 3600)]
         lifetime_secs: u64,
-        /// Enable extra controlled executors needed only by the canvas acceptance suite.
+        /// Enable the extra controlled executors and actors for the canvas acceptance suite.
         #[arg(long)]
         canvas_cases: bool,
     },
@@ -102,13 +102,11 @@ async fn main() -> EvidenceResult {
             daemon,
             lifetime_secs,
             canvas_cases,
-        } => run_fixture(&root, &daemon, lifetime_secs, Mode::Serve, canvas_cases).await,
+        } => run_fixture(&root, &daemon, lifetime_secs, Mode::Serve { canvas_cases }).await,
         Action::Check { root, daemon, cli } => {
-            run_fixture(&root, &daemon, 300, Mode::Check(&cli), false).await
+            run_fixture(&root, &daemon, 300, Mode::Check(&cli)).await
         }
-        Action::Baseline { root, daemon } => {
-            run_fixture(&root, &daemon, 300, Mode::Baseline, false).await
-        }
+        Action::Baseline { root, daemon } => run_fixture(&root, &daemon, 300, Mode::Baseline).await,
         Action::CargoReport { file, delay_ms } => report::run(&file, delay_ms),
         Action::Control { root, operation } => {
             let operation = match operation {
@@ -129,6 +127,7 @@ struct Daemon {
     config: PathBuf,
     endpoint: String,
     token: String,
+    renewer_token: Option<String>,
     log: PathBuf,
 }
 
@@ -172,9 +171,15 @@ async fn ready(daemon: &mut Daemon) -> EvidenceResult {
 
 #[derive(Clone, Copy)]
 enum Mode<'a> {
-    Serve,
+    Serve { canvas_cases: bool },
     Check(&'a Path),
     Baseline,
+}
+
+impl Mode<'_> {
+    fn canvas_cases(self) -> bool {
+        matches!(self, Self::Serve { canvas_cases: true })
+    }
 }
 
 async fn run_fixture(
@@ -182,7 +187,6 @@ async fn run_fixture(
     daemon: &Path,
     lifetime_secs: u64,
     mode: Mode<'_>,
-    canvas_cases: bool,
 ) -> EvidenceResult {
     ensure(
         (30..=14_400).contains(&lifetime_secs),
@@ -219,7 +223,7 @@ async fn run_fixture(
     let mut model = model::Model::start(&root)?;
     let mut connections = serde_json::Map::new();
     for name in ["a", "b"] {
-        let configured = setup::configure(&root, &fixture, name, &model, canvas_cases)?;
+        let configured = setup::configure(&root, &fixture, name, &model, mode)?;
         let log = root.join(format!("daemon-{name}.log"));
         write_private(&log, b"")?;
         let child = start(&daemon, &configured.config, &log)?;
@@ -228,12 +232,22 @@ async fn run_fixture(
             config: configured.config,
             endpoint: configured.endpoint,
             token: configured.token,
+            renewer_token: configured.renewer_token,
             log,
         };
         ready(&mut instance).await?;
-        connections.insert(name.to_owned(), json!({"url":instance.endpoint,"identity":format!("host:browser-{name}"),"token":instance.token}));
-        if let Some(token) = configured.limited_token {
-            connections.insert(format!("{name}_limited"), json!({"url":instance.endpoint,"identity":format!("host:browser-{name}"),"token":token}));
+        let connection = |token: &str| json!({"url":instance.endpoint,"identity":format!("host:browser-{name}"),"token":token});
+        connections.insert(name.to_owned(), connection(&instance.token));
+        if mode.canvas_cases() {
+            for (role, token) in [
+                ("limited", configured.limited_token.as_deref()),
+                ("renewer", instance.renewer_token.as_deref()),
+            ] {
+                connections.insert(
+                    format!("{name}_{role}"),
+                    connection(token.ok_or("canvas fixture credential missing")?),
+                );
+            }
         }
         instances.push(instance);
     }
@@ -243,7 +257,7 @@ async fn run_fixture(
     connections.insert("capability".into(), json!("cargo-report"));
     connections.insert("model_capability".into(), json!("controlled-model"));
     connections.insert("planning_capability".into(), json!("controlled-planner"));
-    connections.insert("canvas_cases".into(), json!(canvas_cases));
+    connections.insert("canvas_cases".into(), json!(mode.canvas_cases()));
     connections.insert(
         "planning_expect".into(),
         json!([
@@ -359,7 +373,7 @@ async fn run_fixture(
             .into());
         }
     };
-    if !matches!(mode, Mode::Serve) {
+    if !matches!(mode, Mode::Serve { .. }) {
         write_private(
             &root.join(if matches!(mode, Mode::Check(_)) {
                 "check.json"

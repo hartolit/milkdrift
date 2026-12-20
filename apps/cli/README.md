@@ -5,6 +5,22 @@ results. The daemon keeps working when the CLI exits. The CLI uses the
 [control client](../../crates/control-client/README.md) and never opens the daemon database.
 Start with the [operator recipe](../../examples/operator/README.md) for a fresh private installation.
 
+## Review or increase an allowance
+
+`workflow show ID` reports spending, active limits and approved totals.
+For an increase beyond the approved account, use a separate credential
+with renewal permission. Check the workflow generation and account
+revision, then supply those values and the additional amounts.
+
+```sh
+milkdrift workflow renew WORKFLOW_ID --generation 17 --account 1 --request review-2 --tasks 64 --active-execution-ms 60000 --reason 'Measure both clients'
+```
+
+Include `--currency` when the inspector reports one. After a lost reply,
+use `workflow receipt review-2` or repeat the exact command. A renewal
+does not release any hold or change execution grants. See the
+[account limits](../../docs/reference/control-api.md#renew-a-workflow).
+
 ## From an instruction to a result
 
 With an authenticated daemon, start one task using its sole available executor. If several are

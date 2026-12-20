@@ -20,6 +20,28 @@ pub(super) fn receipt(
         "Inspect progress: milkdrift workflow show {}",
         value.workflow_id.escape_debug()
     ))?;
+    if let Some(approval) = &value.renewal {
+        let before = approval.before;
+        let after = approval.after;
+        line(format_args!(
+            "{} approved account {}. {}",
+            approval.actor.escape_debug(),
+            after.revision,
+            approval.request.reason.escape_debug()
+        ))?;
+        line(format_args!(
+            "Tasks {} to {}, model batches {} to {}, execution {} to {} ms",
+            before.tasks,
+            after.tasks,
+            before.model_batches,
+            after.model_batches,
+            before.active_execution_ms,
+            after.active_execution_ms
+        ))?;
+        line(format_args!(
+            "Existing holds and execution permissions remain in effect."
+        ))?;
+    }
     for (name, task) in &value.aliases {
         line(format_args!(
             "Result for {} when settled: milkdrift workflow result {} {}",
@@ -68,6 +90,49 @@ pub(super) fn show(session: &CliSession, work: &WorkflowReadDto) -> Result<(), C
         work.state.escape_debug(),
         work.task_count
     ))?;
+    line(format_args!(
+        "Generation {}  Account {}",
+        work.generation, work.account.revision
+    ))?;
+    for (name, used, limit, approved) in [
+        (
+            "Tasks",
+            work.admitted_tasks,
+            work.limits.tasks,
+            work.account.tasks,
+        ),
+        (
+            "Model batches",
+            work.admitted_model_batches,
+            work.limits.model_batches,
+            work.account.model_batches,
+        ),
+        (
+            "Execution (ms)",
+            work.active_execution_ms,
+            work.limits.active_execution_ms,
+            work.account.active_execution_ms,
+        ),
+    ] {
+        let status = if used >= limit { "  Exhausted" } else { "" };
+        line(format_args!(
+            "{name}  {used} used  {limit} current limit  {approved} approved{status}"
+        ))?;
+    }
+    if let Some(currency) = &work.spending_currency {
+        line(format_args!(
+            "Spending currency  {}",
+            currency.escape_debug()
+        ))?;
+    }
+    if work.can_renew {
+        line(format_args!(
+            "To approve an increase, use milkdrift workflow renew {} --generation {} --account {} with a request ID, reason and additional amounts.",
+            work.id.escape_debug(),
+            work.generation,
+            work.account.revision
+        ))?;
+    }
     if let Some(pause) = &work.pause {
         line(format_args!(
             "Paused at decision {}. {}",

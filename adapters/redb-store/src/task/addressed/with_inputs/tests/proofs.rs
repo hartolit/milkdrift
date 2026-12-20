@@ -84,7 +84,8 @@ fn physical_32_requires_the_uncertain_writers_native_claim_before_activation() -
         let (row, claim) = native_start(root.path(), "uncertain")?;
         let store = RedbStore::open(root.path())?;
         store.claim_native_paths(&claim)?;
-        let snapshot = create_with_task(&store, &row)?;
+        let mut snapshot = create_with_task(&store, &row)?;
+        snapshot.document = current_document()?;
         if saved_write != Some(true) {
             store.release_native_paths(&claim.owner)?;
             if let Some(write) = saved_write {
@@ -183,6 +184,63 @@ fn settle(root: &Path) -> TestResult<WorkflowSnapshot> {
         .ok_or_else(|| "lost closed task".into())
 }
 
+#[test]
+fn physical_33_expands_closed_proofs_before_comparing_and_rebuilding_the_complete_index()
+-> TestResult {
+    let root = private_test_directory()?;
+    let scratch = private_test_directory()?;
+    let path = root.path().join(DATABASE_FILENAME);
+    let mut expected = settle(root.path())?;
+    previous_format(&Database::open(&path)?, 33)?;
+    let source = std::fs::read(&path)?;
+    expected.document = current_document()?;
+    let config = RedbStoreConfig::new(root.path());
+    for changed in [Some(true), Some(false), None] {
+        let mut comparisons = Vec::new();
+        let result = LegacyCopy::inspect_tasks(
+            &config,
+            scratch.path(),
+            |_| Err(error::corruption("unexpected inline projection")),
+            |_, _| Err(error::corruption("unexpected input cutover")),
+            |_, snapshot| {
+                let comparing = snapshot.work_index.is_some();
+                comparisons.push(comparing);
+                assert_eq!(snapshot.document, expected.document);
+                assert_eq!(snapshot.entered_invocations.len(), 1);
+                if comparing {
+                    assert_eq!(snapshot.work_index, expected.work_index);
+                }
+                if changed == Some(comparing) {
+                    return Ok(Some(json!({"open":["draft"]})));
+                }
+                Ok(expected.work_index.clone())
+            },
+            |_, snapshot| {
+                assert_eq!(snapshot, expected);
+                assert!(snapshot.entered_invocations.is_empty());
+                Ok(())
+            },
+        );
+        if changed.is_some() {
+            assert!(
+                matches!(&result,
+                Err(PersistenceError::Storage { class: StorageFailureClass::Corruption, message })
+                if message.contains("work index")),
+                "{result:?}"
+            );
+        } else {
+            assert_eq!(result?.1, 1);
+        }
+        if changed == Some(true) {
+            assert_eq!(comparisons, [true]);
+        } else {
+            assert_eq!(comparisons, [true, false]);
+        }
+        assert_eq!(std::fs::read(&path)?, source);
+    }
+    Ok(())
+}
+
 fn prior_envelope(db: &Database, snapshot: &WorkflowSnapshot) -> TestResult<Vec<u8>> {
     let read = db.begin_read()?;
     let original = proofs::expand(&read, snapshot)?;
@@ -228,6 +286,7 @@ fn physical_31_cannot_resume_without_the_original_closed_proof() -> TestResult {
     let file = root.path().join(DATABASE_FILENAME);
     let mut snapshot = settle(root.path())?;
     let proof = prior_envelope(&Database::open(&file)?, &snapshot)?;
+    snapshot.document = current_document()?;
     let original = std::fs::read(&file)?;
     let mut config = RedbStoreConfig::new(root.path());
     config.faults = Arc::new(Interrupt(FaultPoint::AfterWorkIndexCommit));

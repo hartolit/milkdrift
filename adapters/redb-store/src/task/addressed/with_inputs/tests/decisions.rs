@@ -66,6 +66,8 @@ fn source(root: &Path) -> TestResult<(WorkflowSnapshot, WorkflowCommandReceipt, 
     previous_format(&db, 29)?;
     original.document = json!({
         "schema_version":6,
+        "limits":crate::task::conversion::tests::limits(),
+        "spending_currency":null,
         "pause":{"generation":5,"question":"Review the trace?"},
         "finish_when_settled":true,
         "admissions":{"plan":accepted(), "held":legacy("pending"), "reviewed":legacy("dismissed")}
@@ -108,6 +110,17 @@ fn physical_29_resume_requires_the_observed_decisions_and_keeps_the_earlier_rece
     let destination = &scratch.path().join("converted");
     let target = destination.join(DATABASE_FILENAME);
     let (original, receipt, settlements) = source(root.path())?;
+    let mut upgraded = original.clone();
+    upgraded
+        .document
+        .as_object_mut()
+        .ok_or("missing source document")?
+        .extend(
+            current_document()?
+                .as_object()
+                .ok_or("missing current document")?
+                .clone(),
+        );
     let source_bytes = std::fs::read(root.path().join(DATABASE_FILENAME))?;
     let workflow = &original.workflow;
     let child = TaskId::new("trace")?;
@@ -123,7 +136,11 @@ fn physical_29_resume_requires_the_observed_decisions_and_keeps_the_earlier_rece
             |_| Err(error::corruption("unexpected inline projection")),
             |_, _| Err(error::corruption("unexpected input cutover")),
             |_, snapshot| {
-                assert_eq!(snapshot.document, original.document);
+                if snapshot.work_index.is_some() {
+                    assert_eq!(snapshot.document, original.document);
+                } else {
+                    assert_eq!(snapshot.document, upgraded.document);
+                }
                 Ok(original.work_index.clone())
             },
             |reader, snapshot| {
@@ -215,7 +232,7 @@ fn physical_29_resume_requires_the_observed_decisions_and_keeps_the_earlier_rece
     let read = store.database().begin_read()?;
     assert_eq!(
         crate::task::decisions::check_backfill(&read, &snapshot)?,
-        original
+        upgraded
     );
     assert_eq!(
         read.open_table(TASK_SETTLEMENTS)?

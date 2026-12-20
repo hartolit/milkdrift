@@ -55,6 +55,34 @@ pub(crate) enum WorkflowCommand {
         #[arg(long)]
         preview: bool,
     },
+    /// Independently approve additional work. Existing pauses and execution grants stay in force.
+    Renew {
+        workflow: String,
+        /// Keep this identifier and the exact arguments for retry after a lost reply.
+        #[arg(long)]
+        request: String,
+        /// Workflow generation reviewed with workflow show.
+        #[arg(long)]
+        generation: u64,
+        /// Accepted account revision reviewed with workflow show.
+        #[arg(long)]
+        account: u64,
+        /// Additional task admissions, up to 4096.
+        #[arg(long, default_value_t = 0)]
+        tasks: u64,
+        /// Additional model batches, up to 4096.
+        #[arg(long, default_value_t = 0)]
+        model_batches: u64,
+        /// Additional execution time across attempts, in milliseconds.
+        #[arg(long, default_value_t = 0)]
+        active_execution_ms: u64,
+        /// Supply the existing spending currency only when shown.
+        #[arg(long)]
+        currency: Option<String>,
+        /// Why the increase is needed. Retained with the receipt.
+        #[arg(long)]
+        reason: String,
+    },
     /// Find exact durable acceptance after a lost reply.
     Receipt { request: String },
     /// Compare original JSON with a saved receipt. Never submit the request.

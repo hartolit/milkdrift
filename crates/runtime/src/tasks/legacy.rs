@@ -8,18 +8,39 @@ use std::collections::BTreeMap;
 
 use super::{ProofScope, TASK_OUTPUT_BYTES, WorkflowLayout, WorkflowRecord, WorkflowTasks};
 use crate::RuntimeError;
-use milkdrift_blueprint::{MAX_WORKFLOW_INPUTS, TaskId};
+use milkdrift_blueprint::{MAX_WORKFLOW_INPUTS, TaskId, WorkflowAccount, WorkflowLimits};
 use milkdrift_persistence::{
     LegacyWorkflowSnapshot, WorkflowImport, WorkflowInputBinding, WorkflowReader, WorkflowSnapshot,
 };
 use serde::Deserialize;
 
 impl WorkflowRecord {
+    // Older versions only recorded the current policy. That exact policy
+    // bounds future edits until an independent actor renews the account.
+    pub(super) fn adopt_account(document: &mut serde_json::Value) -> Result<(), RuntimeError> {
+        let fields = document.as_object_mut().ok_or_else(|| {
+            RuntimeError::InvalidHistory("workflow metadata must be an object".into())
+        })?;
+        if fields.contains_key("account") {
+            return Err(RuntimeError::InvalidHistory(
+                "historical workflow unexpectedly contains a renewal account".into(),
+            ));
+        }
+        let limits = WorkflowLimits::deserialize(fields.get("limits").ok_or_else(|| {
+            RuntimeError::InvalidHistory("historical workflow is missing its limits".into())
+        })?)?;
+        let account = WorkflowAccount::initial(&limits).map_err(|error| {
+            RuntimeError::InvalidHistory(format!("invalid historical workflow limits: {error}"))
+        })?;
+        fields.insert("account".into(), serde_json::to_value(account)?);
+        Ok(())
+    }
+
     /// Build the runtime index from the rows of a copied generation, before it
     /// can be selected for use. Storage supplies the complete historical
-    /// invocation inventory. When the snapshot carries a prior work index,
-    /// reproduce its earlier layout for independent comparison. With no
-    /// index, compute the new layout for [Self::verify_import].
+    /// invocation inventory. Reproduce the old index for comparison when
+    /// supplied with a version 6 source. An upgraded document already uses
+    /// the current index, even when comparing a physical 33 source.
     ///
     /// # Errors
     /// Refuses a generation conflict or inconsistent task evidence.
@@ -36,7 +57,7 @@ impl WorkflowRecord {
             WorkflowLayout::EmbeddedAdmissions(tasks),
         )?;
         record.check_graph(&snapshot, ProofScope::Historical)?;
-        if snapshot.work_index.is_some() {
+        if record.schema_version == 6 && snapshot.work_index.is_some() {
             super::index::derive_historical(&record).map(Some)
         } else {
             super::index::derive(&record).map(Some)
@@ -178,6 +199,7 @@ impl WorkflowRecord {
         })?;
         fields.remove("inputs");
         fields.insert("schema_version".into(), record.schema_version.into());
+        fields.insert("account".into(), serde_json::to_value(record.account)?);
         Ok(WorkflowImport {
             snapshot,
             inputs: record.inputs,

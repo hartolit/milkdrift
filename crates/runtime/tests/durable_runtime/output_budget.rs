@@ -174,14 +174,25 @@ fn publication_after_limit_change(earlier: Option<WorkspaceBudget>) -> TestResul
             store.clone(),
         );
         let mut create = request()?;
-        create.limits.tasks = 2;
+        create.limits.tasks = 8;
         create.limits.concurrent_tasks = 1;
         let definition = &mut create.tasks.first_mut().ok_or("task absent")?.definition;
         definition.inputs.clear();
         definition.outputs.insert("report".into(), report());
         let next = definition.clone();
+        let mut tighter = create.limits.clone();
+        tighter.tasks = 2;
         let created = control.create(&actor, "initial", create)?;
         let id = created.workflow;
+        control.edit(
+            &actor,
+            "tighten",
+            &id,
+            TaskBatch {
+                expected_generation: created.generation,
+                changes: vec![TaskChange::SetLimits { limits: tighter }],
+            },
+        )?;
         // Simulate just the budget an older scheduler froze. Both publications
         // and every subsequent observation of the account come from redb.
         if let Some(budget) = &earlier {

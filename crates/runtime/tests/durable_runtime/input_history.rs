@@ -459,6 +459,7 @@ fn version_five(
         .as_object_mut()
         .ok_or("metadata absent")?;
     document.insert("schema_version".into(), 5.into());
+    document.remove("account").ok_or("missing account")?;
     document.insert("inputs".into(), serde_json::to_value(observed)?);
     Ok(historical)
 }
@@ -503,6 +504,7 @@ fn offline_v5_splits_only_the_observed_values_and_preserves_a_refused_source() -
 
     for bad_field in [
         "version",
+        "account",
         "tasks",
         "missing",
         "name",
@@ -522,6 +524,9 @@ fn offline_v5_splits_only_the_observed_values_and_preserves_a_refused_source() -
         match bad_field {
             "version" => {
                 fields.insert("schema_version".into(), 4.into());
+            }
+            "account" => {
+                fields.insert("account".into(), serde_json::Value::Null);
             }
             "tasks" => {
                 fields.insert("tasks".into(), serde_json::json!({}));

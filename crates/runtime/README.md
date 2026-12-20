@@ -38,6 +38,13 @@ without entering an external capability. The worker calls `execute` outside the 
 preparation precedes a fresh authority check and durable external-entry intent. Enforceable maximum
 resource use is charged cumulatively before entry, including nested calls; restart and task removal
 do not replenish the account. Native and managed resource owners enforce their additional guards.
+
+A workflow's accepted task, model and elapsed time ceilings bound later
+policy edits. The runtime checks the generation, account revision and
+currency on a separate renewal and accrues open clocks before increasing
+those ceilings. The caller must authorize the independent actor. The
+workflow keeps its previous execution grant, pauses and spent maxima.
+A new policy cannot undo an elapsed time stop.
 An explicit pause, generation-capacity refusal or temporary native-path overlap before entry returns
 the exact accepted start to the ordinary queue. Prepared handles drop before the executor releases
 claims proven safe to release. The start keeps its request and invocation identity without charging

@@ -69,7 +69,7 @@ pub(super) async fn run(
     let runner = CliRunner {
         executable: cli.canonicalize()?,
         endpoint: instance.endpoint.clone(),
-        token_file: root.join("daemon-a/operator.token"),
+        token_file: root.join("credentials-a/operator.token"),
         forbidden_storage_path: root.join("daemon-a/data"),
     };
     let input_path = write_private(

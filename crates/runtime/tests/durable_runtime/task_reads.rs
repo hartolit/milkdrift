@@ -504,7 +504,7 @@ fn task_rows_distinguish_missing_workflow_and_task_and_refuse_unknown_headers() 
     let rows = runtime.task_rows(&id, None, page)?.ok_or("rows absent")?;
     assert_eq!(rows.tasks.len(), 1);
     assert!(runtime.task_window(&id, page).is_err());
-    for version in [Some(5), Some(7), None] {
+    for version in [Some(5), Some(6), Some(8), None] {
         let mut commit = next_commit(&store, &id)?;
         let metadata = commit
             .snapshot

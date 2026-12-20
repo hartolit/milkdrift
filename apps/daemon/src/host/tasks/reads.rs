@@ -109,7 +109,10 @@ impl Owner {
             })
             .collect();
         let metadata = self.daemon_metadata(session)?;
+        let operations = session.grant.operations();
         Ok(TaskSessionDto {
+            can_create: operations.contains(&AuthorityOperation::CreateRun)
+                && operations.contains(&AuthorityOperation::StartRun),
             authoring,
             project_roots,
             input_limit_bytes: u32::try_from(milkdrift_blueprint::MAX_TASK_TEXT_BYTES)
@@ -382,7 +385,24 @@ impl Owner {
         } else {
             None
         };
+        let permitted = |operation| {
+            session.grant.operations().contains(&operation)
+                && self
+                    .authorize_task_workflow(session, &id, operation)
+                    .is_ok()
+        };
         Ok(WorkflowReadDto {
+            can_renew: session.context.actor().as_str() != record.owner_actor
+                && permitted(AuthorityOperation::RenewWorkflow),
+            can_edit: permitted(AuthorityOperation::Apply),
+            can_stop: permitted(AuthorityOperation::Cancel),
+            spending_currency: record.spending_currency,
+            account: milkdrift_control_protocol::tasks::WorkflowAccountDto {
+                revision: record.account.revision,
+                tasks: record.account.tasks,
+                model_batches: record.account.model_batches,
+                active_execution_ms: record.account.active_execution_ms,
+            },
             supplied_inputs: self.supplied_input_reads(session, record.inputs.iter(), 65_536)?,
             wait_question: record.header.activity.wait_question,
             pause: record.pause.as_ref().map(|pause| {

@@ -7,6 +7,8 @@ interface DaemonFixture { url: string; identity: string; token: string }
 interface BrowserFixture {
   a: DaemonFixture;
   b: DaemonFixture;
+  a_renewer?: DaemonFixture;
+  b_renewer?: DaemonFixture;
   capability: string;
   input_a: string;
   input_b: string;
@@ -549,6 +551,74 @@ test('supplying an input preserves the human pause and resume leaves unrelated a
   await expect(page.locator('.graph-node.is-draft.task')).toHaveCount(1);
   await expect(page.locator('.graph-plane')).toHaveAttribute('style', position!);
   await waitState(page, title, 'completed');
+});
+
+test('an independent renewal preserves a tighter task limit, past spending and the workflow pause', async ({ page, browser }) => {
+  const renewer = config.a_renewer;
+  if (!renewer || !config.b_renewer) throw new Error('Start a fresh --canvas-cases fixture with separate renewal actors.');
+  const title = `Renew paused report ${Date.now()}`;
+  const question = 'Wait for my review before running the report.';
+  const reason = 'Allow four more comparisons after review.';
+  const tasks = (client: Page) => inspector(client).locator('.spending dd').first();
+  const pause = (client: Page) => client.getByRole('region', { name: 'Workflow pause', exact: true });
+  const renew = (client: Page) => client.getByRole('button', { name: 'Renew allowance', exact: true });
+
+  await page.goto('/'); await connect(page, config.a);
+  await submit(page, title, config.input_a, true); await waitMissing(page, title);
+  await workflowDecision(page, 'wait', question);
+  await expect(tasks(page)).toContainText('1 of 256 used');
+  await expect(inspector(page)).toContainText('needs a different actor with renewal permission');
+  await expect(renew(page)).toHaveCount(0);
+
+  const other = await browser.newContext();
+  try {
+    const reviewer = await other.newPage();
+    await reviewer.goto('/'); await connect(reviewer, renewer); await discoverWorkflow(reviewer, title);
+    await expect(pause(reviewer)).toContainText(question);
+    await reviewer.getByRole('button', { name: 'Workflow', exact: true }).click();
+    await expect(renew(reviewer)).toBeEnabled();
+    for (const name of ['New workflow', 'Resume workflow', '+ Add task', 'Review limits']) {
+      await expect(reviewer.getByRole('button', { name, exact: true })).toHaveCount(0);
+      await expect(page.getByRole('button', { name, exact: true })).toBeEnabled();
+    }
+    await renew(reviewer).click();
+    const approve = reviewer.getByRole('button', { name: 'Approve renewal', exact: true });
+    const amount = reviewer.getByLabel('Additional tasks', { exact: true });
+    const explanation = reviewer.getByLabel('Reason for renewal', { exact: true });
+    await amount.fill('4');
+    await expect(approve).toBeDisabled();
+    await explanation.fill(reason);
+    await expect(approve).toBeEnabled();
+
+    // The editor narrows the current limit while a second actor is reviewing the old one.
+    await page.getByRole('button', { name: 'Review limits', exact: true }).click();
+    await inspector(page).getByLabel('Tasks', { exact: true }).fill('8');
+    await page.getByRole('button', { name: 'Use these limits', exact: true }).click();
+    await apply(page).click();
+    await expect(tasks(reviewer)).toContainText('1 of 8 used');
+    await expect(tasks(reviewer)).toContainText('7 left · 256 approved');
+    await expect(approve).toBeDisabled();
+    await reviewer.getByRole('button', { name: 'Use current limits', exact: true }).click();
+    await expect(amount).toHaveValue('4');
+    await expect(explanation).toHaveValue(reason);
+    await approve.click();
+    await reviewer.getByText('Renewal receipt · approval 2', { exact: true }).click();
+    await expect(inspector(reviewer).getByText(reason, { exact: true })).toBeVisible();
+    await expect(inspector(reviewer)).toContainText('Approved by human:browser-a-renewer');
+    await expect(inspector(reviewer)).toContainText('256 + 4 = 260 approved');
+    await page.getByRole('button', { name: 'Workflow', exact: true }).click();
+    for (const client of [reviewer, page]) {
+      await expect(tasks(client)).toContainText('1 of 12 used');
+      await expect(tasks(client)).toContainText('11 left · 260 approved');
+      await expect(pause(client)).toContainText(question);
+      await expect(taskNode(client, title).locator('.node-state')).toHaveText(/queued/);
+    }
+    await expect(renew(page)).toHaveCount(0);
+    await expect(inspector(page)).not.toContainText(reason);
+  } finally { await other.close(); }
+  await expect(pause(page).getByRole('button', { name: 'Resume workflow', exact: true })).toBeEnabled();
+  await workflowDecision(page, 'continue');
+  await waitMissing(page, title);
 });
 
 test('a lost pause reply recovers its exact control without submitting the selected draft', async ({ page }) => {

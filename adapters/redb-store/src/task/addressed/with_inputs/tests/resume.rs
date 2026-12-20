@@ -32,7 +32,7 @@ fn convert(
     config: &RedbStoreConfig,
     scratch: &Path,
     operation: ConversionOperation<'_>,
-    build_index: bool,
+    build_index_from: Option<u64>,
 ) -> Result<ConversionReport, PersistenceError> {
     let mut verified = false;
     let report = LegacyCopy::convert_tasks(
@@ -42,8 +42,13 @@ fn convert(
         |_| Err(error::corruption("unexpected inline projection")),
         |_, _| Err(error::corruption("unexpected input cutover")),
         |reader, snapshot| {
-            if !build_index {
+            let Some(format) = build_index_from else {
                 return Err(error::corruption("unexpected work index projection"));
+            };
+            if snapshot.work_index.is_some() && format < 33 {
+                assert_eq!(snapshot.document, prior_document());
+            } else {
+                assert_eq!(snapshot.document, current_document()?);
             }
             index(reader, snapshot)
         },
@@ -52,6 +57,7 @@ fn convert(
                 return Err(error::corruption("wrong work index on reopened copy"));
             }
             assert_eq!(snapshot.generation, 2);
+            assert_eq!(snapshot.document, current_document()?);
             assert_eq!(
                 reader.workflow_inputs(&snapshot.workflow, 2)?.get("brief"),
                 Some(&binding("last").value)
@@ -217,7 +223,7 @@ fn resume_after_each_commit(format: u64) -> TestResult {
                 &config,
                 scratch.path(),
                 ConversionOperation::Prepare { destination },
-                before == BeforeWorkIndexCommit,
+                (before == BeforeWorkIndexCommit).then_some(format),
             )
             .map(|_| ());
             assert!(
@@ -237,7 +243,7 @@ fn resume_after_each_commit(format: u64) -> TestResult {
         &config,
         scratch.path(),
         ConversionOperation::Prepare { destination },
-        false,
+        None,
     )?;
     assert!(!prepared.activated);
     let source = blake3::hash(&bytes).to_string();
@@ -255,7 +261,7 @@ fn resume_after_each_commit(format: u64) -> TestResult {
                 source_digest,
                 destination_digest,
             },
-            false,
+            None,
         )
     };
     let stale = blake3::hash(b"stale generation").to_string();
@@ -326,4 +332,97 @@ fn physical_31_preserves_existing_references_when_compacting_the_proof_lists() -
 #[test]
 fn physical_32_rechecks_both_work_indexes_and_resumes_with_open_proofs() -> TestResult {
     resume_after_each_commit(32)
+}
+
+#[test]
+fn physical_33_resumes_account_adoption_and_replays_both_original_acceptances() -> TestResult {
+    resume_after_each_commit(33)
+}
+
+#[test]
+fn physical_33_rejects_an_unearned_renewal_or_stale_header_before_restoring_progress() -> TestResult
+{
+    let root = private_test_directory()?;
+    let scratch = private_test_directory()?;
+    let destination = &scratch.path().join("converted");
+    let source = root.path().join(DATABASE_FILENAME);
+    let target = destination.join(DATABASE_FILENAME);
+    create(root.path())?;
+    previous_format(&Database::open(&source)?, 33)?;
+    let original = fs::read(&source)?;
+    let mut config = RedbStoreConfig::new(root.path());
+    config.faults = Arc::new(Interrupt(FaultPoint::AfterWorkIndexCommit));
+    let prepare = ConversionOperation::Prepare { destination };
+    assert!(matches!(
+        convert(&config, scratch.path(), prepare, Some(33)),
+        Err(PersistenceError::Corruption(message)) if message == "injected conversion interruption"
+    ));
+
+    let (workflow, header) = {
+        let db = Database::open(&target)?;
+        let read = db.begin_read()?;
+        assert!(conversion::has_progress(&read)?);
+        let workflow = read
+            .open_table(TASK_WORKFLOWS)?
+            .get("waiting")?
+            .ok_or("lost workflow")?
+            .value()
+            .to_vec();
+        let header = read
+            .open_table(TASK_HEADERS)?
+            .get("waiting")?
+            .ok_or("lost workflow header")?
+            .value()
+            .to_vec();
+        (workflow, header)
+    };
+    let mut changed: WorkflowSnapshot = json::decode(&workflow, "task workflow")?;
+    assert_eq!(changed.document, current_document()?);
+    *changed
+        .document
+        .pointer_mut("/account/revision")
+        .ok_or("lost account revision")? = json!(2);
+    let mut stale = headers::decode("waiting", &header)?;
+    assert_eq!(stale.document_version.replace(6), Some(7));
+    for (table, saved, tampered, expected) in [
+        (
+            TASK_WORKFLOWS,
+            workflow,
+            json::encode(&changed, "task workflow")?,
+            "converted account",
+        ),
+        (
+            TASK_HEADERS,
+            header,
+            json::encode(&stale, "workflow header")?,
+            "workflow header",
+        ),
+    ] {
+        // Both replacements are canonical, checksummed and the original size.
+        // A byte balance alone cannot establish that the account is authorized.
+        assert_eq!(saved.len(), tampered.len());
+        let replace_row = |bytes: &[u8]| -> TestResult {
+            let db = Database::open(&target)?;
+            let write = db.begin_write()?;
+            write.open_table(table)?.insert("waiting", bytes)?;
+            write.commit()?;
+            Ok(())
+        };
+        replace_row(&tampered)?;
+        let result = convert(&config, scratch.path(), prepare, None);
+        assert!(
+            matches!(&result,
+            Err(PersistenceError::Storage { class: StorageFailureClass::Corruption, message })
+            if message.contains(expected)),
+            "{result:?}"
+        );
+        assert!(destination.join(INSPECTION_MARKER).is_file());
+        assert!(RedbStore::open(destination).is_err());
+        assert_eq!(fs::read(&source)?, original);
+        replace_row(&saved)?;
+    }
+    let report = convert(&config, scratch.path(), prepare, None)?;
+    assert!(!report.activated);
+    assert_eq!(fs::read(&source)?, original);
+    Ok(())
 }

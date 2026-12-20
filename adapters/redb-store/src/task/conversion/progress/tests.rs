@@ -6,7 +6,7 @@ use crate::{
     json,
     schema::{TASK_INPUTS, TASK_ROWS},
     task::{
-        conversion::{stored_task_digest, task_digest},
+        conversion::{stored_task_digest, task_digest, tests::current_document},
         headers, import_inputs, proofs, rows, validate_snapshot,
     },
 };
@@ -39,7 +39,7 @@ fn project(db: &Database, pass: &mut Progress, key: &str) -> TestResult<Workflow
         description: String::new(),
         owner_actor: "actor".into(),
         updated_at: TimestampMillis::new(1),
-        document: serde_json::json!({"schema_version":6}),
+        document: current_document()?,
         entered_invocations: vec![],
         managed_executions: vec![],
         activity: WorkflowActivity {
@@ -95,8 +95,7 @@ fn retry_checks_both_snapshots_and_restores_each_account_once() -> TestResult {
     write
         .open_table(crate::schema::METADATA)?
         .insert(crate::schema::SCHEMA_VERSION_KEY, 26)?;
-    drop(write.open_table(crate::schema::TASK_DECISIONS)?);
-    drop(write.open_table(crate::schema::TASK_ADMISSIONS)?);
+    crate::task::decisions::backfill(&write, &mut snapshot)?;
     crate::task::references::backfill(&write, &db.begin_read()?, &snapshot)?;
     crate::task::inputs::pins::backfill(&write, &db.begin_read()?, &snapshot.workflow)?;
     let pending = crate::task::settlements::backfill(&write, &db.begin_read()?, &snapshot)?;

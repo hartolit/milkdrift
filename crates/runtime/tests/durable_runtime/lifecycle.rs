@@ -670,6 +670,7 @@ fn offline_legacy_wait_keeps_a_pause_start_and_receipt_at_row_cutover() -> TestR
     snapshot.generation += 1;
     let doc = snapshot.document.as_object_mut().ok_or("document absent")?;
     doc.remove("pause");
+    doc.remove("account").ok_or("account absent")?;
     doc.insert("schema_version".into(), 3.into());
     doc.insert("generation".into(), snapshot.generation.into());
     doc.insert("decision_generation".into(), snapshot.generation.into());
@@ -699,6 +700,14 @@ fn offline_legacy_wait_keeps_a_pause_start_and_receipt_at_row_cutover() -> TestR
         .ok_or("legacy document absent")?
         .insert("tasks".into(), serde_json::to_value(&*current.tasks)?);
     let inspected = milkdrift_runtime::WorkflowRecord::inspect_legacy(historical.clone())?;
+    assert_eq!(inspected.account, current.account);
+    let mut ambiguous = historical.clone();
+    ambiguous
+        .document
+        .as_object_mut()
+        .ok_or("document absent")?
+        .insert("account".into(), serde_json::to_value(current.account)?);
+    assert!(WorkflowRecord::inspect_legacy(ambiguous).is_err());
     for field in [
         "/admitted_tasks",
         "/admitted_model_batches",
@@ -777,7 +786,7 @@ fn offline_legacy_wait_keeps_a_pause_start_and_receipt_at_row_cutover() -> TestR
             .ok_or("record absent")?
             .document
             .get("schema_version"),
-        Some(&serde_json::json!(6))
+        Some(&serde_json::json!(7))
     );
     fixture.edit(workflow, "answer", pause)?;
     assert_eq!(fixture.runtime.tick(1)?, vec![dispatch.clone()]);

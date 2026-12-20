@@ -20,6 +20,8 @@ fn workflow_page(count: u32, ready: bool) -> TestResult<Value> {
     let status = if ready { "completed" } else { "running" };
     Ok(json!({
         "id":"review", "title":"Review","description":"","generation":2,"state":status,
+        "account":{"revision":1,"tasks":256,"model_batches":32,"active_execution_ms":3600000},
+        "can_edit":true,"can_stop":true,"can_renew":false,"spending_currency":null,
         "admitted_tasks":count,"admitted_model_batches":0,"rejected_responses":0,
         "active_execution_ms":1,"admissions":[],"created_at":1,"updated_at":2,
         "limits":choices()?.get("limits"),"task_count":count,

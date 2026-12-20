@@ -4,10 +4,10 @@ use super::{Daemon, check::client, ready, start};
 use milkdrift_blueprint::{
     MAX_TASK_BATCH_ACTIONS, MAX_TASK_OUTPUT_BYTES, TaskInputValue, WorkflowId,
 };
-use milkdrift_control_client::ControlClient;
+use milkdrift_control_client::{BearerCredential, ClientConfig, ControlClient};
 use milkdrift_control_protocol::tasks::{
     ChangeWorkflowRequest, CreateWorkflowRequest, InputValue, TaskChangeDto, TaskStateDto,
-    WorkflowReceipt,
+    WorkflowReceipt, WorkflowRenewalDto,
 };
 use milkdrift_evidence::{
     EvidenceResult,
@@ -84,13 +84,26 @@ pub(super) async fn run(
             samples.push(observation);
         }
         if admissions == 513 {
+            let approval = renew(instance, &receipt).await?;
+            instance.child.shutdown()?;
+            instance.child = start(binary, &instance.config, &instance.log)?;
+            ready(instance).await?;
+            let saved = api.workflow(&receipt.workflow_id).await?;
+            ensure(
+                saved.account.revision == 2
+                    && saved.limits.tasks == 8192
+                    && saved.admitted_tasks == u64::from(admissions)
+                    && saved.pause.is_some()
+                    && renew(instance, &receipt).await? == approval,
+                "reopen changed the renewal, spending or pause",
+            )?;
             ensure(
                 api.create_workflow(&create).await? == original,
                 "first receipt changed after growth",
             )?;
             return Ok(json!({
                 "history_limit_bytes":capacity,"admission_limit":limits.tasks,"batch":batch,
-                "observations":samples,"exact_create_replay":true
+                "observations":samples,"exact_create_replay":true,"renewal_replay":approval.renewal
             }));
         }
         let target = admissions.checked_add(batch).ok_or("admission overflow")?;
@@ -118,6 +131,42 @@ pub(super) async fn run(
         edit(&api, &mut receipt, remove).await?;
         admissions = target;
     }
+}
+
+// Use a second authenticated actor. Retain the reviewed generation even
+// after restart so the retry has to find the original approval.
+async fn renew(instance: &Daemon, prior: &WorkflowReceipt) -> EvidenceResult<WorkflowReceipt> {
+    let mut config = ClientConfig::new(instance.endpoint.parse()?);
+    config.request_timeout = std::time::Duration::from_secs(10);
+    config.safe_query_retries = 0;
+    let actor = instance
+        .renewer_token
+        .clone()
+        .ok_or("missing renewal fixture")?;
+    let reviewer = ControlClient::new(config, BearerCredential::new(actor)?)?;
+    let request = change(
+        prior,
+        vec![TaskChangeDto::Renew {
+            renewal: WorkflowRenewalDto {
+                expected_account: 1,
+                tasks: 4096,
+                model_batches: 0,
+                active_execution_ms: 0,
+                currency: None,
+                reason: "Continue the same bounded growth exercise".into(),
+            },
+        }],
+    );
+    let approved = reviewer
+        .change_workflow(&prior.workflow_id, &request)
+        .await?;
+    ensure(
+        approved.renewal.as_ref().is_some_and(|item| {
+            item.before.tasks == 4096 && item.after.tasks == 8192 && item.after.revision == 2
+        }),
+        "unexpected growth allowance",
+    )?;
+    Ok(approved)
 }
 
 async fn verify_pages(

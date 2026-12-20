@@ -32,7 +32,9 @@ pub use steps::{StepAccount, StepEntry, StepKind, StepRequest};
 use crate::{BoundaryClock, ExecutionDispatch, IdGenerator, RuntimeError, TaskExecutor};
 use index::{project, workflow_state};
 use milkdrift_authority::{AuthorityBudget, AuthorityEvaluator, ExecutionAuthorityBasis};
-use milkdrift_blueprint::{TaskDefinition, TaskId, TaskInputValue, WorkflowId, WorkflowLimits};
+use milkdrift_blueprint::{
+    TaskDefinition, TaskId, TaskInputValue, WorkflowAccount, WorkflowId, WorkflowLimits,
+};
 use milkdrift_capability::{InvocationEvent, InvocationTerminal};
 use milkdrift_persistence::{
     TimestampMillis, WorkflowCommandAcceptance, WorkflowCommit, WorkflowCommitOutcome,
@@ -220,7 +222,9 @@ pub struct WorkflowRecord {
     /// starts retain their own bytes when a later binding replaces a value.
     #[serde(default, skip_serializing)]
     pub inputs: BTreeMap<String, TaskInputValue>,
-    /// Cumulative workflow policy accepted at creation.
+    /// Ceilings authorized at creation and by later independent renewals.
+    pub account: WorkflowAccount,
+    /// Current policy. Ordinary edits can tighten it and restore it within the account.
     pub limits: WorkflowLimits,
     /// Explicit initial or later request to finish after all obligations settle.
     pub finish_when_settled: bool,
@@ -260,18 +264,18 @@ impl WorkflowRecord {
     }
 
     fn read_document(
-        document: serde_json::Value,
+        mut document: serde_json::Value,
         layout: WorkflowLayout,
     ) -> Result<Self, RuntimeError> {
         let version = document
             .get("schema_version")
             .and_then(serde_json::Value::as_u64);
+        let current = version == Some(u64::from(duration::SCHEMA_VERSION));
         let supported = match layout {
             WorkflowLayout::EmbeddedTasks => matches!(version, Some(3 | 4)),
             WorkflowLayout::EmbeddedInputs => version == Some(5),
-            WorkflowLayout::EmbeddedAdmissions(_) | WorkflowLayout::Current(_) => {
-                version == Some(u64::from(duration::SCHEMA_VERSION))
-            }
+            WorkflowLayout::EmbeddedAdmissions(_) => version == Some(6) || current,
+            WorkflowLayout::Current(_) => current,
         };
         if !supported {
             return Err(RuntimeError::InvalidHistory(
@@ -299,18 +303,15 @@ impl WorkflowRecord {
                 "pause field contradicts workflow version".into(),
             ));
         }
-        let mut record: Self = serde_json::from_value(document)?;
-        record.limits.validate().map_err(|error| {
-            RuntimeError::InvalidHistory(format!("invalid workflow limits: {error}"))
-        })?;
-        if record.admitted_tasks > record.limits.tasks
-            || record.admitted_model_batches > record.limits.model_batches
-            || record.admitted_model_batches > record.admitted_tasks
-        {
+        if !current {
+            Self::adopt_account(&mut document)?;
+        } else if document.get("account").is_none() || document.get("spending_currency").is_none() {
             return Err(RuntimeError::InvalidHistory(
-                "workflow admissions exceed the accepted limits or available model sources".into(),
+                "workflow account or spending currency missing".into(),
             ));
         }
+        let mut record: Self = serde_json::from_value(document)?;
+        account::check(&record)?;
         if matches!(layout, WorkflowLayout::Current(_)) {
             record.check_active_admissions()?;
         }

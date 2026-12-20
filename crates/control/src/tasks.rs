@@ -164,6 +164,18 @@ impl TaskControlService {
         if batch
             .changes
             .iter()
+            .any(|change| matches!(change, TaskChange::Renew { .. }))
+        {
+            self.authorize(context, workflow, AuthorityOperation::RenewWorkflow, key)?;
+            if batch.changes.len() != 1 {
+                return Err(ControlError::InvalidContract(
+                    "renew the workflow in a separate request".into(),
+                ));
+            }
+        }
+        if batch
+            .changes
+            .iter()
             .any(|change| matches!(change, TaskChange::Stop { .. }))
         {
             self.authorize(context, workflow, AuthorityOperation::Cancel, key)?;
@@ -171,7 +183,7 @@ impl TaskControlService {
         if batch
             .changes
             .iter()
-            .any(|change| !matches!(change, TaskChange::Stop { .. }))
+            .any(|change| !matches!(change, TaskChange::Stop { .. } | TaskChange::Renew { .. }))
         {
             self.authorize(context, workflow, AuthorityOperation::Apply, key)?;
         }

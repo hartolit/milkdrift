@@ -55,6 +55,17 @@ use **Connect to…** to choose which task receives it. Available inputs come fr
 keys and task identities are generated. Captured files are UTF-8 and bounded by the daemon's
 advertised upload limit, currently 16 KiB; capturing a file grants no daemon filesystem access.
 
+## Review the allowance
+
+In an existing workflow choose **Workflow** and read **Current limits & spending**.
+The approved amounts bound changes made with **Review limits**. If the
+workflow needs more, a different actor with a renewal grant can choose
+**Renew allowance**, enter additional amounts, explain why and choose
+**Approve renewal**. A stale review requires checking the current amounts
+again. Recover a lost reply using **Find submission receipt** or **Replay exact
+submission**. Renewing keeps any pause or policy hold in effect and cannot
+expand what a process or model is authorized to do.
+
 ## Read and continue
 
 Open a workflow from **Current & recent** or search **All workflows**. If the search shows
@@ -215,7 +226,10 @@ npm run test:browser
 The browser suite uses a production static build and two real daemons started by the repository's
 Rust evidence harness. Supply its private configuration file through `MILKDRIFT_BROWSER_CONFIG`.
 For the complete canvas suite, start a fresh fixture with **serve --canvas-cases**, as documented
-in the [Rust harness guide](../../tools/evidence/README.md). The additional executors are isolated
+in the [Rust harness guide](../../tools/evidence/README.md). That fixture
+also supplies independent renewal credentials to test a second actor's
+approval without giving the author additional permissions.
+The additional executors are isolated
 test cases; ordinary user-review fixtures omit them. The suite fails setup if those required cases
 are absent. Use a fresh root for a complete run: the controlled endpoint has a finite call allowance,
 and repeated suites must not rely on a previously consumed fixture.

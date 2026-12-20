@@ -53,7 +53,8 @@ fn physical_30_reconstructs_superseded_uploads_and_checks_them_on_resume() -> Te
     let root = private_test_directory()?;
     let scratch = private_test_directory()?;
     let destination = &scratch.path().join("converted");
-    let snapshot = seed_uploads(root.path())?;
+    let mut snapshot = seed_uploads(root.path())?;
+    snapshot.document = current_document()?;
     let file = root.path().join(DATABASE_FILENAME);
     previous_format(&Database::open(&file)?, 30)?;
     let original = std::fs::read(&file)?;

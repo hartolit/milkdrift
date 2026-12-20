@@ -36,7 +36,9 @@ with a fresh directory. It holds one queued task, adds and removes batches of 32
 one page, the selected task, input edits and process restart at fixed admission counts.
 It also walks the public pages at each count and checks order and completeness. The private
 `baseline.json` retains all repetitions through 513 admissions. Each checkpoint verifies one
-remaining output reservation and replays the last edit after restart. Recovery time includes
+remaining output reservation and replays the last edit after restart.
+After the final sample a second fixture actor approves more admissions.
+Restart must keep the original receipt, amount spent and pause. Recovery time includes
 the session readiness poll. Workflow document sizes exclude the separate task rows. Both sizes
 are logical bytes and do not measure disk traffic.
 
@@ -45,7 +47,9 @@ report and the first answer. These exercise submission and reuse of the answer. 
 no measurement of a delay or evidence of model reasoning.
 
 For canvas acceptance, start `serve` with `--canvas-cases` to enable the extra controlled executors.
-This mode also permits the browser suite at `http://127.0.0.1:6173` for isolated parallel verification;
+The private configuration includes separate `a_renewer` and `b_renewer`
+connections for approving additional allowances without task authoring or
+execution permission. This mode also permits the browser suite at `http://127.0.0.1:6173` for isolated parallel verification;
 set `MILKDRIFT_BROWSER_PORT=6173` when ports 4173 and 5173 are already in use.
 Ordinary CLI and user-review fixtures keep the process and two model choices. After checking empty
 discovery, `connected-tasks seed --root DIRECTORY` creates bounded canvas

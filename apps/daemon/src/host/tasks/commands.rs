@@ -96,6 +96,16 @@ impl Owner {
             .into_iter()
             .map(|change| {
                 Ok(match change {
+                    TaskChangeDto::Renew { renewal } => TaskChange::Renew {
+                        renewal: milkdrift_blueprint::WorkflowRenewal {
+                            expected_account: renewal.expected_account,
+                            tasks: renewal.tasks,
+                            model_batches: renewal.model_batches,
+                            active_execution_ms: renewal.active_execution_ms,
+                            currency: renewal.currency,
+                            reason: renewal.reason,
+                        },
+                    },
                     TaskChangeDto::SetLimits { limits } => TaskChange::SetLimits {
                         limits: mapping::domain_limits(limits),
                     },
@@ -261,7 +271,15 @@ fn public_receipt(
             .ok_or_else(|| failure("receipt alias map missing"))?,
     )
     .map_err(failure)?;
+    let renewal = receipt
+        .acceptance
+        .result
+        .get("renewal")
+        .map(|value| serde_json::from_value(value.clone()))
+        .transpose()
+        .map_err(failure)?;
     Ok(WorkflowReceipt {
+        renewal,
         request_id: receipt.acceptance.key,
         workflow_id: receipt.workflow.to_string(),
         generation: receipt.generation,

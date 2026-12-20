@@ -138,6 +138,7 @@ fn historical_envelopes_must_prove_even_a_completed_invocation() -> TestResult {
     let rows = serde_json::to_value(&*record.tasks)?;
     saved.work_index = None;
     let fields = saved.document.as_object_mut().ok_or("metadata absent")?;
+    fields.remove("account").ok_or("missing account")?;
     fields.insert("inputs".into(), serde_json::to_value(&record.inputs)?);
     fields.insert("schema_version".into(), 5.into());
     let tasks: std::collections::BTreeMap<TaskId, serde_json::Value> =
@@ -170,6 +171,10 @@ fn historical_envelopes_must_prove_even_a_completed_invocation() -> TestResult {
     assert!(WorkflowRecord::project_legacy(embedded.clone()).is_err());
     embedded.entered_invocations.push(invocation.clone());
     let projected = WorkflowRecord::project_legacy(embedded)?;
+    assert_eq!(
+        projected.snapshot.document.get("account"),
+        Some(&serde_json::to_value(record.account)?)
+    );
     assert_eq!(projected.snapshot.entered_invocations, [invocation]);
     Ok(())
 }

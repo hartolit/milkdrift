@@ -1,4 +1,4 @@
-# Local control API 3.9
+# Local control API 3.10
 
 Use this API to submit ordinary tasks, discover permitted workflows and inspect retained results.
 All clients use the daemon's owner queue. The standalone [Svelte client](../../apps/web/README.md),
@@ -13,11 +13,11 @@ maps that credential to an immutable actor/grant revision. JSON cannot choose an
 negotiates the exact version before use; older graph clients are refused:
 
 ```json
-{"protocol":{"major":3,"minor":9}}
+{"protocol":{"major":3,"minor":10}}
 ```
 
 Send this to `POST /v1/version`. `GET /v1/session` returns `daemon_id`, `daemon_name`,
-`daemon_name_generation` and `can_rename_daemon`, together with the authenticated actor, available
+`daemon_name_generation`, `can_create` and `can_rename_daemon`, together with the authenticated actor, available
 task capabilities and effective defaults. First connection needs only the endpoint and credential.
 The session also projects `authoring` contracts from the configured adapter generation: readable
 executor labels, exact input slots, real output keys, conditional publication, byte bounds and an
@@ -46,13 +46,13 @@ collection sizes before dispatch.
 Success bodies use the common envelope:
 
 ```json
-{"protocol":{"major":3,"minor":9},"request_id":"req-1","value":{}}
+{"protocol":{"major":3,"minor":10},"request_id":"req-1","value":{}}
 ```
 
 Errors use a stable code and redacted explanation. They never include credentials or task content:
 
 ```json
-{"protocol":{"major":3,"minor":9},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
+{"protocol":{"major":3,"minor":10},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
 ```
 
 `unauthenticated` means the credential failed, `unauthorized` means the current grant does not
@@ -164,7 +164,7 @@ For example, send the original JSON body to
 `POST /v1/workflow-requests/supply-manifest-1/verify?major=3&minor=3&workflow=WORKFLOW_ID`.
 Supply the original destination for edits and omit `workflow` for creates. Use the current
 daemon protocol for transport. The query selects a supported public request format
-(3.1–3.3 or 3.7–3.9). Earlier receipts did not record the sender's version, so a match
+(3.1–3.3 or 3.7–3.10). Earlier receipts did not record the sender's version, so a match
 establishes the destination and canonical request only.
 
 The daemon checks the actor's current inspection permission on the recorded workflow before
@@ -175,7 +175,7 @@ Verification never submits a command, even when the lookup misses.
 ## Future changes and completion
 
 Changes include `add`, `revise`, `remove`, `bind_input`, `stop`, `wait`, `resume`, `continue`, `finish`,
-`adopt_correction`, `set_limits` and `dismiss_admission`. Revise/remove carry the observed task version as well as the batch's workflow
+`adopt_correction`, `set_limits`, `renew` and `dismiss_admission`. Revise/remove carry the observed task version as well as the batch's workflow
 generation. An already frozen start refuses revision. New definitions never rewrite retained
 history. Required producer output and settled producer outcome are different input bindings;
 missing required output keeps consumers queued. Definitions default to required.
@@ -250,6 +250,34 @@ Preparation without an enforceable duration is also refused. Concurrent clocks c
 allowance; restart and uncertain outcomes retain the open account. Reaching the limit requests a
 stop, but only terminal evidence can establish that execution stopped. A client HTTP deadline is
 not proof that remote physical work has terminated.
+
+## Renew a workflow
+
+Read `account` for the approved totals and revision, `limits` for the policy in
+effect and `admitted_tasks`, `admitted_model_batches` and `active_execution_ms`
+for amounts already used. `set_limits` can tighten or restore these three limits
+within the approved totals. A further increase requires an independent actor
+with `renew_workflow` for this workflow. The `can_edit`, `can_stop` and `can_renew` hints let clients show
+each action separately. The daemon checks authority again on submission. A model proposal cannot contain a renewal.
+
+Submit one change to `POST /v1/workflows/WORKFLOW_ID/changes`. Copy the
+observed generation, account revision and `spending_currency`, including
+`null` when no currency has been established. Give the reason in 1–4,096
+UTF-8 bytes with some non-whitespace text.
+
+```json
+{"request_id":"review-2","expected_generation":17,"changes":[{"kind":"renew","renewal":{"expected_account":1,"tasks":64,"model_batches":0,"active_execution_ms":60000,"currency":null,"reason":"Measure the two clients independently"}}]}
+```
+
+All amounts are additional. At least one must be positive. Each request can
+add up to 4,096 tasks, 4,096 model batches and 604,800,000 ms. Cumulative
+ceilings and the account revision cannot exceed 9,007,199,254,740,991,
+the largest safe integer shared by the clients. The same increment applies
+to the approved and current limits, preserving any earlier reduction.
+The `renewal` receipt keeps the actor, request and `before` and `after`
+accounts. A retry must reuse the exact original request. A renewal leaves
+holds, failure counts, execution grants, charges and reservations in place.
+It cannot add storage space or release an uncertain attempt.
 
 ## Reads, pages and streams
 

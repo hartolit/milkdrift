@@ -8,7 +8,7 @@
   import { endpointUrl, loadProfiles, maxConnections, saveProfiles } from './lib/connections';
   import type { ConnectionProfile } from './lib/connections';
   import type { RenameDaemonReceipt, TaskCapability, TaskSessionDto, WorkflowPageDto, WorkflowReadDto, WorkflowReceipt, WorkflowSummaryDto } from './lib/protocol.generated';
-  import { createCanvas, hasChanges, type CanvasState as TaskDraft, type CanvasTarget as TaskDraftTarget } from './lib/canvas';
+  import { createCanvas, hasDraft, type CanvasState as TaskDraft, type CanvasTarget as TaskDraftTarget } from './lib/canvas';
   import { DaemonClient, DaemonError } from './lib/transport';
   import { timeLabel } from './lib/presentation';
 
@@ -61,8 +61,8 @@
 
   $effect(() => {
     const states = connections.flatMap((connection) => {
-      const dirtyCount = connection.drafts.filter(hasChanges).length;
-      return connection.drafts.map((draft) => ({ draft, blocked: dirtyCount >= maxDrafts && !hasChanges(draft) }));
+      const dirtyCount = connection.drafts.filter(hasDraft).length;
+      return connection.drafts.map((draft) => ({ draft, blocked: dirtyCount >= maxDrafts && !hasDraft(draft) }));
     });
     untrack(() => { for (const { draft, blocked } of states) draft.capacityBlocked = blocked; });
   });
@@ -449,7 +449,7 @@
     let draft = connection.drafts.find((item) => item.target.kind === target.kind && (target.kind === 'new' || (item.target.kind === 'existing' && item.target.workflowId === target.workflowId)));
     if (!draft) {
       if (connection.drafts.length >= maxDrafts + 1) {
-        const clean = connection.drafts.find((item) => !hasChanges(item) && item.id !== connection.visibleDraftId);
+        const clean = connection.drafts.find((item) => !hasDraft(item) && item.id !== connection.visibleDraftId);
         if (clean) { clean.disposed = true; connection.drafts = connection.drafts.filter((item) => item !== clean); }
         else { connection.error = `This connection holds ${maxDrafts} drafts. Open and discard one before starting another; your existing drafts are intact.`; return; }
       }
@@ -460,6 +460,7 @@
   }
 
   async function openNewWorkflow(connection: Connection) {
+    if (!connection.session.can_create) return;
     const draft = ensureCanvas(connection, { kind: 'new' });
     if (!draft) return;
     connection.selectedId = '';
@@ -472,7 +473,7 @@
     closeNavigation();
     rememberLocation();
     await tick();
-    if (visibleDraft?.id === draft.id && connection.view === 'work' && !hasChanges(draft)) {
+    if (visibleDraft?.id === draft.id && connection.view === 'work' && !hasDraft(draft)) {
       await workflowView?.addTask();
     }
   }
@@ -514,14 +515,19 @@
   async function accepted(connection: Connection, draft: TaskDraft, receipt: WorkflowReceipt) {
     if (connection.stream.signal.aborted || draft.disposed) return;
     const stillHere = activeId === connection.profile.id && connection.visibleDraftId === draft.id && connection.view === 'work' && !connectionForm;
+    // The operator can open Workflow while a drawing is in flight. Its inspector belongs
+    // to the existing workflow and survives the removal of the submitted draft cards.
+    const inspectingWorkflow = draft.target.kind === 'existing' && draft.target.workflowId === receipt.workflow_id
+      && draft.inspector && draft.selected === 'workflow';
     for (const alias of Object.keys(receipt.aliases)) delete draft.positions[alias];
     for (const source of draft.sources) delete draft.positions[source.id];
     draft.target = { kind: 'existing', workflowId: receipt.workflow_id, title: draft.title || draft.tasks[0]?.definition.title || (draft.target.kind === 'existing' ? draft.target.title : 'Workflow'), generation: receipt.generation };
-    draft.tasks = []; draft.sources = []; draft.changes = []; draft.bindings = {}; draft.conflict = false; draft.error = ''; draft.selected = ''; draft.inspector = false; draft.notice = '';
-    if (stillHere) {
+    draft.tasks = []; draft.sources = []; draft.changes = []; draft.bindings = {}; draft.conflict = false; draft.error = ''; draft.notice = '';
+    if (!inspectingWorkflow) { draft.selected = ''; draft.inspector = false; }
+    if (stillHere && !inspectingWorkflow) {
       await selectWorkflow(connection, receipt.workflow_id);
       await tick();
-      if (active === connection && connection.selected?.id === receipt.workflow_id && connection.view === 'work' && !connectionForm) document.querySelector<HTMLButtonElement>('[data-add-task]')?.focus();
+      if (!draft.inspector && active === connection && connection.selected?.id === receipt.workflow_id && connection.view === 'work' && !connectionForm) document.querySelector<HTMLButtonElement>('[data-add-task]')?.focus();
     }
     await refresh(connection);
   }
@@ -545,7 +551,9 @@
     <details class="saved-connections" bind:open={savedConnectionsOpen}><summary>Saved connections</summary><ul class="connection-list">{#each profiles as profile (profile.id)}{@const connected = connections.some((item) => item.profile.id === profile.id)}<li><button class:active={activeId === profile.id} onclick={() => choose(profile)} aria-pressed={activeId === profile.id}><span class="status-dot" class:connected aria-hidden="true"></span><span>{profile.cachedName}<small>{profile.endpoint}</small><small>{connected ? 'Connected' : 'Cached name · Authenticate to reconnect'}</small></span></button><button class="quiet forget-connection" onclick={() => forget(profile)} aria-label={`Forget ${profile.cachedName} connection`}>Forget</button></li>{/each}</ul></details>
     {#if !profiles.length}<p class="sidebar-footer">Add your first daemon to start a task.</p>{/if}
     {#if active}
-      <button class="primary new-workflow" aria-label="New workflow" onclick={() => openNewWorkflow(active!)}>+ New workflow</button>
+      {#if active.session.can_create}
+        <button class="primary new-workflow" aria-label="New workflow" onclick={() => openNewWorkflow(active!)}>+ New workflow</button>
+      {/if}
       <nav class="recent-workflows" aria-label="Recent workflows">
         <p class="eyebrow">Current & recent</p>
         {#if active.selected && !active.recent.some((item) => item.id === active!.selectedId)}<button class="active" aria-current="page" aria-label={active.selected.title} onclick={() => selectWorkflow(active!, active!.selectedId)}>{active.selected.title}<small>Current workflow</small></button>{/if}
@@ -557,7 +565,7 @@
         <button class:active={active.view === 'models'} onclick={showModels}><span aria-hidden="true">✦</span> Models & agents</button>
         <button class:active={active.view === 'settings'} onclick={showSettings}><span aria-hidden="true">⚙</span> Daemon settings</button>
       </nav>
-      {#if active.drafts.some(hasChanges)}<details class="workspace-drafts"><summary>Drafts ({active.drafts.filter(hasChanges).length}/{maxDrafts})</summary><p class="field-hint">Drawings stay in this authenticated browser session.</p>{#each active.drafts.filter(hasChanges) as draft (draft.id)}<button onclick={() => resumeDraft(active!, draft)}>{draft.title || draft.tasks[0]?.definition.title || 'Unsaved changes'}<small>{draft.target.kind === 'new' ? 'New workflow' : draft.target.title}{draft.pending ? ' · Reply unconfirmed' : draft.busy ? ' · Sending' : ''}</small></button>{/each}</details>{/if}
+      {#if active.drafts.some(hasDraft)}<details class="workspace-drafts"><summary>Drafts ({active.drafts.filter(hasDraft).length}/{maxDrafts})</summary><p class="field-hint">Drafts stay in this authenticated browser session.</p>{#each active.drafts.filter(hasDraft) as draft (draft.id)}<button onclick={() => resumeDraft(active!, draft)}>{draft.title || draft.tasks[0]?.definition.title || (draft.renewal ? 'Renew allowance' : 'Unsaved changes')}<small>{draft.target.kind === 'new' ? 'New workflow' : draft.target.title}{draft.pending ? ' · Reply unconfirmed' : draft.busy ? ' · Sending' : ''}</small></button>{/each}</details>{/if}
       <div class="connection-detail"><p class="eyebrow">Connected daemon</p><strong>{active.session.daemon_name}</strong><p class="connection-address">{active.profile.endpoint}</p><p aria-live="polite"><span class="status-dot connected" aria-hidden="true"></span> {active.observation}</p><button class="quiet" onclick={() => { disconnect(active!); closeNavigation(); }}>Disconnect</button></div>
     {/if}
     <p class="sidebar-footer">Closing this client leaves your daemon running.</p>
@@ -591,7 +599,17 @@
               <p>{active.nextCursor ? 'Choose Next page to keep looking.' : 'You’ve reached the last page. Go back to the first page or try another search.'}</p>
             </div>
           {:else if !active.error}
-            <div class="panel empty"><div class="empty-symbol" aria-hidden="true">↗</div><h2>{active.appliedSearch ? 'No matching workflows' : 'Your first workflow starts with a task'}</h2><p>{active.appliedSearch ? 'The daemon returned no accessible workflows for this search. Try a different title or result phrase.' : 'Choose New workflow, describe the work, and follow its progress here. Add more tasks whenever you need them.'}</p><button class="primary" onclick={() => openNewWorkflow(active!)}>Create a workflow</button></div>
+            <div class="panel empty">
+              <div class="empty-symbol" aria-hidden="true">↗</div>
+              {#if active.appliedSearch}
+                <h2>No matching workflows</h2><p>The daemon returned no accessible workflows for this search. Try a different title or result phrase.</p>
+              {:else if active.session.can_create}
+                <h2>Your first workflow starts with a task</h2><p>Choose New workflow, describe the work, and follow its progress here. Add more tasks whenever you need them.</p>
+              {:else}
+                <h2>No workflows available</h2><p>Workflows you have permission to inspect will appear here.</p>
+              {/if}
+              {#if active.session.can_create}<button class="primary" onclick={() => openNewWorkflow(active!)}>Create a workflow</button>{/if}
+            </div>
           {/if}
           {#if active.truncated && !active.nextCursor}<p class="notice warning">The search stopped early. Try a more specific title or result phrase.</p>{/if}
           {#if active.pageCursor || active.nextCursor}<div class="form-actions">{#if active.pageCursor}<button disabled={active.loading} onclick={() => { active!.pageCursor = undefined; void refresh(active!); }}>First page</button>{/if}{#if active.nextCursor}<button disabled={active.loading} onclick={() => refresh(active!, true)}>Next page</button>{/if}</div>{/if}

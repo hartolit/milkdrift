@@ -252,6 +252,11 @@ fn malformed_admissions_and_limits_cannot_be_read_recovered_or_imported() -> Tes
         ("/admitted_model_batches", u64::MAX),
         ("/limits/tasks", u64::MAX),
         ("/limits/model_batches", 4097),
+        ("/account/revision", 0),
+        ("/account/revision", 2),
+        ("/account/model_batches", 31),
+        ("/account/tasks", 255),
+        ("/account/active_execution_ms", 3_599_999),
     ] {
         let mut bad = saved.clone();
         *bad.document.pointer_mut(field).ok_or("missing counter")? = value.into();
@@ -275,6 +280,32 @@ fn malformed_admissions_and_limits_cannot_be_read_recovered_or_imported() -> Tes
             ),
             "{field}"
         );
+    }
+    for field in ["account", "spending_currency"] {
+        let mut bad = saved.clone();
+        bad.document
+            .as_object_mut()
+            .ok_or("document absent")?
+            .remove(field)
+            .ok_or("missing account field")?;
+        faults.next_document(bad.document.clone())?;
+        assert!(matches!(
+            runtime.recover(),
+            Err(RuntimeError::InvalidHistory(_))
+        ));
+        assert!(WorkflowRecord::verify_import(store.as_ref(), bad).is_err());
+    }
+    for (field, value) in [
+        ("/spending_currency", serde_json::json!("usd")),
+        ("/committed_allowance/cost_minor", serde_json::json!(1)),
+    ] {
+        let mut bad = saved.document.clone();
+        *bad.pointer_mut(field).ok_or("missing spending field")? = value;
+        faults.next_document(bad)?;
+        assert!(matches!(
+            runtime.task_window(id, selection),
+            Err(RuntimeError::InvalidHistory(_))
+        ));
     }
     assert_eq!(store.workflow(id)?.as_ref(), Some(&saved));
     assert_eq!(executor.entry_count(), 0);

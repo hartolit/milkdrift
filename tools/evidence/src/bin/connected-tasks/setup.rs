@@ -1,4 +1,10 @@
-use milkdrift_authority::{AccessMode, FilesystemScope};
+use super::Mode;
+use milkdrift_authority::{
+    AccessMode, ArtifactAuthorityScope, AuthorityBudget, CapabilityAuthorityScope,
+    DaemonAuthorityScope, FilesystemScope, NetworkScope, ResourceScope, Selection,
+    WorkflowRunScope,
+};
+use milkdrift_daemon::{AuthorityPresetConfig, DaemonConfig, SecretSourceConfig};
 use milkdrift_evidence::{
     EvidenceResult,
     application::{ensure, hash_file, reserve_endpoint, write_private},
@@ -14,6 +20,7 @@ pub(super) struct Configured {
     pub endpoint: String,
     pub token: String,
     pub limited_token: Option<String>,
+    pub renewer_token: Option<String>,
 }
 
 pub(super) fn fresh_root(path: &Path) -> EvidenceResult<PathBuf> {
@@ -34,18 +41,15 @@ pub(super) fn configure(
     executable: &Path,
     name: &str,
     model: &super::model::Model,
-    canvas_cases: bool,
+    mode: Mode<'_>,
 ) -> EvidenceResult<Configured> {
+    let canvas_cases = mode.canvas_cases();
     let directory = root.join(format!("daemon-{name}"));
     fs::create_dir(&directory)?;
     private_directory(&directory)?;
     for folder in ["motion", "training", "render"] {
         fs::create_dir_all(directory.join("animation-project").join(folder))?;
     }
-    let mut entropy = [0u8; 32];
-    getrandom::fill(&mut entropy).map_err(|_| "operating-system token entropy unavailable")?;
-    let token = blake3::hash(&entropy).to_hex().to_string();
-    write_private(&directory.join("operator.token"), token.as_bytes())?;
     let profile = process_profile(&directory, executable)?;
     let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -91,11 +95,6 @@ pub(super) fn configure(
         .as_object_mut()
         .ok_or("serving is not an object")?
         .insert("browser_origins".into(), json!(browser_origins));
-    set(
-        &mut configuration,
-        "/secret_sources",
-        json!({"credential:operator":{"type":"file","path":directory.join("operator.token")}}),
-    )?;
     set(
         &mut configuration,
         "/actors/0/actor",
@@ -195,10 +194,20 @@ pub(super) fn configure(
         "/adapters",
         json!({"process_profiles":process_profiles,"model_profiles":[{"capability_id":"controlled-model","profile":model.profile(&directory)?},{"capability_id":"controlled-planner","profile":model.planning_profile(&directory,name)?}]}),
     )?;
+    let mut validated: DaemonConfig = serde_json::from_value(configuration)?;
+    validated.secret_sources.clear();
+    // The operator's process fixtures have a read/write scope rooted at
+    // the daemon directory. Keep every actor's credential outside it.
+    let credentials = root.join(format!("credentials-{name}"));
+    fs::create_dir(&credentials)?;
+    private_directory(&credentials)?;
+    let token = credential(&mut validated, &credentials, "operator")?;
     let limited_token = canvas_cases
-        .then(|| restricted_actor(&mut configuration, &directory, name))
+        .then(|| restricted_actor(&mut validated, &credentials, name))
         .transpose()?;
-    let validated: milkdrift_daemon::DaemonConfig = serde_json::from_value(configuration)?;
+    let renewer_token = (canvas_cases || matches!(mode, Mode::Baseline))
+        .then(|| renewal_actor(&mut validated, &credentials, name))
+        .transpose()?;
     validated.clone().validate(&directory)?;
     let config = write_private(
         &directory.join("daemon.toml"),
@@ -209,46 +218,81 @@ pub(super) fn configure(
         endpoint: format!("http://{endpoint}"),
         token,
         limited_token,
+        renewer_token,
     })
 }
 
-fn restricted_actor(
-    configuration: &mut Value,
+fn credential(
+    configuration: &mut DaemonConfig,
     directory: &Path,
-    name: &str,
+    role: &str,
 ) -> EvidenceResult<String> {
     let mut entropy = [0u8; 32];
     getrandom::fill(&mut entropy).map_err(|_| "operating-system token entropy unavailable")?;
     let token = blake3::hash(&entropy).to_hex().to_string();
-    let token_path = write_private(&directory.join("limited.token"), token.as_bytes())?;
-    configuration
-        .get_mut("secret_sources")
-        .and_then(Value::as_object_mut)
-        .ok_or("fixture secret sources missing")?
-        .insert(
-            "credential:limited".into(),
-            json!({"type":"file","path":token_path}),
-        );
-    let actors = configuration
-        .get_mut("actors")
-        .and_then(Value::as_array_mut)
-        .ok_or("fixture actors missing")?;
-    let mut limited = actors.first().cloned().ok_or("fixture actor missing")?;
-    for (pointer, value) in [
-        ("/actor", json!(format!("human:browser-{name}-limited"))),
-        ("/grant_id", json!(format!("grant:browser-{name}-limited"))),
-        ("/credential_ref", json!("credential:limited")),
-        ("/authority/resources/filesystem", json!([])),
-        (
-            "/authority/resources/artifacts",
-            json!({"type":"allow","identities":{"type":"any"},"sensitivities":["public"]}),
-        ),
-        ("/authority/resources/daemon/configuration", json!(false)),
-    ] {
-        set(&mut limited, pointer, value)?;
-    }
-    actors.push(limited);
+    let path = write_private(&directory.join(format!("{role}.token")), token.as_bytes())?;
+    configuration.secret_sources.insert(
+        format!("credential:{role}"),
+        SecretSourceConfig::File { path },
+    );
     Ok(token)
+}
+
+fn restricted_actor(
+    configuration: &mut DaemonConfig,
+    directory: &Path,
+    name: &str,
+) -> EvidenceResult<String> {
+    let mut limited = configuration
+        .actors
+        .first()
+        .cloned()
+        .ok_or("fixture actor missing")?;
+    limited.actor = format!("human:browser-{name}-limited");
+    limited.grant_id = format!("grant:browser-{name}-limited");
+    limited.credential_ref = "credential:limited".into();
+    limited.authority.resources.filesystem.clear();
+    limited.authority.resources.artifacts = ArtifactAuthorityScope::new(
+        Selection::any(),
+        [milkdrift_workspace::ArtifactSensitivity::Public].into(),
+    )?;
+    limited.authority.resources.daemon.configuration = false;
+    configuration.actors.push(limited);
+    credential(configuration, directory, "limited")
+}
+
+fn renewal_actor(
+    configuration: &mut DaemonConfig,
+    directory: &Path,
+    name: &str,
+) -> EvidenceResult<String> {
+    let mut renewer = configuration
+        .actors
+        .first()
+        .cloned()
+        .ok_or("fixture actor missing")?;
+    renewer.actor = format!("human:browser-{name}-renewer");
+    renewer.grant_id = format!("grant:browser-{name}-renewer");
+    renewer.credential_ref = "credential:renewer".into();
+    renewer.preset = AuthorityPresetConfig::WorkflowRenewer;
+    renewer.authority.budget = AuthorityBudget::default();
+    renewer.authority.resources = ResourceScope {
+        // The browser creates the workflow after both daemons have started.
+        workflow_run: WorkflowRunScope::Any,
+        capability: CapabilityAuthorityScope::deny_all(),
+        filesystem: Vec::new(),
+        network: NetworkScope::empty(),
+        secrets: Default::default(),
+        artifacts: ArtifactAuthorityScope::none(),
+        peers: Default::default(),
+        workspace: Default::default(),
+        daemon: DaemonAuthorityScope {
+            own_authority: true,
+            ..Default::default()
+        },
+    };
+    configuration.actors.push(renewer);
+    credential(configuration, directory, "renewer")
 }
 
 fn process_profile(directory: &Path, executable: &Path) -> EvidenceResult<PathBuf> {
@@ -370,7 +414,17 @@ mod tests {
 
     #[test]
     fn generated_browser_config_compiles_complete_serving_defaults() -> EvidenceResult {
-        for canvas_cases in [false, true] {
+        for (mode, actors, renewal) in [
+            (
+                Mode::Serve {
+                    canvas_cases: false,
+                },
+                1,
+                false,
+            ),
+            (Mode::Serve { canvas_cases: true }, 3, true),
+            (Mode::Baseline, 2, true),
+        ] {
             let root = tempfile::tempdir()?;
             let mut model = super::super::model::Model::start(root.path())?;
             let configured = configure(
@@ -378,18 +432,26 @@ mod tests {
                 &std::env::current_exe()?.canonicalize()?,
                 "fixture",
                 &model,
-                canvas_cases,
+                mode,
             )?;
-            let plan = milkdrift_daemon::DaemonConfig::load(&configured.config)?;
+            model.finish()?;
+            let plan = DaemonConfig::load(&configured.config)?;
             assert!(plan.bind().ip().is_loopback());
             assert!(!configured.token.is_empty());
-            assert_eq!(configured.limited_token.is_some(), canvas_cases);
-            let document: milkdrift_daemon::DaemonConfig =
-                toml::from_str(&fs::read_to_string(&configured.config)?)?;
-            assert_eq!(document.actors.len(), if canvas_cases { 2 } else { 1 });
-            if canvas_cases {
-                let actor = document.actors.last().ok_or("restricted actor missing")?;
+            assert_eq!(configured.limited_token.is_some(), mode.canvas_cases());
+            assert_eq!(configured.renewer_token.is_some(), renewal);
+            let document: DaemonConfig = toml::from_str(&fs::read_to_string(&configured.config)?)?;
+            assert_eq!(document.actors.len(), actors);
+            assert_eq!(document.secret_sources.len(), actors);
+            if mode.canvas_cases() {
+                let actor = document
+                    .actors
+                    .iter()
+                    .find(|actor| actor.credential_ref == "credential:limited")
+                    .ok_or("restricted actor missing")?;
+                assert_eq!(actor.preset, AuthorityPresetConfig::Controller);
                 assert!(actor.authority.resources.filesystem.is_empty());
+                assert!(!actor.authority.resources.daemon.configuration);
                 assert_eq!(
                     actor.authority.resources.artifacts.sensitivities(),
                     Some(&std::collections::BTreeSet::from([
@@ -397,7 +459,39 @@ mod tests {
                     ]))
                 );
             }
-            model.finish()?;
+            let path = root.path().join("credentials-fixture/renewer.token");
+            for source in document.secret_sources.values() {
+                let SecretSourceConfig::File { path } = source else {
+                    return Err("fixture credentials must use private files".into());
+                };
+                assert!(!path.starts_with(root.path().join("daemon-fixture")));
+            }
+            assert_eq!(path.try_exists()?, renewal);
+            if let Some(token) = configured.renewer_token.as_deref() {
+                assert!(!token.is_empty() && token != configured.token);
+                assert!(Some(token) != configured.limited_token.as_deref());
+                assert!(fs::read_to_string(&path)? == token);
+                assert_eq!(
+                    document.secret_sources.get("credential:renewer"),
+                    Some(&SecretSourceConfig::File { path })
+                );
+                let actor = document
+                    .actors
+                    .iter()
+                    .find(|actor| actor.credential_ref == "credential:renewer")
+                    .ok_or("renewal actor missing")?;
+                assert_eq!(actor.actor, "human:browser-fixture-renewer");
+                assert_eq!(actor.grant_id, "grant:browser-fixture-renewer");
+                assert_eq!(actor.preset, AuthorityPresetConfig::WorkflowRenewer);
+                assert_eq!(actor.authority.budget, AuthorityBudget::default());
+                let resources = &actor.authority.resources;
+                assert!(resources.capability.denies_all());
+                assert!(resources.filesystem.is_empty());
+                assert!(resources.secrets.is_empty());
+                assert_eq!(resources.network, NetworkScope::empty());
+                assert_eq!(resources.artifacts, ArtifactAuthorityScope::none());
+                assert!(!resources.daemon.configuration);
+            }
         }
         Ok(())
     }

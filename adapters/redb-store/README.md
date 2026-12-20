@@ -79,10 +79,16 @@ Admission and publication check both the logical bytes and the number
 of output records still promised, including a pending upload. A partial
 upload uses one slot and reserves its entire declared size.
 
-Physical 32 already has the compact proof list. For historical work
+Physical 32 and 33 already have the compact proof list. For historical work
 indexes, the converter compares the earlier projection with the saved
 one before asking runtime to derive current failure and obligation counts.
 An interruption after this step must preserve the new index byte for byte.
+
+Physical 34 adds the workflow account to the control history. During
+conversion, revision 1 must match the saved policy exactly. The existing
+head remains valid for that precise account until the next accepted
+write includes it in the decision chain. A new approval and its receipt
+commit together. Previous decisions and receipts keep their original bytes.
 
 Space for future references comes from the same history allowance. Each
 unsettled task protects 2 KiB per possible input capture, named publication,

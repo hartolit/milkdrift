@@ -7,6 +7,7 @@ use crate::{
     fault::FaultInjector,
     offline::{LegacyCopy, private_test_directory},
     schema::{INTERNAL_DOCUMENT_FORMAT_VERSION_KEY, METADATA, SCHEMA_VERSION_KEY, TASK_INPUTS},
+    task::conversion::tests::{current_document, limits},
 };
 use milkdrift_blueprint::{TaskInputValue, WorkflowId};
 use milkdrift_persistence::{
@@ -60,7 +61,7 @@ fn insert_workflow(store: &RedbStore, index: u8, task_rows: BTreeMap<TaskId, Val
         description: String::new(),
         owner_actor: "actor".into(),
         updated_at: TimestampMillis::new(1),
-        document: serde_json::json!({"schema_version":5, "inputs":{
+        document: serde_json::json!({"schema_version":5, "limits":limits(), "spending_currency":null, "inputs":{
             "brief":{"kind":"text","text":"observed"}, "optional":{"kind":"absent"}
         }}),
         input_heads: BTreeMap::new(),
@@ -201,15 +202,13 @@ fn project(
         .document
         .as_object_mut()
         .ok_or_else(|| error::corruption("metadata missing"))?;
-    assert_eq!(
-        fields.insert("schema_version".into(), 6.into()),
-        Some(5.into())
-    );
+    assert_eq!(fields.get("schema_version"), Some(&json!(5)));
     let inputs = serde_json::from_value(
         fields
             .remove("inputs")
             .ok_or_else(|| error::corruption("embedded inputs missing"))?,
     )?;
+    snapshot.document = current_document()?;
     if snapshot.activity.assess {
         assert_eq!(task_rows.len(), 201);
         let planner = task_rows
@@ -256,7 +255,7 @@ fn inspect(
 }
 
 fn check(reader: &dyn WorkflowReader, snapshot: WorkflowSnapshot) -> Result<(), PersistenceError> {
-    assert_eq!(snapshot.document, json!({"schema_version":6}));
+    assert_eq!(snapshot.document, current_document()?);
     assert_eq!(
         snapshot.work_index,
         Some(json!({"tasks":snapshot.activity.task_count}))
@@ -370,6 +369,11 @@ fn projection_cannot_rewrite_an_accepted_fact_or_leave_automatic_admission_enabl
     });
     refuse(workflow, &|p| p.snapshot.activity.assess = true);
     refuse(workflow, &|p| p.snapshot.activity.schedule = true);
+    refuse(workflow, &|p| {
+        if let Some(fields) = p.snapshot.document.as_object_mut() {
+            fields.insert("account".into(), Value::Null);
+        }
+    });
     refuse(workflow, &|p| p.snapshot.task_bytes = 0);
     refuse("projected work index differs from staged rows", &|p| {
         p.snapshot.work_index = Some(json!({"tasks":200}));
@@ -475,6 +479,7 @@ fn only_the_newly_held_row_changes_and_its_bytes_are_charged_once() -> TestResul
         }
         for definition in [
             TASK_INPUTS,
+            crate::schema::TASK_DECISIONS,
             crate::schema::TASK_REFERENCES,
             crate::schema::TASK_INPUT_PINS,
         ] {

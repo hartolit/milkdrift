@@ -92,17 +92,21 @@ fn check_headers(read: &redb::ReadTransaction) -> Result<(), PersistenceError> {
     Ok(())
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+// Each generation retains the preceding tables. Physical 19 first
+// acquires the metadata tables on the private copy and joins 20 here.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u64)]
 pub(crate) enum ConversionSource {
-    InlineTasks,
-    AddressedTasks,
-    WithInputs,
-    WithFacts,
-    WithWorkIndex,
-    WithSettlements,
-    WithDecisions,
-    WithReferences,
-    WithOpenProofs,
+    InlineTasks = 20,
+    AddressedTasks = 25,
+    WithInputs = 26,
+    WithFacts = 27,
+    WithWorkIndex = 28,
+    WithSettlements = 29,
+    WithDecisions = 30,
+    WithReferences = 31,
+    WithOpenProofs = 32,
+    WithLineageAccounts = 33,
 }
 
 /// Only a private offline copy enters this reader. Physical 19 first gains the
@@ -149,7 +153,7 @@ pub(crate) fn prepare_conversion(
                 ConversionSource::WithWorkIndex
             }
         }
-        29..=32 => {
+        29..=33 => {
             require_format(&read, physical, physical)?;
             let source = match physical {
                 29 => {
@@ -162,10 +166,10 @@ pub(crate) fn prepare_conversion(
                 }
                 _ => {
                     crate::schema::validate_tables(&read)?;
-                    if physical == 31 {
-                        ConversionSource::WithReferences
-                    } else {
-                        ConversionSource::WithOpenProofs
+                    match physical {
+                        31 => ConversionSource::WithReferences,
+                        32 => ConversionSource::WithOpenProofs,
+                        _ => ConversionSource::WithLineageAccounts,
                     }
                 }
             };
@@ -176,7 +180,7 @@ pub(crate) fn prepare_conversion(
         }
         _ => {
             return Err(PersistenceError::InvalidDocument(
-                "offline conversion requires physical 19, 20 or 25 through 32".into(),
+                "offline conversion requires physical 19, 20 or 25 through 33".into(),
             ));
         }
     };

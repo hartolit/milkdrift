@@ -1,8 +1,8 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import type { CanvasState, GraphEdge, GraphNode, Point } from '../lib/canvas';
-  let { canvas, nodes, edges, onselect, onconnect, ondropfile, onedge }: {
-    canvas: CanvasState; nodes: GraphNode[]; edges: GraphEdge[];
+  let { canvas, nodes, edges, canAuthor, onselect, onconnect, ondropfile, onedge }: {
+    canvas: CanvasState; nodes: GraphNode[]; edges: GraphEdge[]; canAuthor: boolean;
     onselect: (id: string) => void; onconnect: (source: string, target?: string) => void;
     ondropfile: (file: File, target: string) => void; onedge: (edge: GraphEdge) => void;
   } = $props();
@@ -98,7 +98,7 @@
     const completed = gesture;
     gesture = null; wire = null;
     if (surface.hasPointerCapture(event.pointerId)) surface.releasePointerCapture(event.pointerId);
-    if (completed.kind === 'wire' && Math.hypot(event.clientX - completed.start.x, event.clientY - completed.start.y) > 5) {
+    if (canAuthor && completed.kind === 'wire' && Math.hypot(event.clientX - completed.start.x, event.clientY - completed.start.y) > 5) {
       suppressConnectorClick = true;
       setTimeout(() => { suppressConnectorClick = false; }, 0);
       const target = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('[data-node]')?.dataset.node;
@@ -133,18 +133,20 @@
         {#if wire}{@const source = nodes.find((node) => node.id === wire!.source)}{#if source}<path class="drawing-wire" d={`M${source.position.x + nodeWidth},${source.position.y + 64} L${wire.x},${wire.y}`} />{/if}{/if}
       </svg>
       {#each nodes as node (node.id)}
-        <article class="graph-node {node.kind}" class:is-selected={canvas.selected === node.id && canvas.inspector} class:is-draft={node.draft} data-node={node.id} style={`left:${node.position.x}px;top:${node.position.y}px`} ondragover={(event) => { if (node.kind === 'task') event.preventDefault(); }} ondrop={(event) => { event.preventDefault(); const file = event.dataTransfer?.files[0]; if (file && node.kind === 'task') ondropfile(file, node.id); }}>
+        <article class="graph-node {node.kind}" class:is-selected={canvas.selected === node.id && canvas.inspector} class:is-draft={node.draft} data-node={node.id} style={`left:${node.position.x}px;top:${node.position.y}px`}
+          ondragover={(event) => { if (canAuthor && node.kind === 'task') event.preventDefault(); }}
+          ondrop={(event) => { event.preventDefault(); const file = event.dataTransfer?.files[0]; if (canAuthor && file && node.kind === 'task') ondropfile(file, node.id); }}>
           <button class="node-move" aria-label={`Move ${node.label}`} title="Drag to arrange. Layout does not change execution." onpointerdown={(event) => begin(event, 'move', node.id)} onkeydown={(event) => {
             if (!event.key.startsWith('Arrow')) return; event.preventDefault();
             canvas.positions[node.id] = { x: node.position.x + (event.key === 'ArrowLeft' ? -30 : event.key === 'ArrowRight' ? 30 : 0), y: node.position.y + (event.key === 'ArrowUp' ? -30 : event.key === 'ArrowDown' ? 30 : 0) };
           }}>⠿</button>
           <button class="node-content" aria-label={`${node.label} · ${node.draft ? 'Unsaved changes' : node.status ?? node.state}`} aria-pressed={canvas.selected === node.id && canvas.inspector} onclick={() => onselect(node.id)}><span class="node-type">{node.kind === 'task' ? 'Task' : node.kind === 'boundary' ? 'Outside this page' : 'Input'}{#if node.draft}<span>Unsaved</span>{/if}</span><strong>{node.label}</strong><span class="node-description">{node.detail}</span><span class="node-state {node.state}"><span aria-hidden="true">●</span> {node.state === 'draft' ? 'Draft' : node.state === 'source' ? 'Ready to connect' : node.status ?? node.state}</span></button>
-          {#if node.kind !== 'boundary'}<button class="node-port" aria-label={`Connect from ${node.label}`} title="Drag to a task, or choose a destination" onpointerdown={(event) => begin(event, 'wire', node.id)} onclick={() => { if (suppressConnectorClick) suppressConnectorClick = false; else onconnect(node.id); }}><span aria-hidden="true"></span></button>{/if}
+          {#if canAuthor && node.kind !== 'boundary'}<button class="node-port" aria-label={`Connect from ${node.label}`} title="Drag to a task, or choose a destination" onpointerdown={(event) => begin(event, 'wire', node.id)} onclick={() => { if (suppressConnectorClick) suppressConnectorClick = false; else onconnect(node.id); }}><span aria-hidden="true"></span></button>{/if}
         </article>
       {/each}
     </div>
   </div>
   <div class="camera-controls" aria-label="Canvas controls"><button aria-label="Zoom out" onclick={() => zoom(-.1)}>−</button><span>{(canvas.camera.zoom * 100).toLocaleString(undefined, { maximumFractionDigits: 1 })}%</span><button aria-label="Zoom in" onclick={() => zoom(.1)}>+</button><button onclick={fit}>Fit</button></div>
-  <p class="canvas-hint">Drag the background to pan · Connect from a card’s ○ · Layout does not set execution order</p>
+  <p class="canvas-hint">Drag the background to pan · {#if canAuthor}Connect from a card’s ○ · {/if}Layout does not set execution order</p>
   <details class="canvas-connections"><summary>Connections ({edges.length})</summary>{#each edges as edge (edge.id)}<button onclick={() => onedge(edge)}>{nodes.find((node) => node.id === edge.source)?.label} → {nodes.find((node) => node.id === edge.target)?.label}<small>{edge.label}{edge.draft ? ' · Unsaved' : ''}</small></button>{:else}<p class="field-hint">No connections. A task can work from instructions alone.</p>{/each}</details>
 </div>

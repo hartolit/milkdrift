@@ -70,6 +70,9 @@ main.canvas-main { padding: 0; min-height: 0; height: 100dvh; overflow: hidden; 
 .canvas-inspector summary { font-size: .76rem; }
 .canvas-inspector .checkbox-label { font-size: .75rem; font-weight: 400; }
 .canvas-inspector .notice { font-size: .77rem; padding: 10px; }
+.canvas-inspector .spending { font-variant-numeric: tabular-nums; }
+.spending small { display: block; }
+.spending strong { color: #f2ce8d; }
 .permission-row { display: flex; gap: 8px; align-items: start; padding: 9px 0; font-size: .75rem; }
 .permission-row span { min-width: 0; flex: 1; overflow-wrap: anywhere; }
 .permission-row small { display: block; font-size: .68rem; }

@@ -3,6 +3,9 @@
 #[path = "decision_reads.rs"]
 mod decision_reads;
 
+#[path = "renewal.rs"]
+mod renewal;
+
 use super::{
     RedbStore, RevocableAuthority, TestResult, context,
     model_actions::ModelExecutor,

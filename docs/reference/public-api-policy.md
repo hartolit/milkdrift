@@ -35,6 +35,13 @@ page against that count, since the total ever admitted measures spending.
 and storage's output reservations. A settled task no longer needs those
 slots even when the owner keeps its history.
 
+The blueprint's `WorkflowAccount` validates the accepted totals in runtime
+and when redb adopts an older generation. `WorkflowRenewal` is the typed
+increment in a standalone command. `TaskWindow` exposes the account and
+spending currency to the daemon. The owner identity supports an eligibility
+check and stays on the server. An explicit `WorkflowRenewer` grant adds
+`RenewWorkflow` without changing an existing preset's expansion.
+
 `MAX_TASK_OUTPUT_BYTES` and `TaskOutputDeclaration::validate_reference` expose the shared finite
 output contract to runtime and daemon projections. `validate_task_set` takes a retained-output
 resolver supplied by runtime so an actual historical publication can satisfy a future connection;
@@ -163,7 +170,7 @@ starts a worker or grants a workflow permission.
 `WorkflowRecord::project_legacy` for inline tasks and `WorkflowRecord::project_addressed`
 for physical 25. Both receive the complete inventory of one workflow
 so they can identify planners whose replies require individual review, even before a
-reply exists. Physical 26 through 32 keep their previously recorded bindings and review
+reply exists. Physical 26 through 33 keep their previously recorded bindings and review
 flags without calling either historical projector. Supply
 `WorkflowRecord::project_work_index` and then `WorkflowRecord::verify_import`
 for every source format. To compare a prior work index, pass that index

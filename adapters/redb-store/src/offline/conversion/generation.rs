@@ -162,7 +162,8 @@ impl LegacyCopy {
                     | ConversionSource::WithSettlements
                     | ConversionSource::WithDecisions
                     | ConversionSource::WithReferences
-                    | ConversionSource::WithOpenProofs => {
+                    | ConversionSource::WithOpenProofs
+                    | ConversionSource::WithLineageAccounts => {
                         addressed::with_facts(source, original.format)?
                     }
                 };
@@ -293,17 +294,7 @@ impl Original {
             crate::store::schema::validate_schema(db)?;
             return Ok(false);
         }
-        let expected = match self.format {
-            ConversionSource::InlineTasks => 20,
-            ConversionSource::AddressedTasks => 25,
-            ConversionSource::WithInputs => 26,
-            ConversionSource::WithFacts => 27,
-            ConversionSource::WithWorkIndex => 28,
-            ConversionSource::WithSettlements => 29,
-            ConversionSource::WithDecisions => 30,
-            ConversionSource::WithReferences => 31,
-            ConversionSource::WithOpenProofs => 32,
-        };
+        let expected = self.format as u64;
         if conversion::has_progress(&read)? {
             let internal = metadata
                 .get(schema::INTERNAL_DOCUMENT_FORMAT_VERSION_KEY)

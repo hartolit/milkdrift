@@ -137,6 +137,13 @@ impl TaskControlService {
         record: &ModelResponseSource,
         batch: &TaskBatch,
     ) -> Result<(), ControlError> {
+        if batch
+            .changes
+            .iter()
+            .any(|change| matches!(change, TaskChange::Renew { .. }))
+        {
+            return Err(invalid("model proposals cannot renew workflow allowances"));
+        }
         self.authorize(
             context,
             &record.id,

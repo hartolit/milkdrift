@@ -4,7 +4,6 @@
 use super::super::{WorkflowRecord, account, reports};
 use crate::RuntimeError;
 use milkdrift_authority::AuthorityBudget;
-use milkdrift_capability::AdmissionMonetaryBound;
 
 pub(super) fn check(record: &WorkflowRecord) -> Result<(), RuntimeError> {
     let overflow = || invalid("converted execution account overflow");
@@ -58,11 +57,6 @@ fn check_spending(record: &WorkflowRecord, entered: u64, open: u32) -> Result<()
             && (spent.invocations.unwrap_or(0) < entered
                 || ceiling.concurrency.unwrap_or(0) < open.max(1))
         || spent.concurrency.is_some()
-        || spent.cost_minor.is_some() && record.spending_currency.is_none()
-        || record
-            .spending_currency
-            .as_ref()
-            .is_some_and(|code| AdmissionMonetaryBound::new(0, code).is_err())
     {
         return Err(invalid(
             "converted entry evidence contradicts committed spending",

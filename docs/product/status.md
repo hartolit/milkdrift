@@ -128,21 +128,27 @@ Saved method templates/expansion, persistent execution-host connection administr
 rolling expiry are absent. Search scans a finite window with explicit continuation; it has no
 advanced index. These gaps do not authorize the former sprint's remaining features automatically.
 
+A separate actor can [renew the approved workflow account](../reference/control-api.md#renew-a-workflow)
+from the CLI or browser. Ordinary limit edits stay within that account.
+Renewal keeps prior spending, pauses and execution grants. Each workflow
+still has a 4,096 retained-task limit, including removed tasks. Increasing
+the approved amount alone cannot take it past that storage limit.
+
 The store is a development cutover. Earlier graph, revision, proposal, controller, structured-child,
 prompt-sequence, workflow-publication and evaluated-learning product paths are retired, with no
-migration or compatibility reader in the current executable. Only offline inspection reads task documents 3–5.
+migration or compatibility reader in the current executable. Only offline inspection reads task documents 3–6.
 A version 3 question without an identified owner becomes an explicit pause. The current daemon opens
 fresh development stores only. Offline staging preserves the source and guards its copy.
 Both inline and addressed offline projections hold existing and late proposals from
 legacy planners for individual review. Newly created planners still use the checked proposal path.
 The offline check keeps the input values visible in physical 19, 20 and 25. Older
-replacements are unavailable there. Physical 26 through 32 retain their binding
+replacements are unavailable there. Physical 26 through 33 retain their binding
 history and review flags. The check compares an existing work index with
 the copied tasks and builds one for earlier sources. It preserves executor
 release acknowledgments from physical 29 and decision history from physical 30. Conversion records the controls
 and model decisions still visible at cutover. The store indexes
 dependencies, captured artifacts, supplied uploads, leases and settlement times.
-Conversion preserves these links from physical 31 and 32. Settled producers retain their
+Conversion preserves these links from physical 31 through 33. Settled producers retain their
 entry proofs outside the workflow's open list. These indexes do not expire any data. Subsequent changes to pauses,
 waits, limits, finish requests and model decisions have a separate history.
 The offline check reopens its copy and compares dependencies, frozen execution decisions,

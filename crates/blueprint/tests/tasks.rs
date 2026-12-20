@@ -17,6 +17,66 @@ fn task() -> Result<TaskDefinition, Box<dyn std::error::Error>> {
 }
 
 #[test]
+fn renewal_preserves_a_reduction_and_refuses_excess_without_partial_increases() -> TestResult {
+    use milkdrift_blueprint::{WorkflowAccount, WorkflowRenewal};
+    let mut limits = WorkflowLimits::default();
+    let account = WorkflowAccount::initial(&limits)?;
+    limits.tasks = 8;
+    let request = WorkflowRenewal {
+        expected_account: 1,
+        tasks: 4096,
+        model_batches: 4096,
+        active_execution_ms: 604_800_000,
+        reason: "Finish the paired comparison".into(),
+        currency: None,
+    };
+    let approved = account.renew(&mut limits, &request)?;
+    assert_eq!(
+        (limits.tasks, approved.tasks, approved.revision),
+        (4104, 4352, 2)
+    );
+    assert_eq!(
+        (approved.active_execution_ms, approved.model_batches),
+        (608_400_000, 4128)
+    );
+    assert!(account.check(&limits).is_err());
+    approved.check(&limits)?;
+    let policy = limits.clone();
+    for (revision, tasks, batches, time, reason) in [
+        (1, 1, 1, 1, "stale"),
+        (2, 0, 0, 0, "empty"),
+        (2, 1, 1, 1, " "),
+        (2, 4097, 0, 0, "tasks"),
+        (2, 0, 4097, 0, "rounds"),
+        (2, 0, 0, u64::MAX, "elapsed"),
+    ] {
+        let invalid = WorkflowRenewal {
+            expected_account: revision,
+            tasks,
+            model_batches: batches,
+            active_execution_ms: time,
+            reason: reason.into(),
+            currency: None,
+        };
+        assert!(approved.renew(&mut limits, &invalid).is_err());
+        assert_eq!(limits, policy);
+    }
+    let full = WorkflowAccount {
+        tasks: 9_007_199_254_740_991,
+        revision: 1 << 42,
+        ..approved
+    };
+    let more = WorkflowRenewal {
+        expected_account: full.revision,
+        ..request
+    };
+    full.check(&policy)?;
+    assert!(full.renew(&mut limits, &more).is_err());
+    assert_eq!(limits, policy);
+    Ok(())
+}
+
+#[test]
 fn widening_counters_does_not_increase_the_initial_allowance() -> TestResult {
     let mut limits = WorkflowLimits {
         tasks: 4096,

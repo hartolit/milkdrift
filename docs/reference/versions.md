@@ -14,17 +14,17 @@ version and redb format below.
 | Authority grant / authorization decision | 5 / 3 | Exact owning reader; incompatible input refused. |
 | Administrative integrity cursor | 10 | Checks ownership of task records, invocation proofs, workflow decisions, dependencies, timestamps and supplied artifact links. A position can occupy 1,062 bytes to accommodate the longest stored receipt key. Restart older scans from the beginning. |
 | Peer hot record / compact tombstone | 5 / 3 | Exact owning reader; incompatible input refused. |
-| Redb internal document format / physical schema | 33 / 33 | The work index counts failures and unmet obligations by correction origin so reopening a lineage preserves its earlier spending. Older generations require their matching owner. |
-| Runtime task workflow document | 6 | Tasks and supplied values live in separate rows. Only offline conversion reads versions 3, 4 and 5. |
+| Redb internal document format / physical schema | 34 / 34 | Offline adoption preserves earlier spending and initializes the approved account from the saved policy. |
+| Runtime task workflow document | 7 | Every workflow has an approved account. Only offline conversion reads versions 3 through 6. |
 | Local-process profile / host materialization | 2 / 1 | Exact owning reader; incompatible input refused. |
 | Daemon configuration | 14 | Existing version-14 files remain valid; optional `name` seeds absent metadata and defaults to `Milkdrift`. |
 | CLI JSON output | 2 | Exact owning reader; incompatible input refused. |
 | Managed resource request / inventory | 3 | Exact owning reader; incompatible input refused. |
-| External control / authenticated cursor | 3.9 / 2 | Exact owning reader; incompatible input refused. |
+| External control / authenticated cursor | 3.10 / 2 | Exact owning reader; incompatible input refused. |
 | Peer protocol and catalog messages | 1.6 | Exact owning reader; incompatible input refused. |
 
 The daemon refuses earlier formats, including project branch stores. The offline staging
-reader accepts physical 19 or 20 with internal format 22, physical 25 through 32 with
+reader accepts physical 19 or 20 with internal format 22, physical 25 through 33 with
 the matching internal format.
 It locks the stopped source,
 copies a bounded inventory to a new private destination and checks file digests. Only on
@@ -39,7 +39,7 @@ header excludes automatic assessment of these replies. All three readers take th
 current supplied map as an observation at cutover.
 They cannot recover earlier replacements or their acceptance times.
 Physical 26 already has task document 6, input history and planner review flags. The check
-preserves these, including superseded values, and compares input rows, headers and
+preserves these, including superseded values, and compares input rows and
 invocation proofs byte for byte. It separates the evidence in each task without changing
 the task's last update generation. A start that already entered can lack a separate
 preparation decision. The check retains the entry decision without inventing the earlier one.
@@ -65,14 +65,18 @@ Physical 31 already records the links and their reservations. The check keeps
 both. It compares all entered invocations and managed selections with the
 frozen dispatches before removing closed entries from the workflow. Each
 proof keeps its key and bytes. A closed proof confers no output credit.
-Physical 32 already keeps closed proofs outside the workflow. The check
+Physical 32 and 33 already keep closed proofs outside the workflow. The check
 reconstructs the earlier entry list from those proofs on the private copy.
-For physical 28 through 32 it reproduces the original work index before
+For physical 28 through 33 it reproduces the original work index before
 building the new correction counts from all tasks. Reopening the converted
 copy checks those counts against the same evidence.
 The check writes current rows and markers on a disposable copy under an execution guard.
 It compares the reopened copy against the staged generation for all shared tables
-except the converted workflows, their single global balance and the two format keys.
+except the converted workflows, their headers, their single global balance and the two format keys.
+Across physical 26 through 33 only the document version changes in each header.
+All sources start account revision 1 with the saved task, batch and elapsed time
+limits. Missing or invalid limits refuse conversion. Older decisions and
+receipts retain their exact bytes.
 It checks the projected task rows and counters separately.
 It leaves no converted installation. After an interruption use fresh scratch and run again.
 
@@ -84,7 +88,7 @@ covers the work index, pending releases and observed decisions. Restart checks
 the records against the staged task rows and restores closed proposals for the
 comparison with the earlier projection. It also checks the task and input
 indexes and each workflow's proof digest before reusing a completed step.
-Publishing physical 33 removes both
+Publishing physical 34 removes both
 tables. An external seal retains the expected digest of the converted records
 and their balance for reopen and activation. These files belong only to the
 named conversion. They cannot authorize a different generation or a backup.
@@ -94,6 +98,11 @@ mismatch code; daemon and clients upgrade together. Grant schema 5 is unchanged,
 `RenameDaemon` changes the Controller preset's grant content. Existing immutable grant claims are
 not rewritten by store adoption. Follow the [authority upgrade guidance](../operations/daemon.md#configuration-and-startup)
 before changing configured grant revisions or continuing work with an older frozen claim.
+
+Control 3.10 adds [independent renewal](control-api.md#renew-a-workflow)
+and current account totals. Existing presets keep their grant digests.
+Only an explicit new grant can authorize renewal. The daemon, CLI and web
+client must agree on this version.
 
 Control 3.9 adds [exact receipt verification](control-api.md) for retained create and edit
 requests. Upgrade the daemon and clients together. The original format parameter is specific

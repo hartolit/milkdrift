@@ -108,6 +108,7 @@ async fn configured_workflow_renewer_can_connect_without_catalog_or_admin_access
     let session: TaskSessionDto =
         serde_json::from_value(bootstrap.map_err(|error| error.message)?)?;
     assert_eq!(session.actor_id, "human:operator");
+    assert!(!session.can_create);
     assert!(!session.can_rename_daemon);
     assert!(session.capabilities.is_empty());
     assert!(session.authoring.is_empty());

@@ -167,7 +167,7 @@ fn corrective_cycle_refuses_the_whole_batch_without_changing_limits() -> TestRes
     let mut definition = original.definition.clone();
     definition.corrective_of = Some(consumer.id.clone());
     let mut limits = record.limits.clone();
-    limits.tasks = 512;
+    limits.tasks = 128;
     assert!(
         control
             .edit(

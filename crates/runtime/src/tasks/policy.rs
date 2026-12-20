@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use milkdrift_blueprint::{TaskId, WorkflowLimits};
+use milkdrift_blueprint::{TaskId, WorkflowLimits, WorkflowRenewal};
 
 use super::{TaskRecord, TaskState, WorkflowRecord, index};
 use crate::RuntimeError;
@@ -14,7 +14,7 @@ pub(super) fn change_limits(
     workflow: &mut WorkflowRecord,
     limits: WorkflowLimits,
 ) -> Result<(), RuntimeError> {
-    limits.validate().map_err(invalid)?;
+    workflow.account.check(&limits).map_err(invalid)?;
     if limits.tasks < workflow.admitted_tasks
         || limits.model_batches < workflow.admitted_model_batches
         || limits.active_execution_ms < workflow.active_execution_ms
@@ -24,6 +24,29 @@ pub(super) fn change_limits(
         ));
     }
     workflow.limits = limits;
+    if super::duration::remaining(workflow) == 0 {
+        super::duration::request_limit_stop(workflow);
+    }
+    Ok(())
+}
+
+pub(super) fn renew(
+    workflow: &mut WorkflowRecord,
+    actor: &str,
+    renewal: &WorkflowRenewal,
+) -> Result<(), RuntimeError> {
+    if actor == workflow.owner_actor || actor == workflow.execution_authority.actor().as_str() {
+        return Err(invalid("workflow renewal requires an independent actor"));
+    }
+    if renewal.currency != workflow.spending_currency {
+        return Err(invalid(
+            "renewal must match the workflow's spending currency",
+        ));
+    }
+    workflow.account = workflow
+        .account
+        .renew(&mut workflow.limits, renewal)
+        .map_err(invalid)?;
     Ok(())
 }
 

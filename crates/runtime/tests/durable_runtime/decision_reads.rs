@@ -217,14 +217,31 @@ fn guarded_decisions_refuse_missing_misdirected_or_duplicate_history() -> TestRe
         .document
         .get_mut("admissions")
         .ok_or("admissions absent")? = values;
-    let previous = WorkflowRecord::project_work_index(faults.as_ref(), historical.clone())?;
-    assert_ne!(previous, snapshot.work_index);
-    historical.work_index = None;
+    // A physical 33 comparison uses the current layout after upgrading
+    // the account, even though its prior index is still present.
     assert_eq!(
         WorkflowRecord::project_work_index(faults.as_ref(), historical.clone())?,
         snapshot.work_index
     );
-    historical.work_index = snapshot.work_index;
+    let mut previous_layout = historical.clone();
+    *previous_layout
+        .document
+        .get_mut("schema_version")
+        .ok_or("missing version")? = 6.into();
+    assert!(WorkflowRecord::project_work_index(faults.as_ref(), previous_layout.clone()).is_err());
+    previous_layout
+        .document
+        .as_object_mut()
+        .ok_or("metadata absent")?
+        .remove("account")
+        .ok_or("account absent")?;
+    let previous = WorkflowRecord::project_work_index(faults.as_ref(), previous_layout.clone())?;
+    assert_ne!(previous, snapshot.work_index);
+    previous_layout.work_index = None;
+    assert_eq!(
+        WorkflowRecord::project_work_index(faults.as_ref(), previous_layout)?,
+        snapshot.work_index
+    );
     assert!(faults.take_decision_reads()?.is_empty());
     historical.entered_invocations.clear();
     assert!(WorkflowRecord::from_snapshot(faults.as_ref(), historical).is_err());

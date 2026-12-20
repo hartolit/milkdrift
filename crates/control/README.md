@@ -15,6 +15,9 @@ the allowance of a particular workflow. This adds `RenewWorkflow` to
 the inspection and connection operations needed for that review. It grants
 no task editing, execution, cancellation, catalog or artifact access.
 Existing presets keep their original permissions and grant digests.
+Submit a renewal as the only change in a batch. Both the model proposal
+path and runtime refuse automatic renewal. A separate continuation still
+requires its own authorization.
 
 `create_exact` and `edit_exact` bind acceptance to canonical public request bytes while passing typed
 definitions to runtime. Runtime owns alias allocation, immutable starts, prospective edits, output

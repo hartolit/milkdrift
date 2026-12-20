@@ -3,7 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use milkdrift_authority::{AuthorityDecisionSnapshot, ExecutionAuthorityBasis};
 use milkdrift_blueprint::{
     MAX_TASK_BATCH_ACTIONS, MAX_WORKFLOW_INPUTS, TaskBatch, TaskChange, TaskDefinition, TaskId,
-    TaskInputBinding, TaskInputValue, WorkflowCreate, WorkflowId, validate_task_set,
+    TaskInputBinding, TaskInputValue, WorkflowAccount, WorkflowCreate, WorkflowId,
+    validate_task_set,
 };
 use milkdrift_persistence::{
     WorkflowCommandAcceptance, WorkflowCommandReceipt, WorkflowCommitOutcome, WorkflowInputBinding,
@@ -222,6 +223,7 @@ impl TaskRuntime {
             updated_at: now,
             state: WorkflowState::Waiting,
             inputs,
+            account: WorkflowAccount::initial(&request.limits).map_err(invalid)?,
             limits: request.limits,
             finish_when_settled: request.finish_when_settled,
             pause: None,
@@ -248,18 +250,19 @@ impl TaskRuntime {
         receipt(self.save(&record, None, Some((acceptance, input_bindings)))?)
     }
 
-    /// Applies a checked future-work batch. Its caller must supply scoped edit authority.
+    /// Applies a checked future-work batch. The caller authorizes the operation,
+    /// including separate renewal authority for a change to the cumulative account.
     ///
     /// # Errors
     /// Refuses stale generations/versions, invalid references, started-task edits and storage failures.
     pub fn edit(
         &self,
-        owner_actor: &str,
+        actor: &str,
         key: &str,
         workflow: &WorkflowId,
         batch: TaskBatch,
     ) -> Result<WorkflowCommandReceipt, RuntimeError> {
-        self.edit_request(owner_actor, key, workflow, batch, None, None)
+        self.edit_request(actor, key, workflow, batch, None, None)
     }
 
     /// Binds replay to the original canonical public edit, including explicit defaults.
@@ -268,25 +271,18 @@ impl TaskRuntime {
     /// Refuses noncanonical/oversized transport JSON and the ordinary edit failures.
     pub fn edit_exact(
         &self,
-        owner_actor: &str,
+        actor: &str,
         key: &str,
         workflow: &WorkflowId,
         batch: TaskBatch,
         canonical_transport: &[u8],
     ) -> Result<WorkflowCommandReceipt, RuntimeError> {
-        self.edit_request(
-            owner_actor,
-            key,
-            workflow,
-            batch,
-            Some(canonical_transport),
-            None,
-        )
+        self.edit_request(actor, key, workflow, batch, Some(canonical_transport), None)
     }
 
     pub(super) fn edit_request(
         &self,
-        owner_actor: &str,
+        actor: &str,
         key: &str,
         workflow: &WorkflowId,
         batch: TaskBatch,
@@ -302,7 +298,7 @@ impl TaskRuntime {
             .transpose()?
             .unwrap_or(serde_json::to_value(&batch)?);
         let canonical_request = canonical_request(Some(workflow), request_identity)?;
-        if let Some(receipt) = self.replay(owner_actor, key, &canonical_request)? {
+        if let Some(receipt) = self.replay(actor, key, &canonical_request)? {
             return Ok(receipt);
         }
         if self.is_closed()
@@ -318,7 +314,7 @@ impl TaskRuntime {
         let acceptance = |generation, reserved_action, aliases: &BTreeMap<TaskId, TaskId>| {
             WorkflowCommandAcceptance {
                 reserved_action,
-                actor: owner_actor.to_owned(),
+                actor: actor.to_owned(),
                 key: key.to_owned(),
                 canonical_request,
                 result: command_result(workflow, generation, aliases),
@@ -348,9 +344,19 @@ impl TaskRuntime {
                     TaskChange::Wait { .. }
                     | TaskChange::Resume { .. }
                     | TaskChange::Continue
+                    | TaskChange::Renew { .. }
                     | TaskChange::Finish,
                 ],
             ) => self.control_workflow(workflow, None)?,
+            (_, changes)
+                if changes
+                    .iter()
+                    .any(|change| matches!(change, TaskChange::Renew { .. })) =>
+            {
+                return Err(invalid(
+                    "renewal must be a separate command and cannot come from a model",
+                ));
+            }
             (None, [TaskChange::Stop { task } | TaskChange::DismissAdmission { task }]) => {
                 self.control_workflow(workflow, Some(task))?
             }
@@ -369,8 +375,8 @@ impl TaskRuntime {
         if let Some((source, repair)) = model_source {
             super::model_actions::check_admission(&record, source, &batch, repair)?;
         } else {
-            // Progress and redispatch do not change the human's decision. Singleton controls
-            // may use that observed decision, while any intervening edit/start/control refuses.
+            // Progress and redispatch do not change a pause or stop decision.
+            // Renewal must still name the generation of the observed spending.
             let control_only = matches!(
                 batch.changes.as_slice(),
                 [TaskChange::Wait { .. }
@@ -414,7 +420,19 @@ impl TaskRuntime {
             }
         }
         let now = self.clock.now()?;
+        if batch.changes.iter().any(|change| {
+            matches!(
+                change,
+                TaskChange::SetLimits { .. } | TaskChange::Renew { .. }
+            )
+        }) {
+            // A worker can consume the last millisecond before its next heartbeat.
+            // Honor the old deadline even when this command authorizes more time.
+            super::duration::accrue(&mut record, now)?;
+            super::duration::request_limit_stop(&mut record);
+        }
         let mut input_bindings = Vec::new();
+        let mut renewal_result = None;
         for change in batch.changes {
             match change {
                 TaskChange::DismissAdmission { task } => {
@@ -440,6 +458,16 @@ impl TaskRuntime {
                 }
                 TaskChange::SetLimits { limits } => {
                     super::policy::change_limits(&mut record, limits)?
+                }
+                TaskChange::Renew { renewal } => {
+                    let before = record.account;
+                    super::policy::renew(&mut record, actor, &renewal)?;
+                    renewal_result = Some(serde_json::json!({
+                        "actor": actor,
+                        "before": before,
+                        "after": record.account,
+                        "request": renewal,
+                    }));
                 }
                 TaskChange::Add { alias, definition } => {
                     self.validate_future_definition(&record, &definition)?;
@@ -602,7 +630,14 @@ impl TaskRuntime {
         }
         let expected = self.advance(&mut record)?;
         record.decision_generation = record.generation;
-        let acceptance = acceptance(record.generation, reserved_action, &aliases);
+        let mut acceptance = acceptance(record.generation, reserved_action, &aliases);
+        if let Some(renewal) = renewal_result {
+            acceptance
+                .result
+                .as_object_mut()
+                .ok_or_else(|| invalid("workflow command result must be an object"))?
+                .insert("renewal".into(), renewal);
+        }
         receipt(self.save(&record, Some(expected), Some((acceptance, input_bindings)))?)
     }
 

@@ -320,6 +320,63 @@ pub struct CreateWorkflowRequest {
     pub limits: Option<WorkflowLimitsDto>,
 }
 
+/// Cumulative ceilings approved for this workflow, separate from current policy.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowAccountDto {
+    /// Revision required by a prospective renewal.
+    #[cfg_attr(feature = "web-codegen", ts(type = "number"))]
+    pub revision: u64,
+    /// Total task admissions.
+    #[cfg_attr(feature = "web-codegen", ts(type = "number"))]
+    pub tasks: u64,
+    /// Total accepted model batches.
+    #[cfg_attr(feature = "web-codegen", ts(type = "number"))]
+    pub model_batches: u64,
+    /// Cumulative execution time across attempts.
+    #[cfg_attr(feature = "web-codegen", ts(type = "number"))]
+    pub active_execution_ms: u64,
+}
+
+/// A finite increase submitted separately from any edits or release of a hold.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowRenewalDto {
+    /// Account revision observed by the approving actor.
+    #[cfg_attr(feature = "web-codegen", ts(type = "number"))]
+    pub expected_account: u64,
+    /// Additional admissions.
+    #[cfg_attr(feature = "web-codegen", ts(type = "number"))]
+    pub tasks: u64,
+    /// Additional model batches.
+    #[cfg_attr(feature = "web-codegen", ts(type = "number"))]
+    pub model_batches: u64,
+    /// Additional elapsed milliseconds.
+    #[cfg_attr(feature = "web-codegen", ts(type = "number"))]
+    pub active_execution_ms: u64,
+    /// Current spending currency, absent until established by an entry.
+    pub currency: Option<String>,
+    /// Explanation visible on the original receipt.
+    pub reason: String,
+}
+
+/// The exact approval and its effect on cumulative ceilings.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowRenewalReceiptDto {
+    /// Authenticated approving actor.
+    pub actor: String,
+    /// Increase, currency and reason at the observed account revision.
+    pub request: WorkflowRenewalDto,
+    /// Approved totals before this request.
+    pub before: WorkflowAccountDto,
+    /// Approved totals immediately after this request.
+    pub after: WorkflowAccountDto,
+}
+
 /// Prospective task editing and settlement controls.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
@@ -334,6 +391,11 @@ pub enum TaskChangeDto {
     SetLimits {
         /// Complete next finite limits.
         limits: WorkflowLimitsDto,
+    },
+    /// Independently approve additional work. Must be the only change in this batch.
+    Renew {
+        /// Delta and explanation at the observed account revision.
+        renewal: WorkflowRenewalDto,
     },
     /// Add future work.
     Add {
@@ -431,7 +493,7 @@ impl WorkflowReceiptQuery {
     /// the sending client's version, which was absent from historical request bytes.
     #[must_use]
     pub fn supported(&self) -> bool {
-        self.major == 3 && matches!(self.minor, 1..=3 | 7..=9)
+        self.major == 3 && matches!(self.minor, 1..=3 | 7..=10)
     }
 }
 
@@ -440,6 +502,10 @@ impl WorkflowReceiptQuery {
 #[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowReceipt {
+    /// Present only on the separately approved renewal, also after later renewals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "web-codegen", ts(optional))]
+    pub renewal: Option<WorkflowRenewalReceiptDto>,
     /// Client identity binding exact canonical request content.
     pub request_id: String,
     /// Daemon-assigned workflow identity.
@@ -683,6 +749,17 @@ pub struct WorkflowPauseDto {
 #[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowReadDto {
+    /// Accepted ceilings that bound ordinary policy edits.
+    pub account: WorkflowAccountDto,
+    /// Currency of prior monetary reservations.
+    pub spending_currency: Option<String>,
+    /// Current actor is independent of the owner and has the scoped renewal grant.
+    /// The daemon checks it again at admission.
+    pub can_renew: bool,
+    /// Present ordinary edits for this workflow only when currently authorized.
+    pub can_edit: bool,
+    /// Present task cancellation separately from editing.
+    pub can_stop: bool,
     /// Shared daemon-owned sources with bounded previews; absence means no supplied value.
     #[serde(default)]
     pub supplied_inputs: BTreeMap<String, TaskSuppliedInputDto>,
@@ -769,6 +846,9 @@ pub struct WorkflowPageDto {
 #[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct TaskSessionDto {
+    /// This grant includes both create and start operations. The exact workflow
+    /// identity and resources are checked when the request is submitted.
+    pub can_create: bool,
     /// Safe real connector choices for the permitted current executor generations.
     #[serde(default)]
     pub authoring: Vec<TaskCapabilityAuthoringDto>,

@@ -128,12 +128,7 @@ it('opens the accepted workflow from its receipt while discovery refresh remains
   const request = vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string, body?: unknown): Promise<T> => {
     if (path === '/v1/session') return fixture.value as T;
     if (path === '/v1/workflows' && body) return { request_id: 'accepted-request', workflow_id: 'accepted-workflow', generation: 1, aliases: {} } as T;
-    if (path === '/v1/workflows/accepted-workflow') return {
-      id: 'accepted-workflow', title: 'Accepted model work', description: 'Continues in the daemon',
-      generation: 1, state: 'waiting', created_at: 1, updated_at: 1, task_count: 0, tasks: [],
-      admissions: [], next_task_cursor: null, pause: null, wait_question: null, limits: fixture.value.limits,
-      admitted_tasks: 0, admitted_model_batches: 0, rejected_responses: 0, active_execution_ms: 0,
-    } as T;
+    if (path === '/v1/workflows/accepted-workflow') return workflow('accepted-workflow', 'Accepted model work') as T;
     if (path.startsWith('/v1/workflows?')) return (listReads++ === 0 ? emptyPage : await delayedList) as T;
     throw new Error(`Unexpected request ${path}`);
   });
@@ -148,6 +143,7 @@ it('opens the accepted workflow from its receipt while discovery refresh remains
   try {
     await screen.findByRole('heading', { name: 'Accepted model work', level: 1 });
     await waitFor(() => expect(listReads).toBeGreaterThanOrEqual(2));
+    expect(screen.queryByRole('complementary', { name: 'Selected item' })).toBeNull();
     expect(request.mock.calls.filter(([path, body]) => path === '/v1/workflows' && body)).toHaveLength(1);
   } finally { releaseList(emptyPage); }
 });
@@ -165,10 +161,13 @@ function idleStream() {
 }
 
 function workflow(id: string, title = id): WorkflowReadDto {
+  const { tasks, model_batches, active_execution_ms } = fixture.value.limits;
   return {
     id, title, description: '', generation: 1, state: 'waiting', created_at: 1, updated_at: 1,
     task_count: 0, tasks: [], admissions: [], next_task_cursor: null, pause: null, wait_question: null,
     supplied_inputs: {},
+    account: { revision: 1, tasks, model_batches, active_execution_ms }, spending_currency: null,
+    can_edit: true, can_stop: true, can_renew: false,
     limits: fixture.value.limits, admitted_tasks: 0, admitted_model_batches: 0,
     rejected_responses: 0, active_execution_ms: 0,
   };
@@ -573,6 +572,42 @@ it('replays an uncertain addition only against its original workflow after navig
   ]);
 });
 
+it('keeps the workflow inspector and pause question open when a pending addition is accepted', async () => {
+  idleStream();
+  const question = 'Wait until I approve the next comparison.';
+  let snapshot = { ...workflow('a', 'Paused report'), pause: { generation: 1, question }, admitted_tasks: 1 };
+  let accept!: () => void;
+  const pending = new Promise<void>((resolve) => { accept = resolve; });
+  const request = vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string, body?: unknown): Promise<T> => {
+    if (path === '/v1/session') return fixture.value as T;
+    if (path === '/v1/workflows/a') return snapshot as T;
+    if (path === '/v1/workflows/a/changes') {
+      await pending;
+      snapshot = { ...snapshot, generation: 2, admitted_tasks: 2 };
+      return { request_id: (body as { request_id: string }).request_id, workflow_id: snapshot.id, generation: 2, aliases: {} } as T;
+    }
+    return { items: [workflowSummary(snapshot)], next_cursor: null, truncated: false } as T;
+  });
+  await connectApp();
+  await fireEvent.click(discoveryButton(snapshot.title));
+  await fireEvent.click(await screen.findByRole('button', { name: '+ Add task' }));
+  await fireEvent.input(screen.getByLabelText('What should this task do?'), { target: { value: 'Compare the reports' } });
+  await submitCanvas();
+  await screen.findByRole('button', { name: 'Find submission receipt' });
+  const open = screen.getByRole('button', { name: 'Workflow' });
+  open.focus();
+  await fireEvent.click(open);
+  const inspector = screen.getByRole('complementary', { name: 'Selected item' });
+  expect(within(inspector).getByText(question)).toBeTruthy();
+  accept();
+  await screen.findByText('2 of 256 used');
+  expect(screen.getByRole('complementary', { name: 'Selected item' })).toBe(inspector);
+  expect(within(inspector).getByText(question)).toBeTruthy();
+  expect(document.activeElement).toBe(open);
+  expect(screen.queryByRole('button', { name: 'Discard drawing' })).toBeNull();
+  expect(request.mock.calls.filter(([, body]) => body)).toHaveLength(1);
+});
+
 it('does not navigate away from B when an in-flight addition to A is accepted', async () => {
   idleStream();
   const a = workflow('a', 'Workflow A');
@@ -754,5 +789,61 @@ it('recovers an uncertain workflow action after navigation without changing its 
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Replay exact submission' })).toBeNull());
   expect(request.mock.calls.filter(([, body]) => body).map(([path, body]) => ({ path, body }))).toEqual([
     { path: '/v1/workflows/a/changes', body: original }, { path: '/v1/workflows/a/changes', body: original },
+  ]);
+});
+
+it('retains a renewal through navigation, requires a fresh decision after change and replays only the chosen request', async () => {
+  idleStream();
+  const session = { ...fixture.value, capabilities: [], authoring: [], can_create: false };
+  let a = { ...workflow('a', 'Workflow A'), can_renew: true, can_edit: false, can_stop: false };
+  const b = { ...workflow('b', 'Workflow B'), can_edit: false, can_stop: false };
+  const reason = 'Finish comparing the reports';
+  const increase = { expected_account: 1, tasks: 0, model_batches: 2, active_execution_ms: 60000, reason, currency: null };
+  const before = a.account;
+  const after = { ...before, revision: 2, model_batches: before.model_batches + 2, active_execution_ms: before.active_execution_ms + 60000 };
+  const request = vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string, body?: unknown): Promise<T> => {
+    if (path === '/v1/session') return session as T;
+    if (path === '/v1/workflows/a') return a as T;
+    if (path === '/v1/workflows/b') return b as T;
+    if (path === '/v1/workflows/a/changes') {
+      if (a.generation === 2) throw new Error('Reply lost');
+      return {
+        request_id: (body as { request_id: string }).request_id, workflow_id: a.id, generation: 3, aliases: {},
+        renewal: { actor: session.actor_id, request: increase, before, after },
+      } as T;
+    }
+    return { items: [a, b].map(workflowSummary), next_cursor: null, truncated: false } as T;
+  });
+  await connectApp();
+  expect(screen.queryByRole('button', { name: 'New workflow' })).toBeNull();
+  await fireEvent.click(discoveryButton(a.title));
+  await fireEvent.click(await screen.findByRole('button', { name: 'Workflow' }));
+  expect(screen.queryByRole('button', { name: /^(\+ Add task|Add a task|Pause workflow|Review limits|Wait for a decision|Finish when work settles)$/ })).toBeNull();
+  await fireEvent.click(screen.getByRole('button', { name: 'Renew allowance' }));
+  await fireEvent.input(screen.getByLabelText('Additional model batches'), { target: { value: '2' } });
+  await fireEvent.input(screen.getByLabelText('Additional execution time (ms)'), { target: { value: '60000' } });
+  await fireEvent.input(screen.getByLabelText('Reason for renewal'), { target: { value: reason } });
+  await fireEvent.click(recentButton(b.title));
+  await screen.findByRole('heading', { name: b.title, level: 1 });
+  expect(screen.queryByLabelText('Reason for renewal')).toBeNull();
+  expect(JSON.stringify(window.localStorage)).not.toContain(reason);
+  a = { ...a, generation: 2 };
+  await fireEvent.click(recentButton(a.title));
+  expect((await screen.findByLabelText('Reason for renewal') as HTMLTextAreaElement).value).toBe(reason);
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Approve renewal' }).disabled).toBe(true);
+  await fireEvent.click(screen.getByRole('button', { name: 'Use current limits' }));
+  expect(request.mock.calls.filter(([, body]) => body)).toHaveLength(0);
+  await fireEvent.click(screen.getByRole('button', { name: 'Approve renewal' }));
+  await screen.findByRole('button', { name: 'Replay exact submission' });
+  const original = request.mock.calls.find(([, body]) => body)?.[1];
+  expect(original).toMatchObject({ expected_generation: 2, changes: [{ kind: 'renew', renewal: increase }] });
+  await fireEvent.click(recentButton(b.title));
+  await screen.findByRole('heading', { name: b.title, level: 1 });
+  a = { ...a, generation: 4, account: after, spending_currency: 'USD' };
+  await fireEvent.click(recentButton(a.title));
+  await fireEvent.click(await screen.findByRole('button', { name: 'Replay exact submission' }));
+  await screen.findByText('Renewal receipt · approval 2');
+  expect(request.mock.calls.filter(([, body]) => body)).toEqual([
+    ['/v1/workflows/a/changes', original], ['/v1/workflows/a/changes', original],
   ]);
 });

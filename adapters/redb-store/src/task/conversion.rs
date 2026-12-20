@@ -2,6 +2,8 @@
 //! installing one workflow at a time on the exclusively held disposable copy.
 //! Old format markers remain until every row and receipt has been checked.
 pub(super) mod progress;
+#[cfg(test)]
+pub(super) mod tests;
 use progress::{Phase, Progress};
 
 pub(crate) fn has_progress(read: &redb::ReadTransaction) -> Result<bool, PersistenceError> {
@@ -19,12 +21,58 @@ use crate::{
         TASK_PROOFS, TASK_RECEIPTS, TASK_ROWS, TASK_WORKFLOWS,
     },
 };
+use milkdrift_blueprint::{WorkflowAccount, WorkflowLimits};
 use milkdrift_persistence::{
     LegacyWorkflowSnapshot, PersistenceError, WorkflowImport, WorkflowReader, WorkflowSnapshot,
 };
 use milkdrift_workspace::{ArtifactOwner, RunId};
 use redb::{Database, ReadableTable, ReadableTableMetadata};
+use serde::Deserialize;
+use serde_json::Value;
 use std::collections::BTreeSet;
+
+const ACCOUNT_DOCUMENT: u64 = 7;
+
+// Only the saved limits establish the initial tranche. Defaulting a missing
+// field here could grant work the stopped owner had never accepted.
+fn initial_account(document: &Value) -> Result<Value, PersistenceError> {
+    let invalid = || error::corruption("missing or invalid workflow limits at conversion");
+    let value = document
+        .get("limits")
+        .filter(|value| value.is_object())
+        .ok_or_else(invalid)?;
+    let limits = WorkflowLimits::deserialize(value).map_err(|_| invalid())?;
+    let account = WorkflowAccount::initial(&limits).map_err(|_| invalid())?;
+    Ok(serde_json::to_value(account)?)
+}
+
+pub(super) fn adopt_account(document: &mut Value, version: u64) -> Result<(), PersistenceError> {
+    if document.get("schema_version").and_then(Value::as_u64) != Some(version)
+        || document.get("account").is_some()
+    {
+        return Err(error::corruption(
+            "unexpected historical workflow version or account",
+        ));
+    }
+    let account = initial_account(document)?;
+    let fields = document
+        .as_object_mut()
+        .ok_or_else(|| error::corruption("missing workflow metadata"))?;
+    fields.insert("account".into(), account);
+    fields.insert("schema_version".into(), ACCOUNT_DOCUMENT.into());
+    Ok(())
+}
+
+pub(super) fn check_initial_account(document: &Value) -> Result<(), PersistenceError> {
+    if document.get("schema_version").and_then(Value::as_u64) != Some(ACCOUNT_DOCUMENT)
+        || document.get("account") != Some(&initial_account(document)?)
+    {
+        return Err(error::corruption(
+            "converted account differs from the accepted limits",
+        ));
+    }
+    Ok(())
+}
 
 // Keep the original receipt inventory pinned while indexing the converted task rows.
 pub(crate) struct Projected {
@@ -140,6 +188,10 @@ fn checked_projection(
     // Keep the accepted envelope for comparison without cloning the embedded
     // task history. Runtime owns the document upgrade and recalculates capacity.
     let document = old.document.take();
+    if document.get("account").is_some() {
+        return Err(error::corruption("unexpected historical workflow account"));
+    }
+    let limits = document.get("limits").cloned();
     let observed_inputs = document
         .get("inputs")
         .cloned()
@@ -157,6 +209,7 @@ fn checked_projection(
     })?;
     let next = &projected.snapshot;
     if next.workflow != old.workflow
+        || next.document.get("limits") != limits.as_ref()
         || next.generation != old.generation
         || next.title != old.title
         || next.description != old.description
@@ -189,6 +242,7 @@ fn checked_projection(
             "conversion changed or duplicated legacy task identities",
         ));
     }
+    check_initial_account(&next.document)?;
     Ok(projected)
 }
 
@@ -349,17 +403,22 @@ fn index_workflows(
             .get(key.value())
             .map_err(error::redb)?
             .ok_or_else(|| error::corruption("workflow not present in the source generation"))?;
-        if matches!(version, 27..=32) && original.value() != accepted.value() {
+        if version >= 27 && original.value() != accepted.value() {
             return Err(error::corruption(
                 "untouched workflow changed before indexing",
             ));
         }
-        let mut snapshot: WorkflowSnapshot = json::decode(original.value(), "task workflow")?;
-        // The predecessor omitted closed lineages that could not currently
-        // cause a stop. Reproduce that exact index before rebuilding the
-        // complete accounts. Never turn a mismatch into an apparent repair.
-        if version == 32 {
-            snapshot = super::proofs::expand(&reader.0, &snapshot)?;
+        let prior: WorkflowSnapshot = json::decode(original.value(), "task workflow")?;
+        let mut snapshot = if version >= 32 {
+            proofs::expand(&reader.0, &prior)?
+        } else {
+            prior.clone()
+        };
+        // Physical 33 already indexed every closed corrective lineage.
+        // Give runtime the current layout for this comparison. Earlier
+        // indexes must match their own projection before we rebuild them.
+        if version == 33 {
+            adopt_account(&mut snapshot.document, 6)?;
         }
         let historical = version >= 28;
         if historical
@@ -370,15 +429,23 @@ fn index_workflows(
                 "historical work index differs from staged rows",
             ));
         }
+        if matches!(version, 27..=32) {
+            adopt_account(&mut snapshot.document, 6)?;
+        }
         let projected = snapshot.work_index.take();
         snapshot.work_index = index(&reader, snapshot.clone())?;
         super::require_work_index(&snapshot)?;
-        if !historical && projected.is_some() && projected != snapshot.work_index {
+        if (!historical || version == 33) && projected.is_some() && projected != snapshot.work_index
+        {
             return Err(error::corruption(
                 "projected work index differs from staged rows",
             ));
         }
         let write = db.begin_write().map_err(error::redb)?;
+        if version >= 27 {
+            totals.history_bytes =
+                headers::replace(&write, Some(&prior), &snapshot, totals.history_bytes)?;
+        }
         let decisions = if version < 30 {
             super::decisions::backfill(&write, &mut snapshot)?
         } else {

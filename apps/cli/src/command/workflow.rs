@@ -99,6 +99,39 @@ pub(crate) async fn execute(session: &CliSession, args: &WorkflowArgs) -> Result
                 )
             }
         }
+        WorkflowCommand::Renew {
+            workflow,
+            request,
+            generation,
+            account,
+            tasks,
+            model_batches,
+            active_execution_ms,
+            currency,
+            reason,
+        } => {
+            let change = ChangeWorkflowRequest {
+                request_id: request.clone(),
+                expected_generation: *generation,
+                changes: vec![TaskChangeDto::Renew {
+                    renewal: milkdrift_control_protocol::tasks::WorkflowRenewalDto {
+                        expected_account: *account,
+                        tasks: *tasks,
+                        model_batches: *model_batches,
+                        active_execution_ms: *active_execution_ms,
+                        currency: currency.clone(),
+                        reason: reason.clone(),
+                    },
+                }],
+            };
+            let receipt = session.client().change_workflow(workflow, &change).await?;
+            if receipt.renewal.is_none() {
+                return Err(CliError::Invalid(
+                    "daemon receipt lacks the approved renewal".into(),
+                ));
+            }
+            display::receipt(session, "workflow.renew", &receipt)
+        }
         WorkflowCommand::VerifyReceipt {
             file,
             protocol,

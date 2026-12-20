@@ -3,11 +3,11 @@
 //! Recheck that prefix in source order before using any of its totals.
 #![deny(clippy::arithmetic_side_effects)]
 
-use super::stored_task_digest;
+use super::{check_initial_account, stored_task_digest};
 use crate::{
     error, json,
-    schema::{TASK_ROWS, TASK_WORKFLOWS},
-    task::{Accounting, read_inputs, rows::prefix, validate_snapshot},
+    schema::{TASK_HEADERS, TASK_ROWS, TASK_WORKFLOWS},
+    task::{Accounting, headers, read_inputs, rows::prefix, validate_snapshot},
 };
 use milkdrift_blueprint::{TaskInputValue, WorkflowId};
 use milkdrift_persistence::{PersistenceError, WorkflowSnapshot};
@@ -212,6 +212,7 @@ impl Checkpoint<Accounting> {
         {
             return Err(invalid());
         }
+        check_initial_account(&snapshot.document)?;
         // A later index commit can add an index to an originally unindexed
         // envelope. Its own checkpoint checks the exact indexed bytes.
         if self.snapshot != digest(row.value()) {
@@ -234,6 +235,11 @@ impl Checkpoint<Accounting> {
             }
         }
         if phase == Phase::Index {
+            headers::check(
+                &read.open_table(TASK_HEADERS).map_err(error::redb)?,
+                key,
+                Some(&snapshot),
+            )?;
             let version = read
                 .open_table(crate::schema::METADATA)
                 .map_err(error::redb)?

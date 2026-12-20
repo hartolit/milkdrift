@@ -1,8 +1,8 @@
 //! An authorized read can project a single task or a bounded page. Keep partial
 //! results distinct from the complete records consumed by execution and edits.
 use super::{
-    ModelAdmission, TaskId, TaskInputValue, TaskRuntime, WorkflowId, WorkflowLayout,
-    WorkflowLimits, WorkflowPause, WorkflowRecord, WorkflowSnapshot, WorkflowTasks,
+    ModelAdmission, TaskId, TaskInputValue, TaskRuntime, WorkflowAccount, WorkflowId,
+    WorkflowLayout, WorkflowLimits, WorkflowPause, WorkflowRecord, WorkflowSnapshot, WorkflowTasks,
 };
 use crate::RuntimeError;
 use milkdrift_persistence::{PersistenceError, StoredTaskPage, WorkflowHeader};
@@ -38,6 +38,8 @@ pub struct TaskRows {
 pub struct TaskWindow {
     /// Workflow identity, totals and current public state.
     pub header: WorkflowHeader,
+    /// Original execution actor for the daemon's renewal eligibility check.
+    pub owner_actor: String,
     /// Only the tasks selected at this generation.
     pub tasks: WorkflowTasks,
     /// Last returned identity when the requested page has a continuation.
@@ -46,6 +48,10 @@ pub struct TaskWindow {
     pub inputs: BTreeMap<String, TaskInputValue>,
     /// Current policy limits.
     pub limits: WorkflowLimits,
+    /// Authorized cumulative ceilings and the revision a renewal must name.
+    pub account: WorkflowAccount,
+    /// Currency of prior monetary reservations, if any. Renewal must match it exactly.
+    pub spending_currency: Option<String>,
     /// User pause, independent of policy waits.
     pub pause: Option<WorkflowPause>,
     /// Cumulative admissions including removed tasks.
@@ -225,9 +231,12 @@ impl TaskRuntime {
                 updated_at: record.updated_at,
                 activity: snapshot.activity,
             },
+            owner_actor: record.owner_actor,
             tasks,
             next,
             limits: record.limits,
+            account: record.account,
+            spending_currency: record.spending_currency,
             inputs: record.inputs,
             pause: record.pause,
             admitted_tasks: record.admitted_tasks,

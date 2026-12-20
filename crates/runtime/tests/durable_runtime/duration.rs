@@ -19,9 +19,10 @@ use milkdrift_blueprint::{
     WorkflowLimits,
 };
 use milkdrift_capability::{
-    AdmissionBound, CancellationAcknowledgement, CancellationRequest, CapabilityDescriptorDocument,
-    CapabilityRequirement, InvocationAdmissionEnvelope, InvocationEvent, InvocationEventKind,
-    InvocationTerminal, OperationId, SideEffectClass, TerminalStatus,
+    AdmissionBound, AdmissionMonetaryBound, AdmissionUnit, CancellationAcknowledgement,
+    CancellationRequest, CapabilityDescriptorDocument, CapabilityRequirement,
+    InvocationAdmissionEnvelope, InvocationEvent, InvocationEventKind, InvocationTerminal,
+    OperationId, SideEffectClass, TerminalStatus,
 };
 use milkdrift_control::{ActorAuthorityContext, TaskControlService};
 use milkdrift_persistence::{StorageFailureClass, WorkflowStore};
@@ -56,6 +57,7 @@ impl AuthorityEvaluator for PermitAuthority {
             AuthorityBudget {
                 duration_ms: Some(u64::MAX),
                 invocations: Some(256),
+                cost_minor: Some(256),
                 concurrency: Some(4),
                 artifact_bytes: Some(u64::MAX),
                 ..AuthorityBudget::default()
@@ -121,7 +123,14 @@ impl TaskExecutor for ControlledExecutor {
         };
         Ok(PreparedExecution::new(
             dispatch,
-            InvocationAdmissionEnvelope::not_applicable().with_execution_duration_ms(duration),
+            InvocationAdmissionEnvelope::new(
+                AdmissionUnit::Unknown,
+                AdmissionBound::NotApplicable,
+                AdmissionBound::NotApplicable,
+                AdmissionBound::NotApplicable,
+                AdmissionBound::Bounded(AdmissionMonetaryBound::new(10_000, "USD")?),
+            )
+            .with_execution_duration_ms(duration),
             move |dispatch, reporter| {
                 self.entries.fetch_add(1, Ordering::SeqCst);
                 let (steps, next) = mpsc::sync_channel(4);

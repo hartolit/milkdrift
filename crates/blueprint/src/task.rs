@@ -8,6 +8,9 @@ use thiserror::Error;
 
 use crate::TaskId;
 
+mod account;
+pub use account::{WorkflowAccount, WorkflowRenewal};
+
 /// The default maximum number of ordinary tasks admitted to one workflow.
 pub const DEFAULT_WORKFLOW_TASKS: u64 = 256;
 /// Maximum unsettled tasks in one workflow, including those waiting for input.
@@ -522,17 +525,26 @@ impl WorkflowLimits {
     /// # Errors
     /// Refuses zero, unsupported, or inconsistent collection and duration limits.
     pub fn validate(&self) -> Result<(), TaskDefinitionError> {
+        if self.tasks > account::TASKS
+            || self.model_batches > account::MODEL_BATCHES
+            || self.active_execution_ms > account::ACTIVE_MS
+        {
+            return Err(TaskDefinitionError(
+                "initial workflow limits exceed the supported allowance".into(),
+            ));
+        }
+        self.check_policy()
+    }
+
+    fn check_policy(&self) -> Result<(), TaskDefinitionError> {
         if self.tasks == 0
-            || self.tasks > 4096
             || self.concurrent_tasks == 0
             || u64::from(self.concurrent_tasks) > self.tasks
             || self.concurrent_tasks > 64
             || self.model_batches == 0
-            || self.model_batches > 4096
             || self.rejected_responses == 0
             || self.corrective_failures == 0
             || self.active_execution_ms == 0
-            || self.active_execution_ms > 604_800_000
             || self.tool_calls_per_task == 0
             || self.tool_calls_per_task > 1024
         {
@@ -602,6 +614,11 @@ pub enum TaskChange {
     SetLimits {
         /// Complete finite limits; the admitted and elapsed account remains unchanged.
         limits: WorkflowLimits,
+    },
+    /// Add to the accepted account in a separate, independently approved batch.
+    Renew {
+        /// Delta and explanation for this account revision.
+        renewal: WorkflowRenewal,
     },
     /// Reconsider a policy or diagnostic hold. Cannot release an explicit pause.
     Continue,
@@ -747,10 +764,10 @@ fn validate_graph<'a>(
     published_output: impl Fn(&TaskId, &str) -> Option<&'a milkdrift_capability::ArtifactReference>,
     boundary: &BTreeSet<TaskId>,
 ) -> Result<(), TaskDefinitionError> {
-    limits.validate()?;
-    if tasks.len()
-        > usize::try_from(limits.tasks).map_err(|e| TaskDefinitionError(e.to_string()))?
-    {
+    // A selected graph can belong to a workflow with several approved
+    // tranches. The owner checks its account separately at admission.
+    limits.check_policy()?;
+    if u64::try_from(tasks.len()).map_err(|e| TaskDefinitionError(e.to_string()))? > limits.tasks {
         return Err(TaskDefinitionError(
             "workflow task capacity exhausted".into(),
         ));

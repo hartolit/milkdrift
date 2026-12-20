@@ -1,5 +1,5 @@
 import { readableReason, stateLabel } from './presentation';
-import type { ChangeWorkflowRequest, CreateWorkflowRequest, InputBinding, InputValue, TaskCapability, TaskChangeDto, TaskDefinitionDto, TaskReadDto, TaskSessionDto, TaskUploadRequest, WorkflowLimitsDto, WorkflowReadDto } from './protocol.generated';
+import type { ChangeWorkflowRequest, CreateWorkflowRequest, InputBinding, InputValue, TaskCapability, TaskChangeDto, TaskDefinitionDto, TaskReadDto, TaskSessionDto, TaskUploadRequest, WorkflowLimitsDto, WorkflowReadDto, WorkflowRenewalDto, WorkflowRenewalReceiptDto } from './protocol.generated';
 
 export const canvasBounds = { changes: 32, tasks: 200, sources: 400, edges: 1024, draftBytes: 2 * 1024 * 1024, cacheBytes: 8 * 1024 * 1024 } as const;
 export const capabilityKey = (capability: TaskCapability): string => JSON.stringify([capability.id, capability.operation]);
@@ -18,9 +18,13 @@ function freePosition(canvas: CanvasState, source: boolean): Point {
 }
 export interface CanvasTask { id: string; definition: TaskDefinitionDto; version: number | null; titleEdited: boolean; contractGeneration: number | null; explicitDependencies: string[] }
 export interface CanvasSource { id: string; label: string; value: InputValue | null; sharedName: string | null; text: string; deferred: boolean }
+// A renewal has its own reviewed snapshot and must travel alone, even with a drawing in progress.
+export interface RenewalDraft { generation: number; request: WorkflowRenewalDto; reviewRequired?: boolean }
+type DrawingChange = Exclude<TaskChangeDto, { kind: 'renew' }>;
 export interface CanvasState {
   id: string; daemonId: string; actorId: string; target: CanvasTarget; disposed: boolean; capacityBlocked: boolean;
-  title: string; tasks: CanvasTask[]; sources: CanvasSource[]; changes: TaskChangeDto[];
+  title: string; tasks: CanvasTask[]; sources: CanvasSource[]; changes: DrawingChange[];
+  renewal: RenewalDraft | null; renewalReceipt: WorkflowRenewalReceiptDto | null;
   details: TaskReadDto[]; positions: Record<string, Point>; bindings: Record<string, string>; camera: Point & { zoom: number; automatic?: boolean };
   selected: string; inspector: boolean; presentation: 'canvas' | 'list' | 'timeline';
   finishWhenSettled: boolean; limits: WorkflowLimitsDto | null;
@@ -33,10 +37,11 @@ export interface GraphNode { id: string; kind: 'task' | 'source' | 'boundary'; l
 export interface GraphEdge { id: string; source: string; target: string; label: string; input: string | null; binding: InputBinding | null; draft: boolean }
 
 export function createCanvas(session: TaskSessionDto, target: CanvasTarget): CanvasState {
-  return { id: crypto.randomUUID(), daemonId: session.daemon_id, actorId: session.actor_id, target: { ...target }, disposed: false, capacityBlocked: false, title: '', tasks: [], sources: [], changes: [], details: [], positions: {}, bindings: {}, camera: { x: 50, y: 60, zoom: 1, automatic: true }, selected: '', inspector: false, presentation: 'canvas', finishWhenSettled: true, limits: null, pending: null, pendingUpload: null, busy: false, error: '', conflict: false, notice: '' };
+  return { id: crypto.randomUUID(), daemonId: session.daemon_id, actorId: session.actor_id, target: { ...target }, disposed: false, capacityBlocked: false, title: '', tasks: [], sources: [], changes: [], details: [], positions: {}, bindings: {}, camera: { x: 50, y: 60, zoom: 1, automatic: true }, selected: '', inspector: false, presentation: 'canvas', finishWhenSettled: true, limits: null, renewal: null, renewalReceipt: null, pending: null, pendingUpload: null, busy: false, error: '', conflict: false, notice: '' };
 }
 
 export function hasChanges(canvas: CanvasState): boolean { return !!(canvas.tasks.length || canvas.sources.length || canvas.changes.length || canvas.pending || canvas.pendingUpload); }
+export function hasDraft(canvas: CanvasState): boolean { return !!canvas.renewal || hasChanges(canvas); }
 export function changeCount(canvas: CanvasState): number { return canvas.tasks.length + canvas.changes.length; }
 
 export function deriveTaskTitle(instructions: string): string {
@@ -174,7 +179,7 @@ export function synchronizeDependencies(task: CanvasTask): void {
 
 export function removeConnection(task: CanvasTask, input: string): void { const inputs = { ...task.definition.inputs }; delete inputs[input]; task.definition.inputs = inputs; synchronizeDependencies(task); }
 
-export function stageChange(canvas: CanvasState, change: TaskChangeDto): void {
+export function stageChange(canvas: CanvasState, change: DrawingChange): void {
   assertEditable(canvas); assertCapacity(canvas, 1);
   const before = canvas.changes; canvas.changes = [...canvas.changes, copy(change)];
   try { assertCapacity(canvas); } catch (failure) { canvas.changes = before; throw failure; }
