@@ -334,13 +334,15 @@ it('does not submit a drawing after fresh authentication changes actor', async (
   expect(onerror.mock.calls[0][0]).toMatchObject({ status: 401 });
 });
 
-it('submits repaired tasks with dismissal while preserving a separate human wait', async () => {
+it.each([false, true])('submits selected work with dismissal while preserving a separate wait, legacy hold %s', async (held) => {
   const original = acceptedTask(); original.state = 'completed'; original.started_at = 1; original.ended_at = 2;
-  const snapshot = workflow([original]); snapshot.wait_question = 'Await budget approval'; snapshot.admissions = [{ task_id: original.id, status: 'rejected', response_digest: 'proposal', reason: 'Invalid proposal', receipt_key: null, aliases: {} }];
+  const snapshot = workflow([original]); snapshot.wait_question = 'Await budget approval'; snapshot.admissions = [{ task_id: original.id, review_required: held, status: held ? 'pending' : 'rejected', response_digest: 'proposal', reason: held ? null : 'Invalid proposal', receipt_key: null, aliases: {} }];
   const { connection, request } = client(session(), [original]); let state!: CanvasState;
   render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: snapshot, onstate: (canvas) => state = canvas });
   await waitFor(() => expect(state.details).toHaveLength(1));
   await fireEvent.click(screen.getByRole('button', { name: 'Accepted task · completed' }));
+  expect(!!screen.queryByText(/predates the upgrade/)).toBe(held);
+  expect(request.mock.calls.filter(([, body]) => body)).toHaveLength(0);
   await fireEvent.click(screen.getByRole('button', { name: 'Dismiss reviewed proposal' }));
   await addTask('Reviewed replacement task'); await submit();
   await waitFor(() => expect(request.mock.calls.some(([, body]) => body)).toBe(true));

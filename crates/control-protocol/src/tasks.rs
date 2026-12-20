@@ -711,6 +711,8 @@ pub struct WorkflowReadDto {
 pub struct ModelAdmissionDto {
     /// Source task on this workflow page.
     pub task_id: String,
+    /// A settled response from a pre-upgrade planner needs an individual decision.
+    pub review_required: bool,
     /// Pending, accepted, rejected, repaired or dismissed.
     pub status: String,
     /// Canonical immutable response digest, if the model published it.

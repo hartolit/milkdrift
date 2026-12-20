@@ -72,6 +72,11 @@ transaction. Source linkage, allocated IDs and receipt commit together. Exact re
 children again. The authoring generation changes with edits and starts; the source task's own progress
 reports do not invalidate its snapshot. A competing edit/start requires a refreshed proposal.
 
+The offline projection marks planners present at conversion. Automatic admission and repair
+skip their responses, including replies that arrive later. The runtime checks this again
+before changing an admission. Once the source settles, an authorized editor can select work
+and dismiss that proposal together. Its original response remains available under its own scope.
+
 Rejected responses remain inspectable. Explicit automatic-repair policy may admit one ordinary
 feedback task for that source response; otherwise entry waits for a human decision. Model batches,
 rejection streaks and failed corrective lineages are bounded. `SetLimits` changes future ceilings;

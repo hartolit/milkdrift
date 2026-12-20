@@ -5,6 +5,25 @@ use crate::RuntimeError;
 use milkdrift_persistence::LegacyWorkflowSnapshot;
 
 impl WorkflowRecord {
+    /// Project a historical record using the same writer as current commands.
+    /// The caller must independently verify the private destination before activation.
+    ///
+    /// # Errors
+    /// Refuses inconsistent historical facts and insufficient record capacity.
+    pub fn project_legacy(
+        snapshot: LegacyWorkflowSnapshot,
+    ) -> Result<milkdrift_persistence::WorkflowImport, RuntimeError> {
+        let record = Self::inspect_legacy(snapshot)?;
+        Ok(milkdrift_persistence::WorkflowImport {
+            snapshot: super::project(&record)?,
+            task_rows: record
+                .tasks
+                .iter()
+                .map(|(id, task)| Ok((id.clone(), serde_json::to_value(task)?)))
+                .collect::<Result<_, RuntimeError>>()?,
+        })
+    }
+
     /// Verify a historical task envelope on a stopped, privately copied generation.
     /// The returned record is for inspection. It carries no authority to activate
     /// the copy, execute a task or resume a model admission.
@@ -13,12 +32,26 @@ impl WorkflowRecord {
     /// Refuses unsupported documents, contradictory identity, versions, reservations,
     /// entry evidence and frozen managed execution facts.
     pub fn inspect_legacy(snapshot: LegacyWorkflowSnapshot) -> Result<Self, RuntimeError> {
+        if snapshot
+            .document
+            .get("tasks")
+            .and_then(serde_json::Value::as_object)
+            .is_some_and(|tasks| {
+                tasks
+                    .values()
+                    .any(|task| task.get("legacy_planner").is_some())
+            })
+        {
+            return Err(RuntimeError::InvalidHistory(
+                "legacy source unexpectedly contains conversion facts".into(),
+            ));
+        }
         let step_accounts = snapshot
             .document
             .get("schema_version")
             .and_then(serde_json::Value::as_u64)
             == Some(4);
-        let record = Self::read_document(snapshot.document, None)?;
+        let mut record = Self::read_document(snapshot.document, None)?;
         let invalid = || {
             RuntimeError::InvalidHistory(
                 "legacy workflow contradicts its accepted task evidence".into(),
@@ -83,6 +116,28 @@ impl WorkflowRecord {
                 != super::capacity::remaining_for_format(&record, step_accounts)?
         {
             return Err(invalid());
+        }
+        let planners: Vec<_> = tasks
+            .iter()
+            .filter(|(id, task)| {
+                task.definition.actions.is_some()
+                    || record.admissions.contains_key(*id)
+                    || task
+                        .frozen
+                        .as_ref()
+                        .is_some_and(|start| start.definition.actions.is_some())
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        if record.admissions.keys().any(|id| !tasks.contains_key(id)) {
+            return Err(invalid());
+        }
+        for id in planners {
+            record
+                .tasks
+                .get_mut(&id)
+                .ok_or_else(invalid)?
+                .legacy_planner = true;
         }
         Ok(record)
     }

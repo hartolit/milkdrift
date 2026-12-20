@@ -289,7 +289,18 @@ impl Owner {
                         .iter()
                         .find(|(id, _)| id.as_str() == task.id)
                 })
-                .map(|(source, admission)| self.model_admission_read(session, source, admission))
+                .map(|(source, admission)| {
+                    let task = record
+                        .tasks
+                        .get(source)
+                        .ok_or_else(|| failure("admission source missing"))?;
+                    self.model_admission_read(
+                        session,
+                        source,
+                        admission,
+                        task.requires_review(admission),
+                    )
+                })
                 .collect::<Result<_, _>>()?,
             id: id.to_string(),
             title: record.header.title,
@@ -627,7 +638,7 @@ impl Owner {
             .admissions
             .iter()
             .find(|(_, admission)| admission.aliases.values().any(|id| id == &task.id))
-            .map(|(source, admission)| self.model_admission_read(session, source, admission))
+            .map(|(source, admission)| self.model_admission_read(session, source, admission, false))
             .transpose()?;
         Ok(read)
     }
@@ -637,6 +648,7 @@ impl Owner {
         session: &ActorSession,
         source: &milkdrift_blueprint::TaskId,
         admission: &milkdrift_runtime::ModelAdmission,
+        review_required: bool,
     ) -> Result<milkdrift_control_protocol::tasks::ModelAdmissionDto, PublicFailure> {
         let response_digest = match admission.response.as_ref() {
             Some(reference) => match self.artifact_metadata(session, reference.identity()) {
@@ -655,6 +667,7 @@ impl Owner {
         };
         Ok(milkdrift_control_protocol::tasks::ModelAdmissionDto {
             task_id: source.to_string(),
+            review_required,
             status: serde_json::to_value(admission.status)
                 .map_err(failure)?
                 .as_str()

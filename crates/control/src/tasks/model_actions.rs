@@ -32,22 +32,7 @@ impl TaskControlService {
                 .runtime
                 .workflow(&snapshot.workflow)?
                 .ok_or_else(|| invalid("admission workflow disappeared"))?;
-            let sources: Vec<_> = record
-                .admissions
-                .iter()
-                .filter(|(source, admission)| {
-                    record
-                        .tasks
-                        .get(*source)
-                        .is_some_and(|task| task.state.is_settled())
-                        && (admission.status == ModelAdmissionStatus::Pending
-                            || admission.status == ModelAdmissionStatus::Rejected
-                                && admission.repair_allowed
-                                && !has_distinct_wait(&record, source))
-                })
-                .take(32)
-                .map(|(id, _)| id.clone())
-                .collect();
+            let sources: Vec<_> = record.automatic_responses().take(32).cloned().collect();
             for source in sources {
                 let record = self
                     .runtime

@@ -99,7 +99,7 @@ pub(super) fn run(arguments: Arguments) -> Result<()> {
                     &root,
                     &scratch,
                     |snapshot| {
-                        milkdrift_runtime::WorkflowRecord::inspect_legacy(snapshot)
+                        milkdrift_runtime::WorkflowRecord::project_legacy(snapshot)
                             .map(drop)
                             .map_err(|error| {
                                 milkdrift_persistence::PersistenceError::InvalidDocument(

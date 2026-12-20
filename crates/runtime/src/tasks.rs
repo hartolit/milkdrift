@@ -130,6 +130,10 @@ pub struct TaskResult {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TaskRecord {
+    /// Set only when converting a planner that predates individual review.
+    /// Later edits, execution and feedback never release its responses automatically.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub legacy_planner: bool,
     /// Daemon-assigned task identity, stable across future definition edits.
     pub id: TaskId,
     /// Latest accepted future definition version.
@@ -487,25 +491,7 @@ impl TaskRuntime {
         expected_generation: Option<u64>,
         command: Option<WorkflowCommandAcceptance>,
     ) -> Result<WorkflowCommitOutcome, RuntimeError> {
-        let (unentered_output_bytes, open_outputs) = output_reservations(record)?;
-        let reserved_bytes = capacity::remaining(record)?;
-        let document = serde_json::to_value(record)?;
-        let document_bytes = u64::try_from(serde_json::to_vec(&document)?.len())
-            .map_err(|e| RuntimeError::InvalidTransition(e.to_string()))?;
-        if document_bytes
-            .checked_add(reserved_bytes)
-            .is_none_or(|bytes| bytes > milkdrift_persistence::MAX_WORKFLOW_DOCUMENT_BYTES as u64)
-        {
-            return Err(RuntimeError::InvalidTransition("workflow document cannot reserve its remaining start, observation and settlement records".into()));
-        }
-        let reserved_receipts = u32::try_from(
-            record
-                .tasks
-                .values()
-                .filter(|task| !task.state.is_settled() && !task.stop_requested)
-                .count(),
-        )
-        .map_err(|_| RuntimeError::InvalidTransition("task control reservation overflow".into()))?;
+        let snapshot = project(record)?;
         // This count caches dispatched/unresolved starts, rebuilt from the same store on reopen.
         // Keeping it under the transition gate avoids rescanning every workflow on each worker poll.
         let mut active = self
@@ -531,23 +517,7 @@ impl TaskRuntime {
         let outcome = self.store.commit_workflow(WorkflowCommit {
             task_rows: record.tasks.changes()?,
             expected_generation,
-            snapshot: WorkflowSnapshot {
-                task_bytes: 0,
-                workflow: record.id.clone(),
-                generation: record.generation,
-                title: record.title.clone(),
-                description: record.description.clone(),
-                owner_actor: record.owner_actor.clone(),
-                updated_at: record.updated_at,
-                document,
-                reserved_bytes,
-                reserved_receipts,
-                entered_invocations: entered_invocations(record),
-                managed_executions: managed_executions(record),
-                activity: activity(record)?,
-                unentered_output_bytes,
-                open_outputs,
-            },
+            snapshot,
             command,
         });
         let outcome = match outcome {
@@ -587,6 +557,45 @@ impl TaskRuntime {
     }
 }
 
+fn project(record: &WorkflowRecord) -> Result<WorkflowSnapshot, RuntimeError> {
+    let (unentered_output_bytes, open_outputs) = output_reservations(record)?;
+    let reserved_bytes = capacity::remaining(record)?;
+    let document = serde_json::to_value(record)?;
+    let document_bytes = u64::try_from(serde_json::to_vec(&document)?.len())
+        .map_err(|e| RuntimeError::InvalidTransition(e.to_string()))?;
+    if document_bytes
+        .checked_add(reserved_bytes)
+        .is_none_or(|bytes| bytes > milkdrift_persistence::MAX_WORKFLOW_DOCUMENT_BYTES as u64)
+    {
+        return Err(RuntimeError::InvalidTransition("workflow document cannot reserve its remaining start, observation and settlement records".into()));
+    }
+    let reserved_receipts = u32::try_from(
+        record
+            .tasks
+            .values()
+            .filter(|task| !task.state.is_settled() && !task.stop_requested)
+            .count(),
+    )
+    .map_err(|_| RuntimeError::InvalidTransition("task control reservation overflow".into()))?;
+    Ok(WorkflowSnapshot {
+        task_bytes: 0,
+        workflow: record.id.clone(),
+        generation: record.generation,
+        title: record.title.clone(),
+        description: record.description.clone(),
+        owner_actor: record.owner_actor.clone(),
+        updated_at: record.updated_at,
+        document,
+        reserved_bytes,
+        reserved_receipts,
+        entered_invocations: entered_invocations(record),
+        managed_executions: managed_executions(record),
+        activity: activity(record)?,
+        unentered_output_bytes,
+        open_outputs,
+    })
+}
+
 fn activity(
     record: &WorkflowRecord,
 ) -> Result<milkdrift_persistence::WorkflowActivity, RuntimeError> {
@@ -604,14 +613,7 @@ fn activity(
             && !task.state.is_settled()
             && task.frozen.is_some()
     });
-    let assess = record.admissions.iter().any(|(id, entry)| {
-        (entry.status == ModelAdmissionStatus::Pending
-            || entry.status == ModelAdmissionStatus::Rejected && entry.repair_allowed)
-            && record
-                .tasks
-                .get(id)
-                .is_some_and(|task| task.state.is_settled())
-    });
+    let assess = record.automatic_responses().next().is_some();
     Ok(milkdrift_persistence::WorkflowActivity {
         state: serde_json::to_value(record.state)?
             .as_str()

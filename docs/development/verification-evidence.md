@@ -155,6 +155,15 @@ The raw report is `target/revival-02/growth4/baseline.json`. A separate storage 
 compared the bytes for task A before and after editing task B. They matched. A stale
 continuation, a mismatched identity and an attempted count reduction were refused.
 
+At `7100a8aa` the loopback client walked 1, 1, 6, 10 and 11 task pages at those counts.
+Each walk found the waiting task once and returned all IDs in order. With 11 samples per
+operation, the median point read was 909 microseconds at one admission and 1,010 at 513.
+The first page rose from 996 to 2,538 microseconds and the input edit from 2,093 to 16,497.
+These are local observations during other builds, with raw samples in
+`target/revival-02/growth5/baseline.json`. Edits still read the retained tasks.
+A runtime test damaged the second task payload. The first page of one task and the first
+point lookup succeeded. Reading the damaged row and scheduling the workflow both failed.
+
 The [offline historical check](../operations/daemon.md) ran on three stopped physical 20
 fixture stores from the prior checkpoint. The growth store contained one workflow and
 76 receipts, the browser store 35 and 71, and the connected exercise three and six.
@@ -162,6 +171,14 @@ Source database SHA-256 and modification time matched before and after each run.
 Each disposable copy was gone when inspection returned. The legacy runtime test rejected
 a false entry proof, missing settlement capacity and a changed output reservation.
 The storage test rejected a missing receipt. These checks do not establish cutover safety.
+
+In the control fixture a frozen planner, a saved proposal and an eligible repair were
+projected separately. Restart and two maintenance passes left the responses, rejection
+counts and task counts intact. Direct automatic submissions failed. Replaying a scoped
+manual edit created one new task and kept the original response. These tests install the
+projection in a fixture and do not establish exclusive activation of a converted store.
+The canvas component test found no outgoing edit on selection and submitted a chosen task
+and dismissal together without releasing a separate wait.
 
 ## First workflow and result
 

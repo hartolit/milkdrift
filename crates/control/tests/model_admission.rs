@@ -1,4 +1,6 @@
 //! Immutable model bytes are consumed by production control, including refusal and replay.
+#[path = "model_admission/legacy.rs"]
+mod legacy;
 use milkdrift_authority::{
     ActorRef, AuthorityBudget, AuthorityDecisionSnapshot, AuthorityError, AuthorityEvaluator,
     AuthorityOperation, AuthorityRequest, DecisionReasonCode, GrantDigest, GrantId, PolicyId,

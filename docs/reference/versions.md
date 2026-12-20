@@ -20,7 +20,7 @@ version and redb format below.
 | Daemon configuration | 14 | Existing version-14 files remain valid; optional `name` seeds absent metadata and defaults to `Milkdrift`. |
 | CLI JSON output | 2 | Exact owning reader; incompatible input refused. |
 | Managed resource request / inventory | 3 | Exact owning reader; incompatible input refused. |
-| External control / authenticated cursor | 3.7 / 2 | Exact owning reader; incompatible input refused. |
+| External control / authenticated cursor | 3.8 / 2 | Exact owning reader; incompatible input refused. |
 | Peer protocol and catalog messages | 1.6 | Exact owning reader; incompatible input refused. |
 
 The daemon refuses earlier formats, including project branch stores. The offline staging
@@ -38,9 +38,11 @@ mismatch code; daemon and clients upgrade together. Grant schema 5 is unchanged,
 not rewritten by store adoption. Follow the [authority upgrade guidance](../operations/daemon.md#configuration-and-startup)
 before changing configured grant revisions or continuing work with an older frozen claim.
 
-Control 3.7 distinguishes explicit pauses from policy holds and projects external entry in
+Control 3.8 adds `review_required` to model admission reads. Upgrade the daemon and clients
+together. A held proposal can be closed individually through the existing guarded edit path.
+Control distinguishes explicit pauses from policy holds and projects external entry in
 task summaries. Model authoring choices identify support for proposals and tools. Absent flags
-confer no permission. The daemon and clients upgrade together. Intermediate numbers were used on
+confer no permission. Intermediate numbers were used on
 a separate development branch. A version 3 task document with an unattributed question
 retains a pause identified by the observed generation. The offline reader preserves that pause without modifying the source.
 Earlier receipts keep their original bytes and comparisons. A new tool-using start records

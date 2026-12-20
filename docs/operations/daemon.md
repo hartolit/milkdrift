@@ -117,7 +117,8 @@ For a stopped physical 19 or 20 task store, use a private scratch directory outs
 data root with space for a complete copy. Run
 `milkdrift-daemon storage-admin --root DATA --scratch PRIVATE check-legacy-tasks`.
 It verifies the historical task envelopes, frozen entries, reservations, receipt bytes
-and counts on a disposable copy. The redacted report includes the source database digest.
+and counts on a disposable copy. It also builds the proposed workflow metadata and task rows
+in memory, one workflow at a time. The redacted report includes the source database digest.
 A successful check leaves the existing owner in place. It cannot authorize execution,
 prove host quiescence or turn the copy into a replacement store.
 

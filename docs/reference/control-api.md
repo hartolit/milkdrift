@@ -1,4 +1,4 @@
-# Local control API 3.7
+# Local control API 3.8
 
 Use this API to submit ordinary tasks, discover permitted workflows and inspect retained results.
 All clients use the daemon's owner queue. The standalone [Svelte client](../../apps/web/README.md),
@@ -13,7 +13,7 @@ maps that credential to an immutable actor/grant revision. JSON cannot choose an
 negotiates the exact version before use; older graph clients are refused:
 
 ```json
-{"protocol":{"major":3,"minor":7}}
+{"protocol":{"major":3,"minor":8}}
 ```
 
 Send this to `POST /v1/version`. `GET /v1/session` returns `daemon_id`, `daemon_name`,
@@ -46,13 +46,13 @@ collection sizes before dispatch.
 Success bodies use the common envelope:
 
 ```json
-{"protocol":{"major":3,"minor":7},"request_id":"req-1","value":{}}
+{"protocol":{"major":3,"minor":8},"request_id":"req-1","value":{}}
 ```
 
 Errors use a stable code and redacted explanation. They never include credentials or task content:
 
 ```json
-{"protocol":{"major":3,"minor":7},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
+{"protocol":{"major":3,"minor":8},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
 ```
 
 `unauthenticated` means the credential failed, `unauthorized` means the current grant does not
@@ -202,8 +202,12 @@ source task's own snapshot. Invalid/conflicted output retains a bounded decision
 `automatic_repair:true`, control may admit an ordinary feedback task using the same capability,
 tools and account; denied authority waits for a person. Workflow reads expose decisions for source
 tasks on their page, and selected task reads expose their admitting origin independently of paging.
-Use a reviewed future batch with `dismiss_admission` naming the rejected source task to close its
-decision. Dismissal does not execute the rejected output or broaden capability authority.
+An admission with `review_required: true` belongs to a settled planner from before the
+upgrade. The response retains its original status and reason. Neither pending actions nor
+automatic feedback may run from it, even when the response arrives after conversion.
+An editor with current access can submit selected changes through the ordinary guarded batch
+and include `dismiss_admission` naming that source. This also closes ordinary rejected proposals.
+Dismissal leaves the response in history and cannot execute it or clear a separate pause.
 
 `set_limits` supplies a complete limits object prospectively. Task, model-batch and elapsed-time
 ceilings cannot fall below their retained consumption; increasing them never changes the underlying

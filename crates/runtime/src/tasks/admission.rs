@@ -164,6 +164,7 @@ impl TaskRuntime {
             tasks.insert(
                 id.clone(),
                 TaskRecord {
+                    legacy_planner: false,
                     id,
                     version: 1,
                     definition,
@@ -358,7 +359,17 @@ impl TaskRuntime {
                         .admissions
                         .get_mut(&task)
                         .ok_or_else(|| invalid("model admission does not exist"))?;
-                    if admission.status != super::ModelAdmissionStatus::Rejected {
+                    let source = record
+                        .tasks
+                        .get(&task)
+                        .ok_or_else(|| invalid("model source does not exist"))?;
+                    if source.legacy_planner {
+                        if !source.requires_review(admission) {
+                            return Err(invalid(
+                                "legacy proposal must be settled and awaiting individual review",
+                            ));
+                        }
+                    } else if admission.status != super::ModelAdmissionStatus::Rejected {
                         return Err(invalid("only a rejected model admission can be dismissed"));
                     }
                     admission.status = super::ModelAdmissionStatus::Dismissed;
@@ -383,6 +394,7 @@ impl TaskRuntime {
                     record.tasks.insert(
                         id.clone(),
                         TaskRecord {
+                            legacy_planner: false,
                             id,
                             version: 1,
                             definition: remap_definition(definition, &aliases),

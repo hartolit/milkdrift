@@ -43,6 +43,15 @@ pub struct LegacyWorkflowSnapshot {
     pub reserved_receipts: u32,
 }
 
+/// Complete projection of one verified historical workflow, for offline adoption only.
+/// No command is accepted and no generation is advanced by the conversion.
+pub struct WorkflowImport {
+    /// Accepted workflow state in the destination format.
+    pub snapshot: WorkflowSnapshot,
+    /// All task rows for this identity, including closed tasks.
+    pub task_rows: std::collections::BTreeMap<TaskId, serde_json::Value>,
+}
+
 /// Saved runtime document plus the fields needed for authorized discovery and accounting.
 /// Runtime owns the document's state machine; storage never interprets or schedules tasks.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

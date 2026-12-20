@@ -96,6 +96,7 @@ prompt-sequence, workflow-publication and evaluated-learning product paths are r
 migration or compatibility reader in the current executable. Only offline inspection reads task documents 3 and 4.
 A version 3 question without an identified owner becomes an explicit pause. The current daemon opens
 fresh development stores only. Offline staging preserves the source and guards its copy.
+The offline projection holds existing and late planner proposals for individual review.
 Task conversion and activation are unfinished. The expanded Controller preset changes its grant digest. Old frozen grants
 can refuse later entry. Follow the
 [upgrade guidance](../operations/daemon.md) and retain matching binaries/configurations for old work.

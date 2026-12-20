@@ -51,6 +51,45 @@ pub struct ModelAdmission {
     pub aliases: BTreeMap<TaskId, TaskId>,
 }
 
+impl super::TaskRecord {
+    /// A converted planner's unsettled response cannot be adopted or dismissed.
+    /// Once the source settles, a scoped editor may decide on that response alone.
+    #[must_use]
+    pub fn requires_review(&self, admission: &ModelAdmission) -> bool {
+        self.legacy_planner && self.state.is_settled() && admission.status.blocks_completion()
+    }
+}
+
+impl WorkflowRecord {
+    /// Settled proposal sources eligible for a current authority check.
+    /// The runtime guards legacy sources again when applying changes.
+    pub fn automatic_responses(&self) -> impl Iterator<Item = &TaskId> {
+        self.admissions.iter().filter_map(|(id, entry)| {
+            let source = self.tasks.get(id)?;
+            let automatic = entry.status == ModelAdmissionStatus::Pending
+                || entry.status == ModelAdmissionStatus::Rejected
+                    && entry.repair_allowed
+                    && self.pause.is_none()
+                    && (self.wait_question.is_none()
+                        || self.model_admission_wait.as_ref() == Some(id));
+            (automatic && source.state.is_settled() && !source.legacy_planner).then_some(id)
+        })
+    }
+
+    fn check_automatic_source(&self, source: &TaskId) -> Result<(), RuntimeError> {
+        let task = self
+            .tasks
+            .get(source)
+            .ok_or_else(|| invalid("model source task is absent"))?;
+        if task.legacy_planner {
+            return Err(invalid(
+                "legacy planner responses require individual review",
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl TaskRuntime {
     pub(super) fn validate_future_definition(
         &self,
@@ -159,6 +198,7 @@ impl TaskRuntime {
             .lock()
             .map_err(|_| invalid("model admission lock unavailable"))?;
         let mut record = self.require_workflow(workflow)?;
+        record.check_automatic_source(source)?;
         let admission = record
             .admissions
             .get_mut(source)
@@ -200,6 +240,7 @@ impl TaskRuntime {
             .lock()
             .map_err(|_| invalid("model admission lock unavailable"))?;
         let mut record = self.require_workflow(workflow)?;
+        record.check_automatic_source(source)?;
         let admission = record
             .admissions
             .get_mut(source)
@@ -228,6 +269,7 @@ pub(super) fn check_admission(
     batch: &TaskBatch,
     repair: bool,
 ) -> Result<(), RuntimeError> {
+    record.check_automatic_source(source)?;
     let admission = record
         .admissions
         .get(source)

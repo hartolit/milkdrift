@@ -29,6 +29,10 @@ result the full space. **Show canvas** brings the drawing back without losing yo
 durable work. Within an existing workflow, **Add task** or **Apply changes** accepts the drawing
 through one guarded request. Cards and wires remain drafts until that explicit action.
 
+A proposal from a planner carried over during an upgrade stays on hold. Select its task
+and review the response beside the canvas. Add the tasks and connections you want, choose
+**Dismiss reviewed proposal** and submit the changes together. Any separate pause remains.
+
 The visible **Model or agent** choice comes from this daemon. A sole available choice or the last
 deliberate selection on the same authenticated connection can be preselected. A missing choice
 is never silently replaced. **Models & agents** lists available models and configured processes.
