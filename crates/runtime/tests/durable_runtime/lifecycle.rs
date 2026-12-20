@@ -699,6 +699,25 @@ fn offline_legacy_wait_keeps_a_pause_start_and_receipt_at_row_cutover() -> TestR
         .ok_or("legacy document absent")?
         .insert("tasks".into(), serde_json::to_value(&*current.tasks)?);
     let inspected = milkdrift_runtime::WorkflowRecord::inspect_legacy(historical.clone())?;
+    for field in [
+        "/admitted_tasks",
+        "/admitted_model_batches",
+        "/limits/tasks",
+        "/limits/model_batches",
+    ] {
+        let mut malformed = historical.clone();
+        *malformed
+            .document
+            .pointer_mut(field)
+            .ok_or("missing account")? = u64::MAX.into();
+        assert!(
+            matches!(
+                WorkflowRecord::inspect_legacy(malformed),
+                Err(milkdrift_runtime::RuntimeError::InvalidHistory(_))
+            ),
+            "{field}"
+        );
+    }
     assert_eq!(
         inspected
             .pause

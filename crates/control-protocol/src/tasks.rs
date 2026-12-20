@@ -281,11 +281,13 @@ fn required_by_default() -> bool {
 #[serde(deny_unknown_fields)]
 pub struct WorkflowLimitsDto {
     /// Total admitted tasks.
-    pub tasks: u32,
+    #[cfg_attr(feature = "web-codegen", ts(type = "number"))]
+    pub tasks: u64,
     /// Simultaneously active tasks.
     pub concurrent_tasks: u32,
     /// Admitted model batches.
-    pub model_batches: u32,
+    #[cfg_attr(feature = "web-codegen", ts(type = "number"))]
+    pub model_batches: u64,
     /// Consecutive rejected responses.
     pub rejected_responses: u32,
     /// Failures on one corrective lineage.
@@ -689,9 +691,11 @@ pub struct WorkflowReadDto {
     /// Policy or model diagnostic preventing new entry.
     pub wait_question: Option<String>,
     /// Cumulative task admissions, including removed and failed tasks.
-    pub admitted_tasks: u32,
+    #[cfg_attr(feature = "web-codegen", ts(type = "number"))]
+    pub admitted_tasks: u64,
     /// Cumulative accepted model batches, including feedback tasks.
-    pub admitted_model_batches: u32,
+    #[cfg_attr(feature = "web-codegen", ts(type = "number"))]
+    pub admitted_model_batches: u64,
     /// Consecutive rejected or nonprogressing responses.
     pub rejected_responses: u32,
     /// Cumulative elapsed execution across all simultaneous attempts.

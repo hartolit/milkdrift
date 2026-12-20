@@ -5,24 +5,22 @@ use super::{WorkflowSnapshot, decode, dispatch::Dispatch};
 use crate::{
     error,
     schema::TASK_PROOFS,
-    task::{references, rows},
+    task::{references, rows, workspace},
 };
+use milkdrift_blueprint::MAX_LIVE_WORKFLOW_TASKS;
 use milkdrift_capability::{InvocationId, managed::MANAGED_BINDING_EXTENSION};
 use milkdrift_persistence::{MAX_WORKFLOW_DOCUMENT_BYTES, PersistenceError};
 use redb::ReadTransaction;
 use std::collections::BTreeSet;
 
-const LIMIT: usize = 4096;
-
 fn invalid() -> PersistenceError {
     error::corruption("task invocation inventory differs from its guarded evidence")
 }
 
-fn ordered(snapshot: &WorkflowSnapshot) -> bool {
+fn ordered(snapshot: &WorkflowSnapshot, limit: u32) -> bool {
     let entered = &snapshot.entered_invocations;
     let managed = &snapshot.managed_executions;
-    if entered.len() > LIMIT
-        || managed.len() > LIMIT
+    if u32::try_from(entered.len().max(managed.len())).map_or(true, |count| count > limit)
         || !entered.is_sorted_by(|left, right| left < right)
         || !managed.is_sorted_by(|left, right| left.task < right.task)
         || snapshot
@@ -49,7 +47,10 @@ fn ordered(snapshot: &WorkflowSnapshot) -> bool {
 }
 
 pub(in crate::task) fn active(snapshot: &WorkflowSnapshot) -> Result<(), PersistenceError> {
-    if !ordered(snapshot)
+    // Admission can precede the first start or upload, so the live bound
+    // applies even when there is no artifact workspace to check yet.
+    workspace::checked_unentered_count(snapshot)?;
+    if !ordered(snapshot, MAX_LIVE_WORKFLOW_TASKS)
         || snapshot
             .entered_invocations
             .iter()
@@ -64,14 +65,14 @@ pub(in crate::task) fn active(snapshot: &WorkflowSnapshot) -> Result<(), Persist
 }
 
 pub(in crate::task) fn compact(snapshot: &mut WorkflowSnapshot) -> Result<(), PersistenceError> {
-    if !ordered(snapshot) {
+    if !ordered(snapshot, rows::MAX_RETAINED_TASK_ROWS) {
         return Err(invalid());
     }
     snapshot
         .entered_invocations
         .retain(|id| snapshot.open_outputs.contains_key(id));
     snapshot.managed_executions.retain(|fact| !fact.settled);
-    Ok(())
+    active(snapshot).map_err(|_| invalid())
 }
 
 pub(in crate::task) fn expand(
@@ -124,7 +125,7 @@ pub(in crate::task) fn expand(
     full.managed_executions
         .sort_by(|left, right| left.task.cmp(&right.task));
     if !expected.is_empty()
-        || !ordered(&full)
+        || !ordered(&full, rows::MAX_RETAINED_TASK_ROWS)
         || full
             .managed_executions
             .iter()

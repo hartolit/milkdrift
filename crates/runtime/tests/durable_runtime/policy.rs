@@ -1,6 +1,6 @@
 //! Policy changes and readiness use the public control path and reopen the production store.
 
-use super::{InvocationAllowance, TestResult, context, request, runtime};
+use super::{InvocationAllowance, TestResult, context, read_faults, request, runtime};
 use milkdrift_blueprint::{
     NewTask, TaskBatch, TaskChange, TaskId, TaskInputBinding, TaskInputValue,
     TaskOutputDeclaration, WorkflowCreate,
@@ -9,7 +9,11 @@ use milkdrift_capability::{
     ArtifactReference, ErrorClass, InvocationEventKind, InvocationFailure, InvocationTerminal,
     OperationId, SideEffectClass, TerminalStatus,
 };
-use milkdrift_runtime::{DeterministicExecutor, ManualClock, TaskState, WorkflowState};
+use milkdrift_persistence::WorkflowStore;
+use milkdrift_runtime::{
+    DeterministicExecutor, ManualClock, RuntimeError, TaskSelection, TaskState, WorkflowRecord,
+    WorkflowState,
+};
 use std::{collections::BTreeMap, sync::Arc};
 
 fn ready_request() -> TestResult<WorkflowCreate> {
@@ -218,6 +222,74 @@ fn settled_optional_failure_does_not_pause_finish_at_its_lineage_limit() -> Test
     assert_eq!(
         record.tasks.values().next().ok_or("task absent")?.state,
         TaskState::Failed
+    );
+    Ok(())
+}
+
+#[test]
+fn malformed_admissions_and_limits_cannot_be_read_recovered_or_imported() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let ((runtime, executor, control, store), faults) = read_faults::fixture(
+        root.path(),
+        Arc::new(InvocationAllowance(Some(8))),
+        Arc::new(ManualClock::new(1_000)),
+        1,
+    )?;
+    let receipt = control.create(&context()?, "initial", ready_request()?)?;
+    let id = &receipt.workflow;
+    let saved = store.workflow(id)?.ok_or("missing snapshot")?;
+    let selection = TaskSelection::Page {
+        after: None,
+        limit: 1,
+    };
+    // Truncating the first two values to 32 bits would turn them into the
+    // actual task and batch counts and hide the damaged account.
+    let high_bit = 1_u64 << 32;
+    for (field, value) in [
+        ("/admitted_tasks", high_bit | 1),
+        ("/admitted_model_batches", high_bit),
+        ("/admitted_model_batches", 2),
+        ("/admitted_model_batches", u64::MAX),
+        ("/limits/tasks", u64::MAX),
+        ("/limits/model_batches", 4097),
+    ] {
+        let mut bad = saved.clone();
+        *bad.document.pointer_mut(field).ok_or("missing counter")? = value.into();
+        faults.next_document(bad.document.clone())?;
+        assert!(
+            matches!(
+                runtime.task_window(id, selection),
+                Err(RuntimeError::InvalidHistory(_))
+            ),
+            "{field}"
+        );
+        faults.next_document(bad.document.clone())?;
+        assert!(
+            matches!(runtime.recover(), Err(RuntimeError::InvalidHistory(_))),
+            "{field}"
+        );
+        assert!(
+            matches!(
+                WorkflowRecord::verify_import(store.as_ref(), bad),
+                Err(RuntimeError::InvalidHistory(_))
+            ),
+            "{field}"
+        );
+    }
+    assert_eq!(store.workflow(id)?.as_ref(), Some(&saved));
+    assert_eq!(executor.entry_count(), 0);
+    runtime.recover()?;
+    let window = runtime
+        .task_window(id, selection)?
+        .ok_or("missing window")?;
+    assert_eq!(
+        (window.admitted_tasks, window.admitted_model_batches),
+        (1_u64, 0_u64)
+    );
+    assert_eq!(window.header.activity.task_count, 1_u32);
+    assert_eq!(
+        control.create(&context()?, "initial", ready_request()?)?,
+        receipt
     );
     Ok(())
 }

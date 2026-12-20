@@ -17,6 +17,25 @@ fn task() -> Result<TaskDefinition, Box<dyn std::error::Error>> {
 }
 
 #[test]
+fn widening_counters_does_not_increase_the_initial_allowance() -> TestResult {
+    let mut limits = WorkflowLimits {
+        tasks: 4096,
+        model_batches: 4096,
+        ..WorkflowLimits::default()
+    };
+    limits.validate()?;
+    for count in [4097, u64::from(u32::MAX) + 1, u64::MAX] {
+        limits.tasks = count;
+        assert!(limits.validate().is_err());
+        limits.tasks = 4096;
+        limits.model_batches = count;
+        assert!(limits.validate().is_err());
+        limits.model_batches = 4096;
+    }
+    Ok(())
+}
+
+#[test]
 fn an_unchanged_terminal_still_owns_its_outputs_and_correction_origin() -> TestResult {
     let source = TaskId::new("source")?;
     let consumer = TaskId::new("consumer")?;

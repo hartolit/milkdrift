@@ -44,5 +44,10 @@ control enforce those limits against durable facts and current scoped grants. Re
 resuming a pause does not refund its account. Clients may present these types but must send changes
 through the daemon's shared command path.
 
+A workflow starts with at most 4,096 admissions. Separately, at most
+4,096 tasks can be live at once. This includes work awaiting input
+and attempts whose outcomes are uncertain. Settling an attempt frees
+a live slot while its admission still counts against the allowance.
+
 The [task contract tests](tests/tasks.rs) exercise invalid references, cycles, captured-byte integrity
 and output declarations. Runtime tests cover admission races, execution and persistence.

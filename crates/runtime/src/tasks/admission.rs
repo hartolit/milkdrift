@@ -227,7 +227,7 @@ impl TaskRuntime {
             pause: None,
             wait_question: None,
             model_admission_wait: None,
-            admitted_tasks: u32::try_from(tasks.len()).map_err(invalid)?,
+            admitted_tasks: u64::try_from(tasks.len()).map_err(invalid)?,
             tasks: super::WorkflowTasks::initial(tasks),
             execution_authority,
             active_execution_ms: 0,
@@ -566,6 +566,9 @@ impl TaskRuntime {
                 }
                 TaskChange::Finish => record.finish_when_settled = true,
             }
+        }
+        if !aliases.is_empty() {
+            record.check_live_capacity()?;
         }
         if let Some(mut graph) = expanded {
             graph.subjects.extend(aliases.values().cloned());

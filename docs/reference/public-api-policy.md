@@ -28,6 +28,13 @@ serialized in frozen starts. Runtime's task records expose immutable starts/resu
 and authorized daemon projections. Construction and transition ownership remain in runtime;
 clients never write those records directly.
 
+Cumulative task and model-batch counts use `u64` in the blueprint, runtime
+and client contracts. The retained row count stays `u32`. Read a guarded
+page against that count, since the total ever admitted measures spending.
+`MAX_LIVE_WORKFLOW_TASKS` bounds outstanding work for the runtime index
+and storage's output reservations. A settled task no longer needs those
+slots even when the owner keeps its history.
+
 `MAX_TASK_OUTPUT_BYTES` and `TaskOutputDeclaration::validate_reference` expose the shared finite
 output contract to runtime and daemon projections. `validate_task_set` takes a retained-output
 resolver supplied by runtime so an actual historical publication can satisfy a future connection;

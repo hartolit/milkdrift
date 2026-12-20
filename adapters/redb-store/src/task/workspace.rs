@@ -5,7 +5,7 @@ use crate::{
     artifact, error, json,
     schema::{TASK_OUTPUT_USAGE, TASK_WORKFLOWS},
 };
-use milkdrift_blueprint::{MAX_TASK_OUTPUT_BYTES, TaskId, WorkflowId};
+use milkdrift_blueprint::{MAX_LIVE_WORKFLOW_TASKS, MAX_TASK_OUTPUT_BYTES, TaskId, WorkflowId};
 use milkdrift_persistence::PersistenceError;
 use milkdrift_workspace::{ArtifactOwner, RunId, WorkspaceBudget, WorkspaceUsage};
 use redb::ReadableTable;
@@ -124,19 +124,36 @@ pub(crate) fn publish(
     Ok(())
 }
 
+// Each unentered task reserves its full allowance. Round a partial
+// reservation up as it still needs output slots. After entry, even a
+// producer that used its entire allowance stays live until settlement.
+pub(super) fn checked_unentered_count(
+    snapshot: &WorkflowSnapshot,
+) -> Result<u64, PersistenceError> {
+    let unentered = snapshot
+        .unentered_output_bytes
+        .div_ceil(MAX_TASK_OUTPUT_BYTES);
+    let entered = u64::try_from(snapshot.open_outputs.len())
+        .map_err(|_| bounds("open task output count overflow"))?;
+    if add(unentered, entered)? > u64::from(MAX_LIVE_WORKFLOW_TASKS) {
+        return Err(bounds(&format!(
+            "outstanding outputs exceed the limit of {MAX_LIVE_WORKFLOW_TASKS} live tasks"
+        )));
+    }
+    Ok(unentered)
+}
+
 fn room(
     write: &redb::WriteTransaction,
     snapshot: &WorkflowSnapshot,
     budget: &WorkspaceBudget,
     used: WorkspaceUsage,
 ) -> Result<(), PersistenceError> {
-    let usage = write.open_table(TASK_OUTPUT_USAGE).map_err(error::redb)?;
-    let (bytes, open) = capacity::remaining_in(&usage, snapshot)?;
-    let future = snapshot
-        .unentered_output_bytes
-        .div_ceil(MAX_TASK_OUTPUT_BYTES)
+    let future = checked_unentered_count(snapshot)?
         .checked_mul(64)
         .ok_or_else(|| bounds("pending artifact count overflow"))?;
+    let usage = write.open_table(TASK_OUTPUT_USAGE).map_err(error::redb)?;
+    let (bytes, open) = capacity::remaining_in(&usage, snapshot)?;
     if add(used.artifact_bytes(), bytes)? > budget.max_total_artifact_bytes()
         || add(used.artifacts(), add(open, future)?)? > budget.max_artifacts()
     {

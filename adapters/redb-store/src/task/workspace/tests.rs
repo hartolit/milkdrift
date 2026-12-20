@@ -3,8 +3,9 @@ use crate::{
     RedbStore,
     artifact::domain::{validate_or_initialize_workspace_domain, workspace_domain_in_transaction},
     schema::WORKSPACE_USAGE,
+    task::{proofs, rows},
 };
-use milkdrift_blueprint::{MAX_TASK_OUTPUT_BYTES, TaskId, WorkflowId};
+use milkdrift_blueprint::{MAX_LIVE_WORKFLOW_TASKS, MAX_TASK_OUTPUT_BYTES, TaskId, WorkflowId};
 use milkdrift_capability::InvocationId;
 use milkdrift_persistence::{
     ArtifactPublicationId, ArtifactStore, BeginArtifactPublication, PersistenceError,
@@ -70,6 +71,86 @@ fn start(budget: &WorkspaceBudget) -> TestResult<BTreeMap<TaskId, Value>> {
         TaskId::new("task-2")?,
         dispatch(2, budget, "running"),
     )]))
+}
+
+#[test]
+fn each_entered_producer_occupies_a_live_slot_regardless_of_its_output_size() -> TestResult {
+    let mut work = snapshot()?;
+    work.activity.task_count = rows::MAX_RETAINED_TASK_ROWS;
+    work.activity.active_starts = 2;
+    for name in ["first", "second"] {
+        let id = InvocationId::new(name)?;
+        work.entered_invocations.push(id.clone());
+        work.open_outputs.insert(id, 1);
+    }
+    let unentered = u64::from(MAX_LIVE_WORKFLOW_TASKS - 2) * MAX_TASK_OUTPUT_BYTES;
+    work.unentered_output_bytes = unentered;
+    proofs::active(&work)?;
+    rows::require_size(&work)?;
+
+    // Both groups fit individually. Even a partial extra reservation
+    // needs another task's output slots.
+    for excess in [1, MAX_TASK_OUTPUT_BYTES] {
+        work.unentered_output_bytes = unentered + excess;
+        assert!(matches!(
+            proofs::active(&work),
+            Err(PersistenceError::Bounds { reason, .. }) if reason.contains("live tasks")
+        ));
+    }
+    work.unentered_output_bytes = 0;
+    proofs::active(&work)?;
+    Ok(())
+}
+
+#[test]
+fn live_and_retained_limits_refuse_independently_before_the_first_start() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let store = RedbStore::open(root.path())?;
+    let mut first = snapshot()?;
+    first.generation = 1;
+    first.activity.active_starts = 0;
+    let workflow = first.workflow.clone();
+    store.commit_workflow(WorkflowCommit {
+        expected_generation: None,
+        snapshot: first,
+        task_rows: BTreeMap::from([(
+            TaskId::new("waiting")?,
+            json!({"id":"waiting","state":"queued"}),
+        )]),
+        input_bindings: Vec::new(),
+        command: None,
+    })?;
+    let before = store.workflow(&workflow)?;
+    let usage = store.workflow_storage_usage()?;
+    let full = u64::from(MAX_LIVE_WORKFLOW_TASKS) * MAX_TASK_OUTPUT_BYTES;
+    for (count, unentered, refusal) in [
+        (1, full + 1, "live tasks"),
+        (1, u64::MAX, "live tasks"),
+        (
+            rows::MAX_RETAINED_TASK_ROWS + 1,
+            MAX_TASK_OUTPUT_BYTES,
+            "retained task rows",
+        ),
+    ] {
+        let mut next = snapshot()?;
+        next.activity.active_starts = 0;
+        next.activity.task_count = count;
+        next.unentered_output_bytes = unentered;
+        let result = store.commit_workflow(WorkflowCommit {
+            expected_generation: Some(1),
+            snapshot: next,
+            task_rows: BTreeMap::new(),
+            input_bindings: Vec::new(),
+            command: None,
+        });
+        assert!(matches!(
+            result,
+            Err(PersistenceError::Bounds { reason, .. }) if reason.contains(refusal)
+        ));
+        assert_eq!(store.workflow(&workflow)?, before);
+        assert_eq!(store.workflow_storage_usage()?, usage);
+    }
+    Ok(())
 }
 
 #[test]

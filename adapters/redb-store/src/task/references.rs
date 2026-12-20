@@ -124,10 +124,9 @@ pub(super) fn apply(
     next: &WorkflowSnapshot,
     changes: &BTreeMap<TaskId, Value>,
 ) -> Result<Delta, PersistenceError> {
-    if next.activity.task_count > 4096
-        || u32::try_from(changes.len()).map_or(true, |count| count > next.activity.task_count)
-    {
-        return Err(bounds("too many tasks for the workflow reference index"));
+    rows::require_count(next)?;
+    if u32::try_from(changes.len()).map_or(true, |count| count > next.activity.task_count) {
+        return Err(bounds("more changed tasks than retained task rows"));
     }
     let base = rows::prefix(&next.workflow);
     let mut table = write.open_table(TASK_REFERENCES).map_err(error::redb)?;
@@ -228,10 +227,8 @@ pub(super) fn visit(
     snapshot: &WorkflowSnapshot,
     mut inspect: impl FnMut(&TaskId, &Value) -> Result<(), PersistenceError>,
 ) -> Result<(), PersistenceError> {
+    rows::require_count(snapshot).map_err(|_| invalid())?;
     let mut remaining = snapshot.activity.task_count;
-    if remaining > 4096 {
-        return Err(invalid());
-    }
     let mut after = None;
     loop {
         let rows = rows::page(

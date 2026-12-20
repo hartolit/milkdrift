@@ -178,7 +178,7 @@ async fn checkpoint(
         reads.push(started.elapsed().as_micros());
         ensure(
             row.task_count == admissions
-                && row.admitted_tasks == admissions
+                && row.admitted_tasks == u64::from(admissions)
                 && row.pause.is_some()
                 && row.limits.tasks == 4096,
             "live work or allowance changed",

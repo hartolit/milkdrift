@@ -100,7 +100,7 @@ impl TaskRuntime {
                 "outstanding settlement differs from the terminal task or its workflow".into(),
             )
         };
-        let mut remaining = usize::try_from(workflow.admitted_tasks)
+        let mut remaining = usize::try_from(workflow.indexed_task_count()?)
             .ok()
             .and_then(|total| total.checked_sub(workflow.tasks.len()))
             .ok_or_else(inconsistent)?;

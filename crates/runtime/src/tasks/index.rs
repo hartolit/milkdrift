@@ -13,6 +13,7 @@ use super::{
     policy, reserved_controls,
 };
 use crate::RuntimeError;
+use milkdrift_blueprint::MAX_LIVE_WORKFLOW_TASKS;
 use milkdrift_capability::InvocationId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -84,7 +85,20 @@ enum Stage {
     },
 }
 
+fn live_count(selected: usize, omitted: u32) -> Option<u32> {
+    u32::try_from(selected)
+        .ok()?
+        .checked_add(omitted)
+        .filter(|count| *count <= MAX_LIVE_WORKFLOW_TASKS)
+}
+
 impl WorkIndex {
+    fn task_count(&self) -> Result<u32, RuntimeError> {
+        live_count(self.live.len(), 0)
+            .and_then(|count| count.checked_add(self.settled.count))
+            .ok_or_else(inconsistent)
+    }
+
     pub(super) fn read(snapshot: &WorkflowSnapshot) -> Result<Self, RuntimeError> {
         let decision = snapshot
             .document
@@ -101,10 +115,7 @@ impl WorkIndex {
         index.settled.check_counts()?;
         if !(1..=snapshot.generation).contains(&decision)
             || digest != index_digest(&index, &snapshot.workflow, decision)?
-            || u32::try_from(index.live.len())
-                .ok()
-                .and_then(|count| count.checked_add(index.settled.count))
-                != Some(snapshot.activity.task_count)
+            || index.task_count()? != snapshot.activity.task_count
             || index.pending.is_empty() && snapshot.activity.assess
         {
             return Err(inconsistent());
@@ -222,6 +233,38 @@ impl WorkIndex {
     }
 }
 
+impl WorkflowRecord {
+    pub(super) fn check_live_capacity(&self) -> Result<(), RuntimeError> {
+        let selected = self
+            .tasks
+            .values()
+            .filter(|task| !task.state.is_settled())
+            .count();
+        let omitted = self
+            .tasks
+            .baseline
+            .as_ref()
+            .map_or(0, |prior| prior.omitted);
+        if live_count(selected, omitted).is_none() {
+            return Err(RuntimeError::InvalidCommand(format!(
+                "workflow exceeds the limit of {MAX_LIVE_WORKFLOW_TASKS} live tasks"
+            )));
+        }
+        Ok(())
+    }
+
+    // A worker or planner has only a selection of rows. The index covers the
+    // whole inventory at that generation, before any changes in this batch.
+    pub(super) fn indexed_task_count(&self) -> Result<u32, RuntimeError> {
+        self.tasks
+            .baseline
+            .as_ref()
+            .ok_or_else(inconsistent)?
+            .index
+            .task_count()
+    }
+}
+
 // Detect a stale or damaged index before trusting even the absence of a
 // candidate. Binding to the decision also covers same-size queue edits.
 fn index_digest(
@@ -335,19 +378,15 @@ fn build(record: &WorkflowRecord) -> Result<WorkIndex, RuntimeError> {
             },
         );
     }
-    let settled = Settled::from_record(record)?;
-    if u32::try_from(live.len())
-        .ok()
-        .and_then(|count| count.checked_add(settled.count))
-        != Some(record.admitted_tasks)
-    {
+    let index = WorkIndex {
+        live,
+        settled: Settled::from_record(record)?,
+        pending: record.assessment_candidates().cloned().collect(),
+    };
+    if u64::from(index.task_count()?) != record.admitted_tasks {
         return Err(inconsistent());
     }
-    Ok(WorkIndex {
-        live,
-        settled,
-        pending: record.assessment_candidates().cloned().collect(),
-    })
+    Ok(index)
 }
 
 pub(super) fn rebind(
@@ -371,6 +410,7 @@ pub(super) fn project(
     let mut reserved_bytes = capacity::remaining(record)?;
     let mut controls = reserved_controls(record)?;
     let mut activity = activity(record)?;
+    let index = build(record)?;
     if let Some(prior) = record.tasks.baseline.as_deref() {
         unentered = u64::from(prior.omitted)
             .checked_mul(TASK_OUTPUT_BYTES)
@@ -382,11 +422,11 @@ pub(super) fn project(
         controls = controls
             .checked_add(prior.omitted)
             .ok_or_else(inconsistent)?;
-        activity.task_count = record.admitted_tasks;
+        activity.task_count = index.task_count()?;
         activity.schedule |= prior.omitted != 0 && !record.held();
     }
     Ok(WorkflowSnapshot {
-        work_index: Some(derive(record)?),
+        work_index: Some(encode(&index, &record.id, record.decision_generation)?),
         input_heads: BTreeMap::new(),
         task_bytes: 0,
         workflow: record.id.clone(),
@@ -410,4 +450,39 @@ fn inconsistent() -> RuntimeError {
     RuntimeError::InvalidHistory(
         "workflow work index disagrees with its guarded task evidence".into(),
     )
+}
+
+#[test]
+fn live_limit_includes_unselected_work_but_excludes_settled_rows()
+-> Result<(), Box<dyn std::error::Error>> {
+    assert_eq!(live_count(1, 4095), Some(4096));
+    assert_eq!(live_count(2, 4095), None);
+    assert_eq!(live_count(1, u32::MAX), None);
+
+    let mut index = WorkIndex {
+        live: BTreeMap::from([(
+            TaskId::new("unresolved")?,
+            Work {
+                root: None,
+                stage: Stage::Frozen {
+                    invocation: InvocationId::new("invocation")?,
+                    state: TaskState::Uncertain,
+                    stop_requested: true,
+                    accounted_at: Some(1),
+                },
+            },
+        )]),
+        settled: Settled {
+            count: 4096,
+            ..Settled::default()
+        },
+        pending: BTreeSet::new(),
+    };
+    assert_eq!(index.task_count()?, 4097);
+    index.settled.count = u32::MAX;
+    assert!(matches!(
+        index.task_count(),
+        Err(RuntimeError::InvalidHistory(_))
+    ));
+    Ok(())
 }

@@ -9,7 +9,10 @@ use thiserror::Error;
 use crate::TaskId;
 
 /// The default maximum number of ordinary tasks admitted to one workflow.
-pub const DEFAULT_WORKFLOW_TASKS: u32 = 256;
+pub const DEFAULT_WORKFLOW_TASKS: u64 = 256;
+/// Maximum unsettled tasks in one workflow, including those waiting for input.
+/// Settling an attempt releases a live slot but does not refund its admission.
+pub const MAX_LIVE_WORKFLOW_TASKS: u32 = 4096;
 /// A single atomic human or agent edit is deliberately smaller than a workflow.
 pub const MAX_TASK_BATCH_ACTIONS: usize = 32;
 /// Number of input slots in one task definition.
@@ -483,11 +486,11 @@ fn validate_name(name: &str) -> Result<(), TaskDefinitionError> {
 #[serde(deny_unknown_fields)]
 pub struct WorkflowLimits {
     /// Cumulative admitted tasks, including later removed or failed tasks.
-    pub tasks: u32,
+    pub tasks: u64,
     /// Maximum simultaneous tasks; unresolved entered work still consumes a slot.
     pub concurrent_tasks: u32,
     /// Cumulative model-produced change batches permitted by the workflow policy.
-    pub model_batches: u32,
+    pub model_batches: u64,
     /// Consecutive rejected or nonprogressing responses permitted before waiting for a person.
     pub rejected_responses: u32,
     /// Failed attempts permitted on one corrective lineage.
@@ -522,7 +525,7 @@ impl WorkflowLimits {
         if self.tasks == 0
             || self.tasks > 4096
             || self.concurrent_tasks == 0
-            || self.concurrent_tasks > self.tasks
+            || u64::from(self.concurrent_tasks) > self.tasks
             || self.concurrent_tasks > 64
             || self.model_batches == 0
             || self.model_batches > 4096

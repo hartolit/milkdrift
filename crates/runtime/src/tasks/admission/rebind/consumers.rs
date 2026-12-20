@@ -9,17 +9,17 @@ impl TaskRuntime {
     pub(super) fn validate_input_consumers(
         &self,
         record: &WorkflowRecord,
+        task_count: u32,
         names: &BTreeSet<&str>,
     ) -> Result<(), RuntimeError> {
-        let consumers =
-            self.input_consumers(&record.id, record.generation, record.admitted_tasks, names)?;
+        let consumers = self.input_consumers(&record.id, record.generation, task_count, names)?;
         // Keep only identities across reads. These definitions supply a
         // size check and must not enter the set of writable task rows.
         for (id, expected) in consumers {
             let (rows, _) = self.select_tasks(
                 &record.id,
                 record.generation,
-                record.admitted_tasks,
+                task_count,
                 TaskSelection::One(&id),
             )?;
             let task = rows.get(&id).ok_or_else(inconsistent)?;

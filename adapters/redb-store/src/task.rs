@@ -635,7 +635,9 @@ fn current_snapshot(bytes: &[u8]) -> Result<WorkflowSnapshot, PersistenceError> 
 
 fn validate(commit: &WorkflowCommit) -> Result<(), PersistenceError> {
     let invocations = &commit.snapshot.entered_invocations;
-    if invocations.len() > 4096
+    if u32::try_from(invocations.len())
+        .ok()
+        .is_none_or(|count| count > rows::MAX_RETAINED_TASK_ROWS)
         || invocations
             .iter()
             .collect::<std::collections::BTreeSet<_>>()

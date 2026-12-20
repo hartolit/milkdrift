@@ -138,7 +138,7 @@ impl WorkflowRecord {
         let mut record =
             Self::read_document(snapshot.document.clone(), WorkflowLayout::EmbeddedInputs)?;
         record.check_envelope(&snapshot)?;
-        if u32::try_from(task_rows.len()).ok() != Some(record.admitted_tasks) {
+        if u32::try_from(task_rows.len()).ok() != Some(snapshot.activity.task_count) {
             return Err(RuntimeError::InvalidHistory(
                 "version 5 task rows differ from the admitted count".into(),
             ));
@@ -190,16 +190,11 @@ impl WorkflowRecord {
             || self.created_at > self.updated_at
             || self.decision_generation == 0
             || self.decision_generation > self.generation
-            || self.admitted_tasks > self.limits.tasks
-            || self.admitted_model_batches > self.limits.model_batches
         {
             return Err(RuntimeError::InvalidHistory(
-                "legacy workflow contradicts its accepted generation or task count".into(),
+                "legacy workflow contradicts its accepted generation or timestamps".into(),
             ));
         }
-        self.limits
-            .validate()
-            .map_err(|error| RuntimeError::InvalidHistory(error.to_string()))?;
         if self.inputs.len() > MAX_WORKFLOW_INPUTS {
             return Err(RuntimeError::InvalidHistory(format!(
                 "legacy workflow exceeds the limit of {MAX_WORKFLOW_INPUTS} supplied input names"
@@ -279,7 +274,7 @@ impl WorkflowRecord {
             || record.description != snapshot.description
             || record.updated_at != snapshot.updated_at
             || record.owner_actor != snapshot.owner_actor
-            || u32::try_from(tasks.len()).ok() != Some(record.admitted_tasks)
+            || u64::try_from(tasks.len()).ok() != Some(record.admitted_tasks)
             || proofs.entered != snapshot.entered_invocations
             || proofs.managed != snapshot.managed_executions
         {
@@ -290,7 +285,8 @@ impl WorkflowRecord {
         // Verify the original lifetime reservation before replacing it. The
         // new writer must not infer the old balance from current live tasks.
         let expected = if pending {
-            u64::from(record.admitted_tasks)
+            record
+                .admitted_tasks
                 .checked_mul(TASK_OUTPUT_BYTES)
                 .ok_or_else(invalid)?
         } else {

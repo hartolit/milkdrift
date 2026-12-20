@@ -49,9 +49,9 @@ pub struct TaskWindow {
     /// User pause, independent of policy waits.
     pub pause: Option<WorkflowPause>,
     /// Cumulative admissions including removed tasks.
-    pub admitted_tasks: u32,
+    pub admitted_tasks: u64,
     /// Cumulative accepted model batches.
-    pub admitted_model_batches: u32,
+    pub admitted_model_batches: u64,
     /// Current rejection count.
     pub rejected_responses: u32,
     /// Cumulative elapsed execution.
@@ -196,18 +196,17 @@ impl TaskRuntime {
         )?;
         // Source IDs are a subset of task IDs, so the same exclusive cursor
         // and limit cover the whole task window, even when the byte cap cuts it short.
+        let task_count = snapshot.activity.task_count;
         match selection {
-            TaskSelection::One(task) => record.read_task_decisions(self.store.as_ref(), task)?,
+            TaskSelection::One(task) => {
+                record.read_task_decisions(self.store.as_ref(), task_count, task)?;
+            }
             TaskSelection::Page { after, limit } => {
-                record.read_decision_pages(self.store.as_ref(), after, Some(limit))?;
+                record.read_decision_pages(self.store.as_ref(), task_count, after, Some(limit))?;
             }
         }
-        let (tasks, next) = self.select_tasks(
-            &record.id,
-            record.generation,
-            record.admitted_tasks,
-            selection,
-        )?;
+        let (tasks, next) =
+            self.select_tasks(&record.id, record.generation, task_count, selection)?;
         tasks.check_starts(record.updated_at, false)?;
         for task in tasks.values() {
             record.check_decision(task)?;

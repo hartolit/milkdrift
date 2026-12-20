@@ -30,6 +30,7 @@ impl WorkflowRecord {
     pub(super) fn read_task_decisions(
         &mut self,
         store: &dyn WorkflowReader,
+        task_count: u32,
         task: &TaskId,
     ) -> Result<(), RuntimeError> {
         let rows = store.workflow_admissions(
@@ -40,7 +41,7 @@ impl WorkflowRecord {
         if rows.len() > 2 || rows.len() == 2 && !rows.contains_key(task) {
             return Err(invalid());
         }
-        self.include_decisions(rows, Some(task))
+        self.include_decisions(rows, task_count, Some(task))
     }
 
     // The byte cap can cut a page short. Fill the requested window or
@@ -48,6 +49,7 @@ impl WorkflowRecord {
     pub(super) fn read_decision_pages(
         &mut self,
         store: &dyn WorkflowReader,
+        task_count: u32,
         after: Option<&TaskId>,
         mut remaining: Option<u16>,
     ) -> Result<(), RuntimeError> {
@@ -70,7 +72,7 @@ impl WorkflowRecord {
             }
             after = rows.keys().next_back().cloned();
             let count = u16::try_from(rows.len()).map_err(|_| invalid())?;
-            self.include_decisions(rows, None)?;
+            self.include_decisions(rows, task_count, None)?;
             if let Some(left) = &mut remaining {
                 *left = left.checked_sub(count).ok_or_else(invalid)?;
                 if *left == 0 {
@@ -83,6 +85,7 @@ impl WorkflowRecord {
     fn include_decisions(
         &mut self,
         rows: BTreeMap<TaskId, serde_json::Value>,
+        task_count: u32,
         selected: Option<&TaskId>,
     ) -> Result<(), RuntimeError> {
         if self
@@ -90,7 +93,7 @@ impl WorkflowRecord {
             .len()
             .checked_add(rows.len())
             .and_then(|total| u32::try_from(total).ok())
-            .is_none_or(|total| total > self.admitted_tasks)
+            .is_none_or(|total| total > task_count)
         {
             return Err(invalid());
         }
@@ -131,11 +134,12 @@ impl WorkflowRecord {
         &mut self,
         store: &dyn WorkflowReader,
     ) -> Result<(), RuntimeError> {
-        self.read_decision_pages(store, None, None)?;
+        let task_count = u32::try_from(self.tasks.len()).map_err(|_| invalid())?;
+        self.read_decision_pages(store, task_count, None, None)?;
         for task in self.tasks.values() {
             self.check_decision(task)?;
         }
-        let mut accepted = 0_u32;
+        let mut accepted = 0_u64;
         let mut allocated = BTreeSet::new();
         for (id, entry) in &self.admissions {
             if !self.tasks.contains_key(id)

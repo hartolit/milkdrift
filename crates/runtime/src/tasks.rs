@@ -195,7 +195,7 @@ pub struct WorkflowRecord {
     /// Durable model response admissions, keyed by their unique source task.
     pub admissions: BTreeMap<TaskId, ModelAdmission>,
     /// Accepted model batches, including automatic feedback task batches.
-    pub admitted_model_batches: u32,
+    pub admitted_model_batches: u64,
     /// Consecutive rejected or nonprogressing model responses.
     pub rejected_responses: u32,
     /// Runtime document schema, interpreted independently of physical storage version.
@@ -236,7 +236,7 @@ pub struct WorkflowRecord {
     /// Frozen authority lineage rechecked against revocation before each entry.
     pub execution_authority: ExecutionAuthorityBasis,
     /// Cumulative tasks ever admitted, unaffected by removal or restart.
-    pub admitted_tasks: u32,
+    pub admitted_tasks: u64,
     /// Cumulative elapsed execution, including every concurrently live or unresolved start.
     pub active_execution_ms: u64,
     /// Accepted grant ceilings. New entries never reset these cumulative limits.
@@ -300,6 +300,17 @@ impl WorkflowRecord {
             ));
         }
         let mut record: Self = serde_json::from_value(document)?;
+        record.limits.validate().map_err(|error| {
+            RuntimeError::InvalidHistory(format!("invalid workflow limits: {error}"))
+        })?;
+        if record.admitted_tasks > record.limits.tasks
+            || record.admitted_model_batches > record.limits.model_batches
+            || record.admitted_model_batches > record.admitted_tasks
+        {
+            return Err(RuntimeError::InvalidHistory(
+                "workflow admissions exceed the accepted limits or available model sources".into(),
+            ));
+        }
         if matches!(layout, WorkflowLayout::Current(_)) {
             record.check_active_admissions()?;
         }
@@ -340,7 +351,8 @@ impl WorkflowRecord {
             || self.title != snapshot.title
             || self.description != snapshot.description
             || self.updated_at != snapshot.updated_at
-            || self.admitted_tasks != snapshot.activity.task_count
+            // These formats retain one row for every admission, including withdrawn tasks.
+            || self.admitted_tasks != u64::from(snapshot.activity.task_count)
             || self.created_at.get() != snapshot.activity.created_at
             || self.wait_question != snapshot.activity.wait_question
             || self.model_admission_wait != snapshot.activity.model_admission_wait

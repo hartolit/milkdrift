@@ -15,6 +15,10 @@ mod facts;
 mod history;
 pub(super) mod reserve;
 
+// Full inventory checks and offline conversion also visit settled and
+// withdrawn tasks. Bound those reads separately from outstanding work.
+pub(super) const MAX_RETAINED_TASK_ROWS: u32 = 4096;
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Row {
@@ -378,7 +382,7 @@ fn write_rows(
         } else {
             count = count
                 .checked_add(1)
-                .ok_or_else(|| bounds("workflow task count overflow"))?;
+                .ok_or_else(|| bounds("retained task row count overflow"))?;
             0
         };
         drop(prior);
@@ -389,17 +393,24 @@ fn write_rows(
             .map_err(error::redb)?;
     }
     if count != snapshot.activity.task_count {
-        return Err(bounds("workflow task count differs from accepted rows"));
+        return Err(bounds("workflow task count differs from retained rows"));
     }
     snapshot.task_bytes = bytes;
     require_size(snapshot)?;
     Ok(reserve)
 }
 
-pub(super) fn require_size(snapshot: &WorkflowSnapshot) -> Result<(), PersistenceError> {
-    if snapshot.activity.task_count > 4096 {
-        return Err(bounds("workflow task count exceeds the admission limit"));
+pub(super) fn require_count(snapshot: &WorkflowSnapshot) -> Result<(), PersistenceError> {
+    if snapshot.activity.task_count > MAX_RETAINED_TASK_ROWS {
+        return Err(bounds(&format!(
+            "workflow exceeds the limit of {MAX_RETAINED_TASK_ROWS} retained task rows"
+        )));
     }
+    Ok(())
+}
+
+pub(super) fn require_size(snapshot: &WorkflowSnapshot) -> Result<(), PersistenceError> {
+    require_count(snapshot)?;
     let core = serde_json::to_vec(&snapshot.document)?.len() as u64;
     let mut bytes = add(snapshot.task_bytes, core)?;
     if let Some(index) = &snapshot.work_index {

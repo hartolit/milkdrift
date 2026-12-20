@@ -91,7 +91,7 @@ impl TaskRuntime {
                     growing.insert(name);
                 }
             }
-            self.validate_input_consumers(&record, &growing)?;
+            self.validate_input_consumers(&record, snapshot.activity.task_count, &growing)?;
             if let Some(prior) = record.tasks.baseline.as_deref_mut() {
                 prior.rebind_inputs(&record.inputs);
                 self.advance(&mut record)?;

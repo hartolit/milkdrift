@@ -65,7 +65,8 @@ fn project_fixture(fixture: &Fixture, workflow: &WorkflowId, source: Source) -> 
                 entered_invocations: saved.entered_invocations,
                 managed_executions: saved.managed_executions,
                 artifact_capacity: if pending {
-                    u64::from(record.admitted_tasks)
+                    record
+                        .admitted_tasks
                         .checked_mul(milkdrift_blueprint::MAX_TASK_OUTPUT_BYTES)
                         .ok_or("capacity overflow")?
                 } else {

@@ -183,7 +183,7 @@ impl TaskRuntime {
                 let (tasks, _) = self.select_tasks(
                     id,
                     record.generation,
-                    record.admitted_tasks,
+                    snapshot.activity.task_count,
                     TaskSelection::One(source),
                 )?;
                 tasks.check_starts(record.updated_at, false)?;
@@ -305,7 +305,11 @@ impl TaskRuntime {
         let mut record = self.attempt_workflow(workflow, source)?;
         record.check_automatic_source(source)?;
         if !record.admissions.contains_key(source) {
-            record.read_task_decisions(self.store.as_ref(), source)?;
+            record.read_task_decisions(
+                self.store.as_ref(),
+                record.indexed_task_count()?,
+                source,
+            )?;
             let task = record
                 .tasks
                 .get(source)
@@ -529,9 +533,13 @@ pub(super) fn authoring_context(
     example.inputs.clear();
     example.dependencies.clear();
     example.corrective_of = None;
+    let omitted = workflow
+        .indexed_task_count()?
+        .checked_sub(u32::try_from(tasks.len()).map_err(invalid)?)
+        .ok_or_else(|| invalid("planner context exceeds the retained task count"))?;
     let snapshot = serde_json::json!({
         "expected_generation":generation,"workflow_id":workflow.id,"source_task":task.id,
-        "tasks":tasks,"omitted_tasks":workflow.admitted_tasks.saturating_sub(u32::from(AUTHORING_TASKS)),
+        "tasks":tasks,"omitted_tasks":omitted,
         "limits":workflow.limits,"admitted_tasks":workflow.admitted_tasks,
         "admitted_model_batches":workflow.admitted_model_batches,
         "definition_example":example
