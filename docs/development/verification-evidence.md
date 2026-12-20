@@ -915,6 +915,39 @@ public interfaces were reviewed. Formatting, workspace checking, focused
 Clippy and rustdoc and all 30 repository contracts passed. The Windows
 workspace check still emitted five managed Linux warnings.
 
+### Indexed workflow wakes
+
+Physical 35 publishes scheduled work, deadlines, cancellation, assessment,
+cleanup and recovery with each workflow change. On Windows, the bounded
+worker tests used one occupied execution slot and a 60-second maintenance
+interval. A deadline still requested a stop. A late ambiguous provider
+response kept the slot occupied. In a separate run, normal settlement woke
+a waiting neighbor before maintenance. With independent serving workers
+stopped, the occupied-slot test observed no clock samples during a 250 ms
+quiet interval. The short interval does not measure long-term CPU usage.
+
+An intentionally moved wake first made pending work disappear from an
+empty page. Ordered links now reject a missing boundary and a missing
+interior key. All nine wake storage tests passed. Runtime tests covered
+oldest eligible work, rotation with one free slot, early retry on release,
+contention expiry during preparation, simultaneous clocks, restart and
+a pending stop beyond 200 unrelated workflows.
+
+Checks on disposable copies of four stopped physical 34 stores counted
+38 workflows and 672 receipts. These included the renewed 8,192-task
+workflow and a workflow with a changed grant. Each source database retained
+its hash and last-write time. The converter also resumed after interruption
+and replayed existing receipts before and after new work.
+
+The ten-package run passed 579 tests and documentation examples. The
+daemon run passed 105 tests and excluded manual peer longevity. All 43
+Chromium cases passed on fresh fixtures. The focused run was repeated for
+the oldest inline workflow projection after keeping wake times absent until
+the converter builds its first guarded index. Workspace checking, formatting,
+focused Clippy, strict rustdoc and all 30 repository contracts passed. The
+known Windows managed Linux warnings remained. The public interface review
+covered default and all-feature consumers. The full gate is still due in 10.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.

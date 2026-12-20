@@ -1,6 +1,6 @@
 # 03 · Continuation and spending
 
-**In progress through `d5b253b0` on Windows.** The
+**In progress through `83852732` on Windows.** The
 [renewal checks](../../verification-evidence.md#independent-workflow-renewal)
 cover a separate reviewer, exact replay, retained spending and a pause
 across restart. Physical 34 adds the initial account at offline conversion.
@@ -14,6 +14,10 @@ have bounded slots. [Stop discovery](../../verification-evidence.md#indexed-stop
 checks requested stops through the open-attempt index.
 [Prospective grant binding](../../verification-evidence.md#binding-a-new-owner-grant)
 leaves earlier starts and model responses under their original authority.
-[03](03-continuation.md) still needs durable wake scheduling, bounded collection, reserved controls at saturation,
+[Indexed workflow wakes](../../verification-evidence.md#indexed-workflow-wakes)
+replace repeated discovery scans. The daemon checks deadlines and cancellation even at
+full concurrency. Physical 35 adoption retained prior approvals and receipts.
+[03](03-continuation.md) still needs bounded dependency updates, collection,
+reserved controls at saturation,
 client visibility and the remaining production growth and interruption cases.
 Finish those checks before 04. [10](10-acceptance.md) owns the full gate.
