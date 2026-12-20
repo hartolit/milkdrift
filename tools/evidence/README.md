@@ -51,7 +51,9 @@ no measurement of a delay or evidence of model reasoning.
 For canvas acceptance, start `serve` with `--canvas-cases` to enable the extra controlled executors.
 The private configuration includes separate `a_renewer` and `b_renewer`
 connections for approving additional allowances without task authoring or
-execution permission. This mode also permits the browser suite at `http://127.0.0.1:6173` for isolated parallel verification;
+execution permission. A separate paused workflow lets the reviewer bind a
+newly issued owner grant without changing the grants used by other cases.
+This mode also permits the browser suite at `http://127.0.0.1:6173` for isolated parallel verification;
 set `MILKDRIFT_BROWSER_PORT=6173` when ports 4173 and 5173 are already in use.
 Ordinary CLI and user-review fixtures keep the process and two model choices. After checking empty
 discovery, `connected-tasks seed --root DIRECTORY` creates bounded canvas

@@ -897,6 +897,24 @@ persistence and control cases and ten connected fixture cases also
 passed. This removes paging over retained task rows from stop discovery.
 The host still polls workflow headers.
 
+### Binding a new owner grant
+
+On Windows, the connected CLI and all 43 Chromium cases passed against
+disposable daemons. A separate reviewer could bind the issued revision
+through the public command while leaving a paused workflow paused. The
+revision above JavaScript's safe integer range crossed the browser boundary
+as exact decimal text. These checks use controlled executors.
+
+Three authority tests, 15 model admission tests, 318 storage and runtime
+tests, 37 blueprint, protocol and client checks, 32 CLI automation tests, 102 daemon
+tests and 11 connected fixture tests passed. A change of grant blocked
+automatic admission and repair of replies from the previous grant. The
+manual peer longevity case was excluded. The web check, lint, 120 unit
+tests and production build passed. Both feature sets of the affected
+public interfaces were reviewed. Formatting, workspace checking, focused
+Clippy and rustdoc and all 30 repository contracts passed. The Windows
+workspace check still emitted five managed Linux warnings.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.
