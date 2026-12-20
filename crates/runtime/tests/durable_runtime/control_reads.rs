@@ -346,14 +346,14 @@ fn controls_keep_both_unresolved_clocks_and_read_each_subject_once() -> TestResu
     controls(true)
 }
 
-type ModelFixture = (
+pub(super) type ModelFixture = (
     Arc<TaskRuntime>,
     TaskControlService,
     Arc<RedbStore>,
     Arc<ReadFaults>,
 );
 
-fn model_fixture(root: &std::path::Path) -> TestResult<ModelFixture> {
+pub(super) fn model_fixture(root: &std::path::Path) -> TestResult<ModelFixture> {
     let clock = Arc::new(ManualClock::new(1_000));
     let authority = Arc::new(RevocableAuthority(AtomicBool::new(false)));
     let store = task_store(root, &clock)?;

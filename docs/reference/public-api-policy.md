@@ -165,6 +165,15 @@ Commit the occupied count and the workflow's `WorkflowWakeTimes` together.
 An older header with no times needs an initial check. A current header
 can explicitly park one reason while another remains due.
 
+Implement `WorkflowStore::scheduling_snapshot`, `scheduling_task`,
+`scheduling_page` and `scheduling_inputs` with the caller's shared
+`SchedulingBudget`. Charge each selected row, even an absent point,
+and allow for encoded values, guards and restoration before decoding.
+Use exclusive task and input cursors. A short page may advance only
+through the last complete row. Return `SchedulingRead::Exhausted` if
+the next row cannot fit. Only a fresh generation check can extend a
+saved prefix. Report a stale generation as a conflict.
+
 Daemon workers use `poll_executions` and `poll_cancellations` separately.
 The owner installs coalescing callbacks with `TaskRuntime::with_wake`
 and `EffectWorkerHost::set_wake`. Use `tick_due` for due work and service

@@ -1,5 +1,8 @@
 //! Atomic storage of workflow metadata, changed tasks and recoverable receipts.
 
+mod scheduling;
+pub use scheduling::{SchedulingBudget, SchedulingRead};
+
 use std::collections::BTreeMap;
 
 use milkdrift_blueprint::{MAX_WORKFLOW_INPUT_NAME_BYTES, TaskId, TaskInputValue, WorkflowId};
@@ -511,6 +514,58 @@ pub enum WorkflowDeadline {
 /// Atomic task state/receipt port. Its implementation preserves exact requests, reserves
 /// settlement capacity, and refuses conflicting reuse before considering the supplied state.
 pub trait WorkflowStore: WorkflowReader {
+    /// Read one workflow for a scheduling turn. Charge the envelope before
+    /// decoding it, sharing the budget with all subsequent selections.
+    ///
+    /// # Errors
+    /// Refuses inconsistent workflow records or a failed storage operation.
+    fn scheduling_snapshot(
+        &self,
+        id: &WorkflowId,
+        budget: &mut SchedulingBudget,
+    ) -> Result<SchedulingRead<Option<WorkflowSnapshot>>, PersistenceError>;
+
+    /// Select a task and restore its addressed facts at one generation.
+    /// Even a missing task costs a lookup.
+    ///
+    /// # Errors
+    /// Refuses stale generations and inconsistent rows or evidence.
+    fn scheduling_task(
+        &self,
+        id: &WorkflowId,
+        generation: u64,
+        task: &TaskId,
+        budget: &mut SchedulingBudget,
+    ) -> Result<SchedulingRead<Option<serde_json::Value>>, PersistenceError>;
+
+    /// Select task context in identity order after an exclusive cursor.
+    /// A short page may have a continuation. Every returned row and its
+    /// restored facts must fit, including the first one.
+    ///
+    /// # Errors
+    /// Refuses stale generations, invalid limits and inconsistent evidence.
+    fn scheduling_page(
+        &self,
+        id: &WorkflowId,
+        generation: u64,
+        after: Option<&TaskId>,
+        limit: u16,
+        budget: &mut SchedulingBudget,
+    ) -> Result<SchedulingRead<StoredTaskPage>, PersistenceError>;
+
+    /// Read the current bindings identified by a scheduling snapshot in
+    /// name order. Continue after the last returned name until the selected
+    /// keys match all input heads. Keep the same generation across pages.
+    ///
+    /// # Errors
+    /// Refuses stale generations and inconsistent positions or bindings.
+    fn scheduling_inputs(
+        &self,
+        snapshot: &WorkflowSnapshot,
+        after: Option<&str>,
+        budget: &mut SchedulingBudget,
+    ) -> Result<SchedulingRead<BTreeMap<String, TaskInputValue>>, PersistenceError>;
+
     /// Select up to `limit` keys due through the supplied clock reading.
     /// Advancing a workflow can make a selected hint obsolete.
     ///

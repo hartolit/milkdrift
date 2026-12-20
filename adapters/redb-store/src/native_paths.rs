@@ -53,7 +53,12 @@ impl NativePathClaimStore for RedbStore {
 
     fn native_path_claim(&self, owner: &str) -> Result<Option<NativePathClaim>, PersistenceError> {
         let read = self.database().begin_read().map_err(error::redb)?;
-        read_claim(&read, owner)
+        let table = read.open_table(NATIVE_PATH_CLAIMS).map_err(error::redb)?;
+        table
+            .get(owner)
+            .map_err(error::redb)?
+            .map(|bytes| decode_claim(owner, bytes.value()))
+            .transpose()
     }
 
     fn release_native_paths(&self, owner: &str) -> Result<(), PersistenceError> {
@@ -69,21 +74,11 @@ impl NativePathClaimStore for RedbStore {
     }
 }
 
-pub(crate) fn read_claim(
-    read: &redb::ReadTransaction,
-    owner: &str,
-) -> Result<Option<NativePathClaim>, PersistenceError> {
-    let table = read.open_table(NATIVE_PATH_CLAIMS).map_err(error::redb)?;
-    table
-        .get(owner)
-        .map_err(error::redb)?
-        .map(|bytes| {
-            let claim = json::decode(bytes.value(), "native path claim")?;
-            validate_claim(owner, &claim)
-                .map_err(|_| error::corruption("invalid stored native path claim"))?;
-            Ok(claim)
-        })
-        .transpose()
+pub(crate) fn decode_claim(owner: &str, bytes: &[u8]) -> Result<NativePathClaim, PersistenceError> {
+    let claim = json::decode(bytes, "native path claim")?;
+    validate_claim(owner, &claim)
+        .map_err(|_| error::corruption("invalid stored native path claim"))?;
+    Ok(claim)
 }
 
 pub(crate) fn validate_claim(key: &str, claim: &NativePathClaim) -> Result<(), PersistenceError> {

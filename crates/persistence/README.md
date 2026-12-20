@@ -17,8 +17,11 @@ select due workflows from a separate ordered index. The transaction that
 changes activity also replaces its wake times and updates the global count
 of occupied starts. Recovery uses stable identities to visit open attempts
 and pending releases even if their timestamps change during recovery. Runtime's work index selects open clocks
-and candidates within that generation. Only runtime can decide whether
-work may proceed. Typed entry and managed-execution facts let storage enforce artifact
+and candidates within that generation. During scheduling, pass the same
+[`SchedulingBudget`](src/task/scheduling.rs) to each read in the turn.
+An exhausted budget leaves the next row unread. Never substitute a
+missing task, an empty input or a completed page for that outcome.
+Only runtime can decide whether work may proceed. Typed entry and managed-execution facts let storage enforce artifact
 provenance and resource holds in the same transaction. The workflow lists only
 open entries and unsettled managed selections. When closing an entry, include
 the task's settlement in the same commit. Storage keeps the invocation proof

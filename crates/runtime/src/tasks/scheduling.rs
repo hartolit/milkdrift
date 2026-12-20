@@ -1,3 +1,5 @@
+mod slice;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering;
 
@@ -12,18 +14,17 @@ use milkdrift_model::{
     SessionSelection, StructuredOutput,
 };
 use milkdrift_persistence::{
-    AttemptId, LeaseId, NodeExecutionId, TimestampMillis, WorkflowWake, WorkflowWakeReason,
+    AttemptId, LeaseId, NodeExecutionId, SchedulingRead, TimestampMillis, WorkflowWakeReason,
 };
 use milkdrift_workspace::{RunId, WorkspaceBudget};
 
 use super::inputs::resolve_inputs;
-use super::{FrozenTaskStart, TaskRecord, TaskRuntime, TaskState, WorkflowId, WorkflowRecord};
+use super::{FrozenTaskStart, TaskRecord, TaskRuntime, TaskState, WorkflowRecord};
 use crate::{CapabilityResolutionContext, ExecutionDispatch, RuntimeError};
 
 const SCHEDULING_ROWS: u16 = 200;
-// In the smallest useful slice a workflow can load a settled producer
-// and advance at least one consumer even if it cannot also dispatch.
-const MINIMUM_SLICE: u16 = 2;
+// Each useful selection needs at least a snapshot and one task.
+const MAX_WAKE_PAGE: u16 = SCHEDULING_ROWS / 2;
 
 impl WorkflowRecord {
     pub(super) fn concurrency(&self) -> u32 {
@@ -48,7 +49,10 @@ impl TaskRuntime {
 
     /// Return up to `maximum` committed starts from due workflows. A resource
     /// release allows one early page of retries. A failed turn can leave
-    /// committed starts for delivery on the next call.
+    /// committed starts for delivery on the next call. Selection inspects
+    /// up to 200 rows per turn, including workflow snapshots, supplied
+    /// values, task histories and dependency visits. An empty result can
+    /// leave a durable wake for a partially inspected workflow.
     ///
     /// # Errors
     /// Refuses bounds outside 1..=200 and returns clock, selection or storage errors.
@@ -68,27 +72,11 @@ impl TaskRuntime {
             .gate
             .lock()
             .map_err(|_| invalid("task scheduler lock unavailable"))?;
-        let due = self.store.workflow_wakes(
-            WorkflowWakeReason::Deadline,
-            self.clock.now()?,
-            None,
-            maximum,
-        )?;
-        for wake in due.items {
-            let mut workflow = self.control_workflow(&wake.workflow, None)?;
-            if workflow.generation != wake.generation {
-                continue;
-            }
-            self.observe_duration(&mut workflow, self.clock.now()?)?;
-            if workflow.generation == wake.generation {
-                // A converted workflow may have an immediate, conservative
-                // deadline with no elapsed time or even no entered clock.
-                // Commit an exact projection so it can sleep.
-                let expected = self.advance(&mut workflow)?;
-                self.save(&workflow, Some(expected), None)?;
-            }
-        }
-        Ok(())
+        let mut cursor = self
+            .cursor
+            .lock()
+            .map_err(|_| invalid("task scheduler cursor unavailable"))?;
+        self.deadlines(maximum, &mut cursor.deadline_partial)
     }
 
     fn schedule(
@@ -113,38 +101,17 @@ impl TaskRuntime {
             .cursor
             .lock()
             .map_err(|_| invalid("task scheduler cursor unavailable"))?;
+        let mut reads = slice::budget();
         if !cursor.pending.is_empty() {
-            let count = cursor.pending.len().min(usize::from(maximum));
-            let mut dispatches = Vec::new();
-            // A prior tick can fail after committing an earlier start, or after a commit whose
-            // reply was lost. Keep the whole bounded delivery slice until every read succeeds.
-            for dispatch in cursor.pending.iter().take(count) {
-                let workflow = milkdrift_blueprint::WorkflowId::new(dispatch.run().as_str())
-                    .map_err(invalid)?;
-                let task =
-                    milkdrift_blueprint::TaskId::new(dispatch.node().as_str()).map_err(invalid)?;
-                if self
-                    .task_rows(&workflow, None, super::TaskSelection::One(&task))?
-                    .is_some_and(|workflow| {
-                        workflow.tasks.get(&task).is_some_and(|task| {
-                            task.state == TaskState::Running
-                                && task.frozen.as_ref().is_some_and(|frozen| {
-                                    frozen.dispatch == *dispatch
-                                        && !frozen.entered
-                                        && frozen.execution_duration.is_none()
-                                })
-                        })
-                    })
-                {
-                    dispatches.push(dispatch.clone());
-                }
-            }
-            cursor.pending.drain(..count);
-            return Ok(dispatches);
+            return self.deliver_pending(&mut cursor.pending, maximum, &mut reads);
         }
         let free = u64::from(self.maximum_active_tasks).saturating_sub(self.active_task_count()?);
         let limit = u16::try_from(free.min(u64::from(maximum))).map_err(invalid)?;
-        let released = limit != 0 && self.resources_released.swap(false, Ordering::AcqRel);
+        // A release can arrive while a different, normally due candidate
+        // is only partly read. Give that release its own fresh page.
+        let released = limit != 0
+            && cursor.partial.is_none()
+            && self.resources_released.swap(false, Ordering::AcqRel);
         let through = if explicit || released {
             TimestampMillis::new(u64::MAX)
         } else {
@@ -156,53 +123,63 @@ impl TaskRuntime {
             self.wake_page(
                 WorkflowWakeReason::Schedule,
                 through,
-                &mut cursor.after,
-                limit.min(SCHEDULING_ROWS / MINIMUM_SLICE),
+                cursor.after.as_ref(),
+                cursor.partial.as_ref(),
+                limit.min(MAX_WAKE_PAGE),
             )?
         };
-        if explicit {
-            let scheduled: BTreeSet<_> = selected.iter().map(|wake| &wake.workflow).collect();
-            let open = self.wake_page(
+        let scheduled: BTreeSet<_> = selected.iter().map(|wake| &wake.workflow).collect();
+        let open = if explicit {
+            self.wake_page(
                 WorkflowWakeReason::Recovery,
                 through,
-                &mut cursor.recovery_after,
+                cursor.recovery_after.as_ref(),
+                cursor.recovery_partial.as_ref(),
                 maximum,
-            )?;
-            for wake in open {
-                if !scheduled.contains(&wake.workflow) {
-                    let mut workflow = self.control_workflow(&wake.workflow, None)?;
-                    self.observe_duration(&mut workflow, self.clock.now()?)?;
-                }
-            }
-        }
-        let mut remaining = usize::from(SCHEDULING_ROWS);
-        let mut wakes = selected.into_iter();
+            )?
+        } else {
+            Vec::new()
+        };
+        // Finish a previously interrupted clock observation before another
+        // full dispatch page. Otherwise account clocks from the unused
+        // selection budget. A full pool gives clocks the entire turn.
+        let (resume, open) = open
+            .split_at_checked(usize::from(explicit && cursor.recovery_partial.is_some()))
+            .ok_or_else(|| invalid("scheduler lost a clock continuation"))?;
+        self.observe_open(resume, &scheduled, &mut cursor, &mut reads)?;
+        let mut wakes = selected.iter();
         while let Some(wake) = wakes.next() {
-            // Reserve a chance for each later workflow before spending
-            // spare slots on additional starts from this one.
-            let slots = usize::from(maximum)
-                .checked_sub(cursor.pending.len())
-                .ok_or_else(|| invalid("scheduler exceeded its dispatch bound"))?;
-            let budget = slots
-                .checked_sub(wakes.len())
-                .ok_or_else(|| invalid("scheduler exceeded its candidate bound"))?;
-            let slice = wakes
+            // Reserve a dispatch for each later workflow. Stop at the
+            // first unserved key if its read set needs another turn.
+            let used = cursor
+                .pending
                 .len()
-                .checked_mul(usize::from(MINIMUM_SLICE))
-                .and_then(|reserved| remaining.checked_sub(reserved))
-                .ok_or_else(|| invalid("scheduler exceeded its workflow bound"))?;
-            let (mut workflow, candidates, fanout_reads) =
-                self.scheduled_workflow(&wake.workflow, through, budget, slice)?;
-            remaining = remaining
-                .checked_sub(fanout_reads)
-                .and_then(|left| left.checked_sub(candidates.len()))
-                .ok_or_else(|| invalid("scheduler selection exceeded its bound"))?;
-            if workflow.generation != wake.generation {
-                continue;
-            }
+                .checked_add(wakes.len())
+                .ok_or_else(|| invalid("scheduler exceeded its dispatch bound"))?;
+            let candidates = usize::from(maximum)
+                .checked_sub(used)
+                .ok_or_else(|| invalid("scheduler exceeded its candidate bound"))?;
+            let slots = usize::from(limit)
+                .checked_sub(used)
+                .ok_or_else(|| invalid("scheduler exceeded its dispatch bound"))?;
+            cursor.after = Some((wake.due, wake.workflow.clone()));
+            let selection = match self.scheduling_selection(
+                wake,
+                through,
+                candidates,
+                slots,
+                &mut reads,
+                &mut cursor.partial,
+            )? {
+                SchedulingRead::Ready(Some(selection)) => selection,
+                SchedulingRead::Ready(None) => continue,
+                SchedulingRead::Exhausted => break,
+            };
+            let mut workflow = selection.record;
+            let candidates = selection.candidates;
             self.observe_duration(&mut workflow, self.clock.now()?)?;
             if super::policy::request_limit_stop(&mut workflow)?
-                || fanout_reads > 0 && workflow.generation == wake.generation
+                || selection.advanced_fanout && workflow.generation == wake.generation
             {
                 let expected = self.advance(&mut workflow)?;
                 self.save(&workflow, Some(expected), None)?;
@@ -210,7 +187,7 @@ impl TaskRuntime {
             if candidates.is_empty() && workflow.generation == wake.generation {
                 // Older activity flags also selected blocked workflows.
                 // A later input or settlement publishes a fresh wake.
-                self.store.reschedule_workflow_wake(&wake, None)?;
+                self.store.reschedule_workflow_wake(wake, None)?;
             }
             if workflow.held() || candidates.is_empty() {
                 continue;
@@ -371,25 +348,10 @@ impl TaskRuntime {
                 }
             }
         }
-        Ok(std::mem::take(&mut cursor.pending))
-    }
-
-    fn wake_page(
-        &self,
-        reason: WorkflowWakeReason,
-        through: TimestampMillis,
-        after: &mut Option<(TimestampMillis, WorkflowId)>,
-        limit: u16,
-    ) -> Result<Vec<WorkflowWake>, RuntimeError> {
-        let mut page = self
-            .store
-            .workflow_wakes(reason, through, after.as_ref(), limit)?;
-        if page.items.is_empty() && after.is_some() {
-            // A concurrent edit can park the entire tail of a prior page.
-            page = self.store.workflow_wakes(reason, through, None, limit)?;
+        if cursor.recovery_partial.is_none() {
+            self.observe_open(open, &scheduled, &mut cursor, &mut reads)?;
         }
-        *after = page.next;
-        Ok(page.items)
+        Ok(std::mem::take(&mut cursor.pending))
     }
 
     fn artifact_budget(&self, workflow: &WorkflowRecord) -> Result<WorkspaceBudget, RuntimeError> {

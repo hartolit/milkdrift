@@ -99,7 +99,10 @@ Reopening a correction lineage keeps its earlier failures.
 Issuing a pause, resume, continuation or finish request on its own reads the
 open attempts. An individual stop or dismissal also checks the named task.
 Worker preparation checks, return and failed-worker reconciliation read the
-named task. Scheduling uses the work index and rechecks direct sources. Final
+named task. Scheduling uses the work index and rechecks direct sources.
+Large joins can take several turns. Each shares a 200-row and 516 MiB
+selection allowance across workflows. A change to the workflow invalidates
+the partial read. Final
 entry and report writes include the other open clocks. Startup checks open starts and
 the terminal tasks still awaiting executor cleanup. Recovery retries the
 same release after an interruption. Acknowledged tasks need no further scan.

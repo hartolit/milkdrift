@@ -1,10 +1,17 @@
 //! The immutable start ties an invocation to its task. A later report may
 //! settle that invocation, but cannot move its entry or its managed selection.
-use super::{Proof, read_proof};
-use crate::{error, native_paths, schema::TASK_PROOFS};
+use super::{Proof, select_proof};
+use crate::{
+    error, native_paths,
+    schema::{NATIVE_PATH_CLAIMS, TASK_PROOFS},
+    task::scheduling::Read,
+};
 use milkdrift_blueprint::{TaskId, TaskPathAccess, WorkflowId};
 use milkdrift_capability::{InvocationId, managed::MANAGED_BINDING_EXTENSION};
-use milkdrift_persistence::{AttemptId, PersistenceError};
+use milkdrift_persistence::{
+    AttemptId, PersistenceError,
+    SchedulingRead::{self, Exhausted, Ready},
+};
 use serde::Deserialize;
 use serde_json::Value;
 use std::path::Path;
@@ -131,18 +138,21 @@ pub(in crate::task) fn check_task(
     workflow: &WorkflowId,
     task: &TaskId,
     document: &Value,
-) -> Result<(), PersistenceError> {
+    mode: &mut Read<'_>,
+) -> Result<SchedulingRead<()>, PersistenceError> {
     let mismatch = |_| error::corruption("task dispatch differs from its invocation proof");
     let Some(dispatch) = Dispatch::from_task(workflow, task, document).map_err(mismatch)? else {
-        return Ok(());
+        return Ok(Ready(()));
     };
     let table = read.open_table(TASK_PROOFS).map_err(error::redb)?;
-    let proof = read_proof(&table, workflow.as_str(), &dispatch.invocation)?;
+    let Ready(proof) = select_proof(&table, workflow.as_str(), &dispatch.invocation, mode)? else {
+        return Ok(Exhausted);
+    };
     dispatch.require(proof.as_ref()).map_err(mismatch)?;
     if dispatch.entered && !dispatch.settled {
-        require_native_claim(read, document)?;
+        return require_native_claim(read, document, mode);
     }
-    Ok(())
+    Ok(Ready(()))
 }
 
 // Check the hold in the task's own snapshot. Only the host can resolve
@@ -150,20 +160,28 @@ pub(in crate::task) fn check_task(
 fn require_native_claim(
     read: &redb::ReadTransaction,
     document: &Value,
-) -> Result<(), PersistenceError> {
+    mode: &mut Read<'_>,
+) -> Result<SchedulingRead<()>, PersistenceError> {
     let Some(paths) = document.pointer("/frozen/dispatch/native_path_claims") else {
-        return Ok(());
+        return Ok(Ready(()));
     };
     let mismatch = || error::corruption("open task lacks its exact native path claim");
     let paths = paths.as_array().ok_or_else(mismatch)?;
     if paths.is_empty() {
-        return Ok(());
+        return Ok(Ready(()));
     }
     let owner = document
         .pointer("/frozen/dispatch/attempt")
         .and_then(Value::as_str)
         .ok_or_else(mismatch)?;
-    let claim = native_paths::read_claim(read, owner)?.ok_or_else(mismatch)?;
+    let table = read.open_table(NATIVE_PATH_CLAIMS).map_err(error::redb)?;
+    let Ready(claim) = mode.get(&table, owner, 0, |bytes| {
+        native_paths::decode_claim(owner, bytes)
+    })?
+    else {
+        return Ok(Exhausted);
+    };
+    let claim = claim.ok_or_else(mismatch)?;
     if paths.len() != claim.roots.len() {
         return Err(mismatch());
     }
@@ -173,5 +191,5 @@ fn require_native_claim(
             return Err(mismatch());
         }
     }
-    Ok(())
+    Ok(Ready(()))
 }

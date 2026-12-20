@@ -1,12 +1,19 @@
 //! Address one task under a guarded workflow generation. Missing changes leave
 //! existing rows untouched, including retained stopped and withdrawn tasks.
-use super::{MAX_WORKFLOW_PAGE_BYTES, WorkflowSnapshot, add, bounds, headers, replace};
+use super::{
+    MAX_WORKFLOW_PAGE_BYTES, WorkflowSnapshot, add, bounds, headers, replace,
+    scheduling::{Read, complete},
+};
 use crate::{
     error, json,
     schema::{TASK_FACTS, TASK_HEADERS, TASK_ROWS},
 };
 use milkdrift_blueprint::{TaskId, WorkflowId};
-use milkdrift_persistence::{MAX_WORKFLOW_DOCUMENT_BYTES, PersistenceError, StoredTaskPage};
+use milkdrift_persistence::{
+    MAX_WORKFLOW_DOCUMENT_BYTES, PersistenceError,
+    SchedulingRead::{self, Exhausted, Ready},
+    StoredTaskPage,
+};
 use redb::ReadableTable;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -39,18 +46,35 @@ impl Row {
     fn restore(
         &mut self,
         read: &redb::ReadTransaction,
-        legacy: bool,
-    ) -> Result<(), PersistenceError> {
-        if legacy {
+        mode: &mut Read<'_>,
+        page_room: Option<u64>,
+    ) -> Result<SchedulingRead<u64>, PersistenceError> {
+        if matches!(mode, Read::Legacy) {
             if self.facts.is_some() {
                 return Err(error::corruption(
                     "unexpected task facts in an older format",
                 ));
             }
-            return Ok(());
+            return Ok(Ready(0));
+        }
+        // A frozen definition appears twice in the projection. Pay for the
+        // second copy and separators for up to 389 records before reading
+        // any facts. Only the ordinary page target can yield to a large row.
+        let expansion = match &self.facts {
+            None => 0,
+            Some(facts) if facts.bytes <= MAX_WORKFLOW_DOCUMENT_BYTES as u64 => {
+                add(add(facts.bytes, facts.bytes)?, 1024)?
+            }
+            Some(_) => return Err(error::corruption("oversized task fact inventory")),
+        };
+        if page_room.is_some_and(|room| room < expansion) || !mode.charge(0, expansion) {
+            return Ok(Exhausted);
         }
         history::restore(&read.open_table(TASK_FACTS).map_err(error::redb)?, self)?;
-        super::proofs::check_task(read, &self.workflow, &self.task, &self.document)
+        match super::proofs::check_task(read, &self.workflow, &self.task, &self.document, mode)? {
+            Ready(()) => Ok(Ready(expansion)),
+            Exhausted => Ok(Exhausted),
+        }
     }
 }
 
@@ -143,18 +167,32 @@ pub(super) fn get(
     generation: u64,
     task: &TaskId,
 ) -> Result<Option<serde_json::Value>, PersistenceError> {
-    guard(read, workflow, generation)?;
+    complete(read_one(read, workflow, generation, task, Read::Ordinary)?)
+}
+
+pub(super) fn read_one(
+    read: &redb::ReadTransaction,
+    workflow: &WorkflowId,
+    generation: u64,
+    task: &TaskId,
+    mut mode: Read<'_>,
+) -> Result<SchedulingRead<Option<serde_json::Value>>, PersistenceError> {
+    if let Exhausted = mode.guard(read, workflow, generation)? {
+        return Ok(Exhausted);
+    }
     let table = read.open_table(TASK_ROWS).map_err(error::redb)?;
     let key = format!("{}{task}", prefix(workflow));
-    table
-        .get(key.as_str())
-        .map_err(error::redb)?
-        .map(|value| {
-            let mut saved = row(value.value(), workflow, generation, task.as_str())?;
-            saved.restore(read, false)?;
-            Ok(saved.document)
-        })
-        .transpose()
+    let mut saved = match mode.get(&table, &key, 1, |bytes| {
+        row(bytes, workflow, generation, task.as_str())
+    })? {
+        Exhausted => return Ok(Exhausted),
+        Ready(None) => return Ok(Ready(None)),
+        Ready(Some(saved)) => saved,
+    };
+    match saved.restore(read, &mut mode, None)? {
+        Ready(_) => Ok(Ready(Some(saved.document))),
+        Exhausted => Ok(Exhausted),
+    }
 }
 
 pub(super) fn guard(
@@ -162,22 +200,7 @@ pub(super) fn guard(
     workflow: &WorkflowId,
     generation: u64,
 ) -> Result<(), PersistenceError> {
-    let heads = read.open_table(TASK_HEADERS).map_err(error::redb)?;
-    let actual = heads
-        .get(workflow.as_str())
-        .map_err(error::redb)?
-        .map(|value| {
-            headers::decode(workflow.as_str(), value.value()).map(|header| header.generation)
-        })
-        .transpose()?;
-    if actual != Some(generation) {
-        return Err(PersistenceError::WorkflowGenerationConflict {
-            workflow: workflow.clone(),
-            expected: Some(generation),
-            actual,
-        });
-    }
-    Ok(())
+    complete(Read::Ordinary.guard(read, workflow, generation)?)
 }
 
 pub(super) fn page(
@@ -187,7 +210,14 @@ pub(super) fn page(
     after: Option<&TaskId>,
     limit: u16,
 ) -> Result<StoredTaskPage, PersistenceError> {
-    read_page(read, workflow, generation, after, limit, false)
+    complete(read_page(
+        read,
+        workflow,
+        generation,
+        after,
+        limit,
+        Read::Ordinary,
+    )?)
 }
 
 pub(super) fn legacy_page(
@@ -197,27 +227,43 @@ pub(super) fn legacy_page(
     after: Option<&TaskId>,
     limit: u16,
 ) -> Result<StoredTaskPage, PersistenceError> {
-    read_page(read, workflow, generation, after, limit, true)
+    complete(read_page(
+        read,
+        workflow,
+        generation,
+        after,
+        limit,
+        Read::Legacy,
+    )?)
 }
 
-fn read_page(
+fn short_page(items: Vec<(TaskId, serde_json::Value)>) -> SchedulingRead<StoredTaskPage> {
+    let Some((id, _)) = items.last() else {
+        return Exhausted;
+    };
+    let next = Some(id.clone());
+    Ready(StoredTaskPage { items, next })
+}
+
+pub(super) fn read_page(
     read: &redb::ReadTransaction,
     workflow: &WorkflowId,
     generation: u64,
     after: Option<&TaskId>,
     limit: u16,
-    legacy: bool,
-) -> Result<StoredTaskPage, PersistenceError> {
+    mut mode: Read<'_>,
+) -> Result<SchedulingRead<StoredTaskPage>, PersistenceError> {
     if !(1..=200).contains(&limit) {
         return Err(bounds("task page must contain 1..=200 records"));
     }
-    guard(read, workflow, generation)?;
+    if let Exhausted = mode.guard(read, workflow, generation)? {
+        return Ok(Exhausted);
+    }
     let table = read.open_table(TASK_ROWS).map_err(error::redb)?;
     let prefix = prefix(workflow);
     let start = format!("{prefix}{}", after.map_or("", TaskId::as_str));
     let mut items: Vec<(TaskId, serde_json::Value)> = Vec::new();
-    let mut next = None;
-    let mut remaining = MAX_WORKFLOW_PAGE_BYTES;
+    let mut remaining = MAX_WORKFLOW_PAGE_BYTES as u64;
     for entry in table.range(start.as_str()..).map_err(error::redb)? {
         let (key, bytes) = entry.map_err(error::redb)?;
         let Some(id) = key.value().strip_prefix(&prefix) else {
@@ -226,36 +272,23 @@ fn read_page(
         if after.is_some_and(|after| after.as_str() == id) {
             continue;
         }
-        if items.len() == usize::from(limit) || !items.is_empty() && bytes.value().len() > remaining
+        let compact = bytes.value().len() as u64;
+        if items.len() == usize::from(limit)
+            || !items.is_empty() && compact > remaining
+            || !mode.charge(1, compact)
         {
-            next = items.last().map(|(id, _)| id.clone());
-            break;
+            return Ok(short_page(items));
         }
         let mut saved = row(bytes.value(), workflow, generation, id)?;
-        // A frozen definition appears twice in the projection. Bound the second
-        // copy, restored field names and separators for up to 389 records before
-        // reading them. The first task can exceed the normal page target.
-        let size = match &saved.facts {
-            None => bytes.value().len(),
-            Some(facts) => bytes
-                .value()
-                .len()
-                .saturating_add(
-                    usize::try_from(facts.bytes)
-                        .unwrap_or(usize::MAX)
-                        .saturating_mul(2),
-                )
-                .saturating_add(1024),
+        remaining = remaining.saturating_sub(compact);
+        let page_room = (!items.is_empty()).then_some(remaining);
+        let Ready(expansion) = saved.restore(read, &mut mode, page_room)? else {
+            return Ok(short_page(items));
         };
-        if !items.is_empty() && size > remaining {
-            next = items.last().map(|(id, _)| id.clone());
-            break;
-        }
-        saved.restore(read, legacy)?;
-        remaining = remaining.saturating_sub(size);
+        remaining = remaining.saturating_sub(expansion);
         items.push((saved.task, saved.document));
     }
-    Ok(StoredTaskPage { items, next })
+    Ok(Ready(StoredTaskPage { items, next: None }))
 }
 
 pub(super) fn commit(
@@ -460,6 +493,7 @@ fn check_inventory(
     snapshot: &WorkflowSnapshot,
     legacy: bool,
 ) -> Result<(), PersistenceError> {
+    let mut mode = if legacy { Read::Legacy } else { Read::Ordinary };
     let table = read.open_table(TASK_ROWS).map_err(error::redb)?;
     let prefix = prefix(&snapshot.workflow);
     let mut count = 0;
@@ -476,7 +510,7 @@ fn check_inventory(
         if count > u64::from(snapshot.activity.task_count) || total > snapshot.task_bytes {
             return Err(error::corruption("unexpected task row"));
         }
-        saved.restore(read, legacy)?;
+        complete(saved.restore(read, &mut mode, None)?)?;
         super::workspace::observe(&mut budget, &saved.document)?;
     }
     if count != u64::from(snapshot.activity.task_count) || total != snapshot.task_bytes {

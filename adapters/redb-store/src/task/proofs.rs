@@ -8,14 +8,17 @@ pub(super) use dispatch::check_task;
 pub(super) use inventory::{active, compact, expand};
 pub(super) use online::{Delta, commit};
 
-use super::{WorkflowSnapshot, current_snapshot, headers};
+use super::{
+    WorkflowSnapshot, current_snapshot, headers,
+    scheduling::{Read, complete},
+};
 use crate::{
     error, json,
     schema::{TASK_HEADERS, TASK_PROOFS, TASK_WORKFLOWS},
 };
 use milkdrift_blueprint::WorkflowId;
 use milkdrift_capability::InvocationId;
-use milkdrift_persistence::{PersistenceError, WorkflowManagedExecution};
+use milkdrift_persistence::{PersistenceError, SchedulingRead, WorkflowManagedExecution};
 use redb::ReadableTable;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -66,11 +69,17 @@ fn read_proof(
     run: &str,
     invocation: &InvocationId,
 ) -> Result<Option<Proof>, PersistenceError> {
+    complete(select_proof(table, run, invocation, &mut Read::Ordinary)?)
+}
+
+fn select_proof(
+    table: &impl ReadableTable<&'static str, &'static [u8]>,
+    run: &str,
+    invocation: &InvocationId,
+    mode: &mut Read<'_>,
+) -> Result<SchedulingRead<Option<Proof>>, PersistenceError> {
     let key = key(run, invocation);
-    let Some(row) = table.get(key.as_str()).map_err(error::redb)? else {
-        return Ok(None);
-    };
-    decode(row.value(), &key, invocation).map(Some)
+    mode.get(table, &key, 0, |bytes| decode(bytes, &key, invocation))
 }
 
 fn decode(bytes: &[u8], key: &str, invocation: &InvocationId) -> Result<Proof, PersistenceError> {

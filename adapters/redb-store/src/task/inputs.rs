@@ -3,7 +3,10 @@
 //! with the workflow. Earlier values remain in individually checked rows.
 #![deny(clippy::arithmetic_side_effects)]
 
-use super::{Accounting, WorkflowSnapshot, add, bounds, read_receipt};
+use super::{
+    Accounting, WorkflowSnapshot, add, bounds, read_receipt,
+    scheduling::{Read, complete},
+};
 use crate::{
     error, json,
     schema::{TASK_ACCOUNTING, TASK_INPUTS, TASK_RECEIPTS, TASK_WORKFLOWS},
@@ -11,10 +14,15 @@ use crate::{
 use milkdrift_blueprint::{
     MAX_TASK_BATCH_ACTIONS, MAX_WORKFLOW_INPUTS, TaskInputValue, WorkflowId,
 };
-use milkdrift_persistence::{PersistenceError, WorkflowInputBinding, WorkflowInputPosition};
+use milkdrift_persistence::{
+    PersistenceError,
+    SchedulingRead::{self, Exhausted, Ready},
+    WorkflowInputBinding, WorkflowInputPosition,
+};
 use redb::{ReadTransaction, ReadableTable, ReadableTableMetadata, WriteTransaction};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::ops::Bound::{Excluded, Unbounded};
 
 pub(super) mod pins;
 
@@ -70,23 +78,24 @@ fn get(
     workflow: &WorkflowId,
     position: WorkflowInputPosition,
 ) -> Result<Option<Row>, PersistenceError> {
-    let address = key(workflow, position);
-    table
-        .get(address.as_str())
-        .map_err(error::redb)?
-        .map(|value| decode(&address, value.value()))
-        .transpose()
-        .map(|row| row.filter(|row| row.position == position))
+    complete(binding(table, workflow, position, &mut Read::Ordinary)?)
 }
 
-fn value(
+fn binding(
     table: &impl ReadableTable<&'static str, &'static [u8]>,
     workflow: &WorkflowId,
     position: WorkflowInputPosition,
-    name: &str,
-) -> Result<TaskInputValue, PersistenceError> {
-    get(table, workflow, position)?
-        .filter(|row| row.binding.name == name)
+    mode: &mut Read<'_>,
+) -> Result<SchedulingRead<Option<Row>>, PersistenceError> {
+    let address = key(workflow, position);
+    match mode.get(table, &address, 1, |bytes| decode(&address, bytes))? {
+        Ready(row) => Ok(Ready(row.filter(|row| row.position == position))),
+        Exhausted => Ok(Exhausted),
+    }
+}
+
+fn value(row: Option<Row>, name: &str) -> Result<TaskInputValue, PersistenceError> {
+    row.filter(|row| row.binding.name == name)
         .map(|row| row.binding.value)
         .ok_or_else(|| error::corruption("missing or mismatched workflow input"))
 }
@@ -111,21 +120,39 @@ pub(crate) fn read_inputs(
     read: &ReadTransaction,
     snapshot: &WorkflowSnapshot,
 ) -> Result<BTreeMap<String, TaskInputValue>, PersistenceError> {
+    complete(read_page(read, snapshot, None, Read::Ordinary)?)
+}
+
+pub(super) fn read_page(
+    read: &ReadTransaction,
+    snapshot: &WorkflowSnapshot,
+    after: Option<&str>,
+    mut mode: Read<'_>,
+) -> Result<SchedulingRead<BTreeMap<String, TaskInputValue>>, PersistenceError> {
+    if matches!(mode, Read::Scheduling(_))
+        && let Exhausted = mode.guard(read, &snapshot.workflow, snapshot.generation)?
+    {
+        return Ok(Exhausted);
+    }
     if snapshot.input_heads.len() > MAX_WORKFLOW_INPUTS {
         return Err(error::corruption("too many current workflow inputs"));
     }
     let table = read.open_table(TASK_INPUTS).map_err(error::redb)?;
     let mut inputs = BTreeMap::new();
-    for (name, &position) in &snapshot.input_heads {
+    let start = after.map_or(Unbounded, Excluded);
+    for (name, &position) in snapshot.input_heads.range::<str, _>((start, Unbounded)) {
         if position.generation > snapshot.generation {
             return Err(error::corruption("workflow input from a later generation"));
         }
-        inputs.insert(
-            name.clone(),
-            value(&table, &snapshot.workflow, position, name)?,
-        );
+        let Ready(row) = binding(&table, &snapshot.workflow, position, &mut mode)? else {
+            if inputs.is_empty() {
+                return Ok(Exhausted);
+            }
+            break;
+        };
+        inputs.insert(name.clone(), value(row, name)?);
     }
-    Ok(inputs)
+    Ok(Ready(inputs))
 }
 
 pub(super) fn apply(
@@ -217,7 +244,7 @@ fn append(
             return Err(bounds("too many named workflow inputs"));
         }
         if let Some(prior) = previous {
-            value(&table, &snapshot.workflow, prior, &binding.name)?;
+            value(get(&table, &snapshot.workflow, prior)?, &binding.name)?;
         }
         // Conversion builds all links together after staging the input rows.
         if !position.cutover {
@@ -294,7 +321,7 @@ pub(crate) fn validate_input_row(
     }
     let table = read.open_table(TASK_INPUTS).map_err(error::redb)?;
     if let Some(prior) = row.previous {
-        value(&table, &row.workflow, prior, &row.binding.name)?;
+        value(get(&table, &row.workflow, prior)?, &row.binding.name)?;
     }
     if let Some(ordinal) = position.ordinal.checked_sub(1) {
         let prior = get(

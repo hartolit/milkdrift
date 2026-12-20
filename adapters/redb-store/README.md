@@ -105,6 +105,13 @@ likewise draws on the remaining space for that task. Conversion checks
 the previous balances before adding these charges and preserves a saved
 retry or an already acknowledged release.
 
+During [scheduling](src/task/scheduling.rs) the adapter charges encoded
+values before decoding them, including the header used to guard a task
+or input and any proof or native claim checked with the task. The fact
+inventory reserves room for a second copy of the definition in the
+frozen start. An ordinary page can return one large task alone. A
+scheduler page must wait for enough allowance even for its first task.
+
 Space for future references comes from the same history allowance. Each
 unsettled task protects 2 KiB per possible input capture, named publication,
 terminal output and time entry. Freezing releases input credits. Publishing

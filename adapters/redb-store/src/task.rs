@@ -2,11 +2,11 @@
 
 use milkdrift_blueprint::{TaskId, TaskInputValue, WorkflowId};
 use milkdrift_persistence::{
-    MAX_WORKFLOW_DOCUMENT_BYTES, MAX_WORKFLOW_REQUEST_BYTES, PersistenceError, StoredTaskPage,
-    TimestampMillis, WorkflowAdmissionSelection, WorkflowCommandReceipt, WorkflowCommit,
-    WorkflowCommitOutcome, WorkflowDeadline, WorkflowDependency, WorkflowPage, WorkflowReader,
-    WorkflowSettlement, WorkflowSnapshot, WorkflowStore, WorkflowWake, WorkflowWakeReason,
-    WorkflowWakes,
+    MAX_WORKFLOW_DOCUMENT_BYTES, MAX_WORKFLOW_REQUEST_BYTES, PersistenceError, SchedulingBudget,
+    SchedulingRead, StoredTaskPage, TimestampMillis, WorkflowAdmissionSelection,
+    WorkflowCommandReceipt, WorkflowCommit, WorkflowCommitOutcome, WorkflowDeadline,
+    WorkflowDependency, WorkflowPage, WorkflowReader, WorkflowSettlement, WorkflowSnapshot,
+    WorkflowStore, WorkflowWake, WorkflowWakeReason, WorkflowWakes,
 };
 use redb::{ReadableTable, ReadableTableMetadata};
 use serde::{Deserialize, Serialize};
@@ -37,6 +37,7 @@ pub(crate) mod legacy;
 mod proofs;
 mod references;
 mod rows;
+mod scheduling;
 mod settlements;
 mod wakes;
 pub(crate) use wakes::validate_count as validate_wake_count;
@@ -177,6 +178,62 @@ impl WorkflowReader for TaskRead {
 }
 
 impl WorkflowStore for RedbStore {
+    fn scheduling_snapshot(
+        &self,
+        id: &WorkflowId,
+        budget: &mut SchedulingBudget,
+    ) -> Result<SchedulingRead<Option<WorkflowSnapshot>>, PersistenceError> {
+        let read = self.database().begin_read().map_err(error::redb)?;
+        scheduling::snapshot(&read, id, budget)
+    }
+
+    fn scheduling_task(
+        &self,
+        id: &WorkflowId,
+        generation: u64,
+        task: &TaskId,
+        budget: &mut SchedulingBudget,
+    ) -> Result<SchedulingRead<Option<serde_json::Value>>, PersistenceError> {
+        let read = self.database().begin_read().map_err(error::redb)?;
+        rows::read_one(
+            &read,
+            id,
+            generation,
+            task,
+            scheduling::Read::Scheduling(budget),
+        )
+    }
+
+    fn scheduling_page(
+        &self,
+        id: &WorkflowId,
+        generation: u64,
+        after: Option<&TaskId>,
+        limit: u16,
+        budget: &mut SchedulingBudget,
+    ) -> Result<SchedulingRead<StoredTaskPage>, PersistenceError> {
+        let read = self.database().begin_read().map_err(error::redb)?;
+        rows::read_page(
+            &read,
+            id,
+            generation,
+            after,
+            limit,
+            scheduling::Read::Scheduling(budget),
+        )
+    }
+
+    fn scheduling_inputs(
+        &self,
+        snapshot: &WorkflowSnapshot,
+        after: Option<&str>,
+        budget: &mut SchedulingBudget,
+    ) -> Result<SchedulingRead<std::collections::BTreeMap<String, TaskInputValue>>, PersistenceError>
+    {
+        let read = self.database().begin_read().map_err(error::redb)?;
+        inputs::read_page(&read, snapshot, after, scheduling::Read::Scheduling(budget))
+    }
+
     fn workflow_wakes(
         &self,
         reason: WorkflowWakeReason,

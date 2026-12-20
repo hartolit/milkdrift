@@ -157,6 +157,7 @@ impl WorkIndex {
         &self,
         through: TimestampMillis,
         maximum: usize,
+        slots: usize,
     ) -> Vec<TaskId> {
         let mut candidates: Vec<_> = self
             .live
@@ -169,6 +170,15 @@ impl WorkIndex {
             })
             .collect();
         candidates.sort_unstable();
+        // Ready work precedes explanations. If every slot already has a
+        // candidate, later joins cannot be visited in this dispatch.
+        if slots
+            .checked_sub(1)
+            .and_then(|last| candidates.get(last))
+            .is_some_and(|(kind, _, _)| *kind == Candidate::Ready)
+        {
+            candidates.truncate(slots);
+        }
         candidates
             .into_iter()
             .take(maximum)

@@ -2,6 +2,8 @@
 //! boundaries, including every row returned by a page read.
 #[path = "work_reads/fanout.rs"]
 mod fanout;
+#[path = "work_reads/slice.rs"]
+mod slice;
 
 use super::{
     InvocationAllowance, TaskId, TestResult, context,

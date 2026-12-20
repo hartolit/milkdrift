@@ -4,11 +4,11 @@ use super::{StoredTaskRuntime, TaskRecord, TestResult, start_runtime, task_store
 use milkdrift_authority::AuthorityEvaluator;
 use milkdrift_blueprint::{TaskId, TaskInputValue, WorkflowId};
 use milkdrift_persistence::{
-    PersistenceError, StoredTaskPage, TimestampMillis, WorkflowAdmissionSelection,
-    WorkflowCommandReceipt, WorkflowCommit, WorkflowCommitOutcome, WorkflowDeadline,
-    WorkflowDependency, WorkflowHeader, WorkflowHeaders, WorkflowPage, WorkflowReader,
-    WorkflowSettlement, WorkflowSnapshot, WorkflowStorageUsage, WorkflowStore, WorkflowWake,
-    WorkflowWakeReason, WorkflowWakes,
+    PersistenceError, SchedulingBudget, SchedulingRead, StoredTaskPage, TimestampMillis,
+    WorkflowAdmissionSelection, WorkflowCommandReceipt, WorkflowCommit, WorkflowCommitOutcome,
+    WorkflowDeadline, WorkflowDependency, WorkflowHeader, WorkflowHeaders, WorkflowPage,
+    WorkflowReader, WorkflowSettlement, WorkflowSnapshot, WorkflowStorageUsage, WorkflowStore,
+    WorkflowWake, WorkflowWakeReason, WorkflowWakes,
 };
 use milkdrift_redb_store::RedbStore;
 use milkdrift_runtime::ManualClock;
@@ -49,6 +49,7 @@ pub(super) struct ReadFaults {
     artifact_budget: Mutex<Option<WorkspaceBudget>>,
     reads: Mutex<BTreeMap<TaskId, usize>>,
     input_reads: AtomicUsize,
+    scheduling: Mutex<(usize, u64)>,
     after_page: Option<ReadHook>,
     after_task: Option<ReadHook>,
 }
@@ -66,6 +67,7 @@ impl ReadFaults {
             artifact_budget: Mutex::default(),
             reads: Mutex::default(),
             input_reads: AtomicUsize::default(),
+            scheduling: Mutex::default(),
             after_page: None,
             after_task: None,
         }
@@ -152,6 +154,77 @@ impl ReadFaults {
         self.input_reads.load(Ordering::Relaxed)
     }
 
+    pub(super) fn take_scheduling_charge(&self) -> TestResult<(usize, u64)> {
+        let mut charged = self
+            .scheduling
+            .lock()
+            .map_err(|_| "scheduling counter poisoned")?;
+        Ok(std::mem::take(&mut *charged))
+    }
+
+    fn measure<T>(
+        &self,
+        budget: &mut SchedulingBudget,
+        read: impl FnOnce(&mut SchedulingBudget) -> Result<T, PersistenceError>,
+    ) -> Result<T, PersistenceError> {
+        let prior = (budget.rows(), budget.bytes());
+        let result = read(budget);
+        let invalid = || PersistenceError::Corruption("bad scheduling counter".into());
+        let mut charged = self.scheduling.lock().map_err(|_| invalid())?;
+        charged.0 = charged
+            .0
+            .checked_add(prior.0.checked_sub(budget.rows()).ok_or_else(invalid)?)
+            .ok_or_else(invalid)?;
+        charged.1 = charged
+            .1
+            .checked_add(prior.1.checked_sub(budget.bytes()).ok_or_else(invalid)?)
+            .ok_or_else(invalid)?;
+        result
+    }
+
+    fn inject_document(&self, snapshot: &mut WorkflowSnapshot) -> Result<(), PersistenceError> {
+        let fault = self
+            .document
+            .lock()
+            .map_err(|_| PersistenceError::Corruption("document fault poisoned".into()))?
+            .take();
+        if let Some(document) = fault {
+            snapshot.document = document;
+        }
+        Ok(())
+    }
+
+    fn inject_task(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        task: &TaskId,
+        value: &mut Value,
+    ) -> Result<(), PersistenceError> {
+        self.inject(workflow, task, value)?;
+        if let Some(write) = &self.after_task {
+            write(workflow, generation)
+                .map_err(|error| PersistenceError::Corruption(error.to_string()))?;
+        }
+        Ok(())
+    }
+
+    fn inject_page(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        page: &mut StoredTaskPage,
+    ) -> Result<(), PersistenceError> {
+        for (task, value) in &mut page.items {
+            self.inject(workflow, task, value)?;
+        }
+        if let Some(write) = &self.after_page {
+            write(workflow, generation)
+                .map_err(|error| PersistenceError::Corruption(error.to_string()))?;
+        }
+        Ok(())
+    }
+
     fn inject(
         &self,
         id: &WorkflowId,
@@ -224,13 +297,7 @@ impl WorkflowReader for ReadFaults {
         let mut page = self
             .store
             .workflow_tasks(workflow, generation, after, limit)?;
-        for (task, value) in &mut page.items {
-            self.inject(workflow, task, value)?;
-        }
-        if let Some(write) = &self.after_page {
-            write(workflow, generation)
-                .map_err(|error| PersistenceError::Corruption(error.to_string()))?;
-        }
+        self.inject_page(workflow, generation, &mut page)?;
         Ok(page)
     }
 
@@ -244,6 +311,66 @@ impl WorkflowReader for ReadFaults {
 }
 
 impl WorkflowStore for ReadFaults {
+    fn scheduling_snapshot(
+        &self,
+        id: &WorkflowId,
+        budget: &mut SchedulingBudget,
+    ) -> Result<SchedulingRead<Option<WorkflowSnapshot>>, PersistenceError> {
+        let mut result = self.measure(budget, |turn| self.store.scheduling_snapshot(id, turn))?;
+        if let SchedulingRead::Ready(Some(snapshot)) = &mut result {
+            self.inject_document(snapshot)?;
+        }
+        Ok(result)
+    }
+
+    fn scheduling_task(
+        &self,
+        id: &WorkflowId,
+        generation: u64,
+        task: &TaskId,
+        budget: &mut SchedulingBudget,
+    ) -> Result<SchedulingRead<Option<Value>>, PersistenceError> {
+        let mut result = self.measure(budget, |turn| {
+            self.store.scheduling_task(id, generation, task, turn)
+        })?;
+        if let SchedulingRead::Ready(Some(value)) = &mut result {
+            self.inject_task(id, generation, task, value)?;
+        }
+        Ok(result)
+    }
+
+    fn scheduling_page(
+        &self,
+        id: &WorkflowId,
+        generation: u64,
+        after: Option<&TaskId>,
+        limit: u16,
+        budget: &mut SchedulingBudget,
+    ) -> Result<SchedulingRead<StoredTaskPage>, PersistenceError> {
+        let mut result = self.measure(budget, |turn| {
+            self.store
+                .scheduling_page(id, generation, after, limit, turn)
+        })?;
+        if let SchedulingRead::Ready(page) = &mut result {
+            self.inject_page(id, generation, page)?;
+        }
+        Ok(result)
+    }
+
+    fn scheduling_inputs(
+        &self,
+        snapshot: &WorkflowSnapshot,
+        after: Option<&str>,
+        budget: &mut SchedulingBudget,
+    ) -> Result<SchedulingRead<BTreeMap<String, TaskInputValue>>, PersistenceError> {
+        if after.is_none() {
+            self.input_reads.fetch_add(1, Ordering::Relaxed);
+        }
+        self.measure(budget, |turn| {
+            self.store.scheduling_inputs(snapshot, after, turn)
+        })
+    }
+
     fn workflow_wakes(
         &self,
         reason: WorkflowWakeReason,
@@ -348,11 +475,7 @@ impl WorkflowStore for ReadFaults {
     ) -> Result<Option<Value>, PersistenceError> {
         let mut row = self.store.workflow_task(workflow, generation, task)?;
         if let Some(value) = &mut row {
-            self.inject(workflow, task, value)?;
-            if let Some(write) = &self.after_task {
-                write(workflow, generation)
-                    .map_err(|error| PersistenceError::Corruption(error.to_string()))?;
-            }
+            self.inject_task(workflow, generation, task, value)?;
         }
         Ok(row)
     }
@@ -375,13 +498,8 @@ impl WorkflowStore for ReadFaults {
         workflow: &WorkflowId,
     ) -> Result<Option<WorkflowSnapshot>, PersistenceError> {
         let mut snapshot = self.store.workflow(workflow)?;
-        let document = self
-            .document
-            .lock()
-            .map_err(|_| PersistenceError::Corruption("document fault poisoned".into()))?
-            .take();
-        if let (Some(snapshot), Some(document)) = (snapshot.as_mut(), document) {
-            snapshot.document = document;
+        if let Some(snapshot) = snapshot.as_mut() {
+            self.inject_document(snapshot)?;
         }
         Ok(snapshot)
     }

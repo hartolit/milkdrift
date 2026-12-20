@@ -23,6 +23,8 @@ mod proofs;
 use proofs::{producer, settle};
 #[path = "task_workflows/references.rs"]
 mod references;
+#[path = "task_workflows/scheduling.rs"]
+mod scheduling;
 #[path = "task_workflows/settlements.rs"]
 mod settlements;
 #[path = "task_workflows/wakes.rs"]

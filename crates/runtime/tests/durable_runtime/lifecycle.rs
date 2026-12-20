@@ -146,6 +146,16 @@ impl Fixture {
         clock: Arc<ManualClock>,
         limits: WorkflowStorageLimits,
     ) -> TestResult<Self> {
+        Self::open_with_slots(root, authority, clock, limits, 1)
+    }
+
+    fn open_with_slots(
+        root: &std::path::Path,
+        authority: Arc<dyn AuthorityEvaluator>,
+        clock: Arc<ManualClock>,
+        limits: WorkflowStorageLimits,
+        slots: u32,
+    ) -> TestResult<Self> {
         let mut descriptor: serde_json::Value = serde_json::from_slice(include_bytes!(
             "../../../capability/tests/fixtures/descriptor-v1.json"
         ))?;
@@ -179,7 +189,7 @@ impl Fixture {
                 clock.clone(),
                 Arc::new(SequentialIdGenerator::new("lifecycle", 1)?),
             )
-            .with_maximum_active_tasks(1)?,
+            .with_maximum_active_tasks(slots)?,
         );
         let control = Arc::new(TaskControlService::new(
             runtime.clone(),
@@ -789,6 +799,112 @@ fn releasing_a_neighbor_allows_one_early_try_at_a_busy_start() -> TestResult {
     assert!(!fixture.runtime.has_released_resources());
     assert!(fixture.runtime.tick_due(1)?.is_empty());
     assert_eq!(fixture.executor.inner.entry_count(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_release_during_a_partial_selection_still_wakes_the_busy_neighbor() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::open_with_slots(
+        root.path(),
+        Arc::new(InvocationAllowance(Some(8))),
+        Arc::new(ManualClock::new(1_000)),
+        WorkflowStorageLimits::default(),
+        2,
+    )?;
+    let actor = context()?;
+    let runtime = &fixture.runtime;
+    fixture.control.create(&actor, "busy", ready()?)?;
+    let busy = runtime.tick_due(1)?.pop().ok_or("missing busy start")?;
+    *fixture.executor.busy.lock().map_err(|_| "busy lock")? = Some(busy.node().as_str().to_owned());
+    runtime.execute(busy.clone())?;
+    fixture.control.create(&actor, "neighbor", ready()?)?;
+    let neighbor = runtime.tick_due(1)?.pop().ok_or("missing neighbor")?;
+    let wide = fixture
+        .control
+        .create(&actor, "wide", wide_inputs()?)?
+        .workflow;
+    assert!(runtime.tick_due(1)?.is_empty());
+    assert!(!runtime.has_released_resources());
+    runtime.execute(neighbor)?;
+    let resumed = runtime
+        .tick_due(1)?
+        .pop()
+        .ok_or("selection did not resume")?;
+    assert_eq!(resumed.run().as_str(), wide.as_str());
+    // Completing a normally due selection cannot spend an intervening
+    // release. The other free slot can retry without advancing time.
+    assert!(runtime.has_released_resources());
+    let early = runtime.tick_due(1)?.pop().ok_or("missing early retry")?;
+    assert_eq!(early, busy);
+    runtime.execute(early)?;
+    assert!(!runtime.has_released_resources());
+    assert!(runtime.tick_due(1)?.is_empty());
+    *fixture.executor.busy.lock().map_err(|_| "busy lock")? = None;
+    runtime.execute(resumed)?;
+    let last = runtime.tick_due(1)?.pop().ok_or("missing second release")?;
+    assert_eq!(last, busy);
+    runtime.execute(last)?;
+    assert_eq!(fixture.executor.inner.entry_count(), 3);
+    Ok(())
+}
+
+fn wide_inputs() -> TestResult<WorkflowCreate> {
+    let mut create = ready()?;
+    for i in 0..255 {
+        create
+            .inputs
+            .insert(format!("unused-{i}"), TaskInputValue::Absent);
+    }
+    Ok(create)
+}
+
+#[test]
+fn continuing_an_early_retry_cannot_authorize_another_page_of_busy_attempts() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::open_with_slots(
+        root.path(),
+        Arc::new(InvocationAllowance(Some(8))),
+        Arc::new(ManualClock::new(1_000)),
+        WorkflowStorageLimits::default(),
+        2,
+    )?;
+    let actor = context()?;
+    let runtime = &fixture.runtime;
+    let refuse_once = || -> TestResult {
+        *fixture
+            .executor
+            .unavailable
+            .lock()
+            .map_err(|_| "capacity lock")? = Some("busy".to_owned());
+        Ok(())
+    };
+    for key in ["left", "right"] {
+        fixture.control.create(&actor, key, wide_inputs()?)?;
+        refuse_once()?;
+        assert!(runtime.tick_due(1)?.is_empty());
+        assert!(runtime.tick_due(1)?.is_empty());
+        assert!(!runtime.has_released_resources());
+    }
+    fixture.control.create(&actor, "neighbor", ready()?)?;
+    runtime.execute(runtime.tick_due(1)?.pop().ok_or("missing neighbor")?)?;
+    // An early read spans the 200-row boundary. Its second turn can
+    // finish that exact read, but cannot wake the other delayed task.
+    refuse_once()?;
+    assert!(runtime.tick_due(2)?.is_empty());
+    assert!(runtime.has_released_resources());
+    assert!(runtime.tick_due(2)?.is_empty());
+    assert!(!runtime.has_released_resources());
+    assert!(runtime.tick_due(2)?.is_empty());
+    assert_eq!(fixture.executor.inner.entry_count(), 1);
+    assert_eq!(
+        fixture
+            .store
+            .next_workflow_wake(WorkflowWakeReason::Schedule)?
+            .ok_or("missing delayed retry")?
+            .get(),
+        2_000
+    );
     Ok(())
 }
 

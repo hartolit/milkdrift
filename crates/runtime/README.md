@@ -152,7 +152,13 @@ A producer that settles with many waiting consumers leaves a durable
 [continuation](src/tasks/index/fanout.rs). Until a consumer's page is
 visited, it stays blocked on that outcome. Pages rotate across producers.
 The scheduler shares its selection budget between this work and ordinary
-candidates. Each candidate still needs current input and authority checks.
+candidates. A turn visits at most 200 rows across workflow snapshots,
+tasks, supplied values and dependent edges. The separate 516 MiB budget
+allows for the guarded projection of a large task and its frozen definition.
+An empty dispatch list can mean the oldest join needs another turn.
+The [selection](src/tasks/selection/slice.rs) keeps the prefix in memory.
+A changed generation discards it. After restart the durable wake selects
+the work again. Each candidate still needs current input and authority checks.
 
 An unsettled planner reserves space for the response, its possible refusal
 and a dismissal. A published proposal takes over that reserve, even if its

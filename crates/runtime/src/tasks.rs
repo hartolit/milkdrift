@@ -479,6 +479,9 @@ pub struct TaskRuntime {
 
 #[derive(Default)]
 struct SchedulingCursor {
+    partial: Option<selection::PartialSelection>,
+    deadline_partial: Option<selection::PartialSelection>,
+    recovery_partial: Option<selection::PartialSelection>,
     after: Option<(TimestampMillis, WorkflowId)>,
     recovery_after: Option<(TimestampMillis, WorkflowId)>,
     pending: Vec<ExecutionDispatch>,
@@ -547,11 +550,16 @@ impl TaskRuntime {
         }
     }
 
-    /// Whether settlement has freed resources since the last scheduling turn.
+    /// Whether a resource release still needs a scheduling turn. An interrupted
+    /// early retry must finish even when its ordinary timer is still in the future.
     #[must_use]
     pub fn has_released_resources(&self) -> bool {
         self.resources_released
             .load(std::sync::atomic::Ordering::Acquire)
+            || self
+                .cursor
+                .lock()
+                .is_ok_and(|cursor| cursor.partial.as_ref().is_some_and(|saved| saved.early()))
     }
 
     fn active_task_count(&self) -> Result<u64, RuntimeError> {
