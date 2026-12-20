@@ -2,7 +2,7 @@
 
 use milkdrift_control_client::{BearerCredential, ClientConfig, ControlClient};
 use milkdrift_control_protocol::tasks::{
-    TaskReadDto, TaskStateDto, WorkflowReadDto, WorkflowReceipt,
+    TaskReadDto, TaskStateDto, TaskSummaryDto, WorkflowReadDto, WorkflowReceipt,
 };
 use milkdrift_evidence::{
     EvidenceResult,
@@ -117,11 +117,14 @@ async fn create(
 async fn change(
     client: &ControlClient,
     workflow: &str,
+    generation: u64,
     key: &str,
     changes: Vec<Value>,
 ) -> EvidenceResult<WorkflowReceipt> {
-    let current = client.workflow(workflow).await?;
-    Ok(client.change_workflow(workflow, &serde_json::from_value(json!({"request_id":key,"expected_generation":current.generation,"changes":changes}))?).await?)
+    let request = serde_json::from_value(json!({
+        "request_id":key,"expected_generation":generation,"changes":changes
+    }))?;
+    Ok(client.change_workflow(workflow, &request).await?)
 }
 
 fn alias(receipt: &WorkflowReceipt, name: &str) -> EvidenceResult<String> {
@@ -154,6 +157,77 @@ async fn settled(
     }
 }
 
+// A queued task still needs a scheduler visit to record why it cannot start.
+// Those writes advance the generation. Observe one complete generation of
+// held tasks before using it as the guard for the next edit.
+async fn held_generation(
+    client: &ControlClient,
+    workflow: &str,
+    ids: &[String],
+) -> EvidenceResult<u64> {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let mut page = client.workflow(workflow).await?;
+            let generation = page.generation;
+            let mut expected = ids.iter();
+            loop {
+                ensure(
+                    page.id == workflow && usize::try_from(page.task_count)? == ids.len(),
+                    "paged canvas task inventory changed before editing",
+                )?;
+                if !held_page(generation, page.generation, &mut expected, &page.tasks)? {
+                    break;
+                }
+                let Some(cursor) = page.next_task_cursor else {
+                    ensure(
+                        expected.len() == 0,
+                        "paged canvas task inventory incomplete",
+                    )?;
+                    return Ok(generation);
+                };
+                page = client.workflow_page(workflow, Some(&cursor)).await?;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .map_err(
+        |_| "timed out waiting for all paged canvas tasks to report the missing review input",
+    )?
+}
+
+fn held_page(
+    generation: u64,
+    page_generation: u64,
+    expected: &mut std::slice::Iter<'_, String>,
+    tasks: &[TaskSummaryDto],
+) -> EvidenceResult<bool> {
+    if page_generation != generation {
+        return Ok(false);
+    }
+    ensure(
+        !tasks.is_empty(),
+        "paged canvas task list stopped advancing",
+    )?;
+    for task in tasks {
+        ensure(
+            expected.next() == Some(&task.id)
+                && task.state == TaskStateDto::Queued
+                && task.started_at.is_none()
+                && !task.stop_requested,
+            "unexpected task or start in the held canvas workflow",
+        )?;
+        let Some(reason) = &task.reason else {
+            return Ok(false);
+        };
+        ensure(
+            reason.contains("review-hold"),
+            "paged canvas task is blocked for an unexpected reason",
+        )?;
+    }
+    Ok(true)
+}
+
 async fn offpage(client: &ControlClient) -> EvidenceResult<Value> {
     let title = "Canvas review: paged tasks";
     let task = |index: usize| -> EvidenceResult<Value> {
@@ -179,9 +253,13 @@ async fn offpage(client: &ControlClient) -> EvidenceResult<Value> {
             .collect::<EvidenceResult<Vec<_>>>()?,
     )
     .await?;
+    let mut ids: Vec<_> = initial.aliases.values().cloned().collect();
+    ensure(ids.len() == 32, "incomplete first canvas task batch")?;
+    ids.sort();
     let added = change(
         client,
         &initial.workflow_id,
+        held_generation(client, &initial.workflow_id, &ids).await?,
         "canvas-page-second",
         (32..60)
             .map(|index| {
@@ -190,13 +268,10 @@ async fn offpage(client: &ControlClient) -> EvidenceResult<Value> {
             .collect::<EvidenceResult<Vec<_>>>()?,
     )
     .await?;
-    let mut ids: Vec<_> = initial
-        .aliases
-        .values()
-        .chain(added.aliases.values())
-        .cloned()
-        .collect();
+    ids.extend(added.aliases.values().cloned());
+    ensure(ids.len() == 60, "incomplete second canvas task batch")?;
     ids.sort();
+    let generation = held_generation(client, &initial.workflow_id, &ids).await?;
     let producer = ids.first().ok_or("paged producer absent")?;
     let consumer = ids.last().ok_or("paged consumer absent")?;
     let current = client.task(&initial.workflow_id, consumer).await?;
@@ -209,7 +284,14 @@ async fn offpage(client: &ControlClient) -> EvidenceResult<Value> {
         json!({"kind":"task_output","task":producer,"output":"model_response","optional":false}),
     )?;
     field(&mut revised, "dependencies", json!([producer]))?;
-    change(client, &initial.workflow_id, "canvas-page-wire", vec![json!({"kind":"revise","task":consumer,"expected_version":current.version,"definition":revised})]).await?;
+    change(
+        client,
+        &initial.workflow_id,
+        generation,
+        "canvas-page-wire",
+        vec![json!({"kind":"revise","task":consumer,"expected_version":current.version,"definition":revised})],
+    )
+    .await?;
     Ok(
         json!({"workflow":initial.workflow_id,"title":title,"producer":producer,"consumer":consumer,"task_count":60}),
     )
@@ -261,6 +343,7 @@ async fn historical(client: &ControlClient) -> EvidenceResult<Value> {
     let added = change(
         client,
         &initial.workflow_id,
+        client.workflow(&initial.workflow_id).await?.generation,
         "canvas-history-future",
         changes,
     )
@@ -329,6 +412,7 @@ async fn proposal(client: &ControlClient) -> EvidenceResult<Value> {
     change(
         client,
         &initial.workflow_id,
+        current.generation,
         "canvas-proposal-human-wait",
         vec![json!({"kind":"wait","question":"Approve the separate review budget"})],
     )
@@ -344,4 +428,51 @@ fn field(value: &mut Value, name: &str, replacement: Value) -> EvidenceResult {
         .ok_or("canvas fixture definition must be an object")?
         .insert(name.into(), replacement);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EvidenceResult, TaskStateDto, TaskSummaryDto, held_page};
+
+    #[test]
+    fn a_partial_hold_or_a_new_generation_on_the_last_page_cannot_guard_an_edit() -> EvidenceResult
+    {
+        let mut tasks: Vec<_> = (0..60)
+            .map(|i| TaskSummaryDto {
+                id: format!("task-{i:02}"),
+                version: 1,
+                title: String::new(),
+                description: String::new(),
+                dependencies: vec![],
+                state: TaskStateDto::Queued,
+                entered: false,
+                reason: Some("missing supplied input review-hold".into()),
+                started_at: None,
+                ended_at: None,
+                stop_requested: false,
+                stop_request_id: String::new(),
+                has_result: false,
+            })
+            .collect();
+        let ids: Vec<_> = tasks.iter().map(|task| task.id.clone()).collect();
+        let (first, last) = tasks
+            .split_at_mut_checked(50)
+            .ok_or("missing second page")?;
+        last.last_mut().ok_or("missing last task")?.reason = None;
+        let mut expected = ids.iter();
+        assert!(held_page(61, 61, &mut expected, first)?);
+        assert!(!held_page(61, 61, &mut expected, last)?);
+
+        last.last_mut().ok_or("missing last task")?.reason =
+            Some("missing supplied input review-hold".into());
+        let mut expected = ids.iter();
+        assert!(held_page(61, 61, &mut expected, first)?);
+        assert!(!held_page(61, 62, &mut expected, last)?);
+
+        let mut expected = ids.iter();
+        assert!(held_page(62, 62, &mut expected, first)?);
+        assert!(held_page(62, 62, &mut expected, last)?);
+        assert_eq!(expected.len(), 0);
+        Ok(())
+    }
 }

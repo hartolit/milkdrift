@@ -524,6 +524,24 @@ for persistence, redb, runtime, control, daemon and evidence are under
 callback are used by offline conversion. Work index fault hooks remain
 test-only. Warning-denying rustdoc passed for persistence, redb and runtime.
 
+A third, fresh Chromium run passed all 41 connected cases with the original
+timeouts. In the first run one search stayed on Loading workflows until the
+15-second assertion expired. That case then passed against the same data.
+The next run stopped during fixture setup. Recording 28 missing-input
+explanations had advanced the generation from 34 to 62 before the test edit.
+The Rust fixture now observes a complete generation across the two task
+pages before submitting each change once. A unit case covers a missing
+explanation and a generation change on the last page. All ten connected
+fixture tests passed. See `target/revival-02/indexes/browser3.log`.
+
+With no concurrent build or browser suite, the release fixture at
+`5f0f512f` measured median times of 1,873, 2,111, 2,184, 2,026 and
+2,047 microseconds over eleven short input replacements each at 1, 33,
+257, 481 and 513 admissions. The batch of 32 reached 513 and the original
+create replayed exactly. One waiting task retained one 2 MiB output
+reservation throughout. This measures only the existing input replacement
+case. See `target/revival-02/indexes/growth/baseline.json`.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.
