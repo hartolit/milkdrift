@@ -376,9 +376,11 @@ fn seed_invocation(
             .as_str(),
     )?;
     store.commit_workflow(WorkflowCommit {
+        input_bindings: Vec::new(),
         task_rows: Default::default(),
         expected_generation: None,
         snapshot: WorkflowSnapshot {
+            input_heads: Default::default(),
             task_bytes: 0,
             workflow,
             generation: 1,

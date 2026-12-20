@@ -3,7 +3,8 @@ use crate::{
     error, json,
     schema::{
         NATIVE_PATH_CLAIMS, PEER_EXECUTION_TOMBSTONES, PEER_EXECUTIONS, TASK_ACCOUNTING,
-        TASK_ACTION_OWNERS, TASK_OUTPUT_USAGE, TASK_RECEIPTS, WORKSPACE_BUDGETS, WORKSPACE_USAGE,
+        TASK_ACTION_OWNERS, TASK_INPUTS, TASK_OUTPUT_USAGE, TASK_RECEIPTS, WORKSPACE_BUDGETS,
+        WORKSPACE_USAGE,
     },
 };
 use milkdrift_persistence::PersistenceError;
@@ -53,6 +54,12 @@ pub(super) fn scan(context: &mut ScanContext<'_, '_>) -> Result<(), PersistenceE
         &read.open_table(TASK_OUTPUT_USAGE).map_err(error::redb)?,
         "task_output_usage",
         |_, bytes| crate::task::validate_output_usage(bytes),
+    )?;
+    context.string_bytes(
+        super::phase::TASK_INPUTS,
+        &read.open_table(TASK_INPUTS).map_err(error::redb)?,
+        "task_inputs",
+        |key, bytes| crate::task::validate_input_row(read, key, bytes),
     )?;
     for (phase, table, component) in [
         (12, WORKSPACE_USAGE, "artifact_owner_usage"),

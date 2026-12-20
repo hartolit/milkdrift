@@ -28,6 +28,9 @@ use super::{TestResult, claim};
 #[path = "task_reads.rs"]
 mod task_reads;
 
+#[path = "input_history.rs"]
+mod input_history;
+
 #[path = "policy.rs"]
 mod policy;
 

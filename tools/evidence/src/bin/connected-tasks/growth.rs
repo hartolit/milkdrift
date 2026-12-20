@@ -1,7 +1,9 @@
 //! Task storage growth exercise. Run against a fresh store, one paused task and no other work.
 //! Timing includes client encoding, loopback HTTP, daemon work and response decoding.
 use super::{Daemon, check::client, ready, start};
-use milkdrift_blueprint::{MAX_TASK_BATCH_ACTIONS, MAX_TASK_OUTPUT_BYTES, WorkflowId};
+use milkdrift_blueprint::{
+    MAX_TASK_BATCH_ACTIONS, MAX_TASK_OUTPUT_BYTES, TaskInputValue, WorkflowId,
+};
 use milkdrift_control_client::ControlClient;
 use milkdrift_control_protocol::tasks::{
     ChangeWorkflowRequest, CreateWorkflowRequest, InputValue, TaskChangeDto, TaskStateDto,
@@ -223,10 +225,28 @@ async fn checkpoint(
         let bytes = serde_json::to_vec(&snapshot.document)?.len();
         let task_bytes = snapshot.task_bytes;
         ensure(
-            snapshot.document.get("tasks").is_none() && task_bytes > 0,
-            "task history leaked back into the workflow document",
+            snapshot.document.get("tasks").is_none()
+                && snapshot.document.get("inputs").is_none()
+                && task_bytes > 0,
+            "task or input history leaked back into the workflow document",
+        )?;
+        ensure(
+            snapshot.input_heads.len() == 1
+                && snapshot.input_heads.get("probe").is_some_and(|head| {
+                    head.generation == receipt.generation && head.ordinal == 0 && !head.cutover
+                }),
+            "the last accepted probe binding lost its position",
         )?;
         let record = WorkflowRecord::from_snapshot(&store, snapshot)?;
+        let expected = if receipt.generation.is_multiple_of(2) {
+            "a"
+        } else {
+            "b"
+        };
+        ensure(
+            matches!(record.inputs.get("probe"), Some(TaskInputValue::Text { text }) if text == expected),
+            "reopen lost the current supplied value",
+        )?;
         ensure(
             record.tasks.len() == usize::try_from(admissions)?
                 && record.tasks.values().filter(|task| !task.removed).count() == 1

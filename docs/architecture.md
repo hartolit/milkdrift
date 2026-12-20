@@ -68,7 +68,8 @@ Explicit dependencies and input dependencies are validated for cycles before acc
 order, task names and browser selection do not establish execution order.
 
 Changes use the workflow generation and affected task versions. An accepted start makes that
-task's definition immutable. Binding a new supplied value affects future starts only. Removing
+task's definition immutable. A supplied value has a separate row for each accepted binding.
+The workflow points to the latest row by name. Binding a replacement affects future starts only. Removing
 unstarted work retains its accepted history. Correction adoption names a successful corrective task
 and explicit, version-guarded future bindings; it never rewrites the original failed result.
 
@@ -186,6 +187,9 @@ the returned name after authentication. Cache failures do not replace current in
 ## History, capacity and recovery
 
 Atomic workflow commits retain the runtime's append-only facts and exact command receipt together.
+Runtime sends all bindings in command order, including repeated values. Storage assigns
+their positions and charges the rows before publishing the latest addresses. A read at
+an older generation must retry if the addresses have changed.
 The storage owner reserves space for settlement and mandatory stop actions before ordinary
 admission can consume it. Artifact publication proves the entered task invocation in the same
 transaction that exposes its metadata. Pending and retained artifact bytes participate in capacity

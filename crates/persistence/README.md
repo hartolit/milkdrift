@@ -6,14 +6,20 @@ these synchronous ports without scheduling tasks or interpreting model output.
 
 ## Accept work and recover its reply
 
-Ordinary daemon tasks use [`WorkflowStore`](src/task.rs). Runtime supplies the workflow metadata
-and the task rows it changed. Each task carries its retained definitions, frozen start, observations
+Ordinary daemon tasks use [`WorkflowStore`](src/task.rs). Runtime supplies the workflow metadata,
+the task rows it changed and the ordered supplied input bindings. Each task carries its retained definitions, frozen start, observations
 and result. A compare-and-swap commit saves the changes with capacity reservations and the exact
 actor-scoped request receipt. The same transaction updates a compact, separately readable
 header. Discovery can page through titles and counts without decoding task history. Workers
 use the activity flags to choose records for a fresh check. Only runtime can decide whether
 work may proceed. Typed entry and managed-execution facts let storage enforce artifact
 provenance and resource holds in the same transaction, without becoming a second task state machine.
+
+The workflow keeps the address of the latest supplied value for each name. Use
+`workflow_inputs` with the selected generation to get those values. If an edit wins
+the race, discard the partial read and select the workflow again. The address identifies
+an accepted binding or an observation on an offline copy. A cutover observation cannot
+tell a reader which earlier command supplied that value.
 
 Receipt lookup requires the authenticated actor and original request key. Identical canonical bytes
 return the saved result before stale-generation or capacity checks; changed bytes conflict. An I/O

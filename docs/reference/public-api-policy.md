@@ -60,7 +60,11 @@ traits. The host checks the same maximum tool count as runtime. Only runtime com
 making a frozen start eligible again. The persistence error `NativePathContention` distinguishes a
 busy directory from a failed claim or uncertain cleanup. Only proven non-entry allows a retry.
 
-`WorkflowStore` commits changed task rows, workflow metadata and the exact receipt atomically.
+`WorkflowStore` commits changed task rows, ordered `WorkflowInputBinding` values, workflow
+metadata and the exact receipt atomically. Runtime and redb use the blueprint name and
+count bounds. Storage derives each `WorkflowInputPosition`, and `workflow_inputs` resolves
+current values for runtime under the same generation guard. The `test-admin` point lookup
+checks historical rows in disposable stores only.
 `WorkflowRecord::from_snapshot` reads task pages under the selected generation. If a writer
 advances, the partial read must be discarded. `WorkflowTasks` gives consumers read-only access
 and tracks runtime changes. A serialized workflow document alone excludes task history.
@@ -79,7 +83,8 @@ carries its own ceiling so that another producer's retained bytes never reduce i
 Dropping the handle releases that lock without selecting an execution owner.
 `LegacyWorkflowSnapshot` keeps the historical envelope field order for
 `LegacyCopy::inspect_tasks`. Pass the destination limits in `RedbStoreConfig` and supply
-`WorkflowRecord::project_legacy` through the conversion callback. The runtime reader checks
+`WorkflowRecord::project_legacy` for inline tasks and `WorkflowRecord::upgrade_inputs`
+for the preceding addressed store. The runtime reader checks
 the old reservation rules and frozen evidence without accepting a command. The storage reader
 reopens the temporary generation under the inspection guard before returning any counts.
 

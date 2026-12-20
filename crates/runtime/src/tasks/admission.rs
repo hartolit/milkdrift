@@ -2,11 +2,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use milkdrift_authority::{AuthorityDecisionSnapshot, ExecutionAuthorityBasis};
 use milkdrift_blueprint::{
-    MAX_TASK_BATCH_ACTIONS, TaskBatch, TaskChange, TaskDefinition, TaskId, TaskInputBinding,
-    WorkflowCreate, WorkflowId, validate_task_set,
+    MAX_TASK_BATCH_ACTIONS, MAX_WORKFLOW_INPUTS, TaskBatch, TaskChange, TaskDefinition, TaskId,
+    TaskInputBinding, TaskInputValue, WorkflowCreate, WorkflowId, validate_task_set,
 };
 use milkdrift_persistence::{
-    WorkflowCommandAcceptance, WorkflowCommandReceipt, WorkflowCommitOutcome,
+    WorkflowCommandAcceptance, WorkflowCommandReceipt, WorkflowCommitOutcome, WorkflowInputBinding,
 };
 use milkdrift_workspace::RunId;
 
@@ -184,12 +184,14 @@ impl TaskRuntime {
             );
         }
         validate_task_set(&definitions(&tasks), &request.limits, |_, _| None).map_err(invalid)?;
-        for value in request.inputs.values() {
-            value.validate().map_err(invalid)?;
+        let mut inputs = BTreeMap::new();
+        let mut input_bindings = Vec::new();
+        for (name, value) in request.inputs {
+            bind_input(&mut inputs, &mut input_bindings, name, value)?;
         }
         for task in tasks.values() {
             task.definition
-                .validate_supplied_inputs(&request.inputs)
+                .validate_supplied_inputs(&inputs)
                 .map_err(invalid)?;
         }
         let record = WorkflowRecord {
@@ -206,7 +208,7 @@ impl TaskRuntime {
             created_at: now,
             updated_at: now,
             state: WorkflowState::Waiting,
-            inputs: request.inputs,
+            inputs,
             limits: request.limits,
             finish_when_settled: request.finish_when_settled,
             pause: None,
@@ -230,7 +232,7 @@ impl TaskRuntime {
         for task in record.tasks.values() {
             self.validate_future_definition(&record, &task.definition)?;
         }
-        receipt(self.save(&record, None, Some(acceptance))?)
+        receipt(self.save(&record, None, Some((acceptance, input_bindings)))?)
     }
 
     /// Applies a checked future-work batch. Its caller must supply scoped edit authority.
@@ -352,6 +354,7 @@ impl TaskRuntime {
             }
         }
         let now = self.clock.now()?;
+        let mut input_bindings = Vec::new();
         for change in batch.changes {
             match change {
                 TaskChange::DismissAdmission { task } => {
@@ -444,14 +447,7 @@ impl TaskRuntime {
                     task.reason = Some("unstarted obligation removed by an authorized edit".into());
                 }
                 TaskChange::BindInput { name, value } => {
-                    value.validate().map_err(invalid)?;
-                    if name.is_empty()
-                        || name.len() > 128
-                        || record.inputs.len() >= 256 && !record.inputs.contains_key(&name)
-                    {
-                        return Err(invalid("workflow input name or count exceeds its bound"));
-                    }
-                    record.inputs.insert(name, value);
+                    bind_input(&mut record.inputs, &mut input_bindings, name, value)?;
                 }
                 TaskChange::Stop { task } => {
                     let task = record
@@ -546,7 +542,7 @@ impl TaskRuntime {
             canonical_request,
             result: serde_json::json!({"workflow_id":workflow,"generation":record.generation,"aliases":aliases}),
         };
-        receipt(self.save(&record, Some(expected), Some(acceptance))?)
+        receipt(self.save(&record, Some(expected), Some((acceptance, input_bindings)))?)
     }
 
     fn replay(
@@ -585,6 +581,26 @@ impl TaskRuntime {
             "task identity source cannot allocate an unused identity",
         ))
     }
+}
+
+fn bind_input(
+    inputs: &mut BTreeMap<String, TaskInputValue>,
+    bindings: &mut Vec<WorkflowInputBinding>,
+    name: String,
+    value: TaskInputValue,
+) -> Result<(), RuntimeError> {
+    let binding = WorkflowInputBinding { name, value };
+    binding.validate().map_err(invalid)?;
+    if inputs.len() >= MAX_WORKFLOW_INPUTS && !inputs.contains_key(&binding.name) {
+        return Err(invalid(format!(
+            "a workflow can have at most {MAX_WORKFLOW_INPUTS} supplied input names"
+        )));
+    }
+    // Future tasks see the final value. A diff of that map would lose
+    // intermediate and repeated bindings in this same accepted command.
+    inputs.insert(binding.name.clone(), binding.value.clone());
+    bindings.push(binding);
+    Ok(())
 }
 
 fn adopt_correction(

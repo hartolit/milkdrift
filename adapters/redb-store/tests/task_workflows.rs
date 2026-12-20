@@ -7,6 +7,13 @@ use milkdrift_persistence::{
 };
 use milkdrift_redb_store::{RedbStore, RedbStoreConfig};
 
+#[cfg(feature = "test-admin")]
+#[path = "support/fault.rs"]
+mod fault;
+#[cfg(feature = "test-admin")]
+#[path = "task_workflows/inputs.rs"]
+mod inputs;
+
 struct FixedClock;
 impl milkdrift_redb_store::StoreClock for FixedClock {
     fn now(&self) -> Result<TimestampMillis, PersistenceError> {
@@ -24,6 +31,7 @@ fn commit(
     key: Option<&str>,
 ) -> Result<WorkflowCommit, Box<dyn std::error::Error>> {
     Ok(WorkflowCommit {
+        input_bindings: Vec::new(),
         task_rows: Default::default(),
         expected_generation: if generation == 1 {
             None
@@ -31,6 +39,7 @@ fn commit(
             generation.checked_sub(1)
         },
         snapshot: WorkflowSnapshot {
+            input_heads: Default::default(),
             task_bytes: 0,
             workflow: WorkflowId::new(id)?,
             generation,
@@ -310,7 +319,7 @@ fn old_schema_refusal_preserves_database_bytes_and_modification_time()
         Err(PersistenceError::UnsupportedVersion {
             document: "storage",
             found: 17,
-            supported: 25
+            supported: 26
         })
     ));
     assert_eq!(std::fs::read(&path)?, before);
@@ -324,8 +333,6 @@ fn old_schema_refusal_preserves_database_bytes_and_modification_time()
 fn lost_commit_response_recovers_the_exact_acceptance_without_another_transition()
 -> Result<(), Box<dyn std::error::Error>> {
     use milkdrift_redb_store::FaultPoint;
-    #[path = "support/fault.rs"]
-    mod fault;
     for point in [
         FaultPoint::BeforeCommandCommit,
         FaultPoint::AfterCommandCommit,

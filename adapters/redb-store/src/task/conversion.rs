@@ -8,8 +8,8 @@ use crate::{
     json,
     schema::{
         self, INTERNAL_DOCUMENT_FORMAT_VERSION, INTERNAL_DOCUMENT_FORMAT_VERSION_KEY, METADATA,
-        SCHEMA_VERSION_KEY, STORAGE_SCHEMA_VERSION, TASK_ACCOUNTING, TASK_HEADERS, TASK_PROOFS,
-        TASK_RECEIPTS, TASK_ROWS, TASK_WORKFLOWS,
+        SCHEMA_VERSION_KEY, STORAGE_SCHEMA_VERSION, TASK_ACCOUNTING, TASK_HEADERS, TASK_INPUTS,
+        TASK_PROOFS, TASK_RECEIPTS, TASK_ROWS, TASK_WORKFLOWS,
     },
 };
 use milkdrift_persistence::{
@@ -55,10 +55,23 @@ pub(crate) fn convert(
         )?;
         let generation = old.generation;
         let reserved = old.reserved_receipts;
+        let observed_inputs = old
+            .document
+            .get("inputs")
+            .cloned()
+            .ok_or_else(|| error::corruption("missing legacy input map"))?;
         let WorkflowImport {
             mut snapshot,
             task_rows,
+            inputs,
         } = project(old)?;
+        if snapshot.document.get("inputs").is_some()
+            || serde_json::to_value(&inputs)? != observed_inputs
+        {
+            return Err(error::corruption(
+                "conversion changed or duplicated observed inputs",
+            ));
+        }
         if snapshot.workflow.as_str() != key.value()
             || snapshot.generation != generation
             || snapshot.reserved_receipts != reserved
@@ -70,6 +83,11 @@ pub(crate) fn convert(
         }
         let expected = task_digest(&task_rows)?;
         rows::apply(&write, None, &mut snapshot, task_rows)?;
+        totals.input_count = add(totals.input_count, inputs.len() as u64)?;
+        totals.history_bytes = add(
+            totals.history_bytes,
+            super::import_inputs(&write, &mut snapshot, &inputs)?,
+        )?;
         let bytes = json::encode(&snapshot, "task workflow")?;
         totals.history_bytes = add(
             totals.history_bytes,
@@ -93,17 +111,37 @@ pub(crate) fn convert(
             .check(FaultPoint::BeforeTaskProjectionCommit)?;
         write.commit().map_err(error::redb)?;
         config.faults.check(FaultPoint::AfterTaskProjectionCommit)?;
-        verify(db, &snapshot, &bytes, expected)?;
+        verify(db, &snapshot, &bytes, expected, &inputs)?;
     }
     if expected_output != original_output {
         return Err(error::corruption(
             "historical output reservations disagree with retained usage",
         ));
     }
+    finish(db, config, &source, &totals, workflows, receipts)
+}
+
+pub(super) fn finish(
+    db: &Database,
+    config: &RedbStoreConfig,
+    source: &redb::ReadTransaction,
+    totals: &Accounting,
+    workflows: u64,
+    receipts: u64,
+) -> Result<(u64, u64), PersistenceError> {
     let write = db.begin_write().map_err(error::redb)?;
     // Empty stores also need the destination tables.
     drop(write.open_table(TASK_ROWS).map_err(error::redb)?);
     drop(write.open_table(TASK_PROOFS).map_err(error::redb)?);
+    if write
+        .open_table(TASK_INPUTS)
+        .map_err(error::redb)?
+        .len()
+        .map_err(error::redb)?
+        != totals.input_count
+    {
+        return Err(error::corruption("converted input inventory differs"));
+    }
     if write
         .open_table(TASK_HEADERS)
         .map_err(error::redb)?
@@ -131,8 +169,8 @@ pub(crate) fn convert(
         }
     }
     drop(after);
-    super::require_capacity(&write, &totals, config.workflow_limits)?;
-    let bytes = json::encode(&totals, "task accounting")?;
+    super::require_capacity(&write, totals, config.workflow_limits)?;
+    let bytes = json::encode(totals, "task accounting")?;
     write
         .open_table(TASK_ACCOUNTING)
         .map_err(error::redb)?
@@ -184,6 +222,7 @@ fn verify(
     snapshot: &WorkflowSnapshot,
     bytes: &[u8],
     expected: blake3::Hash,
+    inputs: &std::collections::BTreeMap<String, milkdrift_blueprint::TaskInputValue>,
 ) -> Result<(), PersistenceError> {
     let read = db.begin_read().map_err(error::redb)?;
     let workflows = read.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
@@ -196,6 +235,11 @@ fn verify(
         return Err(error::corruption("converted workflow changed after commit"));
     }
     super::validate_snapshot_row(&read, key, stored.value())?;
+    if &super::read_inputs(&read, snapshot)? != inputs {
+        return Err(error::corruption(
+            "converted inputs differ from the observed values",
+        ));
+    }
     let mut hasher = blake3::Hasher::new();
     let mut after = None;
     loop {

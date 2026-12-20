@@ -15,9 +15,16 @@ fn producer() -> BackupProducer {
 }
 fn receipt(command: &str, intent: &[u8]) -> Result<WorkflowCommit, Box<dyn std::error::Error>> {
     Ok(WorkflowCommit {
+        input_bindings: vec![milkdrift_persistence::WorkflowInputBinding {
+            name: "brief".into(),
+            value: milkdrift_blueprint::TaskInputValue::Text {
+                text: String::from_utf8_lossy(intent).into_owned(),
+            },
+        }],
         task_rows: Default::default(),
         expected_generation: None,
         snapshot: WorkflowSnapshot {
+            input_heads: Default::default(),
             task_bytes: 0,
             workflow: milkdrift_blueprint::WorkflowId::new("offline-workflow")?,
             generation: 1,
@@ -153,6 +160,13 @@ fn backup_restore_preserves_cold_exact_replay_conflict_and_clock_with_execution_
     // The isolated fixture explicitly authorizes activation after preserving the source.
     fs::remove_file(restored.join(INSPECTION_MARKER))?;
     let store = RedbStore::open(&restored)?;
+    let current = store.workflow_inputs(&saved.snapshot.workflow, 2)?;
+    assert_eq!(
+        current.get("brief"),
+        Some(&milkdrift_blueprint::TaskInputValue::Text {
+            text: "second".into(),
+        })
+    );
     assert!(store.clock_watermark()?.ok_or("clock")?.get() >= manifest.clock_high_water_unix_ms);
     let accepted = saved.command.as_ref().ok_or("missing command")?;
     let retained = store

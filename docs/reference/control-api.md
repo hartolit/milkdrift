@@ -138,6 +138,11 @@ A supplied `{"kind":"absent"}` value also keeps a required binding queued until 
 input edit supplies a value. Optional consumers may start with that same explicit absence;
 each consumer's binding decides readiness. Empty supplied text remains a value, not absence.
 
+Use up to 256 distinct supplied names per workflow. Each name takes 1–128 UTF-8 bytes.
+An edit may bind the same name more than once. The last binding supplies future starts.
+Storage retains and charges each accepted binding, including intermediate and equal values.
+Retrying the exact request returns its receipt without adding another binding.
+
 Bind the returned `input_id` under the current workflow generation:
 
 ```json

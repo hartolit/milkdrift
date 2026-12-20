@@ -1,10 +1,71 @@
-//! Offline checks for task documents from before per-invocation accounting.
+//! Offline checks for task documents with embedded supplied inputs.
 //! Reading a historical planner never submits its response.
-use super::{TASK_OUTPUT_BYTES, WorkflowRecord, entered_invocations, managed_executions};
+use std::collections::BTreeMap;
+
+use super::{
+    TASK_OUTPUT_BYTES, WorkflowLayout, WorkflowRecord, entered_invocations, managed_executions,
+};
 use crate::RuntimeError;
-use milkdrift_persistence::LegacyWorkflowSnapshot;
+use milkdrift_blueprint::{MAX_WORKFLOW_INPUTS, TaskInputValue};
+use milkdrift_persistence::{LegacyWorkflowSnapshot, WorkflowInputBinding, WorkflowSnapshot};
 
 impl WorkflowRecord {
+    /// Separate current inputs from version 5 metadata on a private offline copy.
+    /// The caller checks the separate task rows. Each returned value
+    /// is an observation at cutover. Earlier bindings cannot be reconstructed.
+    ///
+    /// # Errors
+    /// Leaves the document untouched if its version, metadata or supplied values
+    /// are inconsistent with the source layout or destination bounds.
+    pub fn upgrade_inputs(
+        snapshot: &mut WorkflowSnapshot,
+    ) -> Result<BTreeMap<String, TaskInputValue>, RuntimeError> {
+        if !snapshot.input_heads.is_empty() {
+            return Err(RuntimeError::InvalidHistory(
+                "version 5 cannot already have input history".into(),
+            ));
+        }
+        let record =
+            Self::read_document(snapshot.document.clone(), WorkflowLayout::EmbeddedInputs)?;
+        record.check_envelope(snapshot)?;
+        let fields = snapshot.document.as_object_mut().ok_or_else(|| {
+            RuntimeError::InvalidHistory("workflow metadata must be an object".into())
+        })?;
+        fields.remove("inputs");
+        fields.insert("schema_version".into(), record.schema_version.into());
+        Ok(record.inputs)
+    }
+
+    pub(super) fn check_cutover(&self) -> Result<(), RuntimeError> {
+        if self.generation == 0
+            || self.decision_generation > self.generation
+            || self.admitted_tasks > self.limits.tasks
+        {
+            return Err(RuntimeError::InvalidHistory(
+                "legacy workflow contradicts its accepted generation or task count".into(),
+            ));
+        }
+        self.limits
+            .validate()
+            .map_err(|error| RuntimeError::InvalidHistory(error.to_string()))?;
+        if self.inputs.len() > MAX_WORKFLOW_INPUTS {
+            return Err(RuntimeError::InvalidHistory(format!(
+                "legacy workflow exceeds the limit of {MAX_WORKFLOW_INPUTS} supplied input names"
+            )));
+        }
+        for (name, value) in &self.inputs {
+            WorkflowInputBinding {
+                name: name.clone(),
+                value: value.clone(),
+            }
+            .validate()
+            .map_err(|error| {
+                RuntimeError::InvalidHistory(format!("invalid legacy input: {error}"))
+            })?;
+        }
+        Ok(())
+    }
+
     /// Project a historical record using the same writer as current commands.
     /// The caller must independently verify the private destination before activation.
     ///
@@ -16,6 +77,7 @@ impl WorkflowRecord {
         let record = Self::inspect_legacy(snapshot)?;
         Ok(milkdrift_persistence::WorkflowImport {
             snapshot: super::project(&record)?,
+            inputs: record.inputs,
             task_rows: record
                 .tasks
                 .iter()
@@ -51,7 +113,7 @@ impl WorkflowRecord {
             .get("schema_version")
             .and_then(serde_json::Value::as_u64)
             == Some(4);
-        let mut record = Self::read_document(snapshot.document, None)?;
+        let mut record = Self::read_document(snapshot.document, WorkflowLayout::EmbeddedTasks)?;
         let invalid = || {
             RuntimeError::InvalidHistory(
                 "legacy workflow contradicts its accepted task evidence".into(),
@@ -60,15 +122,11 @@ impl WorkflowRecord {
         let tasks = &record.tasks;
         if record.id != snapshot.workflow
             || record.generation != snapshot.generation
-            || record.generation == 0
-            || record.decision_generation > record.generation
             || record.title != snapshot.title
             || record.description != snapshot.description
             || record.updated_at != snapshot.updated_at
             || record.owner_actor != snapshot.owner_actor
             || u32::try_from(tasks.len()).ok() != Some(record.admitted_tasks)
-            || record.admitted_tasks > record.limits.tasks
-            || record.limits.tasks > 4096
             || entered_invocations(&record) != snapshot.entered_invocations
             || managed_executions(&record) != snapshot.managed_executions
         {

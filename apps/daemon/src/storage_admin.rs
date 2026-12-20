@@ -26,7 +26,7 @@ pub(super) struct Arguments {
 
 #[derive(Subcommand)]
 enum Operation {
-    /// Check task and receipt evidence on a temporary copy of a physical 19/20 store.
+    /// Check task and receipt evidence on a temporary copy of a physical 19, 20 or 25 store.
     CheckLegacyTasks,
     /// Schema, durable clock and table counts; no whole-history logical scan.
     Overview,
@@ -86,6 +86,12 @@ impl From<Family> for InspectionFamily {
     }
 }
 
+fn invalid_history(
+    error: milkdrift_runtime::RuntimeError,
+) -> milkdrift_persistence::PersistenceError {
+    milkdrift_persistence::PersistenceError::InvalidDocument(error.to_string())
+}
+
 pub(super) fn run(arguments: Arguments) -> Result<()> {
     let Arguments {
         root,
@@ -99,13 +105,12 @@ pub(super) fn run(arguments: Arguments) -> Result<()> {
                     &milkdrift_redb_store::RedbStoreConfig::new(&root),
                     &scratch,
                     |snapshot| {
-                        milkdrift_runtime::WorkflowRecord::project_legacy(snapshot).map_err(
-                            |error| {
-                                milkdrift_persistence::PersistenceError::InvalidDocument(
-                                    error.to_string(),
-                                )
-                            },
-                        )
+                        milkdrift_runtime::WorkflowRecord::project_legacy(snapshot)
+                            .map_err(invalid_history)
+                    },
+                    |snapshot| {
+                        milkdrift_runtime::WorkflowRecord::upgrade_inputs(snapshot)
+                            .map_err(invalid_history)
                     },
                 )?;
             json!({"source_database_blake3": digest, "workflows_checked": workflows, "receipts_checked": receipts})

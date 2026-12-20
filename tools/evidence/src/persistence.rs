@@ -68,6 +68,7 @@ pub struct StorageEvidence {
 
 fn workflow_snapshot(name: &str, generation: u64, items: u32) -> EvidenceResult<WorkflowSnapshot> {
     Ok(WorkflowSnapshot {
+        input_heads: Default::default(),
         task_bytes: 0,
         workflow: WorkflowId::new(format!("workflow-evidence-{name}"))?,
         generation,
@@ -91,6 +92,7 @@ fn commit_measurement(items: u32) -> EvidenceResult<ScenarioMeasurement> {
     let store = RedbStore::open(directory.path())?;
     let snapshot = workflow_snapshot("commit", 1, items)?;
     store.commit_workflow(WorkflowCommit {
+        input_bindings: Vec::new(),
         task_rows: Default::default(),
         expected_generation: None,
         snapshot: snapshot.clone(),
@@ -135,6 +137,7 @@ pub fn workflow_read_page() -> EvidenceResult<ScenarioMeasurement> {
     let store = RedbStore::open(directory.path())?;
     for index in 0..64 {
         store.commit_workflow(WorkflowCommit {
+            input_bindings: Vec::new(),
             task_rows: Default::default(),
             expected_generation: None,
             snapshot: workflow_snapshot(&format!("{index:04}"), 1, 1)?,
@@ -175,6 +178,7 @@ pub fn workflow_snapshot_reopen() -> EvidenceResult<ScenarioMeasurement> {
     let store = RedbStore::open(directory.path())?;
     let mut snapshot = workflow_snapshot("reopen", 1, 32)?;
     store.commit_workflow(WorkflowCommit {
+        input_bindings: Vec::new(),
         task_rows: Default::default(),
         expected_generation: None,
         snapshot: snapshot.clone(),
@@ -187,6 +191,7 @@ pub fn workflow_snapshot_reopen() -> EvidenceResult<ScenarioMeasurement> {
             .get_mut("generation")
             .ok_or("workflow snapshot generation absent")? = serde_json::json!(generation);
         store.commit_workflow(WorkflowCommit {
+            input_bindings: Vec::new(),
             task_rows: Default::default(),
             expected_generation: Some(generation.saturating_sub(1)),
             snapshot: snapshot.clone(),
@@ -402,6 +407,7 @@ pub fn peer_observation_paths() -> EvidenceResult<ScenarioMeasurement> {
 
 fn receipt_commit(index: u32) -> EvidenceResult<WorkflowCommit> {
     Ok(WorkflowCommit {
+        input_bindings: Vec::new(),
         task_rows: Default::default(),
         expected_generation: None,
         snapshot: workflow_snapshot(&format!("receipt-{index:08}"), 1, 1)?,

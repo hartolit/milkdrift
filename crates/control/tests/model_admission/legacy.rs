@@ -23,6 +23,7 @@ fn project_fixture(fixture: &Fixture, workflow: &WorkflowId) -> TestResult {
     let mut document = saved.document;
     let fields = document.as_object_mut().ok_or("missing metadata")?;
     fields.insert("tasks".into(), serde_json::to_value(&*record.tasks)?);
+    fields.insert("inputs".into(), serde_json::to_value(&record.inputs)?);
     fields.insert("schema_version".into(), 4.into());
     fields.insert("generation".into(), generation.into());
     let pending = record.tasks.values().any(|task| !task.state.is_settled());
@@ -48,6 +49,7 @@ fn project_fixture(fixture: &Fixture, workflow: &WorkflowId) -> TestResult {
     assert!(!projected.snapshot.activity.assess);
     assert_eq!(projected.snapshot.generation, generation);
     fixture.store.commit_workflow(WorkflowCommit {
+        input_bindings: Vec::new(),
         task_rows: projected.task_rows,
         expected_generation: Some(saved.generation),
         snapshot: projected.snapshot,

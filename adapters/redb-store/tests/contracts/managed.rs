@@ -199,6 +199,7 @@ fn receipt_replay_rechecks_scope_inside_the_acceptance_transaction() -> TestResu
 
 fn snapshot(store: &RedbStore, workflow: &WorkflowId) -> TestResult<WorkflowSnapshot> {
     Ok(store.workflow(workflow)?.unwrap_or(WorkflowSnapshot {
+        input_heads: Default::default(),
         task_bytes: 0,
         workflow: workflow.clone(),
         generation: 0,
@@ -220,6 +221,7 @@ fn commit(store: &RedbStore, mut snapshot: WorkflowSnapshot) -> TestResult {
     let expected_generation = (snapshot.generation > 0).then_some(snapshot.generation);
     snapshot.generation += 1;
     store.commit_workflow(WorkflowCommit {
+        input_bindings: Vec::new(),
         task_rows: Default::default(),
         expected_generation,
         snapshot,

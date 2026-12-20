@@ -674,6 +674,7 @@ fn offline_legacy_wait_keeps_a_pause_start_and_receipt_at_row_cutover() -> TestR
     doc.insert("generation".into(), snapshot.generation.into());
     doc.insert("decision_generation".into(), snapshot.generation.into());
     doc.insert("wait_question".into(), "Review old request".into());
+    doc.insert("inputs".into(), serde_json::to_value(&create.inputs)?);
     let mut historical = milkdrift_persistence::LegacyWorkflowSnapshot {
         workflow: snapshot.workflow.clone(),
         generation: snapshot.generation,
@@ -711,7 +712,11 @@ fn offline_legacy_wait_keeps_a_pause_start_and_receipt_at_row_cutover() -> TestR
         milkdrift_runtime::WorkflowRecord::from_snapshot(fixture.store.as_ref(), snapshot.clone())
             .is_err()
     );
-    snapshot.document = serde_json::to_value(&inspected)?;
+    let projected = WorkflowRecord::project_legacy(historical.clone())?;
+    assert_eq!(projected.inputs, create.inputs);
+    assert!(projected.snapshot.input_heads.is_empty());
+    snapshot.document = projected.snapshot.document;
+    assert!(snapshot.document.get("inputs").is_none());
     assert!(snapshot.document.get("tasks").is_none());
     let mut wrong_proof = historical.clone();
     wrong_proof
@@ -726,9 +731,13 @@ fn offline_legacy_wait_keeps_a_pause_start_and_receipt_at_row_cutover() -> TestR
     fixture
         .store
         .commit_workflow(milkdrift_persistence::WorkflowCommit {
+            input_bindings: Vec::new(),
             task_rows: Default::default(),
             expected_generation: Some(prior),
-            snapshot: snapshot.clone(),
+            snapshot: milkdrift_persistence::WorkflowSnapshot {
+                input_heads: Default::default(),
+                ..snapshot.clone()
+            },
             command: None,
         })?;
     let pause = fixture.resume(workflow)?;
@@ -747,7 +756,7 @@ fn offline_legacy_wait_keeps_a_pause_start_and_receipt_at_row_cutover() -> TestR
             .ok_or("record absent")?
             .document
             .get("schema_version"),
-        Some(&serde_json::json!(5))
+        Some(&serde_json::json!(6))
     );
     fixture.edit(workflow, "answer", pause)?;
     assert_eq!(fixture.runtime.tick(1)?, vec![dispatch.clone()]);

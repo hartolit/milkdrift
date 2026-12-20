@@ -17,8 +17,8 @@ pub use task::{
     LegacyWorkflowSnapshot, MAX_WORKFLOW_DOCUMENT_BYTES, MAX_WORKFLOW_REQUEST_BYTES,
     StoredTaskPage, WorkflowActivity, WorkflowCommandAcceptance, WorkflowCommandReceipt,
     WorkflowCommit, WorkflowCommitOutcome, WorkflowHeader, WorkflowHeaders, WorkflowImport,
-    WorkflowManagedExecution, WorkflowPage, WorkflowSnapshot, WorkflowStorageLimits,
-    WorkflowStorageUsage, WorkflowStore,
+    WorkflowInputBinding, WorkflowInputPosition, WorkflowManagedExecution, WorkflowPage,
+    WorkflowSnapshot, WorkflowStorageLimits, WorkflowStorageUsage, WorkflowStore,
 };
 
 pub use admin::{

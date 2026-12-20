@@ -1,15 +1,20 @@
 //! Stage an old generation under the same exclusive file ownership as backup.
 //! Only the guarded destination is ever opened by redb.
 use super::{MAX_OFFLINE_DATABASE_BYTES, backup, paths, refuse_inspection_clone};
-use crate::{RedbStoreConfig, error, store::DATABASE_FILENAME};
+use crate::{
+    RedbStoreConfig, error,
+    store::{DATABASE_FILENAME, schema::ConversionSource},
+};
+use milkdrift_blueprint::TaskInputValue;
 use milkdrift_persistence::PersistenceError;
 use redb::{Database, StorageBackend, backends::FileBackend};
-use std::{fs, path::Path};
+use std::{collections::BTreeMap, fs, path::Path};
 
 /// An isolated conversion input. The original owner stays locked until this
 /// handle drops. Staging alone never grants the destination permission to serve.
 pub struct LegacyCopy {
     database: Database,
+    format: ConversionSource,
     _source: FileBackend,
     digest: String,
 }
@@ -44,9 +49,10 @@ impl LegacyCopy {
             .ok_or_else(|| error::corruption("conversion inventory lost the database"))?;
         let database =
             Database::open(destination.join(DATABASE_FILENAME)).map_err(error::database)?;
-        crate::store::schema::adopt_daemon_metadata(&database, config.faults.as_ref())?;
+        let format = crate::store::schema::prepare_conversion(&database, config.faults.as_ref())?;
         Ok(Self {
             database,
+            format,
             _source: source,
             digest: entry.blake3,
         })
@@ -55,6 +61,8 @@ impl LegacyCopy {
     /// Convert one historical workflow at a time on a temporary, guarded copy.
     /// Check row digests and compare exact receipt bytes. Return the original
     /// database fingerprint and verified workflow and receipt counts.
+    /// Runtime projects the original inline tasks or extracts the current supplied
+    /// values from an already addressed workflow, according to the checked format.
     ///
     /// # Errors
     /// Refuses unsafe scratch, unsupported generations, damaged envelopes, counter
@@ -65,6 +73,10 @@ impl LegacyCopy {
         verify: impl FnMut(
             milkdrift_persistence::LegacyWorkflowSnapshot,
         ) -> Result<milkdrift_persistence::WorkflowImport, PersistenceError>,
+        upgrade_inputs: impl FnMut(
+            &mut milkdrift_persistence::WorkflowSnapshot,
+        )
+            -> Result<BTreeMap<String, TaskInputValue>, PersistenceError>,
     ) -> Result<(String, u64, u64), PersistenceError> {
         let root = &config.root;
         paths::private_directory(scratch)?;
@@ -89,8 +101,14 @@ impl LegacyCopy {
         }
         let destination = temporary.path().join("generation");
         let copy = Self::stage(config, &destination)?;
-        let (workflows, receipts) =
-            crate::task::conversion::convert(&copy.database, config, verify)?;
+        let (workflows, receipts) = match copy.format {
+            ConversionSource::InlineTasks => {
+                crate::task::conversion::convert(&copy.database, config, verify)?
+            }
+            ConversionSource::AddressedTasks => {
+                crate::task::addressed::convert(&copy.database, config, upgrade_inputs)?
+            }
+        };
         // Close redb, retaining the original file lock. Reopen through the
         // ordinary offline owner to verify the committed copy and its blobs.
         drop(copy.database);

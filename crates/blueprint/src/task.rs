@@ -12,6 +12,10 @@ use crate::TaskId;
 pub const DEFAULT_WORKFLOW_TASKS: u32 = 256;
 /// A single atomic human or agent edit is deliberately smaller than a workflow.
 pub const MAX_TASK_BATCH_ACTIONS: usize = 32;
+/// Maximum number of distinct supplied names available for future starts.
+pub const MAX_WORKFLOW_INPUTS: usize = 256;
+/// UTF-8 byte limit for a nonempty supplied input name.
+pub const MAX_WORKFLOW_INPUT_NAME_BYTES: usize = 128;
 /// Combined instruction and inline-input ceiling for a task definition.
 pub const MAX_TASK_DEFINITION_BYTES: usize = 1_048_576;
 /// Maximum UTF-8 text bytes in one instruction, supplied text or captured file.

@@ -105,6 +105,7 @@ fn artifact_commit_accepts_an_authoritative_invocation_provenance_fact()
     let budget = WorkspaceBudget::new(1, 1024, 1024)?;
     let invocation = milkdrift_capability::InvocationId::new("invocation-provenance-known")?;
     let snapshot = WorkflowSnapshot {
+        input_heads: Default::default(),
         task_bytes: 0,
         workflow: WorkflowId::new(run.as_str())?,
         generation: 1,
@@ -143,6 +144,7 @@ fn artifact_commit_accepts_an_authoritative_invocation_provenance_fact()
 
     let store = RedbStore::open(directory.path())?;
     store.commit_workflow(WorkflowCommit {
+        input_bindings: Vec::new(),
         task_rows: Default::default(),
         expected_generation: None,
         snapshot,

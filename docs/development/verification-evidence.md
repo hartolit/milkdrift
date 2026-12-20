@@ -203,6 +203,37 @@ pause reply case compared the verification body with the original submission. Ph
 used simulated viewports. Local logs include `target/revival-02/host45.log` and
 `target/revival-02/browser8.log`.
 
+### Supplied input history
+
+On December 20, 2026 the Windows checkout based on `91f3e3ad` added input rows in
+physical and internal format 26. The [growth exercise](../../tools/evidence/README.md)
+ran against fresh release binaries. At 1, 33, 257, 481 and 513 admissions each reopen
+found the last probe value at its accepted generation and one 2 MiB output promise.
+The original create replayed exactly. At 513, task rows used 621,698 bytes, workflow
+metadata used 1,812 bytes and total charged history was 655,280 bytes. The median of
+11 input edits rose from 8,889 to 64,776 microseconds. The run overlapped other builds.
+It demonstrates retained values and accounting, without isolating the cost of each read.
+
+The [historical check](../operations/daemon.md#offline-inspection-and-backup) verified
+three physical 20 fixtures with 153 receipts and two physical 25 fixtures with 160.
+The five source database hashes and modification times matched after the check.
+The copy checks covered 75 workflows. Both conversion paths rejected lost input values
+and survived injected interruptions on either side of the workflow and format commits.
+These are disposable rehearsals. No live owner was replaced.
+
+The all-feature blueprint, persistence, runtime, control, redb, capability host, protocol,
+Rust client and CLI suites passed 303 tests including doctests. A started task retained
+its file and the next task used its replacement. Ordered intermediate and equal bindings
+survived reopen. Invalid, stale, unauthorized and replayed requests left storage usage
+unchanged. A corrupt superseded row failed the integrity scan without blocking the current
+read. Removing the row failed reopening.
+
+Logs and raw samples are under `target/revival-02/inputs/`. Review covered default and
+all-feature inventories for blueprint, persistence, runtime, redb, control, capability host
+and evidence under `target/public-api/02-inputs/`. The product feature tree excluded the
+test and evidence features. These local checks do not establish power-loss safety, later
+expiry behavior or integrated acceptance.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.

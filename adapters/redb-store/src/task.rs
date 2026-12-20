@@ -1,6 +1,6 @@
 //! Atomic runtime snapshots, exact receipts and capacity protected for accepted work.
 
-use milkdrift_blueprint::WorkflowId;
+use milkdrift_blueprint::{TaskInputValue, WorkflowId};
 use milkdrift_persistence::{
     MAX_WORKFLOW_DOCUMENT_BYTES, MAX_WORKFLOW_REQUEST_BYTES, PersistenceError,
     WorkflowCommandReceipt, WorkflowCommit, WorkflowCommitOutcome, WorkflowPage, WorkflowSnapshot,
@@ -20,19 +20,25 @@ const MAX_RECEIPT_RESULT_BYTES: usize = 64 * 1024;
 // One oversized valid snapshot may be returned alone; combining records stays below this target.
 const MAX_WORKFLOW_PAGE_BYTES: usize = 4 * 1024 * 1024;
 
+pub(crate) mod addressed;
 mod capacity;
 pub(crate) mod conversion;
 mod headers;
+mod inputs;
 pub(crate) mod legacy;
 mod proofs;
 mod rows;
 pub(crate) use capacity::validate_output_usage;
 pub(crate) use capacity::{begin_artifact, commit_artifact, release_artifact};
+pub(crate) use inputs::{import_inputs, read_inputs, validate_input_count, validate_input_row};
 pub(crate) use proofs::managed_in_read;
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Accounting {
+    // Older stores have no input table. Preserve their exact envelope for offline inspection.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    input_count: u64,
     history_bytes: u64,
     receipt_bytes: u64,
     receipt_entries: u64,
@@ -40,6 +46,10 @@ struct Accounting {
     reserved_receipts: u64,
     artifact_reserved_bytes: u64,
     pending_artifact_bytes: u64,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 impl WorkflowStore for RedbStore {
@@ -73,6 +83,22 @@ impl WorkflowStore for RedbStore {
             pending_artifact_bytes: a.pending_artifact_bytes,
             artifact_content_bytes: artifact.committed_content_bytes,
         })
+    }
+
+    fn workflow_inputs(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+    ) -> Result<std::collections::BTreeMap<String, TaskInputValue>, PersistenceError> {
+        let read = self.database().begin_read().map_err(error::redb)?;
+        rows::guard(&read, workflow, generation)?;
+        let snapshot = inputs::snapshot(&read, workflow)?;
+        if snapshot.generation != generation {
+            return Err(error::corruption(
+                "workflow input generation differs from header",
+            ));
+        }
+        read_inputs(&read, &snapshot)
     }
 
     fn workflow_task(
@@ -290,6 +316,19 @@ impl WorkflowStore for RedbStore {
                 return Err(bounds("mandatory action reservation was already consumed"));
             }
         }
+        let input_count = commit.input_bindings.len() as u64;
+        let input_bytes = inputs::apply(
+            &write,
+            old.as_ref(),
+            &mut commit.snapshot,
+            commit.input_bindings,
+            receipt_key.as_deref().filter(|_| {
+                commit
+                    .command
+                    .as_ref()
+                    .is_some_and(|command| command.reserved_action.is_none())
+            }),
+        )?;
         rows::apply(&write, old.as_ref(), &mut commit.snapshot, commit.task_rows)?;
         let bytes = json::encode(&commit.snapshot, "task workflow")?;
         crate::managed::apply_task_resources(&write, old.as_ref(), &commit.snapshot)?;
@@ -330,6 +369,8 @@ impl WorkflowStore for RedbStore {
             old.as_ref().map_or(0, |snapshot| snapshot.task_bytes),
             commit.snapshot.task_bytes,
         )?;
+        accounting.input_count = add(accounting.input_count, input_count)?;
+        accounting.history_bytes = add(accounting.history_bytes, input_bytes)?;
         accounting.history_bytes = headers::replace(
             &write,
             old.as_ref(),
@@ -534,8 +575,10 @@ pub(crate) fn validate_snapshot_row(
     headers::check(&table, key, Some(&snapshot))?;
     proofs::check(read, &snapshot)?;
     rows::check(read, &snapshot)?;
+    read_inputs(read, &snapshot)?;
     let expected_generation = snapshot.generation.checked_sub(1).filter(|n| *n != 0);
     validate(&WorkflowCommit {
+        input_bindings: Vec::new(),
         task_rows: Default::default(),
         expected_generation,
         snapshot,

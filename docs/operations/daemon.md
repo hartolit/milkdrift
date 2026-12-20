@@ -113,7 +113,8 @@ integrity checks and manifest-backed backup read the current storage owner. They
 work or reconstruct removed graph projections. Use `storage-admin --help` for exact subcommands;
 record families include workflows, receipts, peers, peer tombstones, artifacts and managed state.
 
-For a stopped physical 19 or 20 task store, use a private scratch directory outside the
+For a stopped physical 19 or 20 task store with internal format 22, or physical 25
+with internal format 25, use a private scratch directory outside the
 data root with space for the complete store, the new task rows and an additional database
 copy for verification. Run
 `milkdrift-daemon storage-admin --root DATA --scratch PRIVATE check-legacy-tasks`.
@@ -123,6 +124,13 @@ and compares every receipt byte. It then reopens the copy and runs the bounded i
 scan with artifact content checks. The redacted report includes the source database digest.
 A successful check leaves the existing owner in place. It cannot authorize execution,
 prove host quiescence or turn the copy into a replacement store.
+
+The check can preserve only the supplied values still visible in the old workflow.
+They receive a cutover marker. Existing frozen starts keep their own captured values.
+The destination accepts up to 256 distinct supplied names per workflow, each 1–128 UTF-8
+bytes. A source outside those bounds fails the check. Keep its original owner and files
+together. Restart interrupted checks with fresh scratch. A previous integrity scan cursor
+cannot continue across this format change.
 
 Keep database files, immutable artifact blobs, native claim records and their identity/accounting
 metadata together. Copying only a database file can lose retained output. A successful backup check

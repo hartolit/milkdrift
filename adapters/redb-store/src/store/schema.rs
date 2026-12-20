@@ -14,30 +14,28 @@ use milkdrift_persistence::{PersistenceError, TimestampMillis};
 use redb::{Database, ReadableTable, ReadableTableMetadata};
 
 pub(crate) fn validate_format(database: &Database) -> Result<(), PersistenceError> {
-    format_for_open(database, false).map(|_| ())
+    let read = database.begin_read().map_err(error::redb)?;
+    require_format(
+        &read,
+        STORAGE_SCHEMA_VERSION,
+        INTERNAL_DOCUMENT_FORMAT_VERSION,
+    )?;
+    crate::schema::validate_tables(&read)?;
+    crate::task::validate_input_count(&read)?;
+    check_headers(&read)
 }
 
-fn format_for_open(database: &Database, allow_previous: bool) -> Result<bool, PersistenceError> {
-    let read = database.begin_read().map_err(error::redb)?;
+fn require_format(
+    read: &redb::ReadTransaction,
+    physical: u64,
+    internal: u64,
+) -> Result<(), PersistenceError> {
     let table = read.open_table(METADATA).map_err(error::redb)?;
-    let mut previous = false;
     for (key, supported, document) in [
-        (
-            SCHEMA_VERSION_KEY,
-            if allow_previous {
-                20
-            } else {
-                STORAGE_SCHEMA_VERSION
-            },
-            "storage",
-        ),
+        (SCHEMA_VERSION_KEY, physical, "storage"),
         (
             INTERNAL_DOCUMENT_FORMAT_VERSION_KEY,
-            if allow_previous {
-                22
-            } else {
-                INTERNAL_DOCUMENT_FORMAT_VERSION
-            },
+            internal,
             "redb internal document envelope",
         ),
     ] {
@@ -46,9 +44,7 @@ fn format_for_open(database: &Database, allow_previous: bool) -> Result<bool, Pe
             .map_err(error::redb)?
             .ok_or_else(|| error::corruption("storage format marker is missing"))?
             .value();
-        if key == SCHEMA_VERSION_KEY && allow_previous && found == 19 {
-            previous = true;
-        } else if found != supported {
+        if found != supported {
             return Err(PersistenceError::UnsupportedVersion {
                 document,
                 found: u32::try_from(found).unwrap_or(u32::MAX),
@@ -57,43 +53,65 @@ fn format_for_open(database: &Database, allow_previous: bool) -> Result<bool, Pe
             });
         }
     }
-    if allow_previous {
-        crate::schema::validate_legacy_tables(&read, !previous)?;
-    } else {
-        crate::schema::validate_tables(&read)?;
-        let heads = read
-            .open_table(crate::schema::TASK_HEADERS)
-            .map_err(error::redb)?;
-        let workflows = read
-            .open_table(crate::schema::TASK_WORKFLOWS)
-            .map_err(error::redb)?;
-        if heads.len().map_err(error::redb)? != workflows.len().map_err(error::redb)? {
-            return Err(error::corruption(
-                "workflow header count differs from records",
-            ));
-        }
-    }
-    Ok(previous)
+    Ok(())
 }
 
-/// Only a private offline copy may enter this reader for physical 19 or 20.
-fn validate_legacy_copy(database: &Database) -> Result<bool, PersistenceError> {
-    let previous = format_for_open(database, true)?;
-    validate_shared_state(database)?;
-    if !previous {
-        crate::daemon::validate(&database.begin_read().map_err(error::redb)?)?;
+fn check_headers(read: &redb::ReadTransaction) -> Result<(), PersistenceError> {
+    let heads = read
+        .open_table(crate::schema::TASK_HEADERS)
+        .map_err(error::redb)?;
+    let workflows = read
+        .open_table(crate::schema::TASK_WORKFLOWS)
+        .map_err(error::redb)?;
+    if heads.len().map_err(error::redb)? != workflows.len().map_err(error::redb)? {
+        return Err(error::corruption(
+            "workflow header count differs from records",
+        ));
     }
-    Ok(previous)
+    Ok(())
 }
 
-/// Only schema 19/internal 22 is adoptable. Existing tables and row bytes are untouched;
-/// the two new empty families and physical marker become visible in one transaction.
-pub(crate) fn adopt_daemon_metadata(
+pub(crate) enum ConversionSource {
+    InlineTasks,
+    AddressedTasks,
+}
+
+/// Only a private offline copy enters this reader. Physical 19 first gains the
+/// daemon metadata families, without changing any existing task or receipt bytes.
+pub(crate) fn prepare_conversion(
     database: &Database,
     faults: &dyn FaultInjector,
-) -> Result<(), PersistenceError> {
-    if !validate_legacy_copy(database)? {
-        return Ok(());
+) -> Result<ConversionSource, PersistenceError> {
+    let read = database.begin_read().map_err(error::redb)?;
+    let physical = read
+        .open_table(METADATA)
+        .map_err(error::redb)?
+        .get(SCHEMA_VERSION_KEY)
+        .map_err(error::redb)?
+        .ok_or_else(|| error::corruption("missing conversion schema"))?
+        .value();
+    let format = match physical {
+        19 | 20 => {
+            require_format(&read, physical, 22)?;
+            crate::schema::validate_legacy_tables(&read, physical == 20)?;
+            ConversionSource::InlineTasks
+        }
+        25 => {
+            require_format(&read, 25, 25)?;
+            crate::schema::validate_addressed_tables(&read)?;
+            check_headers(&read)?;
+            ConversionSource::AddressedTasks
+        }
+        _ => {
+            return Err(PersistenceError::InvalidDocument(
+                "offline conversion requires physical 19, 20 or 25".into(),
+            ));
+        }
+    };
+    validate_shared_state(database)?;
+    if physical != 19 {
+        crate::daemon::validate(&read)?;
+        return Ok(format);
     }
     let write = database.begin_write().map_err(error::redb)?;
     crate::schema::initialize_daemon_tables(&write)?;
@@ -104,7 +122,8 @@ pub(crate) fn adopt_daemon_metadata(
         .map_err(error::redb)?;
     faults.check(crate::fault::FaultPoint::BeforeDaemonSchemaAdoptionCommit)?;
     write.commit().map_err(error::redb)?;
-    faults.check(crate::fault::FaultPoint::AfterDaemonSchemaAdoptionCommit)
+    faults.check(crate::fault::FaultPoint::AfterDaemonSchemaAdoptionCommit)?;
+    Ok(format)
 }
 
 pub(crate) fn initialize_schema(

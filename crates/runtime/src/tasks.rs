@@ -27,7 +27,7 @@ use milkdrift_blueprint::{TaskDefinition, TaskId, TaskInputValue, WorkflowId, Wo
 use milkdrift_capability::{InvocationEvent, InvocationTerminal};
 use milkdrift_persistence::{
     TimestampMillis, WorkflowCommandAcceptance, WorkflowCommit, WorkflowCommitOutcome,
-    WorkflowSnapshot, WorkflowStore,
+    WorkflowInputBinding, WorkflowSnapshot, WorkflowStore,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -206,7 +206,9 @@ pub struct WorkflowRecord {
     pub updated_at: TimestampMillis,
     /// Current aggregate outcome, including explicit completion intent.
     pub state: WorkflowState,
-    /// Inputs available to future starts; changing them never changes frozen inputs.
+    /// Latest supplied values for future starts, read at this generation. Frozen
+    /// starts retain their own bytes when a later binding replaces a value.
+    #[serde(default, skip_serializing)]
     pub inputs: BTreeMap<String, TaskInputValue>,
     /// Cumulative workflow policy accepted at creation.
     pub limits: WorkflowLimits,
@@ -235,6 +237,12 @@ pub struct WorkflowRecord {
     pub spending_currency: Option<String>,
 }
 
+enum WorkflowLayout {
+    EmbeddedTasks,
+    EmbeddedInputs,
+    Current(WorkflowTasks),
+}
+
 impl WorkflowRecord {
     fn held(&self) -> bool {
         self.pause.is_some() || self.wait_question.is_some()
@@ -242,22 +250,29 @@ impl WorkflowRecord {
 
     fn read_document(
         document: serde_json::Value,
-        rows: Option<WorkflowTasks>,
+        layout: WorkflowLayout,
     ) -> Result<Self, RuntimeError> {
-        if document.get("tasks").is_some() == rows.is_some() {
+        let version = document
+            .get("schema_version")
+            .and_then(serde_json::Value::as_u64);
+        let supported = match layout {
+            WorkflowLayout::EmbeddedTasks => matches!(version, Some(3 | 4)),
+            WorkflowLayout::EmbeddedInputs => version == Some(5),
+            WorkflowLayout::Current(_) => version == Some(u64::from(duration::SCHEMA_VERSION)),
+        };
+        if !supported {
+            return Err(RuntimeError::InvalidHistory(
+                "unsupported task workflow document schema for this storage layout".into(),
+            ));
+        }
+        if document.get("tasks").is_some() != matches!(layout, WorkflowLayout::EmbeddedTasks) {
             return Err(RuntimeError::InvalidHistory(
                 "workflow has ambiguous task ownership".into(),
             ));
         }
-        let version = document
-            .get("schema_version")
-            .and_then(serde_json::Value::as_u64);
-        let offline = rows.is_none();
-        if (offline && !matches!(version, Some(3 | 4)))
-            || (!offline && version != Some(u64::from(duration::SCHEMA_VERSION)))
-        {
+        if document.get("inputs").is_some() == matches!(layout, WorkflowLayout::Current(_)) {
             return Err(RuntimeError::InvalidHistory(
-                "unsupported task workflow document schema for this storage layout".into(),
+                "workflow supplied inputs are missing or have two owners".into(),
             ));
         }
         let legacy = version == Some(3);
@@ -267,8 +282,11 @@ impl WorkflowRecord {
             ));
         }
         let mut record: Self = serde_json::from_value(document)?;
-        if let Some(rows) = rows {
+        if let WorkflowLayout::Current(rows) = layout {
             record.tasks = rows;
+        } else {
+            record.check_cutover()?;
+            record.schema_version = duration::SCHEMA_VERSION;
         }
         if legacy {
             // Version 3 stored user questions and policy diagnostics together. An unowned
@@ -279,9 +297,6 @@ impl WorkflowRecord {
                     question,
                 });
             }
-        }
-        if offline {
-            record.schema_version = duration::SCHEMA_VERSION;
         }
         duration::read_version(&record)?;
         for start in record
@@ -311,24 +326,38 @@ impl WorkflowRecord {
         Ok(record)
     }
 
-    fn read_envelope(
-        snapshot: &mut WorkflowSnapshot,
-        tasks: WorkflowTasks,
-    ) -> Result<Self, RuntimeError> {
-        let record = Self::read_document(snapshot.document.take(), Some(tasks))?;
-        if record.id != snapshot.workflow
-            || record.generation != snapshot.generation
-            || record.owner_actor != snapshot.owner_actor
-            || record.title != snapshot.title
-            || record.description != snapshot.description
-            || record.updated_at != snapshot.updated_at
-            || record.created_at.get() != snapshot.activity.created_at
-            || record.wait_question != snapshot.activity.wait_question
-            || record.model_admission_wait != snapshot.activity.model_admission_wait
-            || serde_json::to_value(record.state)? != snapshot.activity.state
+    fn check_envelope(&self, snapshot: &WorkflowSnapshot) -> Result<(), RuntimeError> {
+        if self.id != snapshot.workflow
+            || self.generation != snapshot.generation
+            || self.owner_actor != snapshot.owner_actor
+            || self.title != snapshot.title
+            || self.description != snapshot.description
+            || self.updated_at != snapshot.updated_at
+            || self.admitted_tasks != snapshot.activity.task_count
+            || self.created_at.get() != snapshot.activity.created_at
+            || self.wait_question != snapshot.activity.wait_question
+            || self.model_admission_wait != snapshot.activity.model_admission_wait
+            || serde_json::to_value(self.state)? != snapshot.activity.state
         {
             return Err(RuntimeError::InvalidHistory(
                 "workflow metadata differs from its durable document".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn read_envelope(
+        store: &dyn WorkflowStore,
+        snapshot: &mut WorkflowSnapshot,
+        tasks: WorkflowTasks,
+    ) -> Result<Self, RuntimeError> {
+        let mut record =
+            Self::read_document(snapshot.document.take(), WorkflowLayout::Current(tasks))?;
+        record.check_envelope(snapshot)?;
+        record.inputs = store.workflow_inputs(&record.id, record.generation)?;
+        if record.inputs.keys().ne(snapshot.input_heads.keys()) {
+            return Err(RuntimeError::InvalidHistory(
+                "workflow inputs differ from the selected generation's names".into(),
             ));
         }
         Ok(record)
@@ -343,7 +372,7 @@ impl WorkflowRecord {
         mut snapshot: WorkflowSnapshot,
     ) -> Result<Self, RuntimeError> {
         let tasks = WorkflowTasks::read(store, &snapshot)?;
-        let record = Self::read_envelope(&mut snapshot, tasks)?;
+        let record = Self::read_envelope(store, &mut snapshot, tasks)?;
         let (unentered, outputs) = output_reservations(&record)?;
         if activity(&record)? != snapshot.activity
             || unentered != snapshot.unentered_output_bytes
@@ -489,7 +518,7 @@ impl TaskRuntime {
         &self,
         record: &WorkflowRecord,
         expected_generation: Option<u64>,
-        command: Option<WorkflowCommandAcceptance>,
+        admission: Option<(WorkflowCommandAcceptance, Vec<WorkflowInputBinding>)>,
     ) -> Result<WorkflowCommitOutcome, RuntimeError> {
         let snapshot = project(record)?;
         // This count caches dispatched/unresolved starts, rebuilt from the same store on reopen.
@@ -514,7 +543,12 @@ impl TaskRuntime {
                     })
             })
             .transpose()?;
+        let (command, input_bindings) = match admission {
+            Some((command, bindings)) => (Some(command), bindings),
+            None => (None, Vec::new()),
+        };
         let outcome = self.store.commit_workflow(WorkflowCommit {
+            input_bindings,
             task_rows: record.tasks.changes()?,
             expected_generation,
             snapshot,
@@ -578,6 +612,7 @@ fn project(record: &WorkflowRecord) -> Result<WorkflowSnapshot, RuntimeError> {
     )
     .map_err(|_| RuntimeError::InvalidTransition("task control reservation overflow".into()))?;
     Ok(WorkflowSnapshot {
+        input_heads: BTreeMap::new(),
         task_bytes: 0,
         workflow: record.id.clone(),
         generation: record.generation,

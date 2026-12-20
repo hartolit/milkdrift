@@ -1,6 +1,8 @@
 //! Atomic storage of workflow metadata, changed tasks and recoverable receipts.
 
-use milkdrift_blueprint::{TaskId, WorkflowId};
+use std::collections::BTreeMap;
+
+use milkdrift_blueprint::{MAX_WORKFLOW_INPUT_NAME_BYTES, TaskId, TaskInputValue, WorkflowId};
 use milkdrift_capability::{InvocationId, ResolvedCapabilitySnapshot};
 use serde::{Deserialize, Serialize};
 
@@ -46,10 +48,53 @@ pub struct LegacyWorkflowSnapshot {
 /// Complete projection of one verified historical workflow, for offline adoption only.
 /// No command is accepted and no generation is advanced by the conversion.
 pub struct WorkflowImport {
+    /// Only the values observed at cutover. Their original acceptance times are unknown.
+    pub inputs: BTreeMap<String, TaskInputValue>,
     /// Accepted workflow state in the destination format.
     pub snapshot: WorkflowSnapshot,
     /// All task rows for this identity, including closed tasks.
-    pub task_rows: std::collections::BTreeMap<TaskId, serde_json::Value>,
+    pub task_rows: BTreeMap<TaskId, serde_json::Value>,
+}
+
+/// One supplied value. Two bindings of the same name in one request are separate facts,
+/// even if both values are equal. A start keeps its original resolved inputs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowInputBinding {
+    /// Name used by tasks that select this supplied value.
+    pub name: String,
+    /// Exact captured content, including any upload identity or explicit absence.
+    pub value: TaskInputValue,
+}
+
+impl WorkflowInputBinding {
+    /// Check the same name and content limits for creation, editing and offline adoption.
+    ///
+    /// # Errors
+    /// Refuses an empty or oversized name or a value that fails its blueprint checks.
+    pub fn validate(&self) -> Result<(), PersistenceError> {
+        if self.name.is_empty() || self.name.len() > MAX_WORKFLOW_INPUT_NAME_BYTES {
+            return Err(PersistenceError::Bounds {
+                location: "workflow input name",
+                reason: format!("expected 1..={MAX_WORKFLOW_INPUT_NAME_BYTES} UTF-8 bytes"),
+            });
+        }
+        self.value
+            .validate()
+            .map_err(|error| PersistenceError::InvalidDocument(error.to_string()))
+    }
+}
+
+/// Address of an immutable supplied value within its workflow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowInputPosition {
+    /// Generation of acceptance, or the observed generation for an imported value.
+    pub generation: u64,
+    /// Zero-based index among bindings only. Creation and import use ascending name order.
+    pub ordinal: u16,
+    /// An offline observation carries no claim about when the owner supplied it.
+    pub cutover: bool,
 }
 
 /// Saved runtime document plus the fields needed for authorized discovery and accounting.
@@ -57,6 +102,11 @@ pub struct WorkflowImport {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowSnapshot {
+    /// Latest binding by name. Storage derives these addresses from the previous heads
+    /// and the ordered change set. Runtime supplies an empty map when projecting a change.
+    /// Omit an empty index so the offline reader can check pre-index envelope bytes exactly.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub input_heads: BTreeMap<String, WorkflowInputPosition>,
     /// Encoded task row bytes computed by storage. New requests never supply this total.
     pub task_bytes: u64,
     /// Daemon-issued workflow identity.
@@ -71,7 +121,7 @@ pub struct WorkflowSnapshot {
     pub owner_actor: String,
     /// Last accepted runtime transition time.
     pub updated_at: TimestampMillis,
-    /// Canonical runtime-owned document, including frozen starts and immutable results.
+    /// Runtime metadata. Task records and supplied values have separate guarded reads.
     pub document: serde_json::Value,
     /// Runtime-certified external entries, retained monotonically for artifact provenance.
     #[serde(default)]
@@ -84,7 +134,7 @@ pub struct WorkflowSnapshot {
     pub unentered_output_bytes: u64,
     /// Only these producers can draw down the remaining promises, up to their own ceiling.
     /// Completed producers retain their provenance without spending another task's allowance.
-    pub open_outputs: std::collections::BTreeMap<InvocationId, u64>,
+    pub open_outputs: BTreeMap<InvocationId, u64>,
     /// Remaining bytes protected for accepted tasks' entry, result and settlement records.
     pub reserved_bytes: u64,
     /// Remaining mandatory control receipt slots, inaccessible to ordinary admission.
@@ -193,8 +243,12 @@ pub struct WorkflowCommandReceipt {
 /// All durable facts of a task transition, committed atomically.
 #[derive(Clone, Debug)]
 pub struct WorkflowCommit {
+    /// All accepted bindings in order. Creation supplies the initial map in name order.
+    /// An edit preserves repeated names and equal values, and other transitions send none.
+    /// Nonempty changes require a command receipt and commit with it or not at all.
+    pub input_bindings: Vec<WorkflowInputBinding>,
     /// Only rows changed since the guarded read. Absence preserves all other task rows.
-    pub task_rows: std::collections::BTreeMap<TaskId, serde_json::Value>,
+    pub task_rows: BTreeMap<TaskId, serde_json::Value>,
     /// None means a new identity must be absent; Some guards an existing state.
     pub expected_generation: Option<u64>,
     /// Next workflow-level state and its discovery fields.
@@ -280,6 +334,17 @@ pub trait WorkflowStore: Send + Sync {
     /// # Errors
     /// Returns unavailable or corrupt accounting failures.
     fn workflow_storage_usage(&self) -> Result<WorkflowStorageUsage, PersistenceError>;
+
+    /// Resolve only the current supplied values at the selected generation.
+    /// An absent name and an explicitly absent value have different meanings.
+    ///
+    /// # Errors
+    /// Refuses a stale generation, a missing binding or a mismatched input address.
+    fn workflow_inputs(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+    ) -> Result<BTreeMap<String, TaskInputValue>, PersistenceError>;
 
     /// Look up one task without decoding neighboring records.
     ///

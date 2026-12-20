@@ -21,6 +21,12 @@ checks historical balances and verifies that receipts retain their exact bytes. 
 the new counters and markers together, then reopens the guarded copy for integrity and
 artifact checks. An interrupted rehearsal has no serving owner and must start over.
 
+Input values occupy immutable rows. The latest address per name lives with the workflow.
+The same transaction charges the new keys and rows and saves the command receipt.
+Reopen compares the total row count with the account. The paged integrity scan checks
+individual values, previous bindings and receipt links, including superseded values.
+An offline copy of an earlier store gets only the values still present in its input map.
+
 Workflow headers have their own bounded, checksummed rows. The writer accounts for each
 replacement in the same transaction as the workflow and receipt. It refuses to overwrite
 a projection that disagrees with the prior acceptance. Reopen checks row counts. Integrity

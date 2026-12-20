@@ -125,7 +125,7 @@ impl TaskRuntime {
         {
             return Err(RuntimeError::InvalidHistory("invalid task window".into()));
         }
-        let mut record = WorkflowRecord::read_envelope(&mut snapshot, tasks)?;
+        let mut record = WorkflowRecord::read_envelope(self.store.as_ref(), &mut snapshot, tasks)?;
         record.admissions.retain(|source, admission| {
             record.tasks.contains_key(source)
                 || matches!(selection, TaskSelection::One(task) if admission.aliases.values().any(|id| id == task))

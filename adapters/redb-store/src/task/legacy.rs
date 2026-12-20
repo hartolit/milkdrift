@@ -31,7 +31,8 @@ pub(crate) fn inspect(read: &redb::ReadTransaction) -> Result<(u64, u64), Persis
         remaining = add(remaining, saved.reserved_bytes)?;
         stops = add(stops, u64::from(saved.reserved_receipts))?;
     }
-    if history != account.history_bytes
+    if account.input_count != 0
+        || history != account.history_bytes
         || remaining != account.reserved_bytes
         || stops != account.reserved_receipts
     {
@@ -91,14 +92,21 @@ mod tests {
         old: LegacyWorkflowSnapshot,
     ) -> Result<milkdrift_persistence::WorkflowImport, PersistenceError> {
         Ok(milkdrift_persistence::WorkflowImport {
+            inputs: serde_json::from_value(
+                old.document
+                    .get("inputs")
+                    .ok_or_else(|| error::corruption("missing legacy input map"))?
+                    .clone(),
+            )?,
             snapshot: milkdrift_persistence::WorkflowSnapshot {
+                input_heads: Default::default(),
                 workflow: old.workflow,
                 generation: old.generation,
                 title: old.title,
                 description: old.description,
                 owner_actor: old.owner_actor,
                 updated_at: old.updated_at,
-                document: serde_json::json!({"schema_version":5}),
+                document: serde_json::json!({"schema_version":6}),
                 entered_invocations: old.entered_invocations,
                 managed_executions: old.managed_executions,
                 reserved_bytes: old.reserved_bytes,
@@ -119,6 +127,15 @@ mod tests {
         })
     }
 
+    fn reject_addressed(
+        _: &mut milkdrift_persistence::WorkflowSnapshot,
+    ) -> Result<
+        std::collections::BTreeMap<String, milkdrift_blueprint::TaskInputValue>,
+        PersistenceError,
+    > {
+        Err(error::corruption("unexpected addressed workflow"))
+    }
+
     #[test]
     fn legacy_reader_checks_envelope_and_counts_and_preserves_a_rejected_source()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -131,6 +148,7 @@ mod tests {
         assert!(write.delete_table(schema::TASK_HEADERS)?);
         assert!(write.delete_table(schema::TASK_PROOFS)?);
         assert!(write.delete_table(schema::TASK_ROWS)?);
+        assert!(write.delete_table(schema::TASK_INPUTS)?);
         write
             .open_table(schema::METADATA)?
             .insert(schema::SCHEMA_VERSION_KEY, 20)?;
@@ -140,12 +158,18 @@ mod tests {
         let workflow = WorkflowId::new("one")?;
         let snapshot = LegacyWorkflowSnapshot {
             workflow: workflow.clone(),
-            generation: 1,
+            generation: 7,
             title: "prior".into(),
             description: String::new(),
             owner_actor: "actor".into(),
             updated_at: TimestampMillis::new(1),
-            document: serde_json::json!({"schema_version":4}),
+            document: serde_json::json!({
+                "schema_version": 4,
+                "inputs": {
+                    "summary": {"kind":"text","text":"current value"},
+                    "appendix": {"kind":"absent"}
+                }
+            }),
             entered_invocations: vec![],
             managed_executions: vec![],
             artifact_capacity: 0,
@@ -192,7 +216,8 @@ mod tests {
         ] {
             let mut config = RedbStoreConfig::new(root.path());
             config.faults = std::sync::Arc::new(Interrupt(point));
-            let result = LegacyCopy::inspect_tasks(&config, scratch.path(), project);
+            let result =
+                LegacyCopy::inspect_tasks(&config, scratch.path(), project, reject_addressed);
             assert!(
                 matches!(result, Err(PersistenceError::Storage { class: milkdrift_persistence::StorageFailureClass::Corruption, message })
                 if message == "injected conversion interruption")
@@ -203,7 +228,7 @@ mod tests {
         let mut config = RedbStoreConfig::new(root.path());
         config.workflow_limits.history_bytes = 1;
         assert!(matches!(
-            LegacyCopy::inspect_tasks(&config, scratch.path(), project),
+            LegacyCopy::inspect_tasks(&config, scratch.path(), project, reject_addressed),
             Err(PersistenceError::Bounds { .. })
         ));
         let (digest, workflows, receipts) = LegacyCopy::inspect_tasks(
@@ -213,13 +238,30 @@ mod tests {
                 assert_eq!(actual, snapshot);
                 project(actual)
             },
+            reject_addressed,
         )?;
         assert_eq!((workflows, receipts), (1, 1));
         assert_eq!(digest, blake3::hash(&before).to_hex().as_str());
+        let altered = LegacyCopy::inspect_tasks(
+            &RedbStoreConfig::new(root.path()),
+            scratch.path(),
+            |actual| {
+                let mut changed = project(actual)?;
+                changed.inputs.remove("summary");
+                Ok(changed)
+            },
+            reject_addressed,
+        );
+        assert!(matches!(altered, Err(PersistenceError::Storage {
+            class: milkdrift_persistence::StorageFailureClass::Corruption, message
+        }) if message == "conversion changed or duplicated observed inputs"));
         assert!(
-            LegacyCopy::inspect_tasks(&RedbStoreConfig::new(root.path()), scratch.path(), |_| Err(
-                error::corruption("invalid runtime evidence")
-            ))
+            LegacyCopy::inspect_tasks(
+                &RedbStoreConfig::new(root.path()),
+                scratch.path(),
+                |_| Err(error::corruption("invalid runtime evidence")),
+                reject_addressed
+            )
             .is_err()
         );
         assert_eq!(std::fs::read(&db_path)?, before);
@@ -230,8 +272,13 @@ mod tests {
         drop(db);
         let damaged = std::fs::read(&db_path)?;
         assert!(
-            LegacyCopy::inspect_tasks(&RedbStoreConfig::new(root.path()), scratch.path(), project)
-                .is_err()
+            LegacyCopy::inspect_tasks(
+                &RedbStoreConfig::new(root.path()),
+                scratch.path(),
+                project,
+                reject_addressed
+            )
+            .is_err()
         );
         assert_eq!(damaged, std::fs::read(&db_path)?);
         assert_eq!(std::fs::read_dir(scratch.path())?.count(), 0);

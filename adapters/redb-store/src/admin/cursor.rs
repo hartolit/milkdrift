@@ -10,7 +10,7 @@ use super::{
     TASK_ACTION_OWNERS, TASK_OUTPUT_USAGE, TASK_RECEIPTS, WORKSPACE_BUDGETS, WORKSPACE_USAGE,
     error,
 };
-const INTEGRITY_CURSOR_VERSION: u8 = 5;
+const INTEGRITY_CURSOR_VERSION: u8 = 6;
 const INTEGRITY_CURSOR_PREFIX_BYTES: usize = 33;
 
 #[cfg(test)]
@@ -380,6 +380,12 @@ pub(crate) fn index_integrity_cursor_exists(
             .map(|row| row.is_some()),
         4 => read
             .open_table(TASK_OUTPUT_USAGE)
+            .map_err(error::redb)?
+            .get(string_key()?)
+            .map_err(error::redb)
+            .map(|row| row.is_some()),
+        super::integrity::phase::TASK_INPUTS => read
+            .open_table(crate::schema::TASK_INPUTS)
             .map_err(error::redb)?
             .get(string_key()?)
             .map_err(error::redb)

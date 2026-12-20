@@ -6,7 +6,7 @@ use crate::RuntimeError;
 use milkdrift_capability::{AdmissionBound, InvocationAdmissionEnvelope};
 use milkdrift_persistence::TimestampMillis;
 
-pub(super) const SCHEMA_VERSION: u32 = 5;
+pub(super) const SCHEMA_VERSION: u32 = 6;
 pub(super) const EXHAUSTED: &str = "workflow cumulative active execution allowance exhausted";
 
 /// Earlier documents do not retain enforceable reservations or exact entry-time watermarks.

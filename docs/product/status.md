@@ -12,6 +12,10 @@ dependencies and named inputs determine readiness. Starts freeze instructions, s
 capability generation and authority; later edits preserve those facts. Failed work remains failed,
 and a stop request remains distinct from proof that execution stopped.
 
+Each accepted supplied input now has its own stored value. If an edit replaces the same
+name twice, future starts see the last value. Both bindings remain in history and count
+toward storage. Clients still read the current value and each start's captured inputs.
+
 An operator can generate a first daemon configuration from a reviewed endpoint profile. The CLI
 can start one task from instructions and optional UTF-8 text using a sole or explicitly selected
 executor. Fresh clients can discover its state and read the result. Both the CLI and the browser
@@ -94,11 +98,12 @@ advanced index. These gaps do not authorize the former sprint's remaining featur
 
 The store is a development cutover. Earlier graph, revision, proposal, controller, structured-child,
 prompt-sequence, workflow-publication and evaluated-learning product paths are retired, with no
-migration or compatibility reader in the current executable. Only offline inspection reads task documents 3 and 4.
+migration or compatibility reader in the current executable. Only offline inspection reads task documents 3–5.
 A version 3 question without an identified owner becomes an explicit pause. The current daemon opens
 fresh development stores only. Offline staging preserves the source and guards its copy.
-The offline projection holds existing and late planner proposals for individual review.
-Task conversion and activation are unfinished. The expanded Controller preset changes its grant digest. Old frozen grants
+The offline projection holds existing and late proposals from legacy planners for individual review.
+It preserves the input values visible at conversion. Older replacements are unavailable.
+Resumable conversion and activation are unfinished. The expanded Controller preset changes its grant digest. Old frozen grants
 can refuse later entry. Follow the
 [upgrade guidance](../operations/daemon.md) and retain matching binaries/configurations for old work.
 Generic managed lifecycle operations lack an enforced total deadline and refuse bounded task/peer

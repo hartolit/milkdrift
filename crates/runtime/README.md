@@ -25,7 +25,10 @@ claims proven safe to release. The start keeps its request and invocation identi
 execution allowance. Bounded rotating selection lets unrelated work progress past busy tasks.
 A refusal that cannot establish exclusive non-entry remains uncertain and retains its claims.
 
-Supplying input never answers a human wait. Resume names the accepted pause generation.
+Supplying input never answers a human wait. An edit can bind the same name more than once.
+Runtime sends every binding in order to storage, including equal replacements. Future tasks
+use the last binding. A deferred start still uses its own frozen bytes after restart.
+Resume names the accepted pause generation.
 Continue checks a separate policy or model hold. Singleton controls tolerate intervening
 progress but still refuse a superseded decision.
 Exact replay returns the original receipt before considering today's question. Authoring edits keep

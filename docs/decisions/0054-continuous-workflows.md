@@ -323,6 +323,19 @@ and eligible content. Earlier browser drafts have no migration. Require delibera
 
 ## Inputs and reusable work
 
+Record every supplied value in the same commit as its request. An edit that binds a name
+twice must retain the first binding even though no start can observe it between changes.
+Use the workflow generation and the ordinal among bindings to distinguish them. Creation
+uses name order because its inputs form a map. The latest address per name suffices for
+future starts. Earlier values remain charged and available for integrity checks without
+reconstructing them on every edit. A frozen start keeps the bytes it actually selected.
+
+The [input row cutover](../reference/versions.md) also accepts the preceding addressed
+store on a guarded offline copy. Mark its current values as observed at conversion. Even
+when a receipt contains similar text, it cannot establish a missing sequence of replacements.
+Refuse conversion when the observed map cannot fit the destination's name or content bounds.
+Preserve the old generation for use with its original owner.
+
 Keep one generic task. Instructions can be written before their inputs exist. A named input
 can select supplied text, a captured file, an exact published output, a declared future output
 or a settled outcome. A required missing value waits. Empty text and explicit absence differ.

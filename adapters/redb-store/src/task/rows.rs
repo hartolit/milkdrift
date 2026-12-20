@@ -60,7 +60,7 @@ pub(super) fn get(
         .transpose()
 }
 
-fn guard(
+pub(super) fn guard(
     read: &redb::ReadTransaction,
     workflow: &WorkflowId,
     generation: u64,

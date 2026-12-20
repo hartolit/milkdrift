@@ -47,6 +47,7 @@ fn task_windows_do_not_decode_unselected_history_or_feed_partial_state_to_execut
         .ok_or("metadata absent")?
         .insert("generation".into(), serde_json::json!(snapshot.generation));
     store.commit_workflow(WorkflowCommit {
+        input_bindings: Vec::new(),
         task_rows: BTreeMap::from([(last.clone(), serde_json::json!({"id":last}))]),
         expected_generation: Some(expected),
         snapshot,
@@ -100,6 +101,7 @@ fn discovery_fields_cannot_contradict_the_authoritative_workflow_document() -> T
             _ => unreachable!(),
         }
         store.commit_workflow(WorkflowCommit {
+            input_bindings: Vec::new(),
             task_rows: Default::default(),
             expected_generation: Some(expected),
             snapshot,
