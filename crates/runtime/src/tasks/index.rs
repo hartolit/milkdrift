@@ -1,7 +1,7 @@
 //! Scheduling reads the live identities and their unsatisfied predicates. Execution
 //! still checks each selected row and its producers before freezing a start.
-//! Only admission can edit definitions, adopt corrections or add work. Those
-//! transitions rebuild the index from the complete graph.
+//! New tasks can extend an accepted graph using their direct producers.
+//! Edits of existing definitions and corrective lineages rebuild the index.
 #![deny(clippy::arithmetic_side_effects)]
 
 mod obligations;

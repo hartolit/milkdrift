@@ -13,6 +13,7 @@ use milkdrift_workspace::RunId;
 use super::{TaskRecord, TaskRuntime, TaskState, WorkflowRecord, WorkflowState};
 use crate::RuntimeError;
 
+mod additions;
 mod rebind;
 
 pub(super) const MAX_PREVIOUS_DEFINITIONS: usize = 128;
@@ -172,7 +173,7 @@ impl TaskRuntime {
                 .get(&task.alias)
                 .ok_or_else(|| invalid("task alias missing"))?
                 .clone();
-            let definition = remap_definition(task.definition, &aliases);
+            let definition = remap_definition(task.definition, &aliases)?;
             tasks.insert(
                 id.clone(),
                 TaskRecord {
@@ -335,9 +336,9 @@ impl TaskRuntime {
                 task_rows: BTreeMap::new(),
             })?);
         }
-        // These commands leave definitions, dependencies, inputs and limits
-        // intact. They need the named source, if any, plus every open clock.
-        // Do not widen this to model changes or edits that alter the graph.
+        // Single controls need the named source, if any, plus every open
+        // clock. New tasks can also use earlier producers as long as no
+        // existing definition or corrective lineage changes.
         let mut record = match (model_source, batch.changes.as_slice()) {
             (
                 None,
@@ -351,7 +352,12 @@ impl TaskRuntime {
             (None, [TaskChange::Stop { task } | TaskChange::DismissAdmission { task }]) => {
                 self.control_workflow(workflow, Some(task))?
             }
-            _ => self.require_workflow(workflow)?,
+            (source, changes) => match additions::predecessors(changes) {
+                Some(previous) => {
+                    self.addition_workflow(workflow, source.map(|(task, _)| task), &previous)?
+                }
+                None => self.require_workflow(workflow)?,
+            },
         };
         if let Some((source, repair)) = model_source {
             super::model_actions::check_admission(&record, source, &batch, repair)?;
@@ -396,7 +402,7 @@ impl TaskRuntime {
                 && (aliases
                     .insert(alias.clone(), self.unused_task_id(&record, &aliases)?)
                     .is_some()
-                    || record.tasks.contains_key(alias))
+                    || self.task_exists(&record, alias)?)
             {
                 return Err(invalid(
                     "new aliases must be unique and cannot name existing tasks",
@@ -450,7 +456,7 @@ impl TaskRuntime {
                             legacy_planner: false,
                             id,
                             version: 1,
-                            definition: remap_definition(definition, &aliases),
+                            definition: remap_definition(definition, &aliases)?,
                             previous_definitions: Vec::new(),
                             removed: false,
                             state: TaskState::Queued,
@@ -479,7 +485,7 @@ impl TaskRuntime {
                         ));
                     }
                     value.previous_definitions.push(value.definition.clone());
-                    value.definition = remap_definition(definition, &aliases);
+                    value.definition = remap_definition(definition, &aliases)?;
                     value.version = value
                         .version
                         .checked_add(1)
@@ -559,6 +565,8 @@ impl TaskRuntime {
         }
         if record.tasks.baseline.is_none() {
             validate_graph(&record).map_err(invalid)?;
+        } else if !aliases.is_empty() {
+            additions::validate(&record, &aliases)?;
         }
         if let Some((source, repair)) = model_source {
             super::model_actions::accept_admission(&mut record, source, key, &aliases, repair)?;
@@ -597,7 +605,7 @@ impl TaskRuntime {
     ) -> Result<TaskId, RuntimeError> {
         for _ in 0..=4096 {
             let id = TaskId::new(self.ids.next("task")?).map_err(invalid)?;
-            if !record.tasks.contains_key(&id) && !aliases.values().any(|value| value == &id) {
+            if !aliases.values().any(|value| value == &id) && !self.task_exists(record, &id)? {
                 return Ok(id);
             }
         }
@@ -872,23 +880,34 @@ fn definitions(tasks: &BTreeMap<TaskId, TaskRecord>) -> BTreeMap<TaskId, TaskDef
 fn remap_definition(
     mut definition: TaskDefinition,
     aliases: &BTreeMap<TaskId, TaskId>,
-) -> TaskDefinition {
+) -> Result<TaskDefinition, RuntimeError> {
+    // A reference names an alias in this command or an earlier task. A
+    // missing predecessor cannot become valid by guessing the next ID.
+    let resolve = |id: &TaskId| {
+        if let Some(task) = aliases.get(id) {
+            return Ok(task.clone());
+        }
+        if aliases.values().any(|allocated| allocated == id) {
+            return Err(invalid("new task references must use their declared alias"));
+        }
+        Ok(id.clone())
+    };
     definition.dependencies = definition
         .dependencies
         .iter()
-        .map(|id| aliases.get(id).unwrap_or(id).clone())
-        .collect::<BTreeSet<_>>();
+        .map(resolve)
+        .collect::<Result<_, _>>()?;
     for binding in definition.inputs.values_mut() {
         if let TaskInputBinding::TaskOutput { task, .. }
         | TaskInputBinding::SettledOutcome { task } = binding
         {
-            *task = aliases.get(task).unwrap_or(task).clone();
+            *task = resolve(task)?;
         }
     }
     if let Some(task) = &mut definition.corrective_of {
-        *task = aliases.get(task).unwrap_or(task).clone();
+        *task = resolve(task)?;
     }
-    definition
+    Ok(definition)
 }
 
 pub(super) fn revision_identity(

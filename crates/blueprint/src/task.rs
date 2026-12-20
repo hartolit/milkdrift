@@ -675,6 +675,42 @@ pub fn validate_task_set<'a>(
     limits: &WorkflowLimits,
     published_output: impl Fn(&TaskId, &str) -> Option<&'a milkdrift_capability::ArtifactReference>,
 ) -> Result<(), TaskDefinitionError> {
+    validate_graph(tasks, limits, |_| None, published_output)
+}
+
+/// Checks new tasks whose dependencies may include previously accepted producers.
+///
+/// The runtime must allocate fresh identities and check cumulative capacity. At one
+/// generation of the unchanged, validated graph, supply the definitions of earlier
+/// direct producers through `existing`, excluding removed tasks. Resolve each named
+/// output through `published_output` from that producer's retained result.
+/// Earlier tasks cannot refer to fresh identities, so their ancestors need no traversal.
+/// Use [`validate_task_set`] for edits to earlier tasks or corrections of earlier work.
+///
+/// # Errors
+/// Refuses identities found in `existing`, invalid definitions or limits, missing
+/// dependencies or outputs, correction origins outside the additions, and cycles.
+pub fn validate_task_additions<'a>(
+    tasks: &BTreeMap<TaskId, TaskDefinition>,
+    limits: &WorkflowLimits,
+    existing: impl Fn(&TaskId) -> Option<&'a TaskDefinition>,
+    published_output: impl Fn(&TaskId, &str) -> Option<&'a milkdrift_capability::ArtifactReference>,
+) -> Result<(), TaskDefinitionError> {
+    validate_graph(tasks, limits, existing, |id, output| {
+        if tasks.contains_key(id) {
+            None
+        } else {
+            published_output(id, output)
+        }
+    })
+}
+
+fn validate_graph<'a>(
+    tasks: &BTreeMap<TaskId, TaskDefinition>,
+    limits: &WorkflowLimits,
+    existing: impl Fn(&TaskId) -> Option<&'a TaskDefinition>,
+    published_output: impl Fn(&TaskId, &str) -> Option<&'a milkdrift_capability::ArtifactReference>,
+) -> Result<(), TaskDefinitionError> {
     limits.validate()?;
     if tasks.len()
         > usize::try_from(limits.tasks).map_err(|e| TaskDefinitionError(e.to_string()))?
@@ -685,15 +721,21 @@ pub fn validate_task_set<'a>(
     }
     let mut remaining = BTreeMap::new();
     for (id, definition) in tasks {
+        if existing(id).is_some() {
+            return Err(TaskDefinitionError(format!("task {id} already exists")));
+        }
         definition.validate()?;
-        if definition
-            .dependencies
-            .iter()
-            .any(|dependency| dependency == id || !tasks.contains_key(dependency))
-        {
-            return Err(TaskDefinitionError(format!(
-                "task {id} has a missing or self dependency"
-            )));
+        let mut waits_for = BTreeSet::new();
+        for dependency in &definition.dependencies {
+            let local = tasks.contains_key(dependency);
+            if dependency == id || (!local && existing(dependency).is_none()) {
+                return Err(TaskDefinitionError(format!(
+                    "task {id} has a missing or self dependency"
+                )));
+            }
+            if local {
+                waits_for.insert(dependency.clone());
+            }
         }
         if let Some(corrected) = &definition.corrective_of {
             if corrected == id || !tasks.contains_key(corrected) {
@@ -713,6 +755,7 @@ pub fn validate_task_set<'a>(
                     .get(current)
                     .and_then(|task| task.corrective_of.as_ref());
             }
+            waits_for.insert(corrected.clone());
         }
         for binding in definition.inputs.values() {
             if let TaskInputBinding::TaskOutput {
@@ -723,6 +766,7 @@ pub fn validate_task_set<'a>(
             {
                 let declaration = tasks
                     .get(producer)
+                    .or_else(|| existing(producer))
                     .and_then(|task| task.outputs.get(output));
                 let retained = published_output(producer, output);
                 if declaration.is_none() && retained.is_none() {
@@ -746,10 +790,6 @@ pub fn validate_task_set<'a>(
                     .validate_reference(reference)?;
                 }
             }
-        }
-        let mut waits_for = definition.dependencies.clone();
-        if let Some(corrected) = &definition.corrective_of {
-            waits_for.insert(corrected.clone());
         }
         remaining.insert(id.clone(), waits_for);
     }

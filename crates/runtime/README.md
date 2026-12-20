@@ -53,14 +53,20 @@ attempts so every clock advances together. The work index carries forward
 obligations outside that selection. A point read alone cannot supply a
 workflow to a writer.
 
+When a command only adds work, runtime checks new aliases and allocated identities
+against earlier tasks, including withdrawn ones. The graph check reads direct
+producers and the proposing model task, if any. New identities cannot already
+be ancestors of earlier tasks. A batch that extends an existing corrective
+lineage still needs the earlier failure account and a complete graph check.
+
 Supplying input never answers a human wait. An edit can bind the same name more than once.
 Runtime sends every binding in order to storage, including equal replacements. Future tasks
 use the last binding. A deferred start still uses its own frozen bytes after restart.
 An ordinary replacement batch can reuse the accepted task checks when each final
 value fits the previous escaped byte count for that name. Runtime reads the current
 metadata and input values at one generation and keeps the accepted reservations,
-start proofs and activity. A new name, growth in any one name, a model decision
-or a mixed batch requires the complete task set. So does the first replacement
+start proofs and activity. A new name, growth in any one name, a model-authored
+input change or a mixed batch requires the complete task set. So does the first replacement
 when the only known inputs came from offline conversion. A historical pause may
 still need a separate policy hold.
 Resume names the accepted pause generation.

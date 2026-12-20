@@ -25,19 +25,22 @@ struct Lineage {
 // A producer or planner context row that was settled at selection time is
 // already represented in every total. Its adopted correction can be outside
 // this read, so even recomputing its obligation from this page would be wrong.
+// An addition introduces only queued work. A task settling during a transition
+// was live in the original index.
 fn contributions(record: &WorkflowRecord) -> impl Iterator<Item = &TaskRecord> {
     record.tasks.values().filter(|task| {
         record
             .tasks
             .baseline
             .as_ref()
-            .is_none_or(|prior| prior.index.live.contains_key(&task.id))
+            .is_none_or(|prior| !task.state.is_settled() || prior.index.live.contains_key(&task.id))
     })
 }
 
 fn root(record: &WorkflowRecord, id: &TaskId) -> Result<TaskId, RuntimeError> {
-    if let Some(prior) = record.tasks.baseline.as_deref() {
-        let task = prior.index.live.get(id).ok_or_else(inconsistent)?;
+    if let Some(prior) = record.tasks.baseline.as_deref()
+        && let Some(task) = prior.index.live.get(id)
+    {
         return Ok(task.root.as_ref().unwrap_or(id).clone());
     }
     policy::lineage_root(record, id)

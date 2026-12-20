@@ -1,7 +1,7 @@
-//! A single human control needs open attempts and, when specified, its subject.
+//! Controls and model additions need open attempts and their direct subjects.
 //! The full reader independently checks the projection after these edits.
 use super::{
-    RevocableAuthority, TestResult, context,
+    RedbStore, RevocableAuthority, TestResult, context,
     model_actions::ModelExecutor,
     read_faults::{ReadFaults, fixture},
     request, task_store,
@@ -337,12 +337,17 @@ fn controls_keep_both_unresolved_clocks_and_read_each_subject_once() -> TestResu
     controls(true)
 }
 
-#[test]
-fn dismissal_reads_only_the_model_source_and_the_other_open_attempt() -> TestResult {
-    let root = tempfile::tempdir()?;
+type ModelFixture = (
+    Arc<TaskRuntime>,
+    TaskControlService,
+    Arc<RedbStore>,
+    Arc<ReadFaults>,
+);
+
+fn model_fixture(root: &std::path::Path) -> TestResult<ModelFixture> {
     let clock = Arc::new(ManualClock::new(1_000));
     let authority = Arc::new(RevocableAuthority(AtomicBool::new(false)));
-    let store = task_store(root.path(), &clock)?;
+    let store = task_store(root, &clock)?;
     let faults = Arc::new(ReadFaults::new(store.clone()));
     let descriptor = CapabilityDescriptorDocument::from_json(include_bytes!(
         "../../../capability/tests/fixtures/descriptor-v1.json"
@@ -354,9 +359,16 @@ fn dismissal_reads_only_the_model_source_and_the_other_open_attempt() -> TestRes
         ))),
         authority.clone(),
         clock.clone(),
-        Arc::new(SequentialIdGenerator::new("dismissal", 1)?),
+        Arc::new(SequentialIdGenerator::new("model-controls", 1)?),
     ));
     let control = TaskControlService::new(runtime.clone(), authority, clock, store.clone());
+    Ok((runtime, control, store, faults))
+}
+
+#[test]
+fn dismissal_reads_only_the_model_source_and_the_other_open_attempt() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let (runtime, control, store, faults) = model_fixture(root.path())?;
     let actor = context()?;
     let mut create = submission(2)?;
     for planner in create
@@ -424,5 +436,101 @@ fn dismissal_reads_only_the_model_source_and_the_other_open_attempt() -> TestRes
         store.as_ref(),
         store.workflow(&id)?.ok_or("missing snapshot")?,
     )?;
+    Ok(())
+}
+
+#[test]
+fn automatic_addition_reads_the_planner_predecessor_and_open_attempt_once() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let (runtime, control, store, faults) = model_fixture(root.path())?;
+    let actor = context()?;
+    let mut create = submission(2)?;
+    let mut child = create
+        .tasks
+        .last()
+        .ok_or("missing producer")?
+        .definition
+        .clone();
+    let mut planner = child.clone();
+    planner.actions = Some(TaskActionPolicy {
+        automatic_repair: false,
+    });
+    planner.dependencies = create
+        .tasks
+        .iter()
+        .filter(|task| task.definition.inputs.is_empty())
+        .map(|task| task.alias.clone())
+        .collect();
+    for alias in ["planner-a", "planner-b"] {
+        create.tasks.push(NewTask {
+            alias: TaskId::new(alias)?,
+            definition: planner.clone(),
+        });
+    }
+    let id = control.create(&actor, "initial", create)?.workflow;
+    let producers = runtime.tick(2)?;
+    let [first, _] = producers.as_slice() else {
+        return Err("expected two producers".into());
+    };
+    let prior = TaskId::new(first.node().as_str())?;
+    for start in producers {
+        runtime.execute(start)?;
+    }
+    let starts = runtime.tick(2)?;
+    let [open, last] = starts.as_slice() else {
+        return Err("expected two planners".into());
+    };
+    let other = TaskId::new(open.node().as_str())?;
+    let source = TaskId::new(last.node().as_str())?;
+    runtime.execute(last.clone())?;
+    let pending = runtime
+        .next_model_response(&id, None)?
+        .ok_or("missing response")?;
+    assert_eq!(pending.task.id, source);
+    assert_eq!(pending.admission.status, ModelAdmissionStatus::Pending);
+
+    // The source is also a dependency. Its second producer is only an ancestor.
+    child.dependencies.extend([prior.clone(), source.clone()]);
+    let alias = TaskId::new("child")?;
+    let edit = batch(
+        pending.admission.expected_generation,
+        TaskChange::Add {
+            alias: alias.clone(),
+            definition: child.clone(),
+        },
+    );
+    faults.take_reads()?;
+    let receipt =
+        runtime.admit_model_batch(actor.actor().as_str(), &id, &source, edit.clone(), false)?;
+    assert_eq!(
+        faults.take_reads()?,
+        BTreeMap::from([(prior, 1), (source.clone(), 1), (other, 1)])
+    );
+    assert!(runtime.next_model_response(&id, None)?.is_none());
+    assert!(faults.take_reads()?.is_empty());
+    let after = runtime.workflow(&id)?.ok_or("missing workflow")?;
+    let accepted = after.admissions.get(&source).ok_or("missing admission")?;
+    assert_eq!(accepted.status, ModelAdmissionStatus::Accepted);
+    assert_eq!(after.admitted_model_batches, 1);
+    let assigned = accepted.aliases.get(&alias).ok_or("missing child alias")?;
+    assert_eq!(
+        after.tasks.get(assigned).ok_or("missing child")?.definition,
+        child
+    );
+    let usage = store.workflow_storage_usage()?;
+    drop((runtime, control, store, faults));
+
+    let (runtime, _control, store, faults) = model_fixture(root.path())?;
+    assert_eq!(
+        runtime.admit_model_batch(actor.actor().as_str(), &id, &source, edit, false)?,
+        receipt
+    );
+    assert!(faults.take_reads()?.is_empty());
+    assert_eq!(store.workflow_storage_usage()?, usage);
+    WorkflowRecord::verify_import(
+        store.as_ref(),
+        store.workflow(&id)?.ok_or("missing snapshot")?,
+    )?;
+    assert_eq!(runtime.workflow(&id)?, Some(after));
     Ok(())
 }

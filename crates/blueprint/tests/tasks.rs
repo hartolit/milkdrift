@@ -1,6 +1,7 @@
 //! Ordinary task definitions reject ambiguous references before durable admission.
 use milkdrift_blueprint::{
-    TaskDefinition, TaskId, TaskInputBinding, TaskInputValue, WorkflowLimits, validate_task_set,
+    TaskDefinition, TaskId, TaskInputBinding, TaskInputValue, WorkflowLimits,
+    validate_task_additions, validate_task_set,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -191,11 +192,7 @@ fn captured_bytes_have_verified_identity_and_output_contracts_have_finite_bounds
     Ok(())
 }
 
-#[test]
-fn retained_named_outputs_require_complete_bounded_evidence_and_keep_cycles_invalid() -> TestResult
-{
-    let producer = TaskId::new("producer")?;
-    let consumer = TaskId::new("consumer")?;
+fn report_consumer(producer: &TaskId) -> Result<TaskDefinition, Box<dyn std::error::Error>> {
     let mut definition = task()?;
     definition.dependencies.insert(producer.clone());
     definition.inputs.insert(
@@ -206,8 +203,76 @@ fn retained_named_outputs_require_complete_bounded_evidence_and_keep_cycles_inva
             optional: false,
         },
     );
-    let mut definitions =
-        BTreeMap::from([(producer.clone(), task()?), (consumer.clone(), definition)]);
+    Ok(definition)
+}
+
+#[test]
+fn additions_require_only_the_direct_producer_from_the_accepted_graph() -> TestResult {
+    let producer = TaskId::new("producer")?;
+    let mut earlier = task()?;
+    earlier.dependencies.insert(TaskId::new("ancestor")?);
+    earlier.outputs.insert(
+        "report".into(),
+        milkdrift_blueprint::TaskOutputDeclaration {
+            required: true,
+            media_type: None,
+            max_bytes: 4096,
+        },
+    );
+    let consumer = TaskId::new("consumer")?;
+    let mut correction = task()?;
+    correction.corrective_of = Some(consumer.clone());
+    let mut additions = BTreeMap::from([
+        (consumer, report_consumer(&producer)?),
+        (TaskId::new("correction")?, correction),
+    ]);
+    let limits = WorkflowLimits::default();
+    let existing = |id: &TaskId| (id == &producer).then_some(&earlier);
+    validate_task_additions(&additions, &limits, existing, |_, _| None)?;
+    assert!(validate_task_set(&additions, &limits, |_, _| None).is_err());
+    let mut collision = earlier.clone();
+    collision.dependencies.clear();
+    additions.insert(producer.clone(), collision);
+    validate_task_set(&additions, &limits, |_, _| None)?;
+    assert!(validate_task_additions(&additions, &limits, existing, |_, _| None).is_err());
+    Ok(())
+}
+
+#[test]
+fn additions_keep_correction_origins_local_and_check_cycles_with_prior_dependencies() -> TestResult
+{
+    let producer = TaskId::new("producer")?;
+    let earlier = task()?;
+    let existing = |id: &TaskId| (id == &producer).then_some(&earlier);
+    let limits = WorkflowLimits::default();
+    let a = TaskId::new("a")?;
+    let b = TaskId::new("b")?;
+    let mut first = task()?;
+    first.dependencies.insert(producer.clone());
+    first.dependencies.insert(b.clone());
+    let mut additions = BTreeMap::from([(a.clone(), first), (b.clone(), task()?)]);
+    validate_task_additions(&additions, &limits, existing, |_, _| None)?;
+    assert!(validate_task_additions(&additions, &limits, |_| None, |_, _| None).is_err());
+    for origin in [&producer, &a, &b] {
+        additions.get_mut(&b).ok_or("task absent")?.corrective_of = Some(origin.clone());
+        assert!(validate_task_additions(&additions, &limits, existing, |_, _| None).is_err());
+    }
+    let second = additions.get_mut(&b).ok_or("task absent")?;
+    second.corrective_of = None;
+    second.dependencies.insert(a);
+    assert!(validate_task_additions(&additions, &limits, existing, |_, _| None).is_err());
+    Ok(())
+}
+
+#[test]
+fn retained_named_outputs_require_complete_bounded_evidence_and_keep_cycles_invalid() -> TestResult
+{
+    let producer = TaskId::new("producer")?;
+    let consumer = TaskId::new("consumer")?;
+    let additions = BTreeMap::from([(consumer.clone(), report_consumer(&producer)?)]);
+    let mut definitions = additions.clone();
+    definitions.insert(producer.clone(), task()?);
+    let limits = WorkflowLimits::default();
     for (media, size, accepted) in [
         (Some("text/plain"), Some(2_097_152), true),
         (Some("text/plain"), Some(2_097_153), false),
@@ -220,16 +285,25 @@ fn retained_named_outputs_require_complete_bounded_evidence_and_keep_cycles_inva
             media.map(str::to_owned),
             size,
         )?;
-        let result = validate_task_set(&definitions, &WorkflowLimits::default(), |id, output| {
+        let publication = |id: &TaskId, output: &str| {
             (id == &producer && output == "report").then_some(&reference)
-        });
-        assert_eq!(result.is_ok(), accepted);
-        assert!(
-            validate_task_set(&definitions, &WorkflowLimits::default(), |id, output| {
-                (id == &producer && output == "different-name").then_some(&reference)
-            })
-            .is_err()
+        };
+        let existing = |id: &TaskId| definitions.get(id).filter(|_| id == &producer);
+        assert_eq!(
+            validate_task_set(&definitions, &limits, publication).is_ok(),
+            accepted
         );
+        assert_eq!(
+            validate_task_additions(&additions, &limits, existing, publication).is_ok(),
+            accepted
+        );
+        let unrelated = |id: &TaskId, output: &str| {
+            (id == &producer && output == "different-name").then_some(&reference)
+        };
+        assert!(validate_task_set(&definitions, &limits, unrelated).is_err());
+        assert!(validate_task_additions(&additions, &limits, existing, unrelated).is_err());
+        assert!(validate_task_additions(&additions, &limits, |_| None, publication).is_err());
+        assert!(validate_task_additions(&definitions, &limits, |_| None, publication).is_err());
     }
     definitions
         .get_mut(&producer)
@@ -242,11 +316,6 @@ fn retained_named_outputs_require_complete_bounded_evidence_and_keep_cycles_inva
         Some("text/plain".into()),
         Some(8),
     )?;
-    assert!(
-        validate_task_set(&definitions, &WorkflowLimits::default(), |_, _| Some(
-            &reference
-        ))
-        .is_err()
-    );
+    assert!(validate_task_set(&definitions, &limits, |_, _| Some(&reference)).is_err());
     Ok(())
 }

@@ -31,7 +31,11 @@ clients never write those records directly.
 `MAX_TASK_OUTPUT_BYTES` and `TaskOutputDeclaration::validate_reference` expose the shared finite
 output contract to runtime and daemon projections. `validate_task_set` takes a retained-output
 resolver supplied by runtime so an actual historical publication can satisfy a future connection;
-the browser cannot supply publication evidence. Runtime and control's `replay_exact` methods recover
+the browser cannot supply publication evidence. For an append, `validate_task_additions`
+also takes a resolver for earlier, nonremoved dependencies. Runtime checks that the
+new identities are fresh at the same generation and enforces the cumulative limit.
+Revising an existing task or extending a prior correction still needs the entire graph.
+Runtime and control's `replay_exact` methods recover
 the same canonical actor-scoped receipt before resolving today's authoring choices. Control checks
 current receipt-read authority; an absent receipt still follows ordinary mutation admission.
 Runtime's `replay_edit` gives native control callers the same receipt preflight for a typed batch,

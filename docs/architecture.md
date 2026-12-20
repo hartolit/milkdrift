@@ -231,6 +231,10 @@ commands cannot change the dependency graph. Scheduling reads the selected
 tasks and their direct sources.
 It resolves the actual inputs before freezing a new start. A planner also
 receives the first 32 tasks in identity order for its authoring context.
+An append can validate just the new tasks and their direct producers.
+Fresh identities cannot be predecessors of earlier tasks. Only new tasks
+can form a cycle in this batch. Extending an older corrective lineage needs
+the earlier failures too, so it still uses the complete graph.
 The runtime compares the index against the tasks on a complete read.
 
 Settlement and executor cleanup can fail independently. Storage records a pending

@@ -81,7 +81,10 @@ Control checks just the referenced producers and correction inputs before an edi
 Selecting a proposal reads the workflow metadata and candidate sources. Ordinary
 input replacements can skip the task rows when each final value fits its previous
 escaped byte count and the workflow has a current input acceptance. New names,
-larger values, graph changes and mixed batches still require the complete task set.
+larger values, changes to existing definitions and mixed batches still require the
+complete task set. When a batch only adds tasks, runtime checks their direct producers,
+any proposing model, open starts, supplied inputs and identity collisions. Correcting a
+task from an earlier batch still needs its full lineage and the complete graph.
 Issuing a pause, resume, continuation or finish request on its own reads the
 open attempts. An individual stop or dismissal also checks the named task.
 Worker preparation checks, return and failed-worker reconciliation read the

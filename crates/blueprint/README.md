@@ -18,8 +18,13 @@ refusal that asks the caller to shorten or split the task.
 If a task uses a supplied name twice, both slots count toward its limit.
 
 `WorkflowCreate` accepts client-local task aliases. Runtime allocates durable identities and returns
-the complete alias mapping in the accepted receipt. `TaskBatch` changes future work under the exact
-workflow generation. Revisions and removal require the observed task version; started definitions
+the complete alias mapping in the accepted receipt. Within the batch, refer to new tasks by
+their declared aliases. A predicted identity cannot stand in for one. `validate_task_additions`
+checks new tasks together with their direct producers from the accepted graph. Runtime supplies
+those producers and their retained outputs at one generation. A correction that names an
+earlier task still needs the complete graph.
+
+`TaskBatch` changes future work under the exact workflow generation. Revisions and removal require the observed task version; started definitions
 remain immutable. A correction names the task it addresses, and adoption separately identifies any
 unstarted consumer bindings to redirect. Original results remain evidence.
 

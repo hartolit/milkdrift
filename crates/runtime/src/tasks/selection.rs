@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 enum Selection<'a> {
     Attempt(&'a TaskId),
     Control(Option<&'a TaskId>),
+    Addition(Option<&'a TaskId>, &'a BTreeSet<&'a TaskId>),
     Schedule { round: usize, maximum: usize },
 }
 
@@ -30,6 +31,16 @@ impl TaskRuntime {
         task: Option<&TaskId>,
     ) -> Result<WorkflowRecord, RuntimeError> {
         self.transition(id, Selection::Control(task))
+            .map(|(record, _)| record)
+    }
+
+    pub(super) fn addition_workflow(
+        &self,
+        id: &WorkflowId,
+        source: Option<&TaskId>,
+        previous: &BTreeSet<&TaskId>,
+    ) -> Result<WorkflowRecord, RuntimeError> {
+        self.transition(id, Selection::Addition(source, previous))
             .map(|(record, _)| record)
     }
 
@@ -62,17 +73,11 @@ impl TaskRuntime {
                     self.select_one(&snapshot, &mut rows, task)?;
                     Vec::new()
                 }
-                Selection::Control(task) => {
+                Selection::Control(task) | Selection::Addition(task, _) => {
                     // A client can name an absent task. Keep the ordinary
                     // command's generation and existence checks in order.
                     if let Some(task) = task {
-                        let (selected, _) = self.select_tasks(
-                            &snapshot.workflow,
-                            snapshot.generation,
-                            snapshot.activity.task_count,
-                            TaskSelection::One(task),
-                        )?;
-                        rows = selected;
+                        self.select_if_present(&snapshot, &mut rows, task)?;
                     }
                     Vec::new()
                 }
@@ -88,6 +93,11 @@ impl TaskRuntime {
             for task in index.open().chain(&candidates) {
                 self.select_one(&snapshot, &mut rows, task)?;
             }
+            if let Selection::Addition(_, previous) = selection {
+                for &id in previous {
+                    self.select_if_present(&snapshot, &mut rows, id)?;
+                }
+            }
             if !candidates.is_empty() {
                 self.select_sources(&snapshot, &mut rows, &candidates)?;
             }
@@ -95,10 +105,11 @@ impl TaskRuntime {
             record.tasks = rows;
             // An attempt keeps captured bytes. Reading replacements cannot
             // help us account its clock or accept the next observation.
-            if record
-                .tasks
-                .values()
-                .any(|task| task.state == TaskState::Queued && task.frozen.is_none())
+            if matches!(selection, Selection::Addition(..))
+                || record
+                    .tasks
+                    .values()
+                    .any(|task| task.state == TaskState::Queued && task.frozen.is_none())
             {
                 record.read_inputs(self.store.as_ref(), &snapshot)?;
             }
@@ -117,6 +128,21 @@ impl TaskRuntime {
         rows: &mut WorkflowTasks,
         id: &TaskId,
     ) -> Result<(), RuntimeError> {
+        self.select_if_present(snapshot, rows, id)?;
+        if !rows.contains_key(id) {
+            return Err(RuntimeError::InvalidHistory(
+                "selected task is missing at the guarded generation".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn select_if_present(
+        &self,
+        snapshot: &WorkflowSnapshot,
+        rows: &mut WorkflowTasks,
+        id: &TaskId,
+    ) -> Result<(), RuntimeError> {
         if rows.contains_key(id) {
             return Ok(());
         }
@@ -127,11 +153,6 @@ impl TaskRuntime {
             count,
             TaskSelection::One(id),
         )?;
-        if !one.contains_key(id) {
-            return Err(RuntimeError::InvalidHistory(
-                "selected task is missing at the guarded generation".into(),
-            ));
-        }
         rows.include(one, count)
     }
 

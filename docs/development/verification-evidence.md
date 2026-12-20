@@ -625,6 +625,31 @@ cases and both ordinary two-daemon cases. The manual longevity case stayed
 outside this run. The connected CLI, six Chromium cases for follow-up,
 pause, recovery and reconnect, and 30 repository contracts passed.
 
+### Adding work to an accepted graph
+
+The Windows runtime probes counted returned task rows before and after a
+direct producer settled. Adding a consumer read the producer without its
+ancestor. For a named output, control also read the producer to check access.
+An automatic addition read the planner, another direct producer and one
+open attempt. The planner also supplied a dependency and appeared just once.
+The complete reader checked the saved projection after restart.
+
+Three initial probes failed when an append read unrelated tasks. Another
+probe let a missing predecessor match the next identity from a deterministic
+allocator. Requiring the alias fixed the accidental connection. Tests refused
+withdrawn producers, cycles and oversized rendered inputs. A restarted
+allocator skipped identifiers belonging to both settled and removed tasks.
+Adding required work reopened completion. Final results satisfied it again.
+
+The blueprint, runtime, control and host suites passed 189 cases. The
+daemon control plane passed 47, the repository contracts passed 30 and
+the connected CLI journey completed. Eleven connected Chromium cases covered
+follow-up from a fresh browser, model-authored work, correction, receipt
+recovery, refusal and authoring while paused. The default and all-feature
+inventories in `target/public-api/02-append/` added only the blueprint
+validator. Corrections of earlier work and mixed edits still use a full
+graph read.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.
