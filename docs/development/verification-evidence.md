@@ -1072,6 +1072,38 @@ included. Each source database retained its SHA-256 digest and last
 write time. These checks used scratch destinations. They did not activate
 an existing installation or establish rolling collection.
 
+### Inspecting capacity and waits
+
+On Windows on December 21 the control 3.12 checks included overlapping
+waits across 51 tasks, a paused owner, a separate renewal actor and a
+withdrawn health operation or resource scope. A workflow reader could
+inspect the whole window from one page. Only the operator with both
+health permissions received shared balances. The tests also rejected
+stale pending-release counts and unsafe numeric projections.
+
+In a fresh private Chrome window I tried an empty credential. The form
+identified the missing value and kept the daemon address. After connecting
+to the disposable fixture, opening daemon settings and expanding **Daemon
+capacity** took two actions. One more refreshed the totals and displayed
+confirmation. From the two-task workflow I opened **Workflow**, then
+**Capacity & waits**. One task was live, one had completed and the
+workflow was paused. The shared and workflow samples each showed two
+active rows, one reservation and 3,100,111 active bytes. After restarting
+the fixture daemon the connection recovered with the panel open, the
+pause intact and the same 2 MiB promised output. This was an agent check.
+
+The ten focused packages passed 627 tests and doctests. The daemon
+passed 114 tests, excluding manual peer longevity. Twelve connected
+fixture tests and the live CLI check passed. The review of default
+and all-feature APIs covered the guarded read, storage and runtime
+projections and public client contracts. Formatting, workspace checking,
+focused Clippy, rustdoc, 30 repository contracts and patch checks passed.
+The web type check, lint, production build and 128 unit tests passed.
+A connected test first compared the Windows runner's digit separators
+with Chromium's. It now formats the expected limits in the browser.
+A separate client timed out in discovery during concurrent package
+tests. All 44 Chromium cases passed on the next fresh fixture.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.
