@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 
 enum Selection<'a> {
     Attempt(&'a TaskId),
+    Control(Option<&'a TaskId>),
     Schedule { round: usize, maximum: usize },
 }
 
@@ -20,6 +21,15 @@ impl TaskRuntime {
         task: &TaskId,
     ) -> Result<WorkflowRecord, RuntimeError> {
         self.transition(id, Selection::Attempt(task))
+            .map(|(record, _)| record)
+    }
+
+    pub(super) fn control_workflow(
+        &self,
+        id: &WorkflowId,
+        task: Option<&TaskId>,
+    ) -> Result<WorkflowRecord, RuntimeError> {
+        self.transition(id, Selection::Control(task))
             .map(|(record, _)| record)
     }
 
@@ -50,6 +60,20 @@ impl TaskRuntime {
                     // A concurrent stop may already have settled this task. Its
                     // worker still needs to check the exact proof for cleanup.
                     self.select_one(&snapshot, &mut rows, task)?;
+                    Vec::new()
+                }
+                Selection::Control(task) => {
+                    // A client can name an absent task. Keep the ordinary
+                    // command's generation and existence checks in order.
+                    if let Some(task) = task {
+                        let (selected, _) = self.select_tasks(
+                            &snapshot.workflow,
+                            snapshot.generation,
+                            snapshot.activity.task_count,
+                            TaskSelection::One(task),
+                        )?;
+                        rows = selected;
+                    }
                     Vec::new()
                 }
                 Selection::Schedule { round, maximum }

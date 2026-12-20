@@ -335,7 +335,24 @@ impl TaskRuntime {
                 task_rows: BTreeMap::new(),
             })?);
         }
-        let mut record = self.require_workflow(workflow)?;
+        // These commands leave definitions, dependencies, inputs and limits
+        // intact. They need the named source, if any, plus every open clock.
+        // Do not widen this to model changes or edits that alter the graph.
+        let mut record = match (model_source, batch.changes.as_slice()) {
+            (
+                None,
+                [
+                    TaskChange::Wait { .. }
+                    | TaskChange::Resume { .. }
+                    | TaskChange::Continue
+                    | TaskChange::Finish,
+                ],
+            ) => self.control_workflow(workflow, None)?,
+            (None, [TaskChange::Stop { task } | TaskChange::DismissAdmission { task }]) => {
+                self.control_workflow(workflow, Some(task))?
+            }
+            _ => self.require_workflow(workflow)?,
+        };
         if let Some((source, repair)) = model_source {
             super::model_actions::check_admission(&record, source, &batch, repair)?;
         } else {
@@ -540,7 +557,9 @@ impl TaskRuntime {
                 TaskChange::Finish => record.finish_when_settled = true,
             }
         }
-        validate_graph(&record).map_err(invalid)?;
+        if record.tasks.baseline.is_none() {
+            validate_graph(&record).map_err(invalid)?;
+        }
         if let Some((source, repair)) = model_source {
             super::model_actions::accept_admission(&mut record, source, key, &aliases, repair)?;
         }

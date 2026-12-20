@@ -574,6 +574,23 @@ The daemon and evidence library inventories were unchanged.
 These are software interruption tests on one Windows host. They do not
 establish power-loss behavior, remote quiescence or a physical Linux handover.
 
+### Guarded workflow controls
+
+On Windows the three `durable_runtime` cases in `control_reads` counted
+which rows runtime fetched for single commands. With no open attempts,
+a pause, resume, continuation or finish needed no task rows. With two
+uncertain attempts each command kept both clocks. A stop or dismissal
+also selected its subject, at most once. The next poll charged the elapsed
+time. The tests checked the complete workflow projection after the changes,
+including reservations, frozen starts and a saved model response.
+
+Stale requests, revoked access, an absent task and a conflicting reuse
+of a key failed. Exact retries returned the saved decision. The runtime,
+control and capability host suites passed 171 cases. The daemon control
+plane passed 47, the repository contracts passed 30 and the connected CLI
+journey completed. These checks cover single controls. Changes to the
+graph and mixed edits still use a complete read.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.

@@ -32,6 +32,9 @@ mod task_reads;
 #[path = "read_faults.rs"]
 mod read_faults;
 
+#[path = "control_reads.rs"]
+mod control_reads;
+
 #[path = "work_reads.rs"]
 mod work_reads;
 

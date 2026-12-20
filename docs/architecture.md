@@ -225,7 +225,10 @@ conversion shares those checks and also verifies producers and aggregate spendin
 Runtime indexes open attempts and queued work in the same commit as the task
 rows. A worker changing one attempt reads every open clock at the selected
 generation. This includes uncertainty, so an unrelated settlement cannot
-refund time. Scheduling reads the selected tasks and their direct sources.
+refund time. A single pause, resume, continuation or finish request also
+uses these clocks. Stop and proposal dismissal add the named task. Those
+commands cannot change the dependency graph. Scheduling reads the selected
+tasks and their direct sources.
 It resolves the actual inputs before freezing a new start. A planner also
 receives the first 32 tasks in identity order for its authoring context.
 The runtime compares the index against the tasks on a complete read.

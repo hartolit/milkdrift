@@ -81,7 +81,9 @@ Control checks just the referenced producers and correction inputs before an edi
 Selecting a proposal reads the workflow metadata and candidate sources. Ordinary
 input replacements can skip the task rows when each final value fits its previous
 escaped byte count and the workflow has a current input acceptance. New names,
-larger values and other edits still require the complete task set.
+larger values, graph changes and mixed batches still require the complete task set.
+Issuing a pause, resume, continuation or finish request on its own reads the
+open attempts. An individual stop or dismissal also checks the named task.
 Worker preparation checks, return and failed-worker reconciliation read the
 named task. Scheduling uses the work index and rechecks direct sources. Final
 entry and report writes include the other open clocks. Startup recovery still

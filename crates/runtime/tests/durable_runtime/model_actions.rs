@@ -16,7 +16,7 @@ use std::sync::{Arc, atomic::AtomicBool};
 
 /// This controlled boundary is a model capability with no remote resource consumption.
 /// Production provider accounting remains covered by the HTTP and control admission suites.
-struct ModelExecutor(DeterministicExecutor);
+pub(super) struct ModelExecutor(pub(super) DeterministicExecutor);
 
 impl TaskExecutor for ModelExecutor {
     fn resolve(
