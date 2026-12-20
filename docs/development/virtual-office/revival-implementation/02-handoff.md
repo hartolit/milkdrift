@@ -2,7 +2,7 @@
 
 **In progress.** [02](02-storage.md) still gates 03. Continue using the
 [orchestrator instructions](orchestrator.md). The last tested executable commit is
-`16d2943e`. Control 3.9 checks a retained create or edit without executing a miss.
+`f4eca88f`. Control 3.9 checks a retained create or edit without executing a miss.
 [Client evidence](../../verification-evidence.md#exact-receipt-lookup) includes the CLI,
 independent JSON and 40 connected browser cases.
 
@@ -31,7 +31,10 @@ both full-width storage identities during inspection and backup.
 
 [Input replacements](../../verification-evidence.md#replacing-supplied-values)
 can reuse an accepted graph when no final value grows in its slots.
-Other edits and active workers still reconstruct task history.
+[Worker checks](../../verification-evidence.md#worker-reads-and-settlement)
+read one task before preparation, on return and during reconciliation.
+Other edits, scheduling, final entry, report writes and startup recovery
+still reconstruct task history.
 Finish separate history and decision records, guarded indexes and bounded reads.
 Verify host and peer dependencies, resumable conversion, replay and exclusive activation
 before advancing. The full gate remains assigned to [10](10-acceptance.md).

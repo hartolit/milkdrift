@@ -141,8 +141,12 @@ impl MutationShard {
                 files: &[
                     "crates/runtime/src/tasks/effects.rs",
                     "crates/runtime/src/tasks/cancellation.rs",
+                    "crates/runtime/src/tasks/dispatch.rs",
+                    "crates/runtime/src/tasks/recovery.rs",
+                    "crates/runtime/src/tasks/reports.rs",
+                    "crates/runtime/src/tasks/worker.rs",
                 ],
-                pattern: "(execute|claim_execution|defer_before_entry|finish_without_entry|mark_uncertain|recover|cancellation|record|heartbeat)",
+                pattern: "(execute|claim_execution|defer_before_entry|finish_without_entry|mark_uncertain|recover|reconcile_execution_failure|cancellation|record|heartbeat|worker_start|check)",
                 test_packages: &[
                     "milkdrift-runtime",
                     "milkdrift-control",
@@ -644,6 +648,10 @@ mod tests {
         for file in [
             "crates/runtime/src/tasks/effects.rs",
             "crates/runtime/src/tasks/cancellation.rs",
+            "crates/runtime/src/tasks/dispatch.rs",
+            "crates/runtime/src/tasks/recovery.rs",
+            "crates/runtime/src/tasks/reports.rs",
+            "crates/runtime/src/tasks/worker.rs",
         ] {
             assert!(uncertainty.files.contains(&file));
         }

@@ -217,6 +217,13 @@ evidence becomes uncertain. After entry, release of native or managed resource h
 the owning terminal or physical stop proof. A timeout or cancellation acknowledgement cannot
 establish settlement.
 
+The worker checks its frozen start and workflow metadata at one generation before
+preparing local resources and when it returns. A failed worker uses the same read
+to determine whether its original attempt can release a claim. A terminal state
+after entry must agree with the ordered reports, result and final clock. Offline
+conversion shares those checks and also verifies producers and aggregate spending.
+Transitions that charge every open clock still require the full set of tasks.
+
 Discovery returns compact workflow summaries. A search cursor can continue inside a workflow.
 The daemon rechecks scope on each page and pins the task reads to that workflow's observed
 generation. The same result permissions apply to search, preview and combined download.

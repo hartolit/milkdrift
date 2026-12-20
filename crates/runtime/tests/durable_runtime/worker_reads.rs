@@ -1,0 +1,189 @@
+//! Damage one stored row between actual worker decisions. An unrelated task
+//! can block a workflow transition without invalidating another task's proof.
+use super::super::{replace_task, task_reads::next_commit};
+use super::{Fixture, TestResult};
+use milkdrift_blueprint::{TaskId, WorkflowId};
+use milkdrift_persistence::WorkflowStore;
+use milkdrift_redb_store::RedbStore;
+use milkdrift_runtime::{ExecutionDispatch, RuntimeError, TaskRecord, TaskSelection, TaskState};
+use std::sync::{atomic::Ordering, mpsc};
+
+fn start_with_neighbor(
+    fixture: &Fixture,
+) -> TestResult<(WorkflowId, ExecutionDispatch, TaskRecord)> {
+    let id = fixture.create(2)?;
+    let dispatch = fixture.runtime.tick(1)?.pop().ok_or("start absent")?;
+    let neighbor = fixture
+        .record(&id)?
+        .tasks
+        .values()
+        .find(|row| row.id.as_str() != dispatch.node().as_str())
+        .ok_or("neighbor absent")?
+        .clone();
+    Ok((id, dispatch, neighbor))
+}
+
+fn damage_neighbor(store: &RedbStore, id: &WorkflowId, task: &TaskId) -> TestResult {
+    let mut broken = next_commit(store, id)?;
+    broken
+        .task_rows
+        .insert(task.clone(), serde_json::json!({"id": task}));
+    store.commit_workflow(broken)?;
+    Ok(())
+}
+
+#[test]
+fn preparation_reads_one_start_but_entry_and_deferral_require_the_workflow() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::open(root.path())?;
+    let (id, dispatch, neighbor) = start_with_neighbor(&fixture)?;
+    damage_neighbor(&fixture.store, &id, &neighbor.id)?;
+    assert!(fixture.runtime.workflow(&id).is_err());
+    assert!(fixture.runtime.execute(dispatch.clone()).is_err());
+    let executor = &fixture.executor;
+    assert!(executor.claim_held.load(Ordering::SeqCst));
+    assert_eq!(executor.prepared.load(Ordering::SeqCst), 0);
+    assert_eq!(executor.cleanup_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(executor.inner.entry_count(), 0);
+
+    // The failed worker retains ownership until reconciliation can defer it.
+    replace_task(&fixture.store, &id, &neighbor)?;
+    assert!(matches!(
+        fixture.runtime.execute(dispatch.clone()),
+        Err(RuntimeError::InvalidTransition(_))
+    ));
+    let starts = fixture.runtime.tick(2)?;
+    assert_eq!(executor.cleanup_calls.load(Ordering::SeqCst), 1);
+    assert!(!executor.claim_held.load(Ordering::SeqCst));
+    assert_eq!(starts.len(), 2);
+    assert!(starts.contains(&dispatch));
+    for start in starts {
+        fixture.runtime.execute(start)?;
+    }
+    assert_eq!(executor.inner.entry_count(), 2);
+    assert_eq!(fixture.task(&dispatch)?.state, TaskState::Completed);
+    Ok(())
+}
+
+#[test]
+fn completion_without_entry_during_preparation_cannot_release_the_claim() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::open(root.path())?;
+    let id = fixture.create(1)?;
+    let dispatch = fixture.runtime.tick(1)?.pop().ok_or("start absent")?;
+    let mut task = fixture.task(&dispatch)?;
+    let store = fixture.store.clone();
+    let executor = &fixture.executor;
+    executor.after_preparation.arm(move || {
+        let mut broken = next_commit(&store, &id)?;
+        task.state = TaskState::Completed;
+        task.ended_at = task.started_at;
+        broken
+            .task_rows
+            .insert(task.id.clone(), serde_json::to_value(task)?);
+        // Make the aggregate agree with the forged outcome. Only the absent
+        // entry and terminal evidence distinguish this from a completed task.
+        let snapshot = &mut broken.snapshot;
+        snapshot.activity.state = "completed".into();
+        *snapshot.document.get_mut("state").ok_or("state absent")? = "completed".into();
+        snapshot.activity.active_starts = 0;
+        snapshot.activity.schedule = false;
+        snapshot.unentered_output_bytes = 0;
+        snapshot.reserved_receipts = 0;
+        snapshot.reserved_bytes = 0;
+        store.commit_workflow(broken)?;
+        Ok(())
+    })?;
+    assert!(matches!(
+        fixture.runtime.execute(dispatch),
+        Err(RuntimeError::InvalidHistory(_))
+    ));
+    assert!(fixture.runtime.tick(1).is_err());
+    assert!(executor.claim_held.load(Ordering::SeqCst));
+    assert_eq!(executor.prepared.load(Ordering::SeqCst), 0);
+    assert_eq!(executor.cleanup_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(executor.inner.entry_count(), 0);
+    Ok(())
+}
+
+#[test]
+fn return_and_reconciliation_require_both_terminal_report_and_result() -> TestResult {
+    for remove_result in [false, true] {
+        let root = tempfile::tempdir()?;
+        let fixture = Fixture::open(root.path())?;
+        let id = fixture.create(1)?;
+        let dispatch = fixture.runtime.tick(1)?.pop().ok_or("start absent")?;
+        let task = TaskId::new(dispatch.node().as_str())?;
+        let store = fixture.store.clone();
+        let workflow = id.clone();
+        let (save, original) = mpsc::sync_channel(1);
+        let executor = &fixture.executor;
+        executor.after_report.arm(move || {
+            let snapshot = store.workflow(&workflow)?.ok_or("workflow absent")?;
+            let mut row: TaskRecord = serde_json::from_value(
+                store
+                    .workflow_task(&workflow, snapshot.generation, &task)?
+                    .ok_or("task absent")?,
+            )?;
+            assert_eq!(row.state, TaskState::Completed);
+            save.try_send(row.clone())?;
+            if remove_result {
+                row.result = None;
+            } else {
+                row.frozen.as_mut().ok_or("start absent")?.reports.clear();
+            }
+            replace_task(&store, &workflow, &row)?;
+            Ok(())
+        })?;
+        assert!(matches!(
+            fixture.runtime.execute(dispatch),
+            Err(RuntimeError::InvalidHistory(_))
+        ));
+        assert!(fixture.runtime.tick(1).is_err());
+        assert!(executor.claim_held.load(Ordering::SeqCst));
+        assert_eq!(executor.cleanup_calls.load(Ordering::SeqCst), 0);
+        replace_task(&fixture.store, &id, &original.try_recv()?)?;
+        assert!(fixture.runtime.tick(1)?.is_empty());
+        assert!(!executor.claim_held.load(Ordering::SeqCst));
+        assert_eq!(executor.inner.entry_count(), 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn return_and_settlement_retry_can_use_proof_beside_an_unreadable_task() -> TestResult {
+    for interrupt_release in [false, true] {
+        let root = tempfile::tempdir()?;
+        let fixture = Fixture::open(root.path())?;
+        let (id, dispatch, neighbor) = start_with_neighbor(&fixture)?;
+        let task = TaskId::new(dispatch.node().as_str())?;
+        let store = fixture.store.clone();
+        let workflow = id.clone();
+        let executor = &fixture.executor;
+        executor
+            .after_report
+            .arm(move || damage_neighbor(&store, &workflow, &neighbor.id))?;
+        executor
+            .fail_settle_once
+            .store(interrupt_release, Ordering::SeqCst);
+        let result = fixture.runtime.execute(dispatch);
+        if interrupt_release {
+            assert!(matches!(result, Err(RuntimeError::Executor(_))));
+        } else {
+            result?;
+        }
+        assert!(fixture.runtime.workflow(&id).is_err());
+        let rows = fixture
+            .runtime
+            .task_rows(&id, None, TaskSelection::One(&task))?
+            .ok_or("workflow absent")?;
+        assert_eq!(
+            rows.tasks.get(&task).ok_or("task absent")?.state,
+            TaskState::Completed
+        );
+        assert_eq!(executor.inner.entry_count(), 1);
+        assert_eq!(executor.cleanup_calls.load(Ordering::SeqCst), 0);
+        assert!(!executor.claim_held.load(Ordering::SeqCst));
+    }
+    Ok(())
+}

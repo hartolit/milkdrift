@@ -48,26 +48,20 @@ impl TaskRuntime {
                 .gate
                 .lock()
                 .map_err(|_| invalid("task execution lock unavailable"))?;
-            let workflow = self.require_workflow(&workflow_id)?;
-            let task = workflow
-                .tasks
-                .get(&task_id)
-                .ok_or_else(|| invalid("dispatch task is absent"))?;
-            let frozen = task
-                .frozen
-                .as_ref()
+            let start = self
+                .worker_start(&workflow_id, &task_id)?
                 .ok_or_else(|| invalid("dispatch has no frozen start"))?;
-            if frozen.dispatch != dispatch
-                || frozen.entered
-                || frozen.execution_duration.is_some()
-                || task.state != TaskState::Running
+            if start.dispatch != dispatch
+                || start.entered
+                || start.has_clock
+                || start.state != TaskState::Running
             {
                 // An already entered, settled or superseded dispatch is a caller refusal, not
                 // an interrupted worker. It acquired no preparation resources to reconcile.
                 *recovery_required = false;
                 return Err(invalid("dispatch no longer owns the exact unentered task"));
             }
-            if task.stop_requested {
+            if start.stop_requested {
                 drop(_guard);
                 return self.finish_without_entry(
                     &workflow_id,
@@ -76,7 +70,7 @@ impl TaskRuntime {
                     "stopped before external entry",
                 );
             }
-            if workflow.held() {
+            if start.held {
                 drop(_guard);
                 return self.defer_before_entry(
                     &workflow_id,
@@ -149,11 +143,17 @@ impl TaskRuntime {
             let mut workflow = self.require_workflow(&workflow_id)?;
             let now = self.clock.now()?;
             self.observe_duration(&mut workflow, now)?;
-            if workflow
+            let task = workflow
                 .tasks
                 .get(&task_id)
-                .is_some_and(|task| task.state.is_settled())
-            {
+                .ok_or_else(|| invalid("dispatch task is absent"))?;
+            workflow.check_worker(task)?;
+            if task.frozen.as_ref().is_none_or(|start| {
+                start.dispatch != dispatch || start.entered || start.execution_duration.is_some()
+            }) {
+                return Err(invalid("task changed during preparation"));
+            }
+            if task.state.is_settled() {
                 // Stop may settle while local preparation is acquiring host resources. Repeat
                 // release after that preparation returns, using the retained terminal proof.
                 drop(_guard);
@@ -205,7 +205,7 @@ impl TaskRuntime {
                 .frozen
                 .as_mut()
                 .ok_or_else(|| invalid("dispatch has no frozen start"))?;
-            if frozen.dispatch != dispatch || frozen.entered || task.state != TaskState::Running {
+            if task.state != TaskState::Running {
                 return Err(invalid("task changed during preparation"));
             }
             if task.stop_requested {
@@ -266,17 +266,17 @@ impl TaskRuntime {
         };
         *non_entry_proven = false;
         let outcome = prepared.enter(&final_dispatch, &reporter);
-        let workflow = self.require_workflow(&workflow_id)?;
-        let state = workflow
-            .tasks
-            .get(&task_id)
-            .ok_or_else(|| invalid("entered task disappeared"))?
-            .state;
-        if state.is_settled() {
+        let start = self
+            .worker_start(&workflow_id, &task_id)?
+            .ok_or_else(|| invalid("entered task disappeared"))?;
+        if !start.entered || start.dispatch != final_dispatch {
+            return Err(invalid("entered task no longer matches the worker"));
+        }
+        if start.state.is_settled() {
             self.executor.settle(&final_dispatch)?;
             return Ok(());
         }
-        if state == TaskState::Uncertain {
+        if start.state == TaskState::Uncertain {
             return Ok(());
         }
         let reason = match outcome {
@@ -333,22 +333,22 @@ impl TaskRuntime {
         super::duration::accrue(&mut workflow, self.clock.now()?)?;
         let task = workflow
             .tasks
-            .get_mut(task_id)
+            .get(task_id)
             .ok_or_else(|| invalid("deferred task is absent"))?;
+        workflow.check_worker(task)?;
+        let frozen = task
+            .frozen
+            .as_ref()
+            .ok_or_else(|| invalid("deferral lost its accepted start"))?;
+        if frozen.dispatch != *dispatch || frozen.entered || frozen.execution_duration.is_some() {
+            return Err(invalid("deferral does not own the exact unentered task"));
+        }
         if task.state.is_settled() {
             drop(guard);
             self.executor.settle(dispatch)?;
             return Ok(());
         }
-        let frozen = task
-            .frozen
-            .as_ref()
-            .ok_or_else(|| invalid("deferral lost its accepted start"))?;
-        if frozen.dispatch != *dispatch
-            || frozen.entered
-            || frozen.execution_duration.is_some()
-            || task.state != TaskState::Running
-        {
+        if task.state != TaskState::Running {
             return Err(invalid("deferral does not own the exact unentered task"));
         }
         // The caller has dropped any prepared token. Keep scheduling and this exact worker
@@ -371,6 +371,10 @@ impl TaskRuntime {
                 "stopped before deferred external entry",
             );
         }
+        let task = workflow
+            .tasks
+            .get_mut(task_id)
+            .ok_or_else(|| invalid("deferred task is absent"))?;
         task.state = TaskState::Queued;
         task.reason = Some(milkdrift_contracts::truncate_utf8(reason, 4096).to_owned());
         let expected = self.advance(&mut workflow)?;
@@ -411,8 +415,9 @@ impl TaskRuntime {
         }
         let task = workflow
             .tasks
-            .get_mut(task_id)
+            .get(task_id)
             .ok_or_else(|| invalid("task is absent"))?;
+        workflow.check_worker(task)?;
         if task.state.is_settled() {
             let dispatch = task.frozen.as_ref().map(|start| start.dispatch.clone());
             drop(_guard);
@@ -430,6 +435,10 @@ impl TaskRuntime {
                 "entered or unresolved task cannot be settled using non-entry evidence",
             ));
         }
+        let task = workflow
+            .tasks
+            .get_mut(task_id)
+            .ok_or_else(|| invalid("task is absent"))?;
         task.state = state;
         task.reason = Some(milkdrift_contracts::truncate_utf8(reason, 4096).to_owned());
         task.ended_at = Some(self.clock.now()?);
@@ -505,6 +514,7 @@ impl TaskRuntime {
                     workflow
                 };
                 for (id, task) in &workflow.tasks {
+                    workflow.check_worker(task)?;
                     if task.state.is_settled() {
                         if let Some(frozen) = &task.frozen {
                             self.executor.settle(&frozen.dispatch)?;

@@ -18,36 +18,30 @@ impl TaskRuntime {
             .gate
             .lock()
             .map_err(|_| invalid("task recovery lock unavailable"))?;
-        let Some(workflow) = self.workflow(&workflow_id)? else {
-            return Ok(());
-        };
-        let Some(task) = workflow.tasks.get(&task_id) else {
-            return Ok(());
-        };
-        let Some(frozen) = &task.frozen else {
+        let Some(start) = self.worker_start(&workflow_id, &task_id)? else {
             return Ok(());
         };
         // A lost final-entry commit reply may have advanced only the authorization. All other
         // accepted dispatch facts must still belong to this worker before it may repair anything.
         let exact =
-            dispatch.with_entry_authorization(frozen.dispatch.entry_authorization().clone())?;
-        if exact != frozen.dispatch {
+            dispatch.with_entry_authorization(start.dispatch.entry_authorization().clone())?;
+        if exact != start.dispatch {
             return Ok(());
         }
-        if task.state.is_settled() {
+        if start.state.is_settled() {
             drop(guard);
-            return self.executor.settle(&frozen.dispatch).map_err(Into::into);
+            return self.executor.settle(&start.dispatch).map_err(Into::into);
         }
-        if task.state == TaskState::Queued {
+        if start.state == TaskState::Queued {
             // A deferral commit can succeed while its reply is lost. Release the former worker
             // before the scheduler can select that already queued start.
             execution.release()?;
             return Ok(());
         }
-        if task.state == TaskState::Uncertain {
+        if start.state == TaskState::Uncertain {
             return Ok(());
         }
-        if frozen.entered || frozen.execution_duration.is_some() || !*non_entry_proven {
+        if start.entered || start.has_clock || !*non_entry_proven {
             *non_entry_proven = false;
             drop(guard);
             return self.mark_uncertain(

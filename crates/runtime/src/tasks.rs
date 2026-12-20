@@ -4,6 +4,7 @@ mod account;
 mod admission;
 mod cancellation;
 mod capacity;
+mod dispatch;
 mod duration;
 mod effects;
 mod inputs;
@@ -11,11 +12,13 @@ mod legacy;
 mod model_actions;
 mod policy;
 mod recovery;
+mod reports;
 mod rows;
 pub use rows::WorkflowTasks;
 mod scheduling;
 mod steps;
 mod window;
+mod worker;
 
 pub use window::{TaskRows, TaskSelection, TaskWindow};
 

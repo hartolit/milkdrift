@@ -37,6 +37,14 @@ claims proven safe to release. The start keeps its request and invocation identi
 execution allowance. Bounded rotating selection lets unrelated work progress past busy tasks.
 A refusal that cannot establish exclusive non-entry remains uncertain and retains its claims.
 
+Before preparation, after the executor returns and during a failed worker's
+reconciliation, runtime checks the named task against the same generation's
+workflow metadata. The saved definition, inputs, dispatch, clocks, claims
+and reports have to agree. A process can receive the same JSON null for
+typed absence and for an explicit null. The saved binding still has to permit
+absence. Final entry, report writes and deferral still load the other tasks
+to account for open work. A point read cannot supply a workflow to a writer.
+
 Supplying input never answers a human wait. An edit can bind the same name more than once.
 Runtime sends every binding in order to storage, including equal replacements. Future tasks
 use the last binding. A deferred start still uses its own frozen bytes after restart.

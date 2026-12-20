@@ -25,6 +25,9 @@ use super::{InvocationAllowance, TaskStoreClock, TestResult, context, request};
 #[path = "step_entry.rs"]
 mod step_entry;
 
+#[path = "worker_reads.rs"]
+mod worker_reads;
+
 #[derive(Clone, Copy)]
 struct Failure {
     point: FaultPoint,
@@ -71,10 +74,35 @@ impl FaultInjector for Faults {
     }
 }
 
+type Intervention = Box<dyn FnOnce() -> TestResult + Send>;
+
+#[derive(Default)]
+struct WorkerFault(Mutex<Option<Intervention>>);
+
+impl WorkerFault {
+    fn arm(&self, action: impl FnOnce() -> TestResult + Send + 'static) -> TestResult {
+        *self.0.lock().map_err(|_| "worker fault lock")? = Some(Box::new(action));
+        Ok(())
+    }
+
+    fn run(&self) -> Result<(), ExecutorError> {
+        let action = self
+            .0
+            .lock()
+            .map_err(|_| ExecutorError::Boundary("worker fault lock".into()))?
+            .take();
+        if let Some(action) = action {
+            action().map_err(|error| ExecutorError::Boundary(error.to_string()))?;
+        }
+        Ok(())
+    }
+}
+
 struct Executor {
     inner: DeterministicExecutor,
-    faults: Arc<Faults>,
-    preparation_fault: Mutex<Option<Failure>>,
+    after_preparation: WorkerFault,
+    after_report: WorkerFault,
+    fail_settle_once: AtomicBool,
     prepared: AtomicUsize,
     cleanup_calls: AtomicUsize,
     claim_held: AtomicBool,
@@ -112,20 +140,11 @@ impl TaskExecutor for Executor {
             move |dispatch, reporter| {
                 let result = prepared.enter(dispatch, reporter);
                 drop(claim);
-                result
+                result?;
+                self.after_report.run()
             },
         );
-        // The next workflow commit is final-entry intent, after this handle is returned.
-        let failure = self
-            .preparation_fault
-            .lock()
-            .map_err(|_| ExecutorError::Boundary("preparation fault fixture lock".into()))?
-            .take();
-        if let Some(failure) = failure {
-            self.faults
-                .arm(failure)
-                .map_err(|error| ExecutorError::Boundary(error.to_string()))?;
-        }
+        self.after_preparation.run()?;
         Ok(handle)
     }
 
@@ -143,6 +162,9 @@ impl TaskExecutor for Executor {
 
     fn settle(&self, _dispatch: &ExecutionDispatch) -> Result<(), ExecutorError> {
         assert_eq!(self.prepared.load(Ordering::SeqCst), 0);
+        if self.fail_settle_once.swap(false, Ordering::SeqCst) {
+            return Err(ExecutorError::Boundary("settlement interrupted".into()));
+        }
         self.claim_held.store(false, Ordering::SeqCst);
         Ok(())
     }
@@ -157,6 +179,7 @@ impl TaskExecutor for Executor {
 
 struct Fixture {
     runtime: Arc<TaskRuntime>,
+    store: Arc<RedbStore>,
     executor: Arc<Executor>,
     control: TaskControlService,
     faults: Arc<Faults>,
@@ -183,8 +206,9 @@ impl Fixture {
             CapabilityDescriptorDocument::from_json(&serde_json::to_vec(&descriptor)?)?;
         let executor = Arc::new(Executor {
             inner: DeterministicExecutor::new(descriptor.body().clone()),
-            faults: faults.clone(),
-            preparation_fault: Mutex::new(None),
+            after_preparation: WorkerFault::default(),
+            after_report: WorkerFault::default(),
+            fail_settle_once: AtomicBool::new(false),
             prepared: AtomicUsize::new(0),
             cleanup_calls: AtomicUsize::new(0),
             claim_held: AtomicBool::new(false),
@@ -198,9 +222,10 @@ impl Fixture {
             clock.clone(),
             Arc::new(SequentialIdGenerator::new("lifecycle-fault", 1)?),
         ));
-        let control = TaskControlService::new(runtime.clone(), authority, clock, store);
+        let control = TaskControlService::new(runtime.clone(), authority, clock, store.clone());
         Ok(Self {
             runtime,
+            store,
             executor,
             control,
             faults,
@@ -243,16 +268,14 @@ impl Fixture {
     }
 
     fn arm_after_preparation(&self, point: FaultPoint, persistent: bool) -> TestResult {
-        *self
-            .executor
-            .preparation_fault
-            .lock()
-            .map_err(|_| "preparation fault lock")? = Some(Failure {
-            point,
-            skip: 0,
-            persistent,
-        });
-        Ok(())
+        let faults = self.faults.clone();
+        self.executor.after_preparation.arm(move || {
+            faults.arm(Failure {
+                point,
+                skip: 0,
+                persistent,
+            })
+        })
     }
 }
 

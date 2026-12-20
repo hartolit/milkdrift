@@ -378,6 +378,23 @@ different machine loads. See `target/revival-02/rebind/growth/baseline.json`.
 The release daemon also checked five disposable legacy copies containing
 75 workflows and 313 receipts. Source hashes and modification times matched.
 
+### Worker reads and settlement
+
+With the earlier worker code, changing a required frozen JSON null to typed
+absence left the process request unchanged and execution succeeded. The
+worker now refuses the change before entry. The original null still works.
+Contradictory activity, output and entry evidence also blocked preparation.
+Storage refused a managed hold on an ordinary selection before publication.
+
+Tests on disposable stores changed a row after preparation or after a real
+terminal report from the deterministic executor. A completed label without
+entry, a result missing its report and a report missing its result all kept
+the claim. Restoring the matching terminal pair allowed reconciliation to
+release the claim without another entry. An unreadable sibling blocked final
+entry and deferral. It did not prevent checking an already settled attempt
+or retrying an interrupted release. These checks cover runtime's release
+decision with a controlled executor. Logs are under `target/revival-02/workers/`.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.

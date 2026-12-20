@@ -447,6 +447,121 @@ fn task_rows_distinguish_missing_workflow_and_task_and_refuse_unknown_headers() 
 }
 
 #[test]
+fn worker_checks_selected_ownership_and_capacity_before_preparation() -> TestResult {
+    for missing in ["active", "schedule", "output", "entry", "managed"] {
+        let root = tempfile::tempdir()?;
+        let (runtime, executor, control, store) = runtime_and_store(
+            root.path(),
+            Arc::new(RevocableAuthority(AtomicBool::new(false))),
+            Arc::new(ManualClock::new(1000)),
+            1,
+        )?;
+        let id = control
+            .create(&context()?, "proof", ready_request()?)?
+            .workflow;
+        let dispatch = runtime.tick(1)?.pop().ok_or("missing start")?;
+        let mut commit = next_commit(&store, &id)?;
+        let snapshot = &mut commit.snapshot;
+        match missing {
+            "active" => snapshot.activity.active_starts = 0,
+            "schedule" => snapshot.activity.schedule = false,
+            "output" => snapshot.unentered_output_bytes = 0,
+            "entry" => snapshot
+                .entered_invocations
+                .push(dispatch.request().invocation().clone()),
+            "managed" => {
+                // A regular selection cannot create a managed hold. The store
+                // rejects the forged proof before any worker can observe it.
+                snapshot
+                    .managed_executions
+                    .push(milkdrift_persistence::WorkflowManagedExecution {
+                        task: TaskId::new(dispatch.node().as_str())?,
+                        invocation: milkdrift_capability::InvocationId::new("other")?,
+                        accepted_generation: snapshot.generation,
+                        selection: dispatch.resolution().clone(),
+                        entered: false,
+                        settled: false,
+                    });
+                let expected = commit.expected_generation.ok_or("no prior generation")?;
+                assert!(matches!(
+                    store.commit_workflow(commit),
+                    Err(PersistenceError::InvalidDocument(message)) if message.contains("managed task acceptance")
+                ));
+                assert_eq!(
+                    store.workflow(&id)?.ok_or("missing workflow")?.generation,
+                    expected
+                );
+                assert_eq!(executor.entry_count(), 0);
+                continue;
+            }
+            _ => unreachable!(),
+        }
+        let generation = snapshot.generation;
+        store.commit_workflow(commit)?;
+        let result = runtime.execute(dispatch);
+        assert!(
+            matches!(&result, Err(RuntimeError::InvalidHistory(_))),
+            "{missing}: {result:?}"
+        );
+        assert_eq!(executor.entry_count(), 0);
+        assert_eq!(
+            store.workflow(&id)?.ok_or("missing workflow")?.generation,
+            generation
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn worker_distinguishes_a_required_json_null_from_a_missing_capture() -> TestResult {
+    for damage in [false, true] {
+        let root = tempfile::tempdir()?;
+        let (runtime, executor, control, store) = runtime_and_store(
+            root.path(),
+            Arc::new(RevocableAuthority(AtomicBool::new(false))),
+            Arc::new(ManualClock::new(1000)),
+            1,
+        )?;
+        let mut create = request()?;
+        let supplied = TaskInputValue::Json {
+            value: serde_json::Value::Null,
+        };
+        create.inputs.insert("manifest".into(), supplied.clone());
+        let id = control.create(&context()?, "null", create)?.workflow;
+        let dispatch = runtime.tick(1)?.pop().ok_or("missing start")?;
+        if damage {
+            // Both inputs produce a null process argument. The captured slot
+            // must still satisfy the required binding before preparation.
+            let record = runtime.workflow(&id)?.ok_or("missing workflow")?;
+            let mut task = record.tasks.values().next().ok_or("missing task")?.clone();
+            let frozen = task.frozen.as_mut().ok_or("missing start")?;
+            assert_eq!(
+                frozen
+                    .inputs
+                    .insert("manifest".into(), TaskInputValue::Absent),
+                Some(supplied)
+            );
+            assert_eq!(frozen.dispatch, dispatch);
+            super::replace_task(&store, &id, &task)?;
+            let result = runtime.execute(dispatch);
+            assert!(
+                matches!(&result, Err(RuntimeError::InvalidHistory(message)) if message.contains("frozen inputs")),
+                "{result:?}"
+            );
+            assert_eq!(executor.entry_count(), 0);
+            assert!(matches!(
+                runtime.recover(),
+                Err(RuntimeError::InvalidHistory(_))
+            ));
+        } else {
+            runtime.execute(dispatch)?;
+            assert_eq!(executor.entry_count(), 1);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn selected_rows_reject_an_entered_start_without_a_time_account() -> TestResult {
     let root = tempfile::tempdir()?;
     let (runtime, executor, control, store) = runtime_and_store(
