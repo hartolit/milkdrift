@@ -1,12 +1,20 @@
 # 02 · Addressed storage and conversion
 
 **In progress.** [02](02-storage.md) still gates 03. Continue using the
-[orchestrator instructions](orchestrator.md). Tested through `90257e29` on Windows.
+[orchestrator instructions](orchestrator.md). Tested through `cbdcb764` on Windows.
 [Open attempts and readiness](../../verification-evidence.md#open-attempts-and-readiness)
 passed 379 package tests and doctests, the connected CLI and all 41 connected
 browser cases. Chrome [reconnected during a restart](../../verification-evidence.md#restart-with-a-connected-observer)
 and a follow-up used the saved answer. At 513 admissions one waiting task
 kept a single 2 MiB output reservation.
+
+Physical 31 [indexes consumers, artifacts and task times](../../verification-evidence.md#consumer-and-artifact-indexes).
+Input-only edits now check new or growing values against affected definitions.
+A 224-consumer fixture crossed a page boundary. An entered task published at
+capacity without using another's reservation. The packages passed 455 cases,
+the daemon passed 97 plus two ordinary peer cases, the CLI and 17 Chromium
+cases passed and 20 stopped fixtures stayed unchanged. Earlier decision rows
+and executor acknowledgments survive offline conversion.
 
 Physical 30 [separates workflow decisions](../../verification-evidence.md#workflow-decisions-and-proposal-history).
 Active proposals stay in metadata. Closed decisions link to their source and
@@ -59,10 +67,9 @@ a bounded planner page when needed. The index is still part of the workflow
 envelope. [Appending tasks](../../verification-evidence.md#adding-work-to-an-accepted-graph)
 reads the direct producers, model source, inputs and open starts. It passed
 189 package cases, 47 control-plane cases, 11 Chromium cases and the CLI.
-Larger input values, changes to prior definitions, extending earlier corrective
-lineages and mixed batches still use a complete read. Retain reverse references
-for dependencies, pins and expiry, then remove historical proof lists from
-ordinary writes without weakening artifact or managed execution checks.
-Check dependency and admission indexes, bounded reads, replay, host and peer
-dependencies and growth before advancing.
+Changing prior definitions, extending earlier corrective lineages and mixed
+batches still use a complete read. Remove historical proof lists from ordinary
+writes without weakening artifact or managed execution checks. Then finish
+bounded edits, verify host and peer dependencies and repeat growth, recovery
+and replay checks before advancing. Expiry itself belongs to 03.
 The full gate remains assigned to [10](10-acceptance.md).
