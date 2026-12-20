@@ -219,7 +219,7 @@ it('connects text by keyboard selection without introducing protocol fields', as
   const { connection } = client(); let state!: CanvasState;
   render(CanvasWorkspaceTestHarness, { session: session(), client: connection, onstate: (canvas) => state = canvas });
   await addTask('Summarize this source');
-  await fireEvent.click(screen.getByRole('button', { name: 'Show canvas' }));
+  expect(screen.getByRole('region', { name: 'Workflow canvas' }).closest('[inert]')).toBeNull();
   await fireEvent.click(screen.getByRole('button', { name: '+ Text' }));
   await fireEvent.input(screen.getByLabelText('Input text'), { target: { value: 'Captured research notes' } });
   await fireEvent.click(screen.getByRole('button', { name: 'Connect to…' }));

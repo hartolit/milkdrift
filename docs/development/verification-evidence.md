@@ -72,6 +72,15 @@ product feature tree.
 The [API policy](../reference/public-api-policy.md) describes the durable records and host ports.
 This is focused local evidence. It does not establish integrated acceptance.
 
+The desktop editor and result view now share space with the graph. The Windows check
+used the same disposable release fixture with the revised web build. All 104 unit tests
+and 40 Chromium cases passed without retries. At 390 × 844, expanding the editor hid
+the graph and returning restored the draft and camera. At 1280 × 720, the graph remained
+interactive beside the editor. A lost pause response recovered by receipt without moving
+the drawing. Screenshot review caught labels showing through the phone editor even though
+the graph was marked hidden. Removing the covered view from layout cleared the labels.
+These are simulated viewport checks, with scripted model replies and no owner rating.
+
 ### Snapshot growth with one outstanding obligation
 
 The [release probe](../../tools/evidence/README.md) at `e1ac1826` ran on Windows 11 Home

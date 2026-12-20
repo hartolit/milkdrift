@@ -21,8 +21,10 @@ explains the stable identity; it identifies the daemon, not a device, and is not
 
 Choose **New workflow** to write the first task immediately. The cursor starts in **What should
 this task do?** The client suggests a title from your instructions. Edit it under **More actions**
-if needed. **Show canvas** reveals the drawing. Selecting another card changes the left inspector
-while keeping the camera position.
+if needed. The canvas stays interactive while you type or read a result. Select another card
+to change the details alongside the drawing, or below it on narrow screens. Close details
+to give the drawing more room. On small screens **Expand details** gives the editor or
+result the full space. **Show canvas** brings the drawing back without losing your edits.
 **Start workflow** accepts the first task or connected group together. An empty canvas creates no
 durable work. Within an existing workflow, **Add task** or **Apply changes** accepts the drawing
 through one guarded request. Cards and wires remain drafts until that explicit action.

@@ -31,8 +31,9 @@ clients to refresh authoritative snapshots.
 The Svelte client connects with an address and credential, learns the daemon's stable identity and
 refuses an unexpected replacement. A shared daemon name and authorized rename persist across
 clients and restart. The workspace presents tasks, text/file sources and result connections on a
-canvas with compact left-side details, pan/zoom/fit and an accessible list. The first task editor
-and result reader use the available workspace. **New workflow** focuses the instructions.
+canvas with pan, zoom, fit and an accessible list. Task editing and result reading share space
+with the interactive graph. Desktop details sit beside the graph. Small screens offer an
+expandable sheet below it. **New workflow** focuses the instructions.
 **Follow up** prepares a draft connected to a named output. The visible **Model or agent** choice
 uses daemon-configured capabilities. Explicit submission accepts related changes atomically.
 

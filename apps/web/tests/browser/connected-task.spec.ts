@@ -51,7 +51,7 @@ async function chooseAgent(page: Page, id = config.model_capability!, operation 
   await page.getByRole('combobox', { name: 'Model or agent', exact: true }).selectOption(JSON.stringify([id, operation]));
 }
 async function closeDetails(page: Page) {
-  const close = inspector(page).getByRole('button', { name: /^(Close details|Show canvas|Show list|Show timeline)$/ });
+  const close = inspector(page).getByRole('button', { name: 'Close details', exact: true });
   if (await close.count()) await close.click();
 }
 async function selectTask(page: Page, title: string) {
@@ -243,9 +243,25 @@ test('the left inspector preserves a long-title draft, keyboard focus and enlarg
   const [side, canvas] = await Promise.all([inspector(page).boundingBox(), page.locator('.graph-surface').boundingBox()]);
   expect(side!.x).toBeLessThan(canvas!.x + canvas!.width / 2);
   expect(side!.width).toBeLessThan(canvas!.width);
+  expect(side!.x + side!.width).toBeLessThanOrEqual(canvas!.x + 1);
+  await expect(page.getByRole('button', { name: 'Expand details' })).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath('left-inspector-desktop.png'), fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await expect.poll(async () => {
+    const graph = await page.locator('.graph-surface').boundingBox(), editor = await inspector(page).boundingBox();
+    return !!graph && !!editor && graph.height > 120 && graph.y + graph.height <= editor.y + 1;
+  }).toBe(true);
+  const beforeSheet = await page.locator('.graph-plane').getAttribute('style');
+  await page.getByRole('button', { name: 'Expand details' }).click();
+  await expect(page.locator('.graph-surface')).toBeHidden();
+  await expect(page.locator('.canvas-view')).toHaveCSS('display', 'none');
+  await expect(instructions(page)).toHaveValue(draft);
+  await page.screenshot({ path: testInfo.outputPath('phone-task-sheet.png'), fullPage: true });
+  await page.getByRole('button', { name: 'Show canvas', exact: true }).click();
+  await expect(page.locator('.graph-surface')).toBeVisible();
+  expect(await page.locator('.graph-plane').getAttribute('style')).toBe(beforeSheet);
+  await expect(instructions(page)).toHaveValue(draft);
   await instructions(page).focus(); await page.keyboard.press('Escape');
   await expect(taskNode(page, title).locator('.node-content')).toBeFocused();
   await expect(instructions(page)).toHaveCount(0);
@@ -376,6 +392,10 @@ test('one task leads directly to its answer and a deliberate follow-up without t
 test('a fresh browser follows up on the retained delay answer without inheriting tool access', async ({ browser, page }, testInfo) => {
   const title = `Review update delay ${Date.now()}`, next = 'Which timestamps would distinguish the explanations?';
   await page.goto('/'); await connect(page, config.a); await newTask(page, title);
+  const graph = page.getByRole('region', { name: 'Workflow canvas' });
+  await expect(graph).toBeVisible();
+  await expect(taskNode(page, title)).toBeInViewport();
+  await expect(page.getByRole('button', { name: '+ Add task' })).toBeEnabled();
   await expect(inspector(page)).toContainText('cannot run commands');
   await inspector(page).getByText('Tools & autonomy', { exact: true }).click();
   await expect(inspector(page).getByLabel('Let this model propose follow-up tasks')).toHaveCount(0);
@@ -401,7 +421,14 @@ test('a fresh browser follows up on the retained delay answer without inheriting
     const definition = (await submission).postDataJSON().changes[0].definition;
     expect(definition).toMatchObject({ actions: null, tools: [], paths: [], inputs: { context: { kind: 'task_output', task: definition.dependencies[0], output: 'final_text', optional: false } } });
     expect(Object.keys(definition.inputs)).toEqual(['context']);
-    await expect(await result(fresh, next)).toContainText('first paint of that revision');
+    await waitState(fresh, next, 'completed');
+    await taskNode(fresh, next).locator('.node-content').click();
+    await fresh.getByRole('button', { name: 'Read result', exact: true }).click();
+    await expect(fresh.getByTestId('result-output')).toContainText('first paint of that revision');
+    await expect(fresh.getByRole('region', { name: 'Workflow canvas' })).toBeVisible();
+    for (const card of [taskNode(fresh, next), taskNode(fresh, title), fresh.locator('.graph-node.source')]) {
+      await expect(card).toBeInViewport({ ratio: .99 });
+    }
     await expect(inspector(fresh)).toContainText('Run by controlled-brief-review');
     await expect(inspector(fresh)).toContainText(`Used the answer from “${title}” (final_text).`);
     await fresh.screenshot({ path: testInfo.outputPath('delay-return.png'), fullPage: true });
@@ -949,6 +976,8 @@ test('a failed producer blocks its result consumer until the user deliberately c
   await addTask(page, consumer); await connectNodes(page, title, consumer);
   await apply(page).click(); await waitState(page, title, 'failed');
   await expect(taskNode(page, consumer).locator('.node-state')).toContainText('queued');
+  // The blocked reason is a later durable transition than the producer failure.
+  await expect(taskNode(page, consumer).locator('.node-description')).toContainText('Failed');
   await selectTask(page, consumer); await page.getByRole('button', { name: 'Edit task', exact: true }).click();
   await inspector(page).locator('.inspector-connections').getByRole('button').filter({ hasText: title }).click();
   await page.getByRole('button', { name: 'Use the outcome even if it fails', exact: true }).click();
@@ -973,6 +1002,9 @@ test('replacing a shared input visibly affects future starts while an earlier ta
   await addText(page, 'Hold the future task');
   await page.getByLabel('Supply this input later', { exact: true }).check();
   await apply(page).click(); await waitState(page, title, 'queued');
+  for (const task of [title, future]) {
+    await expect(taskNode(page, task).locator('.node-description')).toHaveText('Waiting for a required input');
+  }
   await expect(page.getByRole('button', { name: '+ Add task', exact: true })).toBeEnabled();
   await closeDetails(page); await page.getByRole('button', { name: 'Fit', exact: true }).click();
   await page.locator('.graph-node.source .node-content').first().click();

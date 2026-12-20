@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import type { CanvasState, GraphEdge, GraphNode, Point } from '../lib/canvas';
   let { canvas, nodes, edges, onselect, onconnect, ondropfile, onedge }: {
     canvas: CanvasState; nodes: GraphNode[]; edges: GraphEdge[];
@@ -12,13 +13,56 @@
   const nodeWidth = 230;
   const point = (event: PointerEvent): Point => ({ x: event.clientX, y: event.clientY });
 
-  export function fit() {
-    if (!surface || !nodes.length) return;
+  const nodeCount = $derived(nodes.length);
+
+  // Keep the user's zoom and pan. Only move as far as necessary to expose the
+  // selected card after selection or a change in the space beside the editor.
+  function reveal(id: string) {
+    if (canvas.camera.automatic && frame(.68)) return;
+    const node = nodes.find((entry) => entry.id === id);
+    if (!node || !surface?.clientWidth || !surface.clientHeight) return;
+    const { x, y, zoom } = canvas.camera;
+    const inset = (start: number, size: number, extent: number, before: number, after: number) => {
+      const room = extent - before - after;
+      if (size > room) return (extent - size) / 2 - start;
+      return Math.max(before, Math.min(start, extent - after - size)) - start;
+    };
+    const dx = inset(x + node.position.x * zoom, nodeWidth * zoom, surface.clientWidth, 20, 20);
+    const dy = inset(y + node.position.y * zoom, 150 * zoom, surface.clientHeight, 68, 68);
+    if (dx || dy) canvas.camera = { ...canvas.camera, x: x + dx, y: y + dy };
+  }
+
+  $effect(() => {
+    const id = canvas.selected;
+    const editing = canvas.inspector;
+    if (!nodeCount || typeof ResizeObserver === 'undefined') return;
+    if (!untrack(() => canvas.camera.automatic) && !editing) return;
+    // Temporary status and recovery messages change the available height.
+    // Reframing for each one would move the drawing under a stationary pointer.
+    let width = surface.clientWidth;
+    let height = window.innerHeight;
+    const observer = new ResizeObserver(() => {
+      if (!surface.clientWidth || (width === surface.clientWidth && height === window.innerHeight)) return;
+      width = surface.clientWidth;
+      height = window.innerHeight;
+      reveal(editing ? id : '');
+    });
+    observer.observe(surface);
+    untrack(() => reveal(editing ? id : ''));
+    return () => observer.disconnect();
+  });
+
+  export function fit() { frame(0); }
+
+  function frame(minimum: number) {
+    if (!surface?.clientWidth || !surface.clientHeight || !nodes.length) return false;
     const left = Math.min(...nodes.map((node) => node.position.x)), top = Math.min(...nodes.map((node) => node.position.y));
     const width = Math.max(...nodes.map((node) => node.position.x + nodeWidth)) - left;
     const height = Math.max(...nodes.map((node) => node.position.y + 150)) - top;
-    const zoom = Math.max(.001, Math.min(1, (surface.clientWidth - 96) / width, (surface.clientHeight - 100) / height));
-    canvas.camera = { x: (surface.clientWidth - width * zoom) / 2 - left * zoom, y: (surface.clientHeight - height * zoom) / 2 - top * zoom, zoom };
+    const zoom = Math.max(.001, Math.min(1, (surface.clientWidth - 56) / width, (surface.clientHeight - 128) / height));
+    if (zoom < minimum) return false;
+    canvas.camera = { x: (surface.clientWidth - width * zoom) / 2 - left * zoom, y: (surface.clientHeight - height * zoom) / 2 - top * zoom, zoom, automatic: minimum > 0 };
+    return true;
   }
 
   function zoom(delta: number) {
@@ -39,7 +83,7 @@
   function move(event: PointerEvent) {
     if (!gesture || gesture.pointer !== event.pointerId) return;
     const dx = event.clientX - gesture.start.x, dy = event.clientY - gesture.start.y;
-    if (gesture.kind === 'pan') canvas.camera = { ...canvas.camera, x: gesture.origin.x + dx, y: gesture.origin.y + dy };
+    if (gesture.kind === 'pan') canvas.camera = { ...canvas.camera, automatic: false, x: gesture.origin.x + dx, y: gesture.origin.y + dy };
     else if (gesture.kind === 'move') canvas.positions[gesture.id] = { x: Math.max(-2000, Math.min(12000, gesture.origin.x + dx / canvas.camera.zoom)), y: Math.max(-2000, Math.min(12000, gesture.origin.y + dy / canvas.camera.zoom)) };
     else {
       if (Math.hypot(dx, dy) < 5) return;
@@ -73,12 +117,12 @@
 
 <div class="graph-shell">
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (The canvas supports keyboard pan and zoom; every card and connection also has normal button/list controls.) -->
-  <div class="graph-surface" bind:this={surface} role="region" aria-label="Workflow canvas" tabindex="0" onpointerdown={(event) => begin(event, 'pan')} onpointermove={move} onpointerup={end} onpointercancel={() => { gesture = null; wire = null; }} onwheel={(event) => { event.preventDefault(); if (event.ctrlKey || event.metaKey) zoom(event.deltaY < 0 ? .1 : -.1); else canvas.camera = { ...canvas.camera, x: canvas.camera.x - event.deltaX, y: canvas.camera.y - event.deltaY }; }} onkeydown={(event) => {
+  <div class="graph-surface" bind:this={surface} role="region" aria-label="Workflow canvas" tabindex="0" onpointerdown={(event) => begin(event, 'pan')} onpointermove={move} onpointerup={end} onpointercancel={() => { gesture = null; wire = null; }} onwheel={(event) => { event.preventDefault(); if (event.ctrlKey || event.metaKey) zoom(event.deltaY < 0 ? .1 : -.1); else canvas.camera = { ...canvas.camera, automatic: false, x: canvas.camera.x - event.deltaX, y: canvas.camera.y - event.deltaY }; }} onkeydown={(event) => {
     if (event.target !== surface) return;
     if (event.key === '+' || event.key === '=') zoom(.1);
     else if (event.key === '-') zoom(-.1);
     else if (event.key === 'Home') fit();
-    else if (event.key.startsWith('Arrow')) canvas.camera = { ...canvas.camera, x: canvas.camera.x + (event.key === 'ArrowLeft' ? 80 : event.key === 'ArrowRight' ? -80 : 0), y: canvas.camera.y + (event.key === 'ArrowUp' ? 80 : event.key === 'ArrowDown' ? -80 : 0) };
+    else if (event.key.startsWith('Arrow')) canvas.camera = { ...canvas.camera, automatic: false, x: canvas.camera.x + (event.key === 'ArrowLeft' ? 80 : event.key === 'ArrowRight' ? -80 : 0), y: canvas.camera.y + (event.key === 'ArrowUp' ? 80 : event.key === 'ArrowDown' ? -80 : 0) };
     else return;
     event.preventDefault();
   }}>

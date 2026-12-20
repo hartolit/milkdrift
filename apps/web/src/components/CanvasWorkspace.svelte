@@ -26,6 +26,7 @@
   let contract = $derived(draftTask ? authoring(session, draftTask.definition.capability) : selectedTask ? authoring(session, selectedTask.definition.capability) : undefined);
   let connection = $state<{ source: string; target: string; output: string; slot: string; outcome: boolean; optional: boolean; order: boolean } | null>(null);
   let edge = $state<GraphEdge | null>(null);
+  let sheetOpen = $state(false);
   let supplyText = $state('');
   let waitQuestion = $state('');
   let pauseOpen = $state(false);
@@ -40,7 +41,6 @@
   const result = $derived(selectedTask?.result ? resultPreview(selectedTask.result) : null);
   const reading = $derived(resultOpen && !!result && !draftTask && !connection && !edge);
   const composing = $derived(canvas.target.kind === 'new' && canvas.tasks.length === 1 && !!draftTask && !connection && !edge);
-  const expanded = $derived(canvas.inspector && (composing || reading));
   const followUpOutput = $derived.by(() => {
     if (selectedTask?.state !== 'completed' || !selectedTask.result || selectedTask.result_restricted) return;
     const outputs = selectedTask.result.outputs;
@@ -149,7 +149,7 @@
     }
   }
   async function closeInspector() {
-    canvas.inspector = false; resultOpen = false; connection = null; edge = null;
+    sheetOpen = false; canvas.inspector = false; resultOpen = false; connection = null; edge = null;
     await tick();
     if (!mounted || canvas.inspector) return;
     const node = Array.from(view.querySelectorAll<HTMLElement>('[data-node]')).find((item) => item.dataset.node === canvas.selected);
@@ -455,13 +455,11 @@
     <div class="canvas-toolbar-actions">
       <button class="quiet" onclick={() => select('workflow')}>Workflow</button>
       {#if workflow && !workflow.pause}
-        <button onclick={() => control({ kind: 'wait', question: 'Paused by you.' })} disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload}>Pause workflow</button>
+        <button onclick={() => control({ kind: 'wait', question: 'Paused by you.' })} disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} aria-label="Pause workflow">Pause<span class="pause-suffix"> workflow</span></button>
       {/if}
       <button data-add-task onclick={addTask} disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload}>+ Add task</button>
-      {#if !expanded}
-        <button onclick={() => addText()} disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload}>+ Text</button>
-        <button onclick={() => attachFile()} disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload}>+ File</button>
-      {/if}
+      <button onclick={() => addText()} disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload}>+ Text</button>
+      <button onclick={() => attachFile()} disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload}>+ File</button>
     </div>
   </header>
   {#if workflow?.pause}
@@ -482,13 +480,13 @@
     </div>
   {/if}
   <input bind:this={attachment} class="visually-hidden" tabindex="-1" aria-label="Attach text file" type="file" accept="text/*,.md,.toml,.json,.csv,.rs,.txt" onchange={(event) => { const file = event.currentTarget.files?.[0]; if (file) void captureFile(file, attachmentTarget); event.currentTarget.value = ''; }} />
-  <div class="canvas-body" class:inspector-visible={canvas.inspector}>
+  <div class="canvas-body" class:inspector-visible={canvas.inspector} class:sheet={canvas.inspector && sheetOpen}>
     {#if canvas.inspector}
-      <aside class="canvas-inspector" class:expanded class:composing aria-label="Selected item" tabindex="-1" bind:this={inspector}>
+      <aside class="canvas-inspector" class:composing aria-label="Selected item" tabindex="-1" bind:this={inspector}>
         <div class="inspector-top">
           <span class="eyebrow">{connection ? 'Connect' : edge ? 'Connection' : composing ? 'First task' : draftTask ? 'Unsaved task' : reading ? 'Result' : selectedTask ? 'Task' : selectedSource || selectedNode?.kind === 'source' ? 'Input' : 'Workflow'}</span>
-          {#if expanded}<button class="quiet" onclick={closeInspector}>Show {canvas.presentation}</button>
-          {:else}<button class="quiet" aria-label="Close details" onclick={closeInspector}>×</button>{/if}
+          <button class="quiet sheet-toggle" aria-pressed={sheetOpen} onclick={() => sheetOpen = !sheetOpen}>{sheetOpen ? 'Show canvas' : 'Expand details'}</button>
+          <button class="quiet" aria-label="Close details" onclick={closeInspector}>×</button>
         </div>
         {#if connection}
           <h2>{connection.order ? 'Run after…' : 'Connect to…'}</h2><p class="field-hint">From {taskLabel(connection.source)}</p>
@@ -640,7 +638,7 @@
         {:else}<p class="field-hint">{loading ? 'Loading task details…' : 'Select a card on the canvas.'}</p>{/if}
       </aside>
     {/if}
-    <div class="canvas-view" bind:this={view} inert={expanded}>
+    <div class="canvas-view" bind:this={view}>
       <div class="canvas-view-tabs" aria-label="Task presentation"><button aria-pressed={canvas.presentation === 'canvas'} onclick={() => canvas.presentation = 'canvas'}>Canvas</button><button aria-pressed={canvas.presentation === 'list'} onclick={() => canvas.presentation = 'list'}>List</button><button aria-pressed={canvas.presentation === 'timeline'} onclick={() => canvas.presentation = 'timeline'}>Timeline</button></div>
       {#if canvas.presentation === 'canvas'}<WorkflowCanvas {canvas} nodes={graph.nodes} edges={graph.edges} onselect={select} onconnect={beginConnection} ondropfile={(file, target) => captureFile(file, target)} onedge={inspectEdge} />
       {:else if canvas.presentation === 'list'}<div class="canvas-list" role="region" aria-label="Tasks and inputs">{#each graph.nodes as node (node.id)}<article><button class="list-node" aria-pressed={canvas.selected === node.id} onclick={() => select(node.id)}><strong>{node.label}</strong><span class="badge {node.state}">{node.draft ? 'Unsaved' : node.status ?? node.state}</span><p>{node.detail}</p></button>{#if node.kind !== 'boundary'}<button class="quiet" onclick={() => beginConnection(node.id)}>Connect to…</button>{/if}</article>{/each}<h2>Connections</h2>{#each graph.edges as item (item.id)}<button onclick={() => inspectEdge(item)}>{taskLabel(item.source)} → {taskLabel(item.target)} · {item.label}</button>{/each}</div>

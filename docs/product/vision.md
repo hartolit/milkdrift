@@ -123,8 +123,12 @@ Keep the workflow and nearby connections visible while creating, editing, connec
 reading tasks. Put the next action at the point of work. Selecting a card opens compact
 details alongside it. Preserve the viewport, selection and unfinished work. Avoid popups,
 extra confirmations and menu trips for routine changes. Reserve a change of scene for a
-different activity such as daemon settings. On small screens keep a usable portion of
-the workflow in view and let the person adjust the space for details.
+different activity such as daemon settings.
+
+On small screens, a focused editor, sheet, menu or popup can make a task easier to read
+and operate. An extra tap is worthwhile when it prevents crowding or accidental actions.
+Make the way back obvious and restore the selection, draft and canvas position. Keep these
+compromises specific to small screens. Larger screens should keep the workflow openly editable.
 
 Text, captured files and task results connect directly to the work that uses
 them. People select recognizable sources and destinations instead of typing binding names or IDs.

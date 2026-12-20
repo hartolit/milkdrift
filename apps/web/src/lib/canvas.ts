@@ -21,7 +21,7 @@ export interface CanvasSource { id: string; label: string; value: InputValue | n
 export interface CanvasState {
   id: string; daemonId: string; actorId: string; target: CanvasTarget; disposed: boolean; capacityBlocked: boolean;
   title: string; tasks: CanvasTask[]; sources: CanvasSource[]; changes: TaskChangeDto[];
-  details: TaskReadDto[]; positions: Record<string, Point>; bindings: Record<string, string>; camera: Point & { zoom: number };
+  details: TaskReadDto[]; positions: Record<string, Point>; bindings: Record<string, string>; camera: Point & { zoom: number; automatic?: boolean };
   selected: string; inspector: boolean; presentation: 'canvas' | 'list' | 'timeline';
   finishWhenSettled: boolean; limits: WorkflowLimitsDto | null;
   pending: { path: string; request: CreateWorkflowRequest | ChangeWorkflowRequest; control?: boolean } | null;
@@ -33,7 +33,7 @@ export interface GraphNode { id: string; kind: 'task' | 'source' | 'boundary'; l
 export interface GraphEdge { id: string; source: string; target: string; label: string; input: string | null; binding: InputBinding | null; draft: boolean }
 
 export function createCanvas(session: TaskSessionDto, target: CanvasTarget): CanvasState {
-  return { id: crypto.randomUUID(), daemonId: session.daemon_id, actorId: session.actor_id, target: { ...target }, disposed: false, capacityBlocked: false, title: '', tasks: [], sources: [], changes: [], details: [], positions: {}, bindings: {}, camera: { x: 50, y: 60, zoom: 1 }, selected: '', inspector: false, presentation: 'canvas', finishWhenSettled: true, limits: null, pending: null, pendingUpload: null, busy: false, error: '', conflict: false, notice: '' };
+  return { id: crypto.randomUUID(), daemonId: session.daemon_id, actorId: session.actor_id, target: { ...target }, disposed: false, capacityBlocked: false, title: '', tasks: [], sources: [], changes: [], details: [], positions: {}, bindings: {}, camera: { x: 50, y: 60, zoom: 1, automatic: true }, selected: '', inspector: false, presentation: 'canvas', finishWhenSettled: true, limits: null, pending: null, pendingUpload: null, busy: false, error: '', conflict: false, notice: '' };
 }
 
 export function hasChanges(canvas: CanvasState): boolean { return !!(canvas.tasks.length || canvas.sources.length || canvas.changes.length || canvas.pending || canvas.pendingUpload); }
