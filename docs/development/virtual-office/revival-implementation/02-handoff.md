@@ -1,7 +1,7 @@
 # 02 · Addressed storage and conversion
 
 **In progress.** [02](02-storage.md) still gates 03. Continue using the
-[orchestrator instructions](orchestrator.md). Tested through `96dfd395` on Windows.
+[orchestrator instructions](orchestrator.md). Tested through `232ebe09` on Windows.
 [Open attempts and readiness](../../verification-evidence.md#open-attempts-and-readiness)
 passed 379 package tests and doctests, the connected CLI and all 41 connected
 browser cases. Chrome [reconnected during a restart](../../verification-evidence.md#restart-with-a-connected-observer)
@@ -49,9 +49,12 @@ refuse a second hard link to a guarded database, artifact or staged file.
 A selected task still brings its history. Scheduling and worker transitions
 now read open attempts and selected tasks, including direct producers and
 a bounded planner page when needed. The index is still part of the workflow
-envelope. Larger input values, graph edits and mixed batches still read the
-complete task set. Next narrow batches adding independent tasks. Separate
-workflow decisions and retain reverse references for dependencies, pins and expiry.
+envelope. [Appending tasks](../../verification-evidence.md#adding-work-to-an-accepted-graph)
+reads the direct producers, model source, inputs and open starts. It passed
+189 package cases, 47 control-plane cases, 11 Chromium cases and the CLI.
+Larger input values, changes to prior definitions, extending earlier corrective
+lineages and mixed batches still use a complete read. Separate workflow
+decisions and retain reverse references for dependencies, pins and expiry.
 Check dependency and admission indexes, bounded reads, replay, host and peer
 dependencies and growth before advancing.
 The full gate remains assigned to [10](10-acceptance.md).
