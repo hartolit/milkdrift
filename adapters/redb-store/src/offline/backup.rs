@@ -405,7 +405,7 @@ fn verify_manifest(store: &OfflineStore) -> Result<BackupManifest, PersistenceEr
     Ok(manifest)
 }
 
-fn verify_readers(store: &OfflineStore) -> Result<(u64, u64, u64), PersistenceError> {
+pub(super) fn verify_readers(store: &OfflineStore) -> Result<(u64, u64, u64), PersistenceError> {
     let mut cursor = None;
     let (mut documents, mut artifacts, mut failures) = (0, 0, 0);
     for _ in 0..MAX_SCAN_PAGES {

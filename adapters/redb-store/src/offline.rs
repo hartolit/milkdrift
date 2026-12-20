@@ -3,7 +3,8 @@
 //! redb 2.6 opens databases for writing, even for read transactions. This owner instead
 //! locks a read-only source handle using redb's own file lock and copies the database to
 //! a private temporary directory. Only that copy can receive redb housekeeping writes.
-//! No runtime, clock observation, retention, schema initialization, or repair runs.
+//! Ordinary inspection runs no recovery, retention or schema writes. The explicit
+//! historical check projects task rows on its own guarded copy before inspection.
 //! Artifacts are read from the locked source. Source contents and modification times
 //! remain unchanged; access times and filesystem audit observations are outside this
 //! guarantee. All supported writers must retain the database lock for their lifetime.

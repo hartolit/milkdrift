@@ -119,6 +119,37 @@ mod publication;
 pub(crate) use accounting::validate_artifact_state;
 pub(crate) use path::verify_blob;
 
+// Only the historical reader credits every pending byte to the workflow.
+// Current reservations follow the specific unresolved invocation.
+pub(crate) fn legacy_pending_bytes(
+    write: &redb::WriteTransaction,
+    owner: &ArtifactOwner,
+) -> Result<u64, PersistenceError> {
+    let reservations = write
+        .open_table(ARTIFACT_RESERVATIONS)
+        .map_err(error::redb)?;
+    let Some(identity) = reservations
+        .get(owner::domain_key(owner)?.as_str())
+        .map_err(error::redb)?
+    else {
+        return Ok(0);
+    };
+    let publications = write
+        .open_table(ARTIFACT_PUBLICATIONS)
+        .map_err(error::redb)?;
+    let bytes = publications
+        .get(identity.value())
+        .map_err(error::redb)?
+        .ok_or_else(|| error::corruption("pending artifact reservation has no publication"))?;
+    let record: PublicationRecord = json::decode(bytes.value(), "artifact publication")?;
+    if &record.owner != owner || !matches!(record.state, PublicationState::Writable) {
+        return Err(error::corruption(
+            "pending artifact reservation disagrees with publication",
+        ));
+    }
+    Ok(record.metadata.reference().size_bytes())
+}
+
 pub(crate) fn validate_publication_scrub(
     read: &redb::ReadTransaction,
     key: &str,

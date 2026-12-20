@@ -21,6 +21,7 @@ const MAX_RECEIPT_RESULT_BYTES: usize = 64 * 1024;
 const MAX_WORKFLOW_PAGE_BYTES: usize = 4 * 1024 * 1024;
 
 mod capacity;
+pub(crate) mod conversion;
 mod headers;
 pub(crate) mod legacy;
 mod proofs;
@@ -362,24 +363,7 @@ impl WorkflowStore for RedbStore {
             receipt_bytes.as_ref().map_or(0, |bytes| bytes.len() as u64),
         )?;
         accounting.receipt_entries = add(accounting.receipt_entries, u64::from(receipt.is_some()))?;
-        let reserved_receipt_bytes = accounting
-            .reserved_receipts
-            .checked_mul(ACTION_RECEIPT_BYTES)
-            .ok_or_else(|| bounds("reserved action capacity overflow"))?;
-        capacity::require_history_capacity(
-            &write,
-            &accounting,
-            self.workflow_limits.history_bytes,
-        )?;
-        if add(accounting.receipt_bytes, reserved_receipt_bytes)?
-            > self.workflow_limits.receipt_bytes
-            || add(accounting.receipt_entries, accounting.reserved_receipts)?
-                > u64::from(self.workflow_limits.receipt_entries)
-        {
-            return Err(bounds(
-                "task storage is full; accepted work and its settlement/control reserve remain protected",
-            ));
-        }
+        require_capacity(&write, &accounting, self.workflow_limits)?;
         workflows
             .insert(commit.snapshot.workflow.as_str(), bytes.as_slice())
             .map_err(error::redb)?;
@@ -403,6 +387,27 @@ impl WorkflowStore for RedbStore {
             .check(crate::fault::FaultPoint::AfterCommandCommit)?;
         Ok(WorkflowCommitOutcome::Applied(receipt))
     }
+}
+
+fn require_capacity(
+    write: &redb::WriteTransaction,
+    accounting: &Accounting,
+    limits: milkdrift_persistence::WorkflowStorageLimits,
+) -> Result<(), PersistenceError> {
+    let reserved_receipt_bytes = accounting
+        .reserved_receipts
+        .checked_mul(ACTION_RECEIPT_BYTES)
+        .ok_or_else(|| bounds("reserved action capacity overflow"))?;
+    capacity::require_history_capacity(write, accounting, limits.history_bytes)?;
+    if add(accounting.receipt_bytes, reserved_receipt_bytes)? > limits.receipt_bytes
+        || add(accounting.receipt_entries, accounting.reserved_receipts)?
+            > u64::from(limits.receipt_entries)
+    {
+        return Err(bounds(
+            "task storage is full; accepted work and its settlement/control reserve remain protected",
+        ));
+    }
+    Ok(())
 }
 
 fn validate(commit: &WorkflowCommit) -> Result<(), PersistenceError> {

@@ -15,6 +15,12 @@ invalid accounting and incompatible formats refuse staging. A staged copy cannot
 The tests compare source bytes and modification time across software failures. They do
 not establish power-loss durability.
 
+The [offline check](../../docs/operations/daemon.md) writes one historical workflow per
+transaction on a disposable copy. It compares current rows with the runtime projection,
+checks historical balances and verifies that receipts retain their exact bytes. It commits
+the new counters and markers together, then reopens the guarded copy for integrity and
+artifact checks. An interrupted rehearsal has no serving owner and must start over.
+
 Workflow headers have their own bounded, checksummed rows. The writer accounts for each
 replacement in the same transaction as the workflow and receipt. It refuses to overwrite
 a projection that disagrees with the prior acceptance. Reopen checks row counts. Integrity

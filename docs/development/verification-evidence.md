@@ -170,7 +170,12 @@ fixture stores from the prior checkpoint. The growth store contained one workflo
 Source database SHA-256 and modification time matched before and after each run.
 Each disposable copy was gone when inspection returned. The legacy runtime test rejected
 a false entry proof, missing settlement capacity and a changed output reservation.
-The storage test rejected a missing receipt. These checks do not establish cutover safety.
+The three disposable conversions compared 153 receipt records byte for byte, read back
+the task rows and passed the offline integrity scan with artifact hashing after reopening.
+The storage test rejected a missing receipt and an insufficient history allowance. Injected
+failures on each side of the workflow commit and the format commit left the old database
+unchanged and the scratch directory empty. These checks cover software errors during a
+rehearsal. They do not establish power-loss recovery or exclusive activation.
 
 In the control fixture a frozen planner, a saved proposal and an eligible repair were
 projected separately. Restart and two maintenance passes left the responses, rejection
@@ -178,7 +183,9 @@ counts and task counts intact. Direct automatic submissions failed. Replaying a 
 manual edit created one new task and kept the original response. These tests install the
 projection in a fixture and do not establish exclusive activation of a converted store.
 The canvas component test found no outgoing edit on selection and submitted a chosen task
-and dismissal together without releasing a separate wait.
+and dismissal together without releasing a separate wait. With control 3.8 at `c854036b`,
+105 web unit tests and 40 connected Chromium tests passed. The browser run used two fresh
+Windows release daemons and no retries. Its phone coverage used simulated viewports.
 
 ## First workflow and result
 

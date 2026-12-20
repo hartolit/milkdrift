@@ -8,10 +8,7 @@ use crate::{
 use milkdrift_persistence::{LegacyWorkflowSnapshot, PersistenceError};
 use redb::ReadableTable;
 
-pub(crate) fn inspect(
-    read: &redb::ReadTransaction,
-    mut verify: impl FnMut(LegacyWorkflowSnapshot) -> Result<(), PersistenceError>,
-) -> Result<(u64, u64), PersistenceError> {
+pub(crate) fn inspect(read: &redb::ReadTransaction) -> Result<(u64, u64), PersistenceError> {
     let accounts = read.open_table(TASK_ACCOUNTING).map_err(error::redb)?;
     let global = accounts
         .get("global")
@@ -33,7 +30,6 @@ pub(crate) fn inspect(
         history = add(history, value.value().len() as u64)?;
         remaining = add(remaining, saved.reserved_bytes)?;
         stops = add(stops, u64::from(saved.reserved_receipts))?;
-        verify(saved)?;
     }
     if history != account.history_bytes
         || remaining != account.reserved_bytes
@@ -70,11 +66,58 @@ pub(crate) fn inspect(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{RedbStore, offline::LegacyCopy, schema};
+    use crate::{
+        RedbStore, RedbStoreConfig,
+        fault::{FaultInjector, FaultPoint},
+        offline::LegacyCopy,
+        schema,
+    };
     use milkdrift_blueprint::WorkflowId;
     use milkdrift_persistence::{
         TimestampMillis, WorkflowCommandAcceptance, WorkflowCommandReceipt,
     };
+
+    struct Interrupt(FaultPoint);
+    impl FaultInjector for Interrupt {
+        fn check(&self, point: FaultPoint) -> Result<(), PersistenceError> {
+            if point == self.0 {
+                return Err(error::corruption("injected conversion interruption"));
+            }
+            Ok(())
+        }
+    }
+
+    fn project(
+        old: LegacyWorkflowSnapshot,
+    ) -> Result<milkdrift_persistence::WorkflowImport, PersistenceError> {
+        Ok(milkdrift_persistence::WorkflowImport {
+            snapshot: milkdrift_persistence::WorkflowSnapshot {
+                workflow: old.workflow,
+                generation: old.generation,
+                title: old.title,
+                description: old.description,
+                owner_actor: old.owner_actor,
+                updated_at: old.updated_at,
+                document: serde_json::json!({"schema_version":5}),
+                entered_invocations: old.entered_invocations,
+                managed_executions: old.managed_executions,
+                reserved_bytes: old.reserved_bytes,
+                reserved_receipts: old.reserved_receipts,
+                activity: milkdrift_persistence::WorkflowActivity {
+                    task_count: 1,
+                    ..Default::default()
+                },
+                task_bytes: 0,
+                unentered_output_bytes: 0,
+                open_outputs: Default::default(),
+            },
+            task_rows: std::collections::BTreeMap::from([(
+                milkdrift_blueprint::TaskId::new("one-task")
+                    .map_err(|_| error::corruption("invalid fixture ID"))?,
+                serde_json::json!({"id":"one-task"}),
+            )]),
+        })
+    }
 
     #[test]
     fn legacy_reader_checks_envelope_and_counts_and_preserves_a_rejected_source()
@@ -141,17 +184,42 @@ mod tests {
         write.commit()?;
         drop(db);
         let before = std::fs::read(&db_path)?;
-        let (digest, workflows, receipts) =
-            LegacyCopy::inspect_tasks(root.path(), scratch.path(), |actual| {
+        for point in [
+            FaultPoint::BeforeTaskProjectionCommit,
+            FaultPoint::AfterTaskProjectionCommit,
+            FaultPoint::BeforeTaskFormatCommit,
+            FaultPoint::AfterTaskFormatCommit,
+        ] {
+            let mut config = RedbStoreConfig::new(root.path());
+            config.faults = std::sync::Arc::new(Interrupt(point));
+            let result = LegacyCopy::inspect_tasks(&config, scratch.path(), project);
+            assert!(
+                matches!(result, Err(PersistenceError::Storage { class: milkdrift_persistence::StorageFailureClass::Corruption, message })
+                if message == "injected conversion interruption")
+            );
+            assert_eq!(std::fs::read(&db_path)?, before);
+            assert_eq!(std::fs::read_dir(scratch.path())?.count(), 0);
+        }
+        let mut config = RedbStoreConfig::new(root.path());
+        config.workflow_limits.history_bytes = 1;
+        assert!(matches!(
+            LegacyCopy::inspect_tasks(&config, scratch.path(), project),
+            Err(PersistenceError::Bounds { .. })
+        ));
+        let (digest, workflows, receipts) = LegacyCopy::inspect_tasks(
+            &RedbStoreConfig::new(root.path()),
+            scratch.path(),
+            |actual| {
                 assert_eq!(actual, snapshot);
-                Ok(())
-            })?;
+                project(actual)
+            },
+        )?;
         assert_eq!((workflows, receipts), (1, 1));
         assert_eq!(digest, blake3::hash(&before).to_hex().as_str());
         assert!(
-            LegacyCopy::inspect_tasks(root.path(), scratch.path(), |_| Err(error::corruption(
-                "invalid runtime evidence"
-            )))
+            LegacyCopy::inspect_tasks(&RedbStoreConfig::new(root.path()), scratch.path(), |_| Err(
+                error::corruption("invalid runtime evidence")
+            ))
             .is_err()
         );
         assert_eq!(std::fs::read(&db_path)?, before);
@@ -161,7 +229,10 @@ mod tests {
         write.commit()?;
         drop(db);
         let damaged = std::fs::read(&db_path)?;
-        assert!(LegacyCopy::inspect_tasks(root.path(), scratch.path(), |_| Ok(())).is_err());
+        assert!(
+            LegacyCopy::inspect_tasks(&RedbStoreConfig::new(root.path()), scratch.path(), project)
+                .is_err()
+        );
         assert_eq!(damaged, std::fs::read(&db_path)?);
         assert_eq!(std::fs::read_dir(scratch.path())?.count(), 0);
         Ok(())

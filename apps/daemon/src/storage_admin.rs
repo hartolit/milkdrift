@@ -96,16 +96,16 @@ pub(super) fn run(arguments: Arguments) -> Result<()> {
         Operation::CheckLegacyTasks => {
             let (digest, workflows, receipts) =
                 milkdrift_redb_store::offline::LegacyCopy::inspect_tasks(
-                    &root,
+                    &milkdrift_redb_store::RedbStoreConfig::new(&root),
                     &scratch,
                     |snapshot| {
-                        milkdrift_runtime::WorkflowRecord::project_legacy(snapshot)
-                            .map(drop)
-                            .map_err(|error| {
+                        milkdrift_runtime::WorkflowRecord::project_legacy(snapshot).map_err(
+                            |error| {
                                 milkdrift_persistence::PersistenceError::InvalidDocument(
                                     error.to_string(),
                                 )
-                            })
+                            },
+                        )
                     },
                 )?;
             json!({"source_database_blake3": digest, "workflows_checked": workflows, "receipts_checked": receipts})

@@ -31,6 +31,8 @@ advance the marker to 20. Interruption on either side of that transaction leaves
 source intact. The copy still requires conversion and verification before it can serve.
 Staging does not activate a new owner. The [offline task check](../operations/daemon.md)
 understands task documents 3 and 4 and verifies their different step reservations.
+The check writes current rows and markers on a disposable copy under an execution guard.
+It leaves no converted installation. After an interruption use fresh scratch and run again.
 
 Control 3.2 adds required session name fields, naming routes and the explicit daemon-identity
 mismatch code; daemon and clients upgrade together. Grant schema 5 is unchanged, but adding

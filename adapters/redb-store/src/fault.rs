@@ -27,6 +27,14 @@ pub enum FaultPoint {
     BeforeDaemonSchemaAdoptionCommit,
     /// After daemon metadata table adoption commits, before startup continues.
     AfterDaemonSchemaAdoptionCommit,
+    /// Before saving one historical workflow on the guarded copy.
+    BeforeTaskProjectionCommit,
+    /// After saving its metadata, task rows, header and proofs.
+    AfterTaskProjectionCommit,
+    /// Before the checked copy receives its format markers and aggregate counters.
+    BeforeTaskFormatCommit,
+    /// After format commit, with the inspection-only guard still in place.
+    AfterTaskFormatCommit,
     /// Before initial daemon metadata or a rename and its receipt commit together.
     BeforeDaemonMetadataCommit,
     /// After daemon metadata commits, before the caller receives its result.

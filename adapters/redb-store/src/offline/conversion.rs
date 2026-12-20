@@ -52,20 +52,21 @@ impl LegacyCopy {
         })
     }
 
-    /// Walk a temporary copy under file-owner authority. Each workflow is checked
-    /// by the runtime callback before the next one is decoded. Return the original
+    /// Convert one historical workflow at a time on a temporary, guarded copy.
+    /// Check row digests and compare exact receipt bytes. Return the original
     /// database fingerprint and verified workflow and receipt counts.
     ///
     /// # Errors
     /// Refuses unsafe scratch, unsupported generations, damaged envelopes, counter
     /// disagreements and any task refused by the supplied historical reader.
     pub fn inspect_tasks(
-        root: &Path,
+        config: &RedbStoreConfig,
         scratch: &Path,
         verify: impl FnMut(
             milkdrift_persistence::LegacyWorkflowSnapshot,
-        ) -> Result<(), PersistenceError>,
+        ) -> Result<milkdrift_persistence::WorkflowImport, PersistenceError>,
     ) -> Result<(String, u64, u64), PersistenceError> {
+        let root = &config.root;
         paths::private_directory(scratch)?;
         paths::directory(root)?;
         if fs::canonicalize(scratch)
@@ -86,12 +87,20 @@ impl LegacyCopy {
             fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700))
                 .map_err(error::io)?;
         }
-        let copy = Self::stage(
-            &RedbStoreConfig::new(root),
-            &temporary.path().join("generation"),
-        )?;
-        let read = copy.database.begin_read().map_err(error::redb)?;
-        let (workflows, receipts) = crate::task::legacy::inspect(&read, verify)?;
+        let destination = temporary.path().join("generation");
+        let copy = Self::stage(config, &destination)?;
+        let (workflows, receipts) =
+            crate::task::conversion::convert(&copy.database, config, verify)?;
+        // Close redb, retaining the original file lock. Reopen through the
+        // ordinary offline owner to verify the committed copy and its blobs.
+        drop(copy.database);
+        let converted = super::OfflineStore::open(&destination, temporary.path())?;
+        let (_, _, failures) = backup::verify_readers(&converted)?;
+        if failures != 0 {
+            return Err(error::corruption(
+                "converted copy failed retained document or artifact checks",
+            ));
+        }
         Ok((copy.digest, workflows, receipts))
     }
 
