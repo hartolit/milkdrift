@@ -2,11 +2,16 @@
 use super::{
     RevocableAuthority, TaskStoreClock, TestResult, context, request, runtime, runtime_and_store,
 };
-use milkdrift_blueprint::{TaskId, TaskInputValue, WorkflowId};
+use milkdrift_blueprint::{
+    MAX_TASK_BATCH_ACTIONS, TaskBatch, TaskChange, TaskId, TaskInputValue, WorkflowCreate,
+    WorkflowId,
+};
+use milkdrift_control::TaskControlService;
 use milkdrift_persistence::{PersistenceError, TimestampMillis, WorkflowCommit, WorkflowStore};
 use milkdrift_redb_store::{RedbStore, RedbStoreConfig};
 use milkdrift_runtime::{
-    ManualClock, RuntimeError, SequentialIdGenerator, TaskRuntime, TaskSelection,
+    EffectAction, ExecutionDispatch, ManualClock, RuntimeError, SequentialIdGenerator, TaskRuntime,
+    TaskSelection, TaskState,
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, atomic::AtomicBool};
@@ -28,6 +33,249 @@ pub(super) fn next_commit(store: &RedbStore, id: &WorkflowId) -> TestResult<Work
         snapshot,
         command: None,
     })
+}
+
+fn ready_request() -> TestResult<WorkflowCreate> {
+    let mut create = request()?;
+    create
+        .tasks
+        .first_mut()
+        .ok_or("missing task")?
+        .definition
+        .inputs
+        .clear();
+    Ok(create)
+}
+
+fn request_stop(
+    runtime: &TaskRuntime,
+    control: &TaskControlService,
+    start: &ExecutionDispatch,
+) -> TestResult {
+    let workflow = WorkflowId::new(start.run().as_str())?;
+    let task = TaskId::new(start.node().as_str())?;
+    let rows = runtime
+        .task_rows(&workflow, None, TaskSelection::One(&task))?
+        .ok_or("missing workflow")?;
+    control.edit(
+        &context()?,
+        &format!("stop-{task}"),
+        &workflow,
+        TaskBatch {
+            expected_generation: rows.header.generation,
+            changes: vec![TaskChange::Stop { task }],
+        },
+    )?;
+    Ok(())
+}
+
+#[test]
+fn cancellation_reaches_a_later_workflow_after_an_empty_header_page() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let (runtime, _, control) = runtime(
+        root.path(),
+        Arc::new(RevocableAuthority(AtomicBool::new(false))),
+        Arc::new(ManualClock::new(1000)),
+    )?;
+    let actor = context()?;
+    let mut keys = (0..201)
+        .map(|index| {
+            let key = format!("candidate-{index}");
+            Ok((
+                TaskRuntime::workflow_identity(actor.actor().as_str(), &key)?,
+                key,
+            ))
+        })
+        .collect::<TestResult<BTreeMap<_, _>>>()?;
+    let (last, key) = keys.pop_last().ok_or("missing last workflow")?;
+    control.create(&actor, &key, ready_request()?)?;
+    let start = runtime.tick(1)?.pop().ok_or("missing start")?;
+    request_stop(&runtime, &control, &start)?;
+    for key in keys.values() {
+        control.create(&actor, key, ready_request()?)?;
+    }
+
+    assert!(runtime.cancellation_actions(0).is_err());
+    assert!(runtime.cancellation_actions(200)?.is_empty());
+    let actions = runtime.cancellation_actions(200)?;
+    assert!(matches!(actions.as_slice(), [EffectAction::Cancel(stop)]
+        if stop.run().as_str() == last.as_str() && stop.attempt() == start.attempt()));
+    Ok(())
+}
+
+#[test]
+fn cancellation_scans_at_most_200_task_rows_across_workflows_and_resumes() -> TestResult {
+    for preceding in [0, 1] {
+        let root = tempfile::tempdir()?;
+        let (runtime, executor, control) = runtime(
+            root.path(),
+            Arc::new(RevocableAuthority(AtomicBool::new(false))),
+            Arc::new(ManualClock::new(1000)),
+        )?;
+        let actor = context()?;
+        let mut workflows = (0..=preceding)
+            .map(|index| {
+                Ok(control
+                    .create(&actor, &format!("workflow-{index}"), ready_request()?)?
+                    .workflow)
+            })
+            .collect::<TestResult<Vec<_>>>()?;
+        workflows.sort();
+        let last = workflows.last().ok_or("missing workflow")?;
+        let mut generation = runtime
+            .workflow(last)?
+            .ok_or("missing workflow")?
+            .generation;
+        let mut apply = |key: &str, changes: Vec<TaskChange>| -> TestResult {
+            for (index, batch) in changes.chunks(MAX_TASK_BATCH_ACTIONS).enumerate() {
+                generation = control
+                    .edit(
+                        &actor,
+                        &format!("{key}-{index}"),
+                        last,
+                        TaskBatch {
+                            expected_generation: generation,
+                            changes: batch.to_vec(),
+                        },
+                    )?
+                    .generation;
+            }
+            Ok(())
+        };
+        // Keep only the last task ready in the last workflow. Its stop will be
+        // the 201st row, whether or not a different workflow used the first slot.
+        let definition = ready_request()?
+            .tasks
+            .pop()
+            .ok_or("missing task")?
+            .definition;
+        let count = 200 - preceding;
+        apply(
+            "add",
+            (0..count)
+                .map(|index| {
+                    Ok(TaskChange::Add {
+                        alias: TaskId::new(format!("extra-{index}"))?,
+                        definition: definition.clone(),
+                    })
+                })
+                .collect::<TestResult<_>>()?,
+        )?;
+        let record = runtime.workflow(last)?.ok_or("missing workflow")?;
+        apply(
+            "stop",
+            record
+                .tasks
+                .keys()
+                .take(count)
+                .cloned()
+                .map(|task| TaskChange::Stop { task })
+                .collect(),
+        )?;
+        let starts = runtime.tick(2)?;
+        assert_eq!(starts.len(), workflows.len());
+        for start in &starts {
+            request_stop(&runtime, &control, start)?;
+        }
+
+        let first = runtime.cancellation_actions(200)?;
+        assert_eq!(first.len(), preceding);
+        assert!(first.iter().all(|action| matches!(action, EffectAction::Cancel(stop) if stop.run().as_str() != last.as_str())));
+        let actions = runtime.cancellation_actions(200)?;
+        let [EffectAction::Cancel(stop)] = actions.as_slice() else {
+            return Err("missing cancellation after the row boundary".into());
+        };
+        assert_eq!(stop.run().as_str(), last.as_str());
+        runtime.execute_cancellation(stop)?;
+        assert!(
+            runtime
+                .workflow(last)?
+                .ok_or("missing workflow")?
+                .tasks
+                .values()
+                .all(|task| task.state == TaskState::Stopped)
+        );
+        assert_eq!(executor.entry_count(), 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn cancellation_rechecks_one_row_and_needs_the_checked_record_only_for_settlement() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let (runtime, executor, control, store) = runtime_and_store(
+        root.path(),
+        Arc::new(RevocableAuthority(AtomicBool::new(false))),
+        Arc::new(ManualClock::new(1000)),
+        1,
+    )?;
+    let mut create = ready_request()?;
+    let mut other = create.tasks.first().ok_or("missing task")?.clone();
+    other.alias = TaskId::new("other")?;
+    create.tasks.push(other);
+    let id = control.create(&context()?, "stop-check", create)?.workflow;
+    let start = runtime.tick(1)?.pop().ok_or("missing start")?;
+    request_stop(&runtime, &control, &start)?;
+    let actions = runtime.cancellation_actions(2)?;
+    let [EffectAction::Cancel(stop)] = actions.as_slice() else {
+        return Err("missing stop".into());
+    };
+    let record = runtime.workflow(&id)?.ok_or("missing workflow")?;
+    let task = TaskId::new(start.node().as_str())?;
+    let original = record.tasks.get(&task).ok_or("missing target")?;
+    let unrelated = record
+        .tasks
+        .values()
+        .find(|row| row.id != task)
+        .ok_or("missing other task")?;
+
+    // Break the unrelated row. Obsolete dispatches must be dismissed using just
+    // the addressed task, including when a single coordinate has changed.
+    let mut broken = next_commit(&store, &id)?;
+    broken
+        .task_rows
+        .insert(unrelated.id.clone(), serde_json::json!({"id":unrelated.id}));
+    store.commit_workflow(broken)?;
+    assert!(runtime.workflow(&id).is_err());
+    for (field, replacement) in [
+        ("/frozen/dispatch/run", "other-run".into()),
+        ("/frozen/dispatch/node", "other-task".into()),
+        ("/frozen/dispatch/attempt", "other-attempt".into()),
+        (
+            "/frozen/dispatch/request/invocation",
+            "other-invocation".into(),
+        ),
+        ("/stop_requested", false.into()),
+    ] {
+        let mut row = serde_json::to_value(original)?;
+        *row.pointer_mut(field).ok_or("missing stop coordinate")? = replacement;
+        let mut commit = next_commit(&store, &id)?;
+        let generation = commit.snapshot.generation;
+        commit.task_rows.insert(task.clone(), row);
+        store.commit_workflow(commit)?;
+        runtime.execute_cancellation(stop)?;
+        assert_eq!(
+            store.workflow(&id)?.ok_or("missing workflow")?.generation,
+            generation
+        );
+    }
+
+    super::replace_task(&store, &id, original)?;
+    assert!(runtime.execute_cancellation(stop).is_err());
+    super::replace_task(&store, &id, unrelated)?;
+    assert_eq!(
+        runtime.workflow(&id)?.ok_or("missing workflow")?.tasks,
+        record.tasks
+    );
+    runtime.execute_cancellation(stop)?;
+    let settled = runtime.workflow(&id)?.ok_or("missing workflow")?;
+    assert_eq!(
+        settled.tasks.get(&task).ok_or("missing target")?.state,
+        TaskState::Stopped
+    );
+    assert_eq!(settled.tasks.get(&unrelated.id), Some(unrelated));
+    assert_eq!(executor.entry_count(), 0);
+    Ok(())
 }
 
 #[test]

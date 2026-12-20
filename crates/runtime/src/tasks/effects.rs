@@ -1,6 +1,6 @@
 use milkdrift_authority::{BoundaryTimeMillis, DecisionId};
 use milkdrift_blueprint::{TaskDefinition, TaskId, WorkflowId};
-use milkdrift_capability::{CancellationRequest, InvocationEvent, TerminalStatus};
+use milkdrift_capability::{InvocationEvent, TerminalStatus};
 
 use super::{TaskResult, TaskRuntime, TaskState};
 use crate::{
@@ -294,7 +294,7 @@ impl TaskRuntime {
             .ok_or_else(|| invalid("exact task invocation is already owned by an active worker"))
     }
 
-    fn try_claim_execution(
+    pub(super) fn try_claim_execution(
         &self,
         invocation: &milkdrift_capability::InvocationId,
     ) -> Result<Option<ExecutionClaim<'_>>, RuntimeError> {
@@ -381,7 +381,7 @@ impl TaskRuntime {
         Ok(())
     }
 
-    fn finish_without_entry(
+    pub(super) fn finish_without_entry(
         &self,
         workflow_id: &WorkflowId,
         task_id: &TaskId,
@@ -541,134 +541,6 @@ impl TaskRuntime {
             }
         }
         Ok(())
-    }
-
-    /// Dispatches exact cancellation requests independently of occupied execution workers.
-    ///
-    /// # Errors
-    /// Returns durable read/write failures. Adapter refusal records unresolved stop evidence.
-    pub fn execute_cancellation(
-        &self,
-        dispatch: &crate::CancellationDispatch,
-    ) -> Result<(), RuntimeError> {
-        let workflow_id = WorkflowId::new(dispatch.run().as_str()).map_err(invalid)?;
-        let workflow = self.require_workflow(&workflow_id)?;
-        for (id, task) in &workflow.tasks {
-            if !task.stop_requested || task.cancellation_sent || task.state.is_settled() {
-                continue;
-            }
-            let Some(frozen) = &task.frozen else {
-                continue;
-            };
-            if frozen.dispatch.attempt() != dispatch.attempt()
-                || frozen.dispatch.request().invocation() != dispatch.request().invocation()
-            {
-                continue;
-            }
-            if !frozen.entered && frozen.execution_duration.is_none() {
-                // A preparing worker may own native claims or a prepared handle. It observes
-                // stop before entry and settles only after dropping that handle itself.
-                let Some(_execution) =
-                    self.try_claim_execution(frozen.dispatch.request().invocation())?
-                else {
-                    continue;
-                };
-                self.finish_without_entry(
-                    &workflow.id,
-                    id,
-                    TaskState::Stopped,
-                    "stop won before external entry",
-                )?;
-                continue;
-            }
-            let request = CancellationRequest::new(
-                frozen.dispatch.request().invocation().clone(),
-                1,
-                "authorized task stop request",
-            )
-            .map_err(invalid)?;
-            match self.executor.cancel(&request) {
-                Ok(acknowledgement)
-                    if acknowledgement.invocation() == request.invocation()
-                        && acknowledgement.request_sequence() == request.request_sequence() =>
-                {
-                    let _guard = self
-                        .gate
-                        .lock()
-                        .map_err(|_| invalid("task cancellation lock unavailable"))?;
-                    let mut current = self.require_workflow(&workflow.id)?;
-                    let task = current
-                        .tasks
-                        .get_mut(id)
-                        .ok_or_else(|| invalid("cancelled task disappeared"))?;
-                    task.cancellation_sent = true;
-                    if !task.state.is_settled() {
-                        task.reason =
-                            Some("stop requested; awaiting terminal stop evidence".into());
-                    }
-                    let expected = self.advance(&mut current)?;
-                    self.save(&current, Some(expected), None)?;
-                }
-                Ok(_) => self.mark_uncertain(
-                    &workflow.id,
-                    id,
-                    "cancellation acknowledgement named a different invocation or request",
-                )?,
-                Err(error) => self.mark_uncertain(
-                    &workflow.id,
-                    id,
-                    &format!("stop request outcome is unresolved: {error}"),
-                )?,
-            }
-        }
-        Ok(())
-    }
-
-    /// Claims exact stop coordinates for the separate bounded cancellation worker.
-    ///
-    /// # Errors
-    /// Returns malformed cancellation coordinates or storage failures.
-    pub fn cancellation_actions(
-        &self,
-        maximum: u16,
-    ) -> Result<Vec<crate::EffectAction>, RuntimeError> {
-        let mut actions = Vec::new();
-        let mut cursor = self
-            .cancellation_cursor
-            .lock()
-            .map_err(|_| invalid("cancellation discovery lock unavailable"))?;
-        let page = self
-            .store
-            .workflow_headers(cursor.as_deref(), maximum.min(200))?;
-        *cursor = page.next.clone();
-        for snapshot in page.items.into_iter().filter(|row| row.activity.cancel) {
-            let workflow = self.require_workflow(&snapshot.workflow)?;
-            for task in workflow.tasks.values() {
-                if actions.len() >= usize::from(maximum) {
-                    return Ok(actions);
-                }
-                if !task.stop_requested || task.cancellation_sent || task.state.is_settled() {
-                    continue;
-                }
-                let Some(frozen) = &task.frozen else {
-                    continue;
-                };
-                let request = CancellationRequest::new(
-                    frozen.dispatch.request().invocation().clone(),
-                    1,
-                    "authorized task stop request",
-                )
-                .map_err(invalid)?;
-                actions.push(crate::EffectAction::Cancel(
-                    crate::CancellationDispatch::new(
-                        frozen.dispatch.run().clone(),
-                        frozen.dispatch.attempt().clone(),
-                        request,
-                    ),
-                ));
-            }
-        }
-        Ok(actions)
     }
 }
 

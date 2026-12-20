@@ -305,6 +305,21 @@ planner admitted one checked batch. The [offline check](../operations/daemon.md#
 also passed on the five stopped fixtures with unchanged source database hashes and
 modification times. Logs are under `target/revival-02/hold/`.
 
+### Cancellation discovery
+
+The Windows regression on `e4aabc65` requested two stops and polled twice with room
+for one request. The second poll returned the first attempt again. With a task cursor,
+the next poll reached the other attempt even after both execution clocks advanced.
+An unacknowledged request could be found again after wraparound. Replaying a settled
+or acknowledged request made no further adapter call. The unresolved invocation kept
+its charge and had no end time.
+
+Separate cases reached the 201st workflow after an empty header page and the 201st
+task in one workflow or across two. A changed run, task, attempt, invocation or stop
+flag prevented delivery. An unrelated unreadable row did not prevent rejecting the
+stale request. It still blocked settlement until the test restored the original row.
+The five focused cases and the original failure are under `target/revival-02/cancellation/`.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.

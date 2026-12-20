@@ -71,6 +71,11 @@ acknowledgement alone does not establish stop. Proven terminal settlement permit
 release native claims; recovery repeats that release idempotently if the daemon stopped between the
 durable settlement and the release callback.
 
+`cancellation_actions` scans at most one discovery page of 200 headers and up to 200
+task rows per poll. A poll can return no actions while work remains on a later page.
+Keep polling to reach it. Runtime remembers its place between polls and rechecks the
+addressed task before delivery. Only the durable stop and its evidence survive restart.
+
 `begin_shutdown` closes new admission and scheduling while preserving exact receipt replay, stop
 requests and settlement. The host separately chooses whether accepted workers drain or remain for
 recovery. Public callers use [`TaskControlService`](../control/README.md), which rechecks scoped

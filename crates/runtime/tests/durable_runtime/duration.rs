@@ -34,6 +34,9 @@ use milkdrift_runtime::{
 
 use super::{TestResult, claim};
 
+#[path = "cancellation.rs"]
+mod cancellation;
+
 #[path = "duration_policy.rs"]
 mod policy;
 
@@ -88,6 +91,7 @@ struct ControlledExecutor {
     maximum_ms: AtomicU64,
     uncertain_preparation: AtomicBool,
     entries: AtomicU64,
+    cancellations: AtomicU64,
     entered: SyncSender<SyncSender<Step>>,
 }
 
@@ -154,6 +158,7 @@ impl TaskExecutor for ControlledExecutor {
         &self,
         request: &CancellationRequest,
     ) -> Result<CancellationAcknowledgement, ExecutorError> {
+        self.cancellations.fetch_add(1, Ordering::SeqCst);
         CancellationAcknowledgement::new(
             request.invocation().clone(),
             request.request_sequence(),
@@ -209,6 +214,7 @@ impl Fixture {
             maximum_ms: AtomicU64::new(maximum),
             uncertain_preparation: AtomicBool::new(false),
             entries: AtomicU64::new(0),
+            cancellations: AtomicU64::new(0),
             entered,
         });
         let store = Arc::new(RedbStore::open_with_config(

@@ -165,6 +165,9 @@ single shutdown deadline rather than granting each phase a fresh timeout.
 `EffectWorkerHost::start` creates fixed execution threads plus one cancellation thread. The owner
 calls `poll` to claim only as much work as its bounded queues can accept. The separate cancellation
 queue lets a stop request run while execution workers are occupied.
+Keep polling even after an empty cancellation page. Runtime can have more tasks to
+check. The host skips invocations already in its cancellation queue or worker, and
+the next poll can reach later requests.
 
 ```text
 runtime cancellation effect -> host locates invocation's owning generation

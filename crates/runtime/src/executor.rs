@@ -12,7 +12,7 @@ use milkdrift_authority::{
     AuthorityOperation, BoundaryTimeMillis, CapabilityExecutionRequirements, DecisionId,
     DecisionReasonCode, ExecutionAuthorityBasis, RequestedResourceFacts,
 };
-use milkdrift_blueprint::{NodeId, RevisionId};
+use milkdrift_blueprint::{NodeId, RevisionId, TaskId};
 use milkdrift_capability::{
     CancellationAcknowledgement, CancellationRequest, CapabilityDescriptor, CapabilityRequirement,
     ContractError, InvocationAdmissionEnvelope, InvocationEvent, InvocationRequest, OperationId,
@@ -587,17 +587,28 @@ impl ExecutionDispatch {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CancellationDispatch {
     run: RunId,
+    task: TaskId,
     attempt: AttemptId,
     request: CancellationRequest,
 }
 
 impl CancellationDispatch {
-    pub(crate) fn new(run: RunId, attempt: AttemptId, request: CancellationRequest) -> Self {
+    pub(crate) fn new(
+        run: RunId,
+        task: TaskId,
+        attempt: AttemptId,
+        request: CancellationRequest,
+    ) -> Self {
         Self {
             run,
+            task,
             attempt,
             request,
         }
+    }
+
+    pub(crate) const fn task(&self) -> &TaskId {
+        &self.task
     }
 
     /// Owning run.

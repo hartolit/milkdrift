@@ -23,6 +23,9 @@ A **start** freezes the accepted definition, selected input bytes, capability ge
 authority. An **entry intent** records that an external invocation is about to cross its final
 entry boundary. A **result** is the retained terminal evidence and its immutable output artifacts.
 An acknowledged stop request is a separate fact from evidence that the invocation stopped.
+The cancellation worker uses a rotating task cursor to find outstanding requests. A
+queued request identifies one task, attempt and invocation. Runtime checks those
+coordinates again before asking the owning adapter to cancel.
 
 The public API allocates workflow and task identities. Client aliases are temporary names within
 one atomic request. Mechanical `RunId`, `RevisionId`, `NodeId` and attempt coordinates still carry

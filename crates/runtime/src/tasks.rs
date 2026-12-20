@@ -2,6 +2,7 @@
 
 mod account;
 mod admission;
+mod cancellation;
 mod capacity;
 mod duration;
 mod effects;
@@ -383,7 +384,7 @@ pub struct TaskRuntime {
     ids: Arc<dyn IdGenerator>,
     gate: Mutex<()>,
     cursor: Mutex<SchedulingCursor>,
-    cancellation_cursor: Mutex<Option<String>>,
+    cancellation_cursor: Mutex<cancellation::CancellationCursor>,
     maximum_active_tasks: u32,
     active_tasks: Mutex<Option<u64>>,
     executing: Mutex<BTreeSet<milkdrift_capability::InvocationId>>,
@@ -421,7 +422,7 @@ impl TaskRuntime {
             ids,
             gate: Mutex::new(()),
             cursor: Mutex::new(SchedulingCursor::default()),
-            cancellation_cursor: Mutex::new(None),
+            cancellation_cursor: Mutex::default(),
             maximum_active_tasks: 32,
             active_tasks: Mutex::new(None),
             executing: Mutex::new(BTreeSet::new()),
@@ -631,12 +632,10 @@ fn activity(
                 .tasks
                 .values()
                 .any(|task| task.state == TaskState::Queued));
-    let cancel = record.tasks.values().any(|task| {
-        task.stop_requested
-            && !task.cancellation_sent
-            && !task.state.is_settled()
-            && task.frozen.is_some()
-    });
+    let cancel = record
+        .tasks
+        .values()
+        .any(|task| cancellation::pending_cancellation(task).is_some());
     let assess = record.needs_assessment();
     Ok(milkdrift_persistence::WorkflowActivity {
         state: serde_json::to_value(record.state)?

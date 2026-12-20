@@ -138,8 +138,11 @@ impl MutationShard {
                 cargo_test_arguments: &[],
             },
             Self::Uncertainty => ShardSpecification {
-                files: &["crates/runtime/src/tasks/effects.rs"],
-                pattern: "(execute|claim_execution|defer_before_entry|finish_without_entry|mark_uncertain|recover|execute_cancellation|cancellation_actions|record|heartbeat)",
+                files: &[
+                    "crates/runtime/src/tasks/effects.rs",
+                    "crates/runtime/src/tasks/cancellation.rs",
+                ],
+                pattern: "(execute|claim_execution|defer_before_entry|finish_without_entry|mark_uncertain|recover|cancellation|record|heartbeat)",
                 test_packages: &[
                     "milkdrift-runtime",
                     "milkdrift-control",
@@ -633,6 +636,13 @@ mod tests {
         let repository = repository_root()?;
         for shard in ALL_SHARDS {
             validate_specification(&repository, shard.specification())?;
+        }
+        let uncertainty = MutationShard::Uncertainty.specification();
+        for file in [
+            "crates/runtime/src/tasks/effects.rs",
+            "crates/runtime/src/tasks/cancellation.rs",
+        ] {
+            assert!(uncertainty.files.contains(&file));
         }
         let tasks = MutationShard::Tasks.specification();
         assert!(tasks.files.contains(&"crates/control/src/tasks.rs"));
