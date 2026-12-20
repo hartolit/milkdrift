@@ -5,7 +5,7 @@ use crate::{
     RedbStoreConfig, error,
     store::{DATABASE_FILENAME, schema::ConversionSource},
 };
-use milkdrift_blueprint::TaskInputValue;
+use milkdrift_blueprint::TaskId;
 use milkdrift_persistence::{
     LegacyWorkflowSnapshot, PersistenceError, WorkflowImport, WorkflowPage, WorkflowReader,
     WorkflowSnapshot, WorkflowStore,
@@ -64,8 +64,9 @@ impl LegacyCopy {
     /// Convert one historical workflow at a time on a temporary, guarded copy.
     /// Check row digests and compare exact receipt bytes. Return the original
     /// database fingerprint and verified workflow and receipt counts.
-    /// Runtime projects the original inline tasks or extracts the current supplied
-    /// values from an already addressed workflow, according to the checked format.
+    /// Runtime receives either inline tasks or the original addressed rows. Both
+    /// projections preserve current supplied values and hold historical planners
+    /// for individual review, including planners that have yet to publish a reply.
     /// Once the copy reopens, `verify_workflow` must check each snapshot against
     /// the task rows, inputs and receipts the current runtime will read.
     ///
@@ -76,10 +77,10 @@ impl LegacyCopy {
         config: &RedbStoreConfig,
         scratch: &Path,
         project: impl FnMut(LegacyWorkflowSnapshot) -> Result<WorkflowImport, PersistenceError>,
-        upgrade_inputs: impl FnMut(
-            &mut WorkflowSnapshot,
-        )
-            -> Result<BTreeMap<String, TaskInputValue>, PersistenceError>,
+        project_addressed: impl FnMut(
+            WorkflowSnapshot,
+            BTreeMap<TaskId, serde_json::Value>,
+        ) -> Result<WorkflowImport, PersistenceError>,
         mut verify_workflow: impl FnMut(
             &dyn WorkflowReader,
             WorkflowSnapshot,
@@ -113,7 +114,7 @@ impl LegacyCopy {
                 crate::task::conversion::convert(&copy.database, config, project)?
             }
             ConversionSource::AddressedTasks => {
-                crate::task::addressed::convert(&copy.database, config, upgrade_inputs)?
+                crate::task::addressed::convert(&copy.database, config, project_addressed)?
             }
         };
         // Close redb, retaining the original file lock. Reopen through the

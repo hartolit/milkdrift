@@ -288,6 +288,23 @@ can take over the source's external work. Older entries lack a breakdown of prep
 nested calls. The check compares recorded totals with the grant and counts each
 entered parent as a lower bound. Logs are under `target/revival-02/verification/`.
 
+### Individual review after addressed conversion
+
+The Windows storage tests put a planner on the second task page of a physical 25
+workflow with 201 tasks. The projected review flag changed only that row. The original
+receipt and frozen generation survived. The exact byte allowance succeeded, and one
+byte less failed. Changed inputs, missing or replaced tasks, removal of an existing
+hold and a changed start failed inspection.
+
+Control exercised both source layouts through the runtime projection in disposable
+stores. Saved, repair-eligible and late replies stayed held across restart. A stale
+review failed. Replaying a successful review after restart returned its original
+receipt with unchanged usage. In another case a queued planner published after
+cutover. Closing an earlier proposal left that reply held, while a newly created
+planner admitted one checked batch. The [offline check](../operations/daemon.md#offline-inspection-and-backup)
+also passed on the five stopped fixtures with unchanged source database hashes and
+modification times. Logs are under `target/revival-02/hold/`.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.

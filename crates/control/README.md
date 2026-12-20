@@ -25,6 +25,9 @@ its structured batch. It never promotes result text to commands. Invalid/conflic
 a diagnostic; an explicitly permitted feedback task receives the response and a fresh snapshot.
 Out-of-grant proposals wait for a person. Every feedback task uses the same capability, tools and
 cumulative account, and its exact source key prevents duplicate retries after restart.
+Control skips proposals from converted planners, including late replies. An editor can
+combine selected changes with `DismissAdmission` in one authorized batch. Closing one
+proposal leaves other held planners untouched.
 Feedback retains every original frozen input and adds the response under an available named input,
 identified in its instructions. A full input allowance refuses feedback instead of replacing a value.
 An explicit wait remains in force when a response is rejected or a rejection is dismissed.

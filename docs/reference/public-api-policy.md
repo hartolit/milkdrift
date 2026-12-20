@@ -92,8 +92,10 @@ carries its own ceiling so that another producer's retained bytes never reduce i
 Dropping the handle releases that lock without selecting an execution owner.
 `LegacyWorkflowSnapshot` keeps the historical envelope field order for
 `LegacyCopy::inspect_tasks`. Pass the destination limits in `RedbStoreConfig` and supply
-`WorkflowRecord::project_legacy` for inline tasks and `WorkflowRecord::upgrade_inputs`
-for the preceding addressed store. Supply `WorkflowRecord::verify_import` as the final check.
+`WorkflowRecord::project_legacy` for inline tasks and `WorkflowRecord::project_addressed`
+for the preceding addressed store. Both receive the complete inventory of one workflow
+so they can identify planners whose replies require individual review, even before a
+reply exists. Supply `WorkflowRecord::verify_import` as the final check.
 Storage reopens the temporary generation under the inspection guard. Runtime checks each
 reassembled workflow against its original starts, observations, charges and model decisions.
 A refusal on any page prevents returning a successful count.

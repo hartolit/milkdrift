@@ -129,6 +129,12 @@ this happens. The redacted report includes the source database digest.
 A successful check leaves the existing owner in place. It cannot authorize execution,
 prove host quiescence or turn the copy into a replacement store.
 
+For every accepted source format the check identifies planners that already exist
+at cutover. Their saved replies require individual review. The same applies if a
+queued or frozen planner responds later. A reviewer can select changes and close
+that proposal in one authorized edit. Reviewing one proposal leaves the others held.
+The disposable check itself submits no decisions.
+
 The check can preserve only the supplied values still visible in the old workflow.
 They receive a cutover marker. Existing frozen starts keep their own captured values.
 Historical spending totals survive. Older records can lack the separate cost of nested

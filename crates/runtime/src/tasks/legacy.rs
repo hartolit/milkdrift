@@ -10,10 +10,11 @@ use super::{
     TASK_OUTPUT_BYTES, WorkflowLayout, WorkflowRecord, entered_invocations, managed_executions,
 };
 use crate::RuntimeError;
-use milkdrift_blueprint::{MAX_WORKFLOW_INPUTS, TaskInputValue};
+use milkdrift_blueprint::{MAX_WORKFLOW_INPUTS, TaskId};
 use milkdrift_persistence::{
-    LegacyWorkflowSnapshot, WorkflowInputBinding, WorkflowReader, WorkflowSnapshot,
+    LegacyWorkflowSnapshot, WorkflowImport, WorkflowInputBinding, WorkflowReader, WorkflowSnapshot,
 };
+use serde::Deserialize;
 
 impl WorkflowRecord {
     /// Verify a workflow after reopening a staged conversion. This checks both
@@ -89,30 +90,68 @@ impl WorkflowRecord {
         Ok(())
     }
 
-    /// Separate current inputs from version 5 metadata on a private offline copy.
-    /// The caller checks the separate task rows. Each returned value
-    /// is an observation at cutover. Earlier bindings cannot be reconstructed.
+    /// Project a version 5 workflow with all its task rows on a private copy.
+    /// Supplied values are observations at cutover. Earlier bindings are unknown.
+    /// Preserve existing task evidence and hold even future replies from planners
+    /// already queued or frozen when the old owner stopped.
+    /// The caller must still verify the reopened copy with [Self::verify_import].
     ///
     /// # Errors
-    /// Leaves the document untouched if its version, metadata or supplied values
-    /// are inconsistent with the source layout or destination bounds.
-    pub fn upgrade_inputs(
-        snapshot: &mut WorkflowSnapshot,
-    ) -> Result<BTreeMap<String, TaskInputValue>, RuntimeError> {
+    /// Refuses inconsistent metadata, supplied values, task rows or activity.
+    pub fn project_addressed(
+        mut snapshot: WorkflowSnapshot,
+        mut task_rows: BTreeMap<TaskId, serde_json::Value>,
+    ) -> Result<WorkflowImport, RuntimeError> {
         if !snapshot.input_heads.is_empty() {
             return Err(RuntimeError::InvalidHistory(
                 "version 5 cannot already have input history".into(),
             ));
         }
-        let record =
+        let mut record =
             Self::read_document(snapshot.document.clone(), WorkflowLayout::EmbeddedInputs)?;
-        record.check_envelope(snapshot)?;
+        record.check_envelope(&snapshot)?;
+        if u32::try_from(task_rows.len()).ok() != Some(record.admitted_tasks) {
+            return Err(RuntimeError::InvalidHistory(
+                "version 5 task rows differ from the admitted count".into(),
+            ));
+        }
+        for (id, value) in &task_rows {
+            record
+                .tasks
+                .insert(id.clone(), super::TaskRecord::deserialize(value)?);
+        }
+        record.check_inventory()?;
+        record.tasks.check_starts(record.updated_at, false)?;
+        // A new hold suppresses automatic assessment. Check the original flag
+        // before clearing it so conversion cannot hide inconsistent activity.
+        if super::activity(&record)? != snapshot.activity {
+            return Err(RuntimeError::InvalidHistory(
+                "version 5 workflow activity differs from its tasks".into(),
+            ));
+        }
+        for id in record.planners_to_hold() {
+            let fields = task_rows
+                .get_mut(id)
+                .and_then(serde_json::Value::as_object_mut)
+                .ok_or_else(|| RuntimeError::InvalidHistory("planner row missing".into()))?;
+            if fields.contains_key("legacy_planner") {
+                return Err(RuntimeError::InvalidHistory(
+                    "planner row explicitly contradicts the required hold".into(),
+                ));
+            }
+            fields.insert("legacy_planner".into(), true.into());
+        }
+        snapshot.activity.assess = false;
         let fields = snapshot.document.as_object_mut().ok_or_else(|| {
             RuntimeError::InvalidHistory("workflow metadata must be an object".into())
         })?;
         fields.remove("inputs");
         fields.insert("schema_version".into(), record.schema_version.into());
-        Ok(record.inputs)
+        Ok(WorkflowImport {
+            snapshot,
+            inputs: record.inputs,
+            task_rows,
+        })
     }
 
     pub(super) fn check_cutover(&self) -> Result<(), RuntimeError> {
@@ -155,9 +194,9 @@ impl WorkflowRecord {
     /// Refuses inconsistent historical facts and insufficient record capacity.
     pub fn project_legacy(
         snapshot: LegacyWorkflowSnapshot,
-    ) -> Result<milkdrift_persistence::WorkflowImport, RuntimeError> {
+    ) -> Result<WorkflowImport, RuntimeError> {
         let record = Self::inspect_legacy(snapshot)?;
-        Ok(milkdrift_persistence::WorkflowImport {
+        Ok(WorkflowImport {
             snapshot: super::project(&record)?,
             inputs: record.inputs,
             task_rows: record
@@ -232,18 +271,7 @@ impl WorkflowRecord {
         {
             return Err(invalid());
         }
-        let planners: Vec<_> = tasks
-            .iter()
-            .filter(|(id, task)| {
-                task.definition.actions.is_some()
-                    || record.admissions.contains_key(*id)
-                    || task
-                        .frozen
-                        .as_ref()
-                        .is_some_and(|start| start.definition.actions.is_some())
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
+        let planners: Vec<_> = record.planners_to_hold().cloned().collect();
         for id in planners {
             record
                 .tasks
@@ -252,5 +280,17 @@ impl WorkflowRecord {
                 .legacy_planner = true;
         }
         Ok(record)
+    }
+
+    fn planners_to_hold(&self) -> impl Iterator<Item = &TaskId> {
+        self.tasks.iter().filter_map(|(id, task)| {
+            let planner = task.definition.actions.is_some()
+                || self.admissions.contains_key(id)
+                || task
+                    .frozen
+                    .as_ref()
+                    .is_some_and(|start| start.definition.actions.is_some());
+            (planner && !task.legacy_planner).then_some(id)
+        })
     }
 }

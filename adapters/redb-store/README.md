@@ -23,6 +23,11 @@ artifact checks. The runtime verifier receives a read-only view of that copy. Th
 must reach the original workflow count in identity order while the source stays locked.
 An interrupted rehearsal has no serving owner and must start over.
 
+When the source already has individual task rows, runtime identifies the planners
+whose replies require review. Storage compares every projected task with the original.
+Only the added review flag may change a task. The workflow retains its generation and
+the updated byte account includes the flags.
+
 Input values occupy immutable rows. The latest address per name lives with the workflow.
 The same transaction charges the new keys and rows and saves the command receipt.
 Reopen compares the total row count with the account. The paged integrity scan checks

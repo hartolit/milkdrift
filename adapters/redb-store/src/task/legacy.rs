@@ -129,11 +129,9 @@ mod tests {
     }
 
     fn reject_addressed(
-        _: &mut milkdrift_persistence::WorkflowSnapshot,
-    ) -> Result<
-        std::collections::BTreeMap<String, milkdrift_blueprint::TaskInputValue>,
-        PersistenceError,
-    > {
+        _: WorkflowSnapshot,
+        _: std::collections::BTreeMap<milkdrift_blueprint::TaskId, serde_json::Value>,
+    ) -> Result<milkdrift_persistence::WorkflowImport, PersistenceError> {
         Err(error::corruption("unexpected addressed workflow"))
     }
 

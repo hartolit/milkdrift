@@ -5,14 +5,15 @@ use crate::{
     offline::{LegacyCopy, private_test_directory},
     schema::{INTERNAL_DOCUMENT_FORMAT_VERSION_KEY, METADATA, SCHEMA_VERSION_KEY, TASK_INPUTS},
 };
-use milkdrift_blueprint::WorkflowId;
+use milkdrift_blueprint::{TaskInputValue, WorkflowId};
 use milkdrift_persistence::{
-    StorageFailureClass, TimestampMillis, WorkflowCommandAcceptance, WorkflowCommit,
-    WorkflowReader, WorkflowStore,
+    StorageFailureClass, TimestampMillis, WorkflowActivity, WorkflowCommandAcceptance,
+    WorkflowCommit, WorkflowReader, WorkflowStore,
 };
+use serde_json::json;
 use std::{path::Path, sync::Arc};
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 struct Interrupt(FaultPoint);
 
@@ -27,7 +28,26 @@ impl FaultInjector for Interrupt {
     }
 }
 
-fn insert_workflow(store: &RedbStore, index: u8) -> TestResult {
+fn source_tasks() -> TestResult<BTreeMap<TaskId, Value>> {
+    let mut tasks = BTreeMap::from([
+        (
+            TaskId::new("held")?,
+            json!({"id":"held", "legacy_planner":true}),
+        ),
+        (
+            TaskId::new("planner")?,
+            json!({"id":"planner","frozen":{"accepted_generation":1}}),
+        ),
+    ]);
+    // The planner is the only row on the second page.
+    for index in 0..199 {
+        let id = TaskId::new(format!("ordinary-{index:03}"))?;
+        tasks.insert(id.clone(), json!({"id": id}));
+    }
+    Ok(tasks)
+}
+
+fn insert_workflow(store: &RedbStore, index: u8, task_rows: BTreeMap<TaskId, Value>) -> TestResult {
     let key = format!("waiting-{index:02}");
     let snapshot = WorkflowSnapshot {
         workflow: WorkflowId::new(key.clone())?,
@@ -40,7 +60,11 @@ fn insert_workflow(store: &RedbStore, index: u8) -> TestResult {
             "brief":{"kind":"text","text":"observed"}, "optional":{"kind":"absent"}
         }}),
         input_heads: BTreeMap::new(),
-        activity: Default::default(),
+        activity: WorkflowActivity {
+            task_count: u32::try_from(task_rows.len())?,
+            assess: !task_rows.is_empty(),
+            ..Default::default()
+        },
         entered_invocations: vec![],
         managed_executions: vec![],
         task_bytes: 0,
@@ -53,8 +77,8 @@ fn insert_workflow(store: &RedbStore, index: u8) -> TestResult {
     // and zero input count have exactly the physical 25 encoding.
     store.commit_workflow(WorkflowCommit {
         expected_generation: None,
-        snapshot,
-        task_rows: BTreeMap::new(),
+        snapshot: snapshot.clone(),
+        task_rows,
         input_bindings: vec![],
         command: Some(WorkflowCommandAcceptance {
             actor: "actor".into(),
@@ -64,13 +88,25 @@ fn insert_workflow(store: &RedbStore, index: u8) -> TestResult {
             result: serde_json::json!({"saved":true}),
         }),
     })?;
+    // Keep the command and all rows at their original acceptance generation.
+    store.commit_workflow(WorkflowCommit {
+        expected_generation: Some(1),
+        snapshot: WorkflowSnapshot {
+            generation: 2,
+            ..snapshot
+        },
+        task_rows: BTreeMap::new(),
+        input_bindings: vec![],
+        command: None,
+    })?;
     Ok(())
 }
 
-fn seed(root: &Path, count: u8) -> TestResult {
+fn seed(root: &Path, count: u8, tasks: BTreeMap<TaskId, Value>) -> TestResult {
     let store = RedbStore::open(root)?;
-    for index in 0..count {
-        insert_workflow(&store, index)?;
+    insert_workflow(&store, 0, tasks)?;
+    for index in 1..count {
+        insert_workflow(&store, index, BTreeMap::new())?;
     }
     drop(store);
     let db = Database::open(root.join(crate::store::DATABASE_FILENAME))?;
@@ -83,41 +119,63 @@ fn seed(root: &Path, count: u8) -> TestResult {
     Ok(())
 }
 
+fn project(
+    mut snapshot: WorkflowSnapshot,
+    mut task_rows: BTreeMap<TaskId, Value>,
+) -> Result<WorkflowImport, PersistenceError> {
+    let fields = snapshot
+        .document
+        .as_object_mut()
+        .ok_or_else(|| error::corruption("metadata missing"))?;
+    assert_eq!(
+        fields.insert("schema_version".into(), 6.into()),
+        Some(5.into())
+    );
+    let inputs = serde_json::from_value(
+        fields
+            .remove("inputs")
+            .ok_or_else(|| error::corruption("embedded inputs missing"))?,
+    )?;
+    if snapshot.activity.assess {
+        assert_eq!(task_rows.len(), 201);
+        let planner = task_rows
+            .values_mut()
+            .next_back()
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| error::corruption("missing planner"))?;
+        assert_eq!(planner.get("id"), Some(&json!("planner")));
+        planner.insert("legacy_planner".into(), true.into());
+        snapshot.activity.assess = false;
+    }
+    Ok(WorkflowImport {
+        snapshot,
+        inputs,
+        task_rows,
+    })
+}
+
 fn inspect(
     config: &RedbStoreConfig,
     scratch: &Path,
-    falsify: bool,
+    project: impl FnMut(
+        WorkflowSnapshot,
+        BTreeMap<TaskId, Value>,
+    ) -> Result<WorkflowImport, PersistenceError>,
     verify: impl FnMut(&dyn WorkflowReader, WorkflowSnapshot) -> Result<(), PersistenceError>,
 ) -> Result<(String, u64, u64), PersistenceError> {
     LegacyCopy::inspect_tasks(
         config,
         scratch,
         |_| Err(error::corruption("unexpected inline task reader")),
-        |snapshot| {
-            let fields = snapshot
-                .document
-                .as_object_mut()
-                .ok_or_else(|| error::corruption("metadata missing"))?;
-            assert_eq!(
-                fields.insert("schema_version".into(), 6.into()),
-                Some(5.into())
-            );
-            let mut inputs: BTreeMap<String, TaskInputValue> = serde_json::from_value(
-                fields
-                    .remove("inputs")
-                    .ok_or_else(|| error::corruption("embedded inputs missing"))?,
-            )?;
-            if falsify {
-                inputs.remove("brief");
-            }
-            Ok(inputs)
-        },
+        project,
         verify,
     )
 }
 
 fn check(reader: &dyn WorkflowReader, snapshot: WorkflowSnapshot) -> Result<(), PersistenceError> {
-    assert_eq!(snapshot.document, serde_json::json!({"schema_version":6}));
+    assert_eq!(snapshot.document, json!({"schema_version":6}));
+    assert_eq!(snapshot.generation, 2);
+    assert!(!snapshot.activity.assess);
     let values = reader.workflow_inputs(&snapshot.workflow, snapshot.generation)?;
     assert_eq!(values.get("optional"), Some(&TaskInputValue::Absent));
     assert_eq!(
@@ -126,13 +184,38 @@ fn check(reader: &dyn WorkflowReader, snapshot: WorkflowSnapshot) -> Result<(), 
             text: "observed".into()
         })
     );
-    let page = reader.workflow_tasks(&snapshot.workflow, snapshot.generation, None, 1)?;
-    assert!(page.items.is_empty() && page.next.is_none());
+    let page = reader.workflow_tasks(&snapshot.workflow, snapshot.generation, None, 200)?;
+    if snapshot.workflow.as_str() == "waiting-00" {
+        assert_eq!(page.items.len(), 200);
+        for (id, task) in page.items {
+            if id.as_str() == "held" {
+                assert_eq!(task, json!({"id":"held","legacy_planner":true}));
+            } else {
+                assert_eq!(task, json!({"id":id}));
+            }
+        }
+        let last = reader.workflow_tasks(
+            &snapshot.workflow,
+            snapshot.generation,
+            page.next.as_ref(),
+            200,
+        )?;
+        assert_eq!(last.items.len(), 1);
+        assert_eq!(
+            last.items.first().map(|(_, task)| task),
+            Some(&json!({"id":"planner","frozen":{"accepted_generation":1},"legacy_planner":true}))
+        );
+        assert!(last.next.is_none());
+    } else {
+        assert!(page.items.is_empty() && page.next.is_none());
+    }
     let receipt = reader
         .workflow_receipt("actor", snapshot.workflow.as_str())?
         .ok_or_else(|| error::corruption("missing upgraded receipt"))?;
     assert_eq!(receipt.workflow, snapshot.workflow);
-    assert_eq!(receipt.generation, snapshot.generation);
+    assert_eq!(receipt.generation, 1);
+    assert_eq!(receipt.acceptance.canonical_request.as_slice(), b"{}");
+    assert_eq!(receipt.acceptance.result, json!({"saved":true}));
     Ok(())
 }
 
@@ -141,7 +224,7 @@ fn addressed_upgrade_checks_values_receipts_and_each_interruption_without_changi
 -> TestResult {
     let root = tempfile::tempdir()?;
     let scratch = private_test_directory()?;
-    seed(root.path(), 1)?;
+    seed(root.path(), 1, source_tasks()?)?;
     let path = root.path().join(crate::store::DATABASE_FILENAME);
     let before = std::fs::read(&path)?;
     assert!(RedbStore::open(root.path()).is_err());
@@ -153,18 +236,17 @@ fn addressed_upgrade_checks_values_receipts_and_each_interruption_without_changi
     ] {
         let mut config = RedbStoreConfig::new(root.path());
         config.faults = Arc::new(Interrupt(point));
-        assert!(matches!(inspect(&config,scratch.path(),false, check),
+        assert!(matches!(inspect(&config, scratch.path(), project, check),
             Err(PersistenceError::Corruption(message)) if message == "injected conversion interruption"));
         assert_eq!(std::fs::read(&path)?, before);
     }
     let mut config = RedbStoreConfig::new(root.path());
-    assert!(inspect(&config, scratch.path(), true, check).is_err());
-    let (digest, workflows, receipts) = inspect(&config, scratch.path(), false, check)?;
+    let (digest, workflows, receipts) = inspect(&config, scratch.path(), project, check)?;
     assert_eq!((workflows, receipts), (1, 1));
     assert_eq!(digest, blake3::hash(&before).to_hex().as_str());
     config.workflow_limits.history_bytes = 1;
     assert!(matches!(
-        inspect(&config, scratch.path(), false, check),
+        inspect(&config, scratch.path(), project, check),
         Err(PersistenceError::Bounds { .. })
     ));
     assert_eq!(std::fs::read(&path)?, before);
@@ -173,15 +255,161 @@ fn addressed_upgrade_checks_values_receipts_and_each_interruption_without_changi
 }
 
 #[test]
+fn projection_cannot_rewrite_an_accepted_fact_or_leave_automatic_admission_enabled() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let scratch = private_test_directory()?;
+    seed(root.path(), 1, source_tasks()?)?;
+    let path = root.path().join(crate::store::DATABASE_FILENAME);
+    let before = std::fs::read(&path)?;
+    let config = RedbStoreConfig::new(root.path());
+    let refuse = |expected: &str, change: &dyn Fn(&mut WorkflowImport)| {
+        let result = inspect(
+            &config,
+            scratch.path(),
+            |old, tasks| {
+                let mut projected = project(old, tasks)?;
+                change(&mut projected);
+                Ok(projected)
+            },
+            check,
+        );
+        assert!(matches!(result, Err(PersistenceError::Storage {
+            class: StorageFailureClass::Corruption, message
+        }) if message == expected));
+    };
+    let workflow = "conversion changed original workflow evidence";
+    refuse(workflow, &|p| {
+        p.inputs.remove("brief");
+    });
+    refuse(workflow, &|p| p.snapshot.activity.assess = true);
+    refuse(workflow, &|p| p.snapshot.activity.schedule = true);
+    refuse(workflow, &|p| p.snapshot.task_bytes = 0);
+    let task = "conversion changed original task evidence";
+    let held = TaskId::new("held")?;
+    let planner = TaskId::new("planner")?;
+    let extra = TaskId::new("extra")?;
+    refuse(task, &|p| {
+        p.task_rows.remove(&planner);
+    });
+    refuse(task, &|p| {
+        p.task_rows.insert(extra.clone(), json!({"id":"extra"}));
+    });
+    refuse(task, &|p| {
+        p.task_rows.remove(&planner);
+        p.task_rows.insert(extra.clone(), json!({"id":"extra"}));
+    });
+    refuse(task, &|p| {
+        p.task_rows.insert(held.clone(), json!({"id":"held"}));
+    });
+    refuse(task, &|p| {
+        p.task_rows.insert(
+            planner.clone(),
+            json!({
+                "id":"planner","legacy_planner":true,"frozen":{"accepted_generation":2}
+            }),
+        );
+    });
+    assert_eq!(std::fs::read(&path)?, before);
+    assert_eq!(std::fs::read_dir(scratch.path())?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn a_hold_may_only_be_added_to_a_row_without_the_marker() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let scratch = private_test_directory()?;
+    let mut tasks = source_tasks()?;
+    tasks.insert(
+        TaskId::new("planner")?,
+        json!({
+            "id":"planner","legacy_planner":false,"frozen":{"accepted_generation":1}
+        }),
+    );
+    seed(root.path(), 1, tasks)?;
+    let config = RedbStoreConfig::new(root.path());
+    assert!(matches!(
+        inspect(&config, scratch.path(), project, check),
+        Err(PersistenceError::Storage { class: StorageFailureClass::Corruption, message })
+        if message == "conversion changed original task evidence"
+    ));
+    Ok(())
+}
+
+#[test]
+fn only_the_newly_held_row_changes_and_its_bytes_are_charged_once() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let scratch = private_test_directory()?;
+    seed(root.path(), 1, source_tasks()?)?;
+    let mut config = RedbStoreConfig::new(root.path());
+    let copy = scratch.path().join("guarded");
+    drop(LegacyCopy::stage(&config, &copy)?);
+    // Keep an independent view of the original encoded rows in the disposable
+    // copy. No artifact or invocation charges are present in this fixture.
+    let mut used = 0;
+    {
+        let db = Database::open(copy.join(crate::store::DATABASE_FILENAME))?;
+        let source = db.begin_read()?;
+        let previous = source.open_table(TASK_ROWS)?;
+        assert_eq!(convert(&db, &config, project)?, (1, 1));
+        let read = db.begin_read()?;
+        for row in read.open_table(TASK_ROWS)?.iter()? {
+            let (key, bytes) = row?;
+            if key.value().ends_with("planner") {
+                let envelope: Value = serde_json::from_slice(bytes.value())?;
+                assert_eq!(envelope.pointer("/payload/generation"), Some(&json!(2)));
+            } else {
+                assert_eq!(
+                    previous
+                        .get(key.value())?
+                        .ok_or("missing original task")?
+                        .value(),
+                    bytes.value()
+                );
+            }
+            used = add(used, bytes.value().len() as u64)?;
+        }
+        for table in [TASK_WORKFLOWS, TASK_HEADERS] {
+            let bytes = read
+                .open_table(table)?
+                .get("waiting-00")?
+                .ok_or("missing record")?;
+            used = add(used, bytes.value().len() as u64)?;
+        }
+        for row in read.open_table(TASK_INPUTS)?.iter()? {
+            let (key, bytes) = row?;
+            used = add(
+                used,
+                add(key.value().len() as u64, bytes.value().len() as u64)?,
+            )?;
+        }
+        let bytes = read
+            .open_table(TASK_ACCOUNTING)?
+            .get("global")?
+            .ok_or("missing charges")?;
+        let totals: Accounting = json::decode(bytes.value(), "task accounting")?;
+        assert_eq!(totals.history_bytes, used);
+    }
+    assert!(RedbStore::open(&copy).is_err());
+    config.workflow_limits.history_bytes = used.checked_sub(1).ok_or("empty conversion")?;
+    assert!(matches!(
+        inspect(&config, scratch.path(), project, check),
+        Err(PersistenceError::Bounds { .. })
+    ));
+    config.workflow_limits.history_bytes = used;
+    inspect(&config, scratch.path(), project, check)?;
+    Ok(())
+}
+
+#[test]
 fn reopened_workflows_are_checked_across_pages_before_returning_counts() -> TestResult {
     let root = tempfile::tempdir()?;
     let scratch = private_test_directory()?;
-    seed(root.path(), 33)?;
+    seed(root.path(), 33, source_tasks()?)?;
     let path = root.path().join(crate::store::DATABASE_FILENAME);
     let before = std::fs::read(&path)?;
     let config = RedbStoreConfig::new(root.path());
     let mut verified = Vec::new();
-    let refused = inspect(&config, scratch.path(), false, |reader, snapshot| {
+    let refused = inspect(&config, scratch.path(), project, |reader, snapshot| {
         verified.push(snapshot.workflow.to_string());
         check(reader, snapshot)?;
         if verified.len() == 33 {
@@ -209,10 +437,11 @@ fn reopened_workflows_are_checked_across_pages_before_returning_counts() -> Test
     assert_eq!(std::fs::read_dir(scratch.path())?.count(), 0);
 
     let mut retried = Vec::new();
-    let (_, workflows, receipts) = inspect(&config, scratch.path(), false, |reader, snapshot| {
-        retried.push(snapshot.workflow.to_string());
-        check(reader, snapshot)
-    })?;
+    let (_, workflows, receipts) =
+        inspect(&config, scratch.path(), project, |reader, snapshot| {
+            retried.push(snapshot.workflow.to_string());
+            check(reader, snapshot)
+        })?;
     assert_eq!((workflows, receipts), (33, 33));
     assert_eq!(retried, verified);
     assert_eq!(std::fs::read(&path)?, before);

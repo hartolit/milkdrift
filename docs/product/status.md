@@ -104,7 +104,8 @@ prompt-sequence, workflow-publication and evaluated-learning product paths are r
 migration or compatibility reader in the current executable. Only offline inspection reads task documents 3–5.
 A version 3 question without an identified owner becomes an explicit pause. The current daemon opens
 fresh development stores only. Offline staging preserves the source and guards its copy.
-The offline projection holds existing and late proposals from legacy planners for individual review.
+Both inline and addressed offline projections hold existing and late proposals from
+legacy planners for individual review. Newly created planners still use the checked proposal path.
 It preserves the input values visible at conversion. Older replacements are unavailable.
 The offline check reopens its copy and compares dependencies, frozen execution decisions,
 reported results, charges and model receipts before reporting success.

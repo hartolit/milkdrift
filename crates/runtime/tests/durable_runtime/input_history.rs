@@ -2,12 +2,21 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, atomic::AtomicBool};
 
-use milkdrift_blueprint::{TaskBatch, TaskChange, TaskId, TaskInputValue};
-use milkdrift_persistence::{WorkflowInputBinding, WorkflowInputPosition, WorkflowStore};
-use milkdrift_runtime::{ManualClock, RuntimeError, TaskSelection, WorkflowRecord, WorkflowState};
+use milkdrift_blueprint::{TaskActionPolicy, TaskBatch, TaskChange, TaskId, TaskInputValue};
+use milkdrift_capability::CapabilityDescriptorDocument;
+use milkdrift_control::TaskControlService;
+use milkdrift_persistence::{
+    WorkflowInputBinding, WorkflowInputPosition, WorkflowReader, WorkflowSnapshot, WorkflowStore,
+};
+use milkdrift_redb_store::{RedbStore, RedbStoreConfig};
+use milkdrift_runtime::{
+    DeterministicExecutor, ManualClock, RuntimeError, SequentialIdGenerator, TaskRuntime,
+    TaskSelection, WorkflowRecord, WorkflowState,
+};
 
 use super::{
-    RevocableAuthority, StoredTaskRuntime, TestResult, context, request, runtime_and_store,
+    RevocableAuthority, StoredTaskRuntime, TaskStoreClock, TestResult, context, request,
+    runtime_and_store,
 };
 
 fn open(root: &std::path::Path) -> TestResult<StoredTaskRuntime> {
@@ -195,6 +204,21 @@ fn creation_and_rebinding_share_name_and_count_limits_without_partial_history() 
     Ok(())
 }
 
+fn version_five(
+    current: &WorkflowSnapshot,
+    observed: &BTreeMap<String, TaskInputValue>,
+) -> TestResult<WorkflowSnapshot> {
+    let mut historical = current.clone();
+    historical.input_heads.clear();
+    let document = historical
+        .document
+        .as_object_mut()
+        .ok_or("metadata absent")?;
+    document.insert("schema_version".into(), 5.into());
+    document.insert("inputs".into(), serde_json::to_value(observed)?);
+    Ok(historical)
+}
+
 #[test]
 fn offline_v5_splits_only_the_observed_values_and_preserves_a_refused_source() -> TestResult {
     let root = tempfile::tempdir()?;
@@ -206,14 +230,12 @@ fn offline_v5_splits_only_the_observed_values_and_preserves_a_refused_source() -
     let observed = create.inputs.clone();
     let id = control.create(&context()?, "create", create)?.workflow;
     let current = store.workflow(&id)?.ok_or("snapshot absent")?;
-    let mut historical = current.clone();
-    historical.input_heads.clear();
-    let document = historical
-        .document
-        .as_object_mut()
-        .ok_or("metadata absent")?;
-    document.insert("schema_version".into(), 5.into());
-    document.insert("inputs".into(), serde_json::to_value(&observed)?);
+    let rows: BTreeMap<_, _> = store
+        .workflow_tasks(&id, current.generation, None, 1)?
+        .items
+        .into_iter()
+        .collect();
+    let historical = version_five(&current, &observed)?;
     assert!(matches!(
         WorkflowRecord::from_snapshot(store.as_ref(), historical.clone()),
         Err(RuntimeError::InvalidHistory(_))
@@ -245,6 +267,10 @@ fn offline_v5_splits_only_the_observed_values_and_preserves_a_refused_source() -
         "heads",
         "generation",
         "task_count",
+        "assess",
+        "schedule",
+        "cancel",
+        "active_starts",
     ] {
         let mut bad = historical.clone();
         let fields = bad.document.as_object_mut().ok_or("metadata absent")?;
@@ -277,19 +303,116 @@ fn offline_v5_splits_only_the_observed_values_and_preserves_a_refused_source() -
             "heads" => bad.input_heads.clone_from(&current.input_heads),
             "generation" => bad.generation += 1,
             "task_count" => bad.activity.task_count += 1,
+            "assess" => bad.activity.assess = true,
+            "schedule" => bad.activity.schedule = false,
+            "cancel" => bad.activity.cancel = true,
+            "active_starts" => bad.activity.active_starts = 1,
             _ => unreachable!(),
         }
-        let before = bad.clone();
         assert!(
-            WorkflowRecord::upgrade_inputs(&mut bad).is_err(),
+            WorkflowRecord::project_addressed(bad, rows.clone()).is_err(),
             "{bad_field}"
         );
-        assert_eq!(bad, before, "{bad_field}");
     }
 
-    assert_eq!(WorkflowRecord::upgrade_inputs(&mut historical)?, observed);
-    assert!(historical.input_heads.is_empty());
-    assert_eq!(historical.document, current.document);
-    assert!(WorkflowRecord::upgrade_inputs(&mut historical).is_err());
+    let (task, value) = rows.first_key_value().ok_or("missing task")?;
+    let other = TaskId::new("other")?;
+    let mut extra = rows.clone();
+    extra.insert(other.clone(), value.clone());
+    for bad_rows in [
+        BTreeMap::new(),
+        extra,
+        BTreeMap::from([(other, value.clone())]),
+        BTreeMap::from([(task.clone(), serde_json::Value::Null)]),
+    ] {
+        assert!(WorkflowRecord::project_addressed(historical.clone(), bad_rows).is_err());
+    }
+
+    let projected = WorkflowRecord::project_addressed(historical, rows.clone())?;
+    assert_eq!(projected.inputs, observed);
+    assert_eq!(projected.task_rows, rows);
+    assert_eq!(store.workflow(&id)?.as_ref(), Some(&current));
+    let mut expected = current;
+    expected.input_heads.clear();
+    assert_eq!(projected.snapshot, expected);
+    assert!(WorkflowRecord::project_addressed(projected.snapshot, projected.task_rows).is_err());
+    Ok(())
+}
+
+#[test]
+fn offline_v5_adds_only_missing_planner_holds_before_any_reply() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let clock = Arc::new(ManualClock::new(1000));
+    let store = Arc::new(RedbStore::open_with_config(
+        RedbStoreConfig::new(root.path()).with_clock(Arc::new(TaskStoreClock(clock.clone()))),
+    )?);
+    let descriptor = CapabilityDescriptorDocument::from_json(include_bytes!(
+        "../../../capability/tests/fixtures/descriptor-v1.json"
+    ))?;
+    let authority = Arc::new(RevocableAuthority(AtomicBool::new(false)));
+    let runtime = Arc::new(TaskRuntime::new(
+        store.clone(),
+        Arc::new(DeterministicExecutor::new(descriptor.body().clone())),
+        authority.clone(),
+        clock.clone(),
+        Arc::new(SequentialIdGenerator::new("planner-cutover", 1)?),
+    ));
+    let control = TaskControlService::new(runtime.clone(), authority, clock, store.clone());
+    let mut create = request()?;
+    let mut planner = create.tasks.first().ok_or("missing task")?.clone();
+    planner.alias = TaskId::new("planner")?;
+    planner.definition.inputs.clear();
+    planner.definition.actions = Some(TaskActionPolicy {
+        automatic_repair: true,
+    });
+    create.tasks.push(planner);
+    let id = control.create(&context()?, "create", create)?.workflow;
+    for frozen in [false, true] {
+        if frozen {
+            assert_eq!(runtime.tick(1)?.len(), 1);
+        }
+        let current = store.workflow(&id)?.ok_or("missing workflow")?;
+        let historical = version_five(&current, &BTreeMap::new())?;
+        let mut rows: BTreeMap<_, _> = store
+            .workflow_tasks(&id, current.generation, None, 2)?
+            .items
+            .into_iter()
+            .collect();
+        assert_eq!(rows.len(), 2);
+        let source = runtime
+            .workflow(&id)?
+            .ok_or("missing workflow")?
+            .tasks
+            .values()
+            .find(|task| task.definition.actions.is_some() && task.frozen.is_some() == frozen)
+            .ok_or("missing planner")?
+            .id
+            .clone();
+        let fields = rows
+            .get_mut(&source)
+            .and_then(serde_json::Value::as_object_mut)
+            .ok_or("missing planner")?;
+        // An omitted optional field must not turn into an explicit null on conversion.
+        assert_eq!(fields.remove("reason"), Some(serde_json::Value::Null));
+        let projected = WorkflowRecord::project_addressed(historical.clone(), rows.clone())?;
+        assert_eq!(projected.snapshot, current);
+        let fields = rows
+            .get_mut(&source)
+            .and_then(serde_json::Value::as_object_mut)
+            .ok_or("missing planner")?;
+        assert!(
+            fields
+                .insert("legacy_planner".into(), true.into())
+                .is_none()
+        );
+        assert_eq!(projected.task_rows, rows);
+        let held = WorkflowRecord::project_addressed(historical.clone(), projected.task_rows)?;
+        assert_eq!(held.task_rows, rows);
+        *rows
+            .get_mut(&source)
+            .and_then(|row| row.get_mut("legacy_planner"))
+            .ok_or("missing flag")? = false.into();
+        assert!(WorkflowRecord::project_addressed(historical, rows).is_err());
+    }
     Ok(())
 }

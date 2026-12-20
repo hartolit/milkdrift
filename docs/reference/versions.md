@@ -32,8 +32,10 @@ advance the marker to 20. Interruption on either side of that transaction leaves
 source intact. The copy still requires conversion and verification before it can serve.
 Staging does not activate a new owner. The [offline task check](../operations/daemon.md)
 understands task documents 3 and 4 and verifies their different step reservations.
-For physical 25 it checks task document 5 against its envelope and keeps the existing
-task rows. All three readers take the current supplied map as an observation at cutover.
+For physical 25 it checks task document 5 against the task rows and original activity.
+It preserves the rows except for marking planners for individual review. The projected
+header excludes automatic assessment of these replies. All three readers take the
+current supplied map as an observation at cutover.
 They cannot recover earlier replacements or their acceptance times.
 The check writes current rows and markers on a disposable copy under an execution guard.
 It leaves no converted installation. After an interruption use fresh scratch and run again.

@@ -207,7 +207,7 @@ fn digest_row(
     Ok(())
 }
 
-fn task_digest(
+pub(super) fn task_digest(
     tasks: &std::collections::BTreeMap<milkdrift_blueprint::TaskId, serde_json::Value>,
 ) -> Result<blake3::Hash, PersistenceError> {
     let mut hasher = blake3::Hasher::new();
@@ -217,7 +217,7 @@ fn task_digest(
     Ok(hasher.finalize())
 }
 
-fn verify(
+pub(super) fn verify(
     db: &Database,
     snapshot: &WorkflowSnapshot,
     bytes: &[u8],

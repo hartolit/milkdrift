@@ -1,8 +1,8 @@
 //! Physical 25 already stored task rows and invocation proofs. On the exclusive
-//! copy, replace only the embedded current inputs and the affected metadata.
+//! copy, move the current inputs and hold the planners identified by runtime.
 #![deny(clippy::arithmetic_side_effects)]
 
-use super::{Accounting, add, capacity, conversion, headers, import_inputs, read_inputs, replace};
+use super::{Accounting, add, capacity, conversion, headers, import_inputs, replace, rows};
 use crate::{
     RedbStoreConfig, error,
     fault::FaultPoint,
@@ -11,9 +11,12 @@ use crate::{
         TASK_ACCOUNTING, TASK_HEADERS, TASK_PROOFS, TASK_RECEIPTS, TASK_ROWS, TASK_WORKFLOWS,
     },
 };
-use milkdrift_blueprint::TaskInputValue;
-use milkdrift_persistence::{PersistenceError, WorkflowSnapshot};
+use milkdrift_blueprint::TaskId;
+use milkdrift_persistence::{
+    MAX_WORKFLOW_DOCUMENT_BYTES, PersistenceError, WorkflowImport, WorkflowSnapshot,
+};
 use redb::{Database, ReadTransaction, ReadableTable, ReadableTableMetadata};
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 #[cfg(test)]
@@ -22,9 +25,10 @@ mod tests;
 pub(crate) fn convert(
     db: &Database,
     config: &RedbStoreConfig,
-    mut upgrade: impl FnMut(
-        &mut WorkflowSnapshot,
-    ) -> Result<BTreeMap<String, TaskInputValue>, PersistenceError>,
+    mut project: impl FnMut(
+        WorkflowSnapshot,
+        BTreeMap<TaskId, Value>,
+    ) -> Result<WorkflowImport, PersistenceError>,
 ) -> Result<(u64, u64), PersistenceError> {
     let source = db.begin_read().map_err(error::redb)?;
     let mut totals = check_accounts(&source)?;
@@ -41,11 +45,19 @@ pub(crate) fn convert(
                 "unexpected addressed workflow identity or input history",
             ));
         }
-        let mut next = old.clone();
-        let inputs = upgrade(&mut next)?;
-        check_projection(&old, &next, &inputs)?;
+        let tasks = read_tasks(&source, &old)?;
+        let projected = project(old.clone(), tasks)?;
+        check_projection(&source, &old, &projected)?;
+        let WorkflowImport {
+            snapshot: mut next,
+            task_rows,
+            inputs,
+        } = projected;
+        let expected = conversion::task_digest(&task_rows)?;
         let write = db.begin_write().map_err(error::redb)?;
         outputs = add(outputs, capacity::remaining_output(&write, &old)?)?;
+        rows::apply(&write, Some(&old), &mut next, task_rows)?;
+        totals.history_bytes = replace(totals.history_bytes, old.task_bytes, next.task_bytes)?;
         let input_bytes = import_inputs(&write, &mut next, &inputs)?;
         totals.input_count = add(totals.input_count, inputs.len() as u64)?;
         let bytes = json::encode(&next, "task workflow")?;
@@ -67,18 +79,7 @@ pub(crate) fn convert(
         write.commit().map_err(error::redb)?;
         config.faults.check(FaultPoint::AfterTaskProjectionCommit)?;
 
-        let read = db.begin_read().map_err(error::redb)?;
-        let table = read.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
-        let saved = table
-            .get(key.value())
-            .map_err(error::redb)?
-            .ok_or_else(|| error::corruption("upgraded workflow missing"))?;
-        if saved.value() != bytes || read_inputs(&read, &next)? != inputs {
-            return Err(error::corruption(
-                "upgraded workflow or current input content differs",
-            ));
-        }
-        super::validate_snapshot_row(&read, key.value(), saved.value())?;
+        conversion::verify(db, &next, &bytes, expected, &inputs)?;
     }
     if outputs != totals.artifact_reserved_bytes {
         return Err(error::corruption(
@@ -95,14 +96,59 @@ pub(crate) fn convert(
     )
 }
 
-// Only the runtime reader can select a new document version. Prove it moved
-// exactly the original inputs and left every unrelated accepted field intact.
-fn check_projection(
+fn read_tasks(
+    source: &ReadTransaction,
     old: &WorkflowSnapshot,
-    next: &WorkflowSnapshot,
-    inputs: &BTreeMap<String, TaskInputValue>,
+) -> Result<BTreeMap<TaskId, Value>, PersistenceError> {
+    // Check the physical 25 writer's bounds and actual encoded row sizes before
+    // retaining a whole workflow for the runtime reader.
+    let bytes = add(
+        old.task_bytes,
+        serde_json::to_vec(&old.document)?.len() as u64,
+    )?;
+    if old.activity.task_count > 4096
+        || add(bytes, old.reserved_bytes)? > MAX_WORKFLOW_DOCUMENT_BYTES as u64
+    {
+        return Err(error::corruption(
+            "addressed workflow exceeds source limits",
+        ));
+    }
+    rows::check(source, old)?;
+    let mut tasks = BTreeMap::new();
+    visit_tasks(source, old, |id, document| {
+        tasks.insert(id, document);
+        Ok(())
+    })?;
+    Ok(tasks)
+}
+
+fn visit_tasks(
+    source: &ReadTransaction,
+    old: &WorkflowSnapshot,
+    mut visit: impl FnMut(TaskId, Value) -> Result<(), PersistenceError>,
 ) -> Result<(), PersistenceError> {
-    let mut restored = next.clone();
+    let mut after = None;
+    loop {
+        let page = rows::page(source, &old.workflow, old.generation, after.as_ref(), 200)?;
+        for (id, document) in page.items {
+            visit(id, document)?;
+        }
+        after = page.next;
+        if after.is_none() {
+            return Ok(());
+        }
+    }
+}
+
+// Runtime selects the planners. Storage checks that no accepted fact changed
+// while moving current inputs and preventing automatic admission.
+fn check_projection(
+    source: &ReadTransaction,
+    old: &WorkflowSnapshot,
+    projected: &WorkflowImport,
+) -> Result<(), PersistenceError> {
+    let mut restored = projected.snapshot.clone();
+    restored.activity.assess = old.activity.assess;
     let version = old
         .document
         .get("schema_version")
@@ -111,9 +157,10 @@ fn check_projection(
         .document
         .as_object_mut()
         .ok_or_else(|| error::corruption("missing workflow metadata"))?;
-    if fields
-        .insert("inputs".into(), serde_json::to_value(inputs)?)
-        .is_some()
+    if projected.snapshot.activity.assess
+        || fields
+            .insert("inputs".into(), serde_json::to_value(&projected.inputs)?)
+            .is_some()
         || fields
             .insert("schema_version".into(), version.clone())
             .is_none_or(|next_version| next_version == *version)
@@ -123,7 +170,25 @@ fn check_projection(
             "conversion changed original workflow evidence",
         ));
     }
-    Ok(())
+    // Reread the pinned source in pages instead of retaining a second task map.
+    let invalid = || error::corruption("conversion changed original task evidence");
+    if u32::try_from(projected.task_rows.len()).ok() != Some(old.activity.task_count) {
+        return Err(invalid());
+    }
+    visit_tasks(source, old, |id, mut document| {
+        let next = projected.task_rows.get(&id).ok_or_else(invalid)?;
+        if document != *next {
+            let fields = document.as_object_mut().ok_or_else(invalid)?;
+            if fields
+                .insert("legacy_planner".into(), true.into())
+                .is_some()
+                || document != *next
+            {
+                return Err(invalid());
+            }
+        }
+        Ok(())
+    })
 }
 
 fn check_accounts(read: &ReadTransaction) -> Result<Accounting, PersistenceError> {

@@ -108,8 +108,8 @@ pub(super) fn run(arguments: Arguments) -> Result<()> {
                         milkdrift_runtime::WorkflowRecord::project_legacy(snapshot)
                             .map_err(invalid_history)
                     },
-                    |snapshot| {
-                        milkdrift_runtime::WorkflowRecord::upgrade_inputs(snapshot)
+                    |snapshot, rows| {
+                        milkdrift_runtime::WorkflowRecord::project_addressed(snapshot, rows)
                             .map_err(invalid_history)
                     },
                     |reader, snapshot| {

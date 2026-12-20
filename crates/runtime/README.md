@@ -20,6 +20,8 @@ The [offline check](../../docs/operations/daemon.md#offline-inspection-and-backu
 `WorkflowRecord::verify_import` on each reopened snapshot. It compares queued work with
 current inputs and started work with the values captured at entry. It checks retained
 reports and model decisions without calling an executor or reevaluating a historical grant.
+Both projection paths identify planners before handing the result to storage. A saved
+proposal, a reply still in flight and a planner still in the queue all require review.
 
 `tick` discovers bounded pages and freezes eligible tasks' definitions, named input bytes, capability
 generation and authority lineage. A required missing input keeps work queued. Optional producer
