@@ -3,7 +3,7 @@ use super::*;
 fn reopen_and_single_owner_are_enforced() -> Result<(), Box<dyn std::error::Error>> {
     let directory = TempDir::new()?;
     let store = RedbStore::open(directory.path())?;
-    assert_eq!(store.schema_info()?.stored_version, 27);
+    assert_eq!(store.schema_info()?.stored_version, 28);
     assert!(matches!(
         RedbStore::open(directory.path()),
         Err(PersistenceError::Storage {
@@ -13,7 +13,7 @@ fn reopen_and_single_owner_are_enforced() -> Result<(), Box<dyn std::error::Erro
     ));
     drop(store);
     let reopened = RedbStore::open(directory.path())?;
-    assert_eq!(reopened.schema_info()?.stored_version, 27);
+    assert_eq!(reopened.schema_info()?.stored_version, 28);
     Ok(())
 }
 
@@ -22,7 +22,7 @@ fn older_and_future_storage_schemas_are_refused() -> Result<(), Box<dyn std::err
     const METADATA: TableDefinition<'static, &'static str, u64> =
         TableDefinition::new("milkdrift.v1.metadata");
     for found in [
-        12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28,
+        12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 29,
     ] {
         let directory = TempDir::new()?;
         drop(RedbStore::open(directory.path())?);
@@ -39,7 +39,7 @@ fn older_and_future_storage_schemas_are_refused() -> Result<(), Box<dyn std::err
             Err(PersistenceError::UnsupportedVersion {
                 document: "storage",
                 found: observed,
-                supported: 27
+                supported: 28
             }) if u64::from(observed) == found
         ));
     }

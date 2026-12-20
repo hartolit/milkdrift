@@ -13,7 +13,8 @@ append to that history while updating live fields such as the execution clock.
 A compare-and-swap commit saves the changes with capacity reservations and the exact
 actor-scoped request receipt. The same transaction updates a compact, separately readable
 header. Discovery can page through titles and counts without decoding task history. Workers
-use the activity flags to choose records for a fresh check. Only runtime can decide whether
+use the activity flags to choose workflows. Runtime's work index selects open clocks
+and candidates within that generation. Only runtime can decide whether
 work may proceed. Typed entry and managed-execution facts let storage enforce artifact
 provenance and resource holds in the same transaction, without becoming a second task state machine.
 

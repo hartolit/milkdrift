@@ -1,7 +1,7 @@
 //! Offline only. Keep the original read transaction as a reference while
 //! installing one workflow at a time on the exclusively held disposable copy.
 //! Old format markers remain until every row and receipt has been checked.
-use super::{Accounting, add, capacity, headers, legacy, proofs, rows};
+use super::{Accounting, TaskRead, add, capacity, headers, legacy, proofs, replace, rows};
 use crate::{
     RedbStoreConfig, error,
     fault::FaultPoint,
@@ -13,17 +13,25 @@ use crate::{
     },
 };
 use milkdrift_persistence::{
-    LegacyWorkflowSnapshot, PersistenceError, WorkflowImport, WorkflowSnapshot,
+    LegacyWorkflowSnapshot, PersistenceError, WorkflowImport, WorkflowReader, WorkflowSnapshot,
 };
 use milkdrift_workspace::{ArtifactOwner, RunId};
 use redb::{Database, ReadableTable, ReadableTableMetadata};
 use std::collections::BTreeSet;
 
+// Keep the original receipt inventory pinned while indexing the converted task rows.
+pub(crate) struct Projected {
+    pub(super) source: redb::ReadTransaction,
+    pub(super) totals: Accounting,
+    pub(super) workflows: u64,
+    pub(super) receipts: u64,
+}
+
 pub(crate) fn convert(
     db: &Database,
     config: &RedbStoreConfig,
     mut project: impl FnMut(LegacyWorkflowSnapshot) -> Result<WorkflowImport, PersistenceError>,
-) -> Result<(u64, u64), PersistenceError> {
+) -> Result<Projected, PersistenceError> {
     let source = db.begin_read().map_err(error::redb)?;
     let (workflows, receipts) = legacy::inspect(&source)?;
     let original = source.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
@@ -96,7 +104,12 @@ pub(crate) fn convert(
             "historical output reservations disagree with retained usage",
         ));
     }
-    finish(db, config, &source, &totals, workflows, receipts)
+    Ok(Projected {
+        source,
+        totals,
+        workflows,
+        receipts,
+    })
 }
 
 fn checked_projection(
@@ -158,14 +171,22 @@ fn checked_projection(
     Ok(projected)
 }
 
-pub(super) fn finish(
+pub(crate) fn finish(
     db: &Database,
     config: &RedbStoreConfig,
-    source: &redb::ReadTransaction,
-    totals: &Accounting,
-    workflows: u64,
-    receipts: u64,
+    projected: Projected,
+    index: impl FnMut(
+        &dyn WorkflowReader,
+        WorkflowSnapshot,
+    ) -> Result<Option<serde_json::Value>, PersistenceError>,
 ) -> Result<(u64, u64), PersistenceError> {
+    let Projected {
+        source,
+        mut totals,
+        workflows,
+        receipts,
+    } = projected;
+    index_workflows(db, config, &mut totals, workflows, index)?;
     let write = db.begin_write().map_err(error::redb)?;
     // Empty stores also need the destination tables.
     drop(write.open_table(TASK_ROWS).map_err(error::redb)?);
@@ -207,8 +228,8 @@ pub(super) fn finish(
         }
     }
     drop(after);
-    super::require_capacity(&write, totals, config.workflow_limits)?;
-    let bytes = json::encode(totals, "task accounting")?;
+    super::require_capacity(&write, &totals, config.workflow_limits)?;
+    let bytes = json::encode(&totals, "task accounting")?;
     write
         .open_table(TASK_ACCOUNTING)
         .map_err(error::redb)?
@@ -232,6 +253,75 @@ pub(super) fn finish(
     schema::validate_tables(&db.begin_read().map_err(error::redb)?)?;
     crate::store::schema::validate_schema(db)?;
     Ok((workflows, receipts))
+}
+
+// Runtime may have supplied an index while projecting inline tasks or inputs.
+// Check it independently against the rows a worker will actually read. For
+// later historical layouts the same operation builds the missing index.
+fn index_workflows(
+    db: &Database,
+    config: &RedbStoreConfig,
+    totals: &mut Accounting,
+    workflows: u64,
+    mut index: impl FnMut(
+        &dyn WorkflowReader,
+        WorkflowSnapshot,
+    ) -> Result<Option<serde_json::Value>, PersistenceError>,
+) -> Result<(), PersistenceError> {
+    let reader = TaskRead::new(db)?;
+    let records = reader.0.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
+    if records.len().map_err(error::redb)? != workflows {
+        return Err(error::corruption(
+            "work index workflow count differs from source",
+        ));
+    }
+    for row in records.iter().map_err(error::redb)? {
+        let (key, original) = row.map_err(error::redb)?;
+        let mut snapshot: WorkflowSnapshot = json::decode(original.value(), "task workflow")?;
+        let projected = snapshot.work_index.take();
+        snapshot.work_index = index(&reader, snapshot.clone())?;
+        super::require_work_index(&snapshot)?;
+        if projected.is_some() && projected != snapshot.work_index {
+            return Err(error::corruption(
+                "projected work index differs from staged rows",
+            ));
+        }
+        if projected == snapshot.work_index {
+            continue;
+        }
+        rows::require_size(&snapshot)?;
+        let bytes = json::encode(&snapshot, "task workflow")?;
+        totals.history_bytes = replace(
+            totals.history_bytes,
+            original.value().len() as u64,
+            bytes.len() as u64,
+        )?;
+        let write = db.begin_write().map_err(error::redb)?;
+        super::require_capacity(&write, totals, config.workflow_limits)?;
+        write
+            .open_table(TASK_WORKFLOWS)
+            .map_err(error::redb)?
+            .insert(key.value(), bytes.as_slice())
+            .map_err(error::redb)?;
+        config.faults.check(FaultPoint::BeforeWorkIndexCommit)?;
+        write.commit().map_err(error::redb)?;
+        config.faults.check(FaultPoint::AfterWorkIndexCommit)?;
+        check_committed(db, key.value(), &bytes)?;
+    }
+    Ok(())
+}
+
+fn check_committed(db: &Database, key: &str, bytes: &[u8]) -> Result<(), PersistenceError> {
+    let read = db.begin_read().map_err(error::redb)?;
+    let workflows = read.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
+    let stored = workflows
+        .get(key)
+        .map_err(error::redb)?
+        .ok_or_else(|| error::corruption("converted workflow missing"))?;
+    if stored.value() != bytes {
+        return Err(error::corruption("converted workflow changed after commit"));
+    }
+    Ok(())
 }
 
 fn digest_row(
@@ -262,17 +352,10 @@ pub(super) fn verify(
     expected: blake3::Hash,
     inputs: &std::collections::BTreeMap<String, milkdrift_blueprint::TaskInputValue>,
 ) -> Result<(), PersistenceError> {
-    let read = db.begin_read().map_err(error::redb)?;
-    let workflows = read.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
     let key = snapshot.workflow.as_str();
-    let stored = workflows
-        .get(key)
-        .map_err(error::redb)?
-        .ok_or_else(|| error::corruption("converted workflow missing"))?;
-    if stored.value() != bytes {
-        return Err(error::corruption("converted workflow changed after commit"));
-    }
-    super::validate_snapshot_row(&read, key, stored.value())?;
+    check_committed(db, key, bytes)?;
+    let read = db.begin_read().map_err(error::redb)?;
+    super::validate_snapshot(&read, key, json::decode(bytes, "task workflow")?)?;
     if &super::read_inputs(&read, snapshot)? != inputs {
         return Err(error::corruption(
             "converted inputs differ from the observed values",

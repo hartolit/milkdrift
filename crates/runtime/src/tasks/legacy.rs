@@ -17,6 +17,20 @@ use milkdrift_persistence::{
 use serde::Deserialize;
 
 impl WorkflowRecord {
+    /// Build the runtime index from the rows of a copied generation, before it
+    /// can be selected for use. The copy may have no previous index. The final
+    /// [Self::verify_import] checks what was actually stored after reopening.
+    ///
+    /// # Errors
+    /// Refuses a generation conflict or inconsistent task evidence.
+    pub fn project_work_index(
+        store: &dyn WorkflowReader,
+        mut snapshot: WorkflowSnapshot,
+    ) -> Result<Option<serde_json::Value>, RuntimeError> {
+        let record = Self::read_full(store, &mut snapshot)?;
+        super::index::derive(&record).map(Some)
+    }
+
     /// Verify a workflow after reopening a staged conversion. This checks both
     /// previously embedded tasks and stores that already had separate task rows.
     /// It never resumes work or asks an executor to repeat an observation.
@@ -26,10 +40,10 @@ impl WorkflowRecord {
     /// decisions and their receipts. A failure prevents accepting the projection.
     pub fn verify_import(
         store: &dyn WorkflowReader,
-        snapshot: WorkflowSnapshot,
+        mut snapshot: WorkflowSnapshot,
     ) -> Result<(), RuntimeError> {
         let reservations = (snapshot.reserved_bytes, snapshot.reserved_receipts);
-        let record = Self::from_snapshot(store, snapshot)?;
+        let record = Self::read_full(store, &mut snapshot)?;
         record.check_cutover()?;
         record.check_inventory()?;
         if reservations
@@ -49,7 +63,8 @@ impl WorkflowRecord {
         }
         graph::check(&record)?;
         reports::check(&record)?;
-        admissions::check(&record, store)
+        admissions::check(&record, store)?;
+        record.check_work_index(&snapshot)
     }
 
     fn check_inventory(&self) -> Result<(), RuntimeError> {
@@ -102,9 +117,9 @@ impl WorkflowRecord {
         mut snapshot: WorkflowSnapshot,
         mut task_rows: BTreeMap<TaskId, serde_json::Value>,
     ) -> Result<WorkflowImport, RuntimeError> {
-        if !snapshot.input_heads.is_empty() {
+        if !snapshot.input_heads.is_empty() || snapshot.work_index.is_some() {
             return Err(RuntimeError::InvalidHistory(
-                "version 5 cannot already have input history".into(),
+                "version 5 cannot already have input history or a work index".into(),
             ));
         }
         let mut record =
@@ -129,7 +144,8 @@ impl WorkflowRecord {
                 "version 5 workflow activity differs from its tasks".into(),
             ));
         }
-        for id in record.planners_to_hold() {
+        let planners: Vec<_> = record.planners_to_hold().cloned().collect();
+        for id in &planners {
             let fields = task_rows
                 .get_mut(id)
                 .and_then(serde_json::Value::as_object_mut)
@@ -140,7 +156,13 @@ impl WorkflowRecord {
                 ));
             }
             fields.insert("legacy_planner".into(), true.into());
+            record
+                .tasks
+                .get_mut(id)
+                .ok_or_else(|| RuntimeError::InvalidHistory("planner row missing".into()))?
+                .legacy_planner = true;
         }
+        snapshot.work_index = Some(super::index::derive(&record)?);
         snapshot.activity.assess = false;
         let fields = snapshot.document.as_object_mut().ok_or_else(|| {
             RuntimeError::InvalidHistory("workflow metadata must be an object".into())

@@ -64,6 +64,7 @@ fn project_fixture(fixture: &Fixture, workflow: &WorkflowId, source: Source) -> 
         }
         Source::Addressed => {
             fields.insert("schema_version".into(), 5.into());
+            saved.work_index = None;
             let rows = fixture
                 .store
                 .workflow_tasks(workflow, generation, None, 200)?;

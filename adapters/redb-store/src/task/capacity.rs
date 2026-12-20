@@ -119,6 +119,13 @@ pub(super) fn remaining_output(
     let usage = write
         .open_table(crate::schema::TASK_OUTPUT_USAGE)
         .map_err(error::redb)?;
+    remaining_output_in(&usage, snapshot)
+}
+
+pub(super) fn remaining_output_in(
+    usage: &impl ReadableTable<&'static str, &'static [u8]>,
+    snapshot: &WorkflowSnapshot,
+) -> Result<u64, PersistenceError> {
     let mut remaining = snapshot.unentered_output_bytes;
     for (invocation, limit) in &snapshot.open_outputs {
         if *limit == 0 || !snapshot.entered_invocations.contains(invocation) {

@@ -1,4 +1,8 @@
-use super::super::{convert_with_inputs, tests::Interrupt};
+use super::super::{
+    convert_with_inputs,
+    tests::{Interrupt, previous_format},
+    with_facts,
+};
 use crate::{
     RedbStore, RedbStoreConfig, error,
     fault::FaultPoint,
@@ -10,7 +14,7 @@ use crate::{
         TASK_WORKFLOWS,
     },
     store::DATABASE_FILENAME,
-    task::{Accounting, add, headers, replace, rows},
+    task::{Accounting, add, conversion, headers, replace, rows},
 };
 use milkdrift_blueprint::{TaskId, TaskInputValue, WorkflowId};
 use milkdrift_capability::InvocationId;
@@ -47,9 +51,7 @@ fn binding(text: &str) -> WorkflowInputBinding {
     }
 }
 
-fn seed(root: &Path) -> TestResult {
-    // The command, input and invocation tables have the same writers in 26.
-    // The task row predates the second command and uses the old inline facts.
+fn create(root: &Path, with_facts: bool) -> TestResult<WorkflowSnapshot> {
     let store = RedbStore::open(root)?;
     let workflow = WorkflowId::new("waiting")?;
     let invocation = InvocationId::new("entered")?;
@@ -57,9 +59,23 @@ fn seed(root: &Path) -> TestResult {
         (1, "create", vec![binding("first")]),
         (2, "edit", vec![binding("middle"), binding("last")]),
     ] {
+        let mut task_rows = BTreeMap::new();
+        let preparing = with_facts && generation == 1;
+        if with_facts {
+            let mut row = task();
+            if preparing {
+                *row.pointer_mut("/frozen/entered").ok_or("missing entry")? = false.into();
+                *row.pointer_mut("/frozen/reports")
+                    .ok_or("missing reports")? = json!([]);
+                *row.pointer_mut("/frozen/dispatch/entry_authorization")
+                    .ok_or("missing preparation")? = json!({"prepared":true});
+            }
+            task_rows.insert(TaskId::new("draft")?, row);
+        }
         store.commit_workflow(WorkflowCommit {
             expected_generation: (generation == 2).then_some(1),
             snapshot: WorkflowSnapshot {
+                work_index: Some(json!({"fixture":true})),
                 workflow: workflow.clone(),
                 generation,
                 title: "Input history".into(),
@@ -68,16 +84,27 @@ fn seed(root: &Path) -> TestResult {
                 updated_at: TimestampMillis::new(generation),
                 document: json!({"schema_version":6}),
                 input_heads: BTreeMap::new(),
-                activity: Default::default(),
-                entered_invocations: vec![invocation.clone()],
+                activity: milkdrift_persistence::WorkflowActivity {
+                    task_count: u32::from(with_facts),
+                    ..Default::default()
+                },
+                entered_invocations: if preparing {
+                    vec![]
+                } else {
+                    vec![invocation.clone()]
+                },
                 managed_executions: vec![],
                 task_bytes: 0,
                 unentered_output_bytes: 0,
-                open_outputs: BTreeMap::from([(invocation.clone(), 32)]),
+                open_outputs: if preparing {
+                    BTreeMap::new()
+                } else {
+                    BTreeMap::from([(invocation.clone(), 32)])
+                },
                 reserved_bytes: 7,
                 reserved_receipts: 1,
             },
-            task_rows: BTreeMap::new(),
+            task_rows,
             command: Some(WorkflowCommandAcceptance {
                 actor: "actor".into(),
                 key: key.into(),
@@ -88,9 +115,15 @@ fn seed(root: &Path) -> TestResult {
             input_bindings: bindings,
         })?;
     }
-    let saved = store.workflow(&workflow)?.ok_or("missing workflow")?;
-    drop(store);
+    store
+        .workflow(&workflow)?
+        .ok_or_else(|| "missing workflow".into())
+}
 
+fn seed(root: &Path) -> TestResult {
+    // The command, input and invocation tables have the same writers in 26.
+    // The task row predates the second command and uses the old inline facts.
+    let saved = create(root, false)?;
     let db = Database::open(root.join(DATABASE_FILENAME))?;
     let write = db.begin_write()?;
     assert!(write.delete_table(TASK_FACTS)?);
@@ -98,6 +131,7 @@ fn seed(root: &Path) -> TestResult {
         write.open_table(METADATA)?.insert(key, 26)?;
     }
     let mut snapshot = saved.clone();
+    snapshot.work_index = None;
     snapshot.generation = 1;
     snapshot.activity.task_count = 1;
     rows::seed_legacy(
@@ -109,7 +143,7 @@ fn seed(root: &Path) -> TestResult {
     let bytes = json::encode(&snapshot, "task workflow")?;
     let old_len = write
         .open_table(TASK_WORKFLOWS)?
-        .insert(workflow.as_str(), bytes.as_slice())?
+        .insert(saved.workflow.as_str(), bytes.as_slice())?
         .ok_or("workflow disappeared")?
         .value()
         .len();
@@ -133,6 +167,29 @@ fn seed(root: &Path) -> TestResult {
     Ok(())
 }
 
+fn index(
+    reader: &dyn WorkflowReader,
+    snapshot: WorkflowSnapshot,
+) -> Result<Option<Value>, PersistenceError> {
+    assert!(snapshot.work_index.is_none());
+    let id = &snapshot.workflow;
+    let generation = snapshot.generation;
+    let page = reader.workflow_tasks(id, generation, None, 1)?;
+    assert_eq!(page.items.first().map(|(_, row)| row), Some(&task()));
+    assert!(page.next.is_none());
+    assert_eq!(
+        reader.workflow_inputs(id, generation)?.get("brief"),
+        Some(&binding("last").value)
+    );
+    assert_eq!(
+        reader
+            .workflow_receipt("actor", "edit")?
+            .map(|receipt| receipt.generation),
+        Some(generation)
+    );
+    Ok(Some(json!({"open":["draft"]})))
+}
+
 fn inspect(
     config: &RedbStoreConfig,
     scratch: &Path,
@@ -143,8 +200,214 @@ fn inspect(
         scratch,
         |_| Err(error::corruption("unexpected inline reader")),
         |_, _| Err(error::corruption("unexpected input cutover")),
+        index,
         verify,
     )
+}
+
+// Sum the unchanged rows independently of the converter. Receipt bytes have a
+// separate allowance. Input addresses are part of the retained history charge.
+fn preserved_history(
+    before: &redb::ReadTransaction,
+    after: &redb::ReadTransaction,
+    with_facts: bool,
+) -> TestResult<u64> {
+    let mut history = 0;
+    for (table, count) in [
+        (TASK_INPUTS, 3),
+        (TASK_HEADERS, 1),
+        (TASK_PROOFS, 1),
+        (TASK_RECEIPTS, 2),
+        (TASK_FACTS, 5),
+        (TASK_ROWS, 1),
+    ] {
+        if !with_facts && (table.name() == TASK_FACTS.name() || table.name() == TASK_ROWS.name()) {
+            continue;
+        }
+        let source = before.open_table(table)?;
+        let converted = after.open_table(table)?;
+        assert_eq!(source.len()?, count);
+        assert_eq!(converted.len()?, count);
+        for row in source.iter()? {
+            let (key, bytes) = row?;
+            assert_eq!(
+                converted.get(key.value())?.ok_or("missing row")?.value(),
+                bytes.value()
+            );
+            if table.name() == TASK_INPUTS.name() {
+                history = add(history, key.value().len() as u64)?;
+            }
+            if table.name() != TASK_RECEIPTS.name() {
+                history = add(history, bytes.value().len() as u64)?;
+            }
+        }
+    }
+    Ok(history)
+}
+
+#[test]
+fn physical_27_indexes_only_the_workflow_and_preserves_every_original_fact() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let scratch = private_test_directory()?;
+    let path = root.path().join(DATABASE_FILENAME);
+    let mut expected = create(root.path(), true)?;
+    expected.work_index = Some(json!({"open":["draft"]}));
+    previous_format(&Database::open(&path)?, 27)?;
+    let original = std::fs::read(&path)?;
+    let modified = std::fs::metadata(&path)?.modified()?;
+    assert!(matches!(
+        RedbStore::open(root.path()),
+        Err(PersistenceError::UnsupportedVersion {
+            found: 27,
+            supported: 28,
+            ..
+        })
+    ));
+    for point in [
+        FaultPoint::BeforeWorkIndexCommit,
+        FaultPoint::AfterWorkIndexCommit,
+        FaultPoint::BeforeTaskFormatCommit,
+        FaultPoint::AfterTaskFormatCommit,
+    ] {
+        let mut config = RedbStoreConfig::new(root.path());
+        config.faults = Arc::new(Interrupt(point));
+        assert!(matches!(inspect(&config, scratch.path(), |_, _| Ok(())),
+            Err(PersistenceError::Corruption(message)) if message == "injected conversion interruption"));
+        assert_eq!(std::fs::read(&path)?, original);
+        assert_eq!(std::fs::read_dir(scratch.path())?.count(), 0);
+    }
+
+    let mut config = RedbStoreConfig::new(root.path());
+    let copy = scratch.path().join("guarded");
+    let limit = {
+        let exclusive = LegacyCopy::stage(&config, &copy)?;
+        assert!(LegacyCopy::stage(&config, &scratch.path().join("second")).is_err());
+        drop(exclusive);
+        let db = Database::open(copy.join(DATABASE_FILENAME))?;
+        let before = db.begin_read()?;
+        let staged = with_facts(&db)?;
+        assert_eq!(conversion::finish(&db, &config, staged, index)?, (1, 2));
+        let after = db.begin_read()?;
+        for key in [SCHEMA_VERSION_KEY, INTERNAL_DOCUMENT_FORMAT_VERSION_KEY] {
+            assert_eq!(
+                after
+                    .open_table(METADATA)?
+                    .get(key)?
+                    .ok_or("missing marker")?
+                    .value(),
+                28
+            );
+        }
+        let encoded = json::encode(&expected, "task workflow")?;
+        assert_eq!(
+            after
+                .open_table(TASK_WORKFLOWS)?
+                .get("waiting")?
+                .ok_or("lost workflow")?
+                .value(),
+            encoded
+        );
+        // The separate preparation is no longer visible in the assembled task.
+        // A conversion that split that projection again would lose the decision.
+        let preparation = "7:waiting5:draftp";
+        assert_eq!(
+            before
+                .open_table(TASK_FACTS)?
+                .get(preparation)?
+                .ok_or("lost preparation")?
+                .value(),
+            br#"{"prepared":true}"#
+        );
+        let history = add(
+            encoded.len() as u64,
+            preserved_history(&before, &after, true)?,
+        )?;
+        let totals: Accounting = json::decode(
+            after
+                .open_table(TASK_ACCOUNTING)?
+                .get("global")?
+                .ok_or("lost balance")?
+                .value(),
+            "task accounting",
+        )?;
+        assert_eq!(totals.history_bytes, history);
+        add(history, 7 + 32)?
+    };
+    assert!(RedbStore::open(&copy).is_err());
+    config.workflow_limits.history_bytes = limit.checked_sub(1).ok_or("zero capacity")?;
+    assert!(matches!(
+        inspect(&config, scratch.path(), |_, _| Ok(())),
+        Err(PersistenceError::Bounds { .. })
+    ));
+    config.workflow_limits.history_bytes = limit;
+    let (digest, workflows, receipts) = inspect(&config, scratch.path(), |reader, snapshot| {
+        assert_eq!(snapshot, expected);
+        assert_eq!(
+            reader
+                .workflow_tasks(&snapshot.workflow, 2, None, 1)?
+                .items
+                .first()
+                .map(|(_, row)| row),
+            Some(&task())
+        );
+        Ok(())
+    })?;
+    assert_eq!((workflows, receipts), (1, 2));
+    assert_eq!(digest, blake3::hash(&original).to_hex().as_str());
+    assert_eq!(std::fs::read(&path)?, original);
+    assert_eq!(std::fs::metadata(&path)?.modified()?, modified);
+    Ok(())
+}
+
+#[test]
+fn a_false_historical_marker_or_a_missing_index_cannot_adopt_a_workflow() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let scratch = private_test_directory()?;
+    let path = root.path().join(DATABASE_FILENAME);
+    create(root.path(), true)?;
+    let config = RedbStoreConfig::new(root.path());
+    let set_version = |version: u64| -> TestResult {
+        let db = Database::open(&path)?;
+        let write = db.begin_write()?;
+        for key in [SCHEMA_VERSION_KEY, INTERNAL_DOCUMENT_FORMAT_VERSION_KEY] {
+            write.open_table(METADATA)?.insert(key, version)?;
+        }
+        write.commit()?;
+        Ok(())
+    };
+    set_version(27)?;
+    let before = std::fs::read(&path)?;
+    assert!(matches!(inspect(&config, scratch.path(), |_, _| Ok(())),
+        Err(PersistenceError::Storage { class: StorageFailureClass::Corruption, message })
+        if message.contains("work index")));
+    assert_eq!(std::fs::read(&path)?, before);
+
+    previous_format(&Database::open(&path)?, 27)?;
+    let before = std::fs::read(&path)?;
+    for invalid in [None, Some(Value::Null)] {
+        assert!(matches!(LegacyCopy::inspect_tasks(
+            &config, scratch.path(),
+            |_| Err(error::corruption("unexpected inline reader")),
+            |_, _| Err(error::corruption("unexpected input cutover")),
+            |_, _| Ok(invalid.clone()),
+            |_, _| Ok(()),
+        ), Err(PersistenceError::InvalidDocument(message)) if message.contains("work index")));
+    }
+    assert_eq!(std::fs::read(&path)?, before);
+    set_version(28)?;
+    let store = RedbStore::open(root.path())?;
+    assert!(store.workflow(&WorkflowId::new("waiting")?).is_err());
+    assert!(store.workflows(None, 1).is_err());
+    let scan = milkdrift_persistence::StorageAdmin::scan_integrity(
+        &store,
+        milkdrift_persistence::IntegrityScanRequest {
+            limit: milkdrift_persistence::PageSize::new(128)?,
+            verify_artifact_content: false,
+            cursor: None,
+        },
+    )?;
+    assert!(!scan.failures.is_empty());
+    Ok(())
 }
 
 #[test]
@@ -162,6 +425,8 @@ fn interrupted_splits_leave_the_source_intact_and_reopen_with_the_original_accep
     for point in [
         FaultPoint::BeforeTaskProjectionCommit,
         FaultPoint::AfterTaskProjectionCommit,
+        FaultPoint::BeforeWorkIndexCommit,
+        FaultPoint::AfterWorkIndexCommit,
         FaultPoint::BeforeTaskFormatCommit,
         FaultPoint::AfterTaskFormatCommit,
     ] {
@@ -177,6 +442,7 @@ fn interrupted_splits_leave_the_source_intact_and_reopen_with_the_original_accep
     let (digest, workflows, receipts) = inspect(&config, scratch.path(), |reader, snapshot| {
         verified = true;
         assert_eq!(snapshot.generation, 2);
+        assert_eq!(snapshot.work_index, Some(json!({"open":["draft"]})));
         assert_eq!(snapshot.document, json!({"schema_version":6}));
         assert_eq!(
             snapshot.input_heads.get("brief"),
@@ -218,33 +484,10 @@ fn splitting_charges_exact_retained_bytes_and_keeps_each_input_and_proof() -> Te
     drop(LegacyCopy::stage(&config, &copy)?);
     let db = Database::open(copy.join(DATABASE_FILENAME))?;
     let before = db.begin_read()?;
-    assert_eq!(convert_with_inputs(&db, &config)?, (1, 2));
+    let staged = convert_with_inputs(&db, &config)?;
+    assert_eq!(conversion::finish(&db, &config, staged, index)?, (1, 2));
     let read = db.begin_read()?;
-    let mut used = 0;
-    for (table, count) in [
-        (TASK_INPUTS, 3),
-        (TASK_HEADERS, 1),
-        (TASK_PROOFS, 1),
-        (TASK_RECEIPTS, 2),
-    ] {
-        let original = before.open_table(table)?;
-        let converted = read.open_table(table)?;
-        assert_eq!(original.len()?, count);
-        assert_eq!(converted.len()?, count);
-        for row in original.iter()? {
-            let (key, bytes) = row?;
-            assert_eq!(
-                converted.get(key.value())?.ok_or("lost row")?.value(),
-                bytes.value()
-            );
-            if table.name() == TASK_INPUTS.name() {
-                used = add(used, key.value().len() as u64)?;
-            }
-            if table.name() != TASK_RECEIPTS.name() {
-                used = add(used, bytes.value().len() as u64)?;
-            }
-        }
-    }
+    let mut used = preserved_history(&before, &read, false)?;
     // The source recorded only the final authorization. No earlier decision
     // can be inferred for an already-entered task.
     let mut facts = Vec::new();

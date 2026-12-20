@@ -199,6 +199,7 @@ fn receipt_replay_rechecks_scope_inside_the_acceptance_transaction() -> TestResu
 
 fn snapshot(store: &RedbStore, workflow: &WorkflowId) -> TestResult<WorkflowSnapshot> {
     Ok(store.workflow(workflow)?.unwrap_or(WorkflowSnapshot {
+        work_index: None,
         input_heads: Default::default(),
         task_bytes: 0,
         workflow: workflow.clone(),

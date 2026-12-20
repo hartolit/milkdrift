@@ -102,6 +102,11 @@ pub struct WorkflowInputPosition {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowSnapshot {
+    /// Runtime's selection of open attempts, queued work and outstanding obligations.
+    /// It belongs to this generation and changes atomically with the contributing rows.
+    /// Offline readers encounter earlier envelopes before runtime builds the index.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_index: Option<serde_json::Value>,
     /// Latest binding by name. Storage derives these addresses from the previous heads
     /// and the ordered change set. Runtime supplies an empty map when projecting a change.
     /// Omit an empty index so the offline reader can check pre-index envelope bytes exactly.

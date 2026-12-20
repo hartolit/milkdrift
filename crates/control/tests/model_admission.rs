@@ -341,7 +341,14 @@ fn actor() -> TestResult<ActorAuthorityContext> {
 }
 
 #[test]
-fn selecting_a_response_skips_unrelated_tasks_but_mutation_still_checks_them() -> TestResult {
+fn model_rejection_requires_open_attempts_but_skips_unrelated_queued_tasks() -> TestResult {
+    for open in [false, true] {
+        reject_with_unreadable_neighbor(open)?;
+    }
+    Ok(())
+}
+
+fn reject_with_unreadable_neighbor(open: bool) -> TestResult {
     let root = tempfile::tempdir()?;
     let fixture = Fixture::open(root.path())?;
     let (workflow, source, dispatch, mut definition) = fixture.start(false)?;
@@ -363,6 +370,14 @@ fn selecting_a_response_skips_unrelated_tasks_but_mutation_still_checks_them() -
             }],
         },
     )?;
+    if open {
+        let start = fixture
+            .runtime
+            .tick(1)?
+            .pop()
+            .ok_or("missing neighbor start")?;
+        assert_ne!(start.node().as_str(), source.as_str());
+    }
     let record = fixture
         .runtime
         .workflow(&workflow)?
@@ -404,14 +419,43 @@ fn selecting_a_response_skips_unrelated_tasks_but_mutation_still_checks_them() -
         .ok_or("missing response")?;
     assert_eq!(selected.task.id, source);
     assert_eq!(selected.admission.status, ModelAdmissionStatus::Pending);
-    assert!(fixture.process().is_err());
+    assert!(fixture.runtime.workflow(&workflow).is_err());
+    if open {
+        // A refusal can stop work. It must still account for every open start.
+        assert!(fixture.process().is_err());
+    } else {
+        fixture.process()?;
+        assert!(
+            fixture
+                .runtime
+                .next_model_response(&workflow, None)?
+                .is_none()
+        );
+        let record = fixture
+            .runtime
+            .task_window(&workflow, milkdrift_runtime::TaskSelection::One(&source))?
+            .ok_or("missing decision")?;
+        assert_eq!(
+            record
+                .admissions
+                .get(&source)
+                .ok_or("missing rejection")?
+                .status,
+            ModelAdmissionStatus::Rejected
+        );
+        assert!(record.header.activity.wait_question.is_some());
+        assert!(fixture.runtime.workflow(&workflow).is_err());
+    }
     assert_eq!(
         fixture
             .store
             .workflow_header(&workflow)?
             .ok_or("missing header")?
             .generation,
-        selected.generation
+        selected
+            .generation
+            .checked_add(u64::from(!open))
+            .ok_or("generation overflow")?
     );
     Ok(())
 }

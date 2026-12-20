@@ -217,7 +217,7 @@ impl TaskRuntime {
             .gate
             .lock()
             .map_err(|_| invalid("step owner unavailable"))?;
-        let mut record = self.require_workflow(workflow)?;
+        let mut record = self.attempt_workflow(workflow, task)?;
         let now = self.clock.now()?;
         self.observe_duration(&mut record, now)?;
         if record.held() || self.is_closed() || super::duration::remaining(&record) == 0 {
@@ -299,7 +299,7 @@ impl TaskRuntime {
         }
         if let Err(error) = self.save(&record, Some(prior), None) {
             // Only this live caller can still perform the step. Recovery never replays it.
-            let observed = self.require_workflow(workflow)?;
+            let observed = self.attempt_workflow(workflow, task)?;
             if observed.generation == prior {
                 return Ok(false);
             }

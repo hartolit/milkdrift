@@ -26,6 +26,7 @@ fn task_commit() -> Result<WorkflowCommit, Box<dyn std::error::Error>> {
         task_rows: Default::default(),
         expected_generation: None,
         snapshot: WorkflowSnapshot {
+            work_index: None,
             input_heads: Default::default(),
             task_bytes: 0,
             workflow: WorkflowId::new("workflow:preserved")?,

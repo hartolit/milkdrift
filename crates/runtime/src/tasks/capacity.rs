@@ -20,28 +20,30 @@ pub(super) fn remaining_for_format(
     step_accounts: bool,
 ) -> Result<u64, RuntimeError> {
     workflow.tasks.values().try_fold(0_u64, |sum, task| {
-        let additional = if task.state.is_settled() {
-            0
-        } else {
-            let steps = if !step_accounts || task.definition.tools.is_empty() {
-                0
-            } else {
-                let used = task
-                    .frozen
-                    .as_ref()
-                    .and_then(|start| start.steps.as_ref())
-                    .map(super::steps::StepAccount::bytes)
-                    .transpose()?
-                    .unwrap_or(0);
-                super::steps::MAX_STEP_BYTES.saturating_sub(used)
-            };
-            task_remaining(task)?
-                .checked_add(steps)
-                .ok_or_else(|| invalid("step reservation overflow"))?
-        };
-        sum.checked_add(additional)
+        sum.checked_add(reservation(task, step_accounts)?)
             .ok_or_else(|| invalid("remaining record reservation overflow"))
     })
+}
+
+pub(super) fn reservation(task: &TaskRecord, step_accounts: bool) -> Result<u64, RuntimeError> {
+    if task.state.is_settled() {
+        return Ok(0);
+    }
+    let steps = if !step_accounts || task.definition.tools.is_empty() {
+        0
+    } else {
+        let used = task
+            .frozen
+            .as_ref()
+            .and_then(|start| start.steps.as_ref())
+            .map(super::steps::StepAccount::bytes)
+            .transpose()?
+            .unwrap_or(0);
+        super::steps::MAX_STEP_BYTES.saturating_sub(used)
+    };
+    task_remaining(task)?
+        .checked_add(steps)
+        .ok_or_else(|| invalid("step reservation overflow"))
 }
 
 fn task_remaining(task: &TaskRecord) -> Result<u64, RuntimeError> {

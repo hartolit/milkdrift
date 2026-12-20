@@ -48,8 +48,10 @@ reconciliation, runtime checks the named task against the same generation's
 workflow metadata. The saved definition, inputs, dispatch, clocks, claims
 and reports have to agree. A process can receive the same JSON null for
 typed absence and for an explicit null. The saved binding still has to permit
-absence. Final entry, report writes and deferral still load the other tasks
-to account for open work. A point read cannot supply a workflow to a writer.
+absence. Final entry, report writes and deferral also read the other open
+attempts so every clock advances together. The work index carries forward
+obligations outside that selection. A point read alone cannot supply a
+workflow to a writer.
 
 Supplying input never answers a human wait. An edit can bind the same name more than once.
 Runtime sends every binding in order to storage, including equal replacements. Future tasks

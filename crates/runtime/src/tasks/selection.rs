@@ -1,0 +1,178 @@
+//! An execution transition needs every open clock, even when it changes just
+//! one invocation. Resolve all addresses at a single workflow generation and
+//! keep the unselected obligations in the baseline for the guarded write.
+use super::{
+    TaskId, TaskRuntime, TaskSelection, TaskState, WorkflowId, WorkflowLayout, WorkflowRecord,
+    WorkflowSnapshot, WorkflowTasks, index::WorkIndex, model_actions::AUTHORING_TASKS,
+};
+use crate::RuntimeError;
+use std::collections::BTreeSet;
+
+enum Selection<'a> {
+    Attempt(&'a TaskId),
+    Schedule { round: usize, maximum: usize },
+}
+
+impl TaskRuntime {
+    pub(super) fn attempt_workflow(
+        &self,
+        id: &WorkflowId,
+        task: &TaskId,
+    ) -> Result<WorkflowRecord, RuntimeError> {
+        self.transition(id, Selection::Attempt(task))
+            .map(|(record, _)| record)
+    }
+
+    pub(super) fn scheduled_workflow(
+        &self,
+        id: &WorkflowId,
+        round: usize,
+        maximum: usize,
+    ) -> Result<(WorkflowRecord, Vec<TaskId>), RuntimeError> {
+        self.transition(id, Selection::Schedule { round, maximum })
+    }
+
+    fn transition(
+        &self,
+        id: &WorkflowId,
+        selection: Selection<'_>,
+    ) -> Result<(WorkflowRecord, Vec<TaskId>), RuntimeError> {
+        self.guarded_read(id, |mut snapshot| {
+            let index = WorkIndex::read(&snapshot)?;
+            let mut record = WorkflowRecord::read_document(
+                snapshot.document.take(),
+                WorkflowLayout::Current(WorkflowTasks::default()),
+            )?;
+            record.check_envelope(&snapshot)?;
+            let mut rows = WorkflowTasks::default();
+            let candidates = match selection {
+                Selection::Attempt(task) => {
+                    // A concurrent stop may already have settled this task. Its
+                    // worker still needs to check the exact proof for cleanup.
+                    self.select_one(&snapshot, &mut rows, task)?;
+                    Vec::new()
+                }
+                Selection::Schedule { round, maximum }
+                    if maximum != 0
+                        && !record.held()
+                        && snapshot.activity.active_starts < record.concurrency() =>
+                {
+                    index.candidates(round, maximum)
+                }
+                Selection::Schedule { .. } => Vec::new(),
+            };
+            for task in index.open().chain(&candidates) {
+                self.select_one(&snapshot, &mut rows, task)?;
+            }
+            if !candidates.is_empty() {
+                self.select_sources(&snapshot, &mut rows, &candidates)?;
+            }
+            rows.check_starts(record.updated_at, false)?;
+            record.tasks = rows;
+            // An attempt keeps captured bytes. Reading replacements cannot
+            // help us account its clock or accept the next observation.
+            if record
+                .tasks
+                .values()
+                .any(|task| task.state == TaskState::Queued && task.frozen.is_none())
+            {
+                record.read_inputs(self.store.as_ref(), &snapshot)?;
+            }
+            for task in record.tasks.values() {
+                record.check_worker(task)?;
+            }
+            index.attach(&mut record, &snapshot)?;
+            Ok((record, candidates))
+        })?
+        .ok_or_else(|| RuntimeError::InvalidCommand("workflow does not exist".into()))
+    }
+
+    fn select_one(
+        &self,
+        snapshot: &WorkflowSnapshot,
+        rows: &mut WorkflowTasks,
+        id: &TaskId,
+    ) -> Result<(), RuntimeError> {
+        if rows.contains_key(id) {
+            return Ok(());
+        }
+        let count = snapshot.activity.task_count;
+        let (one, _) = self.select_tasks(
+            &snapshot.workflow,
+            snapshot.generation,
+            count,
+            TaskSelection::One(id),
+        )?;
+        if !one.contains_key(id) {
+            return Err(RuntimeError::InvalidHistory(
+                "selected task is missing at the guarded generation".into(),
+            ));
+        }
+        rows.include(one, count)
+    }
+
+    fn select_sources(
+        &self,
+        snapshot: &WorkflowSnapshot,
+        rows: &mut WorkflowTasks,
+        candidates: &[TaskId],
+    ) -> Result<(), RuntimeError> {
+        let mut sources = BTreeSet::new();
+        let mut planner = false;
+        for id in candidates {
+            let task = rows
+                .get(id)
+                .filter(|task| task.state == TaskState::Queued)
+                .ok_or_else(|| {
+                    RuntimeError::InvalidHistory("indexed candidate is not queued".into())
+                })?;
+            if task.frozen.is_some() {
+                // A proven-unentered start keeps its original bytes and context.
+                continue;
+            }
+            let definition = &task.definition;
+            definition
+                .validate()
+                .map_err(|error| RuntimeError::InvalidHistory(error.to_string()))?;
+            sources.extend(
+                definition
+                    .dependencies
+                    .iter()
+                    .chain(&definition.corrective_of)
+                    .cloned(),
+            );
+            planner |= definition.actions.is_some();
+        }
+        if planner {
+            // Authoring shows the first tasks by identity, independent of which
+            // ones are ready. Storage may cut a page short at its byte limit.
+            let count = snapshot.activity.task_count;
+            let mut remaining = AUTHORING_TASKS;
+            let mut cursor = None;
+            while remaining != 0 {
+                let (page, next) = self.select_tasks(
+                    &snapshot.workflow,
+                    snapshot.generation,
+                    count,
+                    TaskSelection::Page {
+                        after: cursor.as_ref(),
+                        limit: remaining,
+                    },
+                )?;
+                remaining = u16::try_from(page.len())
+                    .ok()
+                    .and_then(|len| remaining.checked_sub(len))
+                    .ok_or_else(|| RuntimeError::InvalidHistory("oversized planner page".into()))?;
+                rows.include(page, count)?;
+                if next.is_none() {
+                    break;
+                }
+                cursor = next;
+            }
+        }
+        for source in sources {
+            self.select_one(snapshot, rows, &source)?;
+        }
+        Ok(())
+    }
+}

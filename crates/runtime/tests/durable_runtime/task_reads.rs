@@ -201,20 +201,29 @@ fn cancellation_scans_at_most_200_task_rows_across_workflows_and_resumes() -> Te
 }
 
 #[test]
-fn cancellation_rechecks_one_row_and_needs_the_checked_record_only_for_settlement() -> TestResult {
+fn cancellation_rechecks_one_row_and_settlement_needs_only_open_attempts() -> TestResult {
+    for maximum in [1, 2] {
+        cancel_beside_unreadable_task(maximum)?;
+    }
+    Ok(())
+}
+
+fn cancel_beside_unreadable_task(maximum: u16) -> TestResult {
     let root = tempfile::tempdir()?;
     let ((runtime, executor, control, store), faults) = super::read_faults::fixture(
         root.path(),
         Arc::new(RevocableAuthority(AtomicBool::new(false))),
         Arc::new(ManualClock::new(1000)),
-        1,
+        u32::from(maximum),
     )?;
     let mut create = ready_request()?;
     let mut other = create.tasks.first().ok_or("missing task")?.clone();
     other.alias = TaskId::new("other")?;
     create.tasks.push(other);
     let id = control.create(&context()?, "stop-check", create)?.workflow;
-    let start = runtime.tick(1)?.pop().ok_or("missing start")?;
+    let mut starts = runtime.tick(maximum)?;
+    assert_eq!(starts.len(), usize::from(maximum));
+    let start = starts.pop().ok_or("missing start")?;
     request_stop(&runtime, &control, &start)?;
     let actions = runtime.cancellation_actions(2)?;
     let [EffectAction::Cancel(stop)] = actions.as_slice() else {
@@ -250,7 +259,7 @@ fn cancellation_rechecks_one_row_and_needs_the_checked_record_only_for_settlemen
         let mut row = serde_json::to_value(original)?;
         *row.pointer_mut(field).ok_or("missing stop coordinate")? = replacement;
         let generation = store.workflow(&id)?.ok_or("missing workflow")?.generation;
-        faults.damage(&id, &serde_json::from_value(row)?)?;
+        faults.replace_on_read(&id, &serde_json::from_value(row)?)?;
         runtime.execute_cancellation(stop)?;
         assert_eq!(
             store.workflow(&id)?.ok_or("missing workflow")?.generation,
@@ -259,12 +268,27 @@ fn cancellation_rechecks_one_row_and_needs_the_checked_record_only_for_settlemen
     }
 
     faults.clear()?;
-    assert!(runtime.execute_cancellation(stop).is_err());
-    super::replace_task(&store, &id, unrelated)?;
-    assert_eq!(
-        runtime.workflow(&id)?.ok_or("missing workflow")?.tasks,
-        record.tasks
-    );
+    if maximum == 2 {
+        assert_eq!(unrelated.state, TaskState::Running);
+        assert!(runtime.execute_cancellation(stop).is_err());
+        super::replace_task(&store, &id, unrelated)?;
+        assert_eq!(
+            runtime.workflow(&id)?.ok_or("missing workflow")?.tasks,
+            record.tasks
+        );
+    } else {
+        assert_eq!(unrelated.state, TaskState::Queued);
+        runtime.execute_cancellation(stop)?;
+        let rows = runtime
+            .task_rows(&id, None, TaskSelection::One(&task))?
+            .ok_or("missing workflow")?;
+        assert_eq!(
+            rows.tasks.get(&task).ok_or("missing target")?.state,
+            TaskState::Stopped
+        );
+        assert!(runtime.workflow(&id).is_err());
+        super::replace_task(&store, &id, unrelated)?;
+    }
     runtime.execute_cancellation(stop)?;
     let settled = runtime.workflow(&id)?.ok_or("missing workflow")?;
     assert_eq!(
@@ -273,6 +297,62 @@ fn cancellation_rechecks_one_row_and_needs_the_checked_record_only_for_settlemen
     );
     assert_eq!(settled.tasks.get(&unrelated.id), Some(unrelated));
     assert_eq!(executor.entry_count(), 0);
+    Ok(())
+}
+
+#[test]
+fn a_commit_during_page_assembly_cannot_invalidate_already_selected_inputs() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let clock = Arc::new(ManualClock::new(1_000));
+    let authority = Arc::new(RevocableAuthority(AtomicBool::new(false)));
+    let (_, _, writer, store) =
+        runtime_and_store(root.path(), authority.clone(), clock.clone(), 1)?;
+    let mut create = request()?;
+    let supplied = TaskInputValue::Text {
+        text: "initial value".into(),
+    };
+    create.inputs.insert("manifest".into(), supplied.clone());
+    let receipt = writer.create(&context()?, "initial", create)?;
+    let mut faults = super::read_faults::ReadFaults::new(store.clone());
+    // Let the writer win immediately after every page transaction, before
+    // runtime can decode its task rows. Any subsequent input lookup at that
+    // generation would race again on every retry.
+    faults.write_after_page(Box::new(move |id, generation| {
+        writer.edit(
+            &context()?,
+            &format!("withdraw-{generation}"),
+            id,
+            TaskBatch {
+                expected_generation: generation,
+                changes: vec![TaskChange::BindInput {
+                    name: "manifest".into(),
+                    value: TaskInputValue::Absent,
+                }],
+            },
+        )?;
+        Ok(())
+    }));
+    let faults = Arc::new(faults);
+    let (reader, _, _, _) = super::start_runtime(store, faults.clone(), authority, clock, 1)?;
+    let page = reader
+        .task_window(
+            &receipt.workflow,
+            TaskSelection::Page {
+                after: None,
+                limit: 1,
+            },
+        )?
+        .ok_or("missing workflow page")?;
+    assert_eq!(page.header.generation, receipt.generation);
+    assert_eq!(page.inputs.get("manifest"), Some(&supplied));
+    assert_eq!(page.tasks.len(), 1);
+    assert_eq!(faults.input_reads(), 1);
+    let task = page.tasks.keys().next().ok_or("missing task")?;
+    let latest = reader
+        .task_window(&receipt.workflow, TaskSelection::One(task))?
+        .ok_or("missing latest workflow")?;
+    assert_eq!(latest.header.generation, receipt.generation + 1);
+    assert_eq!(latest.inputs.get("manifest"), Some(&TaskInputValue::Absent));
     Ok(())
 }
 
@@ -289,6 +369,9 @@ fn task_windows_do_not_decode_unselected_history_or_feed_partial_state_to_execut
     let mut create = request()?;
     let mut second = create.tasks.first().ok_or("task absent")?.clone();
     second.alias = TaskId::new("second")?;
+    // The damaged row is the only ready candidate. A healthy page with
+    // the waiting task cannot substitute for its scheduling evidence.
+    second.definition.inputs.clear();
     create.tasks.push(second);
     let id = control.create(&context()?, "window", create)?.workflow;
     let page = |after| runtime.task_window(&id, TaskSelection::Page { after, limit: 1 });
@@ -541,7 +624,7 @@ fn worker_distinguishes_a_required_json_null_from_a_missing_capture() -> TestRes
                 Some(supplied)
             );
             assert_eq!(frozen.dispatch, dispatch);
-            faults.damage(&id, &task)?;
+            faults.replace_on_read(&id, &task)?;
             let result = runtime.execute(dispatch);
             assert!(
                 matches!(&result, Err(RuntimeError::InvalidHistory(message)) if message.contains("frozen inputs")),

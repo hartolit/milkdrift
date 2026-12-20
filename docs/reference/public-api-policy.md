@@ -83,6 +83,12 @@ as a complete record for execution. The storage point read and pages share a gen
 invalidates the entire selection. Live reads retry twice. Control bounds its selection
 with the blueprint's `MAX_TASK_INPUTS` and `MAX_CORRECTION_REDIRECTS`.
 
+The runtime supplies `WorkflowSnapshot::work_index` so the same commit publishes
+selection and clock information with the rows that justify it. The field can be
+absent on an older copy before `WorkflowRecord::project_work_index` builds it.
+Storage accounts for its bytes. Runtime checks the projection and determines
+whether any task may start.
+
 The offline reader projects one historical envelope into a `WorkflowImport`. It retains the
 original generation and identifies planners whose responses require individual review.
 `TaskRuntime::next_model_response` excludes them. It returns one `ModelResponseSource`
@@ -99,9 +105,10 @@ Dropping the handle releases that lock without selecting an execution owner.
 `WorkflowRecord::project_legacy` for inline tasks and `WorkflowRecord::project_addressed`
 for physical 25. Both receive the complete inventory of one workflow
 so they can identify planners whose replies require individual review, even before a
-reply exists. Physical 26 keeps its previously recorded bindings and review flags
-without calling either projector. Supply `WorkflowRecord::verify_import` as the final
-check for every source format.
+reply exists. Physical 26 and 27 keep their previously recorded bindings and review
+flags without calling either historical projector. Supply
+`WorkflowRecord::project_work_index` and then `WorkflowRecord::verify_import`
+for every source format.
 Storage reopens the temporary generation under the inspection guard. Runtime checks each
 reassembled workflow against its original starts, observations, charges and model decisions.
 A refusal on any page prevents returning a successful count.

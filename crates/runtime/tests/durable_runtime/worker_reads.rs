@@ -1,5 +1,5 @@
-//! Interrupt one task read between actual worker decisions. An unrelated task
-//! can block a workflow transition without invalidating another task's proof.
+//! Interrupt one task read between actual worker decisions. Only an open
+//! attempt can contribute another task's clock to an entry or settlement.
 use super::super::{replace_task, task_reads::next_commit};
 use super::{Fixture, TestResult};
 use milkdrift_blueprint::{TaskId, WorkflowId};
@@ -33,10 +33,38 @@ fn damage_neighbor(store: &RedbStore, id: &WorkflowId, task: &TaskRecord) -> Tes
 }
 
 #[test]
-fn preparation_reads_one_start_but_entry_and_deferral_require_the_workflow() -> TestResult {
+fn entry_and_reports_do_not_need_an_unstarted_neighbor() -> TestResult {
     let root = tempfile::tempdir()?;
     let fixture = Fixture::open(root.path())?;
     let (id, dispatch, neighbor) = start_with_neighbor(&fixture)?;
+    assert_eq!(neighbor.state, TaskState::Queued);
+    damage_neighbor(&fixture.store, &id, &neighbor)?;
+    fixture.runtime.execute(dispatch.clone())?;
+    assert!(matches!(
+        fixture.runtime.workflow(&id),
+        Err(RuntimeError::Json(_))
+    ));
+    assert_eq!(fixture.executor.inner.entry_count(), 1);
+    assert!(!fixture.executor.claim_held.load(Ordering::SeqCst));
+    replace_task(&fixture.store, &id, &neighbor)?;
+    assert_eq!(fixture.task(&dispatch)?.state, TaskState::Completed);
+    assert_eq!(
+        fixture.record(&id)?.tasks.get(&neighbor.id),
+        Some(&neighbor)
+    );
+    Ok(())
+}
+
+#[test]
+fn preparation_reads_one_start_but_entry_and_deferral_require_other_open_attempts() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::open(root.path())?;
+    let id = fixture.create(2)?;
+    let mut starts = fixture.runtime.tick(2)?;
+    let dispatch = starts.pop().ok_or("start absent")?;
+    let other = starts.pop().ok_or("other open attempt absent")?;
+    let neighbor = fixture.task(&other)?;
+    assert_eq!(neighbor.state, TaskState::Running);
     damage_neighbor(&fixture.store, &id, &neighbor)?;
     assert!(matches!(
         fixture.runtime.workflow(&id),
@@ -58,11 +86,9 @@ fn preparation_reads_one_start_but_entry_and_deferral_require_the_workflow() -> 
     let starts = fixture.runtime.tick(2)?;
     assert_eq!(executor.cleanup_calls.load(Ordering::SeqCst), 1);
     assert!(!executor.claim_held.load(Ordering::SeqCst));
-    assert_eq!(starts.len(), 2);
-    assert!(starts.contains(&dispatch));
-    for start in starts {
-        fixture.runtime.execute(start)?;
-    }
+    assert_eq!(starts, vec![dispatch.clone()]);
+    fixture.runtime.execute(dispatch.clone())?;
+    fixture.runtime.execute(other)?;
     assert_eq!(executor.inner.entry_count(), 2);
     assert_eq!(fixture.task(&dispatch)?.state, TaskState::Completed);
     Ok(())
@@ -142,7 +168,7 @@ fn return_and_reconciliation_require_both_terminal_report_and_result() -> TestRe
                     .ok_or("report absent")?;
                 assert!(report.kind().terminal().is_some());
             }
-            faults.damage(&id, &row)
+            faults.replace_on_read(&id, &row)
         })?;
         let reason = if remove_result {
             "lost its terminal result"

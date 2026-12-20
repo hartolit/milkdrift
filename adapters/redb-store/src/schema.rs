@@ -1,9 +1,10 @@
+use crate::store::schema::ConversionSource;
 use milkdrift_persistence::PersistenceError;
 use redb::{ReadTransaction, ReadableTable, TableDefinition, TableHandle as _};
 
-pub(crate) const STORAGE_SCHEMA_VERSION: u64 = 27;
+pub(crate) const STORAGE_SCHEMA_VERSION: u64 = 28;
 pub(crate) const SCHEMA_VERSION_KEY: &str = "storage_schema_version";
-pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION: u64 = 27;
+pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION: u64 = 28;
 pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION_KEY: &str = "internal_document_format_version";
 pub(crate) const CLOCK_WATERMARK_UNIX_MS_KEY: &str = "boundary_clock_high_water_unix_ms";
 pub(crate) const SECURITY_AUDIT_NEXT_SEQUENCE_KEY: &str = "security_audit_next_sequence";
@@ -55,13 +56,18 @@ macro_rules! physical_tables {
 
         // Compare the staged generation after daemon adoption with the reopened
         // copy. New shared tables participate unless conversion rewrites them.
-        pub(crate) fn preserved_digest(read: &ReadTransaction, preserve_inputs: bool) -> Result<blake3::Hash, PersistenceError> {
+        pub(crate) fn preserved_digest(read: &ReadTransaction, source: ConversionSource) -> Result<blake3::Hash, PersistenceError> {
             let mut hash = blake3::Hasher::new();
             $(digest_preserved_table(read, &mut hash, $table)?;)*
             digest_preserved_table(read, &mut hash, DAEMON_METADATA)?;
             digest_preserved_table(read, &mut hash, DAEMON_RENAME_RECEIPTS)?;
-            if preserve_inputs {
+            if matches!(source, ConversionSource::WithInputs | ConversionSource::WithFacts) {
                 for table in [TASK_INPUTS, TASK_HEADERS, TASK_PROOFS] {
+                    digest_preserved_table(read, &mut hash, table)?;
+                }
+            }
+            if matches!(source, ConversionSource::WithFacts) {
+                for table in [TASK_ROWS, TASK_FACTS] {
                     digest_preserved_table(read, &mut hash, table)?;
                 }
             }

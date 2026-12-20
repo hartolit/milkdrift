@@ -47,8 +47,14 @@ pub(super) async fn run(
             .workflow(&receipt.workflow_id)
             .await
             .map_err(|error| {
+                let cause = match &error {
+                    milkdrift_control_client::ClientError::Api(envelope) => {
+                        format!("public API error {:?}", envelope.code)
+                    }
+                    _ => error.to_string(),
+                };
                 format!(
-                    "animation workflow observation failed after {} ms: {error}",
+                    "animation workflow observation failed after {} ms: {cause}",
                     observation.elapsed().as_millis()
                 )
             })?;

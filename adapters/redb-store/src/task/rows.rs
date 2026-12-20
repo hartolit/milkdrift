@@ -343,16 +343,27 @@ fn write_rows(
             .insert(key.as_str(), value.as_slice())
             .map_err(error::redb)?;
     }
-    if count != snapshot.activity.task_count || count > 4096 {
+    if count != snapshot.activity.task_count {
         return Err(bounds("workflow task count differs from accepted rows"));
     }
+    snapshot.task_bytes = bytes;
+    require_size(snapshot)
+}
+
+pub(super) fn require_size(snapshot: &WorkflowSnapshot) -> Result<(), PersistenceError> {
+    if snapshot.activity.task_count > 4096 {
+        return Err(bounds("workflow task count exceeds the admission limit"));
+    }
     let core = serde_json::to_vec(&snapshot.document)?.len() as u64;
-    if add(add(bytes, core)?, snapshot.reserved_bytes)? > MAX_WORKFLOW_DOCUMENT_BYTES as u64 {
+    let mut bytes = add(snapshot.task_bytes, core)?;
+    if let Some(index) = &snapshot.work_index {
+        bytes = add(bytes, serde_json::to_vec(index)?.len() as u64)?;
+    }
+    if add(bytes, snapshot.reserved_bytes)? > MAX_WORKFLOW_DOCUMENT_BYTES as u64 {
         return Err(bounds(
-            "task rows and future records exceed the workflow byte limit",
+            "task rows, work index and future records exceed the workflow byte limit",
         ));
     }
-    snapshot.task_bytes = bytes;
     Ok(())
 }
 

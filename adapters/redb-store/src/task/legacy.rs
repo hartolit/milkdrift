@@ -110,6 +110,7 @@ mod tests {
                     .ok_or_else(|| error::corruption("missing legacy task map"))?,
             )?,
             snapshot: WorkflowSnapshot {
+                work_index: Some(serde_json::json!({"ready":["one-task"]})),
                 input_heads: Default::default(),
                 workflow: old.workflow,
                 generation: old.generation,
@@ -138,6 +139,19 @@ mod tests {
         _: std::collections::BTreeMap<TaskId, serde_json::Value>,
     ) -> Result<WorkflowImport, PersistenceError> {
         Err(error::corruption("unexpected addressed workflow"))
+    }
+
+    fn index(
+        reader: &dyn WorkflowReader,
+        snapshot: WorkflowSnapshot,
+    ) -> Result<Option<serde_json::Value>, PersistenceError> {
+        assert!(snapshot.work_index.is_none());
+        let page = reader.workflow_tasks(&snapshot.workflow, snapshot.generation, None, 1)?;
+        let task = page
+            .items
+            .first()
+            .ok_or_else(|| error::corruption("missing staged task"))?;
+        Ok(Some(serde_json::json!({"ready":[task.0]})))
     }
 
     fn seed(root: &Path) -> TestResult<(LegacyWorkflowSnapshot, WorkflowCommandReceipt)> {
@@ -211,6 +225,47 @@ mod tests {
     }
 
     #[test]
+    fn physical_19_adopts_daemon_metadata_before_indexing_the_copied_workflow() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let scratch = crate::offline::private_test_directory()?;
+        let (source, receipt) = seed(root.path())?;
+        let path = root.path().join(crate::store::DATABASE_FILENAME);
+        {
+            let db = redb::Database::open(&path)?;
+            let write = db.begin_write()?;
+            assert!(write.delete_table(schema::DAEMON_METADATA)?);
+            assert!(write.delete_table(schema::DAEMON_RENAME_RECEIPTS)?);
+            write
+                .open_table(schema::METADATA)?
+                .insert(schema::SCHEMA_VERSION_KEY, 19)?;
+            write.commit()?;
+        }
+        let before = std::fs::read(&path)?;
+        let (_, workflows, receipts) = LegacyCopy::inspect_tasks(
+            &RedbStoreConfig::new(root.path()),
+            scratch.path(),
+            project,
+            reject_addressed,
+            index,
+            |reader, snapshot| {
+                assert_eq!(snapshot.generation, source.generation);
+                assert_eq!(
+                    snapshot.work_index,
+                    Some(serde_json::json!({"ready":["one-task"]}))
+                );
+                assert_eq!(
+                    reader.workflow_receipt("actor", "create")?.as_ref(),
+                    Some(&receipt)
+                );
+                Ok(())
+            },
+        )?;
+        assert_eq!((workflows, receipts), (1, 1));
+        assert_eq!(std::fs::read(&path)?, before);
+        Ok(())
+    }
+
+    #[test]
     fn legacy_reader_checks_envelope_and_counts_and_preserves_a_rejected_source() -> TestResult {
         let root = tempfile::tempdir()?;
         let scratch = crate::offline::private_test_directory()?;
@@ -221,6 +276,10 @@ mod tests {
         let mut check = |reader: &dyn WorkflowReader, row: WorkflowSnapshot| {
             assert_eq!(row.generation, snapshot.generation);
             assert_eq!(row.document, serde_json::json!({"schema_version":6}));
+            assert_eq!(
+                row.work_index,
+                Some(serde_json::json!({"ready":["one-task"]}))
+            );
             assert_eq!(row.entered_invocations, snapshot.entered_invocations);
             let tasks = reader.workflow_tasks(&row.workflow, row.generation, None, 1)?;
             assert_eq!(tasks.items.len(), 1);
@@ -255,6 +314,7 @@ mod tests {
                 scratch.path(),
                 project,
                 reject_addressed,
+                index,
                 &mut check,
             );
             assert!(
@@ -272,6 +332,7 @@ mod tests {
                 scratch.path(),
                 project,
                 reject_addressed,
+                index,
                 &mut check
             ),
             Err(PersistenceError::Bounds { .. })
@@ -284,6 +345,7 @@ mod tests {
                 project(actual)
             },
             reject_addressed,
+            index,
             &mut check,
         )?;
         assert_eq!((workflows, receipts), (1, 1));
@@ -294,6 +356,7 @@ mod tests {
                 scratch.path(),
                 |_| Err(error::corruption("invalid runtime evidence")),
                 reject_addressed,
+                index,
                 &mut check,
             )
             .is_err()
@@ -311,6 +374,7 @@ mod tests {
                 scratch.path(),
                 project,
                 reject_addressed,
+                index,
                 &mut check,
             )
             .is_err()
@@ -341,6 +405,7 @@ mod tests {
                     Ok(projected)
                 },
                 reject_addressed,
+                index,
                 |_, _| Ok(()),
             )
         };
@@ -371,6 +436,9 @@ mod tests {
         refuse(workflow, &|p| p.snapshot.generation = 8);
         refuse(workflow, &|p| p.snapshot.reserved_receipts = 1);
         refuse(workflow, &|p| p.snapshot.activity.assess = true);
+        refuse("projected work index differs from staged rows", &|p| {
+            p.snapshot.work_index = Some(serde_json::json!({"ready":["other"]}));
+        });
         refuse(workflow, &|p| p.snapshot.entered_invocations.clear());
         let selection = ResolvedCapabilitySnapshotDocument::from_json(include_bytes!(
             "../../../../crates/capability/tests/fixtures/resolved-capability-snapshot-v3.json"
@@ -441,6 +509,7 @@ mod tests {
             scratch.path(),
             project,
             reject_addressed,
+            index,
             |_, _| Ok(()),
         );
         assert!(matches!(

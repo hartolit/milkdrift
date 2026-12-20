@@ -7,6 +7,7 @@ mod capacity;
 mod dispatch;
 mod duration;
 mod effects;
+mod index;
 mod inputs;
 mod legacy;
 mod model_actions;
@@ -16,6 +17,7 @@ mod reports;
 mod rows;
 pub use rows::WorkflowTasks;
 mod scheduling;
+mod selection;
 mod steps;
 mod window;
 mod worker;
@@ -26,6 +28,7 @@ pub use model_actions::{ModelAdmission, ModelAdmissionStatus, ModelResponseSourc
 pub use steps::{StepAccount, StepEntry, StepKind, StepRequest};
 
 use crate::{BoundaryClock, ExecutionDispatch, IdGenerator, RuntimeError, TaskExecutor};
+use index::{project, workflow_state};
 use milkdrift_authority::{AuthorityBudget, AuthorityEvaluator, ExecutionAuthorityBasis};
 use milkdrift_blueprint::{TaskDefinition, TaskId, TaskInputValue, WorkflowId, WorkflowLimits};
 use milkdrift_capability::{InvocationEvent, InvocationTerminal};
@@ -344,13 +347,22 @@ impl WorkflowRecord {
         let mut record =
             Self::read_document(snapshot.document.take(), WorkflowLayout::Current(tasks))?;
         record.check_envelope(snapshot)?;
-        record.inputs = store.workflow_inputs(&record.id, record.generation)?;
-        if record.inputs.keys().ne(snapshot.input_heads.keys()) {
+        record.read_inputs(store, snapshot)?;
+        Ok(record)
+    }
+
+    fn read_inputs(
+        &mut self,
+        store: &dyn WorkflowReader,
+        snapshot: &WorkflowSnapshot,
+    ) -> Result<(), RuntimeError> {
+        self.inputs = store.workflow_inputs(&self.id, self.generation)?;
+        if self.inputs.keys().ne(snapshot.input_heads.keys()) {
             return Err(RuntimeError::InvalidHistory(
                 "workflow inputs differ from the selected generation's names".into(),
             ));
         }
-        Ok(record)
+        Ok(())
     }
 
     /// Check the persisted envelope and interpret supported versions without changing storage.
@@ -361,8 +373,26 @@ impl WorkflowRecord {
         store: &dyn WorkflowReader,
         mut snapshot: WorkflowSnapshot,
     ) -> Result<Self, RuntimeError> {
-        let tasks = WorkflowTasks::read(store, &snapshot)?;
-        let record = Self::read_envelope(store, &mut snapshot, tasks)?;
+        let record = Self::read_full(store, &mut snapshot)?;
+        record.check_work_index(&snapshot)?;
+        Ok(record)
+    }
+
+    fn check_work_index(&self, snapshot: &WorkflowSnapshot) -> Result<(), RuntimeError> {
+        if snapshot.work_index.as_ref() != Some(&index::derive(self)?) {
+            return Err(RuntimeError::InvalidHistory(
+                "work index differs from the accepted task evidence".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn read_full(
+        store: &dyn WorkflowReader,
+        snapshot: &mut WorkflowSnapshot,
+    ) -> Result<Self, RuntimeError> {
+        let tasks = WorkflowTasks::read(store, snapshot)?;
+        let record = Self::read_envelope(store, snapshot, tasks)?;
         let (unentered, outputs) = output_reservations(&record)?;
         if activity(&record)? != snapshot.activity
             || unentered != snapshot.unentered_output_bytes
@@ -617,29 +647,6 @@ fn checked_document(
     Ok(document)
 }
 
-fn project(record: &WorkflowRecord) -> Result<WorkflowSnapshot, RuntimeError> {
-    let (unentered_output_bytes, open_outputs) = output_reservations(record)?;
-    let reserved_bytes = capacity::remaining(record)?;
-    Ok(WorkflowSnapshot {
-        input_heads: BTreeMap::new(),
-        task_bytes: 0,
-        workflow: record.id.clone(),
-        generation: record.generation,
-        title: record.title.clone(),
-        description: record.description.clone(),
-        owner_actor: record.owner_actor.clone(),
-        updated_at: record.updated_at,
-        document: checked_document(record, reserved_bytes)?,
-        reserved_bytes,
-        reserved_receipts: reserved_controls(record)?,
-        entered_invocations: entered_invocations(record),
-        managed_executions: managed_executions(record),
-        activity: activity(record)?,
-        unentered_output_bytes,
-        open_outputs,
-    })
-}
-
 fn activity(
     record: &WorkflowRecord,
 ) -> Result<milkdrift_persistence::WorkflowActivity, RuntimeError> {
@@ -772,58 +779,4 @@ fn output_contract_failure(
         }
     }
     None
-}
-
-fn workflow_state(workflow: &WorkflowRecord) -> WorkflowState {
-    let active = workflow
-        .tasks
-        .values()
-        .any(|task| task.state == TaskState::Running);
-    let uncertain = workflow
-        .tasks
-        .values()
-        .any(|task| task.state == TaskState::Uncertain);
-    let unsettled = workflow.tasks.values().any(|task| !task.state.is_settled());
-    let obligations_met = workflow
-        .tasks
-        .values()
-        .filter(|task| task.definition.required && !task.removed)
-        .all(|task| {
-            task.state == TaskState::Completed
-                || task
-                    .adopted_correction
-                    .as_ref()
-                    .and_then(|id| workflow.tasks.get(id))
-                    .is_some_and(|correction| correction.state == TaskState::Completed)
-        });
-    if active {
-        WorkflowState::Running
-    } else if !unsettled
-        && obligations_met
-        && workflow.finish_when_settled
-        && !workflow.held()
-        && !workflow
-            .admissions
-            .values()
-            .any(|admission| admission.status.blocks_completion())
-    {
-        WorkflowState::Completed
-    } else if uncertain
-        || (!obligations_met
-            && workflow
-                .tasks
-                .values()
-                .any(|task| task.state == TaskState::Failed))
-    {
-        WorkflowState::Blocked
-    } else if !workflow.tasks.is_empty()
-        && workflow
-            .tasks
-            .values()
-            .all(|task| task.state == TaskState::Stopped)
-    {
-        WorkflowState::Stopped
-    } else {
-        WorkflowState::Waiting
-    }
 }

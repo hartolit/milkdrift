@@ -32,6 +32,9 @@ mod task_reads;
 #[path = "read_faults.rs"]
 mod read_faults;
 
+#[path = "work_reads.rs"]
+mod work_reads;
+
 #[path = "legacy_graph.rs"]
 mod legacy_graph;
 

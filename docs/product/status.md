@@ -83,8 +83,9 @@ input replacements can skip the task rows when each final value fits its previou
 escaped byte count and the workflow has a current input acceptance. New names,
 larger values and other edits still require the complete task set.
 Worker preparation checks, return and failed-worker reconciliation read the
-named task. Scheduling, final entry, report writes and startup recovery still
-read the other tasks.
+named task. Scheduling uses the work index and rechecks direct sources. Final
+entry and report writes include the other open clocks. Startup recovery still
+reads the entire task set to check historical settlement and release holds.
 Storage commits changed task rows, new input bindings and workflow metadata together
 with the receipt. Definition versions, frozen starts, preparation and entry decisions,
 ordered observations and results have separate immutable records. A task read still
@@ -119,7 +120,8 @@ fresh development stores only. Offline staging preserves the source and guards i
 Both inline and addressed offline projections hold existing and late proposals from
 legacy planners for individual review. Newly created planners still use the checked proposal path.
 The offline check keeps the input values visible in physical 19, 20 and 25. Older
-replacements are unavailable there. Physical 26 retains its binding history and review flags.
+replacements are unavailable there. Physical 26 and 27 retain their binding
+history and review flags. The copied tasks supply the new work index.
 The offline check reopens its copy and compares dependencies, frozen execution decisions,
 reported results, charges and model receipts. It also checks the records that must
 remain unchanged, including host identity and peer holds, and rechecks the copied files.

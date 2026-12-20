@@ -715,6 +715,8 @@ fn offline_legacy_wait_keeps_a_pause_start_and_receipt_at_row_cutover() -> TestR
     let projected = WorkflowRecord::project_legacy(historical.clone())?;
     assert_eq!(projected.inputs, create.inputs);
     assert!(projected.snapshot.input_heads.is_empty());
+    assert!(projected.snapshot.work_index.is_some());
+    snapshot.work_index = projected.snapshot.work_index;
     snapshot.document = projected.snapshot.document;
     assert!(snapshot.document.get("inputs").is_none());
     assert!(snapshot.document.get("tasks").is_none());

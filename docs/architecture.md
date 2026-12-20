@@ -222,7 +222,13 @@ preparing local resources and when it returns. A failed worker uses the same rea
 to determine whether its original attempt can release a claim. A terminal state
 after entry must agree with the ordered reports, result and final clock. Offline
 conversion shares those checks and also verifies producers and aggregate spending.
-Transitions that charge every open clock still require the full set of tasks.
+Runtime indexes open attempts and queued work in the same commit as the task
+rows. A worker changing one attempt reads every open clock at the selected
+generation. This includes uncertainty, so an unrelated settlement cannot
+refund time. Scheduling reads the selected tasks and their direct sources.
+It resolves the actual inputs before freezing a new start. A planner also
+receives the first 32 tasks in identity order for its authoring context.
+The runtime compares the index against the tasks on a complete read.
 
 Discovery returns compact workflow summaries. A search cursor can continue inside a workflow.
 The daemon rechecks scope on each page and pins the task reads to that workflow's observed

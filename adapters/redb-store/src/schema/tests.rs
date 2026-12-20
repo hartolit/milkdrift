@@ -95,7 +95,32 @@ fn extra_physical_tables_are_refused_without_repair() -> Result<(), Box<dyn std:
 }
 
 fn digest(db: &Database) -> Result<blake3::Hash, Box<dyn std::error::Error>> {
-    Ok(super::preserved_digest(&db.begin_read()?, false)?)
+    Ok(super::preserved_digest(
+        &db.begin_read()?,
+        super::ConversionSource::InlineTasks,
+    )?)
+}
+
+#[test]
+fn retention_digest_includes_separate_task_facts_only_when_present_at_cutover()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = TempDir::new()?;
+    let db = initialize(directory.path())?;
+    let digest = |format| -> Result<_, Box<dyn std::error::Error>> {
+        Ok(super::preserved_digest(&db.begin_read()?, format)?)
+    };
+    for table in [super::TASK_ROWS, super::TASK_FACTS] {
+        let unsplit = digest(super::ConversionSource::WithInputs)?;
+        let split = digest(super::ConversionSource::WithFacts)?;
+        let write = db.begin_write()?;
+        write
+            .open_table(table)?
+            .insert("task", b"evidence".as_slice())?;
+        write.commit()?;
+        assert_eq!(digest(super::ConversionSource::WithInputs)?, unsplit);
+        assert_ne!(digest(super::ConversionSource::WithFacts)?, split);
+    }
+    Ok(())
 }
 
 #[test]

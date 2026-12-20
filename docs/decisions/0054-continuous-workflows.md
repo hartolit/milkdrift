@@ -153,6 +153,15 @@ evaluates authority again. Retain the preparation and entry decisions separately
 the new decision cannot erase the old one. A converted start may carry only the
 final decision. Its selection decision cannot prove which earlier checks ran.
 
+Keep the readiness predicates in runtime. A queued task can require a successful
+producer and separately accept another producer's failure. A supplied name can
+become absent again after a replacement. Index both the outstanding producer
+checks and the required supplied names. An edit that leaves the same number
+of tasks and reserved bytes can still change which task may run. Bind the
+projection to the workflow and its decision generation, and check the selected
+rows again before entry. The guarded write must retain obligations outside
+the selection and charge each open clock once.
+
 Use bounded reads of the addressed rows and their versions. Under the runtime transition guard
 revalidate the read set, including absence, and commit changes with a generation check. Crash
 before commit leaves the old state. Crash afterward exposes the full new state and exact receipt.

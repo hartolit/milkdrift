@@ -1,0 +1,584 @@
+//! Observe the task rows fetched through the production scheduler and worker
+//! boundaries, including every row returned by a page read.
+use super::{
+    InvocationAllowance, TaskId, TestResult, context,
+    read_faults::{ReadFaults, fixture},
+    request,
+    task_reads::next_commit,
+};
+use milkdrift_blueprint::{
+    NewTask, TaskBatch, TaskChange, TaskInputBinding, TaskInputValue, TaskOutputDeclaration,
+};
+use milkdrift_capability::{
+    ErrorClass, InvocationEventKind, InvocationFailure, InvocationTerminal, OperationId,
+    SideEffectClass, TerminalStatus,
+};
+use milkdrift_control::ControlError;
+use milkdrift_persistence::{PersistenceError, WorkflowStore};
+use milkdrift_runtime::{ManualClock, RuntimeError, TaskState, WorkflowRecord, WorkflowState};
+use std::{collections::BTreeSet, sync::Arc};
+
+fn check_reads(faults: &ReadFaults, tasks: &[&TaskId], maximum: usize) -> TestResult {
+    let reads = faults.take_reads()?;
+    assert_eq!(
+        reads.keys().collect::<BTreeSet<_>>(),
+        tasks.iter().copied().collect(),
+        "unexpected task selection: {reads:?}"
+    );
+    assert!(
+        reads.values().sum::<usize>() <= maximum,
+        "excess task reads: {reads:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn scheduling_entry_and_reports_skip_settled_waiting_and_unselected_tasks() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let clock = Arc::new(ManualClock::new(1_000));
+    let ((runtime, executor, control, store), faults) = fixture(
+        root.path(),
+        Arc::new(InvocationAllowance(Some(8))),
+        clock.clone(),
+        4,
+    )?;
+    let actor = context()?;
+    let mut create = request()?;
+    let mut ready = create
+        .tasks
+        .first()
+        .ok_or("missing task")?
+        .definition
+        .clone();
+    for i in 1..24 {
+        create.tasks.push(NewTask {
+            alias: TaskId::new(format!("waiting-{i}"))?,
+            definition: ready.clone(),
+        });
+    }
+    ready.inputs.insert(
+        "manifest".into(),
+        TaskInputBinding::Supplied {
+            name: "available".into(),
+            optional: false,
+        },
+    );
+    create.inputs.insert(
+        "available".into(),
+        TaskInputValue::Text {
+            text: "ready".into(),
+        },
+    );
+    create.tasks.push(NewTask {
+        alias: TaskId::new("earlier")?,
+        definition: ready.clone(),
+    });
+    let id = control.create(&actor, "initial", create)?.workflow;
+    runtime.execute(runtime.tick(32)?.pop().ok_or("initial task absent")?)?;
+    assert!(runtime.tick(32)?.is_empty());
+    let record = runtime.workflow(&id)?.ok_or("workflow absent")?;
+    assert_eq!(
+        record
+            .tasks
+            .values()
+            .filter(|task| {
+                task.state == TaskState::Queued
+                    && task.reason.as_deref() == Some("missing supplied input manifest")
+            })
+            .count(),
+        24
+    );
+    faults.take_reads()?;
+    let before_poll = faults.input_reads();
+    assert!(runtime.tick(32)?.is_empty());
+    check_reads(&faults, &[], 0)?;
+    assert_eq!(faults.input_reads(), before_poll);
+
+    control.edit(
+        &actor,
+        "more",
+        &id,
+        TaskBatch {
+            expected_generation: record.generation,
+            changes: vec![
+                TaskChange::Add {
+                    alias: TaskId::new("first")?,
+                    definition: ready.clone(),
+                },
+                TaskChange::Add {
+                    alias: TaskId::new("second")?,
+                    definition: ready,
+                },
+            ],
+        },
+    )?;
+    faults.take_reads()?;
+    let first = runtime.tick(1)?.pop().ok_or("first start absent")?;
+    let open = TaskId::new(first.node().as_str())?;
+    check_reads(&faults, &[&open], 1)?;
+    let operation = OperationId::new("model.generate")?;
+    executor.set_script(
+        operation.clone(),
+        vec![InvocationEventKind::Terminal {
+            terminal: InvocationTerminal::new(
+                TerminalStatus::Uncertain,
+                Vec::new(),
+                Some(InvocationFailure::new(
+                    ErrorClass::Transport,
+                    false,
+                    "interrupted",
+                    "Outcome unknown",
+                    None,
+                )?),
+                None,
+                SideEffectClass::None,
+            )?,
+        }],
+    )?;
+    runtime.execute(first)?;
+    // Preparation, entry, terminal observation, and return each need
+    // the selected task. The next ready task has no role in these decisions.
+    check_reads(&faults, &[&open], 4)?;
+    clock.advance(17)?;
+    let before_start = faults.input_reads();
+    let second = runtime.tick(1)?.pop().ok_or("second start absent")?;
+    let after_start = faults.input_reads();
+    assert_eq!(after_start, before_start + 1);
+    let selected = TaskId::new(second.node().as_str())?;
+    assert_ne!(open, selected);
+    check_reads(&faults, &[&open, &selected], 2)?;
+    executor.set_script(
+        operation,
+        vec![
+            InvocationEventKind::Progress {
+                message: "checking".into(),
+                completed_units: None,
+                total_units: None,
+            },
+            InvocationEventKind::Terminal {
+                terminal: InvocationTerminal::new(
+                    TerminalStatus::Success,
+                    Vec::new(),
+                    None,
+                    None,
+                    SideEffectClass::None,
+                )?,
+            },
+        ],
+    )?;
+    clock.advance(5)?;
+    runtime.execute(second)?;
+    // Entry and both reports also need the unresolved clock. The two
+    // worker ownership checks still read only their own task.
+    check_reads(&faults, &[&open, &selected], 8)?;
+    assert_eq!(faults.input_reads(), after_start);
+    clock.advance(3)?;
+    assert!(runtime.tick(1)?.is_empty());
+    check_reads(&faults, &[&open], 1)?;
+    assert_eq!(faults.input_reads(), after_start);
+    let record = runtime.workflow(&id)?.ok_or("workflow absent")?;
+    assert_eq!(record.state, WorkflowState::Blocked);
+    assert_eq!(record.active_execution_ms, 25);
+    assert_eq!(record.committed_allowance.invocations, Some(3));
+    let unresolved = record.tasks.get(&open).ok_or("unresolved task absent")?;
+    assert_eq!(unresolved.state, TaskState::Uncertain);
+    assert!(unresolved.ended_at.is_none());
+    let done = record.tasks.get(&selected).ok_or("settled task absent")?;
+    assert_eq!(done.state, TaskState::Completed);
+    assert_eq!(done.frozen.as_ref().ok_or("start absent")?.reports.len(), 2);
+    assert_eq!(executor.entry_count(), 3);
+    WorkflowRecord::verify_import(
+        store.as_ref(),
+        store.workflow(&id)?.ok_or("snapshot absent")?,
+    )?;
+    Ok(())
+}
+
+#[test]
+fn non_growing_rebinding_blocks_a_required_slot_and_replay_cannot_block_it_again() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let ((runtime, executor, control, store), faults) = fixture(
+        root.path(),
+        Arc::new(InvocationAllowance(Some(8))),
+        Arc::new(ManualClock::new(1_000)),
+        2,
+    )?;
+    let actor = context()?;
+    let mut create = request()?;
+    let mut optional = create.tasks.first().ok_or("task absent")?.clone();
+    optional.alias = TaskId::new("optional")?;
+    optional.definition.inputs.insert(
+        "manifest".into(),
+        TaskInputBinding::Supplied {
+            name: "manifest".into(),
+            optional: true,
+        },
+    );
+    create.tasks.push(optional);
+    // Both replacements fit the previous escaped value, so neither needs a
+    // graph read. Presence must still affect the required slot's readiness.
+    create.inputs.insert(
+        "manifest".into(),
+        TaskInputValue::Text {
+            text: "x".repeat(64),
+        },
+    );
+    let created = control.create(&actor, "initial", create)?;
+    let id = &created.workflow;
+    let bind = |expected_generation, value| TaskBatch {
+        expected_generation,
+        changes: vec![TaskChange::BindInput {
+            name: "manifest".into(),
+            value,
+        }],
+    };
+    let withdraw = bind(created.generation, TaskInputValue::Absent);
+    let receipt = control.edit(&actor, "withdraw", id, withdraw.clone())?;
+    check_reads(&faults, &[], 0)?;
+    let starts = runtime.tick(2)?;
+    let [first] = starts.as_slice() else {
+        return Err("only the optional consumer may start".into());
+    };
+    let first_id = TaskId::new(first.node().as_str())?;
+    runtime.execute(first.clone())?;
+    assert!(runtime.tick(2)?.is_empty());
+    let record = runtime.workflow(id)?.ok_or("workflow absent")?;
+    let required = record
+        .tasks
+        .values()
+        .find(|row| row.id != first_id)
+        .ok_or("required task absent")?;
+    assert_eq!(required.state, TaskState::Queued);
+    assert_eq!(
+        required.reason.as_deref(),
+        Some("missing supplied input manifest")
+    );
+    assert!(required.frozen.is_none());
+    faults.take_reads()?;
+    let supplied = TaskInputValue::Text {
+        text: String::new(),
+    };
+    control.edit(
+        &actor,
+        "supply",
+        id,
+        bind(record.generation, supplied.clone()),
+    )?;
+    let ready = store.workflow(id)?.ok_or("snapshot absent")?;
+    let usage = store.workflow_storage_usage()?;
+    assert_eq!(control.edit(&actor, "withdraw", id, withdraw)?, receipt);
+    assert!(matches!(
+        control.edit(
+            &actor,
+            "withdraw",
+            id,
+            bind(created.generation, supplied.clone())
+        ),
+        Err(ControlError::Runtime(RuntimeError::Persistence(
+            PersistenceError::WorkflowIdempotencyConflict { .. }
+        )))
+    ));
+    assert_eq!(store.workflow_storage_usage()?, usage);
+    assert_eq!(store.workflow(id)?.as_ref(), Some(&ready));
+    check_reads(&faults, &[], 0)?;
+    let next = runtime.tick(1)?.pop().ok_or("required task did not wake")?;
+    assert_eq!(next.node().as_str(), required.id.as_str());
+    check_reads(&faults, &[&required.id], 1)?;
+
+    // Recovery defers the accepted start. Removing its required input now
+    // affects future work only, even when the dispatch returns to the queue.
+    runtime.recover()?;
+    let deferred = runtime.workflow(id)?.ok_or("workflow absent")?;
+    assert_eq!(
+        deferred
+            .tasks
+            .get(&required.id)
+            .ok_or("required task absent")?
+            .state,
+        TaskState::Queued
+    );
+    control.edit(
+        &actor,
+        "withdraw-again",
+        id,
+        bind(deferred.generation, TaskInputValue::Absent),
+    )?;
+    let before_retry = faults.input_reads();
+    let retry = runtime
+        .tick(1)?
+        .pop()
+        .ok_or("deferred task did not return")?;
+    assert_eq!(retry, next);
+    runtime.execute(retry)?;
+    assert_eq!(faults.input_reads(), before_retry);
+    let done = runtime.workflow(id)?.ok_or("workflow absent")?;
+    assert_eq!(done.state, WorkflowState::Completed);
+    assert_eq!(done.inputs.get("manifest"), Some(&TaskInputValue::Absent));
+    for (task, value) in [
+        (&first_id, TaskInputValue::Absent),
+        (&required.id, supplied),
+    ] {
+        let row = done.tasks.get(task).ok_or("consumer absent")?;
+        assert_eq!(
+            row.frozen
+                .as_ref()
+                .and_then(|start| start.inputs.get("manifest")),
+            Some(&value)
+        );
+        assert!(row.reason.is_none());
+    }
+    assert_eq!(executor.entry_count(), 2);
+    Ok(())
+}
+
+#[test]
+fn settlement_updates_the_blocking_reason_and_a_revision_can_accept_absence() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let ((runtime, executor, control, _), faults) = fixture(
+        root.path(),
+        Arc::new(InvocationAllowance(Some(8))),
+        Arc::new(ManualClock::new(1_000)),
+        4,
+    )?;
+    let mut create = request()?;
+    let mut source = create.tasks.first().ok_or("missing task")?.clone();
+    source.alias = TaskId::new("producer")?;
+    source.definition.inputs.clear();
+    source.definition.outputs.insert(
+        "report".into(),
+        TaskOutputDeclaration {
+            required: false,
+            media_type: None,
+            max_bytes: 4096,
+        },
+    );
+    let mut consumer = source.clone();
+    consumer.alias = TaskId::new("consumer")?;
+    consumer.definition.outputs.clear();
+    consumer
+        .definition
+        .dependencies
+        .insert(source.alias.clone());
+    consumer.definition.inputs.insert(
+        "result".into(),
+        TaskInputBinding::TaskOutput {
+            task: source.alias.clone(),
+            output: "report".into(),
+            optional: false,
+        },
+    );
+    create.tasks.extend([source, consumer]);
+    let actor = context()?;
+    let id = control.create(&actor, "create", create)?.workflow;
+    let starts = runtime.tick(4)?;
+    let [start] = starts.as_slice() else {
+        return Err("expected only the producer".into());
+    };
+    let producer = TaskId::new(start.node().as_str())?;
+    assert!(runtime.tick(4)?.is_empty());
+    let running = runtime.workflow(&id)?.ok_or("workflow absent")?;
+    let dependent = running
+        .tasks
+        .values()
+        .find(|row| row.definition.dependencies.contains(&producer))
+        .ok_or("dependent absent")?;
+    assert_eq!(
+        dependent.reason,
+        Some(format!("dependency {producer} is Running"))
+    );
+    faults.take_reads()?;
+    runtime.execute(start.clone())?;
+    check_reads(&faults, &[&producer], 4)?;
+    assert!(runtime.tick(4)?.is_empty());
+    let blocked = runtime.workflow(&id)?.ok_or("workflow absent")?;
+    let row = blocked.tasks.get(&dependent.id).ok_or("dependent absent")?;
+    assert_eq!(row.state, TaskState::Queued);
+    assert_eq!(
+        row.reason,
+        Some(format!("missing output {producer}/report"))
+    );
+    assert!(row.frozen.is_none());
+    faults.take_reads()?;
+    assert!(runtime.tick(4)?.is_empty());
+    check_reads(&faults, &[], 0)?;
+
+    let mut definition = row.definition.clone();
+    let Some(TaskInputBinding::TaskOutput { optional, .. }) = definition.inputs.get_mut("result")
+    else {
+        return Err("missing output binding".into());
+    };
+    *optional = true;
+    control.edit(
+        &actor,
+        "allow-absence",
+        &id,
+        TaskBatch {
+            expected_generation: blocked.generation,
+            changes: vec![TaskChange::Revise {
+                task: row.id.clone(),
+                expected_version: row.version,
+                definition,
+            }],
+        },
+    )?;
+    faults.take_reads()?;
+    let next = runtime.tick(1)?.pop().ok_or("revised task did not wake")?;
+    assert_eq!(next.node().as_str(), row.id.as_str());
+    check_reads(&faults, &[&row.id, &producer], 2)?;
+    runtime.execute(next)?;
+    check_reads(&faults, &[&row.id], 4)?;
+    let record = runtime.workflow(&id)?.ok_or("workflow absent")?;
+    let result = record.tasks.get(&row.id).ok_or("consumer absent")?;
+    assert_eq!(result.state, TaskState::Completed);
+    assert_eq!(
+        result
+            .frozen
+            .as_ref()
+            .and_then(|start| start.inputs.get("result")),
+        Some(&TaskInputValue::Absent)
+    );
+    assert_eq!(record.state, WorkflowState::Waiting);
+    assert_eq!(executor.entry_count(), 2);
+    Ok(())
+}
+
+#[test]
+fn a_stale_ready_index_cannot_hide_an_open_attempt_or_dispatch_it_twice() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let ((runtime, executor, control, store), _) = fixture(
+        root.path(),
+        Arc::new(InvocationAllowance(Some(8))),
+        Arc::new(ManualClock::new(1_000)),
+        2,
+    )?;
+    let mut create = request()?;
+    create.inputs.insert(
+        "manifest".into(),
+        TaskInputValue::Text {
+            text: "ready".into(),
+        },
+    );
+    let id = control.create(&context()?, "initial", create)?.workflow;
+    let ready = store.workflow(&id)?.ok_or("snapshot absent")?;
+    let start = runtime.tick(1)?.pop().ok_or("start absent")?;
+    let mut running = store.workflow(&id)?.ok_or("snapshot absent")?;
+    let accepted = running.work_index.take().ok_or("missing work index")?;
+    assert!(matches!(
+        WorkflowRecord::from_snapshot(store.as_ref(), running.clone()),
+        Err(RuntimeError::InvalidHistory(_))
+    ));
+    let projected = WorkflowRecord::project_work_index(store.as_ref(), running)?;
+    assert_eq!(projected.as_ref(), Some(&accepted));
+    assert_ne!(projected, ready.work_index);
+
+    // Both indexes came from healthy commits. Moving one beside another
+    // generation's task rows must fail before the scheduler changes anything.
+    let mut stale = next_commit(&store, &id)?;
+    stale.snapshot.work_index = ready.work_index;
+    store.commit_workflow(stale)?;
+    let damaged = store.workflow(&id)?.ok_or("snapshot absent")?;
+    assert!(matches!(
+        runtime.workflow(&id),
+        Err(RuntimeError::InvalidHistory(_))
+    ));
+    assert!(matches!(
+        WorkflowRecord::verify_import(store.as_ref(), damaged.clone()),
+        Err(RuntimeError::InvalidHistory(_))
+    ));
+    assert!(matches!(
+        runtime.tick(1),
+        Err(RuntimeError::InvalidHistory(_))
+    ));
+    assert_eq!(store.workflow(&id)?.as_ref(), Some(&damaged));
+    assert_eq!(executor.entry_count(), 0);
+
+    let mut repaired = next_commit(&store, &id)?;
+    repaired.snapshot.work_index = projected;
+    store.commit_workflow(repaired)?;
+    assert!(runtime.tick(1)?.is_empty());
+    runtime.execute(start)?;
+    assert_eq!(executor.entry_count(), 1);
+    assert_eq!(
+        runtime.workflow(&id)?.ok_or("workflow absent")?.state,
+        WorkflowState::Completed
+    );
+    Ok(())
+}
+
+#[test]
+fn an_old_wait_cannot_hide_a_revised_ready_task_with_the_same_reservations() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let ((runtime, executor, control, store), faults) = fixture(
+        root.path(),
+        Arc::new(InvocationAllowance(Some(8))),
+        Arc::new(ManualClock::new(1_000)),
+        1,
+    )?;
+    let mut create = request()?;
+    let supplied = TaskInputValue::Text {
+        text: "ready".into(),
+    };
+    create.inputs.insert("provided".into(), supplied.clone());
+    let actor = context()?;
+    let id = control.create(&actor, "initial", create)?.workflow;
+    assert!(runtime.tick(1)?.is_empty());
+    let blocked = store.workflow(&id)?.ok_or("snapshot absent")?;
+    let record = runtime.workflow(&id)?.ok_or("workflow absent")?;
+    let row = record.tasks.values().next().ok_or("task absent")?;
+    assert_eq!(
+        row.reason.as_deref(),
+        Some("missing supplied input manifest")
+    );
+    let mut definition = row.definition.clone();
+    let Some(TaskInputBinding::Supplied { name, .. }) = definition.inputs.get_mut("manifest")
+    else {
+        return Err("required slot absent".into());
+    };
+    // Equal-length names preserve the reservation. The old index already
+    // has its waiting reason, so it would select no task for rechecking.
+    *name = "provided".into();
+    control.edit(
+        &actor,
+        "revise",
+        &id,
+        TaskBatch {
+            expected_generation: blocked.generation,
+            changes: vec![TaskChange::Revise {
+                task: row.id.clone(),
+                expected_version: row.version,
+                definition,
+            }],
+        },
+    )?;
+    let ready = store.workflow(&id)?.ok_or("snapshot absent")?;
+    assert_eq!(ready.activity, blocked.activity);
+    assert_eq!(ready.reserved_bytes, blocked.reserved_bytes);
+    let mut stale = next_commit(&store, &id)?;
+    stale.snapshot.work_index = blocked.work_index;
+    store.commit_workflow(stale)?;
+    let damaged = store.workflow(&id)?.ok_or("snapshot absent")?;
+    faults.take_reads()?;
+    assert!(matches!(
+        runtime.tick(1),
+        Err(RuntimeError::InvalidHistory(_))
+    ));
+    check_reads(&faults, &[], 0)?;
+    assert_eq!(store.workflow(&id)?.as_ref(), Some(&damaged));
+    assert_eq!(executor.entry_count(), 0);
+
+    let mut repaired = next_commit(&store, &id)?;
+    repaired.snapshot.work_index = ready.work_index;
+    store.commit_workflow(repaired)?;
+    runtime.execute(runtime.tick(1)?.pop().ok_or("revised task absent")?)?;
+    let done = runtime.workflow(&id)?.ok_or("workflow absent")?;
+    assert_eq!(done.state, WorkflowState::Completed);
+    assert_eq!(
+        done.tasks
+            .get(&row.id)
+            .and_then(|task| task.frozen.as_ref())
+            .and_then(|start| start.inputs.get("manifest")),
+        Some(&supplied)
+    );
+    assert_eq!(executor.entry_count(), 1);
+    Ok(())
+}

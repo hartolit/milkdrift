@@ -36,6 +36,10 @@ For physical 25, runtime identifies the planners whose replies require review.
 Only that added flag may change a task's content. Physical 26 already records
 the holds and ordered input changes. Its conversion checks all those rows,
 including superseded values, and preserves their original addresses.
+Physical 27 also has separate immutable task records. The check leaves those
+rows in place. For each supported source it asks runtime to index the open
+attempts and queued work. The copy must have room for the index and runtime
+must agree with it after reopening.
 
 Lookup and replay verify that the receipt belongs to the requested actor and key.
 They read its workflow header in the same transaction. An earlier acceptance remains

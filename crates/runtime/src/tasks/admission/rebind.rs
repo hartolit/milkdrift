@@ -68,8 +68,16 @@ impl TaskRuntime {
                     return Ok(None);
                 }
             }
+            let previous_decision = record.decision_generation;
             self.advance_generation(&mut record)?;
             record.decision_generation = record.generation;
+            record.inputs.extend(final_values);
+            super::super::index::rebind(
+                &mut snapshot,
+                &record.inputs,
+                previous_decision,
+                record.decision_generation,
+            )?;
             // Keep the accepted activity, proofs and reservations. Recomputing
             // any of them from an empty task selection would discard obligations.
             snapshot.generation = record.generation;

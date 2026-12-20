@@ -2,7 +2,7 @@
 //! source settlement, then recovers that same admission after a lost reply or daemon restart.
 
 use super::{
-    TaskRecord, TaskRuntime, TaskSelection, WorkflowLayout, WorkflowRecord, WorkflowTasks,
+    TaskRecord, TaskRuntime, TaskSelection, WorkflowLayout, WorkflowRecord, WorkflowTasks, index,
 };
 use crate::RuntimeError;
 use milkdrift_blueprint::{TaskBatch, TaskChange, TaskId, WorkflowId};
@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::ops::Bound;
 
 pub(super) const REASON_BYTES: usize = 2048;
+pub(super) const AUTHORING_TASKS: u16 = 32;
 
 /// Retained disposition of one opted-in model task's immutable response.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -56,6 +57,13 @@ pub struct ModelAdmission {
     pub aliases: BTreeMap<TaskId, TaskId>,
 }
 
+impl ModelAdmission {
+    fn pending_decision(&self) -> bool {
+        self.status == ModelAdmissionStatus::Pending
+            || self.status == ModelAdmissionStatus::Rejected && self.repair_allowed
+    }
+}
+
 /// One settled, non-legacy planner and the authority basis for checking its proposal.
 /// The selected generation pins any further reads needed for that decision.
 pub struct ModelResponseSource {
@@ -90,17 +98,36 @@ impl WorkflowRecord {
             || self.wait_question.is_some() && self.model_admission_wait.as_ref() != Some(id)
     }
 
-    fn needs_decision(&self, id: &TaskId, entry: &ModelAdmission) -> bool {
-        entry.status == ModelAdmissionStatus::Pending
-            || entry.status == ModelAdmissionStatus::Rejected
-                && entry.repair_allowed
-                && !self.feedback_blocked(id)
+    // Keep eligible feedback in the index while paused. A policy hold can
+    // change on any observation, independently of the proposal's source.
+    pub(super) fn assessment_candidates(&self) -> impl Iterator<Item = &TaskId> {
+        self.admissions
+            .iter()
+            .filter(|&(id, entry)| {
+                entry.pending_decision()
+                    && self.tasks.get(id).map_or_else(
+                        || {
+                            self.tasks
+                                .baseline
+                                .as_ref()
+                                .is_some_and(|prior| prior.assessable(id))
+                        },
+                        TaskRecord::can_assess,
+                    )
+            })
+            .map(|(id, _)| id)
+    }
+
+    fn needs_decision(&self, id: &TaskId) -> bool {
+        self.admissions.get(id).is_some_and(|entry| {
+            entry.pending_decision()
+                && (entry.status == ModelAdmissionStatus::Pending || !self.feedback_blocked(id))
+        })
     }
 
     pub(super) fn needs_assessment(&self) -> bool {
-        self.admissions.iter().any(|(id, entry)| {
-            self.needs_decision(id, entry) && self.tasks.get(id).is_some_and(TaskRecord::can_assess)
-        })
+        self.assessment_candidates()
+            .any(|id| self.needs_decision(id))
     }
 
     fn check_automatic_source(&self, source: &TaskId) -> Result<(), RuntimeError> {
@@ -130,6 +157,7 @@ impl TaskRuntime {
         after: Option<&TaskId>,
     ) -> Result<Option<ModelResponseSource>, RuntimeError> {
         self.guarded_read(id, |mut snapshot| {
+            let index = index::WorkIndex::read(&snapshot)?;
             let record = WorkflowRecord::read_document(
                 snapshot.document.take(),
                 WorkflowLayout::Current(WorkflowTasks::default()),
@@ -139,8 +167,17 @@ impl TaskRuntime {
                 after.map_or(Bound::Unbounded, Bound::Excluded),
                 Bound::Unbounded,
             );
-            for (source, entry) in record.admissions.range::<TaskId, _>(bounds) {
-                if !record.needs_decision(source, entry) {
+            for source in index.pending.range::<TaskId, _>(bounds) {
+                let entry = record
+                    .admissions
+                    .get(source)
+                    .filter(|entry| entry.pending_decision())
+                    .ok_or_else(|| {
+                        RuntimeError::InvalidHistory(
+                            "model assessment index differs from its admission".into(),
+                        )
+                    })?;
+                if !record.needs_decision(source) {
                     continue;
                 }
                 let (tasks, _) = self.select_tasks(
@@ -153,15 +190,18 @@ impl TaskRuntime {
                 let task = tasks.get(source).ok_or_else(|| {
                     RuntimeError::InvalidHistory("model source task is absent".into())
                 })?;
-                if task.can_assess() {
-                    return Ok(Some(ModelResponseSource {
-                        id: record.id,
-                        generation: record.generation,
-                        execution_authority: record.execution_authority,
-                        task: task.clone(),
-                        admission: entry.clone(),
-                    }));
+                if !task.can_assess() {
+                    return Err(RuntimeError::InvalidHistory(
+                        "model assessment index differs from its source".into(),
+                    ));
                 }
+                return Ok(Some(ModelResponseSource {
+                    id: record.id,
+                    generation: record.generation,
+                    execution_authority: record.execution_authority,
+                    task: task.clone(),
+                    admission: entry.clone(),
+                }));
             }
             Ok(None)
         })?
@@ -269,7 +309,7 @@ impl TaskRuntime {
             .gate
             .lock()
             .map_err(|_| invalid("model admission lock unavailable"))?;
-        let mut record = self.require_workflow(workflow)?;
+        let mut record = self.attempt_workflow(workflow, source)?;
         record.check_automatic_source(source)?;
         let admission = record
             .admissions
@@ -312,7 +352,7 @@ impl TaskRuntime {
             .gate
             .lock()
             .map_err(|_| invalid("model admission lock unavailable"))?;
-        let mut record = self.require_workflow(workflow)?;
+        let mut record = self.attempt_workflow(workflow, source)?;
         record.check_automatic_source(source)?;
         // A pause can win between the proposal read and a refusal. Check under the
         // same gate as the write so continuation retains its feedback opportunity.
@@ -459,7 +499,7 @@ pub(super) fn authoring_context(
         .generation
         .checked_add(1)
         .ok_or_else(|| invalid("authoring generation overflow"))?;
-    let tasks: Vec<_> = workflow.tasks.values().take(32).map(|value| serde_json::json!({
+    let tasks: Vec<_> = workflow.tasks.values().take(usize::from(AUTHORING_TASKS)).map(|value| serde_json::json!({
         "id":value.id, "version":value.version, "state":value.state, "title":value.definition.title,
         "dependencies":value.definition.dependencies, "outputs":value.definition.outputs,
         "corrective_of":value.definition.corrective_of, "started":value.frozen.is_some()
@@ -472,7 +512,7 @@ pub(super) fn authoring_context(
     example.corrective_of = None;
     let snapshot = serde_json::json!({
         "expected_generation":generation,"workflow_id":workflow.id,"source_task":task.id,
-        "tasks":tasks,"omitted_tasks":workflow.tasks.len().saturating_sub(32),
+        "tasks":tasks,"omitted_tasks":workflow.admitted_tasks.saturating_sub(u32::from(AUTHORING_TASKS)),
         "limits":workflow.limits,"admitted_tasks":workflow.admitted_tasks,
         "admitted_model_batches":workflow.admitted_model_batches,
         "definition_example":example

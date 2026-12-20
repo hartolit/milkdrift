@@ -140,14 +140,13 @@ impl TaskRuntime {
                 .gate
                 .lock()
                 .map_err(|_| invalid("task entry lock unavailable"))?;
-            let mut workflow = self.require_workflow(&workflow_id)?;
+            let mut workflow = self.attempt_workflow(&workflow_id, &task_id)?;
             let now = self.clock.now()?;
             self.observe_duration(&mut workflow, now)?;
             let task = workflow
                 .tasks
                 .get(&task_id)
                 .ok_or_else(|| invalid("dispatch task is absent"))?;
-            workflow.check_worker(task)?;
             if task.frozen.as_ref().is_none_or(|start| {
                 start.dispatch != dispatch || start.entered || start.execution_duration.is_some()
             }) {
@@ -329,13 +328,12 @@ impl TaskRuntime {
             .gate
             .lock()
             .map_err(|_| invalid("task deferral lock unavailable"))?;
-        let mut workflow = self.require_workflow(workflow_id)?;
+        let mut workflow = self.attempt_workflow(workflow_id, task_id)?;
         super::duration::accrue(&mut workflow, self.clock.now()?)?;
         let task = workflow
             .tasks
             .get(task_id)
             .ok_or_else(|| invalid("deferred task is absent"))?;
-        workflow.check_worker(task)?;
         let frozen = task
             .frozen
             .as_ref()
@@ -407,7 +405,7 @@ impl TaskRuntime {
             .gate
             .lock()
             .map_err(|_| invalid("task settlement lock unavailable"))?;
-        let mut workflow = self.require_workflow(workflow_id)?;
+        let mut workflow = self.attempt_workflow(workflow_id, task_id)?;
         if pause {
             workflow.wait_question =
                 Some(milkdrift_contracts::truncate_utf8(reason, 4096).to_owned());
@@ -417,7 +415,6 @@ impl TaskRuntime {
             .tasks
             .get(task_id)
             .ok_or_else(|| invalid("task is absent"))?;
-        workflow.check_worker(task)?;
         if task.state.is_settled() {
             let dispatch = task.frozen.as_ref().map(|start| start.dispatch.clone());
             drop(_guard);
@@ -462,7 +459,7 @@ impl TaskRuntime {
             .gate
             .lock()
             .map_err(|_| invalid("task uncertainty lock unavailable"))?;
-        let mut workflow = self.require_workflow(workflow_id)?;
+        let mut workflow = self.attempt_workflow(workflow_id, task_id)?;
         let task = workflow
             .tasks
             .get_mut(task_id)
@@ -614,7 +611,7 @@ impl TaskReporter<'_> {
             .gate
             .lock()
             .map_err(|_| invalid("task continuation lock unavailable"))?;
-        let mut workflow = self.runtime.require_workflow(&self.workflow)?;
+        let mut workflow = self.runtime.attempt_workflow(&self.workflow, &self.task)?;
         let now = self.runtime.clock.now()?;
         self.runtime.observe_duration(&mut workflow, now)?;
         let task = workflow
@@ -648,7 +645,7 @@ impl TaskReporter<'_> {
         if report.invocation() != self.dispatch.request().invocation() {
             return Err(invalid("report names another invocation"));
         }
-        let mut workflow = self.runtime.require_workflow(&self.workflow)?;
+        let mut workflow = self.runtime.attempt_workflow(&self.workflow, &self.task)?;
         let now = self.runtime.clock.now()?;
         // Terminal proof must remain writable even after exhaustion. Charge every open
         // execution before closing this task's clock, without rejecting its final evidence.

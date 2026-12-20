@@ -1,8 +1,8 @@
 //! Atomic runtime snapshots, exact receipts and capacity protected for accepted work.
 
-use milkdrift_blueprint::{TaskInputValue, WorkflowId};
+use milkdrift_blueprint::{TaskId, TaskInputValue, WorkflowId};
 use milkdrift_persistence::{
-    MAX_WORKFLOW_DOCUMENT_BYTES, MAX_WORKFLOW_REQUEST_BYTES, PersistenceError,
+    MAX_WORKFLOW_DOCUMENT_BYTES, MAX_WORKFLOW_REQUEST_BYTES, PersistenceError, StoredTaskPage,
     WorkflowCommandReceipt, WorkflowCommit, WorkflowCommitOutcome, WorkflowPage, WorkflowReader,
     WorkflowSnapshot, WorkflowStore,
 };
@@ -63,31 +63,62 @@ impl WorkflowReader for RedbStore {
         workflow: &WorkflowId,
         generation: u64,
     ) -> Result<std::collections::BTreeMap<String, TaskInputValue>, PersistenceError> {
-        let read = self.database().begin_read().map_err(error::redb)?;
-        rows::guard(&read, workflow, generation)?;
-        let snapshot = inputs::snapshot(&read, workflow)?;
-        if snapshot.generation != generation {
-            return Err(error::corruption(
-                "workflow input generation differs from header",
-            ));
-        }
-        read_inputs(&read, &snapshot)
+        TaskRead::new(self.database())?.workflow_inputs(workflow, generation)
     }
 
     fn workflow_tasks(
         &self,
         workflow: &WorkflowId,
         generation: u64,
-        after: Option<&milkdrift_blueprint::TaskId>,
+        after: Option<&TaskId>,
         limit: u16,
-    ) -> Result<milkdrift_persistence::StoredTaskPage, PersistenceError> {
-        rows::page(
-            &self.database().begin_read().map_err(error::redb)?,
-            workflow,
-            generation,
-            after,
-            limit,
-        )
+    ) -> Result<StoredTaskPage, PersistenceError> {
+        TaskRead::new(self.database())?.workflow_tasks(workflow, generation, after, limit)
+    }
+
+    fn workflow_receipt(
+        &self,
+        actor: &str,
+        key: &str,
+    ) -> Result<Option<WorkflowCommandReceipt>, PersistenceError> {
+        TaskRead::new(self.database())?.workflow_receipt(actor, key)
+    }
+}
+
+// Offline indexing pins the staged rows for the entire projection. Use the same
+// guarded reads as online operations without giving the projector a write handle.
+struct TaskRead(redb::ReadTransaction);
+
+impl TaskRead {
+    fn new(db: &redb::Database) -> Result<Self, PersistenceError> {
+        Ok(Self(db.begin_read().map_err(error::redb)?))
+    }
+}
+
+impl WorkflowReader for TaskRead {
+    fn workflow_inputs(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+    ) -> Result<std::collections::BTreeMap<String, TaskInputValue>, PersistenceError> {
+        rows::guard(&self.0, workflow, generation)?;
+        let snapshot = inputs::snapshot(&self.0, workflow)?;
+        if snapshot.generation != generation {
+            return Err(error::corruption(
+                "workflow input generation differs from header",
+            ));
+        }
+        read_inputs(&self.0, &snapshot)
+    }
+
+    fn workflow_tasks(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        after: Option<&TaskId>,
+        limit: u16,
+    ) -> Result<StoredTaskPage, PersistenceError> {
+        rows::page(&self.0, workflow, generation, after, limit)
     }
 
     fn workflow_receipt(
@@ -96,13 +127,12 @@ impl WorkflowReader for RedbStore {
         key: &str,
     ) -> Result<Option<WorkflowCommandReceipt>, PersistenceError> {
         let key = receipt_key(actor, key)?;
-        let read = self.database().begin_read().map_err(error::redb)?;
-        let table = read.open_table(TASK_RECEIPTS).map_err(error::redb)?;
+        let table = self.0.open_table(TASK_RECEIPTS).map_err(error::redb)?;
         table
             .get(key.as_str())
             .map_err(error::redb)?
             .map(|bytes| {
-                let headers = read.open_table(TASK_HEADERS).map_err(error::redb)?;
+                let headers = self.0.open_table(TASK_HEADERS).map_err(error::redb)?;
                 checked_receipt(&headers, &key, bytes.value())
             })
             .transpose()
@@ -190,7 +220,7 @@ impl WorkflowStore for RedbStore {
         table
             .get(workflow.as_str())
             .map_err(error::redb)?
-            .map(|bytes| json::decode(bytes.value(), "task workflow"))
+            .map(|bytes| current_snapshot(bytes.value()))
             .transpose()
     }
 
@@ -222,7 +252,7 @@ impl WorkflowStore for RedbStore {
                 break;
             }
             page_bytes = page_bytes.saturating_add(value.value().len());
-            items.push(json::decode(value.value(), "task workflow")?);
+            items.push(current_snapshot(value.value())?);
         }
         Ok(WorkflowPage { items, next })
     }
@@ -255,6 +285,7 @@ impl WorkflowStore for RedbStore {
             }
             return Ok(WorkflowCommitOutcome::Replay(receipt));
         }
+        require_work_index(&commit.snapshot)?;
         validate(&commit)?;
         crate::clock::require_clock_in_transaction(&write, self.clock.now()?)?;
         let mut workflows = write.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
@@ -262,10 +293,8 @@ impl WorkflowStore for RedbStore {
             .get(commit.snapshot.workflow.as_str())
             .map_err(error::redb)?
             .map(|value| value.value().to_vec());
-        let old: Option<WorkflowSnapshot> = old_bytes
-            .as_deref()
-            .map(|bytes| json::decode(bytes, "task workflow"))
-            .transpose()?;
+        let old: Option<WorkflowSnapshot> =
+            old_bytes.as_deref().map(current_snapshot).transpose()?;
         let actual = old.as_ref().map(|snapshot| snapshot.generation);
         if actual != commit.expected_generation {
             return Err(PersistenceError::WorkflowGenerationConflict {
@@ -280,6 +309,15 @@ impl WorkflowStore for RedbStore {
         {
             return Err(PersistenceError::InvalidDocument(
                 "workflow owner is immutable".to_owned(),
+            ));
+        }
+        if commit.snapshot.work_index.is_none()
+            && old
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.work_index.is_some())
+        {
+            return Err(PersistenceError::InvalidDocument(
+                "workflow work index cannot be removed".into(),
             ));
         }
         if old.as_ref().is_some_and(|old| {
@@ -460,6 +498,28 @@ fn require_capacity(
     Ok(())
 }
 
+// A versioned workflow is a runtime record. Unversioned storage fixtures may
+// omit the index. An explicit JSON null cannot round-trip through Option<Value>.
+fn require_work_index(snapshot: &WorkflowSnapshot) -> Result<(), PersistenceError> {
+    if snapshot
+        .work_index
+        .as_ref()
+        .is_some_and(serde_json::Value::is_null)
+        || snapshot.work_index.is_none() && snapshot.document.get("schema_version").is_some()
+    {
+        return Err(PersistenceError::InvalidDocument(
+            "missing workflow work index".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn current_snapshot(bytes: &[u8]) -> Result<WorkflowSnapshot, PersistenceError> {
+    let snapshot = json::decode(bytes, "task workflow")?;
+    require_work_index(&snapshot).map_err(|_| error::corruption("missing workflow work index"))?;
+    Ok(snapshot)
+}
+
 fn validate(commit: &WorkflowCommit) -> Result<(), PersistenceError> {
     let invocations = &commit.snapshot.entered_invocations;
     if invocations.len() > 4096
@@ -572,7 +632,14 @@ pub(crate) fn validate_snapshot_row(
     key: &str,
     bytes: &[u8],
 ) -> Result<(), PersistenceError> {
-    let snapshot: WorkflowSnapshot = json::decode(bytes, "task workflow")?;
+    validate_snapshot(read, key, current_snapshot(bytes)?)
+}
+
+fn validate_snapshot(
+    read: &redb::ReadTransaction,
+    key: &str,
+    snapshot: WorkflowSnapshot,
+) -> Result<(), PersistenceError> {
     if snapshot.workflow.as_str() != key || snapshot.generation == 0 {
         return Err(error::corruption(
             "task snapshot identity/generation mismatch",
@@ -581,6 +648,7 @@ pub(crate) fn validate_snapshot_row(
     let table = read.open_table(TASK_HEADERS).map_err(error::redb)?;
     headers::check(&table, key, Some(&snapshot))?;
     proofs::check(read, &snapshot)?;
+    rows::require_size(&snapshot)?;
     rows::check(read, &snapshot)?;
     read_inputs(read, &snapshot)?;
     let expected_generation = snapshot.generation.checked_sub(1).filter(|n| *n != 0);

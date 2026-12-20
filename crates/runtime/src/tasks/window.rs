@@ -186,29 +186,36 @@ impl TaskRuntime {
         mut snapshot: WorkflowSnapshot,
         selection: TaskSelection<'_>,
     ) -> Result<TaskWindow, RuntimeError> {
-        let generation = snapshot.generation;
+        // Fetch inputs before the task page. Once its transaction has checked
+        // this generation, a worker can commit while the page is assembled
+        // without invalidating any further lookup for the same view.
+        let mut record = WorkflowRecord::read_envelope(
+            self.store.as_ref(),
+            &mut snapshot,
+            WorkflowTasks::default(),
+        )?;
         let (tasks, next) = self.select_tasks(
-            &snapshot.workflow,
-            generation,
-            snapshot.activity.task_count,
+            &record.id,
+            record.generation,
+            record.admitted_tasks,
             selection,
         )?;
-        let mut record = WorkflowRecord::read_envelope(self.store.as_ref(), &mut snapshot, tasks)?;
+        tasks.check_starts(record.updated_at, false)?;
         record.admissions.retain(|source, admission| {
-            record.tasks.contains_key(source)
+            tasks.contains_key(source)
                 || matches!(selection, TaskSelection::One(task) if admission.aliases.values().any(|id| id == task))
         });
         Ok(TaskWindow {
             header: WorkflowHeader {
                 workflow: record.id,
-                generation,
+                generation: record.generation,
                 title: record.title,
                 description: record.description,
                 document_version: Some(u64::from(record.schema_version)),
                 updated_at: record.updated_at,
                 activity: snapshot.activity,
             },
-            tasks: record.tasks,
+            tasks,
             next,
             limits: record.limits,
             inputs: record.inputs,

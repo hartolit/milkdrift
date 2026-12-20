@@ -42,6 +42,7 @@ fn commit(
             generation.checked_sub(1)
         },
         snapshot: WorkflowSnapshot {
+            work_index: None,
             input_heads: Default::default(),
             task_bytes: 0,
             workflow: WorkflowId::new(id)?,
@@ -322,7 +323,7 @@ fn old_schema_refusal_preserves_database_bytes_and_modification_time()
         Err(PersistenceError::UnsupportedVersion {
             document: "storage",
             found: 17,
-            supported: 27
+            supported: 28
         })
     ));
     assert_eq!(std::fs::read(&path)?, before);

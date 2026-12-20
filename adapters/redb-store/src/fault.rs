@@ -31,6 +31,10 @@ pub enum FaultPoint {
     BeforeTaskProjectionCommit,
     /// After saving its metadata, task rows, header and proofs.
     AfterTaskProjectionCommit,
+    /// Before adding the work index to a workflow on the guarded copy.
+    BeforeWorkIndexCommit,
+    /// After saving the index, while the copy still has historical format markers.
+    AfterWorkIndexCommit,
     /// Before the checked copy receives its format markers and aggregate counters.
     BeforeTaskFormatCommit,
     /// After format commit, with the inspection-only guard still in place.

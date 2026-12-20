@@ -2,37 +2,153 @@
 
 use std::collections::BTreeMap;
 
-use milkdrift_blueprint::{TaskInputBinding, TaskInputValue};
+use milkdrift_blueprint::{TaskId, TaskInputBinding, TaskInputValue};
+use serde::{Deserialize, Serialize};
 
 use super::{TaskRecord, TaskState, WorkflowTasks};
+
+/// Keep unresolved predicates in diagnostic order. A settled producer cannot
+/// lose an output, so its satisfied predicates leave the index. A supplied
+/// name can become absent again and must survive even while the task is ready.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Readiness(Vec<Need>);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Need {
+    Correction(TaskId),
+    Success(TaskId, TaskState),
+    Settlement(TaskId, TaskState),
+    Output(TaskId, String, TaskState),
+    Supplied(String, bool),
+}
+
+impl Readiness {
+    pub(super) fn inspect(
+        tasks: &WorkflowTasks,
+        supplied: &BTreeMap<String, TaskInputValue>,
+        task: &TaskRecord,
+    ) -> Result<Self, String> {
+        let mut needs = Vec::new();
+        if let Some(original) = &task.definition.corrective_of
+            && tasks
+                .get(original)
+                .is_none_or(|value| !value.state.is_settled())
+        {
+            needs.push(Need::Correction(original.clone()));
+        }
+        for id in &task.definition.dependencies {
+            let producer = tasks
+                .get(id)
+                .ok_or_else(|| format!("dependency {id} is absent"))?;
+            let accepts_settled = task.definition.inputs.values().any(|binding| {
+                matches!(binding, TaskInputBinding::SettledOutcome { task } if task == id)
+                    || matches!(binding, TaskInputBinding::TaskOutput { task, optional: true, .. } if task == id)
+            });
+            needs.push(if accepts_settled {
+                Need::Settlement(id.clone(), producer.state)
+            } else {
+                Need::Success(id.clone(), producer.state)
+            });
+        }
+        for binding in task.definition.inputs.values() {
+            match binding {
+                TaskInputBinding::Supplied {
+                    name,
+                    optional: false,
+                } => {
+                    needs.push(Need::Supplied(name.clone(), missing(supplied.get(name))));
+                }
+                TaskInputBinding::TaskOutput {
+                    task,
+                    output,
+                    optional: false,
+                } => {
+                    let producer = tasks
+                        .get(task)
+                        .ok_or_else(|| format!("producer {task} is absent"))?;
+                    needs.push(Need::Output(task.clone(), output.clone(), producer.state));
+                }
+                // Optional outputs and settled outcomes still require the
+                // explicit producer dependency checked above.
+                TaskInputBinding::Inline { .. }
+                | TaskInputBinding::SettledOutcome { .. }
+                | TaskInputBinding::Supplied { optional: true, .. }
+                | TaskInputBinding::TaskOutput { optional: true, .. } => {}
+            }
+        }
+        let mut readiness = Self(needs);
+        readiness.observe(tasks);
+        Ok(readiness)
+    }
+
+    /// Only a producer in the guarded selection can have changed state.
+    pub(super) fn observe(&mut self, tasks: &WorkflowTasks) {
+        self.0.retain_mut(|need| match need {
+            Need::Correction(id) => tasks.get(id).is_none_or(|task| !task.state.is_settled()),
+            Need::Success(id, state) => {
+                if let Some(task) = tasks.get(id) {
+                    *state = task.state;
+                }
+                *state != TaskState::Completed
+            }
+            Need::Settlement(id, state) => {
+                if let Some(task) = tasks.get(id) {
+                    *state = task.state;
+                }
+                !state.is_settled()
+            }
+            Need::Output(id, output, state) => {
+                let Some(task) = tasks.get(id) else {
+                    return true;
+                };
+                *state = task.state;
+                *state != TaskState::Completed
+                    || task
+                        .result
+                        .as_ref()
+                        .is_none_or(|result| !result.outputs.contains_key(output))
+            }
+            Need::Supplied(..) => true,
+        });
+    }
+
+    pub(super) fn rebind(&mut self, supplied: &BTreeMap<String, TaskInputValue>) {
+        for need in &mut self.0 {
+            if let Need::Supplied(name, absent) = need {
+                *absent = missing(supplied.get(name));
+            }
+        }
+    }
+
+    pub(super) fn reason(&self) -> Option<String> {
+        self.0.iter().find_map(|need| match need {
+            Need::Correction(id) => Some(format!(
+                "corrected task {id} has not settled; replacement effects cannot enter"
+            )),
+            Need::Success(id, state) | Need::Settlement(id, state) => {
+                Some(format!("dependency {id} is {state:?}"))
+            }
+            Need::Output(id, output, TaskState::Completed) => {
+                Some(format!("missing output {id}/{output}"))
+            }
+            Need::Output(id, output, state) => Some(format!(
+                "required output {id}/{output} needs a successful producer; producer is {state:?}"
+            )),
+            Need::Supplied(name, absent) => {
+                absent.then(|| format!("missing supplied input {name}"))
+            }
+        })
+    }
+}
 
 pub(super) fn resolve_inputs(
     tasks: &WorkflowTasks,
     supplied: &BTreeMap<String, TaskInputValue>,
     task: &TaskRecord,
 ) -> Result<BTreeMap<String, TaskInputValue>, String> {
-    if let Some(original) = &task.definition.corrective_of
-        && tasks
-            .get(original)
-            .is_none_or(|value| !value.state.is_settled())
-    {
-        return Err(format!(
-            "corrected task {original} has not settled; replacement effects cannot enter"
-        ));
-    }
-    for dependency in &task.definition.dependencies {
-        let producer = tasks
-            .get(dependency)
-            .ok_or_else(|| format!("dependency {dependency} is absent"))?;
-        let accepts_settled = task.definition.inputs.values().any(|binding| {
-            matches!(binding, TaskInputBinding::SettledOutcome { task } if task == dependency)
-                || matches!(binding, TaskInputBinding::TaskOutput { task, optional: true, .. } if task == dependency)
-        });
-        if producer.state != TaskState::Completed
-            && !(accepts_settled && producer.state.is_settled())
-        {
-            return Err(format!("dependency {dependency} is {:?}", producer.state));
-        }
+    if let Some(reason) = Readiness::inspect(tasks, supplied, task)?.reason() {
+        return Err(reason);
     }
     task.definition
         .inputs
@@ -51,12 +167,6 @@ pub(super) fn resolve_inputs(
                     let producer = tasks
                         .get(task)
                         .ok_or_else(|| format!("producer {task} is absent"))?;
-                    if !optional && producer.state != TaskState::Completed {
-                        return Err(format!(
-                            "required output {task}/{output} needs a successful producer; producer is {:?}",
-                            producer.state
-                        ));
-                    }
                     match producer
                         .result
                         .as_ref()
@@ -86,18 +196,19 @@ pub(super) fn resolve_inputs(
         .collect()
 }
 
+fn missing(value: Option<&TaskInputValue>) -> bool {
+    matches!(value, None | Some(TaskInputValue::Absent))
+}
+
 fn supplied_input(
     value: Option<&TaskInputValue>,
     name: &str,
     optional: bool,
 ) -> Result<TaskInputValue, String> {
-    match value {
-        None | Some(TaskInputValue::Absent) if !optional => {
-            Err(format!("missing supplied input {name}"))
-        }
-        Some(value) => Ok(value.clone()),
-        None => Ok(TaskInputValue::Absent),
+    if !optional && missing(value) {
+        return Err(format!("missing supplied input {name}"));
     }
+    Ok(value.cloned().unwrap_or(TaskInputValue::Absent))
 }
 
 #[cfg(test)]

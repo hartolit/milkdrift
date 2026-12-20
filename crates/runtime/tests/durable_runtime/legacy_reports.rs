@@ -95,7 +95,7 @@ fn converted_failure_keeps_publications_and_rejects_reordered_or_changed_evidenc
         let mut row = serde_json::to_value(task)?;
         *row.pointer_mut(path).ok_or("missing field")? = value;
         let faults = ReadFaults::new(store.clone());
-        faults.damage(&id, &serde_json::from_value(row)?)?;
+        faults.replace_on_read(&id, &serde_json::from_value(row)?)?;
         let observed = WorkflowRecord::verify_import(&faults, snapshot.clone());
         assert!(
             matches!(&observed, Err(RuntimeError::InvalidHistory(message)) if message.contains(reason)),
@@ -189,7 +189,7 @@ fn converted_result_uses_the_declared_output_contract_for_an_observed_success() 
         },
     )?];
     let faults = ReadFaults::new(store);
-    faults.damage(&id, &task)?;
+    faults.replace_on_read(&id, &task)?;
     assert!(matches!(WorkflowRecord::verify_import(&faults, snapshot),
         Err(RuntimeError::InvalidHistory(message)) if message.contains("result contradicts")));
     Ok(())

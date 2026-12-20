@@ -26,7 +26,7 @@ pub(super) struct Arguments {
 
 #[derive(Subcommand)]
 enum Operation {
-    /// Check task and receipt evidence on a temporary copy of a physical 19, 20 or 25 store.
+    /// Check task and receipt evidence on a temporary copy of a physical 19, 20, 25, 26 or 27 store.
     CheckLegacyTasks,
     /// Schema, durable clock and table counts; no whole-history logical scan.
     Overview,
@@ -110,6 +110,10 @@ pub(super) fn run(arguments: Arguments) -> Result<()> {
                     },
                     |snapshot, rows| {
                         milkdrift_runtime::WorkflowRecord::project_addressed(snapshot, rows)
+                            .map_err(invalid_history)
+                    },
+                    |reader, snapshot| {
+                        milkdrift_runtime::WorkflowRecord::project_work_index(reader, snapshot)
                             .map_err(invalid_history)
                     },
                     |reader, snapshot| {

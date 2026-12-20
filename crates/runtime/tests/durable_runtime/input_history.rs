@@ -89,11 +89,11 @@ fn non_growing_bindings_preserve_a_paused_start_without_reading_task_history() -
 
     // Damage only the unrelated runtime payload. Loading the task set now fails,
     // but existing inputs, their addresses and the accepted start remain readable.
+    let intact = record.tasks.get(neighbor).ok_or("missing task")?;
     let mut broken = super::task_reads::next_commit(&store, &id)?;
-    broken.task_rows.insert(
-        neighbor.clone(),
-        super::without_state(record.tasks.get(neighbor).ok_or("missing task")?)?,
-    );
+    broken
+        .task_rows
+        .insert(neighbor.clone(), super::without_state(intact)?);
     store.commit_workflow(broken)?;
     assert!(matches!(runtime.workflow(&id), Err(RuntimeError::Json(_))));
     let mut expected = store.workflow(&id)?.ok_or("missing snapshot")?;
@@ -177,6 +177,12 @@ fn non_growing_bindings_preserve_a_paused_start_without_reading_task_history() -
         );
         expected.input_heads.insert(name.into(), address);
     }
+    // Rebuild independently at the new decision generation. Only this
+    // verification reader sees the intact neighbor from before the fault.
+    let healthy = super::read_faults::ReadFaults::new(store.clone());
+    healthy.replace_on_read(&id, intact)?;
+    expected.work_index = None;
+    expected.work_index = WorkflowRecord::project_work_index(&healthy, expected.clone())?;
     assert_eq!(store.workflow(&id)?.as_ref(), Some(&expected));
     let window = runtime
         .task_window(&id, TaskSelection::One(&started))?
@@ -425,6 +431,7 @@ fn version_five(
 ) -> TestResult<WorkflowSnapshot> {
     let mut historical = current.clone();
     historical.input_heads.clear();
+    historical.work_index = None;
     let document = historical
         .document
         .as_object_mut()
@@ -480,6 +487,7 @@ fn offline_v5_splits_only_the_observed_values_and_preserves_a_refused_source() -
         "count",
         "digest",
         "heads",
+        "index",
         "generation",
         "task_count",
         "assess",
@@ -516,6 +524,7 @@ fn offline_v5_splits_only_the_observed_values_and_preserves_a_refused_source() -
                 *digest = "changed".into();
             }
             "heads" => bad.input_heads.clone_from(&current.input_heads),
+            "index" => bad.work_index.clone_from(&current.work_index),
             "generation" => bad.generation += 1,
             "task_count" => bad.activity.task_count += 1,
             "assess" => bad.activity.assess = true,

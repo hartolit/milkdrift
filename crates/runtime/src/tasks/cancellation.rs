@@ -195,7 +195,7 @@ impl TaskRuntime {
                     .gate
                     .lock()
                     .map_err(|_| invalid("task cancellation lock unavailable"))?;
-                let mut current = self.require_workflow(&workflow)?;
+                let mut current = self.attempt_workflow(&workflow, id)?;
                 let task = current
                     .tasks
                     .get_mut(id)

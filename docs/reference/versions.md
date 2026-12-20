@@ -14,7 +14,7 @@ version and redb format below.
 | Authority grant / authorization decision | 5 / 3 | Exact owning reader; incompatible input refused. |
 | Administrative integrity cursor | 7 | Checks that each immutable task record has an owner. A position can occupy 1,062 bytes to accommodate the longest stored receipt key. Restart older scans from the beginning. |
 | Peer hot record / compact tombstone | 5 / 3 | Exact owning reader; incompatible input refused. |
-| Redb internal document format / physical schema | 27 / 27 | Task definitions, starts, authorization decisions, reports and results have separate addresses. Older generations require their matching owner. |
+| Redb internal document format / physical schema | 28 / 28 | Each runtime workflow carries a work index alongside its addressed task history. Older generations require their matching owner. |
 | Runtime task workflow document | 6 | Tasks and supplied values live in separate rows. Only offline conversion reads versions 3, 4 and 5. |
 | Local-process profile / host materialization | 2 / 1 | Exact owning reader; incompatible input refused. |
 | Daemon configuration | 14 | Existing version-14 files remain valid; optional `name` seeds absent metadata and defaults to `Milkdrift`. |
@@ -25,7 +25,8 @@ version and redb format below.
 
 The daemon refuses earlier formats, including project branch stores. The offline staging
 reader accepts physical 19 or 20 with internal format 22, physical 25 with internal
-format 25 and physical 26 with internal format 26. It locks the stopped source,
+format 25, physical 26 with internal format 26 and physical 27 with internal format 27.
+It locks the stopped source,
 copies a bounded inventory to a new private destination and checks file digests. Only on
 the guarded copy of physical 19 does one transaction add both daemon metadata tables and
 advance the marker to 20. Interruption on either side of that transaction leaves the
@@ -42,6 +43,10 @@ preserves these, including superseded values, and compares input rows, headers a
 invocation proofs byte for byte. It separates the evidence in each task without changing
 the task's last update generation. A start that already entered can lack a separate
 preparation decision. The check retains the entry decision without inventing the earlier one.
+Physical 27 already stores definitions, starts, decisions, reports and results separately.
+The check keeps these rows intact. For each supported source, runtime builds the work
+index from the copied tasks and current inputs. It compares the stored index with a
+fresh projection after reopening the copy. A mismatch prevents a successful check.
 The check writes current rows and markers on a disposable copy under an execution guard.
 It compares the reopened copy against the staged generation for all shared tables
 except the converted workflows, their single global balance and the two format keys.

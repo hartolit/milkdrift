@@ -1,5 +1,5 @@
-//! Supply damaged evidence to a runtime reader without asking the production
-//! writer to change an accepted fact. All reads still cross the generation guard.
+//! Substitute one observation without asking the production writer to change
+//! an accepted fact. All reads still cross the generation guard.
 use super::{StoredTaskRuntime, TaskRecord, TestResult, start_runtime, task_store};
 use milkdrift_authority::AuthorityEvaluator;
 use milkdrift_blueprint::{TaskId, TaskInputValue, WorkflowId};
@@ -13,7 +13,10 @@ use milkdrift_runtime::ManualClock;
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 pub(super) fn fixture(
@@ -30,9 +33,14 @@ pub(super) fn fixture(
     ))
 }
 
+type PageWriter = Box<dyn Fn(&WorkflowId, u64) -> TestResult + Send + Sync>;
+
 pub(super) struct ReadFaults {
     store: Arc<RedbStore>,
     fault: Mutex<Option<(WorkflowId, TaskId, Value)>>,
+    reads: Mutex<BTreeMap<TaskId, usize>>,
+    input_reads: AtomicUsize,
+    after_page: Option<PageWriter>,
 }
 
 impl ReadFaults {
@@ -40,10 +48,17 @@ impl ReadFaults {
         Self {
             store,
             fault: Mutex::default(),
+            reads: Mutex::default(),
+            input_reads: AtomicUsize::default(),
+            after_page: None,
         }
     }
 
-    pub(super) fn damage(&self, id: &WorkflowId, task: &TaskRecord) -> TestResult {
+    pub(super) fn write_after_page(&mut self, write: PageWriter) {
+        self.after_page = Some(write);
+    }
+
+    pub(super) fn replace_on_read(&self, id: &WorkflowId, task: &TaskRecord) -> TestResult {
         *self.fault.lock().map_err(|_| "read fault poisoned")? =
             Some((id.clone(), task.id.clone(), serde_json::to_value(task)?));
         Ok(())
@@ -54,12 +69,36 @@ impl ReadFaults {
         Ok(())
     }
 
+    // Both point and page reads pass through inject. Count rows at that
+    // boundary so a scan cannot hide behind one call to the store.
+    pub(super) fn take_reads(&self) -> TestResult<BTreeMap<TaskId, usize>> {
+        let mut reads = self
+            .reads
+            .lock()
+            .map_err(|_| "task read counter poisoned")?;
+        Ok(std::mem::take(&mut *reads))
+    }
+
+    pub(super) fn input_reads(&self) -> usize {
+        self.input_reads.load(Ordering::Relaxed)
+    }
+
     fn inject(
         &self,
         id: &WorkflowId,
         task: &TaskId,
         value: &mut Value,
     ) -> Result<(), PersistenceError> {
+        {
+            let mut reads = self
+                .reads
+                .lock()
+                .map_err(|_| PersistenceError::Corruption("task read counter poisoned".into()))?;
+            let count = reads.entry(task.clone()).or_default();
+            *count = count
+                .checked_add(1)
+                .ok_or_else(|| PersistenceError::Corruption("task read counter overflow".into()))?;
+        }
         let fault = self
             .fault
             .lock()
@@ -80,6 +119,7 @@ impl WorkflowReader for ReadFaults {
         workflow: &WorkflowId,
         generation: u64,
     ) -> Result<BTreeMap<String, TaskInputValue>, PersistenceError> {
+        self.input_reads.fetch_add(1, Ordering::Relaxed);
         self.store.workflow_inputs(workflow, generation)
     }
 
@@ -95,6 +135,10 @@ impl WorkflowReader for ReadFaults {
             .workflow_tasks(workflow, generation, after, limit)?;
         for (task, value) in &mut page.items {
             self.inject(workflow, task, value)?;
+        }
+        if let Some(write) = &self.after_page {
+            write(workflow, generation)
+                .map_err(|error| PersistenceError::Corruption(error.to_string()))?;
         }
         Ok(page)
     }

@@ -1,11 +1,11 @@
 //! Prospective policy changes retain the work already charged to a workflow.
 #![deny(clippy::arithmetic_side_effects)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use milkdrift_blueprint::{TaskId, WorkflowLimits};
 
-use super::{TaskState, WorkflowRecord};
+use super::{TaskRecord, TaskState, WorkflowRecord, index};
 use crate::RuntimeError;
 
 /// Command receipts retain the old request and its accepted limits; the current snapshot owns
@@ -72,31 +72,28 @@ pub(super) fn request_limit_stop(workflow: &mut WorkflowRecord) -> Result<bool, 
 }
 
 fn lineage_stop(workflow: &WorkflowRecord) -> Result<Option<String>, RuntimeError> {
-    let mut lineages = BTreeMap::<TaskId, (u32, bool)>::new();
-    for task in workflow.tasks.values() {
-        let root = lineage_root(workflow, &task.id)?;
-        let (failures, outstanding) = lineages.entry(root).or_default();
-        if task.state == TaskState::Failed {
-            *failures = failures
-                .checked_add(1)
-                .ok_or_else(|| history("corrective failure accounting overflow"))?;
-        }
-        let adopted = task
-            .adopted_correction
-            .as_ref()
-            .and_then(|id| workflow.tasks.get(id))
-            .is_some_and(|correction| correction.state == TaskState::Completed);
-        *outstanding |= !task.removed
-            && (!task.state.is_settled()
-                || task.definition.required && task.state != TaskState::Completed && !adopted);
-    }
-    Ok(lineages.into_iter().find_map(|(root, (failures, outstanding))| {
-        (outstanding && failures >= workflow.limits.corrective_failures).then(|| {
+    Ok(index::outstanding_failures(workflow)?.find_map(|(root, failures)| {
+        exhausted(workflow, failures).then(|| {
             format!(
                 "corrective lineage {root} has {failures} failed tasks; raise its workflow failure limit before continuing"
             )
         })
     }))
+}
+
+pub(super) fn exhausted(workflow: &WorkflowRecord, failures: u32) -> bool {
+    failures >= workflow.limits.corrective_failures
+}
+
+pub(super) fn unmet(workflow: &WorkflowRecord, task: &TaskRecord) -> bool {
+    task.definition.required
+        && !task.removed
+        && task.state != TaskState::Completed
+        && task
+            .adopted_correction
+            .as_ref()
+            .and_then(|id| workflow.tasks.get(id))
+            .is_none_or(|correction| correction.state != TaskState::Completed)
 }
 
 pub(super) fn lineage_root(

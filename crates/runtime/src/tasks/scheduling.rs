@@ -17,6 +17,16 @@ use super::inputs::resolve_inputs;
 use super::{FrozenTaskStart, TaskRecord, TaskRuntime, TaskState, WorkflowRecord};
 use crate::{CapabilityResolutionContext, ExecutionDispatch, RuntimeError};
 
+impl WorkflowRecord {
+    pub(super) fn concurrency(&self) -> u32 {
+        self.limits.concurrent_tasks.min(
+            self.allowance
+                .concurrency
+                .unwrap_or(self.limits.concurrent_tasks),
+        )
+    }
+}
+
 impl TaskRuntime {
     /// Selects a bounded fair page, freezes ready work and returns exactly the committed starts.
     ///
@@ -77,14 +87,34 @@ impl TaskRuntime {
             // an ever-growing cursor for every workflow. Wrapping only restarts that rotation.
             cursor.round = cursor.round.wrapping_add(1);
         }
-        for snapshot in page.items {
+        let mut remaining = 200_usize;
+        let mut headers = page.items;
+        if !headers.is_empty() {
+            let offset = round % headers.len();
+            headers.rotate_left(offset);
+        }
+        let mut headers = headers.into_iter();
+        while let Some(snapshot) = headers.next() {
             // A scheduling hint from an unfamiliar document cannot establish that it is idle.
             if !snapshot.activity.schedule
                 && snapshot.document_version == Some(u64::from(super::duration::SCHEMA_VERSION))
             {
                 continue;
             }
-            let mut workflow = self.require_workflow(&snapshot.workflow)?;
+            // A busy or unavailable capability must leave room to examine at
+            // least one candidate per later workflow. Charge every open clock
+            // even after filling the dispatch slots.
+            let slots = usize::from(maximum)
+                .checked_sub(cursor.pending.len())
+                .ok_or_else(|| invalid("scheduler exceeded its dispatch bound"))?;
+            let budget = remaining
+                .checked_sub(headers.len())
+                .ok_or_else(|| invalid("scheduler exceeded its candidate bound"))?;
+            let (mut workflow, candidates) =
+                self.scheduled_workflow(&snapshot.workflow, round, budget.min(slots))?;
+            remaining = remaining
+                .checked_sub(candidates.len())
+                .ok_or_else(|| invalid("scheduler selection exceeded its bound"))?;
             self.observe_duration(&mut workflow, self.clock.now()?)?;
             if super::policy::request_limit_stop(&mut workflow)? {
                 let expected = self.advance(&mut workflow)?;
@@ -98,28 +128,10 @@ impl TaskRuntime {
                 .values()
                 .filter(|task| matches!(task.state, TaskState::Running | TaskState::Uncertain))
                 .count();
-            let mut candidates: Vec<_> = workflow
-                .tasks
-                .iter()
-                .filter(|(_, task)| task.state == TaskState::Queued)
-                .map(|(id, _)| id.clone())
-                .collect();
-            if !candidates.is_empty() {
-                let offset = round % candidates.len();
-                candidates.rotate_left(offset);
-            }
             for task_id in candidates {
-                if cursor.pending.len() >= usize::from(maximum)
-                    || active
-                        >= usize::try_from(
-                            workflow.limits.concurrent_tasks.min(
-                                workflow
-                                    .allowance
-                                    .concurrency
-                                    .unwrap_or(workflow.limits.concurrent_tasks),
-                            ),
-                        )
-                        .map_err(invalid)?
+                if workflow.held()
+                    || cursor.pending.len() >= usize::from(maximum)
+                    || active >= usize::try_from(workflow.concurrency()).map_err(invalid)?
                 {
                     break;
                 }
@@ -183,7 +195,7 @@ impl TaskRuntime {
                 };
                 let now = self.clock.now()?;
                 self.observe_duration(&mut workflow, now)?;
-                if super::duration::remaining(&workflow) == 0 {
+                if workflow.held() || super::duration::remaining(&workflow) == 0 {
                     break;
                 }
                 match self.prepare_dispatch(&workflow, &task, &inputs, now) {

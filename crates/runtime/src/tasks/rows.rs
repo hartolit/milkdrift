@@ -14,6 +14,8 @@ pub struct WorkflowTasks {
     rows: BTreeMap<TaskId, TaskRecord>,
     #[serde(skip)]
     changed: BTreeSet<TaskId>,
+    #[serde(skip)]
+    pub(super) baseline: Option<Box<super::index::Baseline>>,
 }
 
 impl PartialEq for WorkflowTasks {
@@ -61,6 +63,7 @@ impl WorkflowTasks {
         Self {
             changed: rows.keys().cloned().collect(),
             rows,
+            baseline: None,
         }
     }
 
@@ -128,6 +131,30 @@ impl WorkflowTasks {
     pub(super) fn insert(&mut self, id: TaskId, value: TaskRecord) {
         self.changed.insert(id.clone());
         self.rows.insert(id, value);
+    }
+
+    // Merge overlapping selections at the same generation without treating
+    // read-only producers or the planner's context as changes to commit.
+    pub(super) fn include(&mut self, selected: Self, count: u32) -> Result<(), RuntimeError> {
+        for (id, task) in selected.rows {
+            match self.rows.entry(id) {
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert(task);
+                }
+                std::collections::btree_map::Entry::Occupied(slot) if slot.get() == &task => {}
+                std::collections::btree_map::Entry::Occupied(_) => {
+                    return Err(RuntimeError::InvalidHistory(
+                        "task changed within one generation".into(),
+                    ));
+                }
+            }
+        }
+        if u32::try_from(self.len()).map_or(true, |total| total > count) {
+            return Err(RuntimeError::InvalidHistory(
+                "selected task inventory exceeds the workflow count".into(),
+            ));
+        }
+        Ok(())
     }
 
     pub(super) fn get_mut(&mut self, id: &TaskId) -> Option<&mut TaskRecord> {

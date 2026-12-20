@@ -487,6 +487,43 @@ At 513 admissions the task rows and their immutable records occupied
 throughout. The create request replayed exactly. These results cover the
 existing binding case only. See `target/revival-02/facts/isolated-growth/baseline.json`.
 
+### Open attempts and readiness
+
+With 24 waiting tasks and a completed task, a repeat scheduler poll read no
+task rows or input map. Starting the next ready task while an earlier attempt
+remained uncertain selected exactly those two rows and read the map once.
+Entry, reports and a further clock observation read no replacement inputs.
+The test counted 25 milliseconds of active execution on a controlled clock.
+These counts measure runtime requests to the storage port. Each selected
+task still brings its history and the workflow still carries the work index.
+
+The connected CLI encountered a generation conflict during the animation
+workflow. A test now commits a replacement after every page transaction.
+Reading the input map before the task page returns the earlier consistent
+pair even when the writer wins during page assembly. The CLI journey then
+completed. The control tests distinguish a damaged queued neighbor from
+a damaged open clock when rejecting an invalid proposal. Only the latter
+prevents charging all open attempts.
+
+On Windows the physical 28 reader checked eleven stopped disposable stores
+from physical 20, 25, 26 and 27. The copies reopened with 153 workflows and
+645 receipts. Source database hashes and modification times were unchanged.
+The previous binary rejected a stopped physical 28 database. Its matching
+binary read the overview. The source hash and timestamp again matched.
+These observations cover disposable checks only. The logs are under
+`target/revival-02/indexes/`.
+
+The Windows all-feature run passed 379 tests and doctests across persistence,
+redb, runtime, control, protocol, client, CLI and capability host. Daemon
+library, control-plane and storage administration passed 95 cases. Both
+ordinary two-daemon cases, 57 peer service cases, remote conformance, 28
+local process cases and nine connected fixture tests passed. The manual
+peer longevity case was excluded. Default and all-feature API inventories
+for persistence, redb, runtime, control, daemon and evidence are under
+`target/public-api/02-indexes/`. The added runtime projector and storage
+callback are used by offline conversion. Work index fault hooks remain
+test-only. Warning-denying rustdoc passed for persistence, redb and runtime.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.

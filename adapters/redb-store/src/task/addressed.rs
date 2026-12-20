@@ -1,6 +1,7 @@
 //! Split addressed task rows on the exclusive copy. Physical 25 needs runtime
 //! to identify planners to hold and move the observed inputs out of metadata.
-//! Physical 26 already records input history from cutover. Keep those rows intact.
+//! Physical 26 already records input history from cutover. Physical 27 also
+//! separates immutable facts. Preserve those rows at their existing addresses.
 #![deny(clippy::arithmetic_side_effects)]
 
 use super::{Accounting, add, capacity, conversion, headers, import_inputs, replace, rows};
@@ -13,9 +14,7 @@ use crate::{
     },
 };
 use milkdrift_blueprint::TaskId;
-use milkdrift_persistence::{
-    MAX_WORKFLOW_DOCUMENT_BYTES, PersistenceError, WorkflowImport, WorkflowSnapshot,
-};
+use milkdrift_persistence::{PersistenceError, WorkflowImport, WorkflowSnapshot};
 use redb::{Database, ReadTransaction, ReadableTable, ReadableTableMetadata};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -39,37 +38,48 @@ pub(crate) fn convert(
         WorkflowSnapshot,
         BTreeMap<TaskId, Value>,
     ) -> Result<WorkflowImport, PersistenceError>,
-) -> Result<(u64, u64), PersistenceError> {
+) -> Result<conversion::Projected, PersistenceError> {
     convert_rows(db, config, Layout::EmbeddedInputs(&mut project))
 }
 
 pub(crate) fn convert_with_inputs(
     db: &Database,
     config: &RedbStoreConfig,
-) -> Result<(u64, u64), PersistenceError> {
+) -> Result<conversion::Projected, PersistenceError> {
     convert_rows(db, config, Layout::InputHistory)
+}
+
+pub(crate) fn with_facts(db: &Database) -> Result<conversion::Projected, PersistenceError> {
+    let source = db.begin_read().map_err(error::redb)?;
+    let totals = check_accounts(&source, true)?;
+    let records = source.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
+    for row in records.iter().map_err(error::redb)? {
+        let (key, value) = row.map_err(error::redb)?;
+        super::validate_snapshot(
+            &source,
+            key.value(),
+            json::decode(value.value(), "task workflow")?,
+        )?;
+    }
+    Ok(conversion::Projected {
+        source,
+        workflows: records.len().map_err(error::redb)?,
+        receipts: totals.receipt_entries,
+        totals,
+    })
 }
 
 fn convert_rows(
     db: &Database,
     config: &RedbStoreConfig,
     mut layout: Layout<'_>,
-) -> Result<(u64, u64), PersistenceError> {
+) -> Result<conversion::Projected, PersistenceError> {
     let source = db.begin_read().map_err(error::redb)?;
-    let mut totals = check_accounts(&source, &layout)?;
+    let mut totals = check_accounts(&source, matches!(layout, Layout::InputHistory))?;
     let records = source.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
-    let mut outputs = 0;
     for row in records.iter().map_err(error::redb)? {
         let (key, original) = row.map_err(error::redb)?;
         let old: WorkflowSnapshot = json::decode(original.value(), "task workflow")?;
-        if old.workflow.as_str() != key.value()
-            || matches!(layout, Layout::EmbeddedInputs(_)) && !old.input_heads.is_empty()
-            || old.generation == 0
-        {
-            return Err(error::corruption(
-                "unexpected addressed workflow identity or input history",
-            ));
-        }
         let tasks = read_tasks(&source, &old)?;
         let (mut next, task_rows, inputs) = match &mut layout {
             Layout::EmbeddedInputs(project) => {
@@ -81,7 +91,6 @@ fn convert_rows(
         };
         let expected = conversion::task_digest(&task_rows)?;
         let write = db.begin_write().map_err(error::redb)?;
-        outputs = add(outputs, capacity::remaining_output(&write, &old)?)?;
         rows::convert(&write, &old, &mut next, task_rows)?;
         totals.history_bytes = replace(totals.history_bytes, old.task_bytes, next.task_bytes)?;
         if matches!(layout, Layout::EmbeddedInputs(_)) {
@@ -111,19 +120,12 @@ fn convert_rows(
 
         conversion::verify(db, &next, &bytes, expected, &inputs)?;
     }
-    if outputs != totals.artifact_reserved_bytes {
-        return Err(error::corruption(
-            "addressed output reservation differs from retained usage",
-        ));
-    }
-    conversion::finish(
-        db,
-        config,
-        &source,
-        &totals,
-        records.len().map_err(error::redb)?,
-        totals.receipt_entries,
-    )
+    Ok(conversion::Projected {
+        source,
+        workflows: records.len().map_err(error::redb)?,
+        receipts: totals.receipt_entries,
+        totals,
+    })
 }
 
 fn read_tasks(
@@ -132,17 +134,7 @@ fn read_tasks(
 ) -> Result<BTreeMap<TaskId, Value>, PersistenceError> {
     // Check the previous writer's bounds and encoded row sizes before
     // retaining the task map for one workflow.
-    let bytes = add(
-        old.task_bytes,
-        serde_json::to_vec(&old.document)?.len() as u64,
-    )?;
-    if old.activity.task_count > 4096
-        || add(bytes, old.reserved_bytes)? > MAX_WORKFLOW_DOCUMENT_BYTES as u64
-    {
-        return Err(error::corruption(
-            "addressed workflow exceeds source limits",
-        ));
-    }
+    rows::require_size(old)?;
     rows::check_legacy(source, old)?;
     let mut tasks = BTreeMap::new();
     visit_tasks(source, old, |id, document| {
@@ -178,6 +170,8 @@ fn check_projection(
     projected: &WorkflowImport,
 ) -> Result<(), PersistenceError> {
     let mut restored = projected.snapshot.clone();
+    // The new index is checked against the converted task rows before format commit.
+    restored.work_index = None;
     restored.activity.assess = old.activity.assess;
     let version = old
         .document
@@ -223,7 +217,7 @@ fn check_projection(
 
 fn check_accounts(
     read: &ReadTransaction,
-    layout: &Layout<'_>,
+    has_inputs: bool,
 ) -> Result<Accounting, PersistenceError> {
     let accounts = read.open_table(TASK_ACCOUNTING).map_err(error::redb)?;
     let global = accounts
@@ -232,17 +226,32 @@ fn check_accounts(
         .ok_or_else(|| error::corruption("missing task accounting"))?;
     let totals: Accounting = json::decode(global.value(), "task accounting")?;
     let workflows = read.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
-    let (input_count, mut history) = match layout {
-        Layout::EmbeddedInputs(_) => (0, 0),
-        Layout::InputHistory => with_inputs::inventory(read)?,
+    let (input_count, mut history) = if has_inputs {
+        with_inputs::inventory(read)?
+    } else {
+        (0, 0)
     };
     let mut reserved = 0;
     let mut stops = 0;
     let mut tasks = 0;
     let mut proofs = 0;
+    let mut outputs = 0;
+    let usage = read
+        .open_table(crate::schema::TASK_OUTPUT_USAGE)
+        .map_err(error::redb)?;
     for row in workflows.iter().map_err(error::redb)? {
-        let (_, value) = row.map_err(error::redb)?;
+        let (key, value) = row.map_err(error::redb)?;
         let saved: WorkflowSnapshot = json::decode(value.value(), "task workflow")?;
+        if saved.workflow.as_str() != key.value()
+            || saved.generation == 0
+            || !has_inputs && !saved.input_heads.is_empty()
+            || saved.work_index.is_some()
+        {
+            return Err(error::corruption(
+                "unexpected addressed workflow identity, input history or work index",
+            ));
+        }
+        outputs = add(outputs, capacity::remaining_output_in(&usage, &saved)?)?;
         history = add(history, add(value.value().len() as u64, saved.task_bytes)?)?;
         reserved = add(reserved, saved.reserved_bytes)?;
         stops = add(stops, u64::from(saved.reserved_receipts))?;
@@ -252,6 +261,11 @@ fn check_accounts(
         let mut invocations: BTreeSet<_> = saved.entered_invocations.iter().collect();
         invocations.extend(saved.managed_executions.iter().map(|item| &item.invocation));
         proofs = add(proofs, invocations.len() as u64)?;
+    }
+    if outputs != totals.artifact_reserved_bytes {
+        return Err(error::corruption(
+            "addressed output reservation differs from retained usage",
+        ));
     }
     for table in [TASK_HEADERS, TASK_PROOFS] {
         for row in read

@@ -50,6 +50,7 @@ fn source_tasks() -> TestResult<BTreeMap<TaskId, Value>> {
 fn insert_workflow(store: &RedbStore, index: u8, task_rows: BTreeMap<TaskId, Value>) -> TestResult {
     let key = format!("waiting-{index:02}");
     let snapshot = WorkflowSnapshot {
+        work_index: Some(json!({})),
         workflow: WorkflowId::new(key.clone())?,
         generation: 1,
         title: "Test input upgrade".into(),
@@ -73,8 +74,8 @@ fn insert_workflow(store: &RedbStore, index: u8, task_rows: BTreeMap<TaskId, Val
         reserved_bytes: 0,
         reserved_receipts: 0,
     };
-    // This fixture uses the old envelope with embedded values. An empty index
-    // and zero input count have exactly the physical 25 encoding.
+    // Both commands predate the separate input history. The seed strips the
+    // current work index when installing the historical envelope below.
     store.commit_workflow(WorkflowCommit {
         expected_generation: None,
         snapshot: snapshot.clone(),
@@ -110,12 +111,43 @@ fn seed(root: &Path, count: u8, tasks: BTreeMap<TaskId, Value>) -> TestResult {
     }
     drop(store);
     let db = Database::open(root.join(crate::store::DATABASE_FILENAME))?;
+    previous_format(&db, 25)
+}
+
+pub(super) fn previous_format(db: &Database, format: u64) -> TestResult {
+    let read = db.begin_read()?;
     let write = db.begin_write()?;
-    assert!(write.delete_table(TASK_INPUTS)?);
-    assert!(write.delete_table(crate::schema::TASK_FACTS)?);
-    for key in [SCHEMA_VERSION_KEY, INTERNAL_DOCUMENT_FORMAT_VERSION_KEY] {
-        write.open_table(METADATA)?.insert(key, 25)?;
+    if format == 25 {
+        assert!(write.delete_table(TASK_INPUTS)?);
+        assert!(write.delete_table(crate::schema::TASK_FACTS)?);
     }
+    for key in [SCHEMA_VERSION_KEY, INTERNAL_DOCUMENT_FORMAT_VERSION_KEY] {
+        write.open_table(METADATA)?.insert(key, format)?;
+    }
+    let mut accounts = write.open_table(TASK_ACCOUNTING)?;
+    let mut totals: Accounting = json::decode(
+        accounts.get("global")?.ok_or("missing account")?.value(),
+        "task accounting",
+    )?;
+    for row in read.open_table(TASK_WORKFLOWS)?.iter()? {
+        let (key, original) = row?;
+        let mut snapshot: WorkflowSnapshot = json::decode(original.value(), "task workflow")?;
+        assert!(snapshot.work_index.take().is_some());
+        let bytes = json::encode(&snapshot, "task workflow")?;
+        write
+            .open_table(TASK_WORKFLOWS)?
+            .insert(key.value(), bytes.as_slice())?;
+        totals.history_bytes = replace(
+            totals.history_bytes,
+            original.value().len() as u64,
+            bytes.len() as u64,
+        )?;
+    }
+    accounts.insert(
+        "global",
+        json::encode(&totals, "task accounting")?.as_slice(),
+    )?;
+    drop(accounts);
     write.commit()?;
     Ok(())
 }
@@ -124,6 +156,8 @@ fn project(
     mut snapshot: WorkflowSnapshot,
     mut task_rows: BTreeMap<TaskId, Value>,
 ) -> Result<WorkflowImport, PersistenceError> {
+    assert!(snapshot.work_index.is_none());
+    snapshot.work_index = Some(json!({"tasks": task_rows.len()}));
     let fields = snapshot
         .document
         .as_object_mut()
@@ -155,6 +189,14 @@ fn project(
     })
 }
 
+fn index(
+    _: &dyn WorkflowReader,
+    snapshot: WorkflowSnapshot,
+) -> Result<Option<Value>, PersistenceError> {
+    assert!(snapshot.work_index.is_none());
+    Ok(Some(json!({"tasks": snapshot.activity.task_count})))
+}
+
 fn inspect(
     config: &RedbStoreConfig,
     scratch: &Path,
@@ -169,12 +211,17 @@ fn inspect(
         scratch,
         |_| Err(error::corruption("unexpected inline task reader")),
         project,
+        index,
         verify,
     )
 }
 
 fn check(reader: &dyn WorkflowReader, snapshot: WorkflowSnapshot) -> Result<(), PersistenceError> {
     assert_eq!(snapshot.document, json!({"schema_version":6}));
+    assert_eq!(
+        snapshot.work_index,
+        Some(json!({"tasks":snapshot.activity.task_count}))
+    );
     assert_eq!(snapshot.generation, 2);
     assert!(!snapshot.activity.assess);
     let values = reader.workflow_inputs(&snapshot.workflow, snapshot.generation)?;
@@ -285,6 +332,9 @@ fn projection_cannot_rewrite_an_accepted_fact_or_leave_automatic_admission_enabl
     refuse(workflow, &|p| p.snapshot.activity.assess = true);
     refuse(workflow, &|p| p.snapshot.activity.schedule = true);
     refuse(workflow, &|p| p.snapshot.task_bytes = 0);
+    refuse("projected work index differs from staged rows", &|p| {
+        p.snapshot.work_index = Some(json!({"tasks":200}));
+    });
     let task = "conversion changed original task evidence";
     let held = TaskId::new("held")?;
     let planner = TaskId::new("planner")?;
@@ -351,7 +401,8 @@ fn only_the_newly_held_row_changes_and_its_bytes_are_charged_once() -> TestResul
         let db = Database::open(copy.join(crate::store::DATABASE_FILENAME))?;
         let source = db.begin_read()?;
         let previous = source.open_table(TASK_ROWS)?;
-        assert_eq!(convert(&db, &config, project)?, (1, 1));
+        let staged = convert(&db, &config, project)?;
+        assert_eq!(conversion::finish(&db, &config, staged, index)?, (1, 1));
         let read = db.begin_read()?;
         for row in read.open_table(TASK_ROWS)?.iter()? {
             let (key, bytes) = row?;

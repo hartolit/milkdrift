@@ -34,7 +34,7 @@ fn verify(store: &RedbStore, id: &WorkflowId) -> TestResult {
 fn refuses(store: &Arc<RedbStore>, id: &WorkflowId, task: &TaskRecord, reason: &str) -> TestResult {
     let snapshot = store.workflow(id)?.ok_or("workflow absent")?;
     let faults = ReadFaults::new(store.clone());
-    faults.damage(id, task)?;
+    faults.replace_on_read(id, task)?;
     let result = WorkflowRecord::verify_import(&faults, snapshot);
     assert!(
         matches!(&result, Err(RuntimeError::InvalidHistory(error)) if error.contains(reason)),

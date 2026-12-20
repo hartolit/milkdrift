@@ -28,6 +28,7 @@ pub(super) fn receipt(
         task_rows: Default::default(),
         expected_generation: None,
         snapshot: WorkflowSnapshot {
+            work_index: None,
             input_heads: Default::default(),
             task_bytes: 0,
             workflow: milkdrift_blueprint::WorkflowId::new("offline-workflow")?,

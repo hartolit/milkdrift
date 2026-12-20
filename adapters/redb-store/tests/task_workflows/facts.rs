@@ -98,6 +98,8 @@ fn task(generation: u64) -> Value {
 
 fn change(generation: u64, value: Value, key: Option<&str>) -> TestResult<WorkflowCommit> {
     let mut request = commit("brief", generation, key)?;
+    request.snapshot.document = json!({"schema_version":6});
+    request.snapshot.work_index = Some(work_index(generation));
     request.snapshot.activity.task_count = 1;
     if generation >= 5 {
         request
@@ -112,9 +114,19 @@ fn change(generation: u64, value: Value, key: Option<&str>) -> TestResult<Workfl
     Ok(request)
 }
 
+fn work_index(generation: u64) -> Value {
+    let task = "task-1";
+    let ready = (generation < 4).then_some(task);
+    let open = (4..9).contains(&generation).then_some(task);
+    json!({"ready": ready, "open": open, "generation":generation})
+}
+
 fn check_reads(store: &RedbStore, generation: u64) -> TestResult {
     let id = WorkflowId::new("brief")?;
     let task_id = TaskId::new("task-1")?;
+    let snapshot = store.workflow(&id)?.ok_or("missing work index")?;
+    assert_eq!(snapshot.generation, generation);
+    assert_eq!(snapshot.work_index, Some(work_index(generation)));
     assert_eq!(
         store.workflow_task(&id, generation, &task_id)?,
         Some(task(generation))
@@ -123,6 +135,53 @@ fn check_reads(store: &RedbStore, generation: u64) -> TestResult {
     assert_eq!(page.items, vec![(task_id, task(generation))]);
     assert!(page.next.is_none());
     Ok(())
+}
+
+#[test]
+fn missing_over_capacity_and_stale_indexes_cannot_replace_the_accepted_generation() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let store = RedbStore::open_with_config(config(root.path()))?;
+    for missing in [None, Some(Value::Null)] {
+        let mut create = change(1, task(1), Some("create"))?;
+        create.snapshot.work_index = missing;
+        assert!(matches!(
+            store.commit_workflow(create),
+            Err(PersistenceError::InvalidDocument(_))
+        ));
+        assert!(store.workflow_receipt("alice", "create")?.is_none());
+    }
+    store.commit_workflow(change(1, task(1), Some("create"))?)?;
+    let usage = store.workflow_storage_usage()?;
+    let mut stale = change(1, task(1), Some("stale"))?;
+    stale.snapshot.work_index = Some(json!({}));
+    assert!(matches!(
+        store.commit_workflow(stale),
+        Err(PersistenceError::WorkflowGenerationConflict { .. })
+    ));
+    let mut removed = change(2, task(2), Some("clear"))?;
+    removed.snapshot.document = json!({});
+    removed.snapshot.work_index = None;
+    assert!(matches!(
+        store.commit_workflow(removed),
+        Err(PersistenceError::InvalidDocument(_))
+    ));
+    let mut large = change(2, task(2), Some("large"))?;
+    large.snapshot.reserved_bytes = (milkdrift_persistence::MAX_WORKFLOW_DOCUMENT_BYTES as u64)
+        .checked_sub(4096)
+        .ok_or("small document limit")?;
+    large.snapshot.work_index = Some(json!({"oversized": "x".repeat(4096)}));
+    assert!(matches!(
+        store.commit_workflow(large.clone()),
+        Err(PersistenceError::Bounds { .. })
+    ));
+    for key in ["clear", "stale", "large"] {
+        assert!(store.workflow_receipt("alice", key)?.is_none());
+    }
+    assert_eq!(store.workflow_storage_usage()?, usage);
+    check_reads(&store, 1)?;
+    large.snapshot.work_index = Some(work_index(2));
+    store.commit_workflow(large)?;
+    check_reads(&store, 2)
 }
 
 #[test]
