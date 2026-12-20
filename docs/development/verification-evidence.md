@@ -1104,6 +1104,32 @@ with Chromium's. It now formats the expected limits in the browser.
 A separate client timed out in discovery during concurrent package
 tests. All 44 Chromium cases passed on the next fresh fixture.
 
+### Closed corrective roots
+
+Physical 38 keeps each closed corrective root's count outside the active
+work index. On Windows on December 21 a runtime test closed 64 independent
+failures. Reopening one chain selected its stored count. A missing proof
+refused the edit. The control test submitted 17 unsuccessful attempts
+across 16 roots. It checked the failure limit after restart, an atomic
+refusal, stopping, exact replay, changed reuse and withdrawal of access.
+Storage tests covered zero counts, interrupted writes, stale restoration
+and closing a maximum-length root at saturation.
+
+Two schema tests initially treated the current version as a future
+one. After correcting the test ranges, the two affected suites passed
+33 tests. Together with the other focused packages the run covered
+639 passing tests and doctests. The daemon passed 114 tests, excluding
+manual peer longevity. The live CLI check, workspace check, formatting,
+focused Clippy, rustdoc, 30 repository contracts and patch checks passed.
+The default and all-feature API review covered the guarded count read,
+changed roots on commit and the inventory supplied on conversion.
+
+The final debug daemon inspected 16 stopped stores from physical 28
+through 37, including both 8,192-admission exercises. The reports covered
+322 workflows and 1,843 receipts. All source SHA-256 digests and last
+write times matched after inspection. These checks used private scratch
+destinations. No installation was activated.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.
