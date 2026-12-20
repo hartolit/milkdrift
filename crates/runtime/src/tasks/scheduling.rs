@@ -198,7 +198,10 @@ impl TaskRuntime {
                 if workflow.held() || super::duration::remaining(&workflow) == 0 {
                     break;
                 }
-                match self.prepare_dispatch(&workflow, &task, &inputs, now) {
+                // A failed storage read must leave this candidate available.
+                // Only a preparation decision can fail the task below.
+                let budget = self.artifact_budget(&workflow)?;
+                match self.prepare_dispatch(&workflow, &task, &inputs, now, budget) {
                     Ok(dispatch) => {
                         let selected = workflow
                             .tasks
@@ -265,12 +268,43 @@ impl TaskRuntime {
         Ok(std::mem::take(&mut cursor.pending))
     }
 
+    fn artifact_budget(&self, workflow: &WorkflowRecord) -> Result<WorkspaceBudget, RuntimeError> {
+        let mut budget = self
+            .store
+            .workflow_artifact_budget(&workflow.id, workflow.generation)?;
+        // A converted start may predate the first publication. All open
+        // attempts must agree regardless of which one publishes first.
+        for start in workflow
+            .tasks
+            .values()
+            .filter(|task| !task.state.is_settled())
+            .filter_map(|task| task.frozen.as_ref())
+        {
+            let frozen = start.dispatch.task_artifact_budget().ok_or_else(|| {
+                RuntimeError::InvalidHistory("missing task artifact budget".into())
+            })?;
+            if budget.get_or_insert_with(|| frozen.clone()) != frozen {
+                return Err(RuntimeError::InvalidHistory(
+                    "open starts disagree on the artifact workspace budget".into(),
+                ));
+            }
+        }
+        if let Some(budget) = budget {
+            super::dispatch::check_budget(&budget)?;
+            return Ok(budget);
+        }
+        // This is the existing workspace maximum, independent of how many
+        // tasks the owner admits. The store reserves only unsettled outputs.
+        WorkspaceBudget::new(262_144, super::TASK_OUTPUT_BYTES, 8_589_934_592).map_err(invalid)
+    }
+
     fn prepare_dispatch(
         &self,
         workflow: &WorkflowRecord,
         task: &TaskRecord,
         inputs: &BTreeMap<String, TaskInputValue>,
         now: TimestampMillis,
+        budget: WorkspaceBudget,
     ) -> Result<ExecutionDispatch, RuntimeError> {
         validate_resolved(task, inputs)?;
         let revision = super::admission::revision_identity(&serde_json::to_vec(&task.definition)?)?;
@@ -318,7 +352,6 @@ impl TaskRuntime {
         if !entry.is_allowed() || entry.request() != &entry_request {
             return Err(invalid("grant was revoked before task start"));
         }
-        let budget = artifact_budget(workflow.limits.tasks)?;
         let dispatch = ExecutionDispatch::from_snapshot(
             RunId::new(workflow.id.as_str()).map_err(invalid)?,
             revision,
@@ -345,19 +378,6 @@ impl TaskRuntime {
         }
         Ok(dispatch)
     }
-}
-
-pub(super) fn artifact_budget(tasks: u32) -> Result<WorkspaceBudget, RuntimeError> {
-    WorkspaceBudget::new(
-        u64::from(tasks)
-            .checked_mul(64)
-            .ok_or_else(|| invalid("output count overflow"))?,
-        super::TASK_OUTPUT_BYTES,
-        u64::from(tasks)
-            .checked_mul(super::TASK_OUTPUT_BYTES)
-            .ok_or_else(|| invalid("output capacity overflow"))?,
-    )
-    .map_err(invalid)
 }
 
 pub(super) fn validate_resolved(

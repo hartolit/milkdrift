@@ -53,6 +53,33 @@ enum PublicationState {
     Released,
 }
 
+// A writable publication owns both a logical slot and its full size.
+pub(crate) fn pending_usage(
+    write: &redb::WriteTransaction,
+    owner: &milkdrift_workspace::ArtifactOwner,
+    usage: WorkspaceUsage,
+) -> Result<WorkspaceUsage, PersistenceError> {
+    let table = write
+        .open_table(ARTIFACT_RESERVATIONS)
+        .map_err(error::redb)?;
+    let key = owner::domain_key(owner)?;
+    let Some(id) = table.get(key.as_str()).map_err(error::redb)? else {
+        return Ok(usage);
+    };
+    let id = ArtifactPublicationId::new(id.value())
+        .map_err(|_| error::corruption("invalid reserved publication"))?;
+    let record = publication::publication_in_transaction(write, &id)?;
+    if &record.owner != owner
+        || record.expected_usage != usage
+        || !matches!(record.state, PublicationState::Writable)
+    {
+        return Err(error::corruption(
+            "reserved publication differs from its workspace",
+        ));
+    }
+    Ok(record.resulting_usage)
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PublicationRecord {

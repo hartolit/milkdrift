@@ -102,7 +102,7 @@ fn artifact_commit_accepts_an_authoritative_invocation_provenance_fact()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = TempDir::new()?;
     let run = RunId::new("run-invocation-provenance")?;
-    let budget = WorkspaceBudget::new(1, 1024, 1024)?;
+    let budget = WorkspaceBudget::new(64, 1024, 1024)?;
     let invocation = milkdrift_capability::InvocationId::new("invocation-provenance-known")?;
     let mut snapshot = WorkflowSnapshot {
         work_index: None,
@@ -144,7 +144,8 @@ fn artifact_commit_accepts_an_authoritative_invocation_provenance_fact()
         metadata.clone(),
         budget,
         WorkspaceUsage::EMPTY,
-    )?;
+    )?
+    .with_task_output_limit(1024)?;
 
     let store = RedbStore::open(directory.path())?;
     store.commit_workflow(WorkflowCommit {

@@ -4,30 +4,57 @@ use crate::{
     schema::{WORKSPACE_BUDGETS, WORKSPACE_USAGE},
 };
 use milkdrift_persistence::PersistenceError;
-use milkdrift_workspace::WorkspaceUsage;
+use milkdrift_workspace::{ArtifactOwner, WorkspaceBudget, WorkspaceUsage};
 use redb::ReadableTable;
+
+#[cfg(test)]
+mod tests;
+
 pub(crate) fn workspace_domain_in_transaction(
     write: &redb::WriteTransaction,
-    owner: impl Into<milkdrift_workspace::ArtifactOwner>,
-) -> Result<Option<(milkdrift_workspace::WorkspaceBudget, WorkspaceUsage)>, PersistenceError> {
-    let owner = owner.into();
-    let key = crate::artifact::owner::domain_key(&owner)?;
-    let budget: Option<milkdrift_workspace::WorkspaceBudget> = {
-        let table = write.open_table(WORKSPACE_BUDGETS).map_err(error::redb)?;
-        table
-            .get(key.as_str())
-            .map_err(error::redb)?
-            .map(|bytes| json::decode(bytes.value(), "workspace budget"))
-            .transpose()?
-    };
-    let usage = {
-        let table = write.open_table(WORKSPACE_USAGE).map_err(error::redb)?;
-        table
-            .get(key.as_str())
-            .map_err(error::redb)?
-            .map(|bytes| json::decode(bytes.value(), "workspace usage"))
-            .transpose()?
-    };
+    owner: &ArtifactOwner,
+) -> Result<Option<(WorkspaceBudget, WorkspaceUsage)>, PersistenceError> {
+    checked_domain(
+        owner,
+        &write.open_table(WORKSPACE_BUDGETS).map_err(error::redb)?,
+        &write.open_table(WORKSPACE_USAGE).map_err(error::redb)?,
+    )
+}
+
+pub(crate) fn workspace_domain_in_read(
+    read: &redb::ReadTransaction,
+    owner: &ArtifactOwner,
+) -> Result<Option<(WorkspaceBudget, WorkspaceUsage)>, PersistenceError> {
+    checked_domain(
+        owner,
+        &read.open_table(WORKSPACE_BUDGETS).map_err(error::redb)?,
+        &read.open_table(WORKSPACE_USAGE).map_err(error::redb)?,
+    )
+}
+
+pub(crate) fn validated_workspace_domain(
+    read: &redb::ReadTransaction,
+    owner: &ArtifactOwner,
+) -> Result<Option<WorkspaceUsage>, PersistenceError> {
+    Ok(workspace_domain_in_read(read, owner)?.map(|(_, usage)| usage))
+}
+
+fn checked_domain(
+    owner: &ArtifactOwner,
+    budgets: &impl ReadableTable<&'static str, &'static [u8]>,
+    usages: &impl ReadableTable<&'static str, &'static [u8]>,
+) -> Result<Option<(WorkspaceBudget, WorkspaceUsage)>, PersistenceError> {
+    let key = crate::artifact::owner::domain_key(owner)?;
+    let budget: Option<WorkspaceBudget> = budgets
+        .get(key.as_str())
+        .map_err(error::redb)?
+        .map(|bytes| json::decode(bytes.value(), "workspace budget"))
+        .transpose()?;
+    let usage = usages
+        .get(key.as_str())
+        .map_err(error::redb)?
+        .map(|bytes| json::decode(bytes.value(), "workspace usage"))
+        .transpose()?;
     match (budget, usage) {
         (None, None) => Ok(None),
         (Some(budget), Some(usage)) => {
@@ -74,11 +101,6 @@ pub(crate) fn validate_workspace_domain_in_transaction(
             identity: crate::artifact::owner::domain_key(&owner)?,
         });
     }
-    budget.validate_usage(&usage).map_err(|cause| {
-        error::corruption(format!(
-            "workspace usage exceeds its durable budget: {cause}"
-        ))
-    })?;
     Ok(usage)
 }
 
@@ -137,39 +159,4 @@ pub(crate) fn advance_workspace_global_usage_in_transaction(
         PersistenceError::InvalidDocument(format!("workspace usage exceeds budget: {cause}"))
     })?;
     Ok(())
-}
-pub(crate) fn validated_workspace_domain(
-    read: &redb::ReadTransaction,
-    owner: impl Into<milkdrift_workspace::ArtifactOwner>,
-) -> Result<Option<WorkspaceUsage>, PersistenceError> {
-    let owner = owner.into();
-    let key = crate::artifact::owner::domain_key(&owner)?;
-    let budget: Option<milkdrift_workspace::WorkspaceBudget> = {
-        let budgets = read.open_table(WORKSPACE_BUDGETS).map_err(error::redb)?;
-        budgets
-            .get(key.as_str())
-            .map_err(error::redb)?
-            .map(|bytes| json::decode(bytes.value(), "workspace budget"))
-            .transpose()?
-    };
-    let usage = {
-        let usages = read.open_table(WORKSPACE_USAGE).map_err(error::redb)?;
-        usages
-            .get(key.as_str())
-            .map_err(error::redb)?
-            .map(|bytes| json::decode(bytes.value(), "workspace usage"))
-            .transpose()?
-    };
-    match (budget, usage) {
-        (None, None) => Ok(None),
-        (Some(budget), Some(usage)) => {
-            budget.validate_usage(&usage).map_err(|cause| {
-                error::corruption(format!("workspace usage exceeds its budget: {cause}"))
-            })?;
-            Ok(Some(usage))
-        }
-        _ => Err(error::corruption(
-            "workspace budget and usage records are incomplete",
-        )),
-    }
 }

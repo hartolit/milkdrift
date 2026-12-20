@@ -72,6 +72,13 @@ frozen dispatches. A settled entry leaves the workflow's active inventory.
 The proof stays at its original address. Publishing a late artifact still
 requires that proof but can no longer draw on an output reservation.
 
+The first new frozen dispatch initializes its workflow's workspace in
+the same transaction. Earlier workspaces keep their original ceilings.
+Open starts must agree with each other and with any saved budget.
+Admission and publication check both the logical bytes and the number
+of output records still promised, including a pending upload. A partial
+upload uses one slot and reserves its entire declared size.
+
 Physical 32 already has the compact proof list. For historical work
 indexes, the converter compares the earlier projection with the saved
 one before asking runtime to derive current failure and obligation counts.

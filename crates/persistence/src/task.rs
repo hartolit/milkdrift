@@ -438,6 +438,18 @@ pub enum WorkflowDeadline {
 /// Atomic task state/receipt port. Its implementation preserves exact requests, reserves
 /// settlement capacity, and refuses conflicting reuse before considering the supplied state.
 pub trait WorkflowStore: WorkflowReader {
+    /// Read the immutable artifact workspace budget at this generation.
+    /// Returns `None` until the first start or publication initializes
+    /// the workspace. A change to admission limits cannot replace it.
+    ///
+    /// # Errors
+    /// Refuses a stale generation, a broken budget or missing usage.
+    fn workflow_artifact_budget(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+    ) -> Result<Option<milkdrift_workspace::WorkspaceBudget>, PersistenceError>;
+
     /// Read up to 200 referring tasks in identity order, excluding `after`.
     /// An empty page proves exhaustion. Each consumer occurs at most once.
     ///

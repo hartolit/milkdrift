@@ -275,7 +275,11 @@ fence internal steps there. Exclude such operations when step-level intervention
 
 Reserve future output space per unsettled obligation against real pending and committed bytes
 without double charging. Preserve per-invocation output and mandatory settlement headroom.
-No multiplication of lifetime admissions into a live workspace budget. Charge all retained
+Fix a workspace ceiling independently of the workflow task count. The first
+start or upload establishes it. A later policy change must preserve the
+workspace of an earlier publication and every open attempt. Check outstanding
+record counts as well as bytes before promising space to new work.
+Charge all retained
 state including backlog, pin indexes, decision data and compact summaries. Enforce administrative
 maximums checked for overflow. Expose which limit actually bound the decision.
 

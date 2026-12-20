@@ -363,6 +363,16 @@ fn limits() -> MaterializationLimits {
     }
 }
 
+// Keep the full aggregate reservation even when the file under test has
+// a tighter individual ceiling.
+fn task_budget(maximum_file: u64) -> TestResult<WorkspaceBudget> {
+    Ok(WorkspaceBudget::new(
+        64,
+        maximum_file,
+        milkdrift_blueprint::MAX_TASK_OUTPUT_BYTES,
+    )?)
+}
+
 fn seed_invocation(
     store: &RedbStore,
     context: &AdapterExecutionContext,
@@ -426,7 +436,7 @@ fn isolated_inputs_and_outputs_use_the_durable_artifact_protocol() -> TestResult
     let store_owner = tempfile::tempdir()?;
     let execution_owner = tempfile::tempdir()?;
     let store = Arc::new(RedbStore::open(store_owner.path())?);
-    let budget = WorkspaceBudget::new(16, 32, 4096)?;
+    let budget = task_budget(32)?;
     let access = StoreInvocationDataAccess::new(
         store.clone(),
         execution_owner.path(),
@@ -540,7 +550,7 @@ fn output_publication_preserves_aliased_inputs_as_one_exact_causal_parent() -> T
             .collect::<Result<_, _>>()?,
         BTreeMap::new(),
     )?;
-    let context = context(&request, WorkspaceBudget::new(16, 1024, 4096)?)?;
+    let context = context(&request, task_budget(1024)?)?;
     seed_invocation(store.as_ref(), &context, &request)?;
     let access = StoreInvocationDataAccess::new(
         store.clone(),
@@ -754,7 +764,7 @@ fn publication_failure_reports_abort_failure_and_remains_recoverable() -> TestRe
         ArtifactReadAuthority::PublicOnly,
     )?;
     let request = request()?;
-    let context = context(&request, WorkspaceBudget::new(16, 1024, 4096)?)?;
+    let context = context(&request, task_budget(1024)?)?;
     seed_invocation(store.as_ref(), &context, &request)?;
     let bytes = b"retained failed output";
     let expected = expected_process_artifact(
@@ -801,7 +811,7 @@ fn failed_publication_is_aborted_without_a_committed_reference() -> TestResult {
             FaultPoint::BeforeArtifactChunkWrite,
         ))),
     )?);
-    let budget = WorkspaceBudget::new(16, 1024, 4096)?;
+    let budget = task_budget(1024)?;
     let access = StoreInvocationDataAccess::new(
         store.clone(),
         execution_owner.path(),

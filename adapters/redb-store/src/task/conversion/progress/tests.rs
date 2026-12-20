@@ -53,6 +53,8 @@ fn project(db: &Database, pass: &mut Progress, key: &str) -> TestResult<Workflow
         reserved_receipts: 0,
     };
     let write = db.begin_write()?;
+    drop(write.open_table(crate::schema::WORKSPACE_BUDGETS)?);
+    drop(write.open_table(crate::schema::WORKSPACE_USAGE)?);
     let rows = tasks("old")?;
     let expected = task_digest(&rows)?;
     rows::apply(&write, None, &mut snapshot, rows)?;

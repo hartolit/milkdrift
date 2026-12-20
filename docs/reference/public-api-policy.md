@@ -84,6 +84,14 @@ order. Include the affected task row on each entry and settlement. Retain the
 invocation proof after settlement for artifact and managed execution checks.
 Offline projectors still present the full earlier inventories for comparison.
 
+Implement `WorkflowStore::workflow_artifact_budget` at the requested
+generation. Return the immutable workflow workspace ceiling after the
+first start or publication has established it. Check the matching usage
+in the same read. A missing half of the pair must fail the lookup.
+For a new workflow publication produced by an invocation, call
+`BeginArtifactPublication::with_task_output_limit` with that invocation's
+ceiling before beginning the upload. A retry retains the original request.
+
 Implement both guarded `WorkflowStore` reads introduced in physical 31.
 `workflow_dependents` returns the tasks referring to a `WorkflowDependency`.
 A supplied name still has consumers when its value is absent. A frozen start

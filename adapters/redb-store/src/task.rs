@@ -36,11 +36,13 @@ mod proofs;
 mod references;
 mod rows;
 mod settlements;
+mod workspace;
 pub(crate) use capacity::validate_output_usage;
 pub(crate) use capacity::{begin_artifact, commit_artifact, release_artifact};
 pub(crate) use inputs::{import_inputs, read_inputs, validate_input_count, validate_input_row};
 pub(crate) use proofs::managed_in_read;
 pub(crate) use rows::validate_fact_owner;
+pub(crate) use workspace::publish as check_published_usage;
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -169,6 +171,16 @@ impl WorkflowReader for TaskRead {
 }
 
 impl WorkflowStore for RedbStore {
+    fn workflow_artifact_budget(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+    ) -> Result<Option<milkdrift_workspace::WorkspaceBudget>, PersistenceError> {
+        let read = self.database().begin_read().map_err(error::redb)?;
+        rows::guard(&read, workflow, generation)?;
+        workspace::budget(&read, workflow)
+    }
+
     fn workflow_dependents(
         &self,
         workflow: &WorkflowId,
@@ -460,6 +472,12 @@ impl WorkflowStore for RedbStore {
             references::apply(&write, old.as_ref(), &commit.snapshot, &commit.task_rows)?;
         let proof_changes =
             proofs::commit(&write, old.as_ref(), &commit.snapshot, &commit.task_rows)?;
+        if old.as_ref().is_some_and(|prior| {
+            prior.unentered_output_bytes < commit.snapshot.unentered_output_bytes
+        }) {
+            workspace::admit(&write, &commit.snapshot)?;
+        }
+        workspace::reserve(&write, &commit.snapshot, &commit.task_rows)?;
         let slots = rows::commit(
             &write,
             old.as_ref(),

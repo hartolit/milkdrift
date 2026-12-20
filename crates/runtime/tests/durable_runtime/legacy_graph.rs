@@ -118,7 +118,7 @@ fn returned_starts_keep_their_own_captures_selection_and_per_start_limits() -> T
         )?,
         Vec::new(),
     );
-    refuses(&store, &id, &bad, "dispatch differs")?;
+    refuses(&store, &id, &bad, "inconsistent task artifact budget")?;
 
     let mut bad = task.clone();
     let start = bad.frozen.as_mut().ok_or("start absent")?;

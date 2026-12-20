@@ -57,6 +57,13 @@ selections from these rows. During an offline upgrade it also checks closed
 entries against the earlier owner's complete list. Storage keeps separate
 proofs for those invocations after the upgrade.
 
+The first new start fixes the workflow's artifact workspace if a prior
+start or upload has not already done so. New workspaces allow at most
+262,144 records and 8 GiB. Each unsettled task reserves at most 64
+outputs totaling 2 MiB. The grant and store can have tighter ceilings.
+Starts preserve earlier, smaller workspaces across a change to the task
+limit. Contradictory open starts prevent selecting another task.
+
 When a command only adds work, runtime checks new aliases and allocated identities
 against earlier tasks, including withdrawn ones. The graph check reads direct
 producers and the proposing model task, if any. New identities cannot already

@@ -72,6 +72,9 @@ A required flag does not protect a queued task against authorized removal, inclu
 Keep consequential acceptance decisions under manual review.
 
 Workflows have finite lifetime admissions. Each unfinished task reserves output space.
+Changing a task limit leaves the saved workspace ceiling in place. Earlier,
+smaller workspaces can still run out of bytes or output slots. Raising the
+task count alone cannot provide more space.
 An entered producer draws only on its own allowance. Settled outputs count toward retained
 storage and pending writes keep their charge until they commit or abort. Workflow lists
 and worker selection use compact headers. Opening one task fetches that row and the

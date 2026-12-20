@@ -221,6 +221,9 @@ impl BeginArtifactPublication {
     }
 
     /// Bind this task producer's cumulative output ceiling before any output is written.
+    /// A new workflow publication from an invocation requires that ceiling even
+    /// after settlement. Replay keeps the original request, including an older
+    /// request that omitted the ceiling.
     ///
     /// # Errors
     /// Refuses zero ceilings and publications without exact workflow/invocation provenance.

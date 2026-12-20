@@ -216,6 +216,12 @@ impl ArtifactStore for RedbStore {
             request.task_output_limit(),
             self.workflow_limits.history_bytes,
         )?;
+        crate::task::check_published_usage(
+            &write,
+            request.owner(),
+            request.budget(),
+            request.resulting_usage(),
+        )?;
         require_clock_in_transaction(&write, created_at)?;
         let created_at_millis = created_at.get();
         let record = PublicationRecord::from_request(request, created_at_millis);
@@ -940,4 +946,72 @@ pub(crate) fn validated_artifact_digest_in_transaction(
         ));
     }
     Ok(true)
+}
+
+#[test]
+fn older_invocation_publication_resumes_without_repricing_its_pending_bytes()
+-> Result<(), Box<dyn std::error::Error>> {
+    use milkdrift_persistence::WorkflowStore;
+    use milkdrift_workspace::{
+        ArtifactProvenance, ArtifactRetention, ArtifactSensitivity, CausalId, CausalReference,
+        MediaType, WorkspaceBudget, WorkspaceUsage,
+    };
+
+    let root = tempfile::tempdir()?;
+    let store = RedbStore::open(root.path())?;
+    let request = |producer| -> Result<_, Box<dyn std::error::Error>> {
+        Ok(BeginArtifactPublication::new(
+            ArtifactPublicationId::new("earlier-publication")?,
+            RunId::new("workflow")?,
+            ArtifactMetadata::new(
+                ArtifactReference::new(
+                    ArtifactId::new("result")?,
+                    ContentDigest::for_bytes(b"draft"),
+                    MediaType::new("text/plain")?,
+                    5,
+                ),
+                ArtifactSensitivity::Public,
+                ArtifactRetention::WhileReferenced,
+                ArtifactProvenance::new(producer, Vec::new())?,
+            )?,
+            WorkspaceBudget::new(1, 5, 5)?,
+            WorkspaceUsage::EMPTY,
+        )?)
+    };
+    // The old writer could begin before entry. Its indexes and pending
+    // charge match an external publication with the same identity and bytes.
+    let external = request(CausalReference::External {
+        source: CausalId::new("author")?,
+    })?;
+    store.begin_publication(&external)?;
+    store.write_chunk(external.publication(), 0, b"dr")?;
+    let prior = request(CausalReference::Invocation {
+        invocation: milkdrift_capability::InvocationId::new("attempt")?,
+    })?;
+    let write = store.database().begin_write()?;
+    let mut record = publication_in_transaction(&write, prior.publication())?;
+    record.metadata = prior.metadata().clone();
+    let bytes = json::encode(&record, "artifact publication")?;
+    write
+        .open_table(ARTIFACT_PUBLICATIONS)?
+        .insert(prior.publication().as_str(), bytes.as_slice())?;
+    write.commit()?;
+    drop(store);
+
+    let store = RedbStore::open(root.path())?;
+    let before = store.workflow_storage_usage()?;
+    assert_eq!(before.pending_artifact_bytes, 5);
+    assert_eq!(store.begin_publication(&prior)?.next_offset(), Some(2));
+    let changed = prior.clone().with_task_output_limit(5)?;
+    assert!(matches!(
+        store.begin_publication(&changed),
+        Err(PersistenceError::ImmutableConflict {
+            entity: "artifact_publication",
+            ..
+        })
+    ));
+    assert_eq!(store.workflow_storage_usage()?, before);
+    store.abort_publication(prior.publication())?;
+    assert_eq!(store.workflow_storage_usage()?.pending_artifact_bytes, 0);
+    Ok(())
 }

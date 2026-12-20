@@ -360,11 +360,23 @@ fn artifact_commit_rejects_missing_authoritative_provenance_targets()
             MediaType::new("application/octet-stream")?,
             bytes.len() as u64,
         );
+        // A task producer must already have entered at begin. A reference
+        // to an invocation as an input is still checked at commit.
+        let provenance = if matches!(causal, CausalReference::Invocation { .. }) {
+            ArtifactProvenance::new(
+                CausalReference::External {
+                    source: CausalId::new("imported-report")?,
+                },
+                vec![causal],
+            )?
+        } else {
+            ArtifactProvenance::new(causal, Vec::new())?
+        };
         let metadata = ArtifactMetadata::new(
             reference.clone(),
             ArtifactSensitivity::Public,
             ArtifactRetention::WhileReferenced,
-            ArtifactProvenance::new(causal, Vec::new())?,
+            provenance,
         )?;
         let request = BeginArtifactPublication::new(
             ArtifactPublicationId::new(format!("publication-provenance-target-{ordinal}"))?,

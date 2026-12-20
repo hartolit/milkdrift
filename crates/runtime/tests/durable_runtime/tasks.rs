@@ -65,6 +65,9 @@ mod correction;
 #[path = "invocation_proofs.rs"]
 mod invocation_proofs;
 
+#[path = "output_budget.rs"]
+mod output_budget;
+
 #[path = "historical_outputs.rs"]
 mod historical_outputs;
 
@@ -196,13 +199,7 @@ fn task_store(root: &std::path::Path, clock: &Arc<ManualClock>) -> TestResult<Ar
     )?))
 }
 
-fn start_runtime(
-    store: Arc<RedbStore>,
-    reader: Arc<dyn WorkflowStore>,
-    authority: Arc<dyn AuthorityEvaluator>,
-    clock: Arc<ManualClock>,
-    maximum: u32,
-) -> TestResult<StoredTaskRuntime> {
+fn process_executor() -> TestResult<DeterministicExecutor> {
     let mut fixture: serde_json::Value = serde_json::from_slice(include_bytes!(
         "../../../capability/tests/fixtures/descriptor-v1.json"
     ))?;
@@ -212,7 +209,17 @@ fn start_runtime(
         .ok_or("fixture descriptor absent")?
         .insert("category".into(), serde_json::json!({"type":"process"}));
     let descriptor = CapabilityDescriptorDocument::from_json(&serde_json::to_vec(&fixture)?)?;
-    let executor = Arc::new(DeterministicExecutor::new(descriptor.body().clone()));
+    Ok(DeterministicExecutor::new(descriptor.body().clone()))
+}
+
+fn start_runtime(
+    store: Arc<RedbStore>,
+    reader: Arc<dyn WorkflowStore>,
+    authority: Arc<dyn AuthorityEvaluator>,
+    clock: Arc<ManualClock>,
+    maximum: u32,
+) -> TestResult<StoredTaskRuntime> {
+    let executor = Arc::new(process_executor()?);
     let runtime = Arc::new(
         TaskRuntime::new(
             reader,

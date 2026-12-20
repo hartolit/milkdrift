@@ -436,6 +436,7 @@ fn check_inventory(
     let prefix = prefix(&snapshot.workflow);
     let mut count = 0;
     let mut total = 0;
+    let mut budget = super::workspace::budget(read, &snapshot.workflow)?;
     for entry in table.range(prefix.as_str()..).map_err(error::redb)? {
         let (key, bytes) = entry.map_err(error::redb)?;
         let Some(id) = key.value().strip_prefix(&prefix) else {
@@ -448,6 +449,7 @@ fn check_inventory(
             return Err(error::corruption("unexpected task row"));
         }
         saved.restore(read, legacy)?;
+        super::workspace::observe(&mut budget, &saved.document)?;
     }
     if count != u64::from(snapshot.activity.task_count) || total != snapshot.task_bytes {
         return Err(error::corruption("workflow task row inventory mismatch"));

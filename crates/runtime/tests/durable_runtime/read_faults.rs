@@ -11,6 +11,7 @@ use milkdrift_persistence::{
 };
 use milkdrift_redb_store::RedbStore;
 use milkdrift_runtime::ManualClock;
+use milkdrift_workspace::WorkspaceBudget;
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
@@ -44,6 +45,7 @@ pub(super) struct ReadFaults {
     decision_reads: Mutex<Vec<Vec<TaskId>>>,
     dependents: Mutex<Option<Vec<TaskId>>>,
     settlement_page: Mutex<Option<Vec<WorkflowSettlement>>>,
+    artifact_budget: Mutex<Option<WorkspaceBudget>>,
     reads: Mutex<BTreeMap<TaskId, usize>>,
     input_reads: AtomicUsize,
     after_page: Option<PageWriter>,
@@ -59,6 +61,7 @@ impl ReadFaults {
             decision_reads: Mutex::default(),
             dependents: Mutex::default(),
             settlement_page: Mutex::default(),
+            artifact_budget: Mutex::default(),
             reads: Mutex::default(),
             input_reads: AtomicUsize::default(),
             after_page: None,
@@ -93,6 +96,14 @@ impl ReadFaults {
             .settlement_page
             .lock()
             .map_err(|_| "settlement fault poisoned")? = Some(rows);
+        Ok(())
+    }
+
+    pub(super) fn next_artifact_budget(&self, budget: WorkspaceBudget) -> TestResult {
+        *self
+            .artifact_budget
+            .lock()
+            .map_err(|_| "budget fault poisoned")? = Some(budget);
         Ok(())
     }
 
@@ -226,6 +237,19 @@ impl WorkflowReader for ReadFaults {
 }
 
 impl WorkflowStore for ReadFaults {
+    fn workflow_artifact_budget(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+    ) -> Result<Option<WorkspaceBudget>, PersistenceError> {
+        let saved = self.store.workflow_artifact_budget(workflow, generation)?;
+        let mut replacement = self
+            .artifact_budget
+            .lock()
+            .map_err(|_| PersistenceError::Corruption("budget fault poisoned".into()))?;
+        Ok(replacement.take().or(saved))
+    }
+
     fn workflow_dependents(
         &self,
         workflow: &WorkflowId,

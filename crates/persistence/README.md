@@ -39,6 +39,12 @@ or an artifact. `workflow_deadlines` orders leases and settlements separately.
 Both require the observed generation. Retain the last time and identity together
 when continuing a time query, because several tasks can settle at once.
 
+Use `workflow_artifact_budget` to check the immutable workspace at the
+workflow generation selected for a start. Initialize that workspace with
+the start if necessary. Later policies can change the number of tasks
+without changing the workspace. Invocation outputs require their own
+ceiling even after settlement.
+
 Each accepted task reserves its remaining document and index growth, output allowance and mandatory stop
 receipt. A server-issued stop identity can consume its reserved slot once. Other submissions cannot
 spend that slot, and arbitrary keys do not create additional emergency capacity. History and accepted

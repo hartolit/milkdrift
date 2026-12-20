@@ -134,18 +134,19 @@ fn task_output_requires_durable_entry_proof_in_the_same_workflow()
                 Vec::new(),
             )?,
         )?,
-        WorkspaceBudget::new(1, 64, 64)?,
+        WorkspaceBudget::new(64, 64, 64)?,
         WorkspaceUsage::EMPTY,
     )?;
-    store.begin_publication(&request)?;
-    store.write_chunk(request.publication(), 0, bytes)?;
+    let bounded = request.clone().with_task_output_limit(64)?;
+    let before = store.workflow_storage_usage()?;
     assert!(matches!(
-        store.commit_publication(request.publication()),
+        store.begin_publication(&bounded),
         Err(PersistenceError::NotFound {
             entity: "task_artifact_provenance_invocation",
             ..
         })
     ));
+    assert_eq!(store.workflow_storage_usage()?, before);
     assert!(!store.is_committed(&reference)?);
     let mut entry = commit("workflow-provenance", 2, None)?;
     entry.snapshot.activity.task_count = 1;
@@ -154,7 +155,27 @@ fn task_output_requires_durable_entry_proof_in_the_same_workflow()
     let row = dispatch::row(&entry.snapshot.workflow, &task, &invocation, 1, true, None);
     entry.task_rows.insert(task, row);
     store.commit_workflow(entry)?;
-    store.commit_publication(request.publication())?;
+    let before = store.workflow_storage_usage()?;
+    assert!(matches!(
+        store.begin_publication(&request),
+        Err(PersistenceError::Bounds {
+            location: "task_storage",
+            ..
+        })
+    ));
+    assert_eq!(store.workflow_storage_usage()?, before);
+    assert_eq!(
+        store.artifact_usage(request.owner())?,
+        WorkspaceUsage::EMPTY
+    );
+    store.begin_publication(&bounded)?;
+    store.write_chunk(bounded.publication(), 0, bytes)?;
+    store.commit_publication(bounded.publication())?;
+    let charged = store.workflow_storage_usage()?;
+    assert_eq!(
+        charged.artifact_reserved_bytes,
+        before.artifact_reserved_bytes - reference.size_bytes()
+    );
     assert!(store.is_committed(&reference)?);
     let mut duplicate = commit("workflow-provenance", 3, None)?;
     duplicate.snapshot.activity.task_count = 1;
@@ -168,6 +189,18 @@ fn task_output_requires_durable_entry_proof_in_the_same_workflow()
     drop(store);
     let reopened = RedbStore::open_with_config(config(root.path()))?;
     assert!(reopened.is_committed(&reference)?);
+    assert!(matches!(
+        reopened.begin_publication(&request),
+        Err(PersistenceError::ImmutableConflict {
+            entity: "artifact_publication",
+            ..
+        })
+    ));
+    assert_eq!(
+        reopened.begin_publication(&bounded)?.committed_metadata(),
+        Some(bounded.metadata())
+    );
+    assert_eq!(reopened.workflow_storage_usage()?, charged);
     assert_eq!(
         reopened
             .workflow(&WorkflowId::new("workflow-provenance")?)?
@@ -176,6 +209,52 @@ fn task_output_requires_durable_entry_proof_in_the_same_workflow()
             .len(),
         1
     );
+    Ok(())
+}
+
+#[test]
+fn a_late_first_publication_cannot_raise_or_omit_the_task_ceiling()
+-> Result<(), Box<dyn std::error::Error>> {
+    use milkdrift_blueprint::MAX_TASK_OUTPUT_BYTES;
+    use milkdrift_persistence::ArtifactStore;
+
+    let root = tempfile::tempdir()?;
+    let store = RedbStore::open_with_config(config(root.path()))?;
+    let mut work = commit("late-first", 1, None)?;
+    producer(&mut work, "closed", MAX_TASK_OUTPUT_BYTES)?;
+    store.commit_workflow(work.clone())?;
+    settle(&mut work, "closed")?;
+    store.commit_workflow(work)?;
+    let before = store.workflow_storage_usage()?;
+    assert_eq!(before.artifact_reserved_bytes, 0);
+    let bytes = b"late result";
+    let request = output_request(
+        &store,
+        "late-report",
+        "late-first",
+        bytes,
+        Some("closed"),
+        None,
+    )?;
+    let excessive = request
+        .clone()
+        .with_task_output_limit(MAX_TASK_OUTPUT_BYTES + 1)?;
+    for invalid in [&request, &excessive] {
+        assert!(matches!(
+            store.begin_publication(invalid),
+            Err(PersistenceError::Bounds {
+                location: "task_storage",
+                ..
+            })
+        ));
+        assert_eq!(store.workflow_storage_usage()?, before);
+    }
+    let valid = request.with_task_output_limit(MAX_TASK_OUTPUT_BYTES)?;
+    store.begin_publication(&valid)?;
+    store.write_chunk(valid.publication(), 0, bytes)?;
+    store.commit_publication(valid.publication())?;
+    assert!(store.is_committed(valid.metadata().reference())?);
+    assert_eq!(store.workflow_storage_usage()?.artifact_reserved_bytes, 0);
     Ok(())
 }
 
@@ -432,7 +511,8 @@ fn output_request(
         milkdrift_persistence::ArtifactPublicationId::new(format!("publication-{identity}"))?,
         run.clone(),
         metadata,
-        WorkspaceBudget::new(64, 60_000, 60_000)?,
+        // Two producers can each publish up to 64 records.
+        WorkspaceBudget::new(128, 60_000, 60_000)?,
         store.artifact_usage(&ArtifactOwner::from(&run))?,
     )?;
     Ok(match output_limit {

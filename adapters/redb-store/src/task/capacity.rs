@@ -47,9 +47,24 @@ fn reserve_task_output(
     metadata: &ArtifactMetadata,
     limit: Option<u64>,
 ) -> Result<u64, PersistenceError> {
+    // Only new publications reserve space here. A replay must keep the
+    // original request, including an older writer's absent limit.
     let Some(limit) = limit else {
+        if owner.run().is_some()
+            && matches!(
+                metadata.provenance().producer(),
+                CausalReference::Invocation { .. }
+            )
+        {
+            return Err(bounds("task output requires its invocation ceiling"));
+        }
         return Ok(0);
     };
+    // A settled invocation can publish its first output after its open
+    // credit has gone away. The task-wide ceiling still applies.
+    if limit > milkdrift_blueprint::MAX_TASK_OUTPUT_BYTES {
+        return Err(bounds("task output ceiling exceeds the per-task maximum"));
+    }
     let (key, credit) = output_owner(write, owner, metadata, limit)?;
     let mut table = write
         .open_table(crate::schema::TASK_OUTPUT_USAGE)
@@ -126,7 +141,15 @@ pub(super) fn remaining_output_in(
     usage: &impl ReadableTable<&'static str, &'static [u8]>,
     snapshot: &WorkflowSnapshot,
 ) -> Result<u64, PersistenceError> {
+    Ok(remaining_in(usage, snapshot)?.0)
+}
+
+pub(super) fn remaining_in(
+    usage: &impl ReadableTable<&'static str, &'static [u8]>,
+    snapshot: &WorkflowSnapshot,
+) -> Result<(u64, u64), PersistenceError> {
     let mut remaining = snapshot.unentered_output_bytes;
+    let mut entered_slots = 0;
     for (invocation, limit) in &snapshot.open_outputs {
         if *limit == 0 || !snapshot.entered_invocations.contains(invocation) {
             return Err(bounds(
@@ -142,13 +165,17 @@ pub(super) fn remaining_output_in(
                         "task output contradicts its frozen allowance",
                     ));
                 }
+                entered_slots = add(entered_slots, replace(64, item.count, 0)?)?;
                 item.bytes
             }
-            None => 0,
+            None => {
+                entered_slots = add(entered_slots, 64)?;
+                0
+            }
         };
         remaining = add(remaining, replace(*limit, used, 0)?)?;
     }
-    Ok(remaining)
+    Ok((remaining, entered_slots))
 }
 
 pub(super) fn require_history_capacity(

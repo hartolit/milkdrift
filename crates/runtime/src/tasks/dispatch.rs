@@ -26,6 +26,26 @@ pub(super) fn check_basis(record: &WorkflowRecord) -> Result<(), RuntimeError> {
     Ok(())
 }
 
+// Earlier dispatches and initialized workspaces can retain a smaller
+// immutable ceiling. Validate their exact shape without using current policy.
+pub(super) fn check_budget(
+    budget: &milkdrift_workspace::WorkspaceBudget,
+) -> Result<(), RuntimeError> {
+    let count = budget.max_artifacts();
+    let total = budget.max_total_artifact_bytes();
+    if !(64..=262_144).contains(&count)
+        || !count.is_multiple_of(64)
+        || !total.is_multiple_of(super::TASK_OUTPUT_BYTES)
+        || count.checked_div(64) != total.checked_div(super::TASK_OUTPUT_BYTES)
+        || budget
+            != &milkdrift_workspace::WorkspaceBudget::new(count, super::TASK_OUTPUT_BYTES, total)
+                .map_err(history)?
+    {
+        return Err(history("inconsistent task artifact budget"));
+    }
+    Ok(())
+}
+
 pub(super) fn check(
     record: &WorkflowRecord,
     task: &TaskRecord,
@@ -45,19 +65,12 @@ pub(super) fn check(
     let dispatch = &start.dispatch;
     let selection = dispatch.resolution();
     let requirement = &task.definition.capability;
-    // Both ceilings were frozen at start. The owner can change limits later.
-    // Check whether the saved pair could come from a legal task allowance.
-    let budget = dispatch
-        .task_artifact_budget()
-        .ok_or_else(|| history("missing task artifact budget"))?;
-    let tasks = budget
-        .max_total_artifact_bytes()
-        .checked_div(crate::tasks::TASK_OUTPUT_BYTES)
-        .and_then(|limit| u32::try_from(limit).ok())
-        .ok_or_else(|| history("invalid task artifact budget"))?;
+    check_budget(
+        dispatch
+            .task_artifact_budget()
+            .ok_or_else(|| history("missing task artifact budget"))?,
+    )?;
     WorkflowLimits {
-        tasks,
-        concurrent_tasks: 1,
         tool_calls_per_task: dispatch.maximum_tool_calls(),
         ..WorkflowLimits::default()
     }
@@ -66,7 +79,6 @@ pub(super) fn check(
     if !dispatch.is_task()
         || dispatch.run().as_str() != record.id.as_str()
         || dispatch.node().as_str() != task.id.as_str()
-        || budget != &scheduling::artifact_budget(tasks).map_err(history)?
         || dispatch.native_path_claims() != task.definition.paths
         || dispatch.task_tools() != task.definition.tools
         || dispatch.revision()

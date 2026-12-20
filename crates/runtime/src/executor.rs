@@ -464,7 +464,7 @@ impl ExecutionDispatch {
         self.task_inputs
     }
 
-    /// Frozen artifact ceiling reserved before the task was admitted.
+    /// Frozen aggregate workspace ceiling. Only outstanding tasks reserve output space.
     #[must_use]
     pub const fn task_artifact_budget(&self) -> Option<&milkdrift_workspace::WorkspaceBudget> {
         self.task_artifact_budget.as_ref()
