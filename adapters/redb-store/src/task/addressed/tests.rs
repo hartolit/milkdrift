@@ -1,3 +1,4 @@
+mod pending;
 mod resume;
 
 use super::*;
@@ -145,7 +146,7 @@ pub(super) fn previous_format(db: &Database, format: u64) -> TestResult {
     for row in read.open_table(TASK_WORKFLOWS)?.iter()? {
         let (key, original) = row?;
         let mut snapshot: WorkflowSnapshot = json::decode(original.value(), "task workflow")?;
-        if format == 31 {
+        if format >= 31 {
             continue;
         }
         let references = super::super::references::check(&read, &snapshot)?;

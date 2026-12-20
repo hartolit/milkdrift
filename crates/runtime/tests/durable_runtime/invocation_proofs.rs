@@ -126,10 +126,12 @@ fn historical_envelopes_must_prove_even_a_completed_invocation() -> TestResult {
     assert!(saved.entered_invocations.is_empty());
     assert!(WorkflowRecord::project_work_index(store.as_ref(), saved.clone()).is_err());
     saved.entered_invocations.push(invocation.clone());
+    let current = saved.work_index.take();
     assert_eq!(
         WorkflowRecord::project_work_index(store.as_ref(), saved.clone())?,
-        saved.work_index
+        current
     );
+    saved.work_index = current;
     assert!(WorkflowRecord::from_snapshot(store.as_ref(), saved.clone()).is_err());
     assert!(WorkflowRecord::verify_import(store.as_ref(), saved.clone()).is_err());
 

@@ -1,9 +1,10 @@
 //! Scheduling reads the live identities and their unsatisfied predicates. Execution
 //! still checks each selected row and its producers before freezing a start.
-//! New tasks can extend an accepted graph using their direct producers.
-//! Edits of existing definitions and corrective lineages rebuild the index.
+//! Edits can rebuild affected readiness and corrective accounts while retaining
+//! obligations outside their guarded selection.
 #![deny(clippy::arithmetic_side_effects)]
 
+mod historical;
 mod obligations;
 
 use super::{
@@ -17,8 +18,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(super) use historical::derive_historical;
 use obligations::Settled;
-pub(super) use obligations::{outstanding_failures, workflow_state};
+pub(super) use obligations::{outstanding_failures, prepare_edit, workflow_state};
 
 /// Every save from a single selection is relative to the same original
 /// generation. A tick may commit several starts, including an intervening
@@ -26,6 +28,9 @@ pub(super) use obligations::{outstanding_failures, workflow_state};
 #[derive(Clone, Debug)]
 pub(super) struct Baseline {
     index: WorkIndex,
+    // Selected rows whose original lineage and settlement are still in the
+    // index. An edit takes affected rows out before processing the batch.
+    covered: BTreeSet<TaskId>,
     omitted: u32,
     reserved: u64,
 }
@@ -35,8 +40,7 @@ impl Baseline {
         self.index.pending.contains(id)
     }
 
-    // The first input edit loads only open attempts for the policy check.
-    // Every queued definition remains in the baseline for this one commit.
+    // A replacement may change readiness even for tasks outside this edit.
     pub(super) fn rebind_inputs(&mut self, inputs: &BTreeMap<String, TaskInputValue>) {
         self.index.rebind_inputs(inputs);
     }
@@ -94,8 +98,9 @@ impl WorkIndex {
         let value = snapshot.work_index.as_ref().ok_or_else(inconsistent)?;
         let (index, digest): (Self, String) =
             Deserialize::deserialize(value).map_err(|_| inconsistent())?;
+        index.settled.check_counts()?;
         if !(1..=snapshot.generation).contains(&decision)
-            || digest != index.digest(&snapshot.workflow, decision)?
+            || digest != index_digest(&index, &snapshot.workflow, decision)?
             || u32::try_from(index.live.len())
                 .ok()
                 .and_then(|count| count.checked_add(index.settled.count))
@@ -105,16 +110,6 @@ impl WorkIndex {
             return Err(inconsistent());
         }
         Ok(index)
-    }
-
-    // Detect a stale or damaged index before trusting even the absence of a
-    // candidate. Binding to the decision also covers same-size queue edits.
-    fn digest(&self, id: &WorkflowId, decision: u64) -> Result<String, RuntimeError> {
-        Ok(blake3::hash(&serde_json::to_vec(&(id, decision, self))?).to_string())
-    }
-
-    fn encode(&self, id: &WorkflowId, decision: u64) -> Result<Value, RuntimeError> {
-        Ok(serde_json::to_value((self, self.digest(id, decision)?))?)
     }
 
     pub(super) fn open(&self) -> impl Iterator<Item = &TaskId> {
@@ -204,11 +199,12 @@ impl WorkIndex {
         }
         record.tasks.baseline = Some(Box::new(Baseline {
             index: self,
+            covered: record.tasks.keys().cloned().collect(),
             omitted,
             reserved,
         }));
-        // Only unfrozen queued work may be absent. All open invocation
-        // proofs must follow directly from the selected rows.
+        // Of the live tasks, only unfrozen queued work may be absent. All
+        // open invocation proofs must follow directly from the selected rows.
         let checked = project(record, ProofScope::Open)?;
         if checked.work_index != snapshot.work_index
             || checked.activity != snapshot.activity
@@ -224,6 +220,23 @@ impl WorkIndex {
         }
         Ok(())
     }
+}
+
+// Detect a stale or damaged index before trusting even the absence of a
+// candidate. Binding to the decision also covers same-size queue edits.
+fn index_digest(
+    index: &impl Serialize,
+    id: &WorkflowId,
+    decision: u64,
+) -> Result<String, RuntimeError> {
+    Ok(blake3::hash(&serde_json::to_vec(&(id, decision, index))?).to_string())
+}
+
+fn encode(index: &impl Serialize, id: &WorkflowId, decision: u64) -> Result<Value, RuntimeError> {
+    Ok(serde_json::to_value((
+        index,
+        index_digest(index, id, decision)?,
+    ))?)
 }
 
 fn reason_hash(reason: &str) -> String {
@@ -261,9 +274,17 @@ fn stage(
         Readiness::inspect(&record.tasks, &record.inputs, task)
             .map_err(RuntimeError::InvalidHistory)?
     } else {
-        let Stage::Queued { readiness, .. } = &prior.ok_or_else(inconsistent)?.stage else {
+        let Stage::Queued {
+            readiness, version, ..
+        } = &prior.ok_or_else(inconsistent)?.stage
+        else {
             return Err(inconsistent());
         };
+        // A revision or redirect can introduce predicates absent from the
+        // old readiness. It needs all direct producers before it can commit.
+        if *version != task.version {
+            return Err(inconsistent());
+        }
         let mut readiness = readiness.clone();
         readiness.observe(&record.tasks);
         readiness
@@ -278,6 +299,10 @@ fn stage(
 }
 
 pub(super) fn derive(record: &WorkflowRecord) -> Result<Value, RuntimeError> {
+    encode(&build(record)?, &record.id, record.decision_generation)
+}
+
+fn build(record: &WorkflowRecord) -> Result<WorkIndex, RuntimeError> {
     let baseline = record.tasks.baseline.as_deref();
     let mut live = BTreeMap::new();
     if let Some(prior) = baseline {
@@ -297,10 +322,8 @@ pub(super) fn derive(record: &WorkflowRecord) -> Result<Value, RuntimeError> {
             continue;
         }
         let prior = baseline.and_then(|baseline| baseline.index.live.get(id));
-        let root = if let Some(prior) = prior {
-            prior.root.clone()
-        } else if task.definition.corrective_of.is_some() {
-            Some(policy::lineage_root(record, id)?)
+        let root = if task.definition.corrective_of.is_some() {
+            Some(obligations::root(record, id)?)
         } else {
             None
         };
@@ -320,12 +343,11 @@ pub(super) fn derive(record: &WorkflowRecord) -> Result<Value, RuntimeError> {
     {
         return Err(inconsistent());
     }
-    WorkIndex {
+    Ok(WorkIndex {
         live,
         settled,
         pending: record.assessment_candidates().cloned().collect(),
-    }
-    .encode(&record.id, record.decision_generation)
+    })
 }
 
 pub(super) fn rebind(
@@ -336,7 +358,7 @@ pub(super) fn rebind(
 ) -> Result<(), RuntimeError> {
     let mut index = WorkIndex::at_decision(snapshot, previous_decision)?;
     index.rebind_inputs(inputs);
-    snapshot.work_index = Some(index.encode(&snapshot.workflow, next_decision)?);
+    snapshot.work_index = Some(encode(&index, &snapshot.workflow, next_decision)?);
     Ok(())
 }
 

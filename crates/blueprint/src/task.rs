@@ -675,7 +675,7 @@ pub fn validate_task_set<'a>(
     limits: &WorkflowLimits,
     published_output: impl Fn(&TaskId, &str) -> Option<&'a milkdrift_capability::ArtifactReference>,
 ) -> Result<(), TaskDefinitionError> {
-    validate_graph(tasks, limits, |_| None, published_output)
+    validate_graph(tasks, limits, |_| None, published_output, &BTreeSet::new())
 }
 
 /// Checks new tasks whose dependencies may include previously accepted producers.
@@ -696,13 +696,45 @@ pub fn validate_task_additions<'a>(
     existing: impl Fn(&TaskId) -> Option<&'a TaskDefinition>,
     published_output: impl Fn(&TaskId, &str) -> Option<&'a milkdrift_capability::ArtifactReference>,
 ) -> Result<(), TaskDefinitionError> {
-    validate_graph(tasks, limits, existing, |id, output| {
-        if tasks.contains_key(id) {
-            None
-        } else {
-            published_output(id, output)
-        }
-    })
+    validate_graph(
+        tasks,
+        limits,
+        existing,
+        |id, output| {
+            if tasks.contains_key(id) {
+                None
+            } else {
+                published_output(id, output)
+            }
+        },
+        &BTreeSet::new(),
+    )
+}
+
+/// Checks an edit against its affected dependency graph at one guarded generation.
+///
+/// The runtime supplies changed definitions, their affected consumers and their
+/// predecessors. A retained terminal producer in `boundary` must be unchanged and
+/// unable to reach any changed definition through its earlier dependencies
+/// or correction links. The caller proves this with the reverse index before
+/// omitting those predecessors. Its declarations and publications still
+/// constrain every new consumer.
+///
+/// # Errors
+/// Refuses unknown boundary tasks and the same invalid references, definitions,
+/// outputs, cycles and limits as [`validate_task_set`] in the selected graph.
+pub fn validate_task_edits<'a>(
+    tasks: &BTreeMap<TaskId, TaskDefinition>,
+    limits: &WorkflowLimits,
+    boundary: &BTreeSet<TaskId>,
+    published_output: impl Fn(&TaskId, &str) -> Option<&'a milkdrift_capability::ArtifactReference>,
+) -> Result<(), TaskDefinitionError> {
+    if !boundary.iter().all(|id| tasks.contains_key(id)) {
+        return Err(TaskDefinitionError(
+            "a terminal producer is missing from the edit".into(),
+        ));
+    }
+    validate_graph(tasks, limits, |_| None, published_output, boundary)
 }
 
 fn validate_graph<'a>(
@@ -710,6 +742,7 @@ fn validate_graph<'a>(
     limits: &WorkflowLimits,
     existing: impl Fn(&TaskId) -> Option<&'a TaskDefinition>,
     published_output: impl Fn(&TaskId, &str) -> Option<&'a milkdrift_capability::ArtifactReference>,
+    boundary: &BTreeSet<TaskId>,
 ) -> Result<(), TaskDefinitionError> {
     limits.validate()?;
     if tasks.len()
@@ -726,7 +759,8 @@ fn validate_graph<'a>(
         }
         definition.validate()?;
         let mut waits_for = BTreeSet::new();
-        for dependency in &definition.dependencies {
+        let terminal = boundary.contains(id);
+        for dependency in definition.dependencies.iter().filter(|_| !terminal) {
             let local = tasks.contains_key(dependency);
             if dependency == id || (!local && existing(dependency).is_none()) {
                 return Err(TaskDefinitionError(format!(
@@ -737,7 +771,9 @@ fn validate_graph<'a>(
                 waits_for.insert(dependency.clone());
             }
         }
-        if let Some(corrected) = &definition.corrective_of {
+        if let Some(corrected) = &definition.corrective_of
+            && (!terminal || tasks.contains_key(corrected))
+        {
             if corrected == id || !tasks.contains_key(corrected) {
                 return Err(TaskDefinitionError(format!(
                     "task {id} has an invalid correction origin"
@@ -757,7 +793,7 @@ fn validate_graph<'a>(
             }
             waits_for.insert(corrected.clone());
         }
-        for binding in definition.inputs.values() {
+        for binding in definition.inputs.values().filter(|_| !terminal) {
             if let TaskInputBinding::TaskOutput {
                 task: producer,
                 output,

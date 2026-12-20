@@ -168,7 +168,12 @@ before commit leaves the old state. Crash afterward exposes the full new state a
 Checking cycles or a redirect can require traversal of the active set. Limit vertices, edges,
 bytes and inspected references before accepting additions. Settled producers expose terminal
 facts directly. They cannot acquire new predecessors. Do not traverse their entire ancestry at
-each admission. A historical reference with no retained proof refuses.
+each admission. Stopping a task before entry can leave a path back to a
+queued predecessor. Follow reverse links from edited definitions to rule
+out that path before skipping a settled producer's earlier dependencies.
+Keep the failure count even when the last obligation in its lineage
+settles. A later correction can reopen the same account. A historical
+reference with no retained proof refuses.
 
 Start with at most 4,096 live tasks per workflow, 32 public changes per batch, 200 rows per
 scheduling slice and the existing stricter byte, dispatch and concurrency limits. Separate the
@@ -227,7 +232,9 @@ Require a runtime decision through the existing execution boundary for **each** 
 mediated provider turn, file or process call. Serialize that decision with pause and redirect.
 Check the current basis and persist the step identity, exact selection, input digest and charge
 against the parent's reserved envelope before releasing the guard and calling out. Do not charge
-the same maximum twice. Reserve space for these bounded steps before the parent starts. A lost
+the same maximum twice. Preserve the accepted reservation and each prior step
+when appending another entry. A later edit cannot supply a missing account for
+an earlier call. Reserve space for these bounded steps before the parent starts. A lost
 commit reply needs lookup. A committed step may still run and missing proof keeps it uncertain.
 If the pause wins, refuse the step and end the partial conversation with its evidence when safe.
 Never redispatch a partially entered loop as a pristine start. Resume may authorize a linked new

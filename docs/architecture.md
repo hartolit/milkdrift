@@ -249,8 +249,17 @@ It resolves the actual inputs before freezing a new start. A planner also
 receives the first 32 tasks in identity order for its authoring context.
 An append can validate just the new tasks and their direct producers.
 Fresh identities cannot be predecessors of earlier tasks. Only new tasks
-can form a cycle in this batch. Extending an older corrective lineage needs
-the earlier failures too, so it still uses the complete graph.
+can form a cycle in this batch. When an edit changes existing definitions,
+runtime checks their consumers, proposed dependencies and affected
+correction lineages at one generation. A stopped task can still have
+a predecessor that never ran. Reverse links show whether a settled
+producer could lead back to a changed definition. If it cannot, the
+producer's own declarations and retained result suffice.
+
+The work index keeps the number of failures and unmet obligations under
+each affected root. Replacing a correction link moves the affected
+descendants' contributions. Adopting a result can satisfy an obligation
+without refunding a failure. Continue sees changes preceding it in the batch.
 The runtime compares the index against the tasks on a complete read.
 
 Settlement and executor cleanup can fail independently. Storage records a pending

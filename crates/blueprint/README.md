@@ -21,8 +21,10 @@ If a task uses a supplied name twice, both slots count toward its limit.
 the complete alias mapping in the accepted receipt. Within the batch, refer to new tasks by
 their declared aliases. A predicted identity cannot stand in for one. `validate_task_additions`
 checks new tasks together with their direct producers from the accepted graph. Runtime supplies
-those producers and their retained outputs at one generation. A correction that names an
-earlier task still needs the complete graph.
+those producers and their retained outputs at one generation. Use `validate_task_edits`
+for revisions, removals and corrections. Include the consumers that could lose a producer
+or an output. Only omit predecessors of an unchanged terminal task when the caller
+has verified that those paths cannot lead back to the edit.
 
 `TaskBatch` changes future work under the exact workflow generation. Revisions and removal require the observed task version; started definitions
 remain immutable. A correction names the task it addresses, and adoption separately identifies any

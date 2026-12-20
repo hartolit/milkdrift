@@ -1,28 +1,57 @@
 //! An execution transition needs every open clock, even when it changes just
 //! one invocation. Resolve all addresses at a single workflow generation and
 //! keep the unselected obligations in the baseline for the guarded write.
+mod dependents;
+mod edits;
+
 use super::{
     TaskId, TaskRuntime, TaskSelection, TaskState, WorkflowId, WorkflowLayout, WorkflowRecord,
     WorkflowSnapshot, WorkflowTasks, index::WorkIndex, model_actions::AUTHORING_TASKS,
 };
 use crate::RuntimeError;
+use milkdrift_blueprint::TaskChange;
 use std::collections::BTreeSet;
 
 enum Selection<'a> {
     Attempt(&'a TaskId),
     Control(Option<&'a TaskId>),
     Addition(Option<&'a TaskId>, &'a BTreeSet<&'a TaskId>),
+    Edit(Option<&'a TaskId>, &'a [TaskChange]),
     Schedule { round: usize, maximum: usize },
 }
 
+#[derive(Default)]
+pub(super) struct EditGraph {
+    pub(super) subjects: BTreeSet<TaskId>,
+    pub(super) boundary: BTreeSet<TaskId>,
+    // Only moved lineages and newly adopted results change earlier accounts.
+    recount: BTreeSet<TaskId>,
+}
+
+struct Transition {
+    record: WorkflowRecord,
+    candidates: Vec<TaskId>,
+    expanded: EditGraph,
+}
+
 impl TaskRuntime {
+    pub(super) fn edit_workflow(
+        &self,
+        id: &WorkflowId,
+        source: Option<&TaskId>,
+        changes: &[TaskChange],
+    ) -> Result<(WorkflowRecord, EditGraph), RuntimeError> {
+        self.transition(id, Selection::Edit(source, changes))
+            .map(|selection| (selection.record, selection.expanded))
+    }
+
     pub(super) fn attempt_workflow(
         &self,
         id: &WorkflowId,
         task: &TaskId,
     ) -> Result<WorkflowRecord, RuntimeError> {
         self.transition(id, Selection::Attempt(task))
-            .map(|(record, _)| record)
+            .map(|selection| selection.record)
     }
 
     pub(super) fn control_workflow(
@@ -31,7 +60,7 @@ impl TaskRuntime {
         task: Option<&TaskId>,
     ) -> Result<WorkflowRecord, RuntimeError> {
         self.transition(id, Selection::Control(task))
-            .map(|(record, _)| record)
+            .map(|selection| selection.record)
     }
 
     pub(super) fn addition_workflow(
@@ -41,7 +70,7 @@ impl TaskRuntime {
         previous: &BTreeSet<&TaskId>,
     ) -> Result<WorkflowRecord, RuntimeError> {
         self.transition(id, Selection::Addition(source, previous))
-            .map(|(record, _)| record)
+            .map(|selection| selection.record)
     }
 
     pub(super) fn scheduled_workflow(
@@ -51,13 +80,14 @@ impl TaskRuntime {
         maximum: usize,
     ) -> Result<(WorkflowRecord, Vec<TaskId>), RuntimeError> {
         self.transition(id, Selection::Schedule { round, maximum })
+            .map(|selection| (selection.record, selection.candidates))
     }
 
     fn transition(
         &self,
         id: &WorkflowId,
         selection: Selection<'_>,
-    ) -> Result<(WorkflowRecord, Vec<TaskId>), RuntimeError> {
+    ) -> Result<Transition, RuntimeError> {
         self.guarded_read(id, |mut snapshot| {
             let index = WorkIndex::read(&snapshot)?;
             let mut record = WorkflowRecord::read_document(
@@ -73,7 +103,9 @@ impl TaskRuntime {
                     self.select_one(&snapshot, &mut rows, task)?;
                     Vec::new()
                 }
-                Selection::Control(task) | Selection::Addition(task, _) => {
+                Selection::Control(task)
+                | Selection::Addition(task, _)
+                | Selection::Edit(task, _) => {
                     // A client can name an absent task. Keep the ordinary
                     // command's generation and existence checks in order.
                     if let Some(task) = task {
@@ -98,6 +130,11 @@ impl TaskRuntime {
                     self.select_if_present(&snapshot, &mut rows, id)?;
                 }
             }
+            let expanded = if let Selection::Edit(_, changes) = selection {
+                self.select_edit(&snapshot, &mut rows, changes)?
+            } else {
+                EditGraph::default()
+            };
             if !candidates.is_empty() {
                 self.select_sources(&snapshot, &mut rows, &candidates)?;
             }
@@ -105,7 +142,7 @@ impl TaskRuntime {
             record.tasks = rows;
             // An attempt keeps captured bytes. Reading replacements cannot
             // help us account its clock or accept the next observation.
-            if matches!(selection, Selection::Addition(..))
+            if matches!(selection, Selection::Addition(..) | Selection::Edit(..))
                 || record
                     .tasks
                     .values()
@@ -117,7 +154,14 @@ impl TaskRuntime {
                 record.check_worker(task)?;
             }
             index.attach(&mut record, &snapshot)?;
-            Ok((record, candidates))
+            if matches!(selection, Selection::Edit(..)) {
+                super::index::prepare_edit(&mut record, &expanded.recount)?;
+            }
+            Ok(Transition {
+                record,
+                candidates,
+                expanded,
+            })
         })?
         .ok_or_else(|| RuntimeError::InvalidCommand("workflow does not exist".into()))
     }

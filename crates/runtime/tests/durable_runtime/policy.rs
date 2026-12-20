@@ -25,7 +25,7 @@ fn ready_request() -> TestResult<WorkflowCreate> {
     Ok(create)
 }
 
-fn fail(executor: &DeterministicExecutor) -> TestResult {
+pub(super) fn fail(executor: &DeterministicExecutor) -> TestResult {
     executor.set_script(
         OperationId::new("model.generate")?,
         vec![InvocationEventKind::Terminal {

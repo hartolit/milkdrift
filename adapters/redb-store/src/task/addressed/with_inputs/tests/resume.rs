@@ -113,6 +113,72 @@ fn check_replay(store: &RedbStore) -> TestResult {
     Ok(())
 }
 
+// The destination must accept new work after conversion. Rebinding a
+// previously supplied name must leave the already entered draft untouched.
+fn edit_after_activation(destination: &Path) -> TestResult {
+    let store = RedbStore::open(destination)?;
+    check_replay(&store)?;
+    let id = WorkflowId::new("waiting")?;
+    let mut snapshot = store.workflow(&id)?.ok_or("lost workflow")?;
+    snapshot.generation = 3;
+    snapshot.updated_at = TimestampMillis::new(3);
+    snapshot.task_bytes = 0;
+    snapshot.input_heads.clear();
+    let bindings = vec![binding("reconsider"), binding("approved")];
+    let request = WorkflowCommit {
+        expected_generation: Some(2),
+        snapshot,
+        task_rows: BTreeMap::new(),
+        command: Some(WorkflowCommandAcceptance {
+            actor: "actor".into(),
+            key: "review".into(),
+            reserved_action: None,
+            canonical_request: serde_json::to_vec(&bindings)?,
+            result: json!({"generation":3}),
+        }),
+        input_bindings: bindings,
+    };
+    assert!(matches!(
+        store.commit_workflow(request.clone())?,
+        WorkflowCommitOutcome::Applied(_)
+    ));
+    let usage = store.workflow_storage_usage()?;
+    drop(store);
+    let reopened = RedbStore::open(destination)?;
+    let saved = reopened
+        .workflow_receipt("actor", "review")?
+        .ok_or("lost review")?;
+    assert_eq!(saved.generation, 3);
+    assert_eq!(
+        reopened.commit_workflow(request)?,
+        WorkflowCommitOutcome::Replay(saved)
+    );
+    assert_eq!(reopened.workflow_storage_usage()?, usage);
+    assert_eq!(
+        reopened.workflow_inputs(&id, 3)?.get("brief"),
+        Some(&binding("approved").value)
+    );
+    assert_eq!(
+        reopened.workflow_task(&id, 3, &TaskId::new("draft")?)?,
+        Some(task())
+    );
+    #[cfg(feature = "test-admin")]
+    for (generation, ordinal, text) in [
+        (2, 0, "middle"),
+        (2, 1, "last"),
+        (3, 0, "reconsider"),
+        (3, 1, "approved"),
+    ] {
+        let position = WorkflowInputPosition {
+            generation,
+            ordinal,
+            cutover: false,
+        };
+        assert_eq!(reopened.input_binding(&id, position)?, Some(binding(text)));
+    }
+    check_replay(&reopened)
+}
+
 fn resume_after_each_commit(format: u64) -> TestResult {
     use FaultPoint::{
         AfterTaskFormatCommit, AfterTaskProjectionCommit, AfterWorkIndexCommit,
@@ -221,7 +287,7 @@ fn resume_after_each_commit(format: u64) -> TestResult {
     assert!(root.join(INSPECTION_MARKER).is_file());
     assert!(RedbStore::open(root).is_err());
     assert_eq!(fs::read(&source_file)?, bytes);
-    check_replay(&RedbStore::open(destination)?)?;
+    edit_after_activation(destination)?;
     assert!(activate(&source, &target).is_err());
     assert!(root.join(INSPECTION_MARKER).is_file());
     Ok(())
@@ -255,4 +321,9 @@ fn physical_30_keeps_the_decision_chain_and_resumes_reference_indexing() -> Test
 #[test]
 fn physical_31_preserves_existing_references_when_compacting_the_proof_lists() -> TestResult {
     resume_after_each_commit(31)
+}
+
+#[test]
+fn physical_32_rechecks_both_work_indexes_and_resumes_with_open_proofs() -> TestResult {
+    resume_after_each_commit(32)
 }

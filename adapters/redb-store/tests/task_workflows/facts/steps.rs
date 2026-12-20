@@ -3,7 +3,10 @@ use milkdrift_blueprint::TaskTool;
 use milkdrift_capability::{
     AdmissionBound, InvocationAdmissionEnvelope as Envelope, InvocationCounts,
 };
-use milkdrift_persistence::{PersistenceError, WorkflowReader, WorkflowStore};
+use milkdrift_persistence::{
+    NativePathClaim, NativePathClaimStore, NativePathRoot, PersistenceError, WorkflowReader,
+    WorkflowStore,
+};
 use milkdrift_redb_store::RedbStore;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -79,11 +82,31 @@ fn model(generation: u64) -> TestResult<Value> {
     Ok(row)
 }
 
+fn claim() -> NativePathClaim {
+    let path = std::env::temp_dir();
+    NativePathClaim {
+        owner: "try-1".into(),
+        roots: vec![NativePathRoot {
+            requested: path.clone(),
+            physical: path,
+            identity: "clock-inputs".into(),
+            write: false,
+        }],
+    }
+}
+
 fn through(root: &Path, last: u64) -> TestResult<RedbStore> {
     let store = RedbStore::open_with_config(config(root))?;
+    let claim = claim();
     for generation in 1..=last {
         let key = (generation == 1).then_some("create");
+        if generation == 5 {
+            store.claim_native_paths(&claim)?;
+        }
         store.commit_workflow(change(generation, model(generation)?, key)?)?;
+        if generation == 9 {
+            store.release_native_paths(&claim.owner)?;
+        }
         check_task(&store, generation, model(generation)?)?;
     }
     Ok(store)
@@ -155,6 +178,7 @@ fn an_account_cannot_be_added_before_or_after_entry() -> TestResult {
         .insert("steps".into(), account(5));
     refuse(&store, 3, &model(3)?, early, "unentered account")?;
     store.commit_workflow(change(4, model(4)?, None)?)?;
+    store.claim_native_paths(&claim())?;
     let mut legacy = model(5)?;
     legacy
         .get_mut("frozen")
@@ -204,5 +228,5 @@ fn settlement_keeps_the_prefix_but_closes_the_step_sequence() -> TestResult {
 #[test]
 #[cfg(feature = "test-admin")]
 fn interrupted_tool_entry_keeps_the_provider_prefix_and_exact_receipt() -> TestResult {
-    super::interrupted_append(7, Some("tool"), model)
+    super::interrupted_append(7, Some("tool"), through, model)
 }

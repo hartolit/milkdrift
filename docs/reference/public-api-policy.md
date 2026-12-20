@@ -34,7 +34,12 @@ resolver supplied by runtime so an actual historical publication can satisfy a f
 the browser cannot supply publication evidence. For an append, `validate_task_additions`
 also takes a resolver for earlier, nonremoved dependencies. Runtime checks that the
 new identities are fresh at the same generation and enforces the cumulative limit.
-Revising an existing task or extending a prior correction still needs the entire graph.
+For revisions, removals and corrections use `validate_task_edits` with the
+affected consumers and predecessors. Only mark an unchanged terminal
+producer as a boundary after ruling out a path to a changed definition
+through dependencies and correction links. The caller must still check
+the full lineage of any correction whose account can change.
+Pass an empty boundary when checking the entire graph.
 Runtime and control's `replay_exact` methods recover
 the same canonical actor-scoped receipt before resolving today's authoring choices. Control checks
 current receipt-read authority; an absent receipt still follows ordinary mutation admission.
@@ -143,10 +148,12 @@ starts a worker or grants a workflow permission.
 `WorkflowRecord::project_legacy` for inline tasks and `WorkflowRecord::project_addressed`
 for physical 25. Both receive the complete inventory of one workflow
 so they can identify planners whose replies require individual review, even before a
-reply exists. Physical 26 through 31 keep their previously recorded bindings and review
+reply exists. Physical 26 through 32 keep their previously recorded bindings and review
 flags without calling either historical projector. Supply
 `WorkflowRecord::project_work_index` and then `WorkflowRecord::verify_import`
-for every source format.
+for every source format. To compare a prior work index, pass that index
+in the snapshot. Then remove it and call the projector again to build the
+current one. Both calls take the complete inventory of invocation proofs.
 Storage reopens the temporary generation under the inspection guard. Runtime checks each
 reassembled workflow against its original starts, observations, charges and model decisions.
 A refusal on any page prevents returning a successful count.

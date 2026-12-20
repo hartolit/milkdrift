@@ -72,6 +72,11 @@ frozen dispatches. A settled entry leaves the workflow's active inventory.
 The proof stays at its original address. Publishing a late artifact still
 requires that proof but can no longer draw on an output reservation.
 
+Physical 32 already has the compact proof list. For historical work
+indexes, the converter compares the earlier projection with the saved
+one before asking runtime to derive current failure and obligation counts.
+An interruption after this step must preserve the new index byte for byte.
+
 Space for future references comes from the same history allowance. Each
 unsettled task protects 2 KiB per possible input capture, named publication,
 terminal output and time entry. Freezing releases input credits. Publishing
@@ -100,6 +105,12 @@ inspection compares the projected fields and exact stored bytes. Invocation rows
 the workflow and producer together. The artifact writer checks entry and available output
 on that row. The managed integrity reader compares the frozen selection, entry and settlement
 against the resource use.
+
+The bounded model step account stays in its task's live row. The
+[write check](src/task/rows/history/steps.rs) compares its reservation
+and all prior entries. Appending a call cannot remove an earlier call or
+change its charge. An entered task that lacks this account cannot acquire
+one from a later edit.
 
 ## Open and share a store
 
@@ -156,7 +167,13 @@ Artifact bytes retain their charge after a workflow settles, while unused reserv
 Native-directory claims use a separate bounded table. Whole-set acquisition checks equal and nested
 physical paths in the same transaction. Overlapping readers may coexist; any overlapping writer
 conflicts. Restart and elapsed time do not release claims. Durable settlement releases them, while
-uncertain work continues to block conflicting access.
+uncertain work continues to block conflicting access. Reading an entered,
+unsettled task checks its frozen directory requests against the same
+snapshot's claim, including their order and write permissions.
+
+Offline conversion compares the pending byte balance with the sum of
+writable reservations across all owners. Partial uploads and distinct
+uploads of matching content each need their full declared space.
 
 Artifact publication crosses filesystem bytes and database records. The
 [publication path](src/artifact/publication.rs) saves resumable intent, accepts bounded sequential

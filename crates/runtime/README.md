@@ -60,8 +60,18 @@ proofs for those invocations after the upgrade.
 When a command only adds work, runtime checks new aliases and allocated identities
 against earlier tasks, including withdrawn ones. The graph check reads direct
 producers and the proposing model task, if any. New identities cannot already
-be ancestors of earlier tasks. A batch that extends an existing corrective
-lineage still needs the earlier failure account and a complete graph check.
+be ancestors of earlier tasks. For mixed batches, runtime uses reverse
+links to find affected consumers, then follows dependency paths and correction
+origins. It can stop at an unchanged settled producer once the reverse links
+rule out a path to any changed definition. Even a stopped task can have
+a queued predecessor.
+
+Reopening a corrective lineage draws on its existing failure count. An edit
+removes the previous contributions of moved lineages and newly adopted
+results from a temporary copy of the index. Each Continue sees their
+contributions at that point in the batch. Withdrawing a revised task keeps
+its final correction link, so that link must still resolve without a cycle.
+A refused batch leaves both tasks and counts unchanged.
 
 Supplying input never answers a human wait. An edit can bind the same name more than once.
 Runtime sends every binding in order to storage, including equal replacements. Future tasks
@@ -74,7 +84,7 @@ runtime pages through all affected consumers. It checks each definition once
 with the final values, including optional and repeated slots. If there are no
 prior accepted bindings, runtime also checks open clocks. A historical pause may
 still need a separate policy hold. Model-authored input edits and mixed batches
-still use the complete task set.
+also check the affected consumers against the final values.
 Resume names the accepted pause generation.
 Continue checks a separate policy or model hold. Singleton controls tolerate intervening
 progress but still refuse a superseded decision.

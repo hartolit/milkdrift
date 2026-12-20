@@ -1,7 +1,8 @@
-//! Settled tasks do not return to execution. Their effect on completion and
-//! corrective limits changes only on a full edit, or when live work settles.
+//! A settled task never runs again, but adopting a correction can satisfy its
+//! obligation. Reparenting queued work can also move a stopped descendant to
+//! another lineage. Keep reversible counts even after the last live task ends.
 use super::{RuntimeError, Stage, TaskId, WorkflowRecord, inconsistent, policy};
-use crate::tasks::{TaskRecord, TaskState, WorkflowState};
+use crate::tasks::{TaskRecord, TaskState, WorkflowState, admission};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -9,39 +10,82 @@ use std::collections::{BTreeMap, BTreeSet};
 #[serde(deny_unknown_fields)]
 pub(super) struct Settled {
     pub(super) count: u32,
-    non_stopped: bool,
-    failed: bool,
-    unmet: bool,
-    lineages: BTreeMap<TaskId, Lineage>,
+    pub(super) non_stopped: bool,
+    pub(super) lineages: BTreeMap<TaskId, Lineage>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Lineage {
-    failures: u32,
-    unmet: bool,
+pub(super) struct Lineage {
+    pub(super) failures: u32,
+    pub(super) unmet: u32,
 }
 
-// A producer or planner context row that was settled at selection time is
-// already represented in every total. Its adopted correction can be outside
-// this read, so even recomputing its obligation from this page would be wrong.
-// An addition introduces only queued work. A task settling during a transition
-// was live in the original index.
+// The edit selection includes complete corrective ancestry and any adopted
+// replacements for these rows. Remove their old contributions once, before
+// the first change. Each Continue and the final write then see the batch as
+// it stands, without applying the same delta twice.
+pub(in crate::tasks) fn prepare_edit(
+    record: &mut WorkflowRecord,
+    expanded: &BTreeSet<TaskId>,
+) -> Result<(), RuntimeError> {
+    let prior = record.tasks.baseline.as_deref().ok_or_else(inconsistent)?;
+    let mut previous = Settled::default();
+    for id in expanded {
+        let task = record.tasks.get(id).ok_or_else(inconsistent)?;
+        if !prior.covered.contains(id) {
+            return Err(inconsistent());
+        }
+        if task.state.is_settled() {
+            if let Some(correction) = &task.adopted_correction {
+                admission::correction_result(record, task, correction)
+                    .map_err(|_| inconsistent())?;
+            }
+            previous.include(record, task)?;
+        } else {
+            let work = prior.index.live.get(id).ok_or_else(inconsistent)?;
+            if work.root.as_ref().unwrap_or(id) != &policy::lineage_root(record, id)? {
+                return Err(inconsistent());
+            }
+        }
+    }
+    let prior = record
+        .tasks
+        .baseline
+        .as_deref_mut()
+        .ok_or_else(inconsistent)?;
+    if previous.count != 0 {
+        prior.index.settled.exclude(previous)?;
+    }
+    prior.covered.retain(|id| !expanded.contains(id));
+    Ok(())
+}
+
+// An unrelated producer or planner context row can already be counted even
+// though its adopted correction is outside this read. Recompute only expanded
+// rows, new tasks and work that was live at selection time.
 fn contributions(record: &WorkflowRecord) -> impl Iterator<Item = &TaskRecord> {
-    record.tasks.values().filter(|task| {
-        record
-            .tasks
-            .baseline
-            .as_ref()
-            .is_none_or(|prior| !task.state.is_settled() || prior.index.live.contains_key(&task.id))
+    let baseline = record.tasks.baseline.as_deref();
+    record.tasks.values().filter(move |task| {
+        baseline.is_none_or(|prior| {
+            !prior.covered.contains(&task.id) || prior.index.live.contains_key(&task.id)
+        })
     })
 }
 
-fn root(record: &WorkflowRecord, id: &TaskId) -> Result<TaskId, RuntimeError> {
-    if let Some(prior) = record.tasks.baseline.as_deref()
-        && let Some(task) = prior.index.live.get(id)
-    {
-        return Ok(task.root.as_ref().unwrap_or(id).clone());
+pub(super) fn root(record: &WorkflowRecord, id: &TaskId) -> Result<TaskId, RuntimeError> {
+    if let Some(prior) = record.tasks.baseline.as_deref() {
+        if !prior.covered.contains(id) {
+            // Continue can precede validation of the final proposed graph.
+            return policy::lineage_root(record, id).map_err(|_| {
+                RuntimeError::InvalidCommand(
+                    "corrective lineage contains a cycle or names an absent task".into(),
+                )
+            });
+        }
+        if let Some(task) = prior.index.live.get(id) {
+            return Ok(task.root.as_ref().unwrap_or(id).clone());
+        }
     }
     policy::lineage_root(record, id)
 }
@@ -74,47 +118,101 @@ impl Settled {
             .map(|prior| prior.index.settled.clone())
             .unwrap_or_default();
         for task in contributions(record).filter(|task| task.state.is_settled()) {
-            settled.count = settled.count.checked_add(1).ok_or_else(inconsistent)?;
-            settled.non_stopped |= task.state != TaskState::Stopped;
-            let failed = task.state == TaskState::Failed;
-            let unmet = policy::unmet(record, task);
-            settled.failed |= failed;
-            settled.unmet |= unmet;
-            if failed || unmet {
-                let account = settled.lineages.entry(root(record, &task.id)?).or_default();
-                account.failures = account
-                    .failures
-                    .checked_add(u32::from(failed))
-                    .ok_or_else(inconsistent)?;
-                account.unmet |= unmet;
-            }
-        }
-        // Only a live lineage can incur another failure before the next
-        // full edit. Of the closed lineages, just the first one enforcing a
-        // stop can affect policy. Edits rebuild the counts before applying
-        // a new limit, adding a correction or changing an obligation.
-        if !settled.lineages.is_empty() {
-            let active = active_lineages(record)?;
-            let mut retained_stop = false;
-            settled.lineages.retain(|id, account| {
-                if active.contains(id) {
-                    return true;
-                }
-                if retained_stop || !account.unmet || !policy::exhausted(record, account.failures) {
-                    return false;
-                }
-                retained_stop = true;
-                true
-            });
+            settled.include(record, task)?;
         }
         Ok(settled)
+    }
+
+    fn include(&mut self, record: &WorkflowRecord, task: &TaskRecord) -> Result<(), RuntimeError> {
+        self.count = self.count.checked_add(1).ok_or_else(inconsistent)?;
+        self.non_stopped |= task.state != TaskState::Stopped;
+        let failed = task.state == TaskState::Failed;
+        let unmet = policy::unmet(record, task);
+        if failed || unmet {
+            let account = self.lineages.entry(root(record, &task.id)?).or_default();
+            account.failures = account
+                .failures
+                .checked_add(u32::from(failed))
+                .ok_or_else(inconsistent)?;
+            account.unmet = account
+                .unmet
+                .checked_add(u32::from(unmet))
+                .ok_or_else(inconsistent)?;
+        }
+        Ok(())
+    }
+
+    fn exclude(&mut self, previous: Self) -> Result<(), RuntimeError> {
+        // A settled task cannot change its terminal state. We can retain
+        // the non-stopped flag while recomputing a subset of the accounts.
+        if previous.non_stopped && !self.non_stopped {
+            return Err(inconsistent());
+        }
+        self.count = self
+            .count
+            .checked_sub(previous.count)
+            .ok_or_else(inconsistent)?;
+        for (root, old) in previous.lineages {
+            let account = self.lineages.get_mut(&root).ok_or_else(inconsistent)?;
+            account.failures = account
+                .failures
+                .checked_sub(old.failures)
+                .ok_or_else(inconsistent)?;
+            account.unmet = account
+                .unmet
+                .checked_sub(old.unmet)
+                .ok_or_else(inconsistent)?;
+            if account.failures == 0 && account.unmet == 0 {
+                self.lineages.remove(&root);
+            }
+        }
+        if self.count == 0 {
+            if self.non_stopped != previous.non_stopped {
+                return Err(inconsistent());
+            }
+            self.non_stopped = false;
+        }
+        self.check_counts()
+    }
+
+    pub(super) fn check_counts(&self) -> Result<(), RuntimeError> {
+        if self.count == 0 && self.non_stopped {
+            return Err(inconsistent());
+        }
+        let mut remaining = self.count;
+        // A required failure may count in both columns, but a task can
+        // belong to only one root. Empty accounts should have been removed.
+        for account in self.lineages.values() {
+            let minimum = account.failures.max(account.unmet);
+            if minimum == 0 || !self.non_stopped && account.failures != 0 {
+                return Err(inconsistent());
+            }
+            remaining = remaining.checked_sub(minimum).ok_or_else(inconsistent)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn failed(&self) -> bool {
+        self.lineages.values().any(|account| account.failures != 0)
+    }
+
+    pub(super) fn unmet(&self) -> bool {
+        self.lineages.values().any(|account| account.unmet != 0)
     }
 }
 
 pub(in crate::tasks) fn outstanding_failures(
     record: &WorkflowRecord,
 ) -> Result<impl Iterator<Item = (TaskId, u32)>, RuntimeError> {
-    let settled = Settled::from_record(record)?;
+    let mut settled = Settled::from_record(record)?;
+    // Closed optional or satisfied work can spend its allowance without
+    // blocking finish. Reopening its lineage makes that spending relevant.
+    if settled.lineages.values().any(|account| account.unmet == 0) {
+        let active = active_lineages(record)?;
+        settled
+            .lineages
+            .retain(|id, account| account.unmet != 0 || active.contains(id));
+    }
     Ok(settled
         .lineages
         .into_iter()
@@ -125,8 +223,8 @@ pub(in crate::tasks) fn workflow_state(record: &WorkflowRecord) -> WorkflowState
     let baseline = record.tasks.baseline.as_deref();
     let settled = baseline.map(|prior| &prior.index.settled);
     let mut non_stopped = settled.is_some_and(|s| s.non_stopped);
-    let mut failed = settled.is_some_and(|s| s.failed);
-    let mut unmet = settled.is_some_and(|s| s.unmet);
+    let mut failed = settled.is_some_and(Settled::failed);
+    let mut unmet = settled.is_some_and(Settled::unmet);
     let mut unsettled = baseline.is_some_and(|prior| prior.omitted != 0);
     let mut uncertain = false;
     if let Some(prior) = baseline {
@@ -161,5 +259,54 @@ pub(in crate::tasks) fn workflow_state(record: &WorkflowRecord) -> WorkflowState
         WorkflowState::Stopped
     } else {
         WorkflowState::Waiting
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Lineage, RuntimeError, Settled, TaskId};
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn removing_one_contribution_preserves_siblings_and_checks_root_counts()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = TaskId::new("root")?;
+        let failed = |count| Settled {
+            count,
+            non_stopped: true,
+            lineages: BTreeMap::from([(
+                root.clone(),
+                Lineage {
+                    failures: count,
+                    unmet: count,
+                },
+            )]),
+        };
+        // Each required failure occupies one task, even though it appears in
+        // both columns. A stopped sibling adds one unmet obligation only.
+        let mut settled = failed(2);
+        settled.count = 3;
+        settled.lineages.get_mut(&root).ok_or("missing root")?.unmet = 3;
+        settled.check_counts()?;
+        settled.exclude(failed(1))?;
+        settled.check_counts()?;
+        let sibling = settled.lineages.get(&root).ok_or("lost sibling")?;
+        assert_eq!((settled.count, sibling.failures, sibling.unmet), (2, 1, 2));
+        assert!(matches!(
+            settled.clone().exclude(failed(2)),
+            Err(RuntimeError::InvalidHistory(_))
+        ));
+        settled.lineages.insert(
+            TaskId::new("other")?,
+            Lineage {
+                failures: 1,
+                unmet: 0,
+            },
+        );
+        assert!(matches!(
+            settled.check_counts(),
+            Err(RuntimeError::InvalidHistory(_))
+        ));
+        Ok(())
     }
 }

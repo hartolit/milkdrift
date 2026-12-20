@@ -349,16 +349,31 @@ fn index_workflows(
             .get(key.value())
             .map_err(error::redb)?
             .ok_or_else(|| error::corruption("workflow not present in the source generation"))?;
-        if matches!(version, 27..=31) && original.value() != accepted.value() {
+        if matches!(version, 27..=32) && original.value() != accepted.value() {
             return Err(error::corruption(
                 "untouched workflow changed before indexing",
             ));
         }
         let mut snapshot: WorkflowSnapshot = json::decode(original.value(), "task workflow")?;
+        // The predecessor omitted closed lineages that could not currently
+        // cause a stop. Reproduce that exact index before rebuilding the
+        // complete accounts. Never turn a mismatch into an apparent repair.
+        if version == 32 {
+            snapshot = super::proofs::expand(&reader.0, &snapshot)?;
+        }
+        let historical = version >= 28;
+        if historical
+            && (snapshot.work_index.is_none()
+                || index(&reader, snapshot.clone())? != snapshot.work_index)
+        {
+            return Err(error::corruption(
+                "historical work index differs from staged rows",
+            ));
+        }
         let projected = snapshot.work_index.take();
         snapshot.work_index = index(&reader, snapshot.clone())?;
         super::require_work_index(&snapshot)?;
-        if projected.is_some() && projected != snapshot.work_index {
+        if !historical && projected.is_some() && projected != snapshot.work_index {
             return Err(error::corruption(
                 "projected work index differs from staged rows",
             ));

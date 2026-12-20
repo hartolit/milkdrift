@@ -9,6 +9,7 @@ use milkdrift_capability::{
     TerminalStatus,
 };
 use milkdrift_control::TaskControlService;
+use milkdrift_persistence::{NativePathClaim, NativePathClaimStore, NativePathRoot};
 use milkdrift_redb_store::{FaultPoint, RedbStore, RedbStoreConfig};
 use milkdrift_runtime::{
     DeterministicExecutor, ExecutionDispatch, ExecutorError, ManualClock, PreparedExecution,
@@ -23,6 +24,7 @@ use std::sync::{
 type Intervention = Box<dyn FnOnce() -> TestResult + Send>;
 struct Loop {
     inner: DeterministicExecutor,
+    store: Arc<RedbStore>,
     after_reply: Mutex<Option<Intervention>>,
     writes: AtomicUsize,
 }
@@ -40,6 +42,22 @@ impl TaskExecutor for Loop {
         &'a self,
         dispatch: &ExecutionDispatch,
     ) -> Result<PreparedExecution<'a>, ExecutorError> {
+        let [root] = dispatch.native_path_claims() else {
+            return Err(ExecutorError::InvalidDispatch(
+                "expected one test root".into(),
+            ));
+        };
+        self.store
+            .claim_native_paths(&NativePathClaim {
+                owner: dispatch.attempt().to_string(),
+                roots: vec![NativePathRoot {
+                    requested: root.path.as_str().into(),
+                    physical: root.path.as_str().into(),
+                    identity: "step-entry-directory".into(),
+                    write: root.write,
+                }],
+            })
+            .map_err(|error| ExecutorError::BoundaryBeforeEntry(error.to_string()))?;
         Ok(PreparedExecution::new(
             dispatch,
             Envelope::not_applicable().with_nested_invocations(InvocationCounts::new(0, 1)),
@@ -130,6 +148,12 @@ impl TaskExecutor for Loop {
     ) -> Result<CancellationAcknowledgement, ExecutorError> {
         self.inner.cancel(request)
     }
+
+    fn settle(&self, dispatch: &ExecutionDispatch) -> Result<(), ExecutorError> {
+        self.store
+            .release_native_paths(dispatch.attempt().as_str())
+            .map_err(|error| ExecutorError::Boundary(error.to_string()))
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -155,17 +179,18 @@ fn pause_revocation_and_lost_replies_between_model_and_tool_never_replay_the_par
         let descriptor = CapabilityDescriptorDocument::from_json(include_bytes!(
             "../../../capability/tests/fixtures/descriptor-v1.json"
         ))?;
-        let executor = Arc::new(Loop {
-            inner: DeterministicExecutor::new(descriptor.body().clone()),
-            after_reply: Mutex::new(None),
-            writes: AtomicUsize::new(0),
-        });
         let open = || -> TestResult<_> {
             let store = Arc::new(RedbStore::open_with_config(
                 RedbStoreConfig::new(root.path())
                     .with_clock(Arc::new(TaskStoreClock(clock.clone())))
                     .with_fault_injector(faults.clone()),
             )?);
+            let executor = Arc::new(Loop {
+                inner: DeterministicExecutor::new(descriptor.body().clone()),
+                store: store.clone(),
+                after_reply: Mutex::new(None),
+                writes: AtomicUsize::new(0),
+            });
             let runtime = Arc::new(TaskRuntime::new(
                 store.clone(),
                 executor.clone(),
@@ -179,9 +204,9 @@ fn pause_revocation_and_lost_replies_between_model_and_tool_never_replay_the_par
                 clock.clone(),
                 store,
             ));
-            Ok((runtime, control))
+            Ok((runtime, control, executor))
         };
-        let (runtime, control) = open()?;
+        let (runtime, control, executor) = open()?;
         let mut create = request()?;
         create.finish_when_settled = false;
         create.limits.tool_calls_per_task = 1;
@@ -236,7 +261,14 @@ fn pause_revocation_and_lost_replies_between_model_and_tool_never_replay_the_par
             }
         };
         *executor.after_reply.lock().map_err(|_| "fixture lock")? = Some(Box::new(intervene));
+        let attempt = dispatch.attempt().clone();
         runtime.execute(dispatch)?;
+        assert!(
+            executor
+                .store
+                .native_path_claim(attempt.as_str())?
+                .is_none()
+        );
         let before = runtime.workflow(&id)?.ok_or("workflow absent")?;
         let written = usize::from(matches!(
             decision,
@@ -270,8 +302,9 @@ fn pause_revocation_and_lost_replies_between_model_and_tool_never_replay_the_par
         assert_eq!(before.committed_allowance.invocations, Some(2));
         drop(control);
         drop(runtime);
+        drop(executor);
         authority.0.store(false, Ordering::SeqCst);
-        let (runtime, control) = open()?;
+        let (runtime, control, _executor) = open()?;
         runtime.recover()?;
         let row = runtime.workflow(&id)?.ok_or("lost workflow")?;
         assert_eq!(row.tasks, before.tasks);

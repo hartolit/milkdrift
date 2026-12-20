@@ -1,11 +1,13 @@
 //! The immutable start ties an invocation to its task. A later report may
 //! settle that invocation, but cannot move its entry or its managed selection.
 use super::{Proof, read_proof};
-use crate::{error, schema::TASK_PROOFS};
-use milkdrift_blueprint::{TaskId, WorkflowId};
+use crate::{error, native_paths, schema::TASK_PROOFS};
+use milkdrift_blueprint::{TaskId, TaskPathAccess, WorkflowId};
 use milkdrift_capability::{InvocationId, managed::MANAGED_BINDING_EXTENSION};
 use milkdrift_persistence::{AttemptId, PersistenceError};
+use serde::Deserialize;
 use serde_json::Value;
+use std::path::Path;
 
 pub(super) fn invalid() -> PersistenceError {
     PersistenceError::InvalidDocument(
@@ -136,5 +138,40 @@ pub(in crate::task) fn check_task(
     };
     let table = read.open_table(TASK_PROOFS).map_err(error::redb)?;
     let proof = read_proof(&table, workflow.as_str(), &dispatch.invocation)?;
-    dispatch.require(proof.as_ref()).map_err(mismatch)
+    dispatch.require(proof.as_ref()).map_err(mismatch)?;
+    if dispatch.entered && !dispatch.settled {
+        require_native_claim(read, document)?;
+    }
+    Ok(())
+}
+
+// Check the hold in the task's own snapshot. Only the host can resolve
+// the original aliases, and today's filesystem may no longer match them.
+fn require_native_claim(
+    read: &redb::ReadTransaction,
+    document: &Value,
+) -> Result<(), PersistenceError> {
+    let Some(paths) = document.pointer("/frozen/dispatch/native_path_claims") else {
+        return Ok(());
+    };
+    let mismatch = || error::corruption("open task lacks its exact native path claim");
+    let paths = paths.as_array().ok_or_else(mismatch)?;
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let owner = document
+        .pointer("/frozen/dispatch/attempt")
+        .and_then(Value::as_str)
+        .ok_or_else(mismatch)?;
+    let claim = native_paths::read_claim(read, owner)?.ok_or_else(mismatch)?;
+    if paths.len() != claim.roots.len() {
+        return Err(mismatch());
+    }
+    for (request, root) in paths.iter().zip(claim.roots) {
+        let request = TaskPathAccess::deserialize(request).map_err(|_| mismatch())?;
+        if root.requested != Path::new(&request.path) || root.write != request.write {
+            return Err(mismatch());
+        }
+    }
+    Ok(())
 }

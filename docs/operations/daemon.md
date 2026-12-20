@@ -127,7 +127,7 @@ choice. A receipt position includes the actor and command key. A truncated posit
 can lose the final distinguishing bytes. Use the same binary for the whole scan.
 
 For a stopped physical 19 or 20 task store with internal format 22, or physical
-25 through 31 with the matching internal format, use a private scratch directory outside the
+25 through 32 with the matching internal format, use a private scratch directory outside the
 data root with space for the complete store, the new task rows and an additional database
 copy for verification. Run
 `milkdrift-daemon storage-admin --root DATA --scratch PRIVATE check-legacy-tasks`.
@@ -138,7 +138,11 @@ unchanged database records with the staged copy, including the installation iden
 clock, peer and managed holds. It also checks the guard, directory inventory and contents
 of copied files outside the database, including unfinished execution work. Allow time
 to read those files again. The bounded integrity scan checks artifact content against
-its recorded digest. Runtime reads every converted workflow again. It checks
+its recorded digest. The copy must still reserve every writable publication's
+full declared size. An entered task that might still use native directories
+must have its original claim for those paths and access modes. The check
+uses saved evidence without resolving current symlinks.
+Runtime reads every converted workflow again. It checks
 which tasks could have started, the selected grant and dispatch, the order of reported
 outputs, recorded execution time and the receipts for accepted model proposals. A mismatch
 on the last page fails the entire check. Preserve the source and its matching binary if
@@ -153,7 +157,7 @@ that proposal in one authorized edit. Reviewing one proposal leaves the others h
 The disposable check itself submits no decisions.
 
 Those generations retain only the supplied values still visible in the workflow.
-They receive a cutover marker. Physical 26 through 31 preserve accepted replacements
+They receive a cutover marker. Physical 26 through 32 preserve accepted replacements
 and individual review flags. The check keeps both, including the distinction between
 held planners and new ones. Existing frozen starts keep their own captured values.
 Allow space for open attempts, queued work, control decisions and outstanding releases. The check
@@ -163,13 +167,15 @@ the previous owner and its data in place. Through physical 28 the first restart
 after activation can take longer as it retries releases for settled starts.
 From physical 29 onward, acknowledgments carry over. Unresolved work stays on hold.
 The copy retains each observed model decision and checks its saved acceptance.
-Physical 30 and 31 retain earlier changes to these decisions. The new copy
+Physical 30 through 32 retain earlier changes to these decisions. The new copy
 indexes the tasks that use each producer or supplied name and the artifacts
 referenced by stored inputs and task evidence. It reserves space for future
-links before activation. Physical 31 carries over its existing links and reserves.
+links before activation. Physical 31 and 32 carry over their existing links and reserves.
 Conversion verifies each invocation against its frozen dispatch. Completed
 entries leave the list of open work, but the proof still identifies the producer
-of a stored artifact. Conversion does not schedule any deletion.
+of a stored artifact. The copy also checks the previous work index before
+rebuilding each correction account, including failures from work that has
+already ended. Conversion does not schedule any deletion.
 Historical spending totals survive. Older records can lack the separate cost of nested
 calls, so the check can compare those totals to the grant but cannot itemize each call.
 The destination accepts up to 256 distinct supplied names per workflow, each 1–128 UTF-8

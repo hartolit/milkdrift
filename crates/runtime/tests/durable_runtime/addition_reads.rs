@@ -18,7 +18,7 @@ use milkdrift_persistence::{
 use milkdrift_runtime::{ManualClock, RuntimeError, TaskState, WorkflowRecord, WorkflowState};
 use std::{collections::BTreeMap, sync::Arc};
 
-fn allocated(receipt: &WorkflowCommandReceipt, alias: &str) -> TestResult<TaskId> {
+pub(super) fn allocated(receipt: &WorkflowCommandReceipt, alias: &str) -> TestResult<TaskId> {
     let aliases = receipt
         .acceptance
         .result
@@ -31,7 +31,7 @@ fn allocated(receipt: &WorkflowCommandReceipt, alias: &str) -> TestResult<TaskId
     Ok(TaskId::new(id)?)
 }
 
-fn initial() -> TestResult<(WorkflowCreate, TaskDefinition)> {
+pub(super) fn initial() -> TestResult<(WorkflowCreate, TaskDefinition)> {
     let create = request()?;
     let task = create
         .tasks
@@ -42,11 +42,11 @@ fn initial() -> TestResult<(WorkflowCreate, TaskDefinition)> {
     Ok((create, task))
 }
 
-fn add(alias: TaskId, definition: TaskDefinition) -> TaskChange {
+pub(super) fn add(alias: TaskId, definition: TaskDefinition) -> TaskChange {
     TaskChange::Add { alias, definition }
 }
 
-fn report() -> TaskOutputDeclaration {
+pub(super) fn report() -> TaskOutputDeclaration {
     TaskOutputDeclaration {
         required: false,
         media_type: None,

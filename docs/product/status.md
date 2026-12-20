@@ -83,10 +83,13 @@ input replacements can skip the task rows when each final value fits its previou
 escaped byte count and the workflow has a current input acceptance. For a new or
 growing value it checks just the definitions using that name, including optional
 slots. The first supply or a cutover with only observed inputs also requires the
-open clocks. Changes to existing definitions and mixed batches still read the
-complete task set. When a batch only adds tasks, runtime checks their direct producers,
-any proposing model, open starts, supplied inputs and identity collisions. Correcting a
-task from an earlier batch still needs its full lineage and the complete graph.
+open clocks. Mixed edits check the affected consumers, dependency paths
+and correction lineages. An edit that can change the whole active graph
+can still reach every task in it. A settled producer outside the changed
+paths supplies its retained output without a scan of its predecessors.
+When a batch only adds independent tasks, runtime checks their direct
+producers, any proposing model, open starts, inputs and identity collisions.
+Reopening a correction lineage keeps its earlier failures.
 Issuing a pause, resume, continuation or finish request on its own reads the
 open attempts. An individual stop or dismissal also checks the named task.
 Worker preparation checks, return and failed-worker reconciliation read the
@@ -96,7 +99,9 @@ the terminal tasks still awaiting executor cleanup. Recovery retries the
 same release after an interruption. Acknowledged tasks need no further scan.
 Storage commits changed task rows, new input bindings and workflow metadata together
 with the receipt. Definition versions, frozen starts, preparation and entry decisions,
-ordered observations and results have separate immutable records. A task read still
+ordered observations and results have separate immutable records. Storage also
+checks the original step reservation and every earlier call before appending a
+new model or tool step to the live row. A task read still
 assembles that task's full history. An existing database with a second hard link cannot open under
 either name. [Offline copies](../operations/daemon.md#offline-inspection-and-backup)
 also require independent files for artifacts, uploads and execution work.
@@ -128,13 +133,13 @@ fresh development stores only. Offline staging preserves the source and guards i
 Both inline and addressed offline projections hold existing and late proposals from
 legacy planners for individual review. Newly created planners still use the checked proposal path.
 The offline check keeps the input values visible in physical 19, 20 and 25. Older
-replacements are unavailable there. Physical 26 through 31 retain their binding
+replacements are unavailable there. Physical 26 through 32 retain their binding
 history and review flags. The check compares an existing work index with
 the copied tasks and builds one for earlier sources. It preserves executor
 release acknowledgments from physical 29 and decision history from physical 30. Conversion records the controls
 and model decisions still visible at cutover. The store indexes
 dependencies, captured artifacts, supplied uploads, leases and settlement times.
-Conversion preserves these links from physical 31. Settled producers retain their
+Conversion preserves these links from physical 31 and 32. Settled producers retain their
 entry proofs outside the workflow's open list. These indexes do not expire any data. Subsequent changes to pauses,
 waits, limits, finish requests and model decisions have a separate history.
 The offline check reopens its copy and compares dependencies, frozen execution decisions,

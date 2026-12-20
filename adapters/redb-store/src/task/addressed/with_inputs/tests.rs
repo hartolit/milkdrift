@@ -57,7 +57,10 @@ fn binding(text: &str) -> WorkflowInputBinding {
 }
 
 fn create(root: &Path) -> TestResult<WorkflowSnapshot> {
-    let store = RedbStore::open(root)?;
+    create_with_task(&RedbStore::open(root)?, &task())
+}
+
+fn create_with_task(store: &RedbStore, entered: &Value) -> TestResult<WorkflowSnapshot> {
     let workflow = WorkflowId::new("waiting")?;
     let invocation = InvocationId::new("entered")?;
     for (generation, key, bindings) in [
@@ -67,8 +70,9 @@ fn create(root: &Path) -> TestResult<WorkflowSnapshot> {
         let mut task_rows = BTreeMap::new();
         let preparing = generation == 1;
         {
-            let mut row = task();
+            let mut row = entered.clone();
             if preparing {
+                *row.get_mut("state").ok_or("missing state")? = "running".into();
                 *row.pointer_mut("/frozen/entered").ok_or("missing entry")? = false.into();
                 *row.pointer_mut("/frozen/reports")
                     .ok_or("missing reports")? = json!([]);
@@ -193,7 +197,9 @@ fn index(
     reader: &dyn WorkflowReader,
     snapshot: WorkflowSnapshot,
 ) -> Result<Option<Value>, PersistenceError> {
-    assert!(snapshot.work_index.is_none());
+    if let Some(index) = &snapshot.work_index {
+        assert_eq!(index, &json!({"open":["draft"]}));
+    }
     let id = &snapshot.workflow;
     let generation = snapshot.generation;
     let page = reader.workflow_tasks(id, generation, None, 1)?;
@@ -293,7 +299,7 @@ fn physical_27_indexes_only_the_workflow_and_preserves_every_original_fact() -> 
         RedbStore::open(root.path()),
         Err(PersistenceError::UnsupportedVersion {
             found: 27,
-            supported: 32,
+            supported: 33,
             ..
         })
     ));
@@ -335,7 +341,7 @@ fn physical_27_indexes_only_the_workflow_and_preserves_every_original_fact() -> 
                     .get(key)?
                     .ok_or("missing marker")?
                     .value(),
-                32
+                33
             );
         }
         let encoded = json::encode(&expected, "task workflow")?;

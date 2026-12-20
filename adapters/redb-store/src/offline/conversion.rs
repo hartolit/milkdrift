@@ -157,7 +157,8 @@ impl LegacyCopy {
             | ConversionSource::WithWorkIndex
             | ConversionSource::WithSettlements
             | ConversionSource::WithDecisions
-            | ConversionSource::WithReferences => {
+            | ConversionSource::WithReferences
+            | ConversionSource::WithOpenProofs => {
                 crate::task::addressed::with_facts(source, copy.format)?
             }
         };

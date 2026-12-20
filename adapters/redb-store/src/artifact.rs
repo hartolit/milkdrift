@@ -323,6 +323,14 @@ pub(crate) fn validate_publication_reservation_scrub(
     run: &str,
     publication: &str,
 ) -> Result<(), PersistenceError> {
+    reserved_publication_bytes(read, run, publication).map(drop)
+}
+
+fn reserved_publication_bytes(
+    read: &redb::ReadTransaction,
+    run: &str,
+    publication: &str,
+) -> Result<u64, PersistenceError> {
     let record = scrub_publication(read, publication)?;
     if !matches!(record.state, PublicationState::Writable)
         || owner::domain_key(&record.owner)?.as_str() != run
@@ -331,7 +339,25 @@ pub(crate) fn validate_publication_reservation_scrub(
             "artifact run reservation disagrees with its writable publication",
         ));
     }
-    Ok(())
+    Ok(record.metadata.reference().size_bytes())
+}
+
+// Each owner reserves the entire declared size before the first chunk.
+// The offline publication scrub also checks the reverse direction, so a
+// writable publication cannot disappear from this sum by losing its index.
+pub(crate) fn pending_bytes(read: &redb::ReadTransaction) -> Result<u64, PersistenceError> {
+    let reservations = read
+        .open_table(ARTIFACT_RESERVATIONS)
+        .map_err(error::redb)?;
+    let mut total = 0u64;
+    for row in reservations.iter().map_err(error::redb)? {
+        let (owner, publication) = row.map_err(error::redb)?;
+        let bytes = reserved_publication_bytes(read, owner.value(), publication.value())?;
+        total = total
+            .checked_add(bytes)
+            .ok_or_else(|| error::corruption("pending artifact byte count overflow"))?;
+    }
+    Ok(total)
 }
 
 pub(crate) fn validate_digest_reservation_scrub(

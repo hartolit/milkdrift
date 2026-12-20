@@ -61,11 +61,11 @@ pub(crate) fn with_facts(
     let records = source.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
     for row in records.iter().map_err(error::redb)? {
         let (key, value) = row.map_err(error::redb)?;
-        super::validate_snapshot(
-            &source,
-            key.value(),
-            json::decode(value.value(), "task workflow")?,
-        )?;
+        let mut snapshot = json::decode(value.value(), "task workflow")?;
+        if format == ConversionSource::WithOpenProofs {
+            snapshot = super::proofs::expand(&source, &snapshot)?;
+        }
+        super::validate_snapshot(&source, key.value(), snapshot)?;
     }
     Ok(conversion::Projected {
         source,
@@ -270,6 +270,11 @@ pub(crate) fn check_current(
 ) -> Result<(), PersistenceError> {
     let read = db.begin_read().map_err(error::redb)?;
     let totals = check_accounts(&read, None)?;
+    if totals.pending_artifact_bytes != crate::artifact::pending_bytes(&read)? {
+        return Err(error::corruption(
+            "pending artifact bytes differ from writable publications",
+        ));
+    }
     let write = db.begin_write().map_err(error::redb)?;
     super::require_capacity(&write, &totals, config.workflow_limits)?;
     write.abort().map_err(error::redb)
@@ -287,7 +292,8 @@ fn check_accounts(
     let totals: Accounting = json::decode(global.value(), "task accounting")?;
     let workflows = read.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
     let has_inputs = source != Some(ConversionSource::AddressedTasks);
-    let references = matches!(source, None | Some(ConversionSource::WithReferences));
+    let compact = matches!(source, None | Some(ConversionSource::WithOpenProofs));
+    let references = compact || source == Some(ConversionSource::WithReferences);
     let decisions = references || source == Some(ConversionSource::WithDecisions);
     let releases = decisions || source == Some(ConversionSource::WithSettlements);
     let indexed = releases || source == Some(ConversionSource::WithWorkIndex);
@@ -357,7 +363,7 @@ fn check_accounts(
         // A managed invocation and its entry share one proof. Per-workflow
         // checks verify their contents but cannot see a proof with no owner.
         let inventory;
-        let saved = if source.is_none() {
+        let saved = if compact {
             inventory = super::proofs::expand(read, &saved)?;
             &inventory
         } else {

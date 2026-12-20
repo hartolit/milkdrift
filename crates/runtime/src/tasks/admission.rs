@@ -334,6 +334,10 @@ impl TaskRuntime {
             ));
             return receipt(self.commit(change)?);
         }
+        if batch.changes.is_empty() || batch.changes.len() > MAX_TASK_BATCH_ACTIONS {
+            return Err(invalid("task batch must contain 1..=32 changes"));
+        }
+        let mut expanded = None;
         // Single controls need the named source, if any, plus every open
         // clock. New tasks can also use earlier producers as long as no
         // existing definition or corrective lineage changes.
@@ -354,7 +358,12 @@ impl TaskRuntime {
                 Some(previous) => {
                     self.addition_workflow(workflow, source.map(|(task, _)| task), &previous)?
                 }
-                None => self.require_workflow(workflow)?,
+                None => {
+                    let (record, subjects) =
+                        self.edit_workflow(workflow, source.map(|(task, _)| task), changes)?;
+                    expanded = Some(subjects);
+                    record
+                }
             },
         };
         if let Some((source, repair)) = model_source {
@@ -378,9 +387,6 @@ impl TaskRuntime {
                     record.generation,
                 ));
             }
-        }
-        if batch.changes.is_empty() || batch.changes.len() > MAX_TASK_BATCH_ACTIONS {
-            return Err(invalid("task batch must contain 1..=32 changes"));
         }
         let reserved_action = match batch.changes.as_slice() {
             [TaskChange::Stop { task }]
@@ -561,8 +567,30 @@ impl TaskRuntime {
                 TaskChange::Finish => record.finish_when_settled = true,
             }
         }
-        if record.tasks.baseline.is_none() {
-            validate_graph(&record).map_err(invalid)?;
+        if let Some(mut graph) = expanded {
+            graph.subjects.extend(aliases.values().cloned());
+            // Check affected consumers and all paths back to the edit.
+            // Other selected tasks supply clocks without expanding this graph.
+            validate_selected(&record, |id| graph.subjects.contains(id), &graph.boundary)
+                .map_err(invalid)?;
+            // Withdrawal drops a task from the prospective graph. Its last
+            // correction link still has to resolve in the retained history,
+            // including when this batch revised both ends before removal.
+            for (id, task) in &record.tasks {
+                if task.removed
+                    && graph.subjects.contains(id)
+                    && task.definition.corrective_of.is_some()
+                {
+                    super::policy::lineage_root(&record, id).map_err(|_| {
+                        invalid("withdrawn correction contains a cycle or names an absent task")
+                    })?;
+                }
+            }
+            if !input_bindings.is_empty()
+                && let Some(prior) = record.tasks.baseline.as_deref_mut()
+            {
+                prior.rebind_inputs(&record.inputs);
+            }
         } else if !aliases.is_empty() {
             additions::validate(&record, &aliases)?;
         }
@@ -616,9 +644,24 @@ impl TaskRuntime {
 pub(super) fn validate_graph(
     record: &WorkflowRecord,
 ) -> Result<(), milkdrift_blueprint::TaskDefinitionError> {
-    validate_task_set(
-        &definitions(&record.tasks),
+    validate_selected(record, |_| true, &BTreeSet::new())
+}
+
+fn validate_selected(
+    record: &WorkflowRecord,
+    selected: impl Fn(&TaskId) -> bool,
+    boundary: &BTreeSet<TaskId>,
+) -> Result<(), milkdrift_blueprint::TaskDefinitionError> {
+    let graph = record
+        .tasks
+        .iter()
+        .filter(|(id, task)| selected(id) && !task.removed)
+        .map(|(id, task)| (id.clone(), task.definition.clone()))
+        .collect();
+    milkdrift_blueprint::validate_task_edits(
+        &graph,
         &record.limits,
+        boundary,
         |producer, output| {
             record
                 .tasks
@@ -632,7 +675,7 @@ pub(super) fn validate_graph(
     for task in record
         .tasks
         .values()
-        .filter(|task| task.frozen.is_none() && !task.removed)
+        .filter(|task| selected(&task.id) && task.frozen.is_none() && !task.removed)
     {
         task.definition.validate_supplied_inputs(&record.inputs)?;
     }

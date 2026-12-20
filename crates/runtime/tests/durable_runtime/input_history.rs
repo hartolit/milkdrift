@@ -113,10 +113,17 @@ fn input_only_edits_preserve_a_paused_start_without_reading_unrelated_history() 
             },
         )
     };
+    // A mixed edit must still load a named subject. A failed stop cannot
+    // leave the preceding binding behind.
     assert!(matches!(
         edit(
             "mixed",
-            vec![bind("manifest", text("x")), TaskChange::Finish]
+            vec![
+                bind("manifest", text("x")),
+                TaskChange::Stop {
+                    task: neighbor.clone()
+                }
+            ]
         ),
         Err(ControlError::Runtime(RuntimeError::Json(_)))
     ));

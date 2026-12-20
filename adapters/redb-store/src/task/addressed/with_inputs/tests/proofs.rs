@@ -1,9 +1,162 @@
-//! A closed invocation disappears from the current workflow, but keeps
-//! exactly the same durable proof through conversion, resume and later edits.
+//! Conversion keeps the original invocation proofs. An open native writer
+//! also needs the hold that protects its directories while its outcome is unknown.
 use super::*;
-use crate::{offline::ConversionOperation, task::proofs};
+use crate::{
+    offline::{ConversionOperation, INSPECTION_MARKER},
+    task::proofs,
+};
+use milkdrift_persistence::{NativePathClaim, NativePathClaimStore, NativePathRoot};
 
 const KEY: &str = "7:waitingentered";
+
+fn native_start(root: &Path, state: &str) -> TestResult<(Value, NativePathClaim)> {
+    // Neither directory exists on the inspecting machine. The host retained
+    // the requested aliases separately from its physical observations.
+    let paths = json!([
+        {"path": root.join("notes"), "write": false},
+        {"path": root.join("project"), "write": true}
+    ]);
+    let mut row = task();
+    *row.get_mut("state").ok_or("missing state")? = state.into();
+    for (field, key) in [
+        ("/definition", "paths"),
+        ("/frozen/definition", "paths"),
+        ("/frozen/dispatch", "native_path_claims"),
+    ] {
+        row.pointer_mut(field)
+            .and_then(Value::as_object_mut)
+            .ok_or("missing definition or dispatch")?
+            .insert(key.into(), paths.clone());
+    }
+    let claim = NativePathClaim {
+        owner: "draft-start".into(),
+        roots: vec![
+            NativePathRoot {
+                requested: root.join("notes"),
+                physical: root.join("documents"),
+                identity: "notes-folder".into(),
+                write: false,
+            },
+            NativePathRoot {
+                requested: root.join("project"),
+                physical: root.join("worktree"),
+                identity: "project-folder".into(),
+                write: true,
+            },
+        ],
+    };
+    Ok((row, claim))
+}
+
+#[test]
+fn running_task_requires_all_requested_roots_for_the_same_attempt() -> TestResult {
+    let root = private_test_directory()?;
+    let store = RedbStore::open(root.path())?;
+    let (row, claim) = native_start(root.path(), "running")?;
+    store.claim_native_paths(&claim)?;
+    let snapshot = create_with_task(&store, &row)?;
+    let id = TaskId::new("draft")?;
+    let read = || store.workflow_task(&snapshot.workflow, snapshot.generation, &id);
+    assert_eq!(read()?.as_ref(), Some(&row));
+    let mut other = claim.clone();
+    other.owner = "other-attempt".into();
+    let mut partial = claim.clone();
+    partial.roots.truncate(1);
+    let mut changed = claim.clone();
+    changed.roots.last_mut().ok_or("missing writer")?.requested = root.path().join("other");
+    store.release_native_paths(&claim.owner)?;
+    for replacement in [other, partial, changed] {
+        store.claim_native_paths(&replacement)?;
+        assert!(matches!(read(), Err(PersistenceError::Storage {
+            class: StorageFailureClass::Corruption, message
+        }) if message.contains("native path claim")));
+        store.release_native_paths(&replacement.owner)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn physical_32_requires_the_uncertain_writers_native_claim_before_activation() -> TestResult {
+    for saved_write in [None, Some(false), Some(true)] {
+        let root = private_test_directory()?;
+        let scratch = private_test_directory()?;
+        let destination = &scratch.path().join("converted");
+        let (row, claim) = native_start(root.path(), "uncertain")?;
+        let store = RedbStore::open(root.path())?;
+        store.claim_native_paths(&claim)?;
+        let snapshot = create_with_task(&store, &row)?;
+        if saved_write != Some(true) {
+            store.release_native_paths(&claim.owner)?;
+            if let Some(write) = saved_write {
+                let mut weakened = claim.clone();
+                weakened.roots.last_mut().ok_or("missing writer")?.write = write;
+                store.claim_native_paths(&weakened)?;
+            }
+        }
+        drop(store);
+        let file = root.path().join(DATABASE_FILENAME);
+        previous_format(&Database::open(&file)?, 32)?;
+        let original = std::fs::read(&file)?;
+        let config = RedbStoreConfig::new(root.path());
+        let convert = |operation: ConversionOperation<'_>| {
+            LegacyCopy::convert_tasks(
+                &config,
+                scratch.path(),
+                operation,
+                |_| Err(error::corruption("unexpected inline projection")),
+                |_, _| Err(error::corruption("unexpected input cutover")),
+                |_, _| Ok(snapshot.work_index.clone()),
+                |_, current| {
+                    assert_eq!(current, snapshot);
+                    Ok(())
+                },
+            )
+        };
+        let result = convert(ConversionOperation::Prepare { destination });
+        assert_eq!(std::fs::read(&file)?, original);
+        assert!(!root.path().join(INSPECTION_MARKER).try_exists()?);
+        assert!(destination.join(INSPECTION_MARKER).is_file());
+        if saved_write != Some(true) {
+            assert!(
+                matches!(&result, Err(PersistenceError::Storage {
+                class: StorageFailureClass::Corruption, message
+            }) if message.contains("native path claim")),
+                "{result:?}"
+            );
+            assert!(RedbStore::open(destination).is_err());
+            continue;
+        }
+        let report = result?;
+        let activated = convert(ConversionOperation::Activate {
+            destination,
+            source_digest: &report.source_database_blake3,
+            destination_digest: &report.destination_database_blake3,
+        })?;
+        assert!(activated.activated);
+        assert_eq!(std::fs::read(&file)?, original);
+        let store = RedbStore::open(destination)?;
+        assert_eq!(
+            store.workflow_task(
+                &snapshot.workflow,
+                snapshot.generation,
+                &TaskId::new("draft")?
+            )?,
+            Some(row)
+        );
+        assert_eq!(
+            store.native_path_claim(&claim.owner)?.as_ref(),
+            Some(&claim)
+        );
+        let mut reader = claim;
+        reader.owner = "other-attempt".into();
+        reader.roots.last_mut().ok_or("missing writer")?.write = false;
+        assert!(matches!(
+            store.claim_native_paths(&reader),
+            Err(PersistenceError::NativePathContention)
+        ));
+    }
+    Ok(())
+}
 
 fn settle(root: &Path) -> TestResult<WorkflowSnapshot> {
     let mut snapshot = create(root)?;

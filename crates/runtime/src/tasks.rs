@@ -391,8 +391,7 @@ impl WorkflowRecord {
         Ok(record)
     }
 
-    // Mixed edits still need the complete dependency graph. Only pending and
-    // rejected proposals can affect those edits or keep completion on hold.
+    // Full reconstruction also verifies the index against every task.
     fn read_checked_graph(
         store: &dyn WorkflowReader,
         mut snapshot: WorkflowSnapshot,
@@ -560,13 +559,6 @@ impl TaskRuntime {
         self.guarded_read(id, |snapshot| {
             WorkflowRecord::from_snapshot(self.store.as_ref(), snapshot)
         })
-    }
-
-    fn require_workflow(&self, id: &WorkflowId) -> Result<WorkflowRecord, RuntimeError> {
-        self.guarded_read(id, |snapshot| {
-            WorkflowRecord::read_checked_graph(self.store.as_ref(), snapshot)
-        })?
-        .ok_or_else(|| RuntimeError::InvalidCommand("workflow does not exist".into()))
     }
 
     fn save(

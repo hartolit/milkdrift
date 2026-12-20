@@ -102,6 +102,7 @@ pub(crate) enum ConversionSource {
     WithSettlements,
     WithDecisions,
     WithReferences,
+    WithOpenProofs,
 }
 
 /// Only a private offline copy enters this reader. Physical 19 first gains the
@@ -148,7 +149,7 @@ pub(crate) fn prepare_conversion(
                 ConversionSource::WithWorkIndex
             }
         }
-        29..=31 => {
+        29..=32 => {
             require_format(&read, physical, physical)?;
             let source = match physical {
                 29 => {
@@ -161,7 +162,11 @@ pub(crate) fn prepare_conversion(
                 }
                 _ => {
                     crate::schema::validate_tables(&read)?;
-                    ConversionSource::WithReferences
+                    if physical == 31 {
+                        ConversionSource::WithReferences
+                    } else {
+                        ConversionSource::WithOpenProofs
+                    }
                 }
             };
             crate::task::validate_input_count(&read)?;
@@ -171,7 +176,7 @@ pub(crate) fn prepare_conversion(
         }
         _ => {
             return Err(PersistenceError::InvalidDocument(
-                "offline conversion requires physical 19, 20 or 25 through 31".into(),
+                "offline conversion requires physical 19, 20 or 25 through 32".into(),
             ));
         }
     };

@@ -1,7 +1,7 @@
 //! Ordinary task definitions reject ambiguous references before durable admission.
 use milkdrift_blueprint::{
     TaskDefinition, TaskId, TaskInputBinding, TaskInputValue, WorkflowLimits,
-    validate_task_additions, validate_task_set,
+    validate_task_additions, validate_task_edits, validate_task_set,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,6 +14,48 @@ fn task() -> Result<TaskDefinition, Box<dyn std::error::Error>> {
     Ok(serde_json::from_value(
         json!({"title":"Inspect input", "instructions":"Read and summarize the explicit input", "capability":capability}),
     )?)
+}
+
+#[test]
+fn an_unchanged_terminal_still_owns_its_outputs_and_correction_origin() -> TestResult {
+    let source = TaskId::new("source")?;
+    let consumer = TaskId::new("consumer")?;
+    let mut previous = task()?;
+    previous.dependencies.insert(TaskId::new("earlier")?);
+    previous.corrective_of = Some(TaskId::new("older-origin")?);
+    let mut future = task()?;
+    future.dependencies.insert(source.clone());
+    let mut selected = BTreeMap::from([(source.clone(), previous), (consumer.clone(), future)]);
+    let limits = WorkflowLimits::default();
+    let boundary = BTreeSet::from([source.clone()]);
+    assert!(validate_task_set(&selected, &limits, |_, _| None).is_err());
+    validate_task_edits(&selected, &limits, &boundary, |_, _| None)?;
+    let unknown = BTreeSet::from([TaskId::new("absent")?]);
+    assert!(validate_task_edits(&selected, &limits, &unknown, |_, _| None).is_err());
+    selected
+        .get_mut(&consumer)
+        .ok_or("missing consumer")?
+        .inputs
+        .insert(
+            "data".into(),
+            TaskInputBinding::TaskOutput {
+                task: source.clone(),
+                output: "unknown".into(),
+                optional: false,
+            },
+        );
+    assert!(validate_task_edits(&selected, &limits, &boundary, |_, _| None).is_err());
+    selected
+        .get_mut(&consumer)
+        .ok_or("missing consumer")?
+        .inputs
+        .clear();
+    selected
+        .get_mut(&source)
+        .ok_or("missing source")?
+        .corrective_of = Some(consumer);
+    assert!(validate_task_edits(&selected, &limits, &boundary, |_, _| None).is_err());
+    Ok(())
 }
 
 #[test]

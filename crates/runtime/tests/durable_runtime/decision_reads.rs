@@ -217,10 +217,14 @@ fn guarded_decisions_refuse_missing_misdirected_or_duplicate_history() -> TestRe
         .document
         .get_mut("admissions")
         .ok_or("admissions absent")? = values;
+    let previous = WorkflowRecord::project_work_index(faults.as_ref(), historical.clone())?;
+    assert_ne!(previous, snapshot.work_index);
+    historical.work_index = None;
     assert_eq!(
         WorkflowRecord::project_work_index(faults.as_ref(), historical.clone())?,
         snapshot.work_index
     );
+    historical.work_index = snapshot.work_index;
     assert!(faults.take_decision_reads()?.is_empty());
     historical.entered_invocations.clear();
     assert!(WorkflowRecord::from_snapshot(faults.as_ref(), historical).is_err());

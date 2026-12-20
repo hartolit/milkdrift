@@ -16,9 +16,10 @@ use serde::Deserialize;
 
 impl WorkflowRecord {
     /// Build the runtime index from the rows of a copied generation, before it
-    /// can be selected for use. The source still lists every invocation proof,
-    /// including settled work. After storage moves those proofs out of the
-    /// envelope, [Self::verify_import] checks the reopened copy.
+    /// can be selected for use. Storage supplies the complete historical
+    /// invocation inventory. When the snapshot carries a prior work index,
+    /// reproduce its earlier layout for independent comparison. With no
+    /// index, compute the new layout for [Self::verify_import].
     ///
     /// # Errors
     /// Refuses a generation conflict or inconsistent task evidence.
@@ -35,7 +36,11 @@ impl WorkflowRecord {
             WorkflowLayout::EmbeddedAdmissions(tasks),
         )?;
         record.check_graph(&snapshot, ProofScope::Historical)?;
-        super::index::derive(&record).map(Some)
+        if snapshot.work_index.is_some() {
+            super::index::derive_historical(&record).map(Some)
+        } else {
+            super::index::derive(&record).map(Some)
+        }
     }
 
     /// Verify a workflow after reopening a staged conversion. This checks both

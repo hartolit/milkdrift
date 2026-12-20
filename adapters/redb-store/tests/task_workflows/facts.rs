@@ -8,6 +8,7 @@ use milkdrift_persistence::{
 use milkdrift_redb_store::RedbStore;
 use redb::{Database, ReadableTable, TableDefinition};
 use serde_json::{Value, json};
+use std::path::Path;
 
 #[path = "facts/steps.rs"]
 mod steps;
@@ -128,6 +129,14 @@ fn work_index(generation: u64) -> Value {
 
 fn check_reads(store: &RedbStore, generation: u64) -> TestResult {
     check_task(store, generation, task(generation))
+}
+
+fn through(root: &Path, last: u64) -> TestResult<RedbStore> {
+    let store = RedbStore::open_with_config(config(root))?;
+    for generation in 1..=last {
+        store.commit_workflow(change(generation, task(generation), None)?)?;
+    }
+    Ok(store)
 }
 
 fn check_task(store: &RedbStore, generation: u64, expected: Value) -> TestResult {
@@ -387,7 +396,7 @@ fn revisions_starts_reports_and_results_cannot_be_replaced_or_retracted() -> Tes
 fn interrupted_appends_reopen_with_the_entire_previous_or_next_sequence() -> TestResult {
     for generation in [2, 4, 5, 6, 9] {
         let key = (generation == 2).then_some("revise");
-        interrupted_append(generation, key, |at| Ok(task(at)))?;
+        interrupted_append(generation, key, through, |at| Ok(task(at)))?;
     }
     Ok(())
 }
@@ -396,6 +405,7 @@ fn interrupted_appends_reopen_with_the_entire_previous_or_next_sequence() -> Tes
 fn interrupted_append(
     generation: u64,
     key: Option<&str>,
+    seed: impl Fn(&Path, u64) -> TestResult<RedbStore>,
     row: impl Fn(u64) -> TestResult<Value>,
 ) -> TestResult {
     use milkdrift_redb_store::FaultPoint;
@@ -404,10 +414,7 @@ fn interrupted_append(
         FaultPoint::AfterCommandCommit,
     ] {
         let root = tempfile::tempdir()?;
-        let store = RedbStore::open_with_config(config(root.path()))?;
-        for prior in 1..generation {
-            store.commit_workflow(change(prior, row(prior)?, None)?)?;
-        }
+        let store = seed(root.path(), generation - 1)?;
         let before = store.workflow_storage_usage()?;
         drop(store);
         let request = change(generation, row(generation)?, key)?;
@@ -454,10 +461,7 @@ fn interrupted_append(
 #[test]
 fn integrity_resumes_among_facts_and_rejects_an_unowned_address() -> TestResult {
     let root = tempfile::tempdir()?;
-    let store = RedbStore::open_with_config(config(root.path()))?;
-    for generation in 1..=9 {
-        store.commit_workflow(change(generation, task(generation), None)?)?;
-    }
+    let store = through(root.path(), 9)?;
     let scan = |store: &RedbStore| -> TestResult<usize> {
         let mut cursor = None;
         let mut failures = 0;
@@ -498,10 +502,7 @@ fn integrity_resumes_among_facts_and_rejects_an_unowned_address() -> TestResult 
 fn same_size_valid_json_damage_refuses_reads_integrity_and_replacement() -> TestResult {
     let root = tempfile::tempdir()?;
     let id = WorkflowId::new("brief")?;
-    let store = RedbStore::open_with_config(config(root.path()))?;
-    for generation in 1..=6 {
-        store.commit_workflow(change(generation, task(generation), None)?)?;
-    }
+    let store = through(root.path(), 6)?;
     let before = store.workflow_storage_usage()?;
     let scan = || -> TestResult<IntegrityScanRequest> {
         Ok(IntegrityScanRequest {

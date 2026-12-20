@@ -14,5 +14,5 @@ pub use task::{
     MAX_WORKFLOW_INPUT_NAME_BYTES, MAX_WORKFLOW_INPUTS, NewTask, TaskActionPolicy, TaskBatch,
     TaskBindingRedirect, TaskChange, TaskDefinition, TaskDefinitionError, TaskInputBinding,
     TaskInputValue, TaskOutputDeclaration, TaskPathAccess, TaskTool, WorkflowCreate,
-    WorkflowLimits, validate_task_additions, validate_task_set,
+    WorkflowLimits, validate_task_additions, validate_task_edits, validate_task_set,
 };

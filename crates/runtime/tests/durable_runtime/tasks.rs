@@ -38,6 +38,9 @@ mod recovery_reads;
 #[path = "addition_reads.rs"]
 mod addition_reads;
 
+#[path = "mixed_reads.rs"]
+mod mixed_reads;
+
 #[path = "control_reads.rs"]
 mod control_reads;
 
