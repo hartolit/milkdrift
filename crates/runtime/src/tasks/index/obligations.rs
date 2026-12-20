@@ -199,24 +199,35 @@ impl Settled {
     pub(super) fn unmet(&self) -> bool {
         self.lineages.values().any(|account| account.unmet != 0)
     }
+
+    pub(super) fn unmet_count(&self) -> Result<u32, RuntimeError> {
+        self.lineages.values().try_fold(0_u32, |total, account| {
+            total.checked_add(account.unmet).ok_or_else(inconsistent)
+        })
+    }
+
+    pub(super) fn outstanding_failures(
+        mut self,
+        active_roots: impl FnOnce() -> Result<BTreeSet<TaskId>, RuntimeError>,
+    ) -> Result<impl Iterator<Item = (TaskId, u32)>, RuntimeError> {
+        // Closed optional or satisfied work can spend its allowance without
+        // blocking finish. Reopening its lineage makes that spending relevant.
+        if self.lineages.values().any(|account| account.unmet == 0) {
+            let active = active_roots()?;
+            self.lineages
+                .retain(|id, account| account.unmet != 0 || active.contains(id));
+        }
+        Ok(self
+            .lineages
+            .into_iter()
+            .map(|(root, account)| (root, account.failures)))
+    }
 }
 
 pub(in crate::tasks) fn outstanding_failures(
     record: &WorkflowRecord,
 ) -> Result<impl Iterator<Item = (TaskId, u32)>, RuntimeError> {
-    let mut settled = Settled::from_record(record)?;
-    // Closed optional or satisfied work can spend its allowance without
-    // blocking finish. Reopening its lineage makes that spending relevant.
-    if settled.lineages.values().any(|account| account.unmet == 0) {
-        let active = active_lineages(record)?;
-        settled
-            .lineages
-            .retain(|id, account| account.unmet != 0 || active.contains(id));
-    }
-    Ok(settled
-        .lineages
-        .into_iter()
-        .map(|(root, account)| (root, account.failures)))
+    Settled::from_record(record)?.outstanding_failures(|| active_lineages(record))
 }
 
 pub(in crate::tasks) fn workflow_state(record: &WorkflowRecord) -> WorkflowState {

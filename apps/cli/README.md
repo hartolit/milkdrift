@@ -10,6 +10,13 @@ the affected resource. Check for outstanding work or executor cleanup
 before retrying. Narrow a large batch if it cannot fit. Workflow renewal
 does not change the [host limits](../../docs/operations/daemon.md#configuration-and-startup).
 
+Use `milkdrift workflow show WORKFLOW` to see waits across all pages.
+A paused task can still need an input or a producer. Use
+`milkdrift workflow capacity` for current totals across workflows.
+Each charge includes the protected amount printed beside it. Without
+detailed daemon health access, the CLI explains why the sample is
+unavailable and the JSON command returns a null value.
+
 ## Review an allowance or replace the execution grant
 
 `workflow show ID` reports spending, active limits and approved totals.

@@ -1,6 +1,6 @@
 //! A terminal result can survive the worker that owes its resource release.
 //! Reopen the store between attempts so only durable evidence guides recovery.
-use super::{TestResult, context, lifecycle_faults::Fixture};
+use super::{TestResult, context, lifecycle_faults::Fixture, task_reads::capacity};
 use milkdrift_blueprint::{TaskId, WorkflowId};
 use milkdrift_capability::InvocationId;
 use milkdrift_persistence::{AttemptId, WorkflowReader, WorkflowSettlement, WorkflowStore};
@@ -221,10 +221,20 @@ fn interrupted_ack(root: &Path, point: FaultPoint) -> TestResult {
     let unconfirmed = point == FaultPoint::BeforeSettlementAckCommit;
     let expected = unconfirmed.then_some(settlement.clone());
     assert_eq!(pending(&fixture, &id)?, expected.as_slice());
+    let before = capacity(&fixture.runtime, &id)?;
+    assert_eq!(before.pending_releases, u32::from(unconfirmed));
+    assert_eq!(before.active.reservations, 11);
+    assert_eq!(
+        fixture.store.workflow_storage_usage()?.active.reservations,
+        11 + u64::from(unconfirmed)
+    );
     fixture.runtime.recover()?;
     let releases = unconfirmed.then_some(dispatch);
     assert_eq!(fixture.take_releases()?, releases.as_slice());
     assert!(pending(&fixture, &id)?.is_empty());
+    let after = capacity(&fixture.runtime, &id)?;
+    assert_eq!(after.pending_releases, 0);
+    assert_eq!(after.active, before.active);
     let usage = fixture.store.workflow_storage_usage()?;
     fixture.store.acknowledge_workflow_settlement(&settlement)?;
     fixture.store.acknowledge_workflow_settlement(&settlement)?;

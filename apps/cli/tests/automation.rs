@@ -15,6 +15,8 @@ use std::{
 };
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
+#[path = "automation/capacity.rs"]
+mod capacity;
 #[path = "automation/daemon_name.rs"]
 mod daemon_name;
 #[path = "automation/future_batch.rs"]
@@ -255,7 +257,22 @@ fn invoke(
     arguments: &[&str],
     keep_stdin_open: bool,
 ) -> TestResult<(i32, Vec<Value>, String)> {
-    invoke_mode(endpoint, arguments, keep_stdin_open, true)
+    let (exit, output, errors) = invoke_mode(endpoint, arguments, keep_stdin_open, true)?;
+    let records = output
+        .lines()
+        .map(|line| {
+            assert!(!line.chars().any(char::is_control));
+            let value: Value = serde_json::from_str(line)?;
+            assert_eq!(
+                value
+                    .pointer("/schema_version")
+                    .ok_or("missing fixture field")?,
+                2
+            );
+            Ok(value)
+        })
+        .collect::<TestResult<Vec<_>>>()?;
+    Ok((exit, records, errors))
 }
 
 fn invoke_mode(
@@ -263,7 +280,7 @@ fn invoke_mode(
     arguments: &[&str],
     keep_stdin_open: bool,
     json_output: bool,
-) -> TestResult<(i32, Vec<Value>, String)> {
+) -> TestResult<(i32, String, String)> {
     let root = tempfile::tempdir()?;
     let stdout = root.path().join("stdout");
     let stderr = root.path().join("stderr");
@@ -296,25 +313,7 @@ fn invoke_mode(
     let errors = std::fs::read_to_string(stderr)?;
     assert!(!output.contains("private-fixture-token-do-not-echo"));
     assert!(!errors.contains("private-fixture-token-do-not-echo"));
-    let records = if json_output {
-        output
-            .lines()
-            .map(|line| {
-                assert!(!line.chars().any(char::is_control));
-                let value: Value = serde_json::from_str(line)?;
-                assert_eq!(
-                    value
-                        .pointer("/schema_version")
-                        .ok_or("missing fixture field")?,
-                    2
-                );
-                Ok(value)
-            })
-            .collect::<TestResult<Vec<_>>>()?
-    } else {
-        vec![]
-    };
-    Ok((status.code().ok_or("exit code absent")?, records, errors))
+    Ok((status.code().ok_or("exit code absent")?, output, errors))
 }
 
 #[test]
@@ -904,7 +903,11 @@ fn stream_duplicates_and_expired_cursors_use_a_fresh_authorized_view() -> TestRe
 
 #[test]
 fn cli_refuses_mismatched_negotiation_success_and_error_versions() -> TestResult {
-    for minor in [u16::MAX, ProtocolVersion::CURRENT.minor + 1] {
+    for minor in [
+        ProtocolVersion::CURRENT.minor - 1,
+        u16::MAX,
+        ProtocolVersion::CURRENT.minor + 1,
+    ] {
         let protocol = ProtocolVersion {
             major: ProtocolVersion::CURRENT.major,
             minor,

@@ -1,6 +1,9 @@
 //! Typed request surface for work serialized through the daemon owner.
 
-use super::{ArtifactContentRead, DaemonHost, PublicFailure, StreamAuthority};
+use super::{
+    ArtifactContentRead, DaemonHost, PublicFailure, StreamAuthority,
+    authorization::detailed_health_resources,
+};
 use crate::auth::ActorSession;
 use milkdrift_authority::{AuthorityOperation, RequestedResourceFacts};
 use milkdrift_control_protocol::{ArtifactMetadataRead, CapabilityRead};
@@ -42,13 +45,11 @@ impl DaemonHost {
         session: ActorSession,
     ) -> Result<(), PublicFailure> {
         self.dispatch(false, move |owner| {
-            let mut resources = RequestedResourceFacts::empty();
-            resources.daemon_detailed_health = true;
             owner
                 .authorize(
                     &session,
                     AuthorityOperation::InspectDaemonHealth,
-                    resources,
+                    detailed_health_resources(),
                     "read:health",
                 )
                 .map(drop)
@@ -200,16 +201,12 @@ impl DaemonHost {
                         "stream:provider-profile",
                     )?
                 }
-                StreamAuthority::Health => {
-                    let mut resources = RequestedResourceFacts::empty();
-                    resources.daemon_detailed_health = true;
-                    owner.authorize(
-                        &session,
-                        AuthorityOperation::InspectDaemonHealth,
-                        resources,
-                        "stream:daemon-health",
-                    )?
-                }
+                StreamAuthority::Health => owner.authorize(
+                    &session,
+                    AuthorityOperation::InspectDaemonHealth,
+                    detailed_health_resources(),
+                    "stream:daemon-health",
+                )?,
             };
             Ok(decision.digest().to_owned())
         })

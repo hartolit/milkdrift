@@ -9,6 +9,7 @@ mod historical;
 mod load;
 mod obligations;
 mod queue;
+mod window;
 
 use super::{
     ModelAdmission, ProofScope, TASK_OUTPUT_BYTES, TaskId, TaskInputValue, TaskRecord, TaskState,
@@ -27,6 +28,7 @@ use std::ops::Bound;
 pub(super) use historical::{derive_historical, reconstruct_previous};
 use obligations::Settled;
 pub(super) use obligations::{outstanding_failures, prepare_edit, workflow_state};
+pub use window::WorkflowCapacity;
 
 /// Every save from a single selection is relative to the same original
 /// generation. A tick may commit several starts, including an intervening

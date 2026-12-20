@@ -154,9 +154,21 @@ impl Readiness {
     }
 
     pub(super) fn ready(&self) -> bool {
+        !self.pending_dependency() && !self.missing_input()
+    }
+
+    pub(super) fn missing_input(&self) -> bool {
         self.0
             .iter()
-            .all(|need| matches!(need, Need::Supplied(_, false)))
+            .any(|need| matches!(need, Need::Supplied(_, true)))
+    }
+
+    // Settled blockers and deferred updates remain in the index until the
+    // predicate is satisfied. A supplied slot can remain even when present.
+    pub(super) fn pending_dependency(&self) -> bool {
+        self.0
+            .iter()
+            .any(|need| !matches!(need, Need::Supplied(..)))
     }
 
     pub(super) fn reason(&self, live: impl Fn(&TaskId) -> Option<TaskState>) -> Option<String> {

@@ -55,6 +55,11 @@ owner grant changes only future starts. The old allowance cannot be
 added to the new one. Earlier dispatches still need their own grant at
 entry and must fit its original ceilings.
 A new policy cannot undo an elapsed time stop.
+A `TaskWindow` includes a `WorkflowCapacity` sample across all pages.
+Use its wait counts together with any explicit pause. A single queued
+task can need both a producer and a supplied input. The count of pending
+executor releases can fall without a workflow edit.
+
 An explicit pause, generation-capacity refusal or temporary native-path overlap before entry returns
 the exact accepted start to the ordinary queue. Prepared handles drop before the executor releases
 claims proven safe to release. The start keeps its request and invocation identity without charging

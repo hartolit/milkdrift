@@ -111,6 +111,7 @@ impl Owner {
         let metadata = self.daemon_metadata(session)?;
         let operations = session.grant.operations();
         Ok(TaskSessionDto {
+            host_capacity: self.host_capacity(session)?,
             can_create: operations.contains(&AuthorityOperation::CreateRun)
                 && operations.contains(&AuthorityOperation::StartRun),
             authoring,
@@ -396,6 +397,7 @@ impl Owner {
         let (execution_grant, offered_grant) =
             super::grants::review(self.workflow()?, &record, owner, can_renew)?;
         Ok(WorkflowReadDto {
+            capacity: super::capacity::workflow(&record)?,
             execution_grant,
             offered_grant,
             can_renew,

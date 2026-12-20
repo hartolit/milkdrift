@@ -4,6 +4,8 @@
 mod active_limits;
 #[path = "control_plane/binary.rs"]
 mod binary;
+#[path = "control_plane/capacity.rs"]
+mod capacity;
 #[path = "control_plane/controller_upgrade.rs"]
 mod controller_upgrade;
 #[path = "control_plane/diagnostics.rs"]

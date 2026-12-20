@@ -2,6 +2,10 @@
 use super::support::*;
 use serde_json::{Value, json};
 
+fn protocol() -> Value {
+    json!({"major":3,"minor":12})
+}
+
 async fn raw(
     daemon: &RunningDaemon,
     method: reqwest::Method,
@@ -18,11 +22,59 @@ async fn raw(
     let status = response.status();
     let envelope: Value = response.json().await?;
     assert!(status.is_success(), "{status}: {envelope}");
-    assert_eq!(
-        envelope.get("protocol").ok_or("protocol absent")?,
-        &json!({"major":3,"minor":11})
-    );
+    assert_eq!(envelope.get("protocol"), Some(&protocol()));
     Ok(envelope.get("value").ok_or("value absent")?.clone())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn independent_client_negotiates_capacity_and_observes_scoped_disclosure() -> TestResult {
+    let directory = TempDir::new()?;
+    let daemon = start(configuration(&directory, 16)?, CONTROLLER_TOKEN).await?;
+    let client = reqwest::Client::new();
+    let old = client
+        .post(daemon.endpoint.join("v1/version")?)
+        .bearer_auth(CONTROLLER_TOKEN)
+        .json(&json!({"protocol":{"major":3,"minor":11}}))
+        .send()
+        .await?;
+    assert_eq!(old.status(), reqwest::StatusCode::UPGRADE_REQUIRED);
+    let refusal: Value = old.json().await?;
+    assert_eq!(refusal.get("code"), Some(&json!("unsupported_version")));
+    assert_eq!(refusal.get("retryable"), Some(&json!(false)));
+    let negotiated = raw(
+        &daemon,
+        reqwest::Method::POST,
+        "v1/version",
+        Some(json!({"protocol":protocol()})),
+    )
+    .await?;
+    assert_eq!(negotiated.get("protocol"), Some(&protocol()));
+    let session = raw(&daemon, reqwest::Method::GET, "v1/session", None).await?;
+    let host = session.get("host_capacity").ok_or("missing host sample")?;
+    assert_eq!(host.pointer("/active/reservations"), Some(&json!(0)));
+    let observer: Value = client
+        .get(daemon.endpoint.join("v1/session")?)
+        .bearer_auth(OBSERVER_TOKEN)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let value = observer.get("value").ok_or("missing observer session")?;
+    assert!(value.get("host_capacity").is_none());
+    let observer_home = TempDir::new()?;
+    write_secret(
+        &observer_home.path().join("controller.token"),
+        OBSERVER_TOKEN,
+    )?;
+    let hidden = cli_ok(
+        &daemon,
+        &observer_home,
+        "observer-capacity",
+        &["workflow", "capacity"],
+    )?;
+    assert_eq!(hidden, Value::Null);
+    daemon.stop().await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -61,6 +113,7 @@ async fn independent_json_client_submits_edits_discovers_and_downloads_captured_
         .and_then(|aliases| aliases.get("notes"))
         .and_then(Value::as_str)
         .ok_or("task id absent")?;
+    wait_task(&daemon.client, workflow, task, TaskStateDto::Queued).await?;
     let shown = raw(
         &daemon,
         reqwest::Method::GET,
@@ -69,6 +122,30 @@ async fn independent_json_client_submits_edits_discovers_and_downloads_captured_
     )
     .await?;
     let generation = shown.get("generation").ok_or("generation absent")?;
+    assert_eq!(
+        shown.pointer("/capacity/waits/missing_input"),
+        Some(&json!(1))
+    );
+    assert_eq!(
+        shown.pointer("/capacity/active/reservations"),
+        Some(&json!(1))
+    );
+    assert!(shown.get("host_capacity").is_none());
+    let session = raw(&daemon, reqwest::Method::GET, "v1/session", None).await?;
+    let host = session.get("host_capacity").ok_or("missing host sample")?;
+    assert_eq!(host.get("active"), shown.pointer("/capacity/active"));
+    for account in ["history_bytes", "receipt_bytes", "receipt_entries"] {
+        let usage = host.get(account).ok_or("missing capacity account")?;
+        let count = |field: &str| {
+            usage
+                .get(field)
+                .and_then(Value::as_u64)
+                .ok_or("missing count")
+        };
+        let protected = count("protected")?;
+        let charged = count("charged")?;
+        assert!(protected > 0 && protected <= charged && charged <= count("limit")?);
+    }
     let changed = raw(&daemon, reqwest::Method::POST, &format!("v1/workflows/{workflow}/changes"), Some(json!({"request_id":"raw-edit","expected_generation":generation,"changes":[{"kind":"bind_input","name":"brief","value":{"kind":"text","text":"Start the captured file work"}}]}))).await?;
     assert_eq!(
         changed.get("workflow_id").and_then(Value::as_str),
@@ -124,17 +201,30 @@ async fn independent_json_client_submits_edits_discovers_and_downloads_captured_
         .await?,
         accepted
     );
-    let verify_path = "v1/workflow-requests/raw-create/verify?major=3&minor=3";
+    let settled = raw(
+        &restarted,
+        reqwest::Method::GET,
+        &format!("v1/workflows/{workflow}"),
+        None,
+    )
+    .await?;
+    assert_eq!(settled.get("admitted_tasks"), Some(&json!(1)));
+    assert_eq!(settled.pointer("/capacity/live_tasks"), Some(&json!(0)));
     assert_eq!(
-        raw(
-            &restarted,
-            reqwest::Method::POST,
-            verify_path,
-            Some(body.clone())
-        )
-        .await?,
-        accepted
+        settled.pointer("/capacity/waits/missing_input"),
+        Some(&json!(0))
     );
+    let verify_path = "v1/workflow-requests/raw-create/verify?major=3&minor=3";
+    for path in [
+        verify_path,
+        "v1/workflow-requests/raw-create/verify?major=3&minor=11",
+        "v1/workflow-requests/raw-create/verify?major=3&minor=12",
+    ] {
+        assert_eq!(
+            raw(&restarted, reqwest::Method::POST, path, Some(body.clone())).await?,
+            accepted
+        );
+    }
     let lookup = |path: &str, value: &Value| -> TestResult<reqwest::RequestBuilder> {
         Ok(reqwest::Client::new()
             .post(restarted.endpoint.join(path)?)
@@ -311,6 +401,17 @@ async fn executable_cli_upload_create_discovery_edit_and_stop_need_no_recovery_f
         &["workflow", "show", workflow],
     )?;
     let generation = snapshot.get("generation").ok_or("generation absent")?;
+    assert_eq!(
+        snapshot.pointer("/capacity/waits/missing_input"),
+        Some(&json!(1))
+    );
+    let host = cli_ok(
+        &daemon,
+        &directory,
+        "cli-capacity",
+        &["workflow", "capacity"],
+    )?;
+    assert_eq!(host.get("active"), snapshot.pointer("/capacity/active"));
     let edit = json!({"request_id":"cli-edit","expected_generation":generation,"changes":[{"kind":"wait","question":"Waiting for the person to provide the brief"}]});
     fs::write(
         directory.path().join("edit.json"),
@@ -322,6 +423,16 @@ async fn executable_cli_upload_create_discovery_edit_and_stop_need_no_recovery_f
         "cli-edit",
         &["workflow", "edit", workflow, "edit.json"],
     )?;
+    let (ok, inspection) = cli(
+        &daemon,
+        &directory,
+        "cli-show-paused",
+        &["workflow", "show", workflow],
+        false,
+    )?;
+    assert!(ok, "{inspection}");
+    assert!(inspection.contains("Tasks missing input  1"));
+    assert!(inspection.contains("Waiting for the person to provide the brief"));
     assert_eq!(
         cli_ok(
             &daemon,

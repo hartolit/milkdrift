@@ -3,6 +3,11 @@
 //! These DTOs describe transport. Blueprint and control own validation and admission; generated
 //! browser types are projections of these Rust declarations, never another semantic validator.
 
+mod capacity;
+pub use capacity::{
+    HostCapacityDto, StorageCapacityDto, WorkflowCapacityDto, WorkflowLoadDto, WorkflowWaitsDto,
+};
+
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -517,7 +522,7 @@ impl WorkflowReceiptQuery {
     /// the sending client's version, which was absent from historical request bytes.
     #[must_use]
     pub fn supported(&self) -> bool {
-        self.major == 3 && matches!(self.minor, 1..=3 | 7..=11)
+        self.major == 3 && matches!(self.minor, 1..=3 | 7..=12)
     }
 }
 
@@ -773,6 +778,8 @@ pub struct WorkflowPauseDto {
 #[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowReadDto {
+    /// Capacity and waits for this workflow across all its pages.
+    pub capacity: WorkflowCapacityDto,
     /// Current basis for future starts, visible to the owner or a reviewer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "web-codegen", ts(optional))]
@@ -878,6 +885,11 @@ pub struct WorkflowPageDto {
 #[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct TaskSessionDto {
+    /// Shared capacity at the time of this session read. Omitted without
+    /// detailed health access or on an execution-only host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "web-codegen", ts(optional))]
+    pub host_capacity: Option<HostCapacityDto>,
     /// This grant includes both create and start operations. The exact workflow
     /// identity and resources are checked when the request is submitted.
     pub can_create: bool,

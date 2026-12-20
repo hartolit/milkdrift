@@ -25,6 +25,7 @@ async function openSpending(canRenew = true, withDrawing = false) {
   snapshot.account = { ...snapshot.account, revision: 3, tasks: 4200 };
   snapshot.limits.tasks = 4100;
   snapshot.admitted_tasks = 4100;
+  snapshot.capacity.exhausted = ['admissions'];
   snapshot.admitted_model_batches = 6;
   snapshot.active_execution_ms = 750;
   snapshot.pause = { generation: 4, question: 'Ready to proceed?' };
@@ -75,6 +76,53 @@ it('shows cumulative usage, active limits and higher approved totals without off
   await enter('Tasks', '4199');
   await fireEvent.click(button('Use these limits'));
   expect(state.changes).toEqual([{ kind: 'set_limits', limits: { ...snapshot.limits, tasks: 4199 } }]);
+  expect(request).not.toHaveBeenCalled();
+});
+
+it('shows whole-workflow capacity, overlapping waits and only the daemon’s reported limits across refreshes', async () => {
+  const { request, snapshot, rerender, state } = await openSpending(false, true);
+  const capacity = {
+    active: { rows: 83, edges: 274, checks: 938, reservations: 80, bytes: 5368709123 },
+    live_tasks: 80, open_proposals: 2, pending_releases: 16, live_limit: 96, retained_limit: 5000,
+    active_starts: 5, effective_concurrency: 5, runtime_reserved_bytes: 4321098765, reserved_receipts: 73,
+    promised_output_bytes: 40567890, task_bytes: 123409, model_admission_wait: 'off-page-source',
+    waits: { missing_input: 69, dependencies: 70, busy: 3, uncertain: 2, stopping: 1, unmet: 7, exhausted_lineages: 4 },
+    exhausted: ['admissions', 'executor_releases', 'concurrency', 'corrective_failures'],
+  };
+  await rerender({ workflow: { ...snapshot, can_edit: false, task_count: 3990, capacity } });
+  const details = screen.getByText(/Capacity & waits/, { selector: 'summary' }).closest('details')!;
+  expect(details.open).toBe(false);
+  expect(details.querySelector('summary')!.textContent?.trim()).toBe('Capacity & waits · 4 limits reached');
+  await fireEvent.click(details.querySelector('summary')!);
+  const view = within(details);
+  const fact = (label: string) => view.getByText(label, { selector: 'dt' }).nextElementSibling!.textContent!.trim();
+  for (const [label, count] of Object.entries({
+    'Live tasks': 80, 'Open proposals': 2, 'Pending executor releases': 16, 'Active rows': 83,
+    'Dependency and correction links': 274, Checks: 938, 'Execution reservations': 80, 'Active bytes': 5368709123,
+    'Reserved control receipts': 73, 'Missing required input': 69, 'Waiting on other tasks': 70, 'Busy resource': 3,
+    'Uncertain outcome': 2, 'Stop requested': 1, 'Unmet requirements': 7, 'Correction chains at their failure limit': 4,
+  })) expect(fact(label)).toBe(count.toLocaleString());
+  expect(fact('Task records')).toBe((123409).toLocaleString() + ' bytes');
+  expect(fact('Protected for execution records')).toBe((4321098765).toLocaleString() + ' bytes');
+  expect(fact('Promised output')).toBe((40567890).toLocaleString() + ' bytes');
+  expect(fact('Simultaneous starts')).toBe('5 of 5');
+  expect(fact('Retained tasks')).toBe((3990).toLocaleString() + ' of ' + (5000).toLocaleString());
+  expect(details.textContent).toContain('share a limit of 96');
+  expect(view.getAllByRole('listitem').map(item => item.textContent)).toEqual([
+    'Task admissions', 'Live tasks and pending executor releases', 'Simultaneous starts', 'Failures in a correction chain',
+  ]);
+  expect(view.getByText('off-page-source')).toBeTruthy();
+  expect(details.textContent).toContain('Review the failed responses');
+  expect(screen.getByRole('region', { name: 'Workflow pause' }).textContent).toContain(snapshot.pause!.question);
+  expect(screen.queryByRole('button', { name: /Review limits|Renew allowance|Resume workflow/ })).toBeNull();
+  await rerender({ workflow: { ...snapshot, can_edit: false, wait_question: null, admitted_tasks: 4099,
+    capacity: { ...snapshot.capacity, exhausted: [] } } });
+  expect(details.open).toBe(true);
+  expect(fact('Pending executor releases')).toBe('0');
+  expect(view.queryByText('Missing required input')).toBeNull();
+  expect(view.queryByText('off-page-source')).toBeNull();
+  expect(view.queryByText('Limits reached')).toBeNull();
+  expect(state.tasks[0].definition.instructions).toBe('My unsent task');
   expect(request).not.toHaveBeenCalled();
 });
 

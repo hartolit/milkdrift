@@ -178,21 +178,90 @@ pub(super) fn remaining_in(
     Ok((remaining, entered_slots))
 }
 
+impl Accounting {
+    // Use the writer's charge calculation for the inspector too. A pending
+    // publication has already drawn down the remaining output reservation.
+    fn history_charges(&self, committed: u64) -> Result<(u64, u64), PersistenceError> {
+        let protected = add(
+            add(self.reserved_bytes, self.artifact_reserved_bytes)?,
+            self.pending_artifact_bytes,
+        )?;
+        Ok((
+            add(add(self.history_bytes, committed)?, protected)?,
+            protected,
+        ))
+    }
+
+    pub(super) fn receipt_charges(
+        &self,
+        reserved: u64,
+    ) -> Result<(u64, u64, u64), PersistenceError> {
+        let protected = reserved
+            .checked_mul(super::ACTION_RECEIPT_BYTES)
+            .ok_or_else(|| bounds("reserved action capacity overflow"))?;
+        Ok((
+            add(self.receipt_bytes, protected)?,
+            protected,
+            add(self.receipt_entries, reserved)?,
+        ))
+    }
+}
+
+impl crate::RedbStore {
+    /// Observe the balances used for admission in a single read transaction.
+    /// This does not reserve space. Require detailed daemon health authority
+    /// before disclosing the observation to a client.
+    ///
+    /// # Errors
+    /// Returns unavailable or corrupt accounting failures.
+    pub fn workflow_capacity(
+        &self,
+    ) -> Result<milkdrift_persistence::WorkflowStorageCapacity, PersistenceError> {
+        let read = self.database().begin_read().map_err(error::redb)?;
+        let a = super::read_accounting(&read)?;
+        let artifacts = read
+            .open_table(crate::schema::ARTIFACT_ACCOUNTING)
+            .map_err(error::redb)?;
+        let a_bytes = artifacts
+            .get(crate::artifact::GLOBAL_ARTIFACT_BYTES_KEY)
+            .map_err(error::redb)?
+            .ok_or_else(|| error::corruption("artifact accounting missing"))?;
+        let artifact: crate::artifact::ArtifactAccountingRecord =
+            json::decode(a_bytes.value(), "artifact accounting")?;
+        let usage = milkdrift_persistence::WorkflowStorageUsage {
+            active: a.active_load()?,
+            history_bytes: a.history_bytes,
+            receipt_bytes: a.receipt_bytes,
+            receipt_entries: a.receipt_entries,
+            reserved_bytes: a.reserved_bytes,
+            reserved_receipts: a.reserved_receipts,
+            artifact_reserved_bytes: a.artifact_reserved_bytes,
+            pending_artifact_bytes: a.pending_artifact_bytes,
+            artifact_content_bytes: artifact.committed_content_bytes,
+        };
+        let (charged_history_bytes, protected_history_bytes) =
+            a.history_charges(usage.artifact_content_bytes)?;
+        let (charged_receipt_bytes, protected_receipt_bytes, charged_receipt_entries) =
+            a.receipt_charges(usage.reserved_receipts)?;
+        Ok(milkdrift_persistence::WorkflowStorageCapacity {
+            usage,
+            limits: self.workflow_limits,
+            charged_history_bytes,
+            protected_history_bytes,
+            charged_receipt_bytes,
+            protected_receipt_bytes,
+            charged_receipt_entries,
+        })
+    }
+}
+
 pub(super) fn require_history_capacity(
     write: &redb::WriteTransaction,
     accounting: &Accounting,
     limit: u64,
 ) -> Result<(), PersistenceError> {
     let physical = crate::artifact::validate_artifact_state(write)?.committed_content_bytes;
-    let used = [
-        accounting.history_bytes,
-        accounting.reserved_bytes,
-        accounting.artifact_reserved_bytes,
-        accounting.pending_artifact_bytes,
-        physical,
-    ]
-    .into_iter()
-    .try_fold(0, add)?;
+    let (used, _) = accounting.history_charges(physical)?;
     if used > limit {
         return Err(bounds(
             "retained history, artifacts and accepted work reservations fill the storage allowance",

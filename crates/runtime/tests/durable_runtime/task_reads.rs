@@ -11,10 +11,23 @@ use milkdrift_persistence::{PersistenceError, TimestampMillis, WorkflowCommit, W
 use milkdrift_redb_store::{RedbStore, RedbStoreConfig};
 use milkdrift_runtime::{
     EffectAction, ExecutionDispatch, ManualClock, RuntimeError, SequentialIdGenerator, TaskRuntime,
-    TaskSelection, TaskState,
+    TaskSelection, TaskState, WorkflowCapacity,
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, atomic::AtomicBool};
+
+pub(super) fn capacity(runtime: &TaskRuntime, id: &WorkflowId) -> TestResult<WorkflowCapacity> {
+    let page = runtime
+        .task_window(
+            id,
+            TaskSelection::Page {
+                after: None,
+                limit: 1,
+            },
+        )?
+        .ok_or("missing workflow page")?;
+    Ok(page.capacity)
+}
 
 pub(super) fn next_commit(store: &RedbStore, id: &WorkflowId) -> TestResult<WorkflowCommit> {
     let mut snapshot = store.workflow(id)?.ok_or("workflow absent")?;
@@ -458,6 +471,7 @@ fn a_commit_during_page_assembly_cannot_invalidate_already_selected_inputs() -> 
         .ok_or("missing workflow page")?;
     assert_eq!(page.header.generation, receipt.generation);
     assert_eq!(page.inputs.get("manifest"), Some(&supplied));
+    assert_eq!(page.capacity.missing_input, 0);
     assert_eq!(page.tasks.len(), 1);
     assert_eq!(faults.input_reads(), 1);
     let task = page.tasks.keys().next().ok_or("missing task")?;
@@ -466,6 +480,7 @@ fn a_commit_during_page_assembly_cannot_invalidate_already_selected_inputs() -> 
         .ok_or("missing latest workflow")?;
     assert_eq!(latest.header.generation, receipt.generation + 1);
     assert_eq!(latest.inputs.get("manifest"), Some(&TaskInputValue::Absent));
+    assert_eq!(latest.capacity.missing_input, 1);
     Ok(())
 }
 
@@ -494,6 +509,9 @@ fn task_windows_do_not_decode_unselected_history_or_feed_partial_state_to_execut
     let first = head.next.as_ref().ok_or("missing continuation")?;
     let tail = page(Some(first))?.ok_or("last page absent")?;
     assert_eq!(tail.tasks.len(), 1);
+    assert_eq!(head.capacity, tail.capacity);
+    assert_eq!(head.capacity.live_tasks, 2);
+    assert_eq!(head.capacity.missing_input, 1);
     assert!(tail.next.is_none());
     let last = tail.tasks.keys().next().ok_or("second task absent")?;
     assert!(last > first);

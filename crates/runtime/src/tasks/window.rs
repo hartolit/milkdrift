@@ -1,8 +1,9 @@
 //! An authorized read can project a single task or a bounded page. Keep partial
 //! results distinct from the complete records consumed by execution and edits.
 use super::{
-    ModelAdmission, TaskId, TaskInputValue, TaskRuntime, WorkflowAccount, WorkflowId,
-    WorkflowLayout, WorkflowLimits, WorkflowPause, WorkflowRecord, WorkflowSnapshot, WorkflowTasks,
+    ModelAdmission, TaskId, TaskInputValue, TaskRuntime, WorkflowAccount, WorkflowCapacity,
+    WorkflowId, WorkflowLayout, WorkflowLimits, WorkflowPause, WorkflowRecord, WorkflowSnapshot,
+    WorkflowTasks, index::WorkIndex,
 };
 use crate::RuntimeError;
 use milkdrift_persistence::{PersistenceError, StoredTaskPage, WorkflowHeader};
@@ -38,6 +39,8 @@ pub struct TaskRows {
 pub struct TaskWindow {
     /// Workflow identity, totals and current public state.
     pub header: WorkflowHeader,
+    /// Full workflow commitments and waits, independent of the selected tasks.
+    pub capacity: WorkflowCapacity,
     /// Original execution actor for the daemon's renewal eligibility check.
     pub owner_actor: String,
     /// Current exact basis for prospective grant review.
@@ -196,7 +199,8 @@ impl TaskRuntime {
         mut snapshot: WorkflowSnapshot,
         selection: TaskSelection<'_>,
     ) -> Result<TaskWindow, RuntimeError> {
-        // Fetch inputs and decisions before the task page. Once its transaction has checked
+        let index = WorkIndex::read(&snapshot)?;
+        // Fetch inputs, releases and decisions before the task page. Once its transaction has checked
         // this generation, a worker can commit while the page is assembled
         // without invalidating any further lookup for the same view.
         let mut record = WorkflowRecord::read_envelope(
@@ -204,6 +208,12 @@ impl TaskRuntime {
             &mut snapshot,
             WorkflowLayout::Current(WorkflowTasks::default()),
         )?;
+        // Only current proposals are in the envelope. Older decisions
+        // selected below no longer occupy a review slot.
+        let pending = self
+            .store
+            .workflow_pending_releases(&record.id, record.generation)?;
+        let capacity = index.capacity(&record, &snapshot, pending)?;
         // Source IDs are a subset of task IDs, so the same exclusive cursor
         // and limit cover the whole task window, even when the byte cap cuts it short.
         let task_count = snapshot.activity.task_count;
@@ -226,6 +236,7 @@ impl TaskRuntime {
                 || matches!(selection, TaskSelection::One(task) if admission.aliases.values().any(|id| id == task))
         });
         Ok(TaskWindow {
+            capacity,
             header: WorkflowHeader {
                 workflow: record.id,
                 generation: record.generation,

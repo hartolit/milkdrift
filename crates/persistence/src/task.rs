@@ -420,6 +420,26 @@ pub struct WorkflowStorageUsage {
     pub artifact_content_bytes: u64,
 }
 
+/// Actual and protected charges sampled together with the current limits.
+/// Each charged amount already includes its protected portion.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WorkflowStorageCapacity {
+    /// Observed balances from one read transaction.
+    pub usage: WorkflowStorageUsage,
+    /// Current limits checked at admission.
+    pub limits: WorkflowStorageLimits,
+    /// Total history, future records and artifact bytes.
+    pub charged_history_bytes: u64,
+    /// Pending uploads, unspent output promises and runtime reserves.
+    pub protected_history_bytes: u64,
+    /// Accepted receipt bytes plus the reserved control space.
+    pub charged_receipt_bytes: u64,
+    /// Space held for mandatory control receipts.
+    pub protected_receipt_bytes: u64,
+    /// Issued receipts and protected slots.
+    pub charged_receipt_entries: u64,
+}
+
 /// Choose the closed model decisions needed for a task view.
 #[derive(Clone, Copy, Debug)]
 pub enum WorkflowAdmissionSelection<'a> {
@@ -679,6 +699,17 @@ pub trait WorkflowStore: WorkflowReader {
         &self,
         settlement: &WorkflowSettlement,
     ) -> Result<(), PersistenceError>;
+
+    /// Count settled tasks still waiting for the host to confirm release.
+    /// Cleanup may complete without advancing the workflow generation.
+    ///
+    /// # Errors
+    /// Refuses a stale generation or an inconsistent release inventory.
+    fn workflow_pending_releases(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+    ) -> Result<u32, PersistenceError>;
 
     /// Read current retained usage without changing state or observing the clock.
     ///

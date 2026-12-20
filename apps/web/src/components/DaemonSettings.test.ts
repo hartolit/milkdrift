@@ -10,7 +10,7 @@ function settings(canRename = true) {
   const client = new DaemonClient('http://127.0.0.1:10001', 'unit-test-credential');
   const session = { ...fixture.value, daemon_name: 'Studio A', daemon_name_generation: 3, can_rename_daemon: canRename };
   const onrenamed = vi.fn();
-  const onrefresh = vi.fn(async () => {});
+  const onrefresh = vi.fn(async () => true);
   const onerror = vi.fn();
   const result = render(DaemonSettings, { client, session, onrenamed, onrefresh, onerror, onback: vi.fn() });
   return { ...result, client, session, onrenamed, onrefresh, onerror };

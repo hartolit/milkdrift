@@ -61,6 +61,11 @@ Browser access is disabled unless `serving.browser_origins` names exact allowed 
 [web client setup](../web/README.md) describes memory-only bearer credentials, installation binding,
 independent static hosting and trusted HTTPS for phones/LAN access.
 
+The [session sample](../../docs/reference/control-api.md#capacity-and-waits)
+covers all workflows. The host checks both the health operation and
+detailed health scope before reading those balances. A workflow reader
+can still see what holds up its own tasks without that access.
+
 ## Change the host
 
 `DaemonConfig::load` validates and compiles configuration before `DaemonHost::start` opens the store,

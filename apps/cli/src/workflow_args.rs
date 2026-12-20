@@ -58,12 +58,14 @@ pub(crate) enum WorkflowCommand {
         #[arg(long)]
         cursor: Option<String>,
     },
-    /// Read one page of a workflow's task summaries and actual times.
+    /// Read workflow-wide charges and waits alongside one page of task summaries.
     Show {
         workflow: String,
         #[arg(long)]
         cursor: Option<String>,
     },
+    /// Read current daemon-wide workflow usage and limits with detailed health access.
+    Capacity,
     /// Submit a typed JSON task request; the daemon allocates all identities.
     Create { file: PathBuf },
     /// Apply a complete typed, generation-guarded future-work batch.

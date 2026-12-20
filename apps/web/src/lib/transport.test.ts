@@ -64,6 +64,26 @@ describe('authenticated observation transport', () => {
     }
   });
 
+  it.each([
+    ['rows', 'active task or wait slots'],
+    ['edges', 'dependency limit'],
+    ['checks', 'active check limit'],
+    ['reservations', 'execution reservation limit'],
+    ['bytes', 'active byte limit'],
+  ])('explains a named %s refusal without reclassifying an unrelated failure', async (dimension, explanation) => {
+    const body = { code: 'overload', message: 'Original error', request_id: 'r1', details: { limit: 'workflow.active.' + dimension } };
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json(body, { status: 429 }))
+      .mockResolvedValueOnce(Response.json({ ...body, code: 'uncertain' }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ ...body, details: {} }, { status: 429 }));
+    const client = new DaemonClient('http://127.0.0.1:10001', 'private-value');
+    await expect(client.request('/v1/workflows', {})).rejects.toMatchObject({
+      message: expect.stringContaining(explanation), requestId: 'r1', code: 'overload', status: 429,
+    });
+    await expect(client.request('/v1/workflows', {})).rejects.toMatchObject({ message: 'Original error', code: 'uncertain' });
+    await expect(client.request('/v1/workflows', {})).rejects.toMatchObject({ message: 'Original error', code: 'overload' });
+  });
+
   it('parses fragmented UTF-8 events and does not emit an unfinished event', async () => {
     const encoded = new TextEncoder().encode(': keepalive\r\nid: cursor-a\r\nevent: snapshot\r\ndata: {"title":"æ"}\r\n\r\ndata: partial');
     const stream = new ReadableStream<Uint8Array>({ start(controller) {

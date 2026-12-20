@@ -52,10 +52,29 @@ async fn stop_queued(client: &ControlClient, before: &WorkflowReadDto) -> TestRe
     let after = client.workflow(&before.id).await?;
     assert_eq!(after.account, before.account);
     assert_eq!(after.admitted_tasks, before.admitted_tasks);
+    assert_eq!(after.capacity.live_tasks, 0);
+    assert_eq!(after.capacity.waits.unmet, 1);
+    assert_eq!(after.capacity.promised_output_bytes, 0);
     assert!(matches!(
         after.tasks.as_slice(),
         [task] if task.state == TaskStateDto::Stopped && task.started_at.is_none()
     ));
+    Ok(())
+}
+
+async fn reservations(client: &ControlClient, active: u64, limit: u64) -> TestResult {
+    let host = client
+        .task_session()
+        .await?
+        .host_capacity
+        .ok_or("missing host usage")?;
+    assert_eq!(host.active.reservations, active);
+    assert_eq!(host.active_limits.reservations, limit);
+    if active >= limit {
+        assert_eq!(host.exhausted, ["reservations"]);
+    } else {
+        assert!(host.exhausted.is_empty());
+    }
     Ok(())
 }
 
@@ -72,6 +91,7 @@ async fn aggregate_reservations_refuse_whole_commands_and_release_without_refund
     let original = create_request("first", false);
     let (receipt, first) = queued_work(client, &original).await?;
     let (_, second) = queued_work(client, &create_request("second", false)).await?;
+    reservations(client, 2, 2).await?;
     let next = create_request("third", false);
     refused(
         client,
@@ -125,7 +145,9 @@ async fn aggregate_reservations_refuse_whole_commands_and_release_without_refund
     .await?;
     assert_eq!(client.workflow(&first.id).await?, first);
     assert_eq!(client.workflow(&second.id).await?, second);
+    reservations(client, 2, 1).await?;
     stop_queued(client, &second).await?;
+    reservations(client, 1, 1).await?;
     refused(
         client,
         &next.request_id,
@@ -134,6 +156,7 @@ async fn aggregate_reservations_refuse_whole_commands_and_release_without_refund
     )
     .await?;
     stop_queued(client, &first).await?;
+    reservations(client, 0, 1).await?;
     let (accepted, _) = queued_work(client, &next).await?;
     assert_eq!(client.create_workflow(&next).await?, accepted);
     assert_eq!(client.workflows("", None, 10).await?.items.len(), 3);

@@ -110,11 +110,7 @@ impl WorkIndex {
         // A planner's row and check transfer to its proposal on settlement.
         // Likewise, an unmet requirement takes over its live task's check.
         let reviews = count(self.settled_sources(&record.admissions))?;
-        let unmet = sum(self
-            .settled
-            .lineages
-            .values()
-            .map(|lineage| u64::from(lineage.unmet)))?;
+        let unmet = u64::from(self.settled.unmet_count()?);
         if load.rows == 0 && reviews == 0 && unmet == 0 && !record.held() {
             return Ok(load);
         }

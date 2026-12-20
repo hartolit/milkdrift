@@ -31,6 +31,6 @@ pub use executor::{
 pub use tasks::{
     FrozenTaskStart, ModelAdmission, ModelAdmissionStatus, ModelResponseSource, StepAccount,
     StepEntry, StepKind, StepRequest, TaskExecutionDuration, TaskRecord, TaskResult, TaskRows,
-    TaskRuntime, TaskSelection, TaskState, TaskWindow, WorkflowPause, WorkflowRecord,
-    WorkflowState, WorkflowTasks,
+    TaskRuntime, TaskSelection, TaskState, TaskWindow, WorkflowCapacity, WorkflowPause,
+    WorkflowRecord, WorkflowState, WorkflowTasks,
 };

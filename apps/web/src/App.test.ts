@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, expect, it, vi } from 'vitest';
 import App from './App.svelte';
+import { workflow as workflowFixture } from './lib/canvas.test-fixtures';
 import { DaemonClient, DaemonError } from './lib/transport';
 import type { StreamEvent } from './lib/transport';
 import type { WorkflowReadDto, WorkflowSummaryDto } from './lib/protocol.generated';
@@ -163,13 +164,8 @@ function idleStream() {
 function workflow(id: string, title = id): WorkflowReadDto {
   const { tasks, model_batches, active_execution_ms } = fixture.value.limits;
   return {
-    id, title, description: '', generation: 1, state: 'waiting', created_at: 1, updated_at: 1,
-    task_count: 0, tasks: [], admissions: [], next_task_cursor: null, pause: null, wait_question: null,
-    supplied_inputs: {},
-    account: { revision: 1, tasks, model_batches, active_execution_ms }, spending_currency: null,
-    can_edit: true, can_stop: true, can_renew: false,
-    limits: fixture.value.limits, admitted_tasks: 0, admitted_model_batches: 0,
-    rejected_responses: 0, active_execution_ms: 0,
+    ...workflowFixture(), id, title, generation: 1, updated_at: 1,
+    account: { revision: 1, tasks, model_batches, active_execution_ms }, limits: fixture.value.limits,
   };
 }
 
@@ -334,6 +330,58 @@ it('keeps a loaded empty discovery result and refreshes the name while live read
   holdDiscovery = false;
   finish(emptyPage);
   await screen.findByRole('heading', { name: 'No matching workflows' });
+});
+
+it('refreshes independent daemon totals and removes them when the next authorized session omits them', async () => {
+  idleStream();
+  const capacity = {
+    active: { rows: 35, edges: 65, checks: 102, reservations: 33, bytes: 5368709123 },
+    active_limits: { rows: 200, edges: 400, checks: 500, reservations: 32, bytes: 1099511627776 },
+    history_bytes: { charged: 9304567, protected: 8736543, limit: 9340102 },
+    receipt_bytes: { charged: 123000, protected: 62000, limit: 123000 },
+    receipt_entries: { charged: 71, protected: 25, limit: 500 },
+    exhausted: ['reservations', 'receipt_bytes'],
+  };
+  const observed = { ...fixture.value, host_capacity: capacity, can_rename_daemon: false };
+  let reads = 0;
+  const request = vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string): Promise<T> => {
+    if (path !== '/v1/session') return { items: [], next_cursor: null, truncated: false } as T;
+    if (++reads === 1) return observed as T;
+    if (reads === 2) return { ...observed, host_capacity: { ...capacity, active: { ...capacity.active, reservations: 30 }, exhausted: ['receipt_bytes'] } } as T;
+    return { ...fixture.value, can_rename_daemon: false } as T;
+  });
+  await connectApp();
+  await fireEvent.click(screen.getByRole('button', { name: 'Daemon settings' }));
+  const summary = screen.getByText('Daemon capacity', { exact: false, selector: 'summary' });
+  expect(summary.textContent).toBe('Daemon capacity · Limits reached');
+  const details = summary.closest('details')!;
+  expect(details.open).toBe(false);
+  await fireEvent.click(summary);
+  const view = within(details);
+  const fact = (label: string) => view.getByText(label, { selector: 'dt' }).nextElementSibling!;
+  expect(details.textContent).toContain('last session refresh');
+  for (const [label, used, limit] of [
+    ['Active rows', 35, 200], ['Dependency and correction links', 65, 400], ['Checks', 102, 500],
+    ['Execution reservations', 33, 32], ['Active bytes', 5368709123, 1099511627776],
+    ['History bytes', 9304567, 9340102], ['Receipt bytes', 123000, 123000], ['Receipt entries', 71, 500],
+  ] as const) expect(fact(label).textContent).toContain(used.toLocaleString() + ' of ' + limit.toLocaleString());
+  expect(fact('History bytes').textContent).toContain((8736543).toLocaleString() + ' protected');
+  expect(fact('Receipt bytes').textContent).toContain((62000).toLocaleString() + ' protected');
+  expect(fact('Receipt entries').textContent).toContain('25 protected');
+  expect(fact('Execution reservations').textContent).toContain('Limit reached');
+  expect(fact('Receipt bytes').textContent).toContain('Limit reached');
+  expect(screen.queryByRole('button', { name: 'Save daemon name' })).toBeNull();
+  await fireEvent.click(view.getByRole('button', { name: 'Refresh capacity' }));
+  await view.findByText('Capacity refreshed.');
+  expect(fact('Execution reservations').textContent?.trim()).toBe('30 of 32');
+  expect(fact('Receipt bytes').textContent).toContain('Limit reached');
+  await fireEvent.click(view.getByRole('button', { name: 'Refresh capacity' }));
+  await waitFor(() => expect(details.isConnected).toBe(false));
+  expect(screen.queryByText('Daemon capacity', { exact: false })).toBeNull();
+  expect(screen.getByLabelText('Daemon name')).toBeTruthy();
+  expect(request.mock.calls.filter(([path]) => path === '/v1/session')).toHaveLength(3);
+  expect(request.mock.calls.every(([, body]) => body === undefined)).toBe(true);
+  expect(window.localStorage.getItem('milkdrift.connections.v1')).not.toContain('host_capacity');
 });
 
 it('does not let an earlier session snapshot roll back an accepted rename', async () => {

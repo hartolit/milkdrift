@@ -13,13 +13,14 @@
   import { onDestroy } from 'svelte';
   import type { RenameDaemonReceipt, TaskSessionDto } from '../lib/protocol.generated';
   import { DaemonClient, DaemonError } from '../lib/transport';
+  import DaemonCapacity from './DaemonCapacity.svelte';
 
   let { client, session, draft = $bindable(), onrenamed, onrefresh, onerror, onback }: {
     client: DaemonClient;
     session: TaskSessionDto;
     draft: RenameDraft;
     onrenamed: (receipt: RenameDaemonReceipt) => void;
-    onrefresh: () => Promise<unknown>;
+    onrefresh: () => Promise<boolean>;
     onerror: (failure: unknown) => void;
     onback: () => void;
   } = $props();
@@ -86,5 +87,8 @@
   {#if error}<p class="notice error" role="alert">{error} {!draft.pending ? 'Your draft is still here.' : ''}</p>{/if}
   {#if draft.pending && !busy}<p class="notice warning">The rename may have been accepted. Look up its receipt or retry this exact request before making another change.</p><div class="form-actions"><button onclick={() => send(true)}>Find rename receipt</button><button onclick={() => send()}>Replay exact rename</button></div>{/if}
   {#if confirmation}<p class="notice" role="status">{confirmation}</p>{/if}
+  {#if session.host_capacity}
+    <DaemonCapacity capacity={session.host_capacity} {onrefresh} />
+  {/if}
   <details><summary>Connection details</summary><dl class="facts"><dt>Daemon address</dt><dd>{client.endpoint}</dd><dt>Stable daemon identity</dt><dd>{session.daemon_id}</dd><dt>Signed in as</dt><dd>{session.actor_id}</dd></dl><p>This identity identifies the daemon, not this browser. Milkdrift remembers it to detect when a saved address points to a different daemon. The display name does not establish trust or permissions.</p></details>
 </section>

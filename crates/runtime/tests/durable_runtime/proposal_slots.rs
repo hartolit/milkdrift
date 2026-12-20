@@ -1,5 +1,6 @@
 //! Closing a proposal makes room for future work while keeping the original
 //! task, the rejection and any accepted feedback charged to their accounts.
+use super::super::task_reads::capacity;
 use super::{
     ControlError, ModelAdmissionStatus, RuntimeError, TaskActionPolicy, TaskBatch, TaskChange,
     TaskId, TestResult, WorkflowReader, WorkflowRecord, WorkflowStore, batch, context,
@@ -70,6 +71,9 @@ fn feedback_and_manual_replacement_close_their_own_sources_without_refunds() -> 
     runtime.reject_model_batch(&id, feedback, "needs review", false)?;
     let held = store.workflow_header(&id)?.ok_or("missing workflow")?;
     assert_eq!(held.activity.model_admission_wait.as_ref(), Some(feedback));
+    let window = capacity(&runtime, &id)?;
+    assert_eq!((window.live_tasks, window.open_proposals), (8, 1));
+    assert_eq!(window.missing_input, 8);
     control.edit(
         &actor,
         "continue",
@@ -122,6 +126,7 @@ fn feedback_and_manual_replacement_close_their_own_sources_without_refunds() -> 
     assert_eq!(control.edit(&actor, "replace", &id, edit)?, receipt);
     assert_eq!(store.workflow_storage_usage()?.active, replaced);
     let after = runtime.workflow(&id)?.ok_or("missing workflow")?;
+    assert_eq!(capacity(&runtime, &id)?.open_proposals, 0);
     assert_eq!(after.admitted_tasks, 11);
     assert_eq!(after.admitted_model_batches, 1);
     assert_eq!(after.rejected_responses, 2);

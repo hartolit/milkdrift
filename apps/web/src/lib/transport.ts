@@ -1,6 +1,16 @@
 import { endpointUrl } from './connections';
 import { decodeResponse } from './protocol.generated';
 
+function activeLimitMessage(limit: unknown): string | undefined {
+  switch (limit) {
+    case 'workflow.active.rows': return 'This change needs more active task or wait slots than the daemon has available. Submit fewer tasks or wait for work to settle.';
+    case 'workflow.active.edges': return 'This change would exceed the daemon’s dependency limit. Reduce the number of links or wait for work to settle.';
+    case 'workflow.active.checks': return 'This change would exceed the daemon’s active check limit. Resolve outstanding checks or narrow the change.';
+    case 'workflow.active.reservations': return 'This change would exceed the daemon’s execution reservation limit. Wait for tasks and executor cleanup to finish.';
+    case 'workflow.active.bytes': return 'This change would exceed the daemon’s active byte limit. Submit a smaller change or wait for work to settle.';
+  }
+}
+
 export class DaemonError extends Error {
   constructor(
     public readonly code: string,
@@ -113,11 +123,13 @@ export class DaemonClient {
     }
     if (!response.ok) {
       const error = await response.json().catch(() => null) as {
-        code?: string; message?: string; request_id?: string;
+        code?: string; message?: string; request_id?: string; details?: { limit?: string };
       } | null;
+      const capacity = response.status === 429 && error?.code === 'overload'
+        ? activeLimitMessage(error.details?.limit) : undefined;
       throw new DaemonError(
         error?.code ?? 'transport_error',
-        error?.message ?? `The daemon refused this request (HTTP ${response.status}).`,
+        capacity ?? error?.message ?? `The daemon refused this request (HTTP ${response.status}).`,
         response.status,
         error?.request_id,
       );

@@ -132,6 +132,12 @@ test.describe('public API canvas review cases', () => {
     const before = await workflow(page, seed.workflow);
     expect(before.pause?.question).toBe(seed.wait_question);
     expect(before.wait_question).toContain('Model actions');
+    await page.getByRole('button', { name: 'Workflow', exact: true }).click();
+    await panel(page).getByText(/^Capacity & waits/).click();
+    await expect(panel(page)).toContainText(seed.wait_question);
+    await expect(panel(page)).toContainText(before.wait_question!);
+    await expect(panel(page)).toContainText('Proposal from Rejected follow-up proposal');
+    await expect(panel(page).locator('dt:text-is("Open proposals") + dd')).toHaveText('1');
     await page.getByRole('button', { name: '+ Add task', exact: true }).click();
     await page.getByLabel('What should this task do?', { exact: true }).fill('Reviewed repair awaiting the separate budget decision');
     await page.getByRole('combobox', { name: 'Model or agent', exact: true }).selectOption(JSON.stringify(['controlled-model', 'model.generate']));
@@ -152,6 +158,9 @@ test.describe('public API canvas review cases', () => {
     expect(queued.frozen).toBeNull();
     await page.getByRole('button', { name: 'Workflow', exact: true }).click();
     await expect(panel(page)).toContainText(seed.wait_question);
+    await panel(page).getByText(/^Capacity & waits/).click();
+    await expect(panel(page).locator('dt:text-is("Open proposals") + dd')).toHaveText('0');
+    await expect(panel(page)).not.toContainText(before.wait_question!);
     await page.screenshot({ path: testInfo.outputPath('proposal-dismissal-wait.png'), fullPage: true });
   });
 
@@ -161,6 +170,13 @@ test.describe('public API canvas review cases', () => {
     const before = await task(page, seed.workflow, seed.consumer);
     await page.getByRole('button', { name: 'Next task page', exact: true }).click();
     await expect(page.locator('.graph-boundary')).toContainText('Showing 10 of 60 tasks');
+    await page.getByRole('button', { name: 'Workflow', exact: true }).click();
+    const capacity = panel(page).locator('details').filter({ has: page.getByText(/^Capacity & waits/) });
+    await capacity.locator('summary').press('Enter');
+    for (const [label, expected] of [['Live tasks', '60'], ['Missing required input', '60'], ['Waiting on other tasks', '1'], ['Execution reservations', '60']]) {
+      await expect(capacity.locator(`dt:text-is("${label}") + dd`)).toHaveText(expected);
+    }
+    await page.screenshot({ path: testInfo.outputPath('workflow-capacity-across-pages.png'), fullPage: true });
     await expect(page.locator('.list-node').filter({ hasText: 'Task outside this page' })).toBeVisible();
     await select(page, 'Paged consumer');
     await panel(page).getByRole('button', { name: 'Edit task', exact: true }).click();

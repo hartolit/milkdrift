@@ -45,6 +45,11 @@ Other languages use the same [HTTP API](../../docs/reference/control-api.md). Th
 drives actual daemon task creation, captured input, replay, restart and output reads. The standalone
 [web client](../../apps/web/README.md) supplies browser authentication and fetch-based task SSE.
 
+Read `capacity` on the workflow for waits across all task pages.
+For usage across workflows, request a fresh session. An omitted
+`host_capacity` leaves those totals unknown. A client with workflow
+access alone cannot infer them.
+
 ## Independent host operations
 
 `execution_discovery` and `prepare_invocation` expose configured independent capabilities in either

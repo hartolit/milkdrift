@@ -14,11 +14,34 @@ fn browser_session_fixture_decodes_and_reencodes_exactly() -> Result<(), Box<dyn
     assert_eq!(envelope.value.daemon_name, "Studio A");
     assert_eq!(envelope.value.daemon_name_generation, 1);
     assert!(envelope.value.can_rename_daemon);
+    assert!(envelope.value.host_capacity.is_none());
     assert_eq!(envelope.value.limits.concurrent_tasks, 4);
     let expected: serde_json::Value = serde_json::from_slice(bytes)?;
     let actual: serde_json::Value = serde_json::from_slice(&encode_json(&envelope)?)?;
     assert_eq!(actual, expected);
     Ok(())
+}
+
+#[test]
+fn older_workflow_snapshots_cannot_negotiate_a_capacity_read() {
+    use milkdrift_control_protocol::{ProtocolError, ProtocolVersion, tasks::WorkflowReceiptQuery};
+
+    let previous = ProtocolVersion {
+        major: 3,
+        minor: 11,
+    };
+    assert!(matches!(
+        previous.negotiate(),
+        Err(ProtocolError::UnsupportedMinor { .. })
+    ));
+    for (minor, accepted) in [(6, false), (7, true), (11, true), (12, true), (13, false)] {
+        let query = WorkflowReceiptQuery {
+            major: 3,
+            minor,
+            workflow: None,
+        };
+        assert_eq!(query.supported(), accepted);
+    }
 }
 
 #[test]

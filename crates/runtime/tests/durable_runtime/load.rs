@@ -7,7 +7,7 @@ use super::{
     context,
     read_faults::ReadFaults,
     request, start_runtime,
-    task_reads::next_commit,
+    task_reads::{capacity, next_commit},
 };
 use milkdrift_blueprint::{
     NewTask, TaskBatch, TaskChange, TaskId, TaskInputBinding, TaskInputValue, WorkflowCreate,
@@ -169,7 +169,12 @@ fn lowering_active_limits_preserves_replay_fanout_and_reserved_controls() -> Tes
     assert!(consumer.bytes < initial.bytes);
     // Settlement leaves one fan-out page. Processing it must preserve the
     // declared links even when every actual predicate is now satisfied.
+    let deferred = capacity(&runtime, id)?;
+    assert_eq!(deferred.active, consumer);
+    assert_eq!(deferred.dependencies, 1);
+    assert_eq!(deferred.missing_input, 0);
     let start = runtime.tick_due(1)?.pop().ok_or("consumer absent")?;
+    assert_eq!(capacity(&runtime, id)?.dependencies, 0);
     assert_eq!(checked(&store, id)?, consumer);
     let running = store.workflow(id)?.ok_or("missing running workflow")?;
     assert!(running.generation > bound.generation);
@@ -353,6 +358,14 @@ fn load_is_bound_to_the_index_before_selecting_tasks() -> TestResult {
     assert!(WorkflowRecord::verify_import(store.as_ref(), damaged.clone()).is_err());
     assert!(runtime.workflow(&id).is_err());
     faults.take_reads()?;
+    let selection = milkdrift_runtime::TaskSelection::Page {
+        after: None,
+        limit: 1,
+    };
+    assert!(matches!(
+        runtime.task_window(&id, selection),
+        Err(RuntimeError::InvalidHistory(_))
+    ));
     assert!(matches!(
         runtime.tick_due(1),
         Err(RuntimeError::InvalidHistory(_))

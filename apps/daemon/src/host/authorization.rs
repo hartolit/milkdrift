@@ -13,6 +13,12 @@ use milkdrift_persistence::{
     IntegrityDigest, SecurityAuditEntry, SecurityAuditStore, TimestampMillis,
 };
 
+pub(super) fn detailed_health_resources() -> RequestedResourceFacts {
+    let mut resources = RequestedResourceFacts::empty();
+    resources.daemon_detailed_health = true;
+    resources
+}
+
 impl Owner {
     pub(super) fn authorize(
         &self,

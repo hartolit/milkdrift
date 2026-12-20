@@ -166,6 +166,15 @@ releases in `WorkflowStorageUsage::active` until acknowledgment.
 Read them with `RedbStore::active_limits`. The zero default is an empty
 charge. Use `WorkflowLoad::DEFAULT_LIMITS` for host defaults.
 
+Implement `WorkflowStore::workflow_pending_releases` with the same
+generation guard as settlement paging. An acknowledgement can change
+this count within one generation. Runtime now returns `WorkflowCapacity`
+in `TaskWindow::capacity` before limiting the task page. Supply
+`WorkflowReadDto::capacity` on all workflow reads. Populate
+`TaskSessionDto::host_capacity` only with separate detailed health
+authorization. `RedbStore::workflow_capacity` returns the sampled
+`WorkflowStorageCapacity` using the writer's charge calculation.
+
 Storage adapters must implement `WorkflowStore::workflow_wakes` with an
 exclusive time and workflow cursor and an inclusive due time. Return the
 earliest time with `next_workflow_wake`. Only reschedule a matching time

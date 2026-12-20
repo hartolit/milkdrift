@@ -489,6 +489,13 @@ impl WorkflowStore for ReadFaults {
         Ok(row)
     }
 
+    fn workflow_pending_releases(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+    ) -> Result<u32, PersistenceError> {
+        self.store.workflow_pending_releases(workflow, generation)
+    }
     fn workflow_storage_usage(&self) -> Result<WorkflowStorageUsage, PersistenceError> {
         self.store.workflow_storage_usage()
     }

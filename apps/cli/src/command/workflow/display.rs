@@ -113,40 +113,16 @@ pub(super) fn show(session: &CliSession, work: &WorkflowReadDto) -> Result<(), C
         return session.output("workflow.show", work);
     }
     line(format_args!(
-        "{}  [{}]  Tasks: {}",
+        "{}  [{}]",
         work.title.escape_debug(),
-        work.state.escape_debug(),
-        work.task_count
+        work.state.escape_debug()
     ))?;
     line(format_args!(
         "Generation {}  Account {}",
         work.generation, work.account.revision
     ))?;
-    for (name, used, limit, approved) in [
-        (
-            "Tasks",
-            work.admitted_tasks,
-            work.limits.tasks,
-            work.account.tasks,
-        ),
-        (
-            "Model batches",
-            work.admitted_model_batches,
-            work.limits.model_batches,
-            work.account.model_batches,
-        ),
-        (
-            "Execution (ms)",
-            work.active_execution_ms,
-            work.limits.active_execution_ms,
-            work.account.active_execution_ms,
-        ),
-    ] {
-        let status = if used >= limit { "  Exhausted" } else { "" };
-        line(format_args!(
-            "{name}  {used} used  {limit} current limit  {approved} approved{status}"
-        ))?;
-    }
+    holds(work)?;
+    super::capacity::workflow(work)?;
     if let Some(currency) = &work.spending_currency {
         line(format_args!(
             "Spending currency  {}",
@@ -182,6 +158,10 @@ pub(super) fn show(session: &CliSession, work: &WorkflowReadDto) -> Result<(), C
             ))?;
         }
     }
+    tasks(work)
+}
+
+fn holds(work: &WorkflowReadDto) -> Result<(), CliError> {
     if let Some(pause) = &work.pause {
         line(format_args!(
             "Paused at decision {}. {}",
@@ -191,18 +171,29 @@ pub(super) fn show(session: &CliSession, work: &WorkflowReadDto) -> Result<(), C
         line(format_args!(
             "Entered operations can still finish. Other holds remain after resume."
         ))?;
-        line(format_args!(
-            "  milkdrift workflow resume {} {}",
-            work.id.escape_debug(),
-            pause.generation
-        ))?;
+        if work.can_edit {
+            line(format_args!(
+                "  milkdrift workflow resume {} {}",
+                work.id.escape_debug(),
+                pause.generation
+            ))?;
+        }
     }
     if let Some(question) = &work.wait_question {
-        line(format_args!(
-            "Policy or model hold: {}",
-            question.escape_debug()
-        ))?;
+        if let Some(source) = &work.capacity.model_admission_wait {
+            line(format_args!(
+                "Model hold from task {}",
+                source.escape_debug()
+            ))?;
+        } else {
+            line(format_args!("Policy hold"))?;
+        }
+        line(format_args!("  {}", question.escape_debug()))?;
     }
+    Ok(())
+}
+
+fn tasks(work: &WorkflowReadDto) -> Result<(), CliError> {
     for task in &work.tasks {
         use milkdrift_control_protocol::tasks::TaskStateDto;
         let label = match task.state {
@@ -223,6 +214,20 @@ pub(super) fn show(session: &CliSession, work: &WorkflowReadDto) -> Result<(), C
         ))?;
         if let Some(reason) = &task.reason {
             line(format_args!("    {}", reason.escape_debug()))?;
+        }
+        if let Some(decision) = work.admissions.iter().find(|item| item.task_id == task.id) {
+            let review = if decision.review_required {
+                "  Review required"
+            } else {
+                ""
+            };
+            line(format_args!(
+                "    Model proposal  {}{review}",
+                decision.status.escape_debug()
+            ))?;
+            if let Some(reason) = &decision.reason {
+                line(format_args!("    {}", reason.escape_debug()))?;
+            }
         }
         if task.stop_requested {
             line(format_args!("    Stop requested"))?;

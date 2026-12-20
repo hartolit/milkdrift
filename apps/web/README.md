@@ -55,6 +55,17 @@ use **Connect to…** to choose which task receives it. Available inputs come fr
 keys and task identities are generated. Captured files are UTF-8 and bounded by the daemon's
 advertised upload limit, currently 16 KiB; capturing a file grants no daemon filesystem access.
 
+## Check capacity
+
+Open **Capacity & waits** in the workflow to see missing inputs,
+dependencies, pending executor cleanup and limits across all pages.
+Several conditions can apply at once. Resuming leaves other holds in place.
+
+With detailed health access, open **Daemon capacity** in daemon settings
+and choose **Refresh capacity** for current totals across workflows.
+Each total includes the amount protected for accepted work. Receipts
+can keep submitted text even after the command finishes.
+
 ## Review the allowance
 
 In an existing workflow choose **Workflow** and read **Current limits & spending**.

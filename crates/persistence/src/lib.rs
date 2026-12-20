@@ -20,8 +20,8 @@ pub use task::{
     WorkflowCommitOutcome, WorkflowDeadline, WorkflowDependency, WorkflowHeader, WorkflowHeaders,
     WorkflowImport, WorkflowIndexUpgrade, WorkflowInputBinding, WorkflowInputPosition,
     WorkflowLoad, WorkflowManagedExecution, WorkflowPage, WorkflowReader, WorkflowSettlement,
-    WorkflowSnapshot, WorkflowStorageLimits, WorkflowStorageUsage, WorkflowStore, WorkflowWake,
-    WorkflowWakeReason, WorkflowWakeTimes, WorkflowWakes,
+    WorkflowSnapshot, WorkflowStorageCapacity, WorkflowStorageLimits, WorkflowStorageUsage,
+    WorkflowStore, WorkflowWake, WorkflowWakeReason, WorkflowWakeTimes, WorkflowWakes,
 };
 
 pub use admin::{

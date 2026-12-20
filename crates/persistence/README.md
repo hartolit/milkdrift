@@ -69,6 +69,11 @@ Discovery uses bounded pages and requires no previously retained workflow ID. Th
 filters those pages against current grants. Storage cursors and recorded actor identities do not
 grant access, and corruption remains an error rather than an empty result.
 
+Return the pending count from `workflow_pending_releases` at the
+requested generation. A release acknowledgement updates the count
+without changing that generation. Report a stale generation even if the
+new count is zero.
+
 ## Select the durable owner
 
 | Operation | Contract and consequence |

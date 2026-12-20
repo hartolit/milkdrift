@@ -251,6 +251,11 @@ mistake another committed observation for a rollback. `ClockWatermarkStore` also
 caller-owned observations. The watermark remembers observed time across restart; it cannot establish
 elapsed downtime independently of the clock.
 
+Use `workflow_capacity` for a single observation of the balances checked
+by the writer. Each charge includes protected space. Other writers can
+use the remainder before a new command arrives. Exposing these totals
+requires permission to inspect detailed daemon health.
+
 ## Read and verify
 
 Reads verify checksums, identities and the relationships needed for their result. Discovery pages

@@ -17,6 +17,10 @@ elapsed execution time even when every execution slot is occupied. A busy
 resource can be retried on release or after one second. After five minutes
 of contention the workflow asks for help before retrying.
 
+The CLI and browser show the limits and waits across a workflow's
+task pages. With detailed daemon health access they also show how much
+space across all workflows is already committed to accepted work.
+
 Each accepted supplied input now has its own stored value. If an edit replaces the same
 name twice, future starts see the last value. Both bindings remain in history and count
 toward storage. Clients still read the current value and each start's captured inputs.

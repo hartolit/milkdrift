@@ -17,6 +17,13 @@ export function workflow(tasks: TaskReadDto[] = []): WorkflowReadDto {
     id: 'workflow-a', title: 'Research workflow', description: '', generation: 5, state: 'waiting',
     created_at: 1, updated_at: 2, limits: session().limits, spending_currency: null,
     can_edit: true, can_stop: true, can_renew: false,
+    capacity: {
+      active: { rows: tasks.length, edges: 0, checks: 0, reservations: tasks.length, bytes: 0 },
+      live_tasks: tasks.length, open_proposals: 0, pending_releases: 0, live_limit: 96, retained_limit: 480,
+      active_starts: 0, effective_concurrency: 3, runtime_reserved_bytes: 0, reserved_receipts: 0,
+      promised_output_bytes: 0, task_bytes: 0, model_admission_wait: null, exhausted: [],
+      waits: { missing_input: 0, dependencies: 0, busy: 0, uncertain: 0, stopping: 0, unmet: 0, exhausted_lineages: 0 },
+    },
     account: { revision: 1, tasks: total, model_batches, active_execution_ms },
     tasks: tasks.map((task) => ({ id: task.id, title: task.definition.title, description: task.definition.description, dependencies: task.definition.dependencies, state: task.state, entered: task.frozen?.entered ?? false, version: task.version, reason: task.reason, started_at: task.started_at, ended_at: task.ended_at, stop_requested: task.stop_requested, stop_request_id: task.stop_request_id, has_result: !!task.result })),
     task_count: tasks.length, next_task_cursor: null, supplied_inputs: {}, pause: null, wait_question: null,

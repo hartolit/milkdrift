@@ -20,6 +20,7 @@
 <script lang="ts">
   import { byteLength, copy, type RenewalDraft } from '../lib/canvas';
   import type { WorkflowLimitsDto, WorkflowReadDto } from '../lib/protocol.generated';
+  import WorkflowCapacity from './WorkflowCapacity.svelte';
 
   let { workflow, disabled, capacityBlocked, limits = $bindable(), renewal = $bindable(), receipt, onlimits, onrenew }: {
     workflow: WorkflowReadDto;
@@ -33,9 +34,9 @@
   } = $props();
 
   const cumulative = [
-    { key: 'tasks', label: 'Tasks', spent: 'admitted_tasks', max: 4096 },
-    { key: 'model_batches', label: 'Model batches', spent: 'admitted_model_batches', max: 4096 },
-    { key: 'active_execution_ms', label: 'Execution time (ms)', spent: 'active_execution_ms', max: 604800000 },
+    { key: 'tasks', label: 'Tasks', spent: 'admitted_tasks', code: 'admissions', max: 4096 },
+    { key: 'model_batches', label: 'Model batches', spent: 'admitted_model_batches', code: 'model_batches', max: 4096 },
+    { key: 'active_execution_ms', label: 'Execution time (ms)', spent: 'active_execution_ms', code: 'execution_time', max: 604800000 },
   ] as const;
   const otherLimits = [
     { key: 'concurrent_tasks', label: 'Tasks at once' },
@@ -83,17 +84,18 @@
 
 <h3>Current limits & spending</h3>
 <dl class="facts spending">
-  {#each cumulative as { key, label, spent } (key)}
+  {#each cumulative as { key, label, spent, code } (key)}
     {@const left = workflow.limits[key] - workflow[spent]}
     <dt>{label}</dt>
     <dd>
       {workflow[spent].toLocaleString()} of {workflow.limits[key].toLocaleString()} {key === 'active_execution_ms' ? 'elapsed' : 'used'}
-      <small>{#if left > 0}{left.toLocaleString()} left{:else}<strong>Limit reached</strong>{/if} · {workflow.account[key].toLocaleString()} approved</small>
+      <small>{#if workflow.capacity.exhausted.includes(code)}<strong>Limit reached</strong>{:else}{left.toLocaleString()} left{/if} · {workflow.account[key].toLocaleString()} approved</small>
     </dd>
   {/each}
   <dt>Currency</dt><dd>{workflow.spending_currency ?? 'None recorded'}</dd>
 </dl>
 <p class="field-hint">Failed and removed tasks still count. Parallel tasks share execution time. Open reservations can limit new starts.</p>
+<WorkflowCapacity {workflow} />
 <details>
   <summary>Other workflow limits{workflow.execution_grant ? ' & execution grant' : ''}</summary>
   <dl class="facts">

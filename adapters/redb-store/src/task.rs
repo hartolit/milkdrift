@@ -351,28 +351,17 @@ impl WorkflowStore for RedbStore {
     fn workflow_storage_usage(
         &self,
     ) -> Result<milkdrift_persistence::WorkflowStorageUsage, PersistenceError> {
+        Ok(self.workflow_capacity()?.usage)
+    }
+
+    fn workflow_pending_releases(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+    ) -> Result<u32, PersistenceError> {
         let read = self.database().begin_read().map_err(error::redb)?;
-        let a = read_accounting(&read)?;
-        let artifacts = read
-            .open_table(crate::schema::ARTIFACT_ACCOUNTING)
-            .map_err(error::redb)?;
-        let a_bytes = artifacts
-            .get(crate::artifact::GLOBAL_ARTIFACT_BYTES_KEY)
-            .map_err(error::redb)?
-            .ok_or_else(|| error::corruption("artifact accounting missing"))?;
-        let artifact: crate::artifact::ArtifactAccountingRecord =
-            json::decode(a_bytes.value(), "artifact accounting")?;
-        Ok(milkdrift_persistence::WorkflowStorageUsage {
-            active: a.active_load()?,
-            history_bytes: a.history_bytes,
-            receipt_bytes: a.receipt_bytes,
-            receipt_entries: a.receipt_entries,
-            reserved_bytes: a.reserved_bytes,
-            reserved_receipts: a.reserved_receipts,
-            artifact_reserved_bytes: a.artifact_reserved_bytes,
-            pending_artifact_bytes: a.pending_artifact_bytes,
-            artifact_content_bytes: artifact.committed_content_bytes,
-        })
+        rows::guard(&read, workflow, generation)?;
+        settlements::count(&read, workflow, generation)
     }
 
     fn workflow_task(
@@ -724,12 +713,8 @@ fn require_receipts(
     reserved: u64,
     limits: milkdrift_persistence::WorkflowStorageLimits,
 ) -> Result<(), PersistenceError> {
-    let reserved_receipt_bytes = reserved
-        .checked_mul(ACTION_RECEIPT_BYTES)
-        .ok_or_else(|| bounds("reserved action capacity overflow"))?;
-    if add(accounting.receipt_bytes, reserved_receipt_bytes)? > limits.receipt_bytes
-        || add(accounting.receipt_entries, reserved)? > u64::from(limits.receipt_entries)
-    {
+    let (bytes, _, entries) = accounting.receipt_charges(reserved)?;
+    if bytes > limits.receipt_bytes || entries > u64::from(limits.receipt_entries) {
         return Err(bounds(
             "task storage is full; accepted work and its settlement/control reserve remain protected",
         ));

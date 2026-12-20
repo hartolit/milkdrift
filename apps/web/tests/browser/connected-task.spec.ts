@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import type { WorkflowGrantDto, WorkflowPauseDto, WorkflowReadDto, WorkflowReceipt } from '../../src/lib/protocol.generated';
+import type { TaskSessionDto, WorkflowGrantDto, WorkflowPauseDto, WorkflowReadDto, WorkflowReceipt } from '../../src/lib/protocol.generated';
 import { findWorkflow } from './discovery';
 
 interface DaemonFixture { url: string; identity: string; token: string }
@@ -561,6 +561,45 @@ test('supplying an input preserves the human pause and resume leaves unrelated a
   await waitState(page, title, 'completed');
 });
 
+test('daemon capacity refreshes from an authorized session and stays hidden from a renewal-only actor', async ({ page, browser }, testInfo) => {
+  const reviewer = config.a_renewer;
+  if (!reviewer) throw new Error('Start a fresh --canvas-cases fixture with separate renewal actors.');
+  await page.goto('/'); await connect(page, config.a);
+  await page.getByRole('button', { name: 'Daemon settings', exact: true }).click();
+  const capacity = page.locator('details').filter({ has: page.getByText(/^Daemon capacity/) });
+  await expect(capacity).not.toHaveAttribute('open', '');
+  await capacity.locator('summary').press('Enter');
+  await expect(capacity).toContainText('last session refresh');
+  const snapshot = page.waitForResponse(response => response.request().method() === 'GET' && response.url() === config.a.url + '/v1/session');
+  await capacity.getByRole('button', { name: 'Refresh capacity', exact: true }).click();
+  const refreshed = await snapshot;
+  expect(refreshed.ok()).toBe(true);
+  const session: TaskSessionDto = (await refreshed.json()).value;
+  expect(session.host_capacity).toBeDefined();
+  const { active_limits, receipt_entries } = session.host_capacity!;
+  await expect(capacity.getByText('Capacity refreshed.')).toBeVisible();
+  // The runner and the browser can use different digit grouping.
+  const [bytes, entries] = await page.evaluate(
+    values => values.map(value => value.toLocaleString()), [active_limits.bytes, receipt_entries.limit],
+  );
+  await expect(capacity.locator('dt:text-is("Active bytes") + dd')).toContainText('of ' + bytes);
+  await expect(capacity.locator('dt:text-is("Receipt entries") + dd')).toContainText('of ' + entries);
+  await expect(capacity).toContainText('original request text');
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath('daemon-capacity-phone.png'), fullPage: true });
+
+  const other = await browser.newContext();
+  try {
+    const limited = await other.newPage();
+    await limited.goto('/'); await connect(limited, reviewer);
+    await limited.getByRole('button', { name: 'Daemon settings', exact: true }).click();
+    await expect(limited.getByRole('heading', { name: 'Daemon settings', exact: true })).toBeVisible();
+    await expect(limited.getByText(/^Daemon capacity/)).toHaveCount(0);
+    await expect(limited.getByText('History bytes', { exact: true })).toHaveCount(0);
+  } finally { await other.close(); }
+});
+
 test('an independent renewal preserves a tighter task limit, past spending and the workflow pause', async ({ page, browser }) => {
   const renewer = config.a_renewer;
   if (!renewer || !config.b_renewer) throw new Error('Start a fresh --canvas-cases fixture with separate renewal actors.');
@@ -585,6 +624,10 @@ test('an independent renewal preserves a tighter task limit, past spending and t
     await expect(pause(reviewer)).toContainText(question);
     await reviewer.getByRole('button', { name: 'Workflow', exact: true }).click();
     await expect(renew(reviewer)).toBeEnabled();
+    await inspector(reviewer).getByText(/^Capacity & waits/).click();
+    await expect(inspector(reviewer).getByText('Missing required input', { exact: true })).toBeVisible();
+    await expect(inspector(reviewer).getByText('Protected for execution records', { exact: true })).toBeVisible();
+    await inspector(reviewer).getByText(/^Capacity & waits/).click();
     for (const name of ['New workflow', 'Resume workflow', '+ Add task', 'Review limits']) {
       await expect(reviewer.getByRole('button', { name, exact: true })).toHaveCount(0);
       await expect(page.getByRole('button', { name, exact: true })).toBeEnabled();

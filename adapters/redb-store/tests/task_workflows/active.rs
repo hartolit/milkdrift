@@ -60,6 +60,29 @@ fn each_limit_is_shared_and_rejects_the_entire_new_workflow() -> TestResult {
     store.commit_workflow(first.clone())?;
     let usage = store.workflow_storage_usage()?;
     assert_eq!(usage.active, BRANCH);
+    let balances = store.workflow_capacity()?;
+    assert_eq!(balances.usage, usage);
+    assert_eq!(
+        balances.protected_history_bytes,
+        usage.reserved_bytes + usage.artifact_reserved_bytes + usage.pending_artifact_bytes
+    );
+    assert!(balances.protected_history_bytes >= 2 * MAX_TASK_OUTPUT_BYTES);
+    assert_eq!(
+        balances.charged_history_bytes,
+        usage.history_bytes + usage.artifact_content_bytes + balances.protected_history_bytes
+    );
+    assert_eq!(
+        balances.protected_receipt_bytes,
+        usage.reserved_receipts * 8192
+    );
+    assert_eq!(
+        balances.charged_receipt_bytes,
+        usage.receipt_bytes + balances.protected_receipt_bytes
+    );
+    assert_eq!(
+        balances.charged_receipt_entries,
+        usage.receipt_entries + usage.reserved_receipts
+    );
     drop(store);
 
     let exact = BRANCH.checked_add(BRANCH).ok_or("sum")?;
@@ -160,11 +183,17 @@ fn smaller_limits_preserve_replay_and_transfer_the_slot_until_cleanup() -> TestR
         waiting.bytes + WorkflowLoad::RELEASE_BYTES
     );
     let workflow = &first.snapshot.workflow;
+    assert!(matches!(
+        store.workflow_pending_releases(workflow, 1),
+        Err(PersistenceError::WorkflowGenerationConflict { .. })
+    ));
+    assert_eq!(store.workflow_pending_releases(workflow, 2)?, 1);
     let page = store.workflow_settlements(workflow, 2, None, 1)?;
     let release = page.first().ok_or("missing release")?;
     store.acknowledge_workflow_settlement(release)?;
     store.acknowledge_workflow_settlement(release)?;
-    assert_eq!(store.workflow_storage_usage()?.active, waiting);
+    assert_eq!(store.workflow_pending_releases(workflow, 2)?, 0);
+    assert_eq!(store.workflow_capacity()?.usage.active, waiting);
     assert!(store.workflow_receipt("alice", "one")?.is_some());
     Ok(())
 }

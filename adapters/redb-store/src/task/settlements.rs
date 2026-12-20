@@ -32,6 +32,15 @@ struct Dispatch {
     invocation: InvocationId,
 }
 
+pub(super) fn count(
+    read: &ReadTransaction,
+    workflow: &WorkflowId,
+    generation: u64,
+) -> Result<u32, PersistenceError> {
+    let (pending, _) = Pending::read(read, workflow, generation)?;
+    u32::try_from(pending.len()).map_err(|_| invalid())
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Pending {

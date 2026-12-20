@@ -11,6 +11,12 @@ explains the exact routes and recovery behavior.
 versions; clients and daemon upgrade together. Public error codes own status mapping, while
 bounded response validation and authenticated cursors protect framing and continuation scope.
 
+Use `WorkflowReadDto::capacity` for a workflow's waits and commitments.
+The optional `TaskSessionDto::host_capacity` covers other workflows too.
+Only a caller with detailed health access receives this separate sample.
+[Capacity and waits](../../docs/reference/control-api.md#capacity-and-waits)
+explains how to interpret the counts.
+
 Session authoring metadata distinguishes manual follow-up from automatic proposals, process
 calls and native file tools. Unsupported or missing flags leave the corresponding controls
 unavailable. Current authority still applies when the task runs.

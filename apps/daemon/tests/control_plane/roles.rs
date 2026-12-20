@@ -12,6 +12,7 @@ async fn execution_only_refuses_task_creation_without_creating_workflow_state() 
         daemon.client.readiness().await?.role,
         HostRole::ExecutionOnly
     );
+    assert!(daemon.client.task_session().await?.host_capacity.is_none());
     assert!(
         matches!(daemon.client.create_workflow(&create_request("refused-role", false)).await, Err(ClientError::Api(error)) if error.code == ErrorCode::Unavailable && !error.retryable)
     );

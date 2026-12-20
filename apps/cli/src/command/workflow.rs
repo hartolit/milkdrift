@@ -1,4 +1,5 @@
 //! Ordinary workflows use daemon discovery and receipts, without local recovery files.
+mod capacity;
 mod display;
 mod start;
 use crate::{
@@ -59,6 +60,9 @@ pub(crate) async fn execute(session: &CliSession, args: &WorkflowArgs) -> Result
                 .workflow_page(workflow, cursor.as_deref())
                 .await?,
         ),
+        WorkflowCommand::Capacity => {
+            capacity::host(session, &session.client().task_session().await?)
+        }
         WorkflowCommand::Create { file } => {
             let request: CreateWorkflowRequest = serde_json::from_value(
                 session

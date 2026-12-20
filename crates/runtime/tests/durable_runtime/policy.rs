@@ -1,6 +1,8 @@
 //! Policy changes and readiness use the public control path and reopen the production store.
 
-use super::{InvocationAllowance, TestResult, context, read_faults, request, runtime};
+use super::{
+    InvocationAllowance, TestResult, context, read_faults, request, runtime, task_reads::capacity,
+};
 use milkdrift_blueprint::{
     NewTask, TaskBatch, TaskChange, TaskId, TaskInputBinding, TaskInputValue,
     TaskOutputDeclaration, WorkflowCreate,
@@ -117,6 +119,8 @@ fn corrective_lineage_stop_survives_restart_and_resume_never_refunds_failures() 
     runtime.recover()?;
     assert!(runtime.tick(1)?.is_empty());
     let record = runtime.workflow(&workflow)?.ok_or("workflow absent")?;
+    let held = capacity(&runtime, &workflow)?;
+    assert_eq!((held.unmet, held.exhausted_lineages), (2, 1));
     let mut limits = record.limits.clone();
     limits.corrective_failures = 3;
     control.edit(
@@ -129,6 +133,7 @@ fn corrective_lineage_stop_survives_restart_and_resume_never_refunds_failures() 
         },
     )?;
     let resumed = runtime.workflow(&workflow)?.ok_or("workflow absent")?;
+    assert_eq!(capacity(&runtime, &workflow)?.exhausted_lineages, 0);
     assert_eq!(resumed.committed_allowance, record.committed_allowance);
     assert_eq!(resumed.allowance, record.allowance);
     assert_eq!(resumed.admitted_tasks, 3);
@@ -219,6 +224,7 @@ fn settled_optional_failure_does_not_pause_finish_at_its_lineage_limit() -> Test
     let record = runtime.workflow(&id)?.ok_or("workflow absent")?;
     assert_eq!(record.state, WorkflowState::Completed);
     assert!(record.wait_question.is_none());
+    assert_eq!(capacity(&runtime, &id)?.exhausted_lineages, 0);
     assert_eq!(
         record.tasks.values().next().ok_or("task absent")?.state,
         TaskState::Failed

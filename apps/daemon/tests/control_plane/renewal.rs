@@ -84,6 +84,9 @@ async fn scoped_cli_renewal_survives_json_replay_restart_and_withdrawal_of_appro
         .await?;
     let before = daemon.client.workflow(workflow).await?;
     assert!(!before.can_renew);
+    assert_eq!(before.capacity.exhausted, ["admissions"]);
+    assert_eq!(before.capacity.live_tasks, 1);
+    assert_eq!(before.capacity.waits.missing_input, 0);
     let pause = before.pause.as_ref().ok_or("missing pause")?;
     assert_eq!(pause.generation, paused.generation);
     let reason = "Compare both clients under the same load";
@@ -108,6 +111,7 @@ async fn scoped_cli_renewal_survives_json_replay_restart_and_withdrawal_of_appro
     let daemon = start(config.clone().validate(directory.path())?, CONTROLLER_TOKEN).await?;
     let reviewer = client(&daemon.endpoint, OBSERVER_TOKEN)?;
     let session = reviewer.task_session().await?;
+    assert!(session.host_capacity.is_none());
     assert!(session.capabilities.is_empty() && session.authoring.is_empty());
     assert!(matches!(
         reviewer.capabilities().await,
@@ -123,6 +127,8 @@ async fn scoped_cli_renewal_survives_json_replay_restart_and_withdrawal_of_appro
     );
     let reviewed = reviewer.workflow(workflow).await?;
     assert!(reviewed.can_renew);
+    assert_eq!(reviewed.capacity.exhausted, before.capacity.exhausted);
+    assert_eq!(reviewed.capacity.active, before.capacity.active);
     assert_eq!(reviewed.execution_grant, before.execution_grant);
     assert!(reviewed.offered_grant.is_none());
     assert_eq!(reviewed.generation, before.generation);
@@ -181,6 +187,8 @@ async fn scoped_cli_renewal_survives_json_replay_restart_and_withdrawal_of_appro
     assert_eq!(renewed.limits.tasks, 4098);
     assert_eq!(renewed.limits.model_batches, 4);
     assert_eq!(renewed.limits.active_execution_ms, 77_000);
+    assert!(renewed.capacity.exhausted.is_empty());
+    assert_eq!(renewed.capacity.active, before.capacity.active);
     assert_eq!(
         serde_json::to_value(renewed.account)?,
         *accepted.pointer("/renewal/after").ok_or("account absent")?

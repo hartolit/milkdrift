@@ -310,11 +310,12 @@
 
   function attachFile(target = '') { attachmentTarget = target; attachment?.click(); }
 
-  async function submit(receiptOnly = false) {
+  async function submit(mode: 'send' | 'receipt' | 'replay' = 'send') {
     const current = canvas, connectionClient = client, accept = onaccepted, refresh = onrefresh, reportError = onerror;
     if (current.disposed || current.busy || current.pendingUpload || current.conflict && !current.pending?.control) return;
+    if (mode !== 'send' && !current.pending) return;
     const control = pendingControl;
-    if (!receiptOnly && !canSend(control)) return;
+    if (mode !== 'receipt' && !canSend(control)) return;
     current.error = ''; current.busy = true;
     try {
       if (!current.pending) {
@@ -326,7 +327,7 @@
       }
       const pending = current.pending;
       let path = pending.path;
-      if (receiptOnly) {
+      if (mode === 'receipt') {
         const original: WorkflowReceiptQuery = { ...PROTOCOL, workflow: current.target.kind === 'existing' ? current.target.workflowId : null };
         const query = new SvelteURLSearchParams({ major: String(original.major), minor: String(original.minor) });
         if (original.workflow) query.set('workflow', original.workflow);
@@ -358,8 +359,9 @@
     } catch (failure) {
       if (current.disposed) return;
       current.error = failure instanceof Error ? failure.message : 'The daemon reply could not be confirmed.';
-      // The daemon also uses 409 when acceptance is uncertain. Only a definite refusal releases the request.
-      if (!receiptOnly && failure instanceof DaemonError && failure.code !== 'uncertain' && failure.status >= 400 && failure.status < 500) {
+      // Queue overload can refuse a replay before the daemon checks the original receipt.
+      if (mode !== 'receipt' && failure instanceof DaemonError && failure.code !== 'uncertain'
+        && !(mode === 'replay' && failure.status === 429) && failure.status >= 400 && failure.status < 500) {
         current.pending = null;
         if (!control) current.conflict = current.target.kind === 'existing' && failure.status === 409;
         else if (failure.status === 409) {
@@ -779,9 +781,9 @@
       {:else}
         <p>{canvas.pending.control ? 'The control reply is unconfirmed. Its exact request is retained; your drawing has not been submitted.' : 'The reply is unconfirmed. Its exact destination and drawing are retained.'}</p>
       {/if}
-      <button disabled={canvas.busy} onclick={() => submit(true)}>Find submission receipt</button>
+      <button disabled={canvas.busy} onclick={() => submit('receipt')}>Find submission receipt</button>
       {#if canSend(pendingControl)}
-        <button disabled={canvas.busy} onclick={() => submit()}>Replay exact submission</button>
+        <button disabled={canvas.busy} onclick={() => submit('replay')}>Replay exact submission</button>
       {/if}
     </div>
   {/if}

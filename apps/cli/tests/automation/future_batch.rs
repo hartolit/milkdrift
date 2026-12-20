@@ -62,6 +62,7 @@ fn renewal_submits_the_exact_reviewed_account_and_keeps_its_receipt() -> TestRes
 #[test]
 fn future_batch_preview_preserves_stale_guards_and_never_submits() -> TestResult {
     let snapshot = json!({
+        "capacity":super::capacity::window(true),
         "account":{"revision":1,"tasks":256,"model_batches":32,"active_execution_ms":3600000},
         "can_edit":true,"can_stop":true,"can_renew":false,"spending_currency":null,
         "wait_question":null,"admitted_tasks":1,"admitted_model_batches":0,
@@ -121,6 +122,10 @@ fn future_batch_preview_preserves_stale_guards_and_never_submits() -> TestResult
         .and_then(|record| record.get("value"))
         .ok_or("missing preview")?;
     assert_eq!(value.get("request"), Some(&request));
+    assert_eq!(
+        value.pointer("/workflow/capacity"),
+        Some(&super::capacity::window(true))
+    );
     assert_eq!(value.get("generation_matches"), Some(&json!(false)));
     assert_eq!(
         value.pointer("/guarded_tasks/0/observed_version"),

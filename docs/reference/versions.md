@@ -20,7 +20,7 @@ version and redb format below.
 | Daemon configuration | 14 | Existing version-14 files remain valid; optional `name` seeds absent metadata and defaults to `Milkdrift`. |
 | CLI JSON output | 2 | Exact owning reader; incompatible input refused. |
 | Managed resource request / inventory | 3 | Exact owning reader; incompatible input refused. |
-| External control / authenticated cursor | 3.11 / 2 | Exact owning reader; incompatible input refused. |
+| External control / authenticated cursor | 3.12 / 2 | Exact owning reader; incompatible input refused. |
 | Peer protocol and catalog messages | 1.6 | Exact owning reader; incompatible input refused. |
 
 The daemon refuses earlier formats, including project branch stores. The offline staging
@@ -121,6 +121,11 @@ mismatch code; daemon and clients upgrade together. Grant schema 5 is unchanged,
 `RenameDaemon` changes the Controller preset's grant content. Existing immutable grant claims are
 not rewritten by store adoption. Follow the [authority upgrade guidance](../operations/daemon.md#configuration-and-startup)
 before changing configured grant revisions or continuing work with an older frozen claim.
+
+Control 3.12 requires [capacity and wait counts](control-api.md#capacity-and-waits)
+on workflow reads. A session can carry a separate sample of daemon usage
+for callers with detailed health access. The daemon and clients upgrade
+together. Exact request comparison still accepts the 3.11 request format.
 
 Control 3.11 lets a reviewer select a newly issued owner grant on a
 [renewal](control-api.md#renew-a-workflow). The optional binding generation

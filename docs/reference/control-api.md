@@ -1,4 +1,4 @@
-# Local control API 3.11
+# Local control API 3.12
 
 Use this API to submit ordinary tasks, discover permitted workflows and inspect retained results.
 All clients use the daemon's owner queue. The standalone [Svelte client](../../apps/web/README.md),
@@ -13,7 +13,7 @@ maps that credential to an immutable actor/grant revision. JSON cannot choose an
 negotiates the exact version before use; older graph clients are refused:
 
 ```json
-{"protocol":{"major":3,"minor":11}}
+{"protocol":{"major":3,"minor":12}}
 ```
 
 Send this to `POST /v1/version`. `GET /v1/session` returns `daemon_id`, `daemon_name`,
@@ -46,13 +46,13 @@ collection sizes before dispatch.
 Success bodies use the common envelope:
 
 ```json
-{"protocol":{"major":3,"minor":11},"request_id":"req-1","value":{}}
+{"protocol":{"major":3,"minor":12},"request_id":"req-1","value":{}}
 ```
 
 Errors use a stable code and redacted explanation. They never include credentials or task content:
 
 ```json
-{"protocol":{"major":3,"minor":11},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
+{"protocol":{"major":3,"minor":12},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
 ```
 
 `unauthenticated` means the credential failed, `unauthorized` means the current grant does not
@@ -172,13 +172,41 @@ For example, send the original JSON body to
 `POST /v1/workflow-requests/supply-manifest-1/verify?major=3&minor=3&workflow=WORKFLOW_ID`.
 Supply the original destination for edits and omit `workflow` for creates. Use the current
 daemon protocol for transport. The query selects a supported public request format
-(3.1–3.3 or 3.7–3.11). Earlier receipts did not record the sender's version, so a match
+(3.1–3.3 or 3.7–3.12). Earlier receipts did not record the sender's version, so a match
 establishes the destination and canonical request only.
 
 The daemon checks the actor's current inspection permission on the recorded workflow before
 returning a receipt or a conflict. An unsupported version or inconsistent request ID returns
 400. A different destination or body conflicts (409). A missing receipt returns 404.
 Verification never submits a command, even when the lookup misses.
+
+## Capacity and waits
+
+A workflow read includes `capacity` across all task pages, even when the
+first page contains only settled tasks. The `waits` counts can overlap.
+For example a task can lack a supplied value and wait for a producer
+during a user pause. A dependency count can include a queued update
+after the producer finishes. Check the workflow hold and any
+`model_admission_wait` source separately. An entry in `exhausted`
+identifies the specific limit reached. It does not prevent independent
+actions such as supplying a missing value or resolving an uncertain effect.
+
+The live ceiling applies to live tasks plus open proposals whose source
+has settled. Live tasks plus pending executor releases must fit the same
+ceiling independently. `active` gives this workflow's runtime charges.
+`promised_output_bytes` includes the full output allowance of unfinished
+tasks, including any bytes already written. A release acknowledgement
+can change the pending count without advancing the workflow generation.
+
+On a workflow daemon, `GET /v1/session` includes `host_capacity` only with
+both `InspectDaemonHealth` and access to detailed daemon health. Absence
+means the caller cannot see a sample. The sample includes outstanding
+executor cleanup and the aggregate active ceilings. For history bytes,
+receipt bytes and receipt entries, `charged` includes `protected`. These
+reserves let accepted work finish or receive a required control even at
+a limit. Exact receipts can contain the submitted text. Read the session
+again for fresh totals. Another workflow may consume shared space before
+the next write.
 
 ## Future changes and completion
 

@@ -373,6 +373,37 @@ it('retains an exact pending drawing and recovers its receipt without resubmissi
   ]);
 });
 
+it('keeps a refused drawing editable, then protects the new request through a lost reply and an overloaded replay', async () => {
+  const configured = session(), { connection, request } = client(configured);
+  const accepted = vi.fn(async () => {});
+  let state!: CanvasState;
+  request.mockResolvedValueOnce(configured)
+    .mockRejectedValueOnce(new DaemonError('overload', 'Submit fewer tasks or wait for work to settle.', 429))
+    .mockResolvedValueOnce(configured)
+    .mockRejectedValueOnce(new Error('Reply lost'))
+    .mockRejectedValueOnce(new DaemonError('overload', 'Daemon queue full', 429));
+  render(CanvasWorkspaceTestHarness, { session: configured, client: connection, onstate: (canvas) => state = canvas, onaccepted: accepted });
+  await addTask('Keep my instructions');
+  await submit();
+  await screen.findByText('Submit fewer tasks or wait for work to settle.');
+  expect(state.pending).toBeNull();
+  expect(state.conflict).toBe(false);
+  expect(state.tasks[0].definition.instructions).toBe('Keep my instructions');
+  expect(screen.queryByRole('button', { name: 'Replay exact submission' })).toBeNull();
+  await fireEvent.input(screen.getByLabelText('What should this task do?'), { target: { value: 'A smaller change' } });
+  await submit();
+  await fireEvent.click(await screen.findByRole('button', { name: 'Replay exact submission' }));
+  await screen.findByText('Daemon queue full');
+  const original = copy(state.pending!.request);
+  const posted = request.mock.calls.filter(([, body]) => body).map(([, body]) => body);
+  expect(posted).toEqual([expect.objectContaining({ request_id: expect.not.stringMatching(original.request_id) }), original, original]);
+  expect(state.tasks[0].definition.instructions).toBe('A smaller change');
+  expect(accepted).not.toHaveBeenCalled();
+  await fireEvent.click(screen.getByRole('button', { name: 'Find submission receipt' }));
+  await waitFor(() => expect(accepted).toHaveBeenCalledOnce());
+  expect(request).toHaveBeenLastCalledWith(`/v1/workflow-requests/${original.request_id}/verify?${version}`, original);
+});
+
 it('retains rejected drawings and requires explicit review after a stale generation', async () => {
   const snapshot = workflow(), configured = session(), { connection, request } = client(configured); let state!: CanvasState;
   request.mockImplementation(async <T>(path: string, body?: unknown): Promise<T> => {

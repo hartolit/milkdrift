@@ -25,6 +25,7 @@ mod steps;
 mod window;
 mod worker;
 
+pub use index::WorkflowCapacity;
 pub use window::{TaskRows, TaskSelection, TaskWindow};
 
 pub use model_actions::{ModelAdmission, ModelAdmissionStatus, ModelResponseSource};

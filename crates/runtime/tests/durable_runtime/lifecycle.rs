@@ -20,6 +20,7 @@ use milkdrift_runtime::{
 
 use super::{
     InvocationAllowance, RevocableAuthority, TaskStoreClock, TestResult, context, request,
+    task_reads::capacity,
 };
 
 #[path = "lifecycle/saturation.rs"]
@@ -660,6 +661,7 @@ fn a_busy_start_sleeps_until_retry_and_requests_help_at_its_original_expiry() ->
         fixture.runtime.execute(dispatch.clone())?;
         let queued = fixture.record(&workflow)?;
         assert_eq!(queued.active_execution_ms, 0);
+        assert_eq!(capacity(&fixture.runtime, &workflow)?.busy, 1);
         assert_eq!(fixture.store.active_workflow_starts()?, 0);
         assert_eq!(
             fixture
@@ -685,6 +687,7 @@ fn a_busy_start_sleeps_until_retry_and_requests_help_at_its_original_expiry() ->
     clock.advance(299_000)?;
     assert!(fixture.runtime.tick_due(1)?.is_empty());
     let held = fixture.record(&workflow)?;
+    assert_eq!(capacity(&fixture.runtime, &workflow)?.busy, 0);
     assert!(
         held.wait_question
             .as_deref()
@@ -950,6 +953,9 @@ fn unresolved_pre_entry_cleanup_remains_uncertain_after_stop_and_restart() -> Te
     let task = record.tasks.values().next().ok_or("task absent")?;
     assert_eq!(task.state, TaskState::Uncertain);
     assert_eq!(task.frozen.as_ref(), Some(&frozen));
+    let window = capacity(&fixture.runtime, &workflow)?;
+    assert_eq!((window.uncertain, window.stopping, window.busy), (1, 1, 0));
+    assert_eq!(window.active, charged);
     assert_eq!(fixture.store.workflow_storage_usage()?.active, charged);
     assert!(fixture.runtime.tick(1)?.is_empty());
     assert_eq!(fixture.executor.inner.entry_count(), 0);

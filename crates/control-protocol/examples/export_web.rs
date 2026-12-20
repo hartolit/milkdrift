@@ -1,14 +1,15 @@
 //! Regenerate the standalone client's transport types from their Rust owner.
 use milkdrift_control_protocol::tasks::{
-    ChangeWorkflowRequest, CreateWorkflowRequest, FrozenInputDto, FrozenTaskDto, InputBinding,
-    InputValue, ModelAdmissionDto, NewTaskDto, PathAccess, TaskActionPolicyDto,
-    TaskBindingRedirectDto, TaskCapability, TaskCapabilityAuthoringDto, TaskChangeDto,
-    TaskDefinitionDto, TaskInputSlotDto, TaskOutputDeclarationDto, TaskOutputPortDto,
-    TaskProjectRootDto, TaskPublishedOutputDto, TaskReadDto, TaskResultDto, TaskSessionDto,
-    TaskStateDto, TaskSummaryDto, TaskSuppliedInputDto, TaskToolDto, TaskUploadReceipt,
-    TaskUploadRequest, WorkflowAccountDto, WorkflowGrantDto, WorkflowLimitsDto, WorkflowPageDto,
-    WorkflowPauseDto, WorkflowReadDto, WorkflowReceipt, WorkflowReceiptQuery, WorkflowRenewalDto,
-    WorkflowRenewalReceiptDto, WorkflowSummaryDto,
+    ChangeWorkflowRequest, CreateWorkflowRequest, FrozenInputDto, FrozenTaskDto, HostCapacityDto,
+    InputBinding, InputValue, ModelAdmissionDto, NewTaskDto, PathAccess, StorageCapacityDto,
+    TaskActionPolicyDto, TaskBindingRedirectDto, TaskCapability, TaskCapabilityAuthoringDto,
+    TaskChangeDto, TaskDefinitionDto, TaskInputSlotDto, TaskOutputDeclarationDto,
+    TaskOutputPortDto, TaskProjectRootDto, TaskPublishedOutputDto, TaskReadDto, TaskResultDto,
+    TaskSessionDto, TaskStateDto, TaskSummaryDto, TaskSuppliedInputDto, TaskToolDto,
+    TaskUploadReceipt, TaskUploadRequest, WorkflowAccountDto, WorkflowCapacityDto,
+    WorkflowGrantDto, WorkflowLimitsDto, WorkflowLoadDto, WorkflowPageDto, WorkflowPauseDto,
+    WorkflowReadDto, WorkflowReceipt, WorkflowReceiptQuery, WorkflowRenewalDto,
+    WorkflowRenewalReceiptDto, WorkflowSummaryDto, WorkflowWaitsDto,
 };
 use milkdrift_control_protocol::{DaemonMetadataDto, RenameDaemonReceipt, RenameDaemonRequest};
 use ts_rs::TS;
@@ -51,6 +52,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         WorkflowSummaryDto::decl(&config),
         ModelAdmissionDto::decl(&config),
         WorkflowPauseDto::decl(&config),
+        WorkflowLoadDto::decl(&config),
+        WorkflowWaitsDto::decl(&config),
+        WorkflowCapacityDto::decl(&config),
+        StorageCapacityDto::decl(&config),
+        HostCapacityDto::decl(&config),
         WorkflowReadDto::decl(&config),
         WorkflowPageDto::decl(&config),
         TaskSessionDto::decl(&config),
