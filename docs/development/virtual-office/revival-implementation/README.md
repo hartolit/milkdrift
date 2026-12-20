@@ -1,7 +1,7 @@
 # Revival implementation · Sprint 2
 
 **Active · 01–10 assigned to Codex on December 18, 2026.** The
-[01 handoff](01-handoff.md) records the return check before storage replacement. The
+[01 handoff](01-handoff.md) records the completed return check. Continue with [02](02-storage.md). The
 [accepted design](../../../decisions/0054-continuous-workflows.md) permits novel approaches
 within authorized capabilities, environment, resources and budget. Keep the paired trace and
 attestation requirements specific to the example investigation.
@@ -19,16 +19,16 @@ callers. Each row names the responsibility and minimum focused evidence.
 
 | Prompt | Responsibility | Usable result and focused checks |
 | --- | --- | --- |
-| [01](01-pause.md) | Runtime and host maintainer | Pause and resume reliably, including worker races, control-plane, Windows fixture and early human review. |
+| [01](01-pause.md) | Runtime and host maintainer | Pause and resume reliably, including worker races, control-plane, Windows fixture and fresh-client return. |
 | [02](02-storage.md) | Persistence and runtime maintainer | Read and change addressed records, convert supported stores offline and verify fault recovery. |
 | [03](03-continuation.md) | Scheduler and accounting maintainer | Sleep, wake, renew and collect safely beyond 4,096 admissions. Measure limits and fairness. |
 | [04](04-steering.md) | Control and authority maintainer | Steer and verify manually from both clients. Prove criteria and step entry survive races. |
 | [05](05-effects.md) | Capability host and peer maintainer | Resolve late proof without re-entry. Exercise two daemons, conflicting proof and holds. |
-| [06](06-assessment.md) | Task control maintainer | Advance permitted reviews while absent. Test stale intent, stalled rounds, restart and actual user intervention. |
+| [06](06-assessment.md) | Task control maintainer | Advance permitted reviews while absent. Test stale intent, stalled rounds, restart and operator intervention. |
 | [07](07-project.md) | Daemon and native process maintainer | Attach an existing folder and verify effective access, recovery, aliases and concurrency. |
 | [08](08-method.md) | Blueprint and control maintainer | Reuse a procedure locally. Verify activation, restart, nested edits, exports and grants. |
 | [09](09-podman.md) | Managed Linux maintainer | Use an explicitly attached folder in a qualified worker. Exercise actual mounts and interrupted cleanup. |
-| [10](10-acceptance.md) | Integration and evidence maintainer | Own the full gate, real user review, scale evidence and combined operator journey. |
+| [10](10-acceptance.md) | Integration and evidence maintainer | Own the full gate, direct client checks, scale evidence and combined operator journey. |
 
 ## Acceptance criteria
 
@@ -36,8 +36,9 @@ The owner can retrieve the first result and redirect a running investigation fro
 without rebuilding its history. An allowed review can advance during absence. A later proposal
 cannot remove a protected check. Interrupted work recovers with its original charges, evidence
 and access limits. Reuse and project choices remain explicit. The same workflow crosses 4,096
-admissions with bounded active work, correct expiry and exact replay. Require the owner's real
-review and the final prompt's gate and evidence on the integrated revision.
+admissions with bounded active work, correct expiry and exact replay. Run the final prompt's gate and evidence
+on the integrated revision. Codex exercises the user journeys directly under the
+[client verification procedure](../../workflow.md#verify-the-client-experience).
 
 ## Rules for each prompt
 

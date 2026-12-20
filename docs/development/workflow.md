@@ -30,6 +30,19 @@ Apply the selected practices, including the [implementation steps](practices/imp
 when changing code. Revisit the design and explanation when evidence changes; preserve the
 assignment's responsibility and exclusions.
 
+### Verify the client experience
+
+Use the [client principles](../product/vision.md#the-client-makes-the-work-understandable)
+when changing an interaction. Exercise the public client yourself, including a mistake and
+recovery. Check what stays visible, how many actions it takes and which choices the caller
+must repeat. Fix obvious friction as part of the change. Use a fresh session to check that
+the daemon supplies enough context for a person or agent to resume.
+
+Keep routine testing with the implementer. Owner feedback is welcome when the owner chooses
+to participate. Label agent observations and simulated devices accurately. Never claim a
+person's judgment from an automated run. Respect explicit approval boundaries in the product
+and escalate consequential decisions, risks to existing data and genuine blockers.
+
 ### Commit working changes regularly
 
 When commits are assigned, finish a coherent change, run its required checks, review the diff,

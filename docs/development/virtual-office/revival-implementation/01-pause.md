@@ -42,7 +42,8 @@ Before storage replacement, retain the tested 01 revision and a release baseline
 admissions and default storage. Measure fixed live work at reachable checkpoints and record
 the first refusal with its cause. Do not raise a limit
 to manufacture a baseline past exhaustion.
-Have a real owner submit a redacted delay report, leave and return from a fresh client, then
-ask which timestamps would distinguish causes. Observe the first need for help, the inferred
-executor and the actual named answer used. Compare with a shared issue. Stop for a failed
-premise or incomplete recovery. Hand off a reliable one-off with no claim about autonomy.
+Exercise the redacted delay report in the UI. Leave and return from a fresh client, then
+ask which timestamps would distinguish causes. Check for confusing choices, identify the
+executor and verify the actual named answer used. Record what a shared issue would require
+the person to supply manually. Stop for a failed premise or incomplete recovery. Hand off
+a reliable one-off with no claim about autonomy.

@@ -106,8 +106,8 @@ do not establish physical-phone or deployed HTTPS operation.
 ## Current validation/evidence snapshot
 
 The [Windows pause and return checks](../development/verification-evidence.md#durable-pause-and-one-off-return)
-cover the controlled one-off workflow and the default store's first refused batch. A real owner's
-unassisted return and the integrated gate remain open.
+cover the controlled one-off workflow and the default store's first refused batch. The return was
+agent-operated. Evidence of unassisted human use and integrated verification remain separate.
 
 The December 15 checkout passed the local Rust static gate, including dependency audits and
 repository contracts. The workspace passed 769 tests with four existing manual cases ignored.

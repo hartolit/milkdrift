@@ -77,9 +77,8 @@ not refund task admission; accepted external entry consumes its reserved allowan
 streaks, corrective lineages, concurrency and tool calls have their own bounded policies.
 Runtime advances one cumulative elapsed-time account across simultaneous open attempts and
 reserves each adapter's enforced duration before entry. Unknown outcomes retain their reservation
-and clock; a limit stop is not terminal proof. Task document schema 3 retains those watermarks and
-model admission linkage; redb internal format 22 refuses earlier documents rather than inventing
-missing evidence. Saved method expansion is not implemented.
+and clock; a limit stop is not terminal proof. Task documents retain those watermarks and model admission linkage.
+The [version rules](reference/versions.md) distinguish the runtime reader from the physical store. Saved method expansion is not implemented.
 
 An opted-in model task's accepted response output and pending admission are one durable transition.
 Control reads the immutable structured batch after successful settlement and uses the same checked
@@ -219,7 +218,7 @@ One transaction adds the daemon metadata tables and changes the physical marker 
 rewriting workflow, receipt or installation-identity rows. Earlier graph/task formats still require
 a separate fresh root; this narrow addition does not restore their readers or change frozen grants.
 Daemon configuration stays at version 14 because the optional name seed preserves existing reads;
-control protocol 3.3 requires coordinated client upgrades. Do not stop existing services, reset a
+the [current control protocol](reference/versions.md) requires coordinated client upgrades. Do not stop existing services, reset a
 store or repoint an existing installation merely to try the new task client. See
 [operation](operations/daemon.md), [authority](operations/authority.md) and the
 [public API](reference/control-api.md) for configuration and transport details.

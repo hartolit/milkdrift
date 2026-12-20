@@ -113,9 +113,20 @@ and credential. The client learns and remembers the daemon's stable identity, ex
 replacement, and keeps technical identity details out of ordinary setup. A display name is not an
 identity or a permission.
 
-The main workspace is a canvas for the selected workflow, beside persistent navigation. Task and
-input cards show work and its connections; selecting one opens compact details on the left without
-replacing the canvas. Text, captured files and task results connect directly to the work that uses
+Keep ordinary work simple for both people and agents. Show what can be done now, what
+a change will affect and how to recover from a refusal. Carry forward choices the caller
+has already made when they still apply. Agents should be able to discover and use the same
+operations directly without navigating a sequence of screens or guessing hidden defaults.
+
+The main workspace is an open canvas for the selected workflow, beside persistent navigation.
+Keep the workflow and nearby connections visible while creating, editing, connecting and
+reading tasks. Put the next action at the point of work. Selecting a card opens compact
+details alongside it. Preserve the viewport, selection and unfinished work. Avoid popups,
+extra confirmations and menu trips for routine changes. Reserve a change of scene for a
+different activity such as daemon settings. On small screens keep a usable portion of
+the workflow in view and let the person adjust the space for details.
+
+Text, captured files and task results connect directly to the work that uses
 them. People select recognizable sources and destinations instead of typing binding names or IDs.
 Keyboard and touch actions provide the same connection choices as dragging.
 

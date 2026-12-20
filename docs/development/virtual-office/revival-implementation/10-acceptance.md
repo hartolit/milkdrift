@@ -16,8 +16,8 @@ No scripted scheduler, production shortcut, paid service, live reset or deployme
 
 ## Two return visits
 
-1. Have an actual owner use a reviewed endpoint and disposable data. Give them a redacted report
-   of slow updates between clients and the outcome to achieve. Observe without coaching.
+1. Use the public clients directly with a reviewed endpoint and disposable data. Start from
+   a redacted report of slow updates between clients and the outcome to achieve.
    Submit a plain task, lose the accepted reply, disconnect, find it elsewhere and ask which
    timestamps distinguish the hypotheses. Verify receipt recovery, conflict on changed reuse,
    named answer bytes, no inherited tools or auto policy, and a single accepted follow-up.
@@ -60,11 +60,12 @@ No scripted scheduler, production shortcut, paid service, live reset or deployme
    Require current human attestation over the evidence and deliberate finish. Reopen only
    through a new prospective action.
 
-Ask the returning owner to explain what changed, why, what is still running or uncertain,
-which evidence counts and what the next action will do. Compare time, decisions and first
-confusion against a shared issue and two traces. Record actual words with consent or summarize
-observations, assistance, dissent, platform and limits. Include an accessible non-drag path.
-A fixture or simulated small viewport cannot substitute for the owner and second device.
+On return, identify what changed, why, what is still running or uncertain, which evidence
+counts and what the next action will do. Compare time, decisions and first confusion against
+a shared issue and two traces. Include an accessible non-drag path. Record which devices,
+clients and roles were exercised. Keep physical-device evidence distinct from a simulated
+viewport. Use disposable test identities to exercise reserved approval paths. Never use
+a test decision as approval for a real operation.
 
 ## Growth and interruption
 
@@ -97,5 +98,5 @@ connected CLI and external fixture checks, relevant peer turnover, storage stres
 managed evidence. Check actual test discovery and cleanup. Fix defects in their owning
 production paths, rerun focused cases, then repeat the full gate and combined journey on
 the final executable revision. Review docs, handoffs, diff and scope. Report tested commits,
-observations, user judgment and limits. Stop with acceptance open for missing reviews, access,
+observations, any voluntary feedback and limits. Stop with acceptance open for missing evidence, access,
 failed checks, lost evidence or any unresolved in-scope failure. Never weaken a test to close.

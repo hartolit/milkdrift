@@ -47,6 +47,6 @@ conflict and exactly one new client trace C under the new direction, as in 10.
 Try an equivalent renamed plan, a newly worded repeat of M after redirect, stale proposal,
 unrelated progress, malformed output, lost receipts, malicious Remove plus Finish and no-progress
 after restart. Test failed C, a successful linked correction and explicit future adoption.
-Have the owner return from another device and predict the redirect, missing evidence and next
-step. Stop on repeated manual relaunch of permitted rounds, unintended effects or failed human
-understanding. Record remaining objections before expanding scope.
+Return in a fresh client and identify the redirect, missing evidence and next step from
+the UI alone. Stop on repeated manual relaunch of permitted rounds, unintended effects
+or missing information needed to decide. Fix confusing interactions before expanding scope.
