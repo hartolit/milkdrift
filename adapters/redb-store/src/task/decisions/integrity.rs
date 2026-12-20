@@ -118,7 +118,8 @@ fn inspect(
                     return Err(invalid());
                 }
                 for (field, value) in fields {
-                    if !CONTROL_FIELDS.contains(&field.as_str())
+                    if !(CONTROL_FIELDS.contains(&field.as_str())
+                        || matches!(field.as_str(), "execution_authority" | "allowance"))
                         || projection.controls.get(field) == Some(value)
                     {
                         return Err(invalid());

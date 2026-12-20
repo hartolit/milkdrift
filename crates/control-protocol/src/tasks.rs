@@ -339,11 +339,31 @@ pub struct WorkflowAccountDto {
     pub active_execution_ms: u64,
 }
 
-/// A finite increase submitted separately from any edits or release of a hold.
+/// Exact operator-issued grant reference. The two counters use canonical
+/// decimal text so a browser can return every digit without rounding.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowGrantDto {
+    /// Grant identity scoped to the workflow owner.
+    pub grant_id: String,
+    /// Immutable grant revision.
+    pub grant_revision: String,
+    /// Digest of that exact revision.
+    pub grant_digest: String,
+    /// Revocation generation evaluated for future starts.
+    pub revocation_generation: String,
+}
+
+/// A finite renewal submitted separately from any edits or release of a hold.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowRenewalDto {
+    /// A separately issued grant selected explicitly for future starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "web-codegen", ts(optional))]
+    pub grant: Option<WorkflowGrantDto>,
     /// Account revision observed by the approving actor.
     #[cfg_attr(feature = "web-codegen", ts(type = "number"))]
     pub expected_account: u64,
@@ -367,6 +387,10 @@ pub struct WorkflowRenewalDto {
 #[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowRenewalReceiptDto {
+    /// Basis replaced for future starts, absent on spending-only approvals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "web-codegen", ts(optional))]
+    pub previous_grant: Option<WorkflowGrantDto>,
     /// Authenticated approving actor.
     pub actor: String,
     /// Increase, currency and reason at the observed account revision.
@@ -493,7 +517,7 @@ impl WorkflowReceiptQuery {
     /// the sending client's version, which was absent from historical request bytes.
     #[must_use]
     pub fn supported(&self) -> bool {
-        self.major == 3 && matches!(self.minor, 1..=3 | 7..=10)
+        self.major == 3 && matches!(self.minor, 1..=3 | 7..=11)
     }
 }
 
@@ -749,6 +773,14 @@ pub struct WorkflowPauseDto {
 #[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowReadDto {
+    /// Current basis for future starts, visible to the owner or a reviewer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "web-codegen", ts(optional))]
+    pub execution_grant: Option<WorkflowGrantDto>,
+    /// Exact separately issued replacement, visible only to a reviewer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "web-codegen", ts(optional))]
+    pub offered_grant: Option<WorkflowGrantDto>,
     /// Accepted ceilings that bound ordinary policy edits.
     pub account: WorkflowAccountDto,
     /// Currency of prior monetary reservations.

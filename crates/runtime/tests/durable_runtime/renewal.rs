@@ -14,6 +14,7 @@ const APPROVER: &str = "human:approver";
 
 fn request() -> WorkflowRenewal {
     WorkflowRenewal {
+        grant: None,
         expected_account: 1,
         tasks: 4096,
         model_batches: 4096,

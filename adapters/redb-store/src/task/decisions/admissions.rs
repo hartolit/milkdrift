@@ -179,7 +179,9 @@ pub(super) fn check_receipt(
         .map(|key| receipt_key(owner, key))
         .transpose()?;
     let Some(key) = decision.receipt.as_deref().or(observed.as_deref()) else {
-        if !decision.observed && admission.is_some_and(Admission::closed) {
+        if !decision.observed && admission.is_some_and(Admission::closed)
+            || matches!(&decision.change, Change::Controls(fields) if fields.contains_key("authority_generation"))
+        {
             return Err(invalid());
         }
         return Ok(());
@@ -195,6 +197,9 @@ pub(super) fn check_receipt(
         || !decision.observed && receipt.generation != decision.generation
     {
         return Err(invalid());
+    }
+    if let Change::Controls(fields) = &decision.change {
+        super::binding::check_approval(fields, owner, decision.generation, &receipt.acceptance)?;
     }
     if let Some(terminal) = admission.filter(|a| a.closed()) {
         terminal.require_acceptance(

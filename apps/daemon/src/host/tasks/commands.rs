@@ -98,6 +98,14 @@ impl Owner {
                 Ok(match change {
                     TaskChangeDto::Renew { renewal } => TaskChange::Renew {
                         renewal: milkdrift_blueprint::WorkflowRenewal {
+                            grant: renewal
+                                .grant
+                                .map(|grant| milkdrift_blueprint::WorkflowGrant {
+                                    grant_id: grant.grant_id,
+                                    grant_revision: grant.grant_revision,
+                                    grant_digest: grant.grant_digest,
+                                    revocation_generation: grant.revocation_generation,
+                                }),
                             expected_account: renewal.expected_account,
                             tasks: renewal.tasks,
                             model_batches: renewal.model_batches,

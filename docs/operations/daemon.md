@@ -182,6 +182,17 @@ later increase needs [an independent renewal](../reference/control-api.md#renew-
 Configure a separate actor with preset `workflow_renewer` and restrict
 its workflow scope to the intended workflow. Keep its credentials
 independent from the workflow owner. It needs no catalog or tool access.
+
+To replace the owner's execution grant, pause first if queued work should
+wait for the change. Issue the grant in the owner's configuration with
+scope for this workflow and enough total budget to cover earlier charges.
+Use a higher revision when keeping the grant ID. Restart the daemon and
+have the reviewer inspect the [offered grant](../reference/control-api.md#renew-a-workflow).
+Only selecting it during renewal changes the basis for future starts.
+Check the receipt before resuming separately. A queued retry of an
+already frozen task still needs its original authority. Withdrawing
+that authority can prevent entry.
+
 Historical spending totals survive. Older records can lack the separate cost of nested
 calls, so the check can compare those totals to the grant but cannot itemize each call.
 The destination accepts up to 256 distinct supplied names per workflow, each 1–128 UTF-8

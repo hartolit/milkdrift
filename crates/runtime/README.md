@@ -43,7 +43,10 @@ A workflow's accepted task, model and elapsed time ceilings bound later
 policy edits. The runtime checks the generation, account revision and
 currency on a separate renewal and accrues open clocks before increasing
 those ceilings. The caller must authorize the independent actor. The
-workflow keeps its previous execution grant, pauses and spent maxima.
+workflow keeps its pauses and spent maxima. Binding a separately issued
+owner grant changes only future starts. The old allowance cannot be
+added to the new one. Earlier dispatches still need their own grant at
+entry and must fit its original ceilings.
 A new policy cannot undo an elapsed time stop.
 An explicit pause, generation-capacity refusal or temporary native-path overlap before entry returns
 the exact accepted start to the ordinary queue. Prepared handles drop before the executor releases

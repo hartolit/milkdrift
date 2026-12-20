@@ -7,7 +7,8 @@ use crate::{
     workflow_args::{WorkflowArgs, WorkflowCommand},
 };
 use milkdrift_control_protocol::tasks::{
-    ChangeWorkflowRequest, CreateWorkflowRequest, TaskChangeDto, TaskUploadRequest, WorkflowReadDto,
+    ChangeWorkflowRequest, CreateWorkflowRequest, TaskChangeDto, TaskUploadRequest,
+    WorkflowGrantDto, WorkflowReadDto, WorkflowRenewalDto,
 };
 
 pub(crate) async fn execute(session: &CliSession, args: &WorkflowArgs) -> Result<(), CliError> {
@@ -109,25 +110,36 @@ pub(crate) async fn execute(session: &CliSession, args: &WorkflowArgs) -> Result
             active_execution_ms,
             currency,
             reason,
+            grant,
         } => {
+            let renewal = WorkflowRenewalDto {
+                grant: grant.as_ref().map(|offer| WorkflowGrantDto {
+                    grant_id: offer.grant_id.clone(),
+                    grant_revision: offer.grant_revision.clone(),
+                    grant_digest: offer.grant_digest.clone(),
+                    revocation_generation: offer.revocation_generation.clone(),
+                }),
+                expected_account: *account,
+                tasks: *tasks,
+                model_batches: *model_batches,
+                active_execution_ms: *active_execution_ms,
+                currency: currency.clone(),
+                reason: reason.clone(),
+            };
             let change = ChangeWorkflowRequest {
                 request_id: request.clone(),
                 expected_generation: *generation,
                 changes: vec![TaskChangeDto::Renew {
-                    renewal: milkdrift_control_protocol::tasks::WorkflowRenewalDto {
-                        expected_account: *account,
-                        tasks: *tasks,
-                        model_batches: *model_batches,
-                        active_execution_ms: *active_execution_ms,
-                        currency: currency.clone(),
-                        reason: reason.clone(),
-                    },
+                    renewal: renewal.clone(),
                 }],
             };
             let receipt = session.client().change_workflow(workflow, &change).await?;
-            if receipt.renewal.is_none() {
-                return Err(CliError::Invalid(
-                    "daemon receipt lacks the approved renewal".into(),
+            if receipt.request_id != *request
+                || receipt.workflow_id != *workflow
+                || receipt.renewal.as_ref().map(|approval| &approval.request) != Some(&renewal)
+            {
+                return Err(CliError::Guidance(
+                    "The reply did not confirm this renewal. Check workflow receipt with the original --request ID before trying again.",
                 ));
             }
             display::receipt(session, "workflow.renew", &receipt)

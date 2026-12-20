@@ -17,11 +17,13 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 mod admissions;
+mod binding;
 mod integrity;
 pub(super) use admissions::read;
 pub(super) use integrity::{check, check_backfill, check_owner, check_owners};
 
-const CONTROL_FIELDS: [&str; 6] = [
+const CONTROL_FIELDS: [&str; 7] = [
+    "authority_generation",
     "account",
     "pause",
     "wait_question",
@@ -45,10 +47,11 @@ struct Projection {
 impl Projection {
     fn from_snapshot(snapshot: &WorkflowSnapshot) -> Result<Option<Self>, PersistenceError> {
         let document = &snapshot.document;
-        let controls = CONTROL_FIELDS
+        let mut controls = CONTROL_FIELDS
             .iter()
             .filter_map(|&name| document.get(name).map(|v| (name.to_owned(), v.clone())))
             .collect::<Controls>();
+        binding::project(document, &mut controls)?;
         // Sparse storage fixtures can have no runtime decisions at all.
         if controls.is_empty() && document.get("admissions").is_none() {
             return Ok(None);
@@ -221,6 +224,7 @@ pub(super) fn apply(
     next: &mut WorkflowSnapshot,
     receipt: Option<(&str, &WorkflowCommandAcceptance)>,
 ) -> Result<u64, PersistenceError> {
+    binding::check_change(old, next, receipt.map(|(_, command)| command))?;
     save(write, old, next, receipt, false)
 }
 

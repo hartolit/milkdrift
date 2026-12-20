@@ -61,10 +61,19 @@ In an existing workflow choose **Workflow** and read **Current limits & spending
 The approved amounts bound changes made with **Review limits**. If the
 workflow needs more, a different actor with a renewal grant can choose
 **Renew allowance**, enter additional amounts, explain why and choose
-**Approve renewal**. A stale review requires checking the current amounts
-again. Recover a lost reply using **Find submission receipt** or **Replay exact
-submission**. Renewing keeps any pause or policy hold in effect and cannot
-expand what a process or model is authorized to do.
+**Approve renewal**. This leaves pauses, policy holds and prior spending in place.
+
+Increasing the amounts alone keeps the same execution grant. When the daemon
+offers a newly issued grant, compare it with the current one in **Renew allowance**.
+Choose **Use the offered grant for new starts** to replace the permissions for
+future starts. To change just the grant, leave all three amounts at zero and
+give a reason. Tasks with a recorded start keep their original grant, even if
+they have yet to run.
+
+If the review becomes stale, **Use current limits** keeps the amounts and
+reason but clears the grant choice. Check the current offer before selecting
+it again. After a lost reply, **Find submission receipt** and **Replay exact
+submission** use the original request, including the grant you selected.
 
 ## Read and continue
 

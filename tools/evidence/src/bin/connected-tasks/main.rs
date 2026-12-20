@@ -3,6 +3,7 @@ mod animation;
 mod animation_check;
 mod canvas_seeds;
 mod check;
+mod grant_review;
 mod growth;
 mod model;
 mod report;
@@ -228,7 +229,11 @@ async fn run_fixture(
         let configured = setup::configure(&root, &fixture, name, &model, mode)?;
         let log = root.join(format!("daemon-{name}.log"));
         write_private(&log, b"")?;
-        let child = start(&daemon, &configured.config, &log)?;
+        let launch = configured
+            .grant_review
+            .as_ref()
+            .map_or(&configured.config, |review| &review.initial_config);
+        let child = start(&daemon, launch, &log)?;
         let mut instance = Daemon {
             child,
             config: configured.config,
@@ -238,6 +243,10 @@ async fn run_fixture(
             log,
         };
         ready(&mut instance).await?;
+        if let Some(review) = configured.grant_review {
+            let seed = grant_review::seed(&mut instance, &daemon, review.owner_token).await?;
+            connections.insert("grant_review".into(), seed);
+        }
         let connection = |token: &str| json!({"url":instance.endpoint,"identity":format!("host:browser-{name}"),"token":token});
         connections.insert(name.to_owned(), connection(&instance.token));
         if mode.canvas_cases() {

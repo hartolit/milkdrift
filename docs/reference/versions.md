@@ -20,7 +20,7 @@ version and redb format below.
 | Daemon configuration | 14 | Existing version-14 files remain valid; optional `name` seeds absent metadata and defaults to `Milkdrift`. |
 | CLI JSON output | 2 | Exact owning reader; incompatible input refused. |
 | Managed resource request / inventory | 3 | Exact owning reader; incompatible input refused. |
-| External control / authenticated cursor | 3.10 / 2 | Exact owning reader; incompatible input refused. |
+| External control / authenticated cursor | 3.11 / 2 | Exact owning reader; incompatible input refused. |
 | Peer protocol and catalog messages | 1.6 | Exact owning reader; incompatible input refused. |
 
 The daemon refuses earlier formats, including project branch stores. The offline staging
@@ -99,7 +99,14 @@ mismatch code; daemon and clients upgrade together. Grant schema 5 is unchanged,
 not rewritten by store adoption. Follow the [authority upgrade guidance](../operations/daemon.md#configuration-and-startup)
 before changing configured grant revisions or continuing work with an older frozen claim.
 
-Control 3.10 adds [independent renewal](control-api.md#renew-a-workflow)
+Control 3.11 lets a reviewer select a newly issued owner grant on a
+[renewal](control-api.md#renew-a-workflow). The optional binding generation
+in document 7 is absent for creation-only authority. The first grant change
+records it together with the new basis, allowance and approval in the
+existing physical 34 decision chain. A prior decision and receipt keep
+their original bytes. Earlier readers reject this additional field.
+
+Control 3.10 added [independent renewal](control-api.md#renew-a-workflow)
 and current account totals. Existing presets keep their grant digests.
 Only an explicit new grant can authorize renewal. The daemon, CLI and web
 client must agree on this version.

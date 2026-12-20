@@ -169,6 +169,12 @@ impl AuthRegistry {
         self.grants.as_ref().clone()
     }
 
+    // Compilation permits only one current binding per actor. Keep
+    // credentials and the resolver out of workflow read projections.
+    pub(crate) fn issued_grants(&self) -> Arc<Vec<AuthorityGrant>> {
+        self.grants.clone()
+    }
+
     pub(crate) fn resolver(&self) -> Arc<LocalSecretResolver> {
         self.resolver.clone()
     }

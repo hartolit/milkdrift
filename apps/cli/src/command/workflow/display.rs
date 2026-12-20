@@ -1,14 +1,32 @@
 //! Human views of first-task operations. Automation receives the complete protocol DTO.
 use crate::{error::CliError, output::line, session::CliSession};
 use milkdrift_control_protocol::tasks::{
-    TaskResultDto, TaskSessionDto, WorkflowPageDto, WorkflowReadDto, WorkflowReceipt,
+    TaskResultDto, TaskSessionDto, WorkflowGrantDto, WorkflowPageDto, WorkflowReadDto,
+    WorkflowReceipt,
 };
+
+fn grant(label: &str, value: &WorkflowGrantDto) -> Result<(), CliError> {
+    line(format_args!(
+        "{label}  {}  revision {}  revocation generation {}  digest {}",
+        value.grant_id.escape_debug(),
+        value.grant_revision.escape_debug(),
+        value.revocation_generation.escape_debug(),
+        value.grant_digest.escape_debug()
+    ))
+}
 
 pub(super) fn receipt(
     session: &CliSession,
     kind: &str,
     value: &WorkflowReceipt,
 ) -> Result<(), CliError> {
+    if value.renewal.as_ref().is_some_and(|approval| {
+        approval.previous_grant.is_some() != approval.request.grant.is_some()
+    }) {
+        return Err(CliError::Guidance(
+            "The renewal receipt has incomplete grant details. Recover the original receipt before trying again.",
+        ));
+    }
     if session.cli().json {
         return session.output(kind, value);
     }
@@ -38,9 +56,19 @@ pub(super) fn receipt(
             before.active_execution_ms,
             after.active_execution_ms
         ))?;
-        line(format_args!(
-            "Existing holds and execution permissions remain in effect."
-        ))?;
+        if let (Some(previous), Some(approved)) =
+            (&approval.previous_grant, &approval.request.grant)
+        {
+            grant("Previous grant", previous)?;
+            grant("Approved grant for new starts", approved)?;
+            line(format_args!(
+                "Existing holds remain in effect. Tasks with a recorded start keep their original grant."
+            ))?;
+        } else {
+            line(format_args!(
+                "Existing holds and execution permissions remain in effect."
+            ))?;
+        }
     }
     for (name, task) in &value.aliases {
         line(format_args!(
@@ -125,13 +153,34 @@ pub(super) fn show(session: &CliSession, work: &WorkflowReadDto) -> Result<(), C
             currency.escape_debug()
         ))?;
     }
+    if let Some(current) = &work.execution_grant {
+        grant("Execution grant for new starts", current)?;
+    }
     if work.can_renew {
         line(format_args!(
-            "To approve an increase, use milkdrift workflow renew {} --generation {} --account {} with a request ID, reason and additional amounts.",
+            "Use milkdrift workflow renew {} --generation {} --account {} --request REQUEST --reason REASON with any additional amounts.",
             work.id.escape_debug(),
             work.generation,
             work.account.revision
         ))?;
+        if let Some(currency) = &work.spending_currency {
+            line(format_args!(
+                "Include --currency {}.",
+                currency.escape_debug()
+            ))?;
+        }
+        if let Some(offer) = &work.offered_grant {
+            line(format_args!(
+                "To replace the grant for new starts, include all four offered values. Amounts can stay at zero."
+            ))?;
+            line(format_args!(
+                "  --grant-id {} --grant-revision {} --grant-digest {} --revocation-generation {}",
+                offer.grant_id.escape_debug(),
+                offer.grant_revision.escape_debug(),
+                offer.grant_digest.escape_debug(),
+                offer.revocation_generation.escape_debug()
+            ))?;
+        }
     }
     if let Some(pause) = &work.pause {
         line(format_args!(

@@ -8,6 +8,7 @@ mod decisions;
 mod dispatch;
 mod duration;
 mod effects;
+mod grant;
 mod index;
 mod inputs;
 mod legacy;
@@ -237,8 +238,11 @@ pub struct WorkflowRecord {
     /// Task facts, including removed obligations and failed attempts.
     #[serde(default, skip_serializing)]
     pub tasks: WorkflowTasks,
-    /// Frozen authority lineage rechecked against revocation before each entry.
+    /// Currently approved basis for new starts. Each start keeps its original basis.
     pub execution_authority: ExecutionAuthorityBasis,
+    /// Most recent explicit binding. Absence preserves the creation authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority_generation: Option<u64>,
     /// Cumulative tasks ever admitted, unaffected by removal or restart.
     pub admitted_tasks: u64,
     /// Cumulative elapsed execution, including every concurrently live or unresolved start.
@@ -312,6 +316,7 @@ impl WorkflowRecord {
         }
         let mut record: Self = serde_json::from_value(document)?;
         account::check(&record)?;
+        dispatch::check_basis(&record)?;
         if matches!(layout, WorkflowLayout::Current(_)) {
             record.check_active_admissions()?;
         }

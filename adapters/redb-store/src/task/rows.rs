@@ -351,6 +351,22 @@ fn write_rows(
             })
             .transpose()?;
         if let WriteKind::Online(pending) = &mut kind {
+            if let Some(basis) = snapshot.document.get("execution_authority")
+                && let Some(start) = next.document.get("frozen").filter(|value| !value.is_null())
+                && previous
+                    .as_ref()
+                    .and_then(|row| row.document.get("frozen"))
+                    .is_none_or(serde_json::Value::is_null)
+                && (start.pointer("/dispatch/execution_authority") != Some(basis)
+                    || start
+                        .get("accepted_generation")
+                        .and_then(serde_json::Value::as_u64)
+                        != Some(snapshot.generation))
+            {
+                return Err(bounds(
+                    "new task start differs from the current execution authority or generation",
+                ));
+            }
             reserve.observe(
                 previous.as_ref().map(|saved| &saved.document),
                 &next.document,

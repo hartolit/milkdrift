@@ -105,6 +105,7 @@ pub(super) async fn approve(
         "expected independent review of the current account",
     )?;
     let renewal = WorkflowRenewalDto {
+        grant: None,
         expected_account: reviewed.account.revision,
         tasks: 2048,
         model_batches: 0,
@@ -133,6 +134,7 @@ pub(super) async fn approve(
         ..before.account
     };
     let expected = WorkflowRenewalReceiptDto {
+        previous_grant: None,
         actor,
         request: renewal,
         before: before.account,

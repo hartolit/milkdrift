@@ -391,9 +391,14 @@ impl Owner {
                     .authorize_task_workflow(session, &id, operation)
                     .is_ok()
         };
+        let owner = session.context.actor().as_str() == record.owner_actor;
+        let can_renew = !owner && permitted(AuthorityOperation::RenewWorkflow);
+        let (execution_grant, offered_grant) =
+            super::grants::review(self.workflow()?, &record, owner, can_renew)?;
         Ok(WorkflowReadDto {
-            can_renew: session.context.actor().as_str() != record.owner_actor
-                && permitted(AuthorityOperation::RenewWorkflow),
+            execution_grant,
+            offered_grant,
+            can_renew,
             can_edit: permitted(AuthorityOperation::Apply),
             can_stop: permitted(AuthorityOperation::Cancel),
             spending_currency: record.spending_currency,

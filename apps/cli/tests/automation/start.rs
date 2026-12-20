@@ -32,6 +32,135 @@ fn workflow_page(count: u32, ready: bool) -> TestResult<Value> {
     }))
 }
 
+fn renewal_args(digest: &str) -> Vec<&str> {
+    vec![
+        "workflow",
+        "renew",
+        "review",
+        "--request",
+        "grant-change",
+        "--generation",
+        "2",
+        "--account",
+        "1",
+        "--reason",
+        "Use the reviewed permissions",
+        "--grant-id",
+        "owner",
+        "--grant-revision",
+        "9007199254740993",
+        "--grant-digest",
+        digest,
+        "--revocation-generation",
+        "9007199254740995",
+    ]
+}
+
+#[test]
+fn grant_renewal_requires_every_field_before_contacting_the_daemon() -> TestResult {
+    let digest = format!("b3_{}", "2".repeat(64));
+    for missing in [
+        "--grant-id",
+        "--grant-revision",
+        "--grant-digest",
+        "--revocation-generation",
+    ] {
+        let mut args = renewal_args(&digest);
+        let position = args.iter().position(|arg| *arg == missing).ok_or("flag")?;
+        args.remove(position);
+        args.remove(position);
+        let server = Server::with_request_hook(Vec::new(), |_, _| {
+            Err(std::io::Error::other("partial grant reached the daemon"))
+        })?;
+        let (exit, records, _) = server.invoke(&args, false)?;
+        assert_eq!(exit, 2, "{missing}: {records:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn grant_only_renewal_retries_the_exact_offer_without_another_lookup() -> TestResult {
+    let digest = format!("b3_{}", "2".repeat(64));
+    let previous = json!({"grant_id":"owner","grant_revision":"1",
+        "grant_digest":format!("b3_{}", "1".repeat(64)),"revocation_generation":"0"});
+    let offered = json!({"grant_id":"owner","grant_revision":"9007199254740993",
+        "grant_digest":digest,"revocation_generation":"9007199254740995"});
+    let mut snapshot = workflow_page(1, false)?;
+    let fields = snapshot.as_object_mut().ok_or("workflow missing")?;
+    fields.insert("can_renew".into(), json!(true));
+    fields.insert("execution_grant".into(), previous.clone());
+    fields.insert("offered_grant".into(), offered.clone());
+    let server = Server::new(vec![negotiation(), response(snapshot)])?;
+    let (exit, records, _) = server.invoke(&["workflow", "show", "review"], false)?;
+    assert_eq!(exit, 0, "{records:?}");
+    let view = records.first().ok_or("missing workflow")?;
+    assert_eq!(view.pointer("/value/execution_grant"), Some(&previous));
+    assert_eq!(view.pointer("/value/offered_grant"), Some(&offered));
+
+    let approval = json!({"expected_account":1,"tasks":0,"model_batches":0,"active_execution_ms":0,
+        "reason":"Use the reviewed permissions","currency":null,"grant":offered});
+    let receipt = json!({"request_id":"grant-change","workflow_id":"review","generation":3,"aliases":{},
+        "renewal":{"actor":"reviewer","request":approval,"previous_grant":previous,
+            "before":{"revision":1,"tasks":256,"model_batches":32,"active_execution_ms":3600000},
+            "after":{"revision":2,"tasks":256,"model_batches":32,"active_execution_ms":3600000}}});
+    let unknown = json!({"protocol":super::ProtocolVersion::CURRENT,"request_id":"unconfirmed",
+        "code":"uncertain","message":"Acceptance unknown","retryable":true,"details":{}});
+    let server = Server::with_request_hook(
+        vec![
+            negotiation(),
+            super::http(409, unknown.to_string()),
+            negotiation(),
+            response(receipt.clone()),
+        ],
+        move |index, bytes| {
+            if index == 1 || index == 3 {
+                let wire = std::str::from_utf8(bytes).map_err(std::io::Error::other)?;
+                assert!(wire.starts_with("POST /v1/workflows/review/changes "));
+                let (_, body) = wire
+                    .split_once("\r\n\r\n")
+                    .ok_or_else(|| std::io::Error::other("missing body"))?;
+                assert_eq!(
+                    serde_json::from_str::<Value>(body)?,
+                    json!({"request_id":"grant-change","expected_generation":2,
+                        "changes":[{"kind":"renew","renewal":approval}]})
+                );
+            }
+            Ok(())
+        },
+    )?;
+    let args = renewal_args(&digest);
+    let (exit, records, _) = super::invoke(&server.endpoint, &args, false)?;
+    assert_eq!(exit, 4, "{records:?}");
+    let (exit, records, _) = server.invoke(&args, false)?;
+    assert_eq!(exit, 0, "{records:?}");
+    assert_eq!(
+        records.first().and_then(|row| row.get("value")),
+        Some(&receipt)
+    );
+
+    for (field, wrong) in [
+        ("/renewal/previous_grant", Value::Null),
+        (
+            "/renewal/request/grant/grant_revision",
+            json!("9007199254740994"),
+        ),
+    ] {
+        let mut mismatch = receipt.clone();
+        *mismatch.pointer_mut(field).ok_or("grant field absent")? = wrong;
+        let server = Server::new(vec![negotiation(), response(mismatch)])?;
+        let (exit, records, _) = server.invoke(&args, false)?;
+        assert_eq!(exit, 2, "{records:?}");
+        assert!(
+            records
+                .first()
+                .and_then(|row| row.pointer("/error/detail"))
+                .and_then(Value::as_str)
+                .is_some_and(|detail| detail.contains("receipt"))
+        );
+    }
+    Ok(())
+}
+
 fn follow_up_fixture() -> TestResult<(Value, Value)> {
     let mut available = choices()?;
     let model = json!({"id":"model","operation":"model.generate"});

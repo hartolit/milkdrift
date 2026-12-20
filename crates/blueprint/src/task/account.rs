@@ -25,11 +25,30 @@ pub struct WorkflowAccount {
     pub active_execution_ms: u64,
 }
 
-/// A finite increase requested by a separate actor against one current account.
-/// None of these fields grants a capability or releases a hold.
+/// Exact public identity of a separately issued execution grant for the
+/// workflow owner. Decimal strings keep the full revision and revocation
+/// generation intact through browser review.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowGrant {
+    /// Immutable grant lineage.
+    pub grant_id: String,
+    /// Canonical positive decimal revision.
+    pub grant_revision: String,
+    /// Digest of the operator-issued grant.
+    pub grant_digest: String,
+    /// Canonical decimal revocation generation.
+    pub revocation_generation: String,
+}
+
+/// A separate actor may approve more work, bind a newly issued grant for
+/// future starts, or do both together. Neither action releases a hold.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowRenewal {
+    /// Absent on earlier requests and whenever execution authority is unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<WorkflowGrant>,
     /// The account revision displayed when preparing the request.
     pub expected_account: u64,
     /// Additional task admissions.
@@ -109,9 +128,13 @@ impl WorkflowAccount {
         if request.reason.trim().is_empty() || request.reason.len() > 4096 {
             return Err(invalid("a renewal requires a reason of at most 4096 bytes"));
         }
-        if request.tasks == 0 && request.model_batches == 0 && request.active_execution_ms == 0 {
+        if request.tasks == 0
+            && request.model_batches == 0
+            && request.active_execution_ms == 0
+            && request.grant.is_none()
+        {
             return Err(invalid(
-                "a renewal must add tasks, model batches or execution time",
+                "a renewal must add tasks, model batches or execution time, or bind a new grant",
             ));
         }
         if request.tasks > TASKS

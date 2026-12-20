@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
+import type { WorkflowGrantDto, WorkflowPauseDto, WorkflowReadDto, WorkflowReceipt } from '../../src/lib/protocol.generated';
 import { findWorkflow } from './discovery';
 
 interface DaemonFixture { url: string; identity: string; token: string }
@@ -9,6 +10,13 @@ interface BrowserFixture {
   b: DaemonFixture;
   a_renewer?: DaemonFixture;
   b_renewer?: DaemonFixture;
+  grant_review?: {
+    workflow: string;
+    title: string;
+    pause: WorkflowPauseDto;
+    previous: WorkflowGrantDto;
+    issued: WorkflowGrantDto;
+  };
   capability: string;
   input_a: string;
   input_b: string;
@@ -619,6 +627,94 @@ test('an independent renewal preserves a tighter task limit, past spending and t
   await expect(pause(page).getByRole('button', { name: 'Resume workflow', exact: true })).toBeEnabled();
   await workflowDecision(page, 'continue');
   await waitMissing(page, title);
+});
+
+test('a reviewer explicitly binds the newly issued owner grant without spending changes or resume', async ({ page, browser }) => {
+  const reviewer = config.a_renewer;
+  const seed = config.grant_review;
+  if (!reviewer || !seed) throw new Error('Start a fresh --canvas-cases fixture with a paused grant review.');
+  const path = `/v1/workflows/${encodeURIComponent(seed.workflow)}`;
+  const openReview = async (client: Page) => {
+    await client.goto('/');
+    await connect(client, reviewer);
+    const observed = client.waitForResponse(response => response.request().method() === 'GET' && new URL(response.url()).pathname === path);
+    await discoverWorkflow(client, seed.title);
+    const response = await observed;
+    expect(response.ok()).toBe(true);
+    await expect(client.getByRole('region', { name: 'Workflow pause' })).toContainText(seed.pause.question);
+    await expect(client.getByRole('button', { name: 'Resume workflow' })).toHaveCount(0);
+    await client.getByRole('button', { name: 'Workflow', exact: true }).click();
+    return (await response.json() as { value: WorkflowReadDto }).value;
+  };
+  const checkGrant = async (client: Page, label: string, grant: WorkflowGrantDto) => {
+    const row = inspector(client).locator(`dt:text-is("${label}") + dd`);
+    await expect(row).toBeVisible();
+    await expect(row).toContainText(`${grant.grant_id} · revision ${grant.grant_revision}`);
+    await expect(row.locator('small')).toHaveText(`Revocation generation ${grant.revocation_generation}`);
+    await expect(row.locator('code')).toHaveText(grant.grant_digest);
+  };
+
+  const before = await openReview(page);
+  expect(before).toMatchObject({
+    pause: seed.pause, execution_grant: seed.previous, offered_grant: seed.issued,
+    can_renew: true, can_edit: false, admitted_tasks: 2, account: { revision: 1 },
+  });
+  expect(before.tasks).toEqual(expect.arrayContaining([
+    expect.objectContaining({ title: 'First report', state: 'completed', entered: true }),
+    expect.objectContaining({ title: 'Second report', state: 'queued', started_at: null }),
+  ]));
+  expect(before.active_execution_ms).toBeGreaterThan(0);
+  expect(seed.issued.grant_revision).toBe('9007199254740993');
+  expect(seed.issued.revocation_generation).toBe('9007199254740995');
+  const spending = inspector(page).locator('dl.spending').first();
+  await expect(spending).toContainText('2 of 256 used');
+  const displayed = await spending.innerText();
+  await page.getByRole('button', { name: 'Renew allowance', exact: true }).click();
+  await checkGrant(page, 'Current grant', seed.previous);
+  await checkGrant(page, 'Offered grant', seed.issued);
+  const choice = page.getByRole('checkbox', { name: 'Use the offered grant for new starts', exact: true });
+  const approve = page.getByRole('button', { name: 'Approve renewal', exact: true });
+  const reason = 'Use the separately issued permission for the second report.';
+  await expect(choice).not.toBeChecked();
+  await page.getByLabel('Reason for renewal', { exact: true }).fill(reason);
+  await expect(approve).toBeDisabled();
+  await choice.check();
+  const submitted = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === `${path}/changes`);
+  await approve.click();
+  const response = await submitted;
+  expect(response.ok()).toBe(true);
+  const renewal = {
+    expected_account: before.account.revision, tasks: 0, model_batches: 0, active_execution_ms: 0,
+    currency: before.spending_currency, reason, grant: seed.issued,
+  };
+  const account = { ...before.account, revision: 2 };
+  const receipt = (await response.json() as { value: WorkflowReceipt }).value;
+  expect(receipt.workflow_id).toBe(seed.workflow);
+  expect(receipt.generation).toBe(before.generation + 1);
+  expect(response.request().postDataJSON()).toEqual({
+    request_id: receipt.request_id, expected_generation: before.generation, changes: [{ kind: 'renew', renewal }],
+  });
+  expect(receipt.renewal).toEqual({
+    actor: 'human:browser-a-renewer', request: renewal, previous_grant: seed.previous, before: before.account, after: account,
+  });
+  await inspector(page).getByText('Renewal receipt · approval 2', { exact: true }).click();
+  await checkGrant(page, 'Previous grant', seed.previous);
+  await checkGrant(page, 'Approved grant', seed.issued);
+
+  const fresh = await browser.newPage();
+  try {
+    const after = await openReview(fresh);
+    expect(after).toMatchObject({
+      generation: receipt.generation, execution_grant: seed.issued, pause: seed.pause, tasks: before.tasks,
+      account, limits: before.limits, admitted_tasks: before.admitted_tasks,
+      admitted_model_batches: before.admitted_model_batches, active_execution_ms: before.active_execution_ms,
+      spending_currency: before.spending_currency,
+    });
+    expect(after.offered_grant).toBeUndefined();
+    await expect(inspector(fresh).locator('dl.spending')).toHaveText(displayed, { useInnerText: true });
+    await inspector(fresh).getByText('Other workflow limits & execution grant', { exact: true }).click();
+    await checkGrant(fresh, 'New starts', seed.issued);
+  } finally { await fresh.close(); }
 });
 
 test('a lost pause reply recovers its exact control without submitting the selected draft', async ({ page }) => {

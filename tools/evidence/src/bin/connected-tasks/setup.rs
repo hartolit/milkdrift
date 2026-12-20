@@ -1,9 +1,10 @@
 use super::Mode;
 use milkdrift_authority::{
     AccessMode, ArtifactAuthorityScope, AuthorityBudget, CapabilityAuthorityScope,
-    DaemonAuthorityScope, FilesystemScope, NetworkScope, ResourceScope, Selection,
-    WorkflowRunScope,
+    CapabilityAuthorityScopeBuilder, DaemonAuthorityScope, FilesystemScope, NetworkScope,
+    ResourceScope, Selection, WorkflowRunScope,
 };
+use milkdrift_capability::{CapabilityId, OperationId, SideEffectClass};
 use milkdrift_daemon::{AuthorityPresetConfig, DaemonConfig, SecretSourceConfig};
 use milkdrift_evidence::{
     EvidenceResult,
@@ -21,6 +22,12 @@ pub(super) struct Configured {
     pub token: String,
     pub limited_token: Option<String>,
     pub renewer_token: Option<String>,
+    pub grant_review: Option<GrantReview>,
+}
+
+pub(super) struct GrantReview {
+    pub initial_config: PathBuf,
+    pub owner_token: String,
 }
 
 pub(super) fn fresh_root(path: &Path) -> EvidenceResult<PathBuf> {
@@ -208,17 +215,67 @@ pub(super) fn configure(
     let renewer_token = (canvas_cases || matches!(mode, Mode::Baseline))
         .then(|| renewal_actor(&mut validated, &credentials, name))
         .transpose()?;
-    validated.clone().validate(&directory)?;
-    let config = write_private(
-        &directory.join("daemon.toml"),
-        toml::to_string_pretty(&validated)?.as_bytes(),
-    )?;
+    // B stays empty for the browser's first-use discovery checks.
+    let grant_review = (canvas_cases && name == "a")
+        .then(|| grant_owner(&mut validated, &credentials, &directory))
+        .transpose()?;
+    let config = write_config(&validated, &directory, "daemon.toml")?;
     Ok(Configured {
         config,
         endpoint: format!("http://{endpoint}"),
         token,
         limited_token,
         renewer_token,
+        grant_review,
+    })
+}
+
+fn write_config(document: &DaemonConfig, directory: &Path, file: &str) -> EvidenceResult<PathBuf> {
+    document.clone().validate(directory)?;
+    write_private(
+        &directory.join(file),
+        toml::to_string_pretty(document)?.as_bytes(),
+    )
+}
+
+fn grant_owner(
+    configuration: &mut DaemonConfig,
+    credentials: &Path,
+    directory: &Path,
+) -> EvidenceResult<GrantReview> {
+    let mut owner = configuration
+        .actors
+        .first()
+        .cloned()
+        .ok_or("fixture actor missing")?;
+    owner.actor = "human:grant-review-owner".into();
+    owner.grant_id = "grant:grant-review-owner".into();
+    owner.credential_ref = "credential:grant-owner".into();
+    owner.grant_revision = 1;
+    owner.revocation_generation = 0;
+    owner.authority.budget.invocations = Some(1);
+    owner.authority.resources.daemon.configuration = false;
+    owner.authority.resources.network = NetworkScope::empty();
+    owner.authority.resources.capability =
+        CapabilityAuthorityScopeBuilder::new(SideEffectClass::ReadOnly)
+            .only_capabilities([CapabilityId::new("canvas-source")?].into())?
+            .only_operations([OperationId::new("process.execute")?].into())?
+            .build();
+    let owner_token = credential(configuration, credentials, "grant-owner")?;
+    configuration.actors.push(owner);
+    let initial_config = write_config(configuration, directory, "before-grant.toml")?;
+
+    // Both counters exceed the browser's exact integer range.
+    let owner = configuration
+        .actors
+        .last_mut()
+        .ok_or("grant owner missing")?;
+    owner.grant_revision = 9_007_199_254_740_993;
+    owner.revocation_generation = 9_007_199_254_740_995;
+    owner.authority.budget.invocations = Some(2);
+    Ok(GrantReview {
+        initial_config,
+        owner_token,
     })
 }
 
@@ -413,6 +470,46 @@ mod tests {
     }
 
     #[test]
+    fn only_the_dedicated_grant_changes_before_browser_review() -> EvidenceResult {
+        let root = tempfile::tempdir()?;
+        let mut model = super::super::model::Model::start(root.path())?;
+        let configured = configure(
+            root.path(),
+            &std::env::current_exe()?.canonicalize()?,
+            "a",
+            &model,
+            Mode::Serve { canvas_cases: true },
+        )?;
+        model.finish()?;
+        let seed = configured.grant_review.ok_or("grant review missing")?;
+        let mut original: DaemonConfig = toml::from_str(&fs::read_to_string(seed.initial_config)?)?;
+        let current: DaemonConfig = toml::from_str(&fs::read_to_string(configured.config)?)?;
+        assert_eq!(original.actors.len(), 4);
+        assert_eq!(original.secret_sources, current.secret_sources);
+        let Some(SecretSourceConfig::File { path }) =
+            original.secret_sources.get("credential:grant-owner")
+        else {
+            return Err("missing owner credential file".into());
+        };
+        assert!(!path.starts_with(root.path().join("daemon-a")));
+        assert!(fs::read_to_string(path)? == seed.owner_token);
+        assert!(seed.owner_token != configured.token);
+        let owner = original
+            .actors
+            .iter_mut()
+            .find(|actor| actor.credential_ref == "credential:grant-owner")
+            .ok_or("grant review owner missing")?;
+        assert_eq!(owner.grant_revision, 1);
+        assert_eq!(owner.revocation_generation, 0);
+        assert_eq!(owner.authority.budget.invocations, Some(1));
+        owner.grant_revision = 9_007_199_254_740_993;
+        owner.revocation_generation = 9_007_199_254_740_995;
+        owner.authority.budget.invocations = Some(2);
+        assert_eq!(original.actors, current.actors);
+        Ok(())
+    }
+
+    #[test]
     fn generated_browser_config_compiles_complete_serving_defaults() -> EvidenceResult {
         for (mode, actors, renewal) in [
             (
@@ -438,6 +535,7 @@ mod tests {
             let plan = DaemonConfig::load(&configured.config)?;
             assert!(plan.bind().ip().is_loopback());
             assert!(!configured.token.is_empty());
+            assert!(configured.grant_review.is_none());
             assert_eq!(configured.limited_token.is_some(), mode.canvas_cases());
             assert_eq!(configured.renewer_token.is_some(), renewal);
             let document: DaemonConfig = toml::from_str(&fs::read_to_string(&configured.config)?)?;

@@ -37,6 +37,12 @@ executor release still needs a slot after settlement. Persistence exports
 `MAX_RETAINED_TASK_ROWS` so runtime and storage agree on the maximum task
 inventory they can page and verify, including withdrawn tasks.
 
+The daemon and runtime share the blueprint's `WorkflowGrant` for an
+explicit prospective binding. A task window exposes the current basis
+and committed spending for review. Runtime uses `AuthorityBudget::fits_within`
+for the same ceiling check as the evaluator. Control obtains a model
+response's original authority only when it still matches the workflow.
+
 The blueprint's `WorkflowAccount` validates the accepted totals in runtime
 and when redb adopts an older generation. `WorkflowRenewal` is the typed
 increment in a standalone command. `TaskWindow` exposes the account and

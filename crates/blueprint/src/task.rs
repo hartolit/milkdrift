@@ -9,7 +9,7 @@ use thiserror::Error;
 use crate::TaskId;
 
 mod account;
-pub use account::{WorkflowAccount, WorkflowRenewal};
+pub use account::{WorkflowAccount, WorkflowGrant, WorkflowRenewal};
 
 /// The default maximum number of ordinary tasks admitted to one workflow.
 pub const DEFAULT_WORKFLOW_TASKS: u64 = 256;

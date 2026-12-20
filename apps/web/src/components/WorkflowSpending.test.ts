@@ -1,8 +1,8 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, expect, it, vi } from 'vitest';
 import { addCanvasTask, copy, createCanvas, updateInstructions, type CanvasState } from '../lib/canvas';
 import { session, workflow } from '../lib/canvas.test-fixtures';
-import { PROTOCOL, type ChangeWorkflowRequest, type WorkflowReceipt } from '../lib/protocol.generated';
+import { PROTOCOL, type ChangeWorkflowRequest, type WorkflowReceipt, type WorkflowRenewalDto } from '../lib/protocol.generated';
 import { DaemonClient, DaemonError } from '../lib/transport';
 import CanvasWorkspaceTestHarness from './CanvasWorkspaceTestHarness.svelte';
 
@@ -13,10 +13,14 @@ const enter = (label: string, value: string) => fireEvent.input(screen.getByLabe
 const reason = 'Complete the outstanding review';
 const delta = { expected_account: 3, tasks: 4, model_batches: 0, active_execution_ms: 0, reason, currency: 'USD' };
 const path = '/v1/workflows/workflow-a/changes';
+const current = { grant_id: 'workflow-owner', grant_revision: '1', grant_digest: 'b3_' + '1'.repeat(64), revocation_generation: '0' };
+const offered = { ...current, grant_revision: '9007199254740993', grant_digest: 'b3_' + '2'.repeat(64), revocation_generation: '9007199254740995' };
+const optIn = () => screen.getByRole<HTMLInputElement>('checkbox', { name: 'Use the offered grant for new starts' });
 
 async function openSpending(canRenew = true, withDrawing = false) {
   const snapshot = workflow();
   snapshot.can_renew = canRenew;
+  snapshot.execution_grant = current;
   snapshot.spending_currency = 'USD';
   snapshot.account = { ...snapshot.account, revision: 3, tasks: 4200 };
   snapshot.limits.tasks = 4100;
@@ -35,12 +39,13 @@ async function openSpending(canRenew = true, withDrawing = false) {
     session: configured, client, initial, workflow: snapshot, onstate: (canvas) => state = canvas,
   });
   await fireEvent.click(button('Workflow'));
-  function receipt(requestId: string): WorkflowReceipt {
+  function receipt(requestId: string, renewal: WorkflowRenewalDto = delta): WorkflowReceipt {
     return {
       request_id: requestId, generation: 6, workflow_id: snapshot.id, aliases: {},
       renewal: {
-        actor: configured.actor_id, request: delta, before: snapshot.account,
-        after: { ...snapshot.account, revision: 4, tasks: 4204 },
+        actor: configured.actor_id, request: renewal, before: snapshot.account,
+        after: { ...snapshot.account, revision: 4, tasks: snapshot.account.tasks + renewal.tasks },
+        ...(renewal.grant ? { previous_grant: current } : {}),
       },
     };
   }
@@ -61,6 +66,7 @@ it('shows cumulative usage, active limits and higher approved totals without off
   expect(screen.getByText('6 of 16 used')).toBeTruthy();
   expect(screen.getByText(/750 of .* elapsed/)).toBeTruthy();
   expect(screen.getByText('USD')).toBeTruthy();
+  expect(screen.getByText(current.grant_digest)).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Renew allowance' })).toBeNull();
   await fireEvent.click(button('Review limits'));
   await enter('Tasks', '4201');
@@ -75,6 +81,7 @@ it('shows cumulative usage, active limits and higher approved totals without off
 it('requires a bounded increase and a nonblank reason within the UTF-8 byte limit', async () => {
   const { request } = await openSpending();
   await fireEvent.click(button('Renew allowance'));
+  expect(screen.queryByRole('checkbox', { name: /offered grant/ })).toBeNull();
   await enter('Reason for renewal', reason);
   expect(button('Approve renewal').disabled).toBe(true);
   await enter('Additional tasks', '1');
@@ -93,9 +100,11 @@ it('requires a bounded increase and a nonblank reason within the UTF-8 byte limi
 });
 
 it('sends one renewal with exact guards, preserving the drawing, its generation and both holds', async () => {
-  const { request, state, receipt } = await openSpending(true, true);
+  const { request, state, receipt, rerender, snapshot } = await openSpending(true, true);
+  await rerender({ workflow: { ...snapshot, offered_grant: offered } });
   request.mockImplementation(async <T>(_path: string, body?: unknown) => receipt((body as ChangeWorkflowRequest).request_id) as T);
   await fillRenewal();
+  expect(optIn().checked).toBe(false);
   await fireEvent.click(button('Approve renewal'));
   await screen.findByText('Renewal accepted. Pauses and holds remain in place.');
   expect(request).toHaveBeenCalledExactlyOnceWith(path, {
@@ -111,18 +120,89 @@ it('sends one renewal with exact guards, preserving the drawing, its generation 
   expect(pause.textContent).toContain('Review the failed responses');
 });
 
+it('allows a grant alone with a reason and shows both exact grants on the receipt', async () => {
+  const { request, state, receipt, rerender, snapshot } = await openSpending();
+  await rerender({ workflow: { ...snapshot, can_edit: false, offered_grant: offered } });
+  const replacement = { ...delta, tasks: 0, grant: offered };
+  request.mockImplementation(async <T>(_path: string, body?: unknown) => receipt((body as ChangeWorkflowRequest).request_id, replacement) as T);
+  await fireEvent.click(button('Renew allowance'));
+  expect(screen.getByText(offered.grant_digest)).toBeTruthy();
+  expect(screen.getByText('Revocation generation ' + offered.revocation_generation)).toBeTruthy();
+  await fireEvent.click(optIn());
+  expect(button('Approve renewal').disabled).toBe(true);
+  await enter('Reason for renewal', reason);
+  expect(button('Approve renewal').disabled).toBe(false);
+  await fireEvent.click(optIn());
+  expect(button('Approve renewal').disabled).toBe(true);
+  await fireEvent.click(optIn());
+  await fireEvent.click(button('Approve renewal'));
+  const summary = await screen.findByText('Renewal receipt · approval 4');
+  const proof = within(summary.closest('details')!);
+  expect(proof.getByText(current.grant_digest)).toBeTruthy();
+  expect(proof.getByText(offered.grant_digest)).toBeTruthy();
+  expect(state.renewal).toBeNull();
+  expect(request).toHaveBeenCalledExactlyOnceWith(path, {
+    request_id: expect.any(String), expected_generation: 5, changes: [{ kind: 'renew', renewal: replacement }],
+  });
+});
+
+it('requires a new grant choice on review even when the workflow generation stays the same', async () => {
+  const { request, state, rerender, snapshot } = await openSpending();
+  await rerender({ workflow: { ...snapshot, offered_grant: offered } });
+  await fillRenewal();
+  await fireEvent.click(optIn());
+  const changed = { ...offered, grant_digest: 'b3_' + '3'.repeat(64) };
+  for (const offer of [changed, { ...changed, revocation_generation: '9007199254740996' }, undefined]) {
+    await rerender({ workflow: { ...snapshot, offered_grant: offer } });
+    expect(button('Approve renewal').disabled).toBe(true);
+    await fireEvent.click(button('Use current limits'));
+    expect(state.renewal?.request).toEqual(delta);
+    if (offer) {
+      expect(optIn().checked).toBe(false);
+      await fireEvent.click(optIn());
+      expect(state.renewal?.request.grant).toEqual(offer);
+    }
+  }
+  expect(screen.queryByRole('checkbox', { name: /offered grant/ })).toBeNull();
+  expect(request).not.toHaveBeenCalled();
+});
+
+it('keeps the original approval pending on a mismatched grant and replays it after the offer changes', async () => {
+  const { request, state, receipt, rerender, snapshot } = await openSpending();
+  await rerender({ workflow: { ...snapshot, offered_grant: offered } });
+  const another = { ...offered, grant_revision: '9007199254740994' };
+  request.mockImplementationOnce(async <T>(_path: string, body?: unknown) =>
+    receipt((body as ChangeWorkflowRequest).request_id, { ...delta, grant: another }) as T);
+  await fillRenewal();
+  await fireEvent.click(optIn());
+  await fireEvent.click(button('Approve renewal'));
+  await screen.findByText(/did not confirm this renewal/);
+  const original = copy(state.pending!.request);
+  expect(original).toMatchObject({ expected_generation: 5, changes: [{ kind: 'renew', renewal: { ...delta, grant: offered } }] });
+  await rerender({ workflow: { ...snapshot, generation: 7, execution_grant: offered, offered_grant: another } });
+  const recovered = receipt(original.request_id, { ...delta, grant: offered });
+  request.mockResolvedValueOnce(recovered);
+  await fireEvent.click(button('Replay exact submission'));
+  await waitFor(() => expect(state.pending).toBeNull());
+  expect(request.mock.calls).toEqual([[path, original], [path, original]]);
+  expect(state.renewalReceipt).toEqual(recovered.renewal);
+});
+
 it('keeps entered amounts on a conflict and requires explicit review before any new request', async () => {
   const { request, state, rerender, snapshot } = await openSpending();
+  await rerender({ workflow: { ...snapshot, offered_grant: offered } });
   request.mockRejectedValueOnce(new DaemonError('conflict', 'Another client renewed first.', 409));
   await fillRenewal();
+  await fireEvent.click(optIn());
   await fireEvent.click(button('Approve renewal'));
   await screen.findByRole('button', { name: 'Use current limits' });
   const first = request.mock.calls[0][1] as ChangeWorkflowRequest;
   expect(state.pending).toBeNull();
-  await rerender({ workflow: { ...snapshot, generation: 7, account: { ...snapshot.account, revision: 4, tasks: 4300 } } });
+  await rerender({ workflow: { ...snapshot, offered_grant: offered, generation: 7, account: { ...snapshot.account, revision: 4, tasks: 4300 } } });
   expect(button('Approve renewal').disabled).toBe(true);
-  expect(state.renewal?.request).toEqual(delta);
+  expect(state.renewal?.request).toEqual({ ...delta, grant: offered });
   await fireEvent.click(button('Use current limits'));
+  expect(optIn().checked).toBe(false);
   expect(request).toHaveBeenCalledOnce();
   await fireEvent.click(button('Approve renewal'));
   expect(request).toHaveBeenCalledTimes(2);
@@ -130,6 +210,30 @@ it('keeps entered amounts on a conflict and requires explicit review before any 
     request_id: expect.not.stringMatching(first.request_id), expected_generation: 7,
     changes: [{ kind: 'renew', renewal: { ...delta, expected_account: 4 } }],
   });
+});
+
+it('retains the grant on an uncertain 409 until a receipt confirms the change', async () => {
+  const { request, state, receipt, snapshot, rerender } = await openSpending();
+  await rerender({ workflow: { ...snapshot, offered_grant: offered } });
+  request.mockRejectedValueOnce(new DaemonError('uncertain', 'Acceptance unknown.', 409));
+  await fillRenewal();
+  await fireEvent.click(optIn());
+  await fireEvent.click(button('Approve renewal'));
+  await screen.findByText('Acceptance unknown.');
+  const original = copy(state.pending!.request);
+  expect(screen.queryByRole('button', { name: 'Use current limits' })).toBeNull();
+  expect(button('Approve renewal').disabled).toBe(true);
+  const accepted = receipt(original.request_id, { ...delta, grant: offered });
+  const incomplete = copy(accepted);
+  delete incomplete.renewal!.previous_grant;
+  request.mockResolvedValueOnce(incomplete).mockResolvedValueOnce(accepted);
+  await fireEvent.click(button('Find submission receipt'));
+  await screen.findByText(/did not confirm this renewal/);
+  expect(state.pending?.request).toEqual(original);
+  await fireEvent.click(button('Find submission receipt'));
+  await waitFor(() => expect(state.pending).toBeNull());
+  expect(request.mock.calls.filter(([url]) => url === path)).toHaveLength(1);
+  expect(state.renewalReceipt).toEqual(accepted.renewal);
 });
 
 it('retains the original request when a reply lacks renewal proof and recovers it without another change', async () => {

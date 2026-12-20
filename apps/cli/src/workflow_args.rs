@@ -7,6 +7,25 @@ pub(crate) struct WorkflowArgs {
     pub(crate) command: WorkflowCommand,
 }
 
+// Any grant flag opts in to the entire reviewed offer. Preserve the decimal strings
+// exactly so a retry cannot select a newer revision or silently normalize the request.
+#[derive(Args)]
+#[group(requires_all = ["grant_id", "grant_revision", "grant_digest", "revocation_generation"])]
+pub(crate) struct RenewalGrantArgs {
+    /// Owner's grant ID offered by workflow show.
+    #[arg(long, required = false)]
+    pub(crate) grant_id: String,
+    /// Exact offered revision.
+    #[arg(long, required = false)]
+    pub(crate) grant_revision: String,
+    /// Full digest of the offered revision.
+    #[arg(long, required = false)]
+    pub(crate) grant_digest: String,
+    /// Revocation generation of the same offer.
+    #[arg(long, required = false)]
+    pub(crate) revocation_generation: String,
+}
+
 #[derive(Subcommand)]
 pub(crate) enum WorkflowCommand {
     /// Start one task from instructions. The daemon supplies its available executors.
@@ -55,7 +74,7 @@ pub(crate) enum WorkflowCommand {
         #[arg(long)]
         preview: bool,
     },
-    /// Independently approve additional work. Existing pauses and execution grants stay in force.
+    /// Approve more work or a new grant for future starts. Existing pauses stay in force.
     Renew {
         workflow: String,
         /// Keep this identifier and the exact arguments for retry after a lost reply.
@@ -79,9 +98,14 @@ pub(crate) enum WorkflowCommand {
         /// Supply the existing spending currency only when shown.
         #[arg(long)]
         currency: Option<String>,
-        /// Why the increase is needed. Retained with the receipt.
+        /// Why the renewal is needed. Retained with the receipt.
         #[arg(long)]
         reason: String,
+        #[command(
+            flatten,
+            next_help_heading = "Replace the grant for new starts (supply all four or none)"
+        )]
+        grant: Option<RenewalGrantArgs>,
     },
     /// Find exact durable acceptance after a lost reply.
     Receipt { request: String },

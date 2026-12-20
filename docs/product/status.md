@@ -130,7 +130,9 @@ advanced index. These gaps do not authorize the former sprint's remaining featur
 
 A separate actor can [renew the approved workflow account](../reference/control-api.md#renew-a-workflow)
 from the CLI or browser. Ordinary limit edits stay within that account.
-Renewal keeps prior spending, pauses and execution grants. A workflow can
+Renewal keeps prior spending and pauses. A reviewer can explicitly bind
+a newly issued owner grant for future starts. Earlier starts keep their
+original authority. A workflow can
 retain 16,384 task rows, including removed tasks. At most 4,096 tasks can
 be live. Unresolved proposals and pending executor releases can each limit
 new work until reviewed or confirmed. Byte limits can bind earlier.

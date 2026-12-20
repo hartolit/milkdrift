@@ -5,7 +5,7 @@ results. The daemon keeps working when the CLI exits. The CLI uses the
 [control client](../../crates/control-client/README.md) and never opens the daemon database.
 Start with the [operator recipe](../../examples/operator/README.md) for a fresh private installation.
 
-## Review or increase an allowance
+## Review an allowance or replace the execution grant
 
 `workflow show ID` reports spending, active limits and approved totals.
 For an increase beyond the approved account, use a separate credential
@@ -16,10 +16,21 @@ revision, then supply those values and the additional amounts.
 milkdrift workflow renew WORKFLOW_ID --generation 17 --account 1 --request review-2 --tasks 64 --active-execution-ms 60000 --reason 'Measure both clients'
 ```
 
-Include `--currency` when the inspector reports one. After a lost reply,
-use `workflow receipt review-2` or repeat the exact command. A renewal
-does not release any hold or change execution grants. See the
-[account limits](../../docs/reference/control-api.md#renew-a-workflow).
+Include `--currency` when the inspector reports one. Increasing the amounts
+alone keeps the same execution grant. If a separate grant has been issued,
+`workflow show ID` displays the offer to the authorized reviewer. Compare
+it with the current grant. To replace the permissions for new starts, copy
+all four offered values into the same `workflow renew` command using
+`--grant-id`, `--grant-revision`, `--grant-digest` and `--revocation-generation`.
+Omit the amounts to change just the grant. Keep the reason, workflow
+generation, account revision and request ID.
+
+Tasks with a recorded start keep their original grant. Renewals preserve
+spending and holds. After a lost reply, use `workflow receipt review-2` or
+repeat the exact command, including the original grant values even if
+`workflow show` now lists a different offer. An accepted replacement's
+receipt shows both grants. See the
+[renewal contract](../../docs/reference/control-api.md#renew-a-workflow).
 
 ## From an instruction to a result
 

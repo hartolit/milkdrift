@@ -1,4 +1,4 @@
-# Local control API 3.10
+# Local control API 3.11
 
 Use this API to submit ordinary tasks, discover permitted workflows and inspect retained results.
 All clients use the daemon's owner queue. The standalone [Svelte client](../../apps/web/README.md),
@@ -13,7 +13,7 @@ maps that credential to an immutable actor/grant revision. JSON cannot choose an
 negotiates the exact version before use; older graph clients are refused:
 
 ```json
-{"protocol":{"major":3,"minor":10}}
+{"protocol":{"major":3,"minor":11}}
 ```
 
 Send this to `POST /v1/version`. `GET /v1/session` returns `daemon_id`, `daemon_name`,
@@ -46,13 +46,13 @@ collection sizes before dispatch.
 Success bodies use the common envelope:
 
 ```json
-{"protocol":{"major":3,"minor":10},"request_id":"req-1","value":{}}
+{"protocol":{"major":3,"minor":11},"request_id":"req-1","value":{}}
 ```
 
 Errors use a stable code and redacted explanation. They never include credentials or task content:
 
 ```json
-{"protocol":{"major":3,"minor":10},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
+{"protocol":{"major":3,"minor":11},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
 ```
 
 `unauthenticated` means the credential failed, `unauthorized` means the current grant does not
@@ -164,7 +164,7 @@ For example, send the original JSON body to
 `POST /v1/workflow-requests/supply-manifest-1/verify?major=3&minor=3&workflow=WORKFLOW_ID`.
 Supply the original destination for edits and omit `workflow` for creates. Use the current
 daemon protocol for transport. The query selects a supported public request format
-(3.1–3.3 or 3.7–3.10). Earlier receipts did not record the sender's version, so a match
+(3.1–3.3 or 3.7–3.11). Earlier receipts did not record the sender's version, so a match
 establishes the destination and canonical request only.
 
 The daemon checks the actor's current inspection permission on the recorded workflow before
@@ -269,15 +269,31 @@ UTF-8 bytes with some non-whitespace text.
 {"request_id":"review-2","expected_generation":17,"changes":[{"kind":"renew","renewal":{"expected_account":1,"tasks":64,"model_batches":0,"active_execution_ms":60000,"currency":null,"reason":"Measure the two clients independently"}}]}
 ```
 
-All amounts are additional. At least one must be positive. Each request can
+All amounts are additional. At least one must be positive unless the
+reviewer selects a new execution grant. Each request can
 add up to 4,096 tasks, 4,096 model batches and 604,800,000 ms. Cumulative
 ceilings and the account revision cannot exceed 9,007,199,254,740,991,
 the largest safe integer shared by the clients. The same increment applies
 to the approved and current limits, preserving any earlier reduction.
 The `renewal` receipt keeps the actor, request and `before` and `after`
 accounts. A retry must reuse the exact original request. A renewal leaves
-holds, failure counts, execution grants, charges and reservations in place.
+holds, failure counts, charges and reservations in place.
 It cannot add storage space or release an uncertain attempt.
+
+The owner and reviewer can see the current `execution_grant`. When the
+operator has issued a different eligible grant for that owner, the reviewer
+also sees `offered_grant`. Copy the complete offer into `renewal.grant`
+only to change the authority for future starts. Omit it to keep the current
+grant. The four fields are `grant_id`, `grant_revision`, `grant_digest` and
+`revocation_generation`. The two counters are unsigned decimal strings
+without leading zeros so browser clients can return every digit.
+
+The daemon rechecks the exact owner grant and its scope at admission.
+A replacement in the same lineage needs a higher revision. The new
+ceilings must cover existing commitments and occupied slots. They replace
+the old ceilings. Existing starts keep their frozen grant and still need
+permission at entry. The receipt includes `previous_grant` on a change.
+An earlier proposal cannot use the new grant for automatic feedback.
 
 ## Reads, pages and streams
 

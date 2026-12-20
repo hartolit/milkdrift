@@ -8,7 +8,7 @@
   import { captureTextRequest } from '../lib/task-input';
   import { contextSource, executionLanes, readableReason, resultPreview, saveBlob, stateLabel, timeLabel } from '../lib/presentation';
   import WorkflowCanvas from './WorkflowCanvas.svelte';
-  import WorkflowSpending from './WorkflowSpending.svelte';
+  import WorkflowSpending, { confirmsRenewal } from './WorkflowSpending.svelte';
   import TaskPermissions from './TaskPermissions.svelte';
   import '../canvas.css';
 
@@ -335,9 +335,10 @@
       const receipt = await connectionClient.request<WorkflowReceipt>(path, pending.request);
       if (current.disposed) return;
       if (control?.kind === 'renew') {
-        if (!receipt.renewal || receipt.request_id !== pending.request.request_id || receipt.renewal.actor !== current.actorId
+        if (!receipt.renewal || !confirmsRenewal(receipt.renewal, control.renewal)
+          || receipt.request_id !== pending.request.request_id || receipt.renewal.actor !== current.actorId
           || current.target.kind !== 'existing' || receipt.workflow_id !== current.target.workflowId) {
-          throw new Error('The reply did not confirm this renewal. Find its receipt before approving another increase.');
+          throw new Error('The reply did not confirm this renewal. Find its receipt before approving another renewal.');
         }
         current.renewalReceipt = receipt.renewal;
         current.renewal = null;
@@ -357,7 +358,8 @@
     } catch (failure) {
       if (current.disposed) return;
       current.error = failure instanceof Error ? failure.message : 'The daemon reply could not be confirmed.';
-      if (!receiptOnly && failure instanceof DaemonError && failure.status >= 400 && failure.status < 500) {
+      // The daemon also uses 409 when acceptance is uncertain. Only a definite refusal releases the request.
+      if (!receiptOnly && failure instanceof DaemonError && failure.code !== 'uncertain' && failure.status >= 400 && failure.status < 500) {
         current.pending = null;
         if (!control) current.conflict = current.target.kind === 'existing' && failure.status === 409;
         else if (failure.status === 409) {

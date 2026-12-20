@@ -881,6 +881,22 @@ formatting, targeted strict Clippy and 30 repository contracts passed.
 Public API review found the shared persistence row limit in both feature
 sets and no other change since the renewal checks.
 
+### Indexed stop delivery
+
+At `728239da` the Windows runtime suite passed 148 tests and the effect
+worker passed nine. With 200 earlier settled tasks, the runtime fetched
+only the later stop candidate. In a separate race a worker settled the
+199th candidate between reads. The stale 200th lookup used the last
+position. The next poll delivered the remaining requests without repeating
+the settled stop. Acknowledged stops did not take delivery slots. The
+worker still checked the frozen attempt before requesting cancellation.
+
+Formatting, workspace compilation, targeted strict Clippy and rustdoc
+and 30 repository contracts passed. The 63 blueprint, authority,
+persistence and control cases and ten connected fixture cases also
+passed. This removes paging over retained task rows from stop discovery.
+The host still polls workflow headers.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.

@@ -233,6 +233,7 @@ impl TaskRuntime {
             admitted_tasks: u64::try_from(tasks.len()).map_err(invalid)?,
             tasks: super::WorkflowTasks::initial(tasks),
             execution_authority,
+            authority_generation: None,
             active_execution_ms: 0,
             allowance: decision.evaluated_budget(),
             committed_allowance: milkdrift_authority::AuthorityBudget::default(),
@@ -463,12 +464,20 @@ impl TaskRuntime {
                 TaskChange::Renew { renewal } => {
                     let before = record.account;
                     super::policy::renew(&mut record, actor, &renewal)?;
-                    renewal_result = Some(serde_json::json!({
+                    let mut approval = serde_json::json!({
                         "actor": actor,
                         "before": before,
                         "after": record.account,
                         "request": renewal,
-                    }));
+                    });
+                    if let Some(grant) = &renewal.grant {
+                        let previous = self.bind_execution_grant(&mut record, grant, now)?;
+                        approval
+                            .as_object_mut()
+                            .ok_or_else(|| invalid("invalid renewal result"))?
+                            .insert("previous_grant".into(), serde_json::to_value(previous)?);
+                    }
+                    renewal_result = Some(approval);
                 }
                 TaskChange::Add { alias, definition } => {
                     self.validate_future_definition(&record, &definition)?;

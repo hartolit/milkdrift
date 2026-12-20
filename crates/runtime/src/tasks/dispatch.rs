@@ -18,6 +18,9 @@ pub(super) fn check_basis(record: &WorkflowRecord) -> Result<(), RuntimeError> {
     if basis.actor().as_str() != record.owner_actor
         || basis.workflow() != &record.id
         || basis.root_run().as_str() != record.id.as_str()
+        || record.authority_generation.is_some_and(|generation| {
+            record.account.revision < 2 || !(2..=record.decision_generation).contains(&generation)
+        })
     {
         return Err(history(
             "execution authority belongs to a different workflow or owner",
@@ -163,7 +166,24 @@ fn check_authority(
     let started = task
         .started_at
         .ok_or_else(|| history("dispatch lacks a start time"))?;
-    let mut expected = record.execution_authority.request(
+    // The immutable start can predate an independent binding. Its grant,
+    // decision and limits stay attached to that start through redispatch.
+    let frozen = dispatch.execution_authority();
+    let current = &record.execution_authority;
+    let earlier = record
+        .authority_generation
+        .is_some_and(|generation| start.accepted_generation < generation);
+    if frozen.actor() != current.actor()
+        || frozen.workflow() != current.workflow()
+        || frozen.root_run() != current.root_run()
+        || frozen.lineage_revision() != current.lineage_revision()
+        || earlier == (frozen == current)
+    {
+        return Err(history(
+            "frozen execution basis contradicts the workflow binding",
+        ));
+    }
+    let mut expected = frozen.request(
         request.decision.clone(),
         AuthorityOperation::InvokeCapability,
         request.resources.clone(),
@@ -171,8 +191,7 @@ fn check_authority(
         BoundaryTimeMillis::new(started.get()),
         request.provenance.clone(),
     );
-    if dispatch.execution_authority() != &record.execution_authority
-        || request != &expected
+    if request != &expected
         || request.provenance.revision.as_ref() != Some(dispatch.revision())
         || request.provenance.node.as_ref() != Some(dispatch.node())
         || request.provenance.execution.as_deref() != Some(dispatch.execution().as_str())

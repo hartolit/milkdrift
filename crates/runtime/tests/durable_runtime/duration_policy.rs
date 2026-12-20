@@ -20,6 +20,7 @@ fn extension(expected_generation: u64, currency: Option<&str>) -> TaskBatch {
         expected_generation,
         changes: vec![TaskChange::Renew {
             renewal: WorkflowRenewal {
+                grant: None,
                 expected_account: 1,
                 tasks: 0,
                 model_batches: 0,

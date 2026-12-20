@@ -5,6 +5,7 @@ use super::{
     TaskRecord, TaskRuntime, TaskSelection, WorkflowLayout, WorkflowRecord, WorkflowTasks, index,
 };
 use crate::RuntimeError;
+use milkdrift_authority::ExecutionAuthorityBasis;
 use milkdrift_blueprint::{TaskBatch, TaskChange, TaskId, WorkflowId};
 use milkdrift_capability::ArtifactReference;
 use milkdrift_persistence::WorkflowCommandReceipt;
@@ -14,6 +15,7 @@ use std::ops::Bound;
 
 pub(super) const REASON_BYTES: usize = 2048;
 pub(super) const AUTHORING_TASKS: u16 = 32;
+const REPLACED_GRANT: &str = "the workflow execution grant changed after this model task started. Review its proposal manually";
 
 /// Retained disposition of one opted-in model task's immutable response.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -62,6 +64,16 @@ impl ModelAdmission {
         self.status == ModelAdmissionStatus::Pending
             || self.status == ModelAdmissionStatus::Rejected && self.repair_allowed
     }
+
+    fn save_refusal_reason(&mut self, reason: &str, current_grant: bool) -> &str {
+        let reason = if current_grant {
+            reason
+        } else {
+            REPLACED_GRANT
+        };
+        self.reason
+            .insert(milkdrift_contracts::truncate_utf8(reason, REASON_BYTES).to_owned())
+    }
 }
 
 /// One settled, non-legacy planner and the authority basis for checking its proposal.
@@ -71,12 +83,24 @@ pub struct ModelResponseSource {
     pub id: WorkflowId,
     /// Generation of the selection, which may be later than the planner's start.
     pub generation: u64,
-    /// Basis to recheck against current grants before reading artifacts or editing.
-    pub execution_authority: milkdrift_authority::ExecutionAuthorityBasis,
+    current_authority: ExecutionAuthorityBasis,
     /// The selected planner with its frozen inputs.
     pub task: TaskRecord,
     /// Current disposition and exact response reference, if delivered.
     pub admission: ModelAdmission,
+}
+
+impl ModelResponseSource {
+    /// Returns the planner's frozen basis for authorization checks before reading
+    /// its response or preparing feedback. Admission checks the binding again.
+    ///
+    /// # Errors
+    /// Refuses a proposal whose start no longer matches the workflow grant.
+    pub fn execution_authority(&self) -> Result<&ExecutionAuthorityBasis, RuntimeError> {
+        self.task
+            .model_authority(&self.current_authority)
+            .ok_or_else(|| invalid(REPLACED_GRANT))
+    }
 }
 
 impl TaskRecord {
@@ -89,6 +113,14 @@ impl TaskRecord {
 
     fn can_assess(&self) -> bool {
         self.state.is_settled() && !self.legacy_planner
+    }
+
+    fn model_authority(
+        &self,
+        current: &ExecutionAuthorityBasis,
+    ) -> Option<&ExecutionAuthorityBasis> {
+        let basis = self.frozen.as_ref()?.dispatch.execution_authority();
+        (basis == current).then_some(basis)
     }
 }
 
@@ -130,7 +162,7 @@ impl WorkflowRecord {
             .any(|id| self.needs_decision(id))
     }
 
-    fn check_automatic_source(&self, source: &TaskId) -> Result<(), RuntimeError> {
+    fn source_has_current_grant(&self, source: &TaskId) -> Result<bool, RuntimeError> {
         let task = self
             .tasks
             .get(source)
@@ -140,7 +172,7 @@ impl WorkflowRecord {
                 "legacy planner responses require individual review",
             ));
         }
-        Ok(())
+        Ok(task.model_authority(&self.execution_authority).is_some())
     }
 }
 
@@ -195,10 +227,12 @@ impl TaskRuntime {
                         "model assessment index differs from its source".into(),
                     ));
                 }
+                record.check_worker(task)?;
+                record.check_decision(task)?;
                 return Ok(Some(ModelResponseSource {
                     id: record.id,
                     generation: record.generation,
-                    execution_authority: record.execution_authority,
+                    current_authority: record.execution_authority,
                     task: task.clone(),
                     admission: entry.clone(),
                 }));
@@ -301,9 +335,9 @@ impl TaskRuntime {
         &self,
         workflow: &WorkflowId,
         source: &TaskId,
-    ) -> Result<WorkflowRecord, RuntimeError> {
+    ) -> Result<(WorkflowRecord, bool), RuntimeError> {
         let mut record = self.attempt_workflow(workflow, source)?;
-        record.check_automatic_source(source)?;
+        let current_grant = record.source_has_current_grant(source)?;
         if !record.admissions.contains_key(source) {
             record.read_task_decisions(
                 self.store.as_ref(),
@@ -316,7 +350,7 @@ impl TaskRuntime {
                 .ok_or_else(|| invalid("model source task is absent"))?;
             record.check_decision(task)?;
         }
-        Ok(record)
+        Ok((record, current_grant))
     }
 
     /// Saves a bounded rejection once. Retrying maintenance cannot spend another rejection slot.
@@ -334,7 +368,7 @@ impl TaskRuntime {
             .gate
             .lock()
             .map_err(|_| invalid("model admission lock unavailable"))?;
-        let mut record = self.refusal_workflow(workflow, source)?;
+        let (mut record, current_grant) = self.refusal_workflow(workflow, source)?;
         let admission = record
             .admissions
             .get_mut(source)
@@ -342,18 +376,18 @@ impl TaskRuntime {
         if admission.status != ModelAdmissionStatus::Pending {
             return Ok(());
         }
+        // A binding can win after control read an invalid proposal. Its old
+        // instructions cannot seed a feedback task under the replacement.
         admission.status = ModelAdmissionStatus::Rejected;
-        admission.reason =
-            Some(milkdrift_contracts::truncate_utf8(reason, REASON_BYTES).to_owned());
-        admission.repair_allowed = repair_allowed;
+        admission.repair_allowed = repair_allowed && current_grant;
+        let reason = admission.save_refusal_reason(reason, current_grant);
         record.rejected_responses = record
             .rejected_responses
             .checked_add(1)
             .ok_or_else(|| invalid("model rejection account overflow"))?;
         if record.wait_question.is_none() {
             record.wait_question = Some(format!(
-                "Model actions from {source} need a decision: {}",
-                admission.reason.as_deref().unwrap_or("invalid response")
+                "Model actions from {source} need a decision: {reason}"
             ));
             record.model_admission_wait = Some(source.clone());
         }
@@ -376,10 +410,10 @@ impl TaskRuntime {
             .gate
             .lock()
             .map_err(|_| invalid("model admission lock unavailable"))?;
-        let mut record = self.refusal_workflow(workflow, source)?;
-        // A pause can win between the proposal read and a refusal. Check under the
-        // same gate as the write so continuation retains its feedback opportunity.
-        if record.feedback_blocked(source) {
+        let (mut record, current_grant) = self.refusal_workflow(workflow, source)?;
+        // A concurrent pause preserves feedback for the same grant. Resuming
+        // cannot restore a grant which the workflow has since replaced.
+        if current_grant && record.feedback_blocked(source) {
             return Ok(());
         }
         let admission = record
@@ -390,12 +424,10 @@ impl TaskRuntime {
             return Ok(());
         }
         admission.repair_allowed = false;
-        admission.reason =
-            Some(milkdrift_contracts::truncate_utf8(reason, REASON_BYTES).to_owned());
+        let reason = admission.save_refusal_reason(reason, current_grant);
         if record.wait_question.is_none() || record.model_admission_wait.as_ref() == Some(source) {
             record.wait_question = Some(format!(
-                "Automatic model feedback refused for {source}: {}",
-                admission.reason.as_deref().unwrap_or("admission refused")
+                "Automatic model feedback refused for {source}: {reason}"
             ));
             record.model_admission_wait = Some(source.clone());
         }
@@ -418,7 +450,9 @@ pub(super) fn check_admission(
     batch: &TaskBatch,
     repair: bool,
 ) -> Result<(), RuntimeError> {
-    record.check_automatic_source(source)?;
+    if !record.source_has_current_grant(source)? {
+        return Err(invalid(REPLACED_GRANT));
+    }
     let admission = record
         .admissions
         .get(source)

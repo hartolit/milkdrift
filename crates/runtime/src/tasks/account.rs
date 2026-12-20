@@ -142,6 +142,19 @@ pub(super) fn reserve(
             "concurrent external execution allowance exhausted or absent",
         ));
     }
+    // Old starts cannot borrow a later grant's increase, even when both
+    // grants remain valid. Compare the whole account, including this entry.
+    if dispatch.execution_authority() != &workflow.execution_authority
+        && !(AuthorityBudget {
+            concurrency: Some(concurrent),
+            ..reservation
+        })
+        .fits_within(dispatch.resolution_authorization().evaluated_budget())
+    {
+        return Err(denied(
+            "the frozen execution grant cannot cover cumulative spending",
+        ));
+    }
     Ok((reservation, currency))
 }
 

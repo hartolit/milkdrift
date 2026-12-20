@@ -17,7 +17,9 @@ no task editing, execution, cancellation, catalog or artifact access.
 Existing presets keep their original permissions and grant digests.
 Submit a renewal as the only change in a batch. Both the model proposal
 path and runtime refuse automatic renewal. A separate continuation still
-requires its own authorization.
+requires its own authorization. When a reviewer binds a separately issued
+owner grant, automatic admission and repair of earlier model responses
+cannot use the new permissions. The proposals remain available for review.
 
 `create_exact` and `edit_exact` bind acceptance to canonical public request bytes while passing typed
 definitions to runtime. Runtime owns alias allocation, immutable starts, prospective edits, output

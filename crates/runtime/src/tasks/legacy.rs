@@ -21,7 +21,7 @@ impl WorkflowRecord {
         let fields = document.as_object_mut().ok_or_else(|| {
             RuntimeError::InvalidHistory("workflow metadata must be an object".into())
         })?;
-        if fields.contains_key("account") {
+        if fields.contains_key("account") || fields.contains_key("authority_generation") {
             return Err(RuntimeError::InvalidHistory(
                 "historical workflow unexpectedly contains a renewal account".into(),
             ));

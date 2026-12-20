@@ -419,6 +419,7 @@ impl Owner {
                     .map_err(|error| error.to_string())?,
                 );
                 Some(WorkflowServices {
+                    issued_grants: auth.issued_grants(),
                     task_control: milkdrift_control::TaskControlService::new(
                         tasks.clone(),
                         authority.clone(),

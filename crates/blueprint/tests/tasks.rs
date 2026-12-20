@@ -23,6 +23,7 @@ fn renewal_preserves_a_reduction_and_refuses_excess_without_partial_increases() 
     let account = WorkflowAccount::initial(&limits)?;
     limits.tasks = 8;
     let request = WorkflowRenewal {
+        grant: None,
         expected_account: 1,
         tasks: 4096,
         model_batches: 4096,
@@ -51,6 +52,7 @@ fn renewal_preserves_a_reduction_and_refuses_excess_without_partial_increases() 
         (2, 0, 0, u64::MAX, "elapsed"),
     ] {
         let invalid = WorkflowRenewal {
+            grant: None,
             expected_account: revision,
             tasks,
             model_batches: batches,

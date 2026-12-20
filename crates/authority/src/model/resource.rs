@@ -634,7 +634,10 @@ pub struct CapabilityExecutionRequirements {
 }
 
 impl AuthorityBudget {
-    pub(crate) fn fits_within(self, ceiling: Self) -> bool {
+    /// Can this ceiling cover every requested amount, including prior
+    /// cumulative spending? An absent ceiling grants no allowance.
+    #[must_use]
+    pub fn fits_within(self, ceiling: Self) -> bool {
         within(self.cost_minor, ceiling.cost_minor)
             && within(self.duration_ms, ceiling.duration_ms)
             && within(self.invocations, ceiling.invocations)

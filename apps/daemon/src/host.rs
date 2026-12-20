@@ -185,6 +185,7 @@ struct Owner {
 }
 
 struct WorkflowServices {
+    issued_grants: Arc<Vec<milkdrift_authority::AuthorityGrant>>,
     tasks: Arc<milkdrift_runtime::TaskRuntime>,
     task_control: milkdrift_control::TaskControlService,
 }

@@ -1,6 +1,7 @@
 //! Adapt public task commands and authorized projections to their semantic owners.
 mod authoring;
 mod commands;
+mod grants;
 mod mapping;
 mod reads;
 

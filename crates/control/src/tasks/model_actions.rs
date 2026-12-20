@@ -3,7 +3,7 @@ use super::TaskControlService;
 use crate::{ActorAuthorityContext, ControlError};
 use milkdrift_authority::{
     AuthorityBudget, AuthorityExecutionProvenance, AuthorityOperation, BoundaryTimeMillis,
-    DecisionId, RequestedResourceFacts,
+    DecisionId, ExecutionAuthorityBasis, RequestedResourceFacts,
 };
 use milkdrift_blueprint::{
     MAX_TASK_INPUTS, TaskBatch, TaskChange, TaskId, TaskInputBinding, TaskInputValue,
@@ -63,7 +63,23 @@ impl TaskControlService {
             )?;
             return Ok(());
         }
-        let basis = &record.execution_authority;
+        let basis = match record.execution_authority() {
+            Ok(basis) => basis,
+            Err(error) => {
+                if admission.status == ModelAdmissionStatus::Rejected {
+                    self.runtime
+                        .refuse_model_repair(&record.id, source, &error.to_string())?;
+                } else {
+                    self.runtime.reject_model_batch(
+                        &record.id,
+                        source,
+                        &error.to_string(),
+                        false,
+                    )?;
+                }
+                return Ok(());
+            }
+        };
         let context = ActorAuthorityContext::new(
             basis.actor().clone(),
             CommandAuthorityClaim::new(
@@ -95,7 +111,7 @@ impl TaskControlService {
             }
             return Ok(());
         }
-        let result = self.read_batch(record, artifacts).and_then(|batch| {
+        let result = self.read_batch(record, basis, artifacts).and_then(|batch| {
             self.authorize_batch(&context, record, &batch)?;
             Ok(self.runtime.admit_model_batch(
                 context.actor().as_str(),
@@ -169,6 +185,7 @@ impl TaskControlService {
     fn read_batch(
         &self,
         record: &ModelResponseSource,
+        basis: &ExecutionAuthorityBasis,
         artifacts: &dyn ArtifactStore,
     ) -> Result<TaskBatch, ControlError> {
         let source = &record.task.id;
@@ -183,7 +200,7 @@ impl TaskControlService {
         let mut resources = RequestedResourceFacts::empty();
         resources.artifact = Some(artifact);
         resources.artifact_sensitivity = Some(metadata.sensitivity());
-        let request = record.execution_authority.request(
+        let request = basis.request(
             DecisionId::new(format!("model_read_{source}"))?,
             AuthorityOperation::ReadArtifactContent,
             resources,
@@ -202,7 +219,7 @@ impl TaskControlService {
             return Err(invalid("model response exceeds the bounded reader"));
         }
         let authority = ArtifactReadAuthority::Authorized {
-            actor: record.execution_authority.actor().clone(),
+            actor: basis.actor().clone(),
             evidence: EvidenceId::new(format!("model-read-{}", decision.digest()))?,
         };
         let mut bytes = Vec::new();

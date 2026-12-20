@@ -49,6 +49,7 @@ fn initial_account(document: &Value) -> Result<Value, PersistenceError> {
 pub(super) fn adopt_account(document: &mut Value, version: u64) -> Result<(), PersistenceError> {
     if document.get("schema_version").and_then(Value::as_u64) != Some(version)
         || document.get("account").is_some()
+        || document.get("authority_generation").is_some()
     {
         return Err(error::corruption(
             "unexpected historical workflow version or account",

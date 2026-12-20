@@ -40,6 +40,10 @@ pub struct TaskWindow {
     pub header: WorkflowHeader,
     /// Original execution actor for the daemon's renewal eligibility check.
     pub owner_actor: String,
+    /// Current exact basis for prospective grant review.
+    pub execution_authority: milkdrift_authority::ExecutionAuthorityBasis,
+    /// Previously reserved maxima that a proposed grant must cover.
+    pub committed_allowance: milkdrift_authority::AuthorityBudget,
     /// Only the tasks selected at this generation.
     pub tasks: WorkflowTasks,
     /// Last returned identity when the requested page has a continuation.
@@ -232,6 +236,8 @@ impl TaskRuntime {
                 activity: snapshot.activity,
             },
             owner_actor: record.owner_actor,
+            execution_authority: record.execution_authority,
+            committed_allowance: record.committed_allowance,
             tasks,
             next,
             limits: record.limits,
