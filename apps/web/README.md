@@ -151,7 +151,9 @@ own actor, requests, cursor, search and selected workflow.
 The client retains at most 16 connections. **Forget** disconnects a connection and removes
 its saved non-secret settings, so another connection can be added without dropping existing connections.
 
-If a submission reply is lost, use **Find submission receipt** or **Replay exact submission**.
+If a reply is lost, **Find submission receipt** checks the original drawing and destination
+without submitting work. If the daemon has no receipt, **Replay exact submission** can
+submit the retained request.
 The draft retains the exact destination and request across navigation. A confirmed receipt opens
 its workflow if that draft is still current; it never pulls you away from another workflow or daemon.
 A generation conflict keeps the draft for **Refresh workflow for review** and a new explicit

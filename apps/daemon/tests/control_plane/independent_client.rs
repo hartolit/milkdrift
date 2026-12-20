@@ -20,7 +20,7 @@ async fn raw(
     assert!(status.is_success(), "{status}: {envelope}");
     assert_eq!(
         envelope.get("protocol").ok_or("protocol absent")?,
-        &json!({"major":3,"minor":8})
+        &json!({"major":3,"minor":9})
     );
     Ok(envelope.get("value").ok_or("value absent")?.clone())
 }
@@ -124,6 +124,77 @@ async fn independent_json_client_submits_edits_discovers_and_downloads_captured_
         .await?,
         accepted
     );
+    let verify_path = "v1/workflow-requests/raw-create/verify?major=3&minor=3";
+    assert_eq!(
+        raw(
+            &restarted,
+            reqwest::Method::POST,
+            verify_path,
+            Some(body.clone())
+        )
+        .await?,
+        accepted
+    );
+    let lookup = |path: &str, value: &Value| -> TestResult<reqwest::RequestBuilder> {
+        Ok(reqwest::Client::new()
+            .post(restarted.endpoint.join(path)?)
+            .bearer_auth(CONTROLLER_TOKEN)
+            .json(value))
+    };
+    let mut omitted = body.clone();
+    omitted
+        .as_object_mut()
+        .ok_or("original request")?
+        .remove("limits");
+    assert_eq!(
+        lookup(verify_path, &omitted)?.send().await?.status(),
+        reqwest::StatusCode::CONFLICT
+    );
+    assert_eq!(
+        lookup(&format!("{verify_path}&workflow={workflow}"), &body)?
+            .send()
+            .await?
+            .status(),
+        reqwest::StatusCode::CONFLICT
+    );
+    assert_eq!(
+        lookup(
+            "v1/workflow-requests/raw-create/verify?major=3&minor=4",
+            &body
+        )?
+        .send()
+        .await?
+        .status(),
+        reqwest::StatusCode::BAD_REQUEST
+    );
+    let mut absent = body.clone();
+    *absent.get_mut("request_id").ok_or("missing request id")? = json!("never-created");
+    assert_eq!(
+        lookup(verify_path, &absent)?.send().await?.status(),
+        reqwest::StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        lookup(
+            "v1/workflow-requests/never-created/verify?major=3&minor=7",
+            &absent
+        )?
+        .send()
+        .await?
+        .status(),
+        reqwest::StatusCode::NOT_FOUND
+    );
+    assert!(
+        restarted
+            .client
+            .workflow_receipt("never-created")
+            .await
+            .is_err()
+    );
+    let after = restarted
+        .client
+        .workflows("Independent project notes", None, 10)
+        .await?;
+    assert_eq!(after.items.len(), 1);
     *body.get_mut("title").ok_or("request title absent")? = json!("Conflicting changed reuse");
     let refused = reqwest::Client::new()
         .post(restarted.endpoint.join("v1/workflows")?)
@@ -218,6 +289,21 @@ async fn executable_cli_upload_create_discovery_edit_and_stop_need_no_recovery_f
         )?,
         accepted
     );
+    assert_eq!(
+        cli_ok(
+            &daemon,
+            &directory,
+            "verify-create",
+            &[
+                "workflow",
+                "verify-receipt",
+                "task.json",
+                "--protocol",
+                "3.7"
+            ]
+        )?,
+        accepted
+    );
     let snapshot = cli_ok(
         &daemon,
         &directory,
@@ -230,12 +316,43 @@ async fn executable_cli_upload_create_discovery_edit_and_stop_need_no_recovery_f
         directory.path().join("edit.json"),
         serde_json::to_vec(&edit)?,
     )?;
-    cli_ok(
+    let edited = cli_ok(
         &daemon,
         &directory,
         "cli-edit",
         &["workflow", "edit", workflow, "edit.json"],
     )?;
+    assert_eq!(
+        cli_ok(
+            &daemon,
+            &directory,
+            "verify-edit",
+            &[
+                "workflow",
+                "verify-receipt",
+                "edit.json",
+                "--protocol",
+                "3.3",
+                "--workflow",
+                workflow
+            ]
+        )?,
+        edited
+    );
+    let (ok, _) = cli(
+        &daemon,
+        &directory,
+        "wrong-route",
+        &[
+            "workflow",
+            "verify-receipt",
+            "edit.json",
+            "--protocol",
+            "3.3",
+        ],
+        true,
+    )?;
+    assert!(!ok);
     cli_ok(
         &daemon,
         &directory,

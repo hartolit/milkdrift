@@ -523,6 +523,25 @@ async fn task_discovery_and_uploads_recheck_actor_scope_and_cursor_binding() -> 
     assert!(observer.workflows("", None, 10).await?.items.is_empty());
     assert!(observer.workflow(&first.workflow_id).await.is_err());
     assert!(observer.workflow_receipt("first-private").await.is_err());
+    let query = milkdrift_control_protocol::tasks::WorkflowReceiptQuery {
+        major: 3,
+        minor: 3,
+        workflow: None,
+    };
+    let original = serde_json::to_value(create_request("first-private", false))?;
+    assert!(
+        observer
+            .verify_workflow_receipt(&query, &original)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        daemon
+            .client
+            .verify_workflow_receipt(&query, &original)
+            .await?,
+        first
+    );
     let one = daemon.client.workflows("", None, 1).await?;
     assert_eq!(one.items.len(), 1);
     let cursor = one

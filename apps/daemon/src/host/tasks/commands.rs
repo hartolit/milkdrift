@@ -1,6 +1,6 @@
 use super::{ActorSession, Owner, PublicFailure, failure, mapping};
 use milkdrift_authority::AuthorityOperation;
-use milkdrift_blueprint::{NewTask, TaskBatch, TaskChange, TaskId, WorkflowCreate};
+use milkdrift_blueprint::{NewTask, TaskBatch, TaskChange, TaskId, WorkflowCreate, WorkflowId};
 use milkdrift_control_protocol::{
     InputUploadRequest,
     tasks::{
@@ -185,6 +185,30 @@ impl Owner {
             .ok_or_else(super::super::read_model::not_found)?;
         self.authorize_task_workflow(session, &receipt.workflow, AuthorityOperation::InspectRun)?;
         public_receipt(receipt)
+    }
+
+    pub(super) fn verify_task_receipt(
+        &self,
+        session: &ActorSession,
+        request: &str,
+        workflow: Option<&str>,
+        canonical_request: &[u8],
+    ) -> Result<WorkflowReceipt, PublicFailure> {
+        // Check the actual receipt's disclosure scope before exposing any conflict
+        // about the supplied destination. A miss cannot reach a command handler.
+        let saved = self.task_request_receipt(session, request)?;
+        let destination = workflow.map(WorkflowId::new).transpose().map_err(failure)?;
+        self.workflow()?
+            .tasks
+            .replay_exact(
+                session.actor.as_str(),
+                request,
+                destination.as_ref(),
+                canonical_request,
+            )
+            .map_err(super::runtime_failure)?
+            .ok_or_else(super::super::read_model::not_found)?;
+        Ok(saved)
     }
 
     pub(in crate::host) fn upload_task_input(

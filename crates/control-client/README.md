@@ -27,7 +27,9 @@ lifecycle metadata while marking result content restricted under the caller's cu
 
 `change_workflow` sends a generation-guarded atomic batch. Started task definitions remain frozen;
 corrections are separate future tasks. `workflow_receipt` recovers exact durable acceptance after
-a reply is lost. Mutations do not retry automatically. Replaying the same exact request returns
+a reply is lost. Use `verify_workflow_receipt` with the original JSON to check the destination
+and body without resubmitting. A missing receipt leaves the workflow untouched.
+Mutations do not retry automatically. Replaying the same exact request returns
 its acceptance; changing a request under its old ID conflicts. A fresh client can authenticate and
 rediscover work without a saved recovery file.
 

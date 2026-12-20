@@ -23,10 +23,11 @@ under explicit policy. The capability host supports bounded model/file/process t
 authority checks at entry. Workflow admission, concurrency, execution time and corrective lineages
 have cumulative limits. Completion requires an explicit finish condition and satisfied work.
 
-Exact request replay and changed-request conflicts survive restart. Authorized discovery, paged
-task summaries, labelled text previews and bounded result downloads let a fresh client find retained
-work without a local recovery file. Discovery omits large input/result bodies. SSE messages tell
-clients to refresh authoritative snapshots.
+Exact request replay and changed-request conflicts survive restart. An authorized client can
+also check the original JSON and destination against a receipt without resubmitting work.
+Authorized discovery, paged task summaries, labelled text previews and bounded result downloads
+let a fresh client find retained work without a local recovery file. Discovery omits large
+input/result bodies. SSE messages tell clients to refresh authoritative snapshots.
 
 The Svelte client connects with an address and credential, learns the daemon's stable identity and
 refuses an unexpected replacement. A shared daemon name and authorized rename persist across

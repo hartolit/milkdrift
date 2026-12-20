@@ -57,6 +57,17 @@ pub(crate) enum WorkflowCommand {
     },
     /// Find exact durable acceptance after a lost reply.
     Receipt { request: String },
+    /// Compare original JSON with a saved receipt. Never submit the request.
+    VerifyReceipt {
+        /// Original create or edit request, including request_id.
+        file: PathBuf,
+        /// Original major.minor control version, for example 3.3.
+        #[arg(long)]
+        protocol: String,
+        /// Original destination for an edit. Omit for a create.
+        #[arg(long)]
+        workflow: Option<String>,
+    },
     /// Read one task and its frozen execution facts.
     Task { workflow: String, task: String },
     /// Read a retained result. Omit TASK for a workflow with exactly one task.

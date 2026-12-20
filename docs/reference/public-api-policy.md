@@ -83,6 +83,10 @@ Dropping the handle releases that lock without selecting an execution owner.
 the old reservation rules and frozen evidence without accepting a command. The storage reader
 reopens the temporary generation under the inspection guard before returning any counts.
 
+Use `ControlClient::verify_workflow_receipt` with `WorkflowReceiptQuery` and the original JSON
+to compare a retained request. Decoding it into today's authoring types first could add
+defaults and turn a match into a conflict.
+
 Artifact, entered-invocation and managed-use facts allow the durable owners to enforce holds
 and publication without decoding a second copy of runtime semantics. Native-path claim ports
 coordinate physical path identity and preserve uncertain writers. They are adapter contracts,

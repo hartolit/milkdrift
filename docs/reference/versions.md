@@ -20,7 +20,7 @@ version and redb format below.
 | Daemon configuration | 14 | Existing version-14 files remain valid; optional `name` seeds absent metadata and defaults to `Milkdrift`. |
 | CLI JSON output | 2 | Exact owning reader; incompatible input refused. |
 | Managed resource request / inventory | 3 | Exact owning reader; incompatible input refused. |
-| External control / authenticated cursor | 3.8 / 2 | Exact owning reader; incompatible input refused. |
+| External control / authenticated cursor | 3.9 / 2 | Exact owning reader; incompatible input refused. |
 | Peer protocol and catalog messages | 1.6 | Exact owning reader; incompatible input refused. |
 
 The daemon refuses earlier formats, including project branch stores. The offline staging
@@ -39,6 +39,10 @@ mismatch code; daemon and clients upgrade together. Grant schema 5 is unchanged,
 `RenameDaemon` changes the Controller preset's grant content. Existing immutable grant claims are
 not rewritten by store adoption. Follow the [authority upgrade guidance](../operations/daemon.md#configuration-and-startup)
 before changing configured grant revisions or continuing work with an older frozen claim.
+
+Control 3.9 adds [exact receipt verification](control-api.md) for retained create and edit
+requests. Upgrade the daemon and clients together. The original format parameter is specific
+to this lookup. It does not enable older clients to negotiate or execute work.
 
 Control 3.8 adds `review_required` to model admission reads. Upgrade the daemon and clients
 together. A held proposal can be closed individually through the existing guarded edit path.

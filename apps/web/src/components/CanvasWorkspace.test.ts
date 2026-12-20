@@ -3,8 +3,10 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import CanvasWorkspaceTestHarness from './CanvasWorkspaceTestHarness.svelte';
 import { acceptedTask, session, workflow } from '../lib/canvas.test-fixtures';
 import { addCanvasTask, cacheTask, copy, createCanvas, freezeCanvas, updateInstructions, type CanvasState } from '../lib/canvas';
-import type { ChangeWorkflowRequest, TaskReadDto } from '../lib/protocol.generated';
+import { PROTOCOL, type ChangeWorkflowRequest, type TaskReadDto } from '../lib/protocol.generated';
 import { DaemonClient, DaemonError } from '../lib/transport';
+
+const version = `major=${PROTOCOL.major}&minor=${PROTOCOL.minor}`;
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 function client(configured = session(), tasks: TaskReadDto[] = []) {
@@ -73,7 +75,7 @@ it('recovers the exact resume request while retaining the selected draft and vis
   const draft = addCanvasTask(initial, session()); updateInstructions(initial, draft, 'Keep this unsubmitted task');
   const { connection, request } = client(), accepted = vi.fn(); let state!: CanvasState;
   request.mockImplementation(async <T>(path: string, body?: unknown): Promise<T> => {
-    if (body) throw new Error('Resume reply lost');
+    if (body && path.endsWith('/changes')) throw new Error('Resume reply lost');
     if (path.startsWith('/v1/workflow-requests/')) return { request_id: state.pending!.request.request_id, workflow_id: snapshot.id, generation: 6, aliases: {} } as T;
     throw new Error(`Unexpected read: ${path}`);
   });
@@ -86,8 +88,8 @@ it('recovers the exact resume request while retaining the selected draft and vis
   expect((screen.getByRole('button', { name: 'Resume workflow' }) as HTMLButtonElement).disabled).toBe(true);
   await fireEvent.click(screen.getByRole('button', { name: 'Find submission receipt' }));
   await waitFor(() => expect(state.pending).toBeNull());
-  expect(request.mock.calls.filter(([, body]) => body)).toHaveLength(1);
-  expect(request).toHaveBeenLastCalledWith(`/v1/workflow-requests/${pending!.request.request_id}`, undefined);
+  expect(request.mock.calls.filter(([path]) => path.endsWith('/changes'))).toHaveLength(1);
+  expect(request).toHaveBeenLastCalledWith(`/v1/workflow-requests/${pending!.request.request_id}/verify?${version}&workflow=workflow-a`, pending!.request);
   expect(state.tasks[0].definition.instructions).toBe('Keep this unsubmitted task');
   expect(state.selected).toBe(draft.id); expect(accepted).not.toHaveBeenCalled();
 });
@@ -143,9 +145,11 @@ it('keeps supplying input unavailable until an uncertain control receipt is reco
   const initial = createCanvas(session(), { kind: 'existing', workflowId: snapshot.id, title: snapshot.title, generation: snapshot.generation });
   cacheTask(initial, task); initial.selected = 'supplied:source'; initial.inspector = true;
   initial.pending = { path: '/v1/workflows/workflow-a/changes', control: true, request: { request_id: 'pending-control', expected_generation: 5, changes: [{ kind: 'resume', pause_generation: 4 }] } };
+  const lookup = `/v1/workflow-requests/pending-control/verify?${version}&workflow=workflow-a`;
+  const original = copy(initial.pending.request);
   const { connection, request } = client(); let state!: CanvasState;
   request.mockImplementation(async <T>(path: string): Promise<T> => {
-    if (path === '/v1/workflow-requests/pending-control') return { request_id: 'pending-control', workflow_id: snapshot.id, generation: 6, aliases: {} } as T;
+    if (path === lookup) return { request_id: 'pending-control', workflow_id: snapshot.id, generation: 6, aliases: {} } as T;
     throw new Error(`Unexpected request: ${path}`);
   });
   render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: snapshot, initial, onstate: (canvas) => state = canvas });
@@ -158,7 +162,7 @@ it('keeps supplying input unavailable until an uncertain control receipt is reco
   expect(state.changes).toEqual([]); expect(state.selected).toBe('supplied:source');
   await fireEvent.input(field, { target: { value: 'The source to use later' } }); await fireEvent.click(supply);
   expect(state.changes).toEqual([{ kind: 'bind_input', name: 'source', value: { kind: 'text', text: 'The source to use later' } }]);
-  expect(request).toHaveBeenCalledExactlyOnceWith('/v1/workflow-requests/pending-control', undefined);
+  expect(request).toHaveBeenCalledExactlyOnceWith(lookup, original);
 });
 
 async function submit() { await fireEvent.submit(inspector().querySelector('form')!); }
@@ -289,22 +293,24 @@ it('labels frozen inputs from their captured value after a shared source is repl
 it('retains an exact pending drawing and recovers its receipt without resubmission', async () => {
   const configured = session(), { connection, request } = client(configured); let state!: CanvasState;
   const accepted = vi.fn(async () => {});
-  request.mockImplementation(async <T>(path: string, body?: unknown): Promise<T> => {
+  request.mockImplementation(async <T>(path: string): Promise<T> => {
     if (path === '/v1/session') return configured as T;
-    if (body) throw new Error('Reply lost');
+    if (path === '/v1/workflows') throw new Error('Reply lost');
     return { request_id: state.pending!.request.request_id, workflow_id: 'workflow-a', generation: 1, aliases: {} } as T;
   });
   render(CanvasWorkspaceTestHarness, { session: configured, client: connection, onstate: (canvas) => state = canvas, onaccepted: accepted });
   await addTask('Keep exact work'); await submit();
   await screen.findByRole('button', { name: 'Find submission receipt' });
-  const frozen = JSON.stringify(state.pending!.request);
+  const frozen = copy(state.pending!.request);
   await fireEvent.click(screen.getByRole('button', { name: 'Workflow' }));
   expect((screen.getByLabelText('Workflow name') as HTMLInputElement).disabled).toBe(true);
   expect((screen.getByLabelText('Finish when required work settles') as HTMLInputElement).disabled).toBe(true);
   await fireEvent.click(screen.getByRole('button', { name: 'Find submission receipt' }));
   await waitFor(() => expect(accepted).toHaveBeenCalledOnce());
-  expect(request.mock.calls.filter(([, body]) => body)).toHaveLength(1);
-  expect(JSON.stringify(request.mock.calls.find(([, body]) => body)?.[1])).toBe(frozen);
+  expect(request.mock.calls.filter(([, body]) => body)).toEqual([
+    ['/v1/workflows', frozen],
+    [`/v1/workflow-requests/${frozen.request_id}/verify?${version}`, frozen],
+  ]);
 });
 
 it('retains rejected drawings and requires explicit review after a stale generation', async () => {

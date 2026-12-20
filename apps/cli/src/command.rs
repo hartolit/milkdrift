@@ -44,6 +44,9 @@ impl Cli {
                 crate::workflow_args::WorkflowCommand::Create { .. } => "workflow.create",
                 crate::workflow_args::WorkflowCommand::Edit { .. } => "workflow.edit",
                 crate::workflow_args::WorkflowCommand::Receipt { .. } => "workflow.receipt",
+                crate::workflow_args::WorkflowCommand::VerifyReceipt { .. } => {
+                    "workflow.verify-receipt"
+                }
                 crate::workflow_args::WorkflowCommand::Task { .. } => "workflow.task",
                 crate::workflow_args::WorkflowCommand::Result { .. } => "workflow.result",
                 crate::workflow_args::WorkflowCommand::Stop { .. } => "workflow.stop",

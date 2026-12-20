@@ -65,6 +65,10 @@ identity into a typed create request, then use `workflow create FILE`. The daemo
 and task identities and returns their durable receipt. The [control API](../../docs/reference/control-api.md)
 owns the JSON request shapes; the [Svelte client](../web/README.md) provides the same ordinary path.
 
+For verification use the original protocol version and the JSON as sent to the daemon.
+A typed client may have filled in fields omitted from a local file. If you have only the
+request ID, use the receipt command. Neither lookup starts work.
+
 | Need | Command |
 | --- | --- |
 | Discover work without a saved ID | `workflow list --search TEXT --limit 50` |
@@ -72,7 +76,8 @@ owns the JSON request shapes; the [Svelte client](../web/README.md) provides the
 | Read selected instructions and frozen inputs | `workflow task WORKFLOW TASK` |
 | Read retained output | `workflow result WORKFLOW [TASK]` |
 | Add a model task using a completed answer | `workflow follow-up WORKFLOW INSTRUCTIONS [--from TASK] [--agent ID]` |
-| Recover a lost acceptance reply | `workflow receipt REQUEST_ID`; replay the exact create/edit document if necessary |
+| Recover a lost acceptance reply by ID | `workflow receipt REQUEST_ID` |
+| Verify the original JSON without submitting | `workflow verify-receipt ORIGINAL.json --protocol 3.3` for a create, adding `--workflow WORKFLOW` for an edit |
 | Change future work | `workflow edit WORKFLOW FILE` with an exact request ID and observed generation |
 | Review a complete future batch without submitting | `workflow edit WORKFLOW FILE --preview` |
 | Request cancellation | `workflow stop WORKFLOW TASK`; inspect the resulting state to establish whether it stopped |

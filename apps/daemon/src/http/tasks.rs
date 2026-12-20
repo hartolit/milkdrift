@@ -123,6 +123,40 @@ pub(super) async fn receipt(
 ) -> Result<Response, ApiError> {
     execute(&state, &headers, TaskRequest::Receipt(request)).await
 }
+pub(super) async fn verify_receipt(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(request): Path<String>,
+    Query(query): Query<milkdrift_control_protocol::tasks::WorkflowReceiptQuery>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let value: serde_json::Value =
+        decode_json(&body).map_err(|error| protocol_error(error, "receipt-verify".into()))?;
+    if !query.supported()
+        || value.get("request_id").and_then(serde_json::Value::as_str) != Some(request.as_str())
+    {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::InvalidInput,
+            "unsupported original protocol or request id differs from the lookup",
+            false,
+            None,
+        ));
+    }
+    let canonical_request = milkdrift_control_protocol::encode_json(&value)
+        .map_err(|error| protocol_error(error, "receipt-verify".into()))?;
+    execute(
+        &state,
+        &headers,
+        TaskRequest::VerifyReceipt {
+            request,
+            workflow: query.workflow,
+            canonical_request,
+        },
+    )
+    .await
+}
+
 // Canonicalize the public request before defaults, aliases or uploads are resolved.
 // Receipt identity must distinguish omitted fields and different uploaded identities.
 pub(super) fn canonical_request(body: &[u8], operation: &str) -> Result<Vec<u8>, ApiError> {

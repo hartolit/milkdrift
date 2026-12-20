@@ -99,6 +99,35 @@ pub(crate) async fn execute(session: &CliSession, args: &WorkflowArgs) -> Result
                 )
             }
         }
+        WorkflowCommand::VerifyReceipt {
+            file,
+            protocol,
+            workflow,
+        } => {
+            let invalid =
+                || CliError::Invalid("supply the original control version as major.minor".into());
+            let (major, minor) = protocol.split_once('.').ok_or_else(invalid)?;
+            let query = milkdrift_control_protocol::tasks::WorkflowReceiptQuery {
+                major: major.parse().map_err(|_| invalid())?,
+                minor: minor.parse().map_err(|_| invalid())?,
+                workflow: workflow.clone(),
+            };
+            let original = session
+                .read_json(
+                    file,
+                    milkdrift_control_protocol::MAX_DOCUMENT_BYTES,
+                    "original workflow request",
+                )
+                .await?;
+            display::receipt(
+                session,
+                "workflow.verify-receipt",
+                &session
+                    .client()
+                    .verify_workflow_receipt(&query, &original)
+                    .await?,
+            )
+        }
         WorkflowCommand::Receipt { request } => display::receipt(
             session,
             "workflow.receipt",

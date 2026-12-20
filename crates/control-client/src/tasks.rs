@@ -3,6 +3,7 @@ use super::{ClientError, ControlClient, path_segment};
 use milkdrift_control_protocol::tasks::{
     ChangeWorkflowRequest, CreateWorkflowRequest, TaskReadDto, TaskResultDto, TaskSessionDto,
     TaskUploadReceipt, TaskUploadRequest, WorkflowPageDto, WorkflowReadDto, WorkflowReceipt,
+    WorkflowReceiptQuery,
 };
 use reqwest::Method;
 
@@ -100,6 +101,40 @@ impl ControlClient {
     pub async fn workflow_receipt(&self, request: &str) -> Result<WorkflowReceipt, ClientError> {
         self.safe_get(&format!("v1/workflow-requests/{}", path_segment(request)?))
             .await
+    }
+
+    /// Compare a retained public create or edit with the original JSON, preserving omissions.
+    /// No new work is submitted even when the daemon has no matching receipt.
+    ///
+    /// # Errors
+    /// Returns missing, conflicting, unsupported, denied or transport errors.
+    pub async fn verify_workflow_receipt(
+        &self,
+        query: &WorkflowReceiptQuery,
+        original: &serde_json::Value,
+    ) -> Result<WorkflowReceipt, ClientError> {
+        let key = original
+            .get("request_id")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| ClientError::Configuration("original request_id is required".into()))?;
+        let path = format!("v1/workflow-requests/{}/verify", path_segment(key)?);
+        let mut url = self.url(&path)?;
+        url.query_pairs_mut()
+            .append_pair("major", &query.major.to_string())
+            .append_pair("minor", &query.minor.to_string());
+        if let Some(workflow) = &query.workflow {
+            url.query_pairs_mut().append_pair("workflow", workflow);
+        }
+        let query = url
+            .query()
+            .ok_or_else(|| ClientError::Configuration("missing lookup parameters".into()))?;
+        self.json_request(
+            Method::POST,
+            &format!("{path}?{query}"),
+            Some(original),
+            true,
+        )
+        .await
     }
 
     /// Reads the actual task state including frozen start times and uncertainty.

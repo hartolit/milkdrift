@@ -1,4 +1,4 @@
-# Local control API 3.8
+# Local control API 3.9
 
 Use this API to submit ordinary tasks, discover permitted workflows and inspect retained results.
 All clients use the daemon's owner queue. The standalone [Svelte client](../../apps/web/README.md),
@@ -13,7 +13,7 @@ maps that credential to an immutable actor/grant revision. JSON cannot choose an
 negotiates the exact version before use; older graph clients are refused:
 
 ```json
-{"protocol":{"major":3,"minor":8}}
+{"protocol":{"major":3,"minor":9}}
 ```
 
 Send this to `POST /v1/version`. `GET /v1/session` returns `daemon_id`, `daemon_name`,
@@ -46,13 +46,13 @@ collection sizes before dispatch.
 Success bodies use the common envelope:
 
 ```json
-{"protocol":{"major":3,"minor":8},"request_id":"req-1","value":{}}
+{"protocol":{"major":3,"minor":9},"request_id":"req-1","value":{}}
 ```
 
 Errors use a stable code and redacted explanation. They never include credentials or task content:
 
 ```json
-{"protocol":{"major":3,"minor":8},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
+{"protocol":{"major":3,"minor":9},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
 ```
 
 `unauthenticated` means the credential failed, `unauthorized` means the current grant does not
@@ -116,6 +116,7 @@ identity. A generation conflict leaves the client's draft available for a delibe
 | `GET /v1/workflows/{workflow}/tasks/{task}/result` | Read authorized result metadata and a text preview. |
 | `GET /v1/workflows/{workflow}/tasks/{task}/result/content` | Download complete bounded UTF-8 result text. |
 | `GET /v1/workflow-requests/{request}` | Recover this actor's durable request acceptance. |
+| `POST /v1/workflow-requests/{request}/verify` | Compare the original create or edit with this actor's stored receipt without submitting work. |
 | `POST /v1/task-inputs` | Capture an actor-owned UTF-8 file. |
 | `GET /v1/workflows/stream` | Receive authenticated snapshot invalidation hints. |
 
@@ -153,6 +154,18 @@ not matter; omitted fields and explicitly supplied defaults remain different req
 returns its original receipt. Changed reuse conflicts, including changed upload identities. If a
 reply is lost, query the receipt or replay the exact request. A local recovery file is optional;
 after losing the client entirely, discovery still finds accepted work.
+
+For example, send the original JSON body to
+`POST /v1/workflow-requests/supply-manifest-1/verify?major=3&minor=3&workflow=WORKFLOW_ID`.
+Supply the original destination for edits and omit `workflow` for creates. Use the current
+daemon protocol for transport. The query selects a supported public request format
+(3.1–3.3 or 3.7–3.9). Earlier receipts did not record the sender's version, so a match
+establishes the destination and canonical request only.
+
+The daemon checks the actor's current inspection permission on the recorded workflow before
+returning a receipt or a conflict. An unsupported version or inconsistent request ID returns
+400. A different destination or body conflicts (409). A missing receipt returns 404.
+Verification never submits a command, even when the lookup misses.
 
 ## Future changes and completion
 

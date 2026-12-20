@@ -187,6 +187,22 @@ and dismissal together without releasing a separate wait. With control 3.8 at `c
 105 web unit tests and 40 connected Chromium tests passed. The browser run used two fresh
 Windows release daemons and no retries. Its phone coverage used simulated viewports.
 
+### Exact receipt lookup
+
+On Windows the control 3.9 independent client recovered an accepted create after restart.
+Changing the destination or omitting a previously supplied field conflicted. An unknown ID
+left both the receipt and new workflow absent. A different actor could not recover the
+receipt. The executable CLI verified a create and an edit and refused the wrong destination.
+These cases used retained requests with earlier format parameters. They do not prove which
+client version sent a request or exercise activation of a converted store.
+
+All 44 daemon control-plane cases, 29 CLI automation cases and 26 Rust protocol and client
+tests passed. The web checks passed type checking, lint, production build, 105 unit tests
+and 40 connected Chromium cases against fresh release fixtures without retries. The lost
+pause reply case compared the verification body with the original submission. Phone checks
+used simulated viewports. Local logs include `target/revival-02/host45.log` and
+`target/revival-02/browser8.log`.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.

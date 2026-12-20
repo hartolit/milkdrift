@@ -7,7 +7,7 @@ use milkdrift_control_protocol::tasks::{
     TaskProjectRootDto, TaskPublishedOutputDto, TaskReadDto, TaskResultDto, TaskSessionDto,
     TaskStateDto, TaskSummaryDto, TaskSuppliedInputDto, TaskToolDto, TaskUploadReceipt,
     TaskUploadRequest, WorkflowLimitsDto, WorkflowPageDto, WorkflowPauseDto, WorkflowReadDto,
-    WorkflowReceipt, WorkflowSummaryDto,
+    WorkflowReceipt, WorkflowReceiptQuery, WorkflowSummaryDto,
 };
 use milkdrift_control_protocol::{DaemonMetadataDto, RenameDaemonReceipt, RenameDaemonRequest};
 use ts_rs::TS;
@@ -36,6 +36,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         TaskChangeDto::decl(&config),
         ChangeWorkflowRequest::decl(&config),
         WorkflowReceipt::decl(&config),
+        WorkflowReceiptQuery::decl(&config),
         TaskStateDto::decl(&config),
         TaskResultDto::decl(&config),
         FrozenInputDto::decl(&config),

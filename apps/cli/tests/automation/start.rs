@@ -65,7 +65,13 @@ fn pause_and_resume_pin_the_daemon_and_submit_only_the_named_decision() -> TestR
     ] {
         let mut workflow = workflow_page(1, false)?;
         if command == "resume" {
-            workflow["pause"] = json!({"generation":1,"question":"Check the report"});
+            workflow
+                .as_object_mut()
+                .ok_or("expected workflow object")?
+                .insert(
+                    "pause".to_owned(),
+                    json!({"generation":1,"question":"Check the report"}),
+                );
         }
         let receipt = json!({"request_id":"command-fixture","workflow_id":"review","generation":3,"aliases":{}});
         let server = Server::with_request_hook(

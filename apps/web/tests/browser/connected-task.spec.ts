@@ -566,8 +566,9 @@ test('a lost pause reply recovers its exact control without submitting the selec
   const request = JSON.parse(requests[0].body);
   expect(request.changes).toEqual([{ kind: 'wait', question: 'Paused by you.' }]);
   await expect(instructions(page)).toBeDisabled();
-  const receipt = page.waitForRequest((read) => read.method() === 'GET' && read.url().endsWith(`/v1/workflow-requests/${encodeURIComponent(request.request_id)}`));
-  await page.getByRole('button', { name: 'Find submission receipt', exact: true }).click(); await receipt;
+  const receipt = page.waitForRequest((read) => read.method() === 'POST' && new URL(read.url()).pathname.endsWith(`/v1/workflow-requests/${encodeURIComponent(request.request_id)}/verify`));
+  await page.getByRole('button', { name: 'Find submission receipt', exact: true }).click();
+  expect((await receipt).postData()).toBe(requests[0].body);
   await expect(page.getByRole('button', { name: 'Find submission receipt', exact: true })).toHaveCount(0);
   await expect(page.getByRole('region', { name: 'Workflow pause', exact: true })).toContainText('Paused by you.');
   await expect(instructions(page)).toBeEnabled(); await expect(instructions(page)).toHaveValue(draft);

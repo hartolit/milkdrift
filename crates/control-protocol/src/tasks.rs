@@ -411,6 +411,28 @@ pub struct ChangeWorkflowRequest {
     pub changes: Vec<TaskChangeDto>,
 }
 
+/// Lookup-only route parameters. The body is the original public request before defaults.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowReceiptQuery {
+    /// Original control protocol major.
+    pub major: u16,
+    /// Original control protocol minor.
+    pub minor: u16,
+    /// Original destination for an edit. Omit for a create.
+    pub workflow: Option<String>,
+}
+
+impl WorkflowReceiptQuery {
+    /// Only known public task envelopes can be compared. A match does not attest
+    /// the sending client's version, which was absent from historical request bytes.
+    #[must_use]
+    pub fn supported(&self) -> bool {
+        self.major == 3 && matches!(self.minor, 1..=3 | 7..=9)
+    }
+}
+
 /// Durable acceptance returned unchanged after exact replay.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]

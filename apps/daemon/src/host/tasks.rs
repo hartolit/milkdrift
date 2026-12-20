@@ -81,6 +81,11 @@ pub(crate) enum TaskRequest {
         task: String,
     },
     Receipt(String),
+    VerifyReceipt {
+        request: String,
+        workflow: Option<String>,
+        canonical_request: Vec<u8>,
+    },
     Create {
         request: milkdrift_control_protocol::tasks::CreateWorkflowRequest,
         canonical_request: Vec<u8>,
@@ -140,6 +145,16 @@ impl super::DaemonHost {
                 TaskRequest::Receipt(request) => {
                     serde_json::to_value(owner.task_request_receipt(&session, &request)?)
                 }
+                TaskRequest::VerifyReceipt {
+                    request,
+                    workflow,
+                    canonical_request,
+                } => serde_json::to_value(owner.verify_task_receipt(
+                    &session,
+                    &request,
+                    workflow.as_deref(),
+                    &canonical_request,
+                )?),
                 TaskRequest::Create {
                     request,
                     canonical_request,

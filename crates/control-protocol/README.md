@@ -17,7 +17,9 @@ unavailable. Current authority still applies when the task runs.
 
 Ordinary task create requests contain client-local aliases. Acceptance returns daemon IDs in one
 receipt. Generation/version-guarded edits affect only future work; replay binds exact canonical
-requests before defaults or upload resolution. Summary DTOs keep captured input/result bodies out
+requests before defaults or upload resolution. `WorkflowReceiptQuery` identifies the original
+format and edit destination for comparison with a retained request. Its version fields apply
+only to lookup. Summary DTOs keep captured input/result bodies out
 of discovery pages. Result text and frozen input previews declare truncation explicitly.
 
 The session and `DaemonMetadataDto` expose the daemon-owned name independently from its stable

@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte';
+  import { SvelteURLSearchParams } from 'svelte/reactivity';
+  import { PROTOCOL, type WorkflowReceiptQuery } from '../lib/protocol.generated';
   import type { InputBinding, TaskCapability, TaskChangeDto, TaskReadDto, TaskSessionDto, TaskUploadReceipt, WorkflowLimitsDto, WorkflowReadDto, WorkflowReceipt } from '../lib/protocol.generated';
   import { addCanvasTask, addSource, assertCapacity, assertEditable, authoring, cacheTask, capabilityKey, changeCount, chooseCapability, connectBinding, copy, freezeCanvas, hasChanges, inputSlots, projectGraph, removeConnection, reviseTask, sourceBinding, stageChange, synchronizeDependencies, updateDefinition, updateInstructions, updateSource, type CanvasState, type CanvasTask, type GraphEdge } from '../lib/canvas';
   import { DaemonClient, DaemonError } from '../lib/transport';
@@ -314,7 +316,14 @@
         current.pending = freezeCanvas(current, freshSession);
       }
       const pending = current.pending;
-      const receipt = await connectionClient.request<WorkflowReceipt>(receiptOnly ? `/v1/workflow-requests/${encodeURIComponent(pending.request.request_id)}` : pending.path, receiptOnly ? undefined : pending.request);
+      let path = pending.path;
+      if (receiptOnly) {
+        const original: WorkflowReceiptQuery = { ...PROTOCOL, workflow: current.target.kind === 'existing' ? current.target.workflowId : null };
+        const query = new SvelteURLSearchParams({ major: String(original.major), minor: String(original.minor) });
+        if (original.workflow) query.set('workflow', original.workflow);
+        path = `/v1/workflow-requests/${encodeURIComponent(pending.request.request_id)}/verify?${query}`;
+      }
+      const receipt = await connectionClient.request<WorkflowReceipt>(path, pending.request);
       if (current.disposed) return;
       for (const [alias, id] of Object.entries(receipt.aliases)) if (current.positions[alias] && alias !== id) { current.positions[id] = current.positions[alias]; delete current.positions[alias]; }
       current.pending = null;

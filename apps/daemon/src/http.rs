@@ -119,6 +119,7 @@ pub(crate) fn router(host: DaemonHost) -> Result<Router, HostError> {
         "/v1/workflows/{workflow}/tasks/{task}/result" => get(tasks::result), RouteAuthorityMapping::QueryDerived, RouteResourceMapping::Run;
         "/v1/workflows/{workflow}/tasks/{task}/result/content" => get(tasks::result_content), RouteAuthorityMapping::QueryDerived, RouteResourceMapping::Run;
         "/v1/workflow-requests/{request}" => get(tasks::receipt), RouteAuthorityMapping::QueryDerived, RouteResourceMapping::Run;
+        "/v1/workflow-requests/{request}/verify" => post(tasks::verify_receipt), RouteAuthorityMapping::QueryDerived, RouteResourceMapping::Run;
         "/v1/task-inputs" => post(tasks::upload), RouteAuthorityMapping::CommandDerived, RouteResourceMapping::Artifact;
         "/v1/version" => post(version), RouteAuthorityMapping::Exact(AuthorityOperation::NegotiateControlProtocol), RouteResourceMapping::Daemon;
         "/v1/health" => get(health), RouteAuthorityMapping::Exact(AuthorityOperation::InspectDaemonHealth), RouteResourceMapping::Daemon;
