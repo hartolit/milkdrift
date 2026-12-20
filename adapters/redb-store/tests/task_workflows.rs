@@ -7,6 +7,9 @@ use milkdrift_persistence::{
 };
 use milkdrift_redb_store::{RedbStore, RedbStoreConfig};
 
+#[path = "task_workflows/facts.rs"]
+mod facts;
+
 #[cfg(feature = "test-admin")]
 #[path = "support/fault.rs"]
 mod fault;
@@ -319,7 +322,7 @@ fn old_schema_refusal_preserves_database_bytes_and_modification_time()
         Err(PersistenceError::UnsupportedVersion {
             document: "storage",
             found: 17,
-            supported: 26
+            supported: 27
         })
     ));
     assert_eq!(std::fs::read(&path)?, before);
@@ -726,6 +729,36 @@ fn mandatory_stop_reservation_has_one_durable_actor_owner() -> Result<(), Box<dy
             .workflow_receipt("bob", "stop:workflow-stops:first")?
             .is_some()
     );
+    Ok(())
+}
+
+#[test]
+fn another_version_cannot_replace_the_definition_of_a_frozen_start()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let store = RedbStore::open_with_config(config(dir.path()))?;
+    let id = milkdrift_blueprint::TaskId::new("one")?;
+    let mut creation = commit("frozen", 1, Some("start"))?;
+    creation.snapshot.activity.task_count = 1;
+    let start = serde_json::json!({
+        "id": id, "version": 1, "definition": {"title":"original"},
+        "previous_definitions": [], "result":null,
+        "frozen":{"accepted_generation":1,"definition":{"title":"original"},
+            "inputs":{},"entered":false,"reports":[],
+            "dispatch":{"request":{"invocation":"first"},"entry_authorization":{"decision":"first"}}}
+    });
+    creation.task_rows.insert(id.clone(), start.clone());
+    store.commit_workflow(creation)?;
+    let mut replacement = commit("frozen", 2, Some("replace"))?;
+    replacement.snapshot.activity.task_count = 1;
+    let mut next = start;
+    *next.get_mut("version").ok_or("version")? = 2.into();
+    *next.get_mut("previous_definitions").ok_or("prior")? =
+        serde_json::json!([{"title":"original"}]);
+    // Even repeating the identical definition would invent a post-start version.
+    replacement.task_rows.insert(id, next);
+    assert!(store.commit_workflow(replacement).is_err());
+    assert!(store.workflow_receipt("alice", "replace")?.is_none());
     Ok(())
 }
 

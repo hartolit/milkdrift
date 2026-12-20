@@ -126,8 +126,8 @@ For `records` and `scan`, pass the entire returned `next` string as `--after` un
 choice. A receipt position includes the actor and command key. A truncated position
 can lose the final distinguishing bytes. Use the same binary for the whole scan.
 
-For a stopped physical 19 or 20 task store with internal format 22, or physical 25
-with internal format 25, use a private scratch directory outside the
+For a stopped physical 19 or 20 task store with internal format 22, physical 25
+with internal format 25, or physical 26 with internal format 26, use a private scratch directory outside the
 data root with space for the complete store, the new task rows and an additional database
 copy for verification. Run
 `milkdrift-daemon storage-admin --root DATA --scratch PRIVATE check-legacy-tasks`.
@@ -146,14 +146,16 @@ this happens. The redacted report includes the source database digest.
 A successful check leaves the existing owner in place. It cannot authorize execution,
 prove host quiescence or turn the copy into a replacement store.
 
-For every accepted source format the check identifies planners that already exist
+For physical 19, 20 and 25 the check identifies planners that already exist
 at cutover. Their saved replies require individual review. The same applies if a
 queued or frozen planner responds later. A reviewer can select changes and close
 that proposal in one authorized edit. Reviewing one proposal leaves the others held.
 The disposable check itself submits no decisions.
 
-The check can preserve only the supplied values still visible in the old workflow.
-They receive a cutover marker. Existing frozen starts keep their own captured values.
+Those generations retain only the supplied values still visible in the workflow.
+They receive a cutover marker. Physical 26 already preserves accepted replacements
+and individual review flags. Its check keeps both, including the distinction between
+held planners and new ones. Existing frozen starts keep their own captured values.
 Historical spending totals survive. Older records can lack the separate cost of nested
 calls, so the check can compare those totals to the grant but cannot itemize each call.
 The destination accepts up to 256 distinct supplied names per workflow, each 1–128 UTF-8

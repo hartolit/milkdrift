@@ -148,6 +148,11 @@ transactions. Store large content once through the existing artifact owner. Keep
 sizes and provenance in these records. The header carries versions, direction pointer, counters,
 finish intent and compact outstanding totals. Derive displays from those facts.
 
+The dispatch presented to a worker includes an authorization decision. Final entry
+evaluates authority again. Retain the preparation and entry decisions separately so
+the new decision cannot erase the old one. A converted start may carry only the
+final decision. Its selection decision cannot prove which earlier checks ran.
+
 Use bounded reads of the addressed rows and their versions. Under the runtime transition guard
 revalidate the read set, including absence, and commit changes with a generation check. Crash
 before commit leaves the old state. Crash afterward exposes the full new state and exact receipt.

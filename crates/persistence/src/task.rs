@@ -107,7 +107,8 @@ pub struct WorkflowSnapshot {
     /// Omit an empty index so the offline reader can check pre-index envelope bytes exactly.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub input_heads: BTreeMap<String, WorkflowInputPosition>,
-    /// Encoded task row bytes computed by storage. New requests never supply this total.
+    /// Encoded live task rows and their immutable records, counted once by storage.
+    /// New requests never supply this total.
     pub task_bytes: u64,
     /// Daemon-issued workflow identity.
     pub workflow: WorkflowId,

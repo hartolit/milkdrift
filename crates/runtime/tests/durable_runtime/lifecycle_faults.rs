@@ -20,7 +20,9 @@ use milkdrift_runtime::{
     WorkflowRecord,
 };
 
-use super::{InvocationAllowance, TaskStoreClock, TestResult, context, request};
+use super::{
+    InvocationAllowance, TaskStoreClock, TestResult, context, read_faults::ReadFaults, request,
+};
 
 #[path = "step_entry.rs"]
 mod step_entry;
@@ -180,6 +182,7 @@ impl TaskExecutor for Executor {
 struct Fixture {
     runtime: Arc<TaskRuntime>,
     store: Arc<RedbStore>,
+    read_faults: Arc<ReadFaults>,
     executor: Arc<Executor>,
     control: TaskControlService,
     faults: Arc<Faults>,
@@ -215,8 +218,9 @@ impl Fixture {
             fail_cleanup: AtomicBool::new(false),
         });
         let authority = Arc::new(InvocationAllowance(Some(8)));
+        let read_faults = Arc::new(ReadFaults::new(store.clone()));
         let runtime = Arc::new(TaskRuntime::new(
-            store.clone(),
+            read_faults.clone(),
             executor.clone(),
             authority.clone(),
             clock.clone(),
@@ -226,6 +230,7 @@ impl Fixture {
         Ok(Self {
             runtime,
             store,
+            read_faults,
             executor,
             control,
             faults,

@@ -36,6 +36,7 @@ pub(crate) use capacity::validate_output_usage;
 pub(crate) use capacity::{begin_artifact, commit_artifact, release_artifact};
 pub(crate) use inputs::{import_inputs, read_inputs, validate_input_count, validate_input_row};
 pub(crate) use proofs::managed_in_read;
+pub(crate) use rows::validate_fact_owner;
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

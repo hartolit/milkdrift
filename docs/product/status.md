@@ -85,8 +85,10 @@ larger values and other edits still require the complete task set.
 Worker preparation checks, return and failed-worker reconciliation read the
 named task. Scheduling, final entry, report writes and startup recovery still
 read the other tasks.
-Storage writes changed task rows, new input bindings and workflow metadata together
-with the receipt. An existing database with a second hard link cannot open under
+Storage commits changed task rows, new input bindings and workflow metadata together
+with the receipt. Definition versions, frozen starts, preparation and entry decisions,
+ordered observations and results have separate immutable records. A task read still
+assembles that task's full history. An existing database with a second hard link cannot open under
 either name. [Offline copies](../operations/daemon.md#offline-inspection-and-backup)
 also require independent files for artifacts, uploads and execution work.
 
@@ -116,7 +118,8 @@ A version 3 question without an identified owner becomes an explicit pause. The 
 fresh development stores only. Offline staging preserves the source and guards its copy.
 Both inline and addressed offline projections hold existing and late proposals from
 legacy planners for individual review. Newly created planners still use the checked proposal path.
-It preserves the input values visible at conversion. Older replacements are unavailable.
+The offline check keeps the input values visible in physical 19, 20 and 25. Older
+replacements are unavailable there. Physical 26 retains its binding history and review flags.
 The offline check reopens its copy and compares dependencies, frozen execution decisions,
 reported results, charges and model receipts. It also checks the records that must
 remain unchanged, including host identity and peer holds, and rechecks the copied files.

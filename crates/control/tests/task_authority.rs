@@ -488,10 +488,16 @@ fn source_preflight_checks_only_the_requested_producer_at_the_observed_generatio
         .ok_or("missing document")?
         .insert("generation".into(), snapshot.generation.into());
     snapshot.input_heads.clear();
+    let mut unreadable = serde_json::to_value(neighbor)?;
+    unreadable
+        .as_object_mut()
+        .ok_or("missing task")?
+        .remove("state")
+        .ok_or("missing state")?;
     store.commit_workflow(WorkflowCommit {
         expected_generation: Some(created.generation),
         snapshot,
-        task_rows: BTreeMap::from([(neighbor.id.clone(), serde_json::json!({"id": neighbor.id}))]),
+        task_rows: BTreeMap::from([(neighbor.id.clone(), unreadable)]),
         input_bindings: Vec::new(),
         command: None,
     })?;

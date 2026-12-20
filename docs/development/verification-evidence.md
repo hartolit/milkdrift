@@ -386,8 +386,8 @@ worker now refuses the change before entry. The original null still works.
 Contradictory activity, output and entry evidence also blocked preparation.
 Storage refused a managed hold on an ordinary selection before publication.
 
-Tests on disposable stores changed a row after preparation or after a real
-terminal report from the deterministic executor. A completed label without
+Tests on disposable stores supplied damaged task evidence after preparation or
+after a real terminal report from the deterministic executor. A completed label without
 entry, a result missing its report and a report missing its result all kept
 the claim. Restoring the matching terminal pair allowed reconciliation to
 release the claim without another entry. An unreadable sibling blocked final
@@ -435,6 +435,42 @@ passed the runtime import verifier. The two ordinary peer scenarios and 57
 peer service tests passed. The separate release longevity case was excluded.
 These fixtures used controlled local hosts. Logs are under
 `target/revival-02/ownership/`.
+
+### Immutable task records
+
+At `a93f28cb` storage accepted another definition version after a start had
+frozen, even when the new text was identical. Physical 27 refuses the extra
+version. A nine-generation task retained three definitions, both authorization
+decisions, one start, three reports and the result. The test read the individual
+values from redb and compared their encoded sizes with the task and workflow
+charges. Reopening kept the original edit receipt and a changed request conflicted.
+Faults on both sides of the commit for a revision, start, final entry, progress
+report and result left either the previous sequence or the complete new one.
+The physical 26 maintenance executable refused a stopped physical 27 fixture.
+The current executable inspected it. Both left the source hash and timestamp intact.
+
+A report changed to different valid JSON of the same size failed point reads,
+page reads, integrity inspection and the next write. A scan with a limit of
+one resumed inside the sequence and found a fact without a task. Runtime tests
+now present inconsistent immutable evidence through a test reader. The writer
+would otherwise reject the damage before the runtime verifier could see it.
+
+On Windows the debug daemon checked eight stopped fixtures from physical 20,
+25 and 26. The disposable copies reopened with 114 workflows and 479 receipts.
+Every source database hash and modification time matched afterward. A physical
+26 fixture retained its earlier bindings, original proof, task generation and
+final decision without gaining a missing preparation decision. Interruption
+tests covered both sides of workflow projection and marker publication.
+These checks do not establish resumable conversion or activation.
+Logs are under `target/revival-02/facts/`.
+
+The Windows release fixture repeated eleven one-letter replacements at each
+of 1, 33, 257, 481 and 513 admissions with no other build or test running.
+Median times were 2,129, 2,014, 1,643, 1,802 and 2,113 microseconds.
+At 513 admissions the task rows and their immutable records occupied
+651,965 charged bytes. One waiting task kept the same 2 MiB output reservation
+throughout. The create request replayed exactly. These results cover the
+existing binding case only. See `target/revival-02/facts/isolated-growth/baseline.json`.
 
 ## First workflow and result
 

@@ -90,9 +90,10 @@ fn non_growing_bindings_preserve_a_paused_start_without_reading_task_history() -
     // Damage only the unrelated runtime payload. Loading the task set now fails,
     // but existing inputs, their addresses and the accepted start remain readable.
     let mut broken = super::task_reads::next_commit(&store, &id)?;
-    broken
-        .task_rows
-        .insert(neighbor.clone(), serde_json::json!({"id": neighbor}));
+    broken.task_rows.insert(
+        neighbor.clone(),
+        super::without_state(record.tasks.get(neighbor).ok_or("missing task")?)?,
+    );
     store.commit_workflow(broken)?;
     assert!(matches!(runtime.workflow(&id), Err(RuntimeError::Json(_))));
     let mut expected = store.workflow(&id)?.ok_or("missing snapshot")?;

@@ -97,17 +97,20 @@ Dropping the handle releases that lock without selecting an execution owner.
 `LegacyWorkflowSnapshot` keeps the historical envelope field order for
 `LegacyCopy::inspect_tasks`. Pass the destination limits in `RedbStoreConfig` and supply
 `WorkflowRecord::project_legacy` for inline tasks and `WorkflowRecord::project_addressed`
-for the preceding addressed store. Both receive the complete inventory of one workflow
+for physical 25. Both receive the complete inventory of one workflow
 so they can identify planners whose replies require individual review, even before a
-reply exists. Supply `WorkflowRecord::verify_import` as the final check.
+reply exists. Physical 26 keeps its previously recorded bindings and review flags
+without calling either projector. Supply `WorkflowRecord::verify_import` as the final
+check for every source format.
 Storage reopens the temporary generation under the inspection guard. Runtime checks each
 reassembled workflow against its original starts, observations, charges and model decisions.
 A refusal on any page prevents returning a successful count.
 
 Administrative clients should use `MAX_INTEGRITY_SCAN_CURSOR_KEY_BYTES` for the
 opaque position in `IntegrityScanCursor`. The bound increased from 512 to 1,062
-bytes so a scan can advance past a receipt with two full-width identities. The
-cursor encoding and the public workflow admission limits are unchanged.
+bytes so a scan can advance past a receipt with two full-width identities.
+Restart scans after a [cursor version change](versions.md). The public workflow
+admission limits are unchanged.
 
 Use `ControlClient::verify_workflow_receipt` with `WorkflowReceiptQuery` and the original JSON
 to compare a retained request. Decoding it into today's authoring types first could add

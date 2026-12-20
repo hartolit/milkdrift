@@ -169,6 +169,7 @@ pub(super) fn finish(
     let write = db.begin_write().map_err(error::redb)?;
     // Empty stores also need the destination tables.
     drop(write.open_table(TASK_ROWS).map_err(error::redb)?);
+    drop(write.open_table(schema::TASK_FACTS).map_err(error::redb)?);
     drop(write.open_table(TASK_PROOFS).map_err(error::redb)?);
     if write
         .open_table(TASK_INPUTS)

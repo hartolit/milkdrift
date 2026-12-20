@@ -113,8 +113,11 @@ impl MutationShard {
                 files: &[
                     "adapters/redb-store/src/task.rs",
                     "adapters/redb-store/src/task/capacity.rs",
+                    "adapters/redb-store/src/task/rows.rs",
+                    "adapters/redb-store/src/task/rows/facts.rs",
+                    "adapters/redb-store/src/task/rows/history.rs",
                 ],
-                pattern: "(commit_workflow|workflow_receipt|require_history_capacity|reserve_task_output|release_task_output|commit_artifact|validate_output_usage)",
+                pattern: "(commit_workflow|workflow_receipt|require_history_capacity|reserve_task_output|release_task_output|commit_artifact|validate_output_usage|write_rows|retained|append|separate|restore|check_start|validate_fact_owner)",
                 test_packages: &[
                     "milkdrift-redb-store",
                     "milkdrift-evidence",
@@ -643,6 +646,14 @@ mod tests {
         let repository = repository_root()?;
         for shard in ALL_SHARDS {
             validate_specification(&repository, shard.specification())?;
+        }
+        let retention = MutationShard::Retention.specification();
+        for file in [
+            "adapters/redb-store/src/task/rows.rs",
+            "adapters/redb-store/src/task/rows/facts.rs",
+            "adapters/redb-store/src/task/rows/history.rs",
+        ] {
+            assert!(retention.files.contains(&file));
         }
         let uncertainty = MutationShard::Uncertainty.specification();
         for file in [

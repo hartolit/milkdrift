@@ -1,5 +1,7 @@
 //! Exercise offline verification against real scheduler and reporter commits.
-use super::{InvocationAllowance, TestResult, context, replace_task, request, runtime_and_store};
+use super::{
+    InvocationAllowance, TestResult, context, read_faults::ReadFaults, request, runtime_and_store,
+};
 use milkdrift_blueprint::{MAX_TASK_OUTPUT_BYTES, TaskOutputDeclaration, WorkflowCreate};
 use milkdrift_capability::{
     ArtifactReference, ErrorClass, InvocationEvent, InvocationEventKind, InvocationFailure,
@@ -85,18 +87,16 @@ fn converted_failure_keeps_publications_and_rejects_reordered_or_changed_evidenc
     let result = task.result.as_ref().ok_or("result absent")?;
     assert_eq!(result.outputs.len(), 2);
     assert!(result.terminal.outputs().is_empty());
-    WorkflowRecord::verify_import(
-        store.as_ref(),
-        store.workflow(&id)?.ok_or("snapshot absent")?,
-    )?;
+    let snapshot = store.workflow(&id)?.ok_or("snapshot absent")?;
+    WorkflowRecord::verify_import(store.as_ref(), snapshot.clone())?;
 
-    // Keep storage's generation and accounting valid. Damage one piece of
-    // typed task evidence at a time and require the specific runtime refusal.
+    // Keep the accepted snapshot fixed so each refusal tests one damaged observation.
     let reject = |path: &str, value: Value, reason: &str| -> TestResult {
         let mut row = serde_json::to_value(task)?;
         *row.pointer_mut(path).ok_or("missing field")? = value;
-        let snapshot = replace_task(&store, &id, &serde_json::from_value(row)?)?;
-        let observed = WorkflowRecord::verify_import(store.as_ref(), snapshot);
+        let faults = ReadFaults::new(store.clone());
+        faults.damage(&id, &serde_json::from_value(row)?)?;
+        let observed = WorkflowRecord::verify_import(&faults, snapshot.clone());
         assert!(
             matches!(&observed, Err(RuntimeError::InvalidHistory(message)) if message.contains(reason)),
             "{path}: {observed:?}"
@@ -132,8 +132,7 @@ fn converted_failure_keeps_publications_and_rejects_reordered_or_changed_evidenc
     let mut reports = task.frozen.as_ref().ok_or("missing start")?.reports.clone();
     reports.push(InvocationEvent::new(invocation, 5, progress)?);
     reject("/frozen/reports", json!(reports), "in order")?;
-    let restored = replace_task(&store, &id, task)?;
-    WorkflowRecord::verify_import(store.as_ref(), restored)?;
+    WorkflowRecord::verify_import(store.as_ref(), snapshot)?;
     assert_eq!(executor.entry_count(), 1);
     Ok(())
 }
@@ -170,10 +169,8 @@ fn converted_result_uses_the_declared_output_contract_for_an_observed_success() 
     );
     let result = task.result.as_mut().ok_or("missing result")?;
     assert_eq!(result.terminal.status(), TerminalStatus::Success);
-    WorkflowRecord::verify_import(
-        store.as_ref(),
-        store.workflow(&id)?.ok_or("missing snapshot")?,
-    )?;
+    let snapshot = store.workflow(&id)?.ok_or("missing snapshot")?;
+    WorkflowRecord::verify_import(store.as_ref(), snapshot.clone())?;
 
     // A changed terminal and matching result can still contradict the task outcome.
     result.terminal = InvocationTerminal::new(
@@ -191,11 +188,10 @@ fn converted_result_uses_the_declared_output_contract_for_an_observed_success() 
             terminal: result.terminal.clone(),
         },
     )?];
-    let snapshot = replace_task(&store, &id, &task)?;
-    assert!(
-        matches!(WorkflowRecord::verify_import(store.as_ref(), snapshot),
-        Err(RuntimeError::InvalidHistory(message)) if message.contains("result contradicts"))
-    );
+    let faults = ReadFaults::new(store);
+    faults.damage(&id, &task)?;
+    assert!(matches!(WorkflowRecord::verify_import(&faults, snapshot),
+        Err(RuntimeError::InvalidHistory(message)) if message.contains("result contradicts")));
     Ok(())
 }
 

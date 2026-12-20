@@ -203,7 +203,7 @@ fn cancellation_scans_at_most_200_task_rows_across_workflows_and_resumes() -> Te
 #[test]
 fn cancellation_rechecks_one_row_and_needs_the_checked_record_only_for_settlement() -> TestResult {
     let root = tempfile::tempdir()?;
-    let (runtime, executor, control, store) = runtime_and_store(
+    let ((runtime, executor, control, store), faults) = super::read_faults::fixture(
         root.path(),
         Arc::new(RevocableAuthority(AtomicBool::new(false))),
         Arc::new(ManualClock::new(1000)),
@@ -234,7 +234,7 @@ fn cancellation_rechecks_one_row_and_needs_the_checked_record_only_for_settlemen
     let mut broken = next_commit(&store, &id)?;
     broken
         .task_rows
-        .insert(unrelated.id.clone(), serde_json::json!({"id":unrelated.id}));
+        .insert(unrelated.id.clone(), super::without_state(unrelated)?);
     store.commit_workflow(broken)?;
     assert!(runtime.workflow(&id).is_err());
     for (field, replacement) in [
@@ -249,10 +249,8 @@ fn cancellation_rechecks_one_row_and_needs_the_checked_record_only_for_settlemen
     ] {
         let mut row = serde_json::to_value(original)?;
         *row.pointer_mut(field).ok_or("missing stop coordinate")? = replacement;
-        let mut commit = next_commit(&store, &id)?;
-        let generation = commit.snapshot.generation;
-        commit.task_rows.insert(task.clone(), row);
-        store.commit_workflow(commit)?;
+        let generation = store.workflow(&id)?.ok_or("missing workflow")?.generation;
+        faults.damage(&id, &serde_json::from_value(row)?)?;
         runtime.execute_cancellation(stop)?;
         assert_eq!(
             store.workflow(&id)?.ok_or("missing workflow")?.generation,
@@ -260,7 +258,7 @@ fn cancellation_rechecks_one_row_and_needs_the_checked_record_only_for_settlemen
         );
     }
 
-    super::replace_task(&store, &id, original)?;
+    faults.clear()?;
     assert!(runtime.execute_cancellation(stop).is_err());
     super::replace_task(&store, &id, unrelated)?;
     assert_eq!(
@@ -326,9 +324,10 @@ fn task_windows_do_not_decode_unselected_history_or_feed_partial_state_to_execut
 
     // Keep the storage envelope valid and damage only the runtime payload of the second task.
     let mut commit = next_commit(&store, &id)?;
-    commit
-        .task_rows
-        .insert(last.clone(), serde_json::json!({"id":last}));
+    commit.task_rows.insert(
+        last.clone(),
+        super::without_state(last_rows.tasks.get(last).ok_or("missing last task")?)?,
+    );
     store.commit_workflow(commit)?;
     for selected in [selection, after_first, TaskSelection::One(first)] {
         assert!(matches!(
@@ -516,7 +515,7 @@ fn worker_checks_selected_ownership_and_capacity_before_preparation() -> TestRes
 fn worker_distinguishes_a_required_json_null_from_a_missing_capture() -> TestResult {
     for damage in [false, true] {
         let root = tempfile::tempdir()?;
-        let (runtime, executor, control, store) = runtime_and_store(
+        let ((runtime, executor, control, _), faults) = super::read_faults::fixture(
             root.path(),
             Arc::new(RevocableAuthority(AtomicBool::new(false))),
             Arc::new(ManualClock::new(1000)),
@@ -542,7 +541,7 @@ fn worker_distinguishes_a_required_json_null_from_a_missing_capture() -> TestRes
                 Some(supplied)
             );
             assert_eq!(frozen.dispatch, dispatch);
-            super::replace_task(&store, &id, &task)?;
+            faults.damage(&id, &task)?;
             let result = runtime.execute(dispatch);
             assert!(
                 matches!(&result, Err(RuntimeError::InvalidHistory(message)) if message.contains("frozen inputs")),

@@ -7,8 +7,10 @@ these synchronous ports without scheduling tasks or interpreting model output.
 ## Accept work and recover its reply
 
 Ordinary daemon tasks use [`WorkflowStore`](src/task.rs). Runtime supplies the workflow metadata,
-the task rows it changed and the ordered supplied input bindings. Each task carries its retained definitions, frozen start, observations
-and result. A compare-and-swap commit saves the changes with capacity reservations and the exact
+the task rows it changed and the ordered supplied input bindings. A task read assembles
+its retained definitions, frozen start, observations and result. The redb writer can
+append to that history while updating live fields such as the execution clock.
+A compare-and-swap commit saves the changes with capacity reservations and the exact
 actor-scoped request receipt. The same transaction updates a compact, separately readable
 header. Discovery can page through titles and counts without decoding task history. Workers
 use the activity flags to choose records for a fresh check. Only runtime can decide whether

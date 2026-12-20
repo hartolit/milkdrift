@@ -70,9 +70,8 @@ impl LegacyCopy {
     /// the records outside the task projection and every copied file outside redb
     /// against their staged contents, including unfinished execution work.
     /// Return the original database fingerprint and verified workflow and receipt counts.
-    /// Runtime receives either inline tasks or the original addressed rows. Both
-    /// projections preserve current supplied values and hold historical planners
-    /// for individual review, including planners that have yet to publish a reply.
+    /// Old inline and addressed planners require individual review. Physical 26
+    /// already has those holds and a binding history. Keep both exactly as saved.
     /// Once the copy reopens, `verify_workflow` must check each snapshot against
     /// the task rows, inputs and receipts the current runtime will read.
     ///
@@ -117,14 +116,20 @@ impl LegacyCopy {
         let copy = Self::stage(config, &destination)?;
         // Physical 19 has acquired its two empty daemon tables. From here on,
         // only the task projection, its balance and the format keys can change.
-        let preserved =
-            crate::schema::preserved_digest(&copy.database.begin_read().map_err(error::redb)?)?;
+        let preserve_inputs = matches!(copy.format, ConversionSource::WithInputs);
+        let preserved = crate::schema::preserved_digest(
+            &copy.database.begin_read().map_err(error::redb)?,
+            preserve_inputs,
+        )?;
         let (workflows, receipts) = match copy.format {
             ConversionSource::InlineTasks => {
                 crate::task::conversion::convert(&copy.database, config, project)?
             }
             ConversionSource::AddressedTasks => {
                 crate::task::addressed::convert(&copy.database, config, project_addressed)?
+            }
+            ConversionSource::WithInputs => {
+                crate::task::addressed::convert_with_inputs(&copy.database, config)?
             }
         };
         // Close redb, retaining the original file lock. Reopen through the
@@ -133,6 +138,7 @@ impl LegacyCopy {
         let converted = super::OfflineStore::open(&destination, temporary.path())?;
         if crate::schema::preserved_digest(
             &converted.store.database.begin_read().map_err(error::redb)?,
+            preserve_inputs,
         )? != preserved
         {
             return Err(error::corruption(

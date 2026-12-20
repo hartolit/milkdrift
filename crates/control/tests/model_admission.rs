@@ -369,9 +369,15 @@ fn selecting_a_response_skips_unrelated_tasks_but_mutation_still_checks_them() -
         .ok_or("missing workflow")?;
     let neighbor = record
         .tasks
-        .keys()
-        .find(|id| *id != &source)
+        .values()
+        .find(|task| task.id != source)
         .ok_or("missing neighbor")?;
+    let mut unreadable = serde_json::to_value(neighbor)?;
+    unreadable
+        .as_object_mut()
+        .ok_or("missing task")?
+        .remove("state")
+        .ok_or("missing state")?;
     snapshot = fixture
         .store
         .workflow(&workflow)?
@@ -388,7 +394,7 @@ fn selecting_a_response_skips_unrelated_tasks_but_mutation_still_checks_them() -
     fixture.store.commit_workflow(WorkflowCommit {
         expected_generation: Some(record.generation),
         snapshot,
-        task_rows: BTreeMap::from([(neighbor.clone(), serde_json::json!({"id":neighbor}))]),
+        task_rows: BTreeMap::from([(neighbor.id.clone(), unreadable)]),
         input_bindings: Vec::new(),
         command: None,
     })?;

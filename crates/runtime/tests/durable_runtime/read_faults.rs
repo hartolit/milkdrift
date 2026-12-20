@@ -1,0 +1,153 @@
+//! Supply damaged evidence to a runtime reader without asking the production
+//! writer to change an accepted fact. All reads still cross the generation guard.
+use super::{StoredTaskRuntime, TaskRecord, TestResult, start_runtime, task_store};
+use milkdrift_authority::AuthorityEvaluator;
+use milkdrift_blueprint::{TaskId, TaskInputValue, WorkflowId};
+use milkdrift_persistence::{
+    PersistenceError, StoredTaskPage, WorkflowCommandReceipt, WorkflowCommit,
+    WorkflowCommitOutcome, WorkflowHeader, WorkflowHeaders, WorkflowPage, WorkflowReader,
+    WorkflowSnapshot, WorkflowStorageUsage, WorkflowStore,
+};
+use milkdrift_redb_store::RedbStore;
+use milkdrift_runtime::ManualClock;
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
+
+pub(super) fn fixture(
+    root: &std::path::Path,
+    authority: Arc<dyn AuthorityEvaluator>,
+    clock: Arc<ManualClock>,
+    maximum: u32,
+) -> TestResult<(StoredTaskRuntime, Arc<ReadFaults>)> {
+    let store = task_store(root, &clock)?;
+    let faults = Arc::new(ReadFaults::new(store.clone()));
+    Ok((
+        start_runtime(store, faults.clone(), authority, clock, maximum)?,
+        faults,
+    ))
+}
+
+pub(super) struct ReadFaults {
+    store: Arc<RedbStore>,
+    fault: Mutex<Option<(WorkflowId, TaskId, Value)>>,
+}
+
+impl ReadFaults {
+    pub(super) fn new(store: Arc<RedbStore>) -> Self {
+        Self {
+            store,
+            fault: Mutex::default(),
+        }
+    }
+
+    pub(super) fn damage(&self, id: &WorkflowId, task: &TaskRecord) -> TestResult {
+        *self.fault.lock().map_err(|_| "read fault poisoned")? =
+            Some((id.clone(), task.id.clone(), serde_json::to_value(task)?));
+        Ok(())
+    }
+
+    pub(super) fn clear(&self) -> TestResult {
+        *self.fault.lock().map_err(|_| "read fault poisoned")? = None;
+        Ok(())
+    }
+
+    fn inject(
+        &self,
+        id: &WorkflowId,
+        task: &TaskId,
+        value: &mut Value,
+    ) -> Result<(), PersistenceError> {
+        let fault = self
+            .fault
+            .lock()
+            .map_err(|_| PersistenceError::Corruption("read fault poisoned".into()))?;
+        if let Some((workflow, target, damaged)) = fault.as_ref()
+            && workflow == id
+            && target == task
+        {
+            value.clone_from(damaged);
+        }
+        Ok(())
+    }
+}
+
+impl WorkflowReader for ReadFaults {
+    fn workflow_inputs(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+    ) -> Result<BTreeMap<String, TaskInputValue>, PersistenceError> {
+        self.store.workflow_inputs(workflow, generation)
+    }
+
+    fn workflow_tasks(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        after: Option<&TaskId>,
+        limit: u16,
+    ) -> Result<StoredTaskPage, PersistenceError> {
+        let mut page = self
+            .store
+            .workflow_tasks(workflow, generation, after, limit)?;
+        for (task, value) in &mut page.items {
+            self.inject(workflow, task, value)?;
+        }
+        Ok(page)
+    }
+
+    fn workflow_receipt(
+        &self,
+        actor: &str,
+        key: &str,
+    ) -> Result<Option<WorkflowCommandReceipt>, PersistenceError> {
+        self.store.workflow_receipt(actor, key)
+    }
+}
+
+impl WorkflowStore for ReadFaults {
+    fn workflow_task(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        task: &TaskId,
+    ) -> Result<Option<Value>, PersistenceError> {
+        let mut row = self.store.workflow_task(workflow, generation, task)?;
+        if let Some(value) = &mut row {
+            self.inject(workflow, task, value)?;
+        }
+        Ok(row)
+    }
+
+    fn workflow_storage_usage(&self) -> Result<WorkflowStorageUsage, PersistenceError> {
+        self.store.workflow_storage_usage()
+    }
+    fn workflow_header(&self, id: &WorkflowId) -> Result<Option<WorkflowHeader>, PersistenceError> {
+        self.store.workflow_header(id)
+    }
+    fn workflow_headers(
+        &self,
+        after: Option<&str>,
+        limit: u16,
+    ) -> Result<WorkflowHeaders, PersistenceError> {
+        self.store.workflow_headers(after, limit)
+    }
+    fn workflow(
+        &self,
+        workflow: &WorkflowId,
+    ) -> Result<Option<WorkflowSnapshot>, PersistenceError> {
+        self.store.workflow(workflow)
+    }
+    fn workflows(&self, after: Option<&str>, limit: u16) -> Result<WorkflowPage, PersistenceError> {
+        self.store.workflows(after, limit)
+    }
+    fn commit_workflow(
+        &self,
+        commit: WorkflowCommit,
+    ) -> Result<WorkflowCommitOutcome, PersistenceError> {
+        self.store.commit_workflow(commit)
+    }
+}

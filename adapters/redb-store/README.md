@@ -32,10 +32,10 @@ receives a read-only view of that copy. The scan
 must reach the original workflow count in identity order while the source stays locked.
 An interrupted rehearsal has no serving owner and must start over.
 
-When the source already has individual task rows, runtime identifies the planners
-whose replies require review. Storage compares every projected task with the original.
-Only the added review flag may change a task. The workflow retains its generation and
-the updated byte account includes the flags.
+For physical 25, runtime identifies the planners whose replies require review.
+Only that added flag may change a task's content. Physical 26 already records
+the holds and ordered input changes. Its conversion checks all those rows,
+including superseded values, and preserves their original addresses.
 
 Lookup and replay verify that the receipt belongs to the requested actor and key.
 They read its workflow header in the same transaction. An earlier acceptance remains
@@ -95,6 +95,15 @@ keep their original bytes and generation. Defaults admit at most 1 GiB of retain
 reserved remaining growth, pending artifact writes and committed physical content combined. A separate
 256 MiB or 100,000 receipt allowance stops admission at whichever limit is reached first.
 `with_workflow_limits` selects explicit bounds. Missing accounting is corruption, never an empty store.
+
+[Task history](src/task/rows/history.rs) stores each definition version once.
+A start reuses its final definition and keeps its selected inputs and dispatch.
+Entry appends the new authorization decision and leaves the preparation decision
+intact. Reports have ordered addresses and a result closes the sequence. The
+checksummed live row includes the total value bytes and a digest over the task
+identity, addresses and values. A read verifies the sequence before returning a
+task. A write compares existing values and appends only the new ones. The task
+charge includes the encoded live row and each retained record value once.
 
 Each unfinished task reserves its possible output and remaining state growth. Mandatory
 stop controls reserve 8 KiB and one receipt entry each. The stable server-issued stop identity consumes

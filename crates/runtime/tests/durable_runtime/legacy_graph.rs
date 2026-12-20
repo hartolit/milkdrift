@@ -1,7 +1,7 @@
-//! Verify actual starts and future edits, then challenge the same evidence in redb.
+//! Verify actual starts and future edits, then challenge what the import reader returns.
 
 use super::{
-    InvocationAllowance, StoredTaskRuntime, TestResult, context, replace_task, request,
+    InvocationAllowance, StoredTaskRuntime, TestResult, context, read_faults::ReadFaults, request,
     runtime_and_store,
 };
 use milkdrift_blueprint::{
@@ -31,9 +31,11 @@ fn verify(store: &RedbStore, id: &WorkflowId) -> TestResult {
     Ok(())
 }
 
-fn refuses(store: &RedbStore, id: &WorkflowId, task: &TaskRecord, reason: &str) -> TestResult {
-    let snapshot = replace_task(store, id, task)?;
-    let result = WorkflowRecord::verify_import(store, snapshot);
+fn refuses(store: &Arc<RedbStore>, id: &WorkflowId, task: &TaskRecord, reason: &str) -> TestResult {
+    let snapshot = store.workflow(id)?.ok_or("workflow absent")?;
+    let faults = ReadFaults::new(store.clone());
+    faults.damage(id, task)?;
+    let result = WorkflowRecord::verify_import(&faults, snapshot);
     assert!(
         matches!(&result, Err(RuntimeError::InvalidHistory(error)) if error.contains(reason)),
         "{reason}: {result:?}"
@@ -143,8 +145,7 @@ fn returned_starts_keep_their_own_captures_selection_and_per_start_limits() -> T
         start.dispatch = serde_json::from_value(dispatch)?;
         refuses(&store, &id, &bad, reason)?;
     }
-    let saved = replace_task(&store, &id, task)?;
-    WorkflowRecord::verify_import(store.as_ref(), saved)?;
+    verify(&store, &id)?;
     let recovered = runtime.tick(2)?;
     assert_eq!(recovered.len(), 2);
     assert!(recovered.contains(first) && recovered.contains(other));
@@ -354,11 +355,6 @@ fn adopted_success_preserves_the_original_stopped_outcome_and_required_edges() -
         .clone();
     bad.adopted_correction = Some(consumer.id.clone());
     refuses(&store, &id, &bad, "explicitly linked correction")?;
-    replace_task(
-        &store,
-        &id,
-        after.tasks.get(&original.id).ok_or("producer absent")?,
-    )?;
 
     let mut bad = consumer.clone();
     let Some(TaskInputBinding::TaskOutput { optional, .. }) =

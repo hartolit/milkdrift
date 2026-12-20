@@ -15,7 +15,7 @@ use std::{path::Path, sync::Arc};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-struct Interrupt(FaultPoint);
+pub(super) struct Interrupt(pub(super) FaultPoint);
 
 impl FaultInjector for Interrupt {
     fn check(&self, point: FaultPoint) -> Result<(), PersistenceError> {
@@ -112,6 +112,7 @@ fn seed(root: &Path, count: u8, tasks: BTreeMap<TaskId, Value>) -> TestResult {
     let db = Database::open(root.join(crate::store::DATABASE_FILENAME))?;
     let write = db.begin_write()?;
     assert!(write.delete_table(TASK_INPUTS)?);
+    assert!(write.delete_table(crate::schema::TASK_FACTS)?);
     for key in [SCHEMA_VERSION_KEY, INTERNAL_DOCUMENT_FORMAT_VERSION_KEY] {
         write.open_table(METADATA)?.insert(key, 25)?;
     }

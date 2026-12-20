@@ -12,9 +12,9 @@ version and redb format below.
 | Invocation request | 3 | Exact owning reader; incompatible input refused. |
 | Model document / endpoint profile | 1 / 2 | Exact owning reader; incompatible input refused. |
 | Authority grant / authorization decision | 5 / 3 | Exact owning reader; incompatible input refused. |
-| Administrative integrity cursor | 6 | Includes the supplied input scan. A position can now occupy 1,062 bytes to accommodate the longest stored receipt key. Restart older cursor versions from the beginning. |
+| Administrative integrity cursor | 7 | Checks that each immutable task record has an owner. A position can occupy 1,062 bytes to accommodate the longest stored receipt key. Restart older scans from the beginning. |
 | Peer hot record / compact tombstone | 5 / 3 | Exact owning reader; incompatible input refused. |
-| Redb internal document format / physical schema | 26 / 26 | Fresh development stores only. Older generations require their matching owner. |
+| Redb internal document format / physical schema | 27 / 27 | Task definitions, starts, authorization decisions, reports and results have separate addresses. Older generations require their matching owner. |
 | Runtime task workflow document | 6 | Tasks and supplied values live in separate rows. Only offline conversion reads versions 3, 4 and 5. |
 | Local-process profile / host materialization | 2 / 1 | Exact owning reader; incompatible input refused. |
 | Daemon configuration | 14 | Existing version-14 files remain valid; optional `name` seeds absent metadata and defaults to `Milkdrift`. |
@@ -24,8 +24,8 @@ version and redb format below.
 | Peer protocol and catalog messages | 1.6 | Exact owning reader; incompatible input refused. |
 
 The daemon refuses earlier formats, including project branch stores. The offline staging
-reader accepts physical 19 or 20 with internal format 22 and physical 25 with internal
-format 25. It locks the stopped source,
+reader accepts physical 19 or 20 with internal format 22, physical 25 with internal
+format 25 and physical 26 with internal format 26. It locks the stopped source,
 copies a bounded inventory to a new private destination and checks file digests. Only on
 the guarded copy of physical 19 does one transaction add both daemon metadata tables and
 advance the marker to 20. Interruption on either side of that transaction leaves the
@@ -33,10 +33,15 @@ source intact. The copy still requires conversion and verification before it can
 Staging does not activate a new owner. The [offline task check](../operations/daemon.md)
 understands task documents 3 and 4 and verifies their different step reservations.
 For physical 25 it checks task document 5 against the task rows and original activity.
-It preserves the rows except for marking planners for individual review. The projected
+It preserves the task content except for marking planners for individual review. The projected
 header excludes automatic assessment of these replies. All three readers take the
 current supplied map as an observation at cutover.
 They cannot recover earlier replacements or their acceptance times.
+Physical 26 already has task document 6, input history and planner review flags. The check
+preserves these, including superseded values, and compares input rows, headers and
+invocation proofs byte for byte. It separates the evidence in each task without changing
+the task's last update generation. A start that already entered can lack a separate
+preparation decision. The check retains the entry decision without inventing the earlier one.
 The check writes current rows and markers on a disposable copy under an execution guard.
 It compares the reopened copy against the staged generation for all shared tables
 except the converted workflows, their single global balance and the two format keys.

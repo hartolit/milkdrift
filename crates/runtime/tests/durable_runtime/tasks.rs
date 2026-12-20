@@ -29,6 +29,9 @@ use super::{TestResult, claim};
 #[path = "task_reads.rs"]
 mod task_reads;
 
+#[path = "read_faults.rs"]
+mod read_faults;
+
 #[path = "legacy_graph.rs"]
 mod legacy_graph;
 
@@ -73,6 +76,16 @@ fn replace_task(
         .insert(task.id.clone(), serde_json::to_value(task)?);
     store.commit_workflow(commit)?;
     Ok(store.workflow(id)?.ok_or("workflow absent")?)
+}
+
+fn without_state(task: &TaskRecord) -> TestResult<serde_json::Value> {
+    let mut value = serde_json::to_value(task)?;
+    value
+        .as_object_mut()
+        .ok_or("missing task")?
+        .remove("state")
+        .ok_or("missing state")?;
+    Ok(value)
 }
 
 fn request() -> TestResult<WorkflowCreate> {
@@ -155,6 +168,23 @@ fn runtime_and_store(
     clock: Arc<ManualClock>,
     maximum: u32,
 ) -> TestResult<StoredTaskRuntime> {
+    let store = task_store(root, &clock)?;
+    start_runtime(store.clone(), store, authority, clock, maximum)
+}
+
+fn task_store(root: &std::path::Path, clock: &Arc<ManualClock>) -> TestResult<Arc<RedbStore>> {
+    Ok(Arc::new(RedbStore::open_with_config(
+        RedbStoreConfig::new(root).with_clock(Arc::new(TaskStoreClock(clock.clone()))),
+    )?))
+}
+
+fn start_runtime(
+    store: Arc<RedbStore>,
+    reader: Arc<dyn WorkflowStore>,
+    authority: Arc<dyn AuthorityEvaluator>,
+    clock: Arc<ManualClock>,
+    maximum: u32,
+) -> TestResult<StoredTaskRuntime> {
     let mut fixture: serde_json::Value = serde_json::from_slice(include_bytes!(
         "../../../capability/tests/fixtures/descriptor-v1.json"
     ))?;
@@ -165,12 +195,9 @@ fn runtime_and_store(
         .insert("category".into(), serde_json::json!({"type":"process"}));
     let descriptor = CapabilityDescriptorDocument::from_json(&serde_json::to_vec(&fixture)?)?;
     let executor = Arc::new(DeterministicExecutor::new(descriptor.body().clone()));
-    let store = Arc::new(RedbStore::open_with_config(
-        RedbStoreConfig::new(root).with_clock(Arc::new(TaskStoreClock(clock.clone()))),
-    )?);
     let runtime = Arc::new(
         TaskRuntime::new(
-            store.clone(),
+            reader,
             executor.clone(),
             authority.clone(),
             clock.clone(),

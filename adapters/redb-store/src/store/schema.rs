@@ -74,6 +74,7 @@ fn check_headers(read: &redb::ReadTransaction) -> Result<(), PersistenceError> {
 pub(crate) enum ConversionSource {
     InlineTasks,
     AddressedTasks,
+    WithInputs,
 }
 
 /// Only a private offline copy enters this reader. Physical 19 first gains the
@@ -102,9 +103,16 @@ pub(crate) fn prepare_conversion(
             check_headers(&read)?;
             ConversionSource::AddressedTasks
         }
+        26 => {
+            require_format(&read, 26, 26)?;
+            crate::schema::validate_input_tables(&read)?;
+            crate::task::validate_input_count(&read)?;
+            check_headers(&read)?;
+            ConversionSource::WithInputs
+        }
         _ => {
             return Err(PersistenceError::InvalidDocument(
-                "offline conversion requires physical 19, 20 or 25".into(),
+                "offline conversion requires physical 19, 20, 25 or 26".into(),
             ));
         }
     };

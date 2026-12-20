@@ -148,6 +148,7 @@ mod tests {
         assert!(write.delete_table(schema::TASK_PROOFS)?);
         assert!(write.delete_table(schema::TASK_ROWS)?);
         assert!(write.delete_table(schema::TASK_INPUTS)?);
+        assert!(write.delete_table(schema::TASK_FACTS)?);
         write
             .open_table(schema::METADATA)?
             .insert(schema::SCHEMA_VERSION_KEY, 20)?;

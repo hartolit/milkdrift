@@ -3,13 +3,16 @@
 use super::{MAX_WORKFLOW_PAGE_BYTES, WorkflowSnapshot, add, bounds, headers, replace};
 use crate::{
     error, json,
-    schema::{TASK_HEADERS, TASK_ROWS},
+    schema::{TASK_FACTS, TASK_HEADERS, TASK_ROWS},
 };
 use milkdrift_blueprint::{TaskId, WorkflowId};
 use milkdrift_persistence::{MAX_WORKFLOW_DOCUMENT_BYTES, PersistenceError, StoredTaskPage};
 use redb::ReadableTable;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+mod facts;
+mod history;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -18,10 +21,77 @@ struct Row {
     task: TaskId,
     generation: u64,
     document: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    facts: Option<history::Inventory>,
+}
+
+impl Row {
+    fn charge(&self, encoded: usize) -> Result<u64, PersistenceError> {
+        add(
+            encoded as u64,
+            self.facts.as_ref().map_or(0, |item| item.bytes),
+        )
+    }
+
+    fn restore(
+        &mut self,
+        read: &redb::ReadTransaction,
+        legacy: bool,
+    ) -> Result<(), PersistenceError> {
+        if legacy {
+            if self.facts.is_some() {
+                return Err(error::corruption(
+                    "unexpected task facts in an older format",
+                ));
+            }
+            return Ok(());
+        }
+        history::restore(&read.open_table(TASK_FACTS).map_err(error::redb)?, self)
+    }
 }
 
 fn prefix(workflow: &WorkflowId) -> String {
     format!("{}:{workflow}", workflow.as_str().len())
+}
+
+// The workflow scan verifies every owned sequence, including its digest.
+// The reverse scan catches rows outside all those addressed ranges.
+pub(crate) fn validate_fact_owner(
+    read: &redb::ReadTransaction,
+    key: &str,
+) -> Result<(), PersistenceError> {
+    fn identity(value: &str) -> Option<(&str, &str)> {
+        let (size, rest) = value.split_once(':')?;
+        let count = size.parse::<usize>().ok()?;
+        if count.to_string() != size {
+            return None;
+        }
+        rest.split_at_checked(count)
+    }
+
+    let invalid = || error::corruption("task fact has no matching live task");
+    let (workflow, rest) = identity(key).ok_or_else(invalid)?;
+    let (task, _) = identity(rest).ok_or_else(invalid)?;
+    let workflow = WorkflowId::new(workflow).map_err(|_| invalid())?;
+    let headers = read.open_table(TASK_HEADERS).map_err(error::redb)?;
+    let header = headers
+        .get(workflow.as_str())
+        .map_err(error::redb)?
+        .ok_or_else(invalid)?;
+    let generation = headers::decode(workflow.as_str(), header.value())?.generation;
+    let rows = read.open_table(TASK_ROWS).map_err(error::redb)?;
+    let address = format!("{}{task}", prefix(&workflow));
+    let owner = rows
+        .get(address.as_str())
+        .map_err(error::redb)?
+        .ok_or_else(invalid)?;
+    if row(owner.value(), &workflow, generation, task)?
+        .facts
+        .is_none()
+    {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 fn row(
@@ -56,7 +126,11 @@ pub(super) fn get(
     table
         .get(key.as_str())
         .map_err(error::redb)?
-        .map(|value| row(value.value(), workflow, generation, task.as_str()).map(|r| r.document))
+        .map(|value| {
+            let mut saved = row(value.value(), workflow, generation, task.as_str())?;
+            saved.restore(read, false)?;
+            Ok(saved.document)
+        })
         .transpose()
 }
 
@@ -90,6 +164,27 @@ pub(super) fn page(
     after: Option<&TaskId>,
     limit: u16,
 ) -> Result<StoredTaskPage, PersistenceError> {
+    read_page(read, workflow, generation, after, limit, false)
+}
+
+pub(super) fn legacy_page(
+    read: &redb::ReadTransaction,
+    workflow: &WorkflowId,
+    generation: u64,
+    after: Option<&TaskId>,
+    limit: u16,
+) -> Result<StoredTaskPage, PersistenceError> {
+    read_page(read, workflow, generation, after, limit, true)
+}
+
+fn read_page(
+    read: &redb::ReadTransaction,
+    workflow: &WorkflowId,
+    generation: u64,
+    after: Option<&TaskId>,
+    limit: u16,
+    legacy: bool,
+) -> Result<StoredTaskPage, PersistenceError> {
     if !(1..=200).contains(&limit) {
         return Err(bounds("task page must contain 1..=200 records"));
     }
@@ -113,8 +208,28 @@ pub(super) fn page(
             next = items.last().map(|(id, _)| id.clone());
             break;
         }
-        remaining = remaining.saturating_sub(bytes.value().len());
-        let saved = row(bytes.value(), workflow, generation, id)?;
+        let mut saved = row(bytes.value(), workflow, generation, id)?;
+        // A frozen definition appears twice in the projection. Bound the second
+        // copy, restored field names and separators for up to 389 records before
+        // reading them. The first task can exceed the normal page target.
+        let size = match &saved.facts {
+            None => bytes.value().len(),
+            Some(facts) => bytes
+                .value()
+                .len()
+                .saturating_add(
+                    usize::try_from(facts.bytes)
+                        .unwrap_or(usize::MAX)
+                        .saturating_mul(2),
+                )
+                .saturating_add(1024),
+        };
+        if !items.is_empty() && size > remaining {
+            next = items.last().map(|(id, _)| id.clone());
+            break;
+        }
+        saved.restore(read, legacy)?;
+        remaining = remaining.saturating_sub(size);
         items.push((saved.task, saved.document));
     }
     Ok(StoredTaskPage { items, next })
@@ -126,7 +241,52 @@ pub(super) fn apply(
     snapshot: &mut WorkflowSnapshot,
     changes: BTreeMap<TaskId, serde_json::Value>,
 ) -> Result<(), PersistenceError> {
+    write_rows(write, old, snapshot, changes, WriteKind::Online)
+}
+
+pub(super) fn convert(
+    write: &redb::WriteTransaction,
+    old: &WorkflowSnapshot,
+    snapshot: &mut WorkflowSnapshot,
+    changes: BTreeMap<TaskId, serde_json::Value>,
+) -> Result<(), PersistenceError> {
+    if u32::try_from(changes.len()).ok() != Some(old.activity.task_count) {
+        return Err(error::corruption("incomplete task projection"));
+    }
+    write_rows(write, Some(old), snapshot, changes, WriteKind::Convert)
+}
+
+#[cfg(test)]
+pub(super) fn seed_legacy(
+    write: &redb::WriteTransaction,
+    snapshot: &mut WorkflowSnapshot,
+    changes: BTreeMap<TaskId, serde_json::Value>,
+) -> Result<(), PersistenceError> {
+    write_rows(write, None, snapshot, changes, WriteKind::LegacyFixture)
+}
+
+enum WriteKind {
+    Online,
+    Convert,
+    #[cfg(test)]
+    LegacyFixture,
+}
+
+fn write_rows(
+    write: &redb::WriteTransaction,
+    old: Option<&WorkflowSnapshot>,
+    snapshot: &mut WorkflowSnapshot,
+    changes: BTreeMap<TaskId, serde_json::Value>,
+    kind: WriteKind,
+) -> Result<(), PersistenceError> {
     let mut table = write.open_table(TASK_ROWS).map_err(error::redb)?;
+    let mut history = match kind {
+        WriteKind::Online | WriteKind::Convert => {
+            Some(write.open_table(TASK_FACTS).map_err(error::redb)?)
+        }
+        #[cfg(test)]
+        WriteKind::LegacyFixture => None,
+    };
     let mut bytes = old.map_or(0, |row| row.task_bytes);
     let mut count = old.map_or(0, |row| row.activity.task_count);
     let prefix = prefix(&snapshot.workflow);
@@ -136,17 +296,40 @@ pub(super) fn apply(
         }
         let key = format!("{prefix}{task}");
         let prior = table.get(key.as_str()).map_err(error::redb)?;
-        let old_len = if let Some(value) = &prior {
-            let previous = row(
-                value.value(),
-                &snapshot.workflow,
-                old.map_or(0, |row| row.generation),
-                task.as_str(),
-            )?;
-            if previous.document == document {
+        let mut next = Row {
+            workflow: snapshot.workflow.clone(),
+            task,
+            generation: snapshot.generation,
+            document,
+            facts: None,
+        };
+        let previous = prior
+            .as_ref()
+            .map(|value| {
+                row(
+                    value.value(),
+                    &snapshot.workflow,
+                    old.map_or(0, |row| row.generation),
+                    next.task.as_str(),
+                )
+            })
+            .transpose()?;
+        if matches!(kind, WriteKind::Convert) {
+            let saved = previous
+                .as_ref()
+                .ok_or_else(|| error::corruption("old task row disappeared"))?;
+            if saved.document == next.document {
+                next.generation = saved.generation;
+            }
+        }
+        if let Some(history) = &mut history {
+            history::append(history, previous.as_ref(), &mut next)?;
+        }
+        let old_len = if let (Some(value), Some(previous)) = (&prior, previous) {
+            if previous.document == next.document && previous.facts == next.facts {
                 continue;
             }
-            value.value().len() as u64
+            previous.charge(value.value().len())?
         } else {
             count = count
                 .checked_add(1)
@@ -154,16 +337,8 @@ pub(super) fn apply(
             0
         };
         drop(prior);
-        let value = json::encode(
-            &Row {
-                workflow: snapshot.workflow.clone(),
-                task,
-                generation: snapshot.generation,
-                document,
-            },
-            "workflow task row",
-        )?;
-        bytes = replace(bytes, old_len, value.len() as u64)?;
+        let value = json::encode(&next, "workflow task row")?;
+        bytes = replace(bytes, old_len, next.charge(value.len())?)?;
         table
             .insert(key.as_str(), value.as_slice())
             .map_err(error::redb)?;
@@ -185,6 +360,21 @@ pub(super) fn check(
     read: &redb::ReadTransaction,
     snapshot: &WorkflowSnapshot,
 ) -> Result<(), PersistenceError> {
+    check_inventory(read, snapshot, false)
+}
+
+pub(super) fn check_legacy(
+    read: &redb::ReadTransaction,
+    snapshot: &WorkflowSnapshot,
+) -> Result<(), PersistenceError> {
+    check_inventory(read, snapshot, true)
+}
+
+fn check_inventory(
+    read: &redb::ReadTransaction,
+    snapshot: &WorkflowSnapshot,
+    legacy: bool,
+) -> Result<(), PersistenceError> {
     let table = read.open_table(TASK_ROWS).map_err(error::redb)?;
     let prefix = prefix(&snapshot.workflow);
     let mut count = 0;
@@ -195,11 +385,12 @@ pub(super) fn check(
             break;
         };
         count = add(count, 1)?;
-        total = add(total, bytes.value().len() as u64)?;
+        let mut saved = row(bytes.value(), &snapshot.workflow, snapshot.generation, id)?;
+        total = add(total, saved.charge(bytes.value().len())?)?;
         if count > u64::from(snapshot.activity.task_count) || total > snapshot.task_bytes {
             return Err(error::corruption("unexpected task row"));
         }
-        row(bytes.value(), &snapshot.workflow, snapshot.generation, id)?;
+        saved.restore(read, legacy)?;
     }
     if count != u64::from(snapshot.activity.task_count) || total != snapshot.task_bytes {
         return Err(error::corruption("workflow task row inventory mismatch"));
