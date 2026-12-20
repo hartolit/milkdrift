@@ -13,6 +13,8 @@ must survive restart. The demanding case is an investigation of delayed updates 
 A review challenges daemon blame, the person changes direction to browser refresh, a measurement
 remains outstanding and the daemon restarts. The integrated scenario is in [10](10-acceptance.md).
 
+For a fresh chat with delegated work, use the [orchestrator instructions](orchestrator.md).
+
 ## Dependency order
 
 Use the numbered prompts in order. Each depends on the preceding checkpoint and includes its
