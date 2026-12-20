@@ -212,7 +212,7 @@ pub(super) fn configure(
     let limited_token = canvas_cases
         .then(|| restricted_actor(&mut validated, &credentials, name))
         .transpose()?;
-    let renewer_token = (canvas_cases || matches!(mode, Mode::Baseline))
+    let renewer_token = (canvas_cases || matches!(mode, Mode::Baseline { .. }))
         .then(|| renewal_actor(&mut validated, &credentials, name))
         .transpose()?;
     // B stays empty for the browser's first-use discovery checks.
@@ -520,7 +520,8 @@ mod tests {
                 false,
             ),
             (Mode::Serve { canvas_cases: true }, 3, true),
-            (Mode::Baseline, 2, true),
+            (Mode::Baseline { active: false }, 2, true),
+            (Mode::Baseline { active: true }, 2, true),
         ] {
             let root = tempfile::tempdir()?;
             let mut model = super::super::model::Model::start(root.path())?;

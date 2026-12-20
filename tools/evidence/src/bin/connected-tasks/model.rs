@@ -156,7 +156,7 @@ impl Model {
 
 // Two controlled replies for the return-visit exercise. Only the exact redacted example
 // and its published answer select these replies. No production workflow reads these markers.
-fn delay_review(messages: &[Value]) -> Option<String> {
+pub(super) fn delay_review(messages: &[Value]) -> Option<String> {
     let content = messages
         .iter()
         .filter(|message| message.get("role").and_then(Value::as_str) == Some("user"))

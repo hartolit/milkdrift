@@ -44,6 +44,23 @@ receipts, amount spent and pause. Recovery time includes
 the session readiness poll. Workflow document sizes exclude the separate task rows. Both sizes
 are logical bytes and do not measure disk traffic.
 
+For a run with actual starts, use the same command with `baseline --active`
+and a fresh root. The controlled model receives the preceding published
+answer. A separate pair of concurrent processes supplies a repair and a
+neighboring result. The driver checks rejection of a failed correction,
+adoption of the successful correction and the reader's frozen input.
+One consumer stays pinned through each set of withdrawals and a restart.
+After resume, that task waits for an input while the client stays idle.
+
+The private `active.json` includes the raw observations. For tasks ready
+at admission, the difference between the creation and start timestamps
+measures scheduling delay. Input waits are separate. The time from local
+submission to first observation includes transport and polling. The driver
+checks that the idle generation stays fixed. That observation alone cannot
+count daemon wakeups. The stopped-store inventory verifies the sum of
+execution clocks, including overlap and failed attempts, outside the
+timed interval.
+
 For the delay example, the controlled model returns scripted replies keyed to the redacted
 report and the first answer. These exercise submission and reuse of the answer. They provide
 no measurement of a delay or evidence of model reasoning.

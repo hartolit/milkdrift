@@ -1,5 +1,6 @@
-//! Task storage growth exercise. Run against a fresh store, one paused task and no other work.
+//! Task storage growth exercise on a fresh isolated store.
 //! Timing includes client encoding, loopback HTTP, daemon work and response decoding.
+mod active;
 mod renewal;
 
 use super::{Daemon, check::client, ready, start};
@@ -75,7 +76,13 @@ pub(super) async fn run(
     root: &Path,
     binary: &Path,
     instances: &mut [Daemon],
+    active: bool,
 ) -> EvidenceResult<Value> {
+    if active {
+        // The correction scenario retains several task responses across awaits.
+        // Keep its state off the fixture thread's stack in Windows debug builds.
+        return Box::pin(active::run(root, binary, instances)).await;
+    }
     let instance = instances.first_mut().ok_or("missing fixture daemon")?;
     let api = client(instance)?;
     let mut limits = api.task_session().await?.limits;

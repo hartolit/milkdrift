@@ -61,8 +61,11 @@ enum Action {
         #[arg(long)]
         cli: PathBuf,
     },
-    /// Measure fixed live work on the snapshot store until its default capacity refuses a batch.
+    /// Measure the cost of continuing one workflow across independent renewals.
     Baseline {
+        /// Run controlled starts and results at each checkpoint.
+        #[arg(long)]
+        active: bool,
         #[arg(long)]
         root: PathBuf,
         #[arg(long)]
@@ -107,9 +110,11 @@ async fn main() -> EvidenceResult {
         Action::Check { root, daemon, cli } => {
             run_fixture(&root, &daemon, 300, Mode::Check(&cli)).await
         }
-        Action::Baseline { root, daemon } => {
-            run_fixture(&root, &daemon, 1200, Mode::Baseline).await
-        }
+        Action::Baseline {
+            root,
+            daemon,
+            active,
+        } => run_fixture(&root, &daemon, 1200, Mode::Baseline { active }).await,
         Action::CargoReport { file, delay_ms } => report::run(&file, delay_ms),
         Action::Control { root, operation } => {
             let operation = match operation {
@@ -176,7 +181,7 @@ async fn ready(daemon: &mut Daemon) -> EvidenceResult {
 enum Mode<'a> {
     Serve { canvas_cases: bool },
     Check(&'a Path),
-    Baseline,
+    Baseline { active: bool },
 }
 
 impl Mode<'_> {
@@ -336,10 +341,10 @@ async fn run_fixture(
             root.join("browser.json").display()
         );
     }
-    let outcome = if matches!(mode, Mode::Baseline) {
+    let outcome = if let Mode::Baseline { active } = mode {
         match tokio::time::timeout(
             Duration::from_secs(lifetime_secs),
-            growth::run(&root, &daemon, &mut instances),
+            Box::pin(growth::run(&root, &daemon, &mut instances, active)),
         )
         .await
         {
@@ -384,16 +389,16 @@ async fn run_fixture(
             .into());
         }
     };
-    if !matches!(mode, Mode::Serve { .. }) {
-        write_private(
-            &root.join(if matches!(mode, Mode::Check(_)) {
-                "check.json"
-            } else {
-                "baseline.json"
-            }),
-            &serde_json::to_vec_pretty(&report)?,
-        )?;
-    }
+    let report_name = match mode {
+        Mode::Check(_) => "check.json",
+        Mode::Baseline { active: true } => "active.json",
+        Mode::Baseline { active: false } => "baseline.json",
+        Mode::Serve { .. } => return Ok(()),
+    };
+    write_private(
+        &root.join(report_name),
+        &serde_json::to_vec_pretty(&report)?,
+    )?;
     Ok(())
 }
 
