@@ -2,32 +2,71 @@ use super::*;
 use crate::RedbStore;
 use redb::{StorageBackend, backends::FileBackend};
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+const SAVED_FILES: [&str; 3] = [
+    "execution/attempt/partial.log",
+    "artifacts/.tmp/upload.part",
+    "artifacts/ab/content",
+];
+
+fn seed_generation(root: &Path) -> TestResult<FileBackend> {
+    drop(RedbStore::open(root)?);
+    fs::create_dir_all(root.join("execution/attempt/empty"))?;
+    fs::create_dir(root.join("artifacts/ab"))?;
+    for path in SAVED_FILES {
+        fs::write(root.join(path), b"saved")?;
+    }
+    let database = paths::read_file(&root.join(DATABASE_FILENAME))?;
+    Ok(FileBackend::new(database)?)
+}
+
+#[test]
+fn conversion_refuses_hard_links_in_the_source_and_verified_copy() -> TestResult {
+    let parent = paths::private_test_directory()?;
+    let root = parent.path().join("source");
+    let source = seed_generation(&root)?;
+    let bytes = source.len()?;
+    let copy = parent.path().join("copy");
+    let stage = || copy_generation(&root, &source, bytes, &copy, CONVERSION_GUARD);
+
+    // An alias outside both roots leaves every inventory path and digest unchanged.
+    let alias = parent.path().join("alias");
+    for path in SAVED_FILES {
+        fs::hard_link(root.join(path), &alias)?;
+        assert!(stage().is_err(), "copied hard-linked source {path}");
+        assert!(!copy.try_exists()?, "created a destination for {path}");
+        fs::remove_file(&alias)?;
+        assert_eq!(fs::read(root.join(path))?, b"saved");
+    }
+
+    let (directories, files) = stage()?;
+    let verify = || verify_conversion_files(&copy, &directories, &files);
+    verify()?;
+    for path in SAVED_FILES
+        .into_iter()
+        .chain([DATABASE_FILENAME, INSPECTION_MARKER])
+    {
+        fs::hard_link(copy.join(path), &alias)?;
+        assert!(verify().is_err(), "verified hard-linked copy {path}");
+        fs::remove_file(&alias)?;
+        verify()?;
+    }
+    Ok(())
+}
 
 #[test]
 fn conversion_rechecks_execution_files_artifacts_and_empty_directories() -> TestResult {
     let parent = paths::private_test_directory()?;
     let root = parent.path().join("source");
-    drop(RedbStore::open(&root)?);
-    fs::create_dir_all(root.join("execution/attempt/empty"))?;
-    fs::create_dir(root.join("artifacts/ab"))?;
-    let relative_paths = [
-        "execution/attempt/partial.log",
-        "artifacts/.tmp/upload.part",
-        "artifacts/ab/content",
-    ];
-    for path in relative_paths {
-        fs::write(root.join(path), b"saved")?;
-    }
-
-    let source = FileBackend::new(paths::read_file(&root.join(DATABASE_FILENAME))?)?;
+    let source = seed_generation(&root)?;
     let copy = parent.path().join("copy");
     let (directories, files) =
         copy_generation(&root, &source, source.len()?, &copy, CONVERSION_GUARD)?;
     let _locked = FileBackend::new(paths::read_file(&copy.join(DATABASE_FILENAME))?)?;
     let verify = || verify_conversion_files(&copy, &directories, &files);
     verify()?;
-    for path in relative_paths {
+    for path in SAVED_FILES {
         let target = copy.join(path);
         fs::write(&target, b"other")?;
         assert!(verify().is_err(), "accepted same-size change to {path}");

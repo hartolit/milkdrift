@@ -30,9 +30,9 @@ impl RedbStore {
     /// Opens or creates a durable local store from explicit bounds and hooks.
     ///
     /// Validates the owned paths and exact schema, checks startup time against the
-    /// watermark, and restores the configured security audit retention bound. The exact
-    /// prompt-03 task format gains empty daemon metadata tables atomically; its existing
-    /// rows remain unchanged. Other older/future schemas and unsafe paths fail.
+    /// watermark, and restores the configured security audit retention bound. An existing
+    /// database must have one hard link. A second name could bypass the root's inspection
+    /// guard. Historical formats require the separate offline conversion reader.
     /// It may initialize storage or trim audit records before returning, so an error does
     /// not imply an untouched directory. Reopening uses those same durable records.
     ///

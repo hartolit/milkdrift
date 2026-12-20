@@ -113,6 +113,14 @@ integrity checks and manifest-backed backup read the current storage owner. They
 work or reconstruct removed graph projections. Use `storage-admin --help` for exact subcommands;
 record families include workflows, receipts, peers, peer tombstones, artifacts and managed state.
 
+Keep the data directory under one owner's control. An existing database with
+more than one hard link prevents startup and inspection. Another name for the
+same file could put it outside the inspection guard. An alias of an artifact,
+unfinished upload or execution file also prevents copying the generation.
+Leave the source stopped and establish who owns each name before attempting
+recovery. Backup tools that share files through hard links cannot provide
+an independent generation.
+
 For `records` and `scan`, pass the entire returned `next` string as `--after` until
 `next` is null. Keep the same stopped source, record family and artifact hashing
 choice. A receipt position includes the actor and command key. A truncated position

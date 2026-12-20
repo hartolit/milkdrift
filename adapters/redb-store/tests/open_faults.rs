@@ -27,6 +27,50 @@ fn assert_corruption<T: std::fmt::Debug>(result: Result<T, PersistenceError>) {
 }
 
 #[test]
+fn a_guarded_database_cannot_acquire_a_writer_through_a_hard_link()
+-> Result<(), Box<dyn std::error::Error>> {
+    use milkdrift_redb_store::offline::{BackupProducer, OfflineStore};
+    use std::fs;
+
+    let parent = milkdrift_redb_store::testing::private_offline_directory()?;
+    let source = parent.path().join("source");
+    let backup = parent.path().join("backup");
+    let other = parent.path().join("other");
+    drop(RedbStore::open(&source)?);
+    let manifest = OfflineStore::open(&source, parent.path())?.backup(
+        &backup,
+        parent.path(),
+        BackupProducer {
+            version: env!("CARGO_PKG_VERSION").into(),
+            binary_digest: blake3::hash(b"open fault fixture").to_hex().to_string(),
+            source_revision: "test".into(),
+        },
+    )?;
+    let protected = backup.join(DATABASE_FILENAME);
+    let before = fs::read(&protected)?;
+    let modified = fs::metadata(&protected)?.modified()?;
+    fs::create_dir(&other)?;
+    let alias = other.join(DATABASE_FILENAME);
+    fs::hard_link(&protected, &alias)?;
+    // The guard is in the backup directory. Both names still denote the
+    // same physical database, so neither can be an independent owner.
+    assert_corruption(RedbStore::open(&other));
+    assert!(OfflineStore::open(&backup, parent.path()).is_err());
+    assert_eq!(fs::metadata(&protected)?.modified()?, modified);
+    assert!(fs::read(&protected)? == before);
+
+    fs::remove_file(alias)?;
+    let verified = OfflineStore::verify_backup(&backup, parent.path())?;
+    assert_eq!(
+        verified.source_database_digest,
+        manifest.source_database_digest
+    );
+    assert_corruption(RedbStore::open(&backup));
+    drop(RedbStore::open(&source)?);
+    Ok(())
+}
+
+#[test]
 fn schema_initialization_faults_reopen_as_empty_or_fully_initialized()
 -> Result<(), Box<dyn std::error::Error>> {
     for point in [

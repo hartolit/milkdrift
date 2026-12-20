@@ -8,6 +8,12 @@ Online open checks [current format markers](../../docs/reference/versions.md) on
 copy before redb housekeeping can change an existing database. Use a fresh private directory
 for development. Keep earlier generations with their matching executable.
 
+An existing database must have exactly one hard link. Otherwise the same
+database could open under a second root without its inspection marker.
+The store also checks this on opened artifacts, including uploads resumed
+from a temporary file. Offline copy and verification make the same check
+for execution files. Keep the data root private while these operations run.
+
 `offline::LegacyCopy::stage` locks the stopped source and copies it to a new directory
 under a private parent. Only that guarded copy may acquire the two daemon metadata tables.
 The source stays locked for the lifetime of the handle. Unexpected tables, partial adoption,

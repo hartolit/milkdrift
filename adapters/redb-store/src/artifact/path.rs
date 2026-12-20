@@ -454,7 +454,7 @@ pub(crate) fn open_regular_no_follow(
             error::io(cause.into())
         }
     })?;
-    verify_opened_regular_identity(path, &file)?;
+    crate::store::filesystem::verify_opened_identity(path, &file, false)?;
     Ok(file)
 }
 
@@ -463,40 +463,17 @@ pub(crate) fn open_regular_no_follow(
     path: &Path,
     writable: bool,
 ) -> Result<File, PersistenceError> {
-    let file = OpenOptions::new()
-        .read(true)
-        .write(writable)
-        .open(path)
-        .map_err(error::io)?;
-    verify_opened_regular_identity(path, &file)?;
+    let mut options = OpenOptions::new();
+    options.read(true).write(writable);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path).map_err(error::io)?;
+    crate::store::filesystem::verify_opened_identity(path, &file, false)?;
     Ok(file)
-}
-
-pub(crate) fn verify_opened_regular_identity(
-    path: &Path,
-    file: &File,
-) -> Result<(), PersistenceError> {
-    let opened = file.metadata().map_err(error::io)?;
-    let path_metadata = fs::symlink_metadata(path).map_err(error::io)?;
-    if !opened.is_file()
-        || !path_metadata.file_type().is_file()
-        || path_metadata.file_type().is_symlink()
-    {
-        return Err(error::corruption(
-            "artifact path changed type or became a symlink while opening",
-        ));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-
-        if opened.dev() != path_metadata.dev() || opened.ino() != path_metadata.ino() {
-            return Err(error::corruption(
-                "artifact path identity changed while opening",
-            ));
-        }
-    }
-    Ok(())
 }
 
 pub(crate) fn ensure_regular(path: &Path) -> Result<(), PersistenceError> {
@@ -522,8 +499,10 @@ pub(crate) fn publication_length_or_published(
     maximum: u64,
 ) -> Result<u64, PersistenceError> {
     if temp.exists() {
-        ensure_regular(temp)?;
-        let size = fs::metadata(temp).map_err(error::io)?.len();
+        let size = open_regular_for_read(temp)?
+            .metadata()
+            .map_err(error::io)?
+            .len();
         if size > reference.size_bytes() || size > maximum {
             return Err(error::corruption(
                 "artifact temporary stream exceeds its declared bound",

@@ -903,6 +903,96 @@ fn artifact_publication_resumes_deduplicates_verifies_and_cleans_orphans()
     Ok(())
 }
 
+#[test]
+fn artifact_resume_append_and_read_refuse_a_hard_link_until_removed()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = TempDir::new()?;
+    let root = directory.path().join("store");
+    let alias = directory.path().join("outside-store");
+    let store = RedbStore::open(&root)?;
+    let bytes = b"first and second";
+    let (prefix, suffix) = bytes.split_at(5);
+    let offset = u64::try_from(prefix.len())?;
+    let request = BeginArtifactPublication::new(
+        ArtifactPublicationId::new("publication-hard-link")?,
+        RunId::new("run-hard-link")?,
+        artifact_metadata("artifact-hard-link", bytes, ArtifactSensitivity::Public)?,
+        WorkspaceBudget::new(1, 1024, 1024)?,
+        WorkspaceUsage::EMPTY,
+    )?;
+    let reference = request.metadata().reference();
+    store.begin_publication(&request)?;
+    store.write_chunk(request.publication(), 0, prefix)?;
+    let pending = store.workflow_storage_usage()?;
+    assert_eq!(pending.pending_artifact_bytes, reference.size_bytes());
+    let temp = std::fs::read_dir(root.join("artifacts/.tmp"))?
+        .next()
+        .ok_or("publication did not create a temporary artifact")??
+        .path();
+    std::fs::hard_link(&temp, &alias)?;
+    assert!(matches!(
+        store.begin_publication(&request),
+        Err(PersistenceError::Storage {
+            class: StorageFailureClass::Corruption,
+            ..
+        })
+    ));
+    assert!(matches!(
+        store.write_chunk(request.publication(), offset, suffix),
+        Err(PersistenceError::Storage {
+            class: StorageFailureClass::Corruption,
+            ..
+        })
+    ));
+    assert_eq!(std::fs::read(&alias)?, prefix);
+    assert_eq!(store.workflow_storage_usage()?, pending);
+    assert_eq!(
+        store.artifact_usage(request.owner())?,
+        request.expected_usage()
+    );
+
+    std::fs::remove_file(&alias)?;
+    assert_eq!(
+        store.begin_publication(&request)?.next_offset(),
+        Some(offset)
+    );
+    store.write_chunk(request.publication(), offset, suffix)?;
+    assert!(
+        store
+            .commit_publication(request.publication())?
+            .was_published()
+    );
+    let committed = store.workflow_storage_usage()?;
+    assert_eq!(committed.pending_artifact_bytes, 0);
+    assert_eq!(committed.artifact_content_bytes, reference.size_bytes());
+    let digest = reference.digest().to_hex();
+    let (shard, name) = digest.split_at(2);
+    let content = root.join("artifacts").join(shard).join(name);
+    let read = ArtifactReadRequest::new(
+        reference.clone(),
+        0,
+        1024,
+        ArtifactReadAuthority::PublicOnly,
+    )?;
+    std::fs::hard_link(&content, &alias)?;
+    assert!(matches!(
+        store.read_chunk(&read),
+        Err(PersistenceError::Storage {
+            class: StorageFailureClass::Corruption,
+            ..
+        })
+    ));
+    assert_eq!(std::fs::read(&alias)?, bytes);
+    std::fs::remove_file(&alias)?;
+    assert_eq!(store.read_chunk(&read)?.bytes, bytes);
+    assert_eq!(store.workflow_storage_usage()?, committed);
+    assert_eq!(
+        store.artifact_usage(request.owner())?,
+        request.resulting_usage()
+    );
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn artifact_publication_and_reads_refuse_symlink_redirection()

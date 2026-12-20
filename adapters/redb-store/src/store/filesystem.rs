@@ -97,6 +97,41 @@ pub(crate) fn verify_opened_identity(
                 "storage path identity changed while opening",
             ));
         }
+        if !expect_directory {
+            require_owned_file(opened_metadata.nlink())?;
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        const REPARSE_POINT: u32 = 0x400;
+        if (opened_metadata.file_attributes() | path_metadata.file_attributes()) & REPARSE_POINT
+            != 0
+        {
+            return Err(error::corruption("storage path is a reparse point"));
+        }
+        if !expect_directory {
+            let info = winapi_util::file::information(opened).map_err(error::io)?;
+            require_owned_file(info.number_of_links())?;
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    if !expect_directory {
+        return Err(error::corruption(
+            "storage file ownership cannot be checked on this platform",
+        ));
+    }
+    Ok(())
+}
+
+// A second directory entry could expose a guarded database under a root
+// without its marker, or let another path change a retained blob in place.
+#[cfg(any(unix, windows))]
+fn require_owned_file(links: u64) -> Result<(), PersistenceError> {
+    if links != 1 {
+        return Err(error::corruption(
+            "storage files require exactly one hard link",
+        ));
     }
     Ok(())
 }

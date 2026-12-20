@@ -86,7 +86,9 @@ Worker preparation checks, return and failed-worker reconciliation read the
 named task. Scheduling, final entry, report writes and startup recovery still
 read the other tasks.
 Storage writes changed task rows, new input bindings and workflow metadata together
-with the receipt.
+with the receipt. An existing database with a second hard link cannot open under
+either name. [Offline copies](../operations/daemon.md#offline-inspection-and-backup)
+also require independent files for artifacts, uploads and execution work.
 
 There is no durable project catalog or workflow-to-project association. Current **Project** choices
 are filesystem grant roots with tools configured per task. Process working directories come from

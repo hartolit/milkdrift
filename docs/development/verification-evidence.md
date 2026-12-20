@@ -395,6 +395,31 @@ entry and deferral. It did not prevent checking an already settled attempt
 or retrying an interrupted release. These checks cover runtime's release
 decision with a controlled executor. Logs are under `target/revival-02/workers/`.
 
+### File ownership during staging
+
+On Windows at `a608ca21`, a second hard link to an inspection-only backup's
+database allowed a writable open from another root. The existing generation
+guard was in the backup directory. The old maintenance binary also accepted
+the second name, staging copied an aliased execution file and upload replay
+reported an offset for an aliased partial file.
+
+The revised writable open refused the other name without changing the backup
+database bytes or modification time. The copy tests rejected additional links
+to unfinished execution work, temporary uploads and retained content, including
+links created after copying. Verification also rejected linked guards and
+databases. After removing only the test aliases the copies verified again.
+Artifact resume, append and public read refused the extra names. The original
+offset, content and charges survived and the upload could finish.
+The maintenance executable refused the database alias for overview, legacy
+inspection and backup. A second name for an execution file also blocked
+backup before destination creation. Once the files had single names the
+same source produced a verified backup.
+
+These are checks at file open on a controlled Windows filesystem. They do
+not cover hostile concurrent changes, copied databases with distinct file
+identities or exclusive activation. The Unix check was not exercised here.
+Logs are under `target/revival-02/ownership/`.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.

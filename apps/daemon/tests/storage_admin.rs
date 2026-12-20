@@ -4,7 +4,7 @@ use milkdrift_persistence::{
     TimestampMillis, WorkflowCommandAcceptance, WorkflowCommit, WorkflowCommitOutcome,
     WorkflowSnapshot, WorkflowStore,
 };
-use milkdrift_redb_store::RedbStore;
+use milkdrift_redb_store::{RedbStore, offline::EXECUTION_DIRECTORY};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -225,6 +225,58 @@ fn maintenance_binary_inspects_backs_up_restores_and_refuses_existing_destinatio
     assert!(RedbStore::open(&restored).is_err());
     assert_eq!(before, fs::read(root.join("milkdrift.redb"))?);
     assert_eq!(before, fs::read(restored.join("milkdrift.redb"))?);
+    Ok(())
+}
+
+#[test]
+fn maintenance_refuses_hard_links_to_the_database_and_unfinished_work() -> TestResult {
+    let parent = milkdrift_redb_store::testing::private_offline_directory()?;
+    let root = parent.path().join("source");
+    drop(RedbStore::open(&root)?);
+    let database = root.join("milkdrift.redb");
+    let before = fs::read(&database)?;
+    let backup = parent.path().join("backup");
+    let copy = ["backup", "--destination", backup.to_str().ok_or("path")?];
+    let alias = parent.path().join("outside-source");
+
+    let refused = |args: &[&str]| -> TestResult {
+        let output = admin(&root, parent.path(), args)?;
+        assert!(!output.status.success(), "accepted {args:?}");
+        assert!(output.stdout.is_empty());
+        // A current store would also fail legacy conversion at the schema check.
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            error.contains("one hard link"),
+            "{args:?} failed with {error}"
+        );
+        assert!(!backup.try_exists()?);
+        assert_eq!(before, fs::read(&database)?);
+        Ok(())
+    };
+
+    fs::hard_link(&database, &alias)?;
+    refused(&["overview"])?;
+    refused(&["check-legacy-tasks"])?;
+    refused(&copy)?;
+    assert_eq!(before, fs::read(&alias)?);
+    fs::remove_file(&alias)?;
+    report(&root, parent.path(), &["overview"])?;
+
+    let relative = Path::new(EXECUTION_DIRECTORY).join("partial.log");
+    let work = root.join(&relative);
+    fs::create_dir(root.join(EXECUTION_DIRECTORY))?;
+    fs::write(&work, b"unfinished")?;
+    fs::hard_link(&work, &alias)?;
+    refused(&copy)?;
+    assert_eq!(fs::read(&work)?, b"unfinished");
+    assert_eq!(fs::read(&alias)?, b"unfinished");
+    fs::remove_file(alias)?;
+
+    let copied = report(&root, parent.path(), &copy)?;
+    let verified = report(&backup, parent.path(), &["verify-backup"])?;
+    assert_eq!(copied.get("data"), Some(&verified));
+    assert_eq!(fs::read(backup.join(relative))?, b"unfinished");
+    assert_eq!(before, fs::read(database)?);
     Ok(())
 }
 
