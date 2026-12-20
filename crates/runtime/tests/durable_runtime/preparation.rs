@@ -6,9 +6,11 @@ use milkdrift_capability::{
     CapabilityDescriptorDocument, CapabilityRequirement, OperationId, SideEffectClass,
 };
 use milkdrift_control::TaskControlService;
+use milkdrift_persistence::WorkflowStore;
 use milkdrift_redb_store::{RedbStore, RedbStoreConfig};
 use milkdrift_runtime::{
-    DeterministicExecutor, ManualClock, SequentialIdGenerator, TaskExecutor, TaskRuntime, TaskState,
+    DeterministicExecutor, ManualClock, SequentialIdGenerator, TaskExecutor, TaskRuntime,
+    TaskState, WorkflowRecord,
 };
 use std::sync::{
     Arc,
@@ -199,6 +201,12 @@ fn preparation_unknown_ownership_never_fabricates_non_entry_or_releases_claims()
                 .values()
                 .all(|task| task.state == expected_state)
         );
+        WorkflowRecord::verify_import(
+            store.as_ref(),
+            store
+                .workflow(&receipt.workflow)?
+                .ok_or("snapshot absent")?,
+        )?;
         if matches!(behavior, PreparationBehavior::CapacityOnce) {
             let task = record
                 .tasks

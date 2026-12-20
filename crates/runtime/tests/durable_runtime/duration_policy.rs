@@ -3,7 +3,7 @@
 use super::{Fixture, TestResult, context};
 use milkdrift_blueprint::{TaskBatch, TaskChange};
 use milkdrift_capability::TerminalStatus;
-use milkdrift_persistence::{WorkflowStorageLimits, WorkflowStore};
+use milkdrift_persistence::{WorkflowReader, WorkflowStorageLimits, WorkflowStore};
 use milkdrift_runtime::{ManualClock, TaskState, WorkflowState};
 use std::sync::Arc;
 

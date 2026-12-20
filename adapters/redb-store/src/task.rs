@@ -3,8 +3,8 @@
 use milkdrift_blueprint::{TaskInputValue, WorkflowId};
 use milkdrift_persistence::{
     MAX_WORKFLOW_DOCUMENT_BYTES, MAX_WORKFLOW_REQUEST_BYTES, PersistenceError,
-    WorkflowCommandReceipt, WorkflowCommit, WorkflowCommitOutcome, WorkflowPage, WorkflowSnapshot,
-    WorkflowStore,
+    WorkflowCommandReceipt, WorkflowCommit, WorkflowCommitOutcome, WorkflowPage, WorkflowReader,
+    WorkflowSnapshot, WorkflowStore,
 };
 use redb::{ReadableTable, ReadableTableMetadata};
 use serde::{Deserialize, Serialize};
@@ -52,6 +52,55 @@ fn is_zero(value: &u64) -> bool {
     *value == 0
 }
 
+impl WorkflowReader for RedbStore {
+    fn workflow_inputs(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+    ) -> Result<std::collections::BTreeMap<String, TaskInputValue>, PersistenceError> {
+        let read = self.database().begin_read().map_err(error::redb)?;
+        rows::guard(&read, workflow, generation)?;
+        let snapshot = inputs::snapshot(&read, workflow)?;
+        if snapshot.generation != generation {
+            return Err(error::corruption(
+                "workflow input generation differs from header",
+            ));
+        }
+        read_inputs(&read, &snapshot)
+    }
+
+    fn workflow_tasks(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        after: Option<&milkdrift_blueprint::TaskId>,
+        limit: u16,
+    ) -> Result<milkdrift_persistence::StoredTaskPage, PersistenceError> {
+        rows::page(
+            &self.database().begin_read().map_err(error::redb)?,
+            workflow,
+            generation,
+            after,
+            limit,
+        )
+    }
+
+    fn workflow_receipt(
+        &self,
+        actor: &str,
+        key: &str,
+    ) -> Result<Option<WorkflowCommandReceipt>, PersistenceError> {
+        let key = receipt_key(actor, key)?;
+        let read = self.database().begin_read().map_err(error::redb)?;
+        let table = read.open_table(TASK_RECEIPTS).map_err(error::redb)?;
+        table
+            .get(key.as_str())
+            .map_err(error::redb)?
+            .map(|bytes| json::decode(bytes.value(), "task receipt"))
+            .transpose()
+    }
+}
+
 impl WorkflowStore for RedbStore {
     fn workflow_storage_usage(
         &self,
@@ -85,22 +134,6 @@ impl WorkflowStore for RedbStore {
         })
     }
 
-    fn workflow_inputs(
-        &self,
-        workflow: &WorkflowId,
-        generation: u64,
-    ) -> Result<std::collections::BTreeMap<String, TaskInputValue>, PersistenceError> {
-        let read = self.database().begin_read().map_err(error::redb)?;
-        rows::guard(&read, workflow, generation)?;
-        let snapshot = inputs::snapshot(&read, workflow)?;
-        if snapshot.generation != generation {
-            return Err(error::corruption(
-                "workflow input generation differs from header",
-            ));
-        }
-        read_inputs(&read, &snapshot)
-    }
-
     fn workflow_task(
         &self,
         workflow: &WorkflowId,
@@ -112,22 +145,6 @@ impl WorkflowStore for RedbStore {
             workflow,
             generation,
             task,
-        )
-    }
-
-    fn workflow_tasks(
-        &self,
-        workflow: &WorkflowId,
-        generation: u64,
-        after: Option<&milkdrift_blueprint::TaskId>,
-        limit: u16,
-    ) -> Result<milkdrift_persistence::StoredTaskPage, PersistenceError> {
-        rows::page(
-            &self.database().begin_read().map_err(error::redb)?,
-            workflow,
-            generation,
-            after,
-            limit,
         )
     }
 
@@ -202,21 +219,6 @@ impl WorkflowStore for RedbStore {
             items.push(json::decode(value.value(), "task workflow")?);
         }
         Ok(WorkflowPage { items, next })
-    }
-
-    fn workflow_receipt(
-        &self,
-        actor: &str,
-        key: &str,
-    ) -> Result<Option<WorkflowCommandReceipt>, PersistenceError> {
-        let key = receipt_key(actor, key)?;
-        let read = self.database().begin_read().map_err(error::redb)?;
-        let table = read.open_table(TASK_RECEIPTS).map_err(error::redb)?;
-        table
-            .get(key.as_str())
-            .map_err(error::redb)?
-            .map(|bytes| json::decode(bytes.value(), "task receipt"))
-            .transpose()
     }
 
     fn commit_workflow(

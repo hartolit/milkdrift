@@ -112,6 +112,10 @@ pub(super) fn run(arguments: Arguments) -> Result<()> {
                         milkdrift_runtime::WorkflowRecord::upgrade_inputs(snapshot)
                             .map_err(invalid_history)
                     },
+                    |reader, snapshot| {
+                        milkdrift_runtime::WorkflowRecord::verify_import(reader, snapshot)
+                            .map_err(invalid_history)
+                    },
                 )?;
             json!({"source_database_blake3": digest, "workflows_checked": workflows, "receipts_checked": receipts})
         }

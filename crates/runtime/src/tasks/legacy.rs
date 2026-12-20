@@ -1,5 +1,9 @@
-//! Offline checks for task documents with embedded supplied inputs.
+//! Offline checks for task documents and their reassembled evidence.
 //! Reading a historical planner never submits its response.
+mod admissions;
+mod graph;
+mod reports;
+
 use std::collections::BTreeMap;
 
 use super::{
@@ -7,9 +11,84 @@ use super::{
 };
 use crate::RuntimeError;
 use milkdrift_blueprint::{MAX_WORKFLOW_INPUTS, TaskInputValue};
-use milkdrift_persistence::{LegacyWorkflowSnapshot, WorkflowInputBinding, WorkflowSnapshot};
+use milkdrift_persistence::{
+    LegacyWorkflowSnapshot, WorkflowInputBinding, WorkflowReader, WorkflowSnapshot,
+};
 
 impl WorkflowRecord {
+    /// Verify a workflow after reopening a staged conversion. This checks both
+    /// previously embedded tasks and stores that already had separate task rows.
+    /// It never resumes work or asks an executor to repeat an observation.
+    ///
+    /// # Errors
+    /// Refuses missing or inconsistent task evidence, resource accounts, model
+    /// decisions and their receipts. A failure prevents accepting the projection.
+    pub fn verify_import(
+        store: &dyn WorkflowReader,
+        snapshot: WorkflowSnapshot,
+    ) -> Result<(), RuntimeError> {
+        let reservations = (snapshot.reserved_bytes, snapshot.reserved_receipts);
+        let record = Self::from_snapshot(store, snapshot)?;
+        record.check_cutover()?;
+        record.check_inventory()?;
+        if reservations
+            != (
+                super::capacity::remaining(&record)?,
+                super::reserved_controls(&record)?,
+            )
+        {
+            return Err(RuntimeError::InvalidHistory(
+                "converted workflow reservations differ from outstanding work".into(),
+            ));
+        }
+        if record.state != super::workflow_state(&record) {
+            return Err(RuntimeError::InvalidHistory(
+                "converted workflow state differs from its obligations".into(),
+            ));
+        }
+        graph::check(&record)?;
+        reports::check(&record)?;
+        admissions::check(&record, store)
+    }
+
+    fn check_inventory(&self) -> Result<(), RuntimeError> {
+        let mut producers = std::collections::BTreeSet::new();
+        let mut starts = std::collections::BTreeSet::new();
+        for (id, task) in &self.tasks {
+            if id != &task.id
+                || usize::try_from(task.version).ok()
+                    != task.previous_definitions.len().checked_add(1)
+                || task.previous_definitions.len() > super::admission::MAX_PREVIOUS_DEFINITIONS
+            {
+                return Err(RuntimeError::InvalidHistory(
+                    "task identity or definition history is inconsistent".into(),
+                ));
+            }
+            if let Some(start) = &task.frozen
+                && (start.accepted_generation == 0
+                    || start.accepted_generation > self.generation
+                    || start.dispatch.run().as_str() != self.id.as_str()
+                    || start.dispatch.node().as_str() != id.as_str()
+                    || !producers.insert(start.dispatch.request().invocation())
+                    || !starts.insert(start.accepted_generation))
+            {
+                return Err(RuntimeError::InvalidHistory(
+                    "frozen task execution identity is inconsistent".into(),
+                ));
+            }
+        }
+        if self
+            .admissions
+            .keys()
+            .any(|id| !self.tasks.contains_key(id))
+        {
+            return Err(RuntimeError::InvalidHistory(
+                "model admission lost its source task".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Separate current inputs from version 5 metadata on a private offline copy.
     /// The caller checks the separate task rows. Each returned value
     /// is an observation at cutover. Earlier bindings cannot be reconstructed.
@@ -38,8 +117,11 @@ impl WorkflowRecord {
 
     pub(super) fn check_cutover(&self) -> Result<(), RuntimeError> {
         if self.generation == 0
+            || self.created_at > self.updated_at
+            || self.decision_generation == 0
             || self.decision_generation > self.generation
             || self.admitted_tasks > self.limits.tasks
+            || self.admitted_model_batches > self.limits.model_batches
         {
             return Err(RuntimeError::InvalidHistory(
                 "legacy workflow contradicts its accepted generation or task count".into(),
@@ -132,33 +214,8 @@ impl WorkflowRecord {
         {
             return Err(invalid());
         }
-        let mut producers = std::collections::BTreeSet::new();
-        let mut pending = false;
-        let mut stops = 0u32;
-        for (id, task) in tasks {
-            if id != &task.id
-                || usize::try_from(task.version).ok()
-                    != task.previous_definitions.len().checked_add(1)
-                || task.previous_definitions.len() > 128
-            {
-                return Err(invalid());
-            }
-            if let Some(start) = &task.frozen
-                && (start.accepted_generation == 0
-                    || start.accepted_generation > record.generation
-                    || start.dispatch.run().as_str() != record.id.as_str()
-                    || start.dispatch.node().as_str() != id.as_str()
-                    || !producers.insert(start.dispatch.request().invocation()))
-            {
-                return Err(invalid());
-            }
-            if !task.state.is_settled() {
-                pending = true;
-                stops = stops
-                    .checked_add(u32::from(!task.stop_requested))
-                    .ok_or_else(invalid)?;
-            }
-        }
+        record.check_inventory()?;
+        let pending = tasks.values().any(|task| !task.state.is_settled());
         // Verify the original lifetime reservation before replacing it. The
         // new writer must not infer the old balance from current live tasks.
         let expected = if pending {
@@ -169,7 +226,7 @@ impl WorkflowRecord {
             0
         };
         if snapshot.artifact_capacity != expected
-            || snapshot.reserved_receipts != stops
+            || snapshot.reserved_receipts != super::reserved_controls(&record)?
             || snapshot.reserved_bytes
                 != super::capacity::remaining_for_format(&record, step_accounts)?
         {
@@ -187,9 +244,6 @@ impl WorkflowRecord {
             })
             .map(|(id, _)| id.clone())
             .collect();
-        if record.admissions.keys().any(|id| !tasks.contains_key(id)) {
-            return Err(invalid());
-        }
         for id in planners {
             record
                 .tasks

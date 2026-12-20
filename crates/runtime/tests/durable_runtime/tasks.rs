@@ -11,22 +11,29 @@ use milkdrift_authority::{
 };
 use milkdrift_blueprint::{
     NewTask, TaskBatch, TaskChange, TaskDefinition, TaskId, TaskInputBinding, TaskInputValue,
-    WorkflowCreate, WorkflowLimits,
+    WorkflowCreate, WorkflowId, WorkflowLimits,
 };
 use milkdrift_capability::{
     CapabilityDescriptorDocument, CapabilityRequirement, OperationId, SideEffectClass,
 };
 use milkdrift_control::{ActorAuthorityContext, TaskControlService};
+use milkdrift_persistence::{WorkflowSnapshot, WorkflowStore};
 use milkdrift_redb_store::{RedbStore, RedbStoreConfig, StoreClock};
 use milkdrift_runtime::{
-    BoundaryClock, DeterministicExecutor, ManualClock, SequentialIdGenerator, TaskRuntime,
-    TaskState, WorkflowState,
+    BoundaryClock, DeterministicExecutor, ManualClock, SequentialIdGenerator, TaskRecord,
+    TaskRuntime, TaskState, WorkflowState,
 };
 
 use super::{TestResult, claim};
 
 #[path = "task_reads.rs"]
 mod task_reads;
+
+#[path = "legacy_graph.rs"]
+mod legacy_graph;
+
+#[path = "legacy_reports.rs"]
+mod legacy_reports;
 
 #[path = "input_history.rs"]
 mod input_history;
@@ -54,6 +61,19 @@ mod lifecycle;
 
 #[path = "lifecycle_faults.rs"]
 mod lifecycle_faults;
+
+fn replace_task(
+    store: &RedbStore,
+    id: &WorkflowId,
+    task: &TaskRecord,
+) -> TestResult<WorkflowSnapshot> {
+    let mut commit = task_reads::next_commit(store, id)?;
+    commit
+        .task_rows
+        .insert(task.id.clone(), serde_json::to_value(task)?);
+    store.commit_workflow(commit)?;
+    Ok(store.workflow(id)?.ok_or("workflow absent")?)
+}
 
 fn request() -> TestResult<WorkflowCreate> {
     Ok(WorkflowCreate {

@@ -3,7 +3,7 @@
 use super::TaskRecord;
 use crate::RuntimeError;
 use milkdrift_blueprint::TaskId;
-use milkdrift_persistence::{StoredTaskPage, TimestampMillis, WorkflowSnapshot, WorkflowStore};
+use milkdrift_persistence::{StoredTaskPage, TimestampMillis, WorkflowReader, WorkflowSnapshot};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -96,7 +96,7 @@ impl WorkflowTasks {
     }
 
     pub(super) fn read(
-        store: &dyn WorkflowStore,
+        store: &dyn WorkflowReader,
         snapshot: &WorkflowSnapshot,
     ) -> Result<Self, RuntimeError> {
         let expected = snapshot.activity.task_count;

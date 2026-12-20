@@ -223,7 +223,10 @@ uses one durable high-water owner for request and worker paths, avoiding clock r
 queue lock inversion.
 
 Unsupported configuration, protocol and store formats are refused explicitly. Only the
-[offline copy](reference/versions.md) can adopt older daemon metadata. Online open checks
+[offline copy](reference/versions.md) can adopt older daemon metadata. Storage verifies
+the copied rows, receipt bytes and artifact content. Runtime reads the reopened generation
+through a read-only port to check task relationships and execution evidence. This check
+cannot release a hold or submit a saved proposal. Online open checks
 the current markers on a private copy before opening an existing source for writes. Keep
 the old executable and installation together until a replacement is verified.
 Daemon configuration stays at version 14 because the optional name seed preserves existing reads;

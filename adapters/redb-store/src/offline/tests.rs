@@ -1,7 +1,7 @@
 use super::*;
 use milkdrift_persistence::{
     ClockWatermarkStore, PageSize, StorageFailureClass, TimestampMillis, WorkflowCommandAcceptance,
-    WorkflowCommit, WorkflowCommitOutcome, WorkflowSnapshot, WorkflowStore,
+    WorkflowCommit, WorkflowCommitOutcome, WorkflowReader, WorkflowSnapshot, WorkflowStore,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -13,7 +13,10 @@ fn producer() -> BackupProducer {
         source_revision: "fixture".into(),
     }
 }
-fn receipt(command: &str, intent: &[u8]) -> Result<WorkflowCommit, Box<dyn std::error::Error>> {
+pub(super) fn receipt(
+    command: &str,
+    intent: &[u8],
+) -> Result<WorkflowCommit, Box<dyn std::error::Error>> {
     Ok(WorkflowCommit {
         input_bindings: vec![milkdrift_persistence::WorkflowInputBinding {
             name: "brief".into(),

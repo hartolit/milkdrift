@@ -5,6 +5,11 @@ use crate::{ExecutionDispatch, RuntimeError};
 use milkdrift_authority::AuthorityBudget;
 use milkdrift_capability::{AdmissionBound, InvocationAdmissionEnvelope};
 
+pub(super) fn charge_duration(dispatch: &ExecutionDispatch, maximum_ms: u64) -> u64 {
+    let required = dispatch.entry_authorization().request().budget;
+    required.duration_ms.unwrap_or(0).max(maximum_ms)
+}
+
 /// Reserve enforceable maxima permanently in the cumulative workflow account. A terminal
 /// observation can prove actual usage, but cannot erase the allowance spent on an entry.
 pub(super) fn reserve(
@@ -58,7 +63,6 @@ pub(super) fn reserve(
         .ok_or_else(|| denied("invocation reservation overflow"))?;
     let prior = workflow.committed_allowance;
     let ceiling = workflow.allowance;
-    let required = dispatch.entry_authorization().request().budget;
     let reservation = AuthorityBudget {
         invocations: add(
             prior.invocations,
@@ -81,7 +85,7 @@ pub(super) fn reserve(
         )?,
         duration_ms: add(
             prior.duration_ms,
-            required.duration_ms.unwrap_or(0).max(duration_maximum_ms),
+            charge_duration(dispatch, duration_maximum_ms),
             ceiling.duration_ms,
             "execution duration",
         )?,

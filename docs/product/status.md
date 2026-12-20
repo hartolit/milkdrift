@@ -106,6 +106,8 @@ A version 3 question without an identified owner becomes an explicit pause. The 
 fresh development stores only. Offline staging preserves the source and guards its copy.
 The offline projection holds existing and late proposals from legacy planners for individual review.
 It preserves the input values visible at conversion. Older replacements are unavailable.
+The offline check reopens its copy and compares dependencies, frozen execution decisions,
+reported results, charges and model receipts before reporting success.
 Resumable conversion and activation are unfinished. The expanded Controller preset changes its grant digest. Old frozen grants
 can refuse later entry. Follow the
 [upgrade guidance](../operations/daemon.md) and retain matching binaries/configurations for old work.

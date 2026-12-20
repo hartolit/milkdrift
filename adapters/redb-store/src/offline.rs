@@ -24,7 +24,6 @@ pub use records::{InspectionFamily, InspectionPage, InspectionRecord, StorageOve
 
 use milkdrift_persistence::{
     ArtifactStore, IntegrityScanRequest, IntegrityScanResult, PersistenceError, StorageAdmin,
-    WorkflowStore,
 };
 use milkdrift_workspace::ArtifactReference;
 use redb::{Database, StorageBackend, backends::FileBackend};
@@ -166,11 +165,6 @@ impl OfflineStore {
     /// provenance for this observation, not a new workflow or authenticated store identity.
     pub fn database_digest(&self) -> &str {
         &self.database_digest
-    }
-
-    /// Read-only task snapshots under the existing file-owner authority.
-    pub fn workflows(&self) -> &dyn WorkflowStore {
-        &self.store
     }
 
     /// Reads one bounded, digest-verified artifact under OS-owner authority. Callers

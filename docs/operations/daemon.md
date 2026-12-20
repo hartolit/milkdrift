@@ -121,12 +121,18 @@ copy for verification. Run
 It verifies the historical task envelopes, frozen entries, reservations, receipt bytes
 and counts on a disposable copy. It converts one workflow at a time, reads each task back
 and compares every receipt byte. It then reopens the copy and runs the bounded integrity
-scan with artifact content checks. The redacted report includes the source database digest.
+scan with artifact content checks. Runtime reads every converted workflow again. It checks
+which tasks could have started, the selected grant and dispatch, the order of reported
+outputs, recorded execution time and the receipts for accepted model proposals. A mismatch
+on the last page fails the entire check. Preserve the source and its matching binary if
+this happens. The redacted report includes the source database digest.
 A successful check leaves the existing owner in place. It cannot authorize execution,
 prove host quiescence or turn the copy into a replacement store.
 
 The check can preserve only the supplied values still visible in the old workflow.
 They receive a cutover marker. Existing frozen starts keep their own captured values.
+Historical spending totals survive. Older records can lack the separate cost of nested
+calls, so the check can compare those totals to the grant but cannot itemize each call.
 The destination accepts up to 256 distinct supplied names per workflow, each 1–128 UTF-8
 bytes. A source outside those bounds fails the check. Keep its original owner and files
 together. Restart interrupted checks with fresh scratch. A previous integrity scan cursor

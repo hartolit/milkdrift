@@ -75,7 +75,8 @@ mod tests {
     };
     use milkdrift_blueprint::WorkflowId;
     use milkdrift_persistence::{
-        TimestampMillis, WorkflowCommandAcceptance, WorkflowCommandReceipt,
+        TimestampMillis, WorkflowCommandAcceptance, WorkflowCommandReceipt, WorkflowReader,
+        WorkflowSnapshot,
     };
 
     struct Interrupt(FaultPoint);
@@ -208,6 +209,26 @@ mod tests {
         write.commit()?;
         drop(db);
         let before = std::fs::read(&db_path)?;
+        let mut verified = Vec::new();
+        let mut check = |reader: &dyn WorkflowReader, row: WorkflowSnapshot| {
+            assert_eq!(row.generation, snapshot.generation);
+            assert_eq!(row.document, serde_json::json!({"schema_version":6}));
+            let tasks = reader.workflow_tasks(&row.workflow, row.generation, None, 1)?;
+            assert_eq!(tasks.items.len(), 1);
+            assert!(tasks.next.is_none());
+            assert_eq!(
+                Some(&serde_json::to_value(
+                    reader.workflow_inputs(&row.workflow, row.generation)?
+                )?),
+                snapshot.document.get("inputs")
+            );
+            assert_eq!(
+                reader.workflow_receipt("actor", "create")?.as_ref(),
+                Some(&receipt)
+            );
+            verified.push(row.workflow);
+            Ok(())
+        };
         for point in [
             FaultPoint::BeforeTaskProjectionCommit,
             FaultPoint::AfterTaskProjectionCommit,
@@ -216,8 +237,13 @@ mod tests {
         ] {
             let mut config = RedbStoreConfig::new(root.path());
             config.faults = std::sync::Arc::new(Interrupt(point));
-            let result =
-                LegacyCopy::inspect_tasks(&config, scratch.path(), project, reject_addressed);
+            let result = LegacyCopy::inspect_tasks(
+                &config,
+                scratch.path(),
+                project,
+                reject_addressed,
+                &mut check,
+            );
             assert!(
                 matches!(result, Err(PersistenceError::Storage { class: milkdrift_persistence::StorageFailureClass::Corruption, message })
                 if message == "injected conversion interruption")
@@ -228,7 +254,13 @@ mod tests {
         let mut config = RedbStoreConfig::new(root.path());
         config.workflow_limits.history_bytes = 1;
         assert!(matches!(
-            LegacyCopy::inspect_tasks(&config, scratch.path(), project, reject_addressed),
+            LegacyCopy::inspect_tasks(
+                &config,
+                scratch.path(),
+                project,
+                reject_addressed,
+                &mut check
+            ),
             Err(PersistenceError::Bounds { .. })
         ));
         let (digest, workflows, receipts) = LegacyCopy::inspect_tasks(
@@ -239,6 +271,7 @@ mod tests {
                 project(actual)
             },
             reject_addressed,
+            &mut check,
         )?;
         assert_eq!((workflows, receipts), (1, 1));
         assert_eq!(digest, blake3::hash(&before).to_hex().as_str());
@@ -251,6 +284,7 @@ mod tests {
                 Ok(changed)
             },
             reject_addressed,
+            &mut check,
         );
         assert!(matches!(altered, Err(PersistenceError::Storage {
             class: milkdrift_persistence::StorageFailureClass::Corruption, message
@@ -260,7 +294,8 @@ mod tests {
                 &RedbStoreConfig::new(root.path()),
                 scratch.path(),
                 |_| Err(error::corruption("invalid runtime evidence")),
-                reject_addressed
+                reject_addressed,
+                &mut check,
             )
             .is_err()
         );
@@ -276,11 +311,13 @@ mod tests {
                 &RedbStoreConfig::new(root.path()),
                 scratch.path(),
                 project,
-                reject_addressed
+                reject_addressed,
+                &mut check,
             )
             .is_err()
         );
         assert_eq!(damaged, std::fs::read(&db_path)?);
+        assert_eq!(verified, [snapshot.workflow]);
         assert_eq!(std::fs::read_dir(scratch.path())?.count(), 0);
         Ok(())
     }

@@ -6,7 +6,7 @@ use milkdrift_blueprint::WorkflowId;
 use milkdrift_persistence::{
     ArtifactPublicationId, ArtifactReadAuthority, ArtifactReadRequest, ArtifactStore,
     PersistenceError, TimestampMillis, WorkflowCommandAcceptance, WorkflowCommit,
-    WorkflowCommitOutcome, WorkflowSnapshot, WorkflowStore,
+    WorkflowCommitOutcome, WorkflowReader, WorkflowSnapshot, WorkflowStore,
 };
 use milkdrift_redb_store::RedbStore;
 use milkdrift_workspace::{

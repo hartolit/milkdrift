@@ -3,7 +3,7 @@
 use milkdrift_blueprint::WorkflowId;
 use milkdrift_persistence::{
     PersistenceError, TimestampMillis, WorkflowCommandAcceptance, WorkflowCommit,
-    WorkflowCommitOutcome, WorkflowSnapshot, WorkflowStorageLimits, WorkflowStore,
+    WorkflowCommitOutcome, WorkflowReader, WorkflowSnapshot, WorkflowStorageLimits, WorkflowStore,
 };
 use milkdrift_redb_store::{RedbStore, RedbStoreConfig};
 

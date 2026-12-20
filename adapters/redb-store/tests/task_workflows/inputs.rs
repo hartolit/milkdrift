@@ -4,8 +4,8 @@ use milkdrift_blueprint::{
 };
 use milkdrift_persistence::{
     IntegrityScanRequest, PageSize, PersistenceError, StorageAdmin, WorkflowCommit,
-    WorkflowCommitOutcome, WorkflowInputBinding, WorkflowInputPosition, WorkflowStorageLimits,
-    WorkflowStore,
+    WorkflowCommitOutcome, WorkflowInputBinding, WorkflowInputPosition, WorkflowReader,
+    WorkflowStorageLimits, WorkflowStore,
 };
 use milkdrift_redb_store::{FaultPoint, RedbStore};
 use redb::{Database, ReadableTable, TableDefinition};

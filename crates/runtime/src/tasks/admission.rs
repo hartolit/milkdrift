@@ -13,6 +13,16 @@ use milkdrift_workspace::RunId;
 use super::{TaskRecord, TaskRuntime, TaskState, WorkflowRecord, WorkflowState};
 use crate::RuntimeError;
 
+pub(super) const MAX_PREVIOUS_DEFINITIONS: usize = 128;
+
+pub(super) fn command_result(
+    workflow: &WorkflowId,
+    generation: u64,
+    aliases: &BTreeMap<TaskId, TaskId>,
+) -> serde_json::Value {
+    serde_json::json!({"workflow_id":workflow,"generation":generation,"aliases":aliases})
+}
+
 impl TaskRuntime {
     /// Looks up the exact actor-scoped public request before resolving current authoring metadata.
     /// The control owner authorizes this read; an absent receipt grants no admission or execution.
@@ -227,7 +237,7 @@ impl TaskRuntime {
             actor: owner_actor.to_owned(),
             key: key.to_owned(),
             canonical_request,
-            result: serde_json::json!({"workflow_id":id,"generation":1,"aliases":aliases}),
+            result: command_result(&id, 1, &aliases),
         };
         for task in record.tasks.values() {
             self.validate_future_definition(&record, &task.definition)?;
@@ -423,7 +433,7 @@ impl TaskRuntime {
                 } => {
                     self.validate_future_definition(&record, &definition)?;
                     let value = future_task(&mut record, &task, expected_version)?;
-                    if value.previous_definitions.len() >= 128 {
+                    if value.previous_definitions.len() >= MAX_PREVIOUS_DEFINITIONS {
                         return Err(invalid(
                             "retained task definition version capacity exhausted",
                         ));
@@ -507,29 +517,7 @@ impl TaskRuntime {
                 TaskChange::Finish => record.finish_when_settled = true,
             }
         }
-        validate_task_set(
-            &definitions(&record.tasks),
-            &record.limits,
-            |producer, output| {
-                record
-                    .tasks
-                    .get(producer)?
-                    .result
-                    .as_ref()?
-                    .outputs
-                    .get(output)
-            },
-        )
-        .map_err(invalid)?;
-        for task in record
-            .tasks
-            .values()
-            .filter(|task| task.frozen.is_none() && !task.removed)
-        {
-            task.definition
-                .validate_supplied_inputs(&record.inputs)
-                .map_err(invalid)?;
-        }
+        validate_graph(&record).map_err(invalid)?;
         if let Some((source, repair)) = model_source {
             super::model_actions::accept_admission(&mut record, source, key, &aliases, repair)?;
         }
@@ -540,7 +528,7 @@ impl TaskRuntime {
             actor: owner_actor.to_owned(),
             key: key.to_owned(),
             canonical_request,
-            result: serde_json::json!({"workflow_id":workflow,"generation":record.generation,"aliases":aliases}),
+            result: command_result(workflow, record.generation, &aliases),
         };
         receipt(self.save(&record, Some(expected), Some((acceptance, input_bindings)))?)
     }
@@ -583,6 +571,32 @@ impl TaskRuntime {
     }
 }
 
+pub(super) fn validate_graph(
+    record: &WorkflowRecord,
+) -> Result<(), milkdrift_blueprint::TaskDefinitionError> {
+    validate_task_set(
+        &definitions(&record.tasks),
+        &record.limits,
+        |producer, output| {
+            record
+                .tasks
+                .get(producer)?
+                .result
+                .as_ref()?
+                .outputs
+                .get(output)
+        },
+    )?;
+    for task in record
+        .tasks
+        .values()
+        .filter(|task| task.frozen.is_none() && !task.removed)
+    {
+        task.definition.validate_supplied_inputs(&record.inputs)?;
+    }
+    Ok(())
+}
+
 fn bind_input(
     inputs: &mut BTreeMap<String, TaskInputValue>,
     bindings: &mut Vec<WorkflowInputBinding>,
@@ -601,6 +615,35 @@ fn bind_input(
     inputs.insert(binding.name.clone(), binding.value.clone());
     bindings.push(binding);
     Ok(())
+}
+
+pub(super) fn correction_result<'a>(
+    record: &'a WorkflowRecord,
+    original: &TaskRecord,
+    correction: &TaskId,
+) -> Result<&'a super::TaskResult, RuntimeError> {
+    let replacement = record
+        .tasks
+        .get(correction)
+        .ok_or_else(|| invalid("corrective task does not exist"))?;
+    if replacement.state != TaskState::Completed
+        || replacement.definition.corrective_of.as_ref() != Some(&original.id)
+        || replacement.adopted_correction.is_some()
+    {
+        return Err(invalid(
+            "adoption requires successful explicitly linked correction without an adoption chain",
+        ));
+    }
+    let result = replacement
+        .result
+        .as_ref()
+        .ok_or_else(|| invalid("successful correction lacks immutable result"))?;
+    if let Some(reason) = super::output_contract_failure(&original.definition, &result.outputs) {
+        return Err(invalid(format!(
+            "correction does not satisfy original outputs: {reason}"
+        )));
+    }
+    Ok(result)
 }
 
 fn adopt_correction(
@@ -626,29 +669,9 @@ fn adopt_correction(
             "adoption requires a settled failed/stopped task without an existing adoption",
         ));
     }
-    let replacement = record
-        .tasks
-        .get(correction)
-        .ok_or_else(|| invalid("corrective task does not exist"))?;
-    if replacement.state != TaskState::Completed
-        || replacement.definition.corrective_of.as_ref() != Some(original_id)
-        || replacement.adopted_correction.is_some()
-    {
-        return Err(invalid(
-            "adoption requires successful explicitly linked correction without an adoption chain",
-        ));
-    }
-    let outputs = replacement
-        .result
-        .as_ref()
-        .ok_or_else(|| invalid("successful correction lacks immutable result"))?
+    let outputs = correction_result(record, original, correction)?
         .outputs
         .clone();
-    if let Some(reason) = super::output_contract_failure(&original.definition, &outputs) {
-        return Err(invalid(format!(
-            "correction does not satisfy original outputs: {reason}"
-        )));
-    }
     let original_declarations = original.definition.outputs.clone();
     let original_outputs = original
         .result
@@ -688,7 +711,7 @@ fn adopt_correction(
                 .ok_or_else(|| invalid("replacement output disappeared"))?,
         )?;
         if changed.insert(redirect.consumer.clone()) {
-            if consumer.previous_definitions.len() >= 128 {
+            if consumer.previous_definitions.len() >= MAX_PREVIOUS_DEFINITIONS {
                 return Err(invalid("retained task definition capacity exhausted"));
             }
             consumer

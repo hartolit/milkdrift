@@ -10,7 +10,8 @@ use milkdrift_blueprint::{
 use milkdrift_capability::{CapabilityDescriptorDocument, SideEffectClass};
 use milkdrift_control::{ActorAuthorityContext, AuthorityPreset, ControlError, TaskControlService};
 use milkdrift_persistence::{
-    PersistenceError, WorkflowCommit, WorkflowInputBinding, WorkflowInputPosition, WorkflowStore,
+    PersistenceError, WorkflowCommit, WorkflowInputBinding, WorkflowInputPosition, WorkflowReader,
+    WorkflowStore,
 };
 use milkdrift_redb_store::RedbStore;
 use milkdrift_runtime::{

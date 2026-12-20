@@ -5,6 +5,16 @@ use super::{
 use milkdrift_persistence::{LegacyWorkflowSnapshot, WorkflowCommit, WorkflowStore};
 use milkdrift_runtime::WorkflowRecord;
 
+impl Fixture {
+    pub(super) fn verify_import(&self, workflow: &WorkflowId) -> TestResult {
+        WorkflowRecord::verify_import(
+            self.store.as_ref(),
+            self.store.workflow(workflow)?.ok_or("missing snapshot")?,
+        )?;
+        Ok(())
+    }
+}
+
 fn project_fixture(fixture: &Fixture, workflow: &WorkflowId) -> TestResult {
     let saved = fixture
         .store
@@ -55,7 +65,7 @@ fn project_fixture(fixture: &Fixture, workflow: &WorkflowId) -> TestResult {
         snapshot: projected.snapshot,
         command: None,
     })?;
-    Ok(())
+    fixture.verify_import(workflow)
 }
 
 #[test]
@@ -93,6 +103,7 @@ fn legacy_proposals_need_individual_decisions_even_after_late_delivery_and_resta
             .runtime
             .workflow(&workflow)?
             .ok_or("converted workflow absent")?;
+        fixture.verify_import(&workflow)?;
         assert_eq!(held.admissions, before.admissions);
         assert_eq!(held.rejected_responses, before.rejected_responses);
         assert_eq!(held.tasks.len(), 1);
@@ -142,6 +153,7 @@ fn legacy_proposals_need_individual_decisions_even_after_late_delivery_and_resta
         );
         fixture.process()?;
         let final_state = fixture.runtime.workflow(&workflow)?.ok_or("no review")?;
+        fixture.verify_import(&workflow)?;
         assert_eq!(final_state.tasks.len(), 2);
         assert_eq!(final_state.admitted_model_batches, 0);
         let closed = final_state.admissions.get(&source).ok_or("no decision")?;
@@ -149,5 +161,70 @@ fn legacy_proposals_need_individual_decisions_even_after_late_delivery_and_resta
         assert_eq!(closed.response, admission.response);
         assert!(!task.requires_review(closed));
     }
+    Ok(())
+}
+
+#[test]
+fn import_requires_the_published_reply_and_the_original_acceptance() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::open(root.path())?;
+    let (workflow, source, dispatch, mut definition) = fixture.start(false)?;
+    definition.actions = None;
+    let batch = TaskBatch {
+        expected_generation: fixture.generation(&workflow, &source)?,
+        changes: vec![TaskChange::Add {
+            alias: TaskId::new("research")?,
+            definition,
+        }],
+    };
+    fixture.respond(dispatch, "research", Some(serde_json::to_value(batch)?))?;
+    fixture.verify_import(&workflow)?;
+    fixture.process()?;
+    fixture.verify_import(&workflow)?;
+    let saved = fixture
+        .store
+        .workflow(&workflow)?
+        .ok_or("missing workflow")?;
+    let check = |snapshot| WorkflowRecord::verify_import(fixture.store.as_ref(), snapshot);
+    for (name, value) in [
+        ("expected_generation", 0.into()),
+        ("response", serde_json::Value::Null),
+        ("receipt_key", "unrelated".into()),
+        ("aliases", serde_json::json!({})),
+        ("aliases", serde_json::json!({"research": source})),
+        ("repair_allowed", true.into()),
+    ] {
+        let mut damaged = saved.clone();
+        damaged
+            .document
+            .get_mut("admissions")
+            .and_then(|entries| entries.get_mut(source.as_str()))
+            .and_then(serde_json::Value::as_object_mut)
+            .ok_or("missing decision")?
+            .insert(name.into(), value);
+        assert!(check(damaged).is_err(), "accepted damaged {name}");
+    }
+    let mut damaged = saved.clone();
+    damaged
+        .document
+        .as_object_mut()
+        .ok_or("missing metadata")?
+        .insert("admitted_model_batches".into(), 0.into());
+    assert!(check(damaged).is_err());
+    let mut damaged = saved.clone();
+    damaged.reserved_receipts = 0;
+    assert!(check(damaged).is_err());
+    let mut damaged = saved.clone();
+    damaged.reserved_bytes = 0;
+    assert!(check(damaged).is_err());
+    let mut damaged = saved.clone();
+    damaged.activity.state = "completed".into();
+    damaged
+        .document
+        .as_object_mut()
+        .ok_or("missing metadata")?
+        .insert("state".into(), "completed".into());
+    assert!(check(damaged).is_err());
+    assert_eq!(fixture.store.workflow(&workflow)?, Some(saved));
     Ok(())
 }

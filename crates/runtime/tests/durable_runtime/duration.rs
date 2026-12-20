@@ -480,6 +480,10 @@ fn ambiguous_preparation_cannot_be_refunded_by_a_stop_acknowledgement() -> TestR
                 && task.cancellation_sent
                 && task.ended_at.is_none())
     );
+    WorkflowRecord::verify_import(
+        fixture.store.as_ref(),
+        fixture.store.workflow(&id)?.ok_or("snapshot absent")?,
+    )?;
     assert_eq!(fixture.executor.entries.load(Ordering::SeqCst), 0);
     Ok(())
 }
@@ -592,10 +596,18 @@ fn concurrent_clocks_reach_exact_shared_boundary_before_continuing() -> TestResu
             .all(|task| task.state == TaskState::Running && task.stop_requested)
     );
     assert_eq!(fixture.runtime.cancellation_actions(4)?.len(), 2);
+    WorkflowRecord::verify_import(
+        fixture.store.as_ref(),
+        fixture.store.workflow(&id)?.ok_or("snapshot absent")?,
+    )?;
     first.finish(TerminalStatus::Success)?;
     second.finish(TerminalStatus::Success)?;
     let settled = fixture.record(&id)?;
     assert_eq!(settled.active_execution_ms, 10_000);
+    WorkflowRecord::verify_import(
+        fixture.store.as_ref(),
+        fixture.store.workflow(&id)?.ok_or("snapshot absent")?,
+    )?;
     assert!(
         settled
             .tasks

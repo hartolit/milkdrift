@@ -65,7 +65,10 @@ metadata and the exact receipt atomically. Runtime and redb use the blueprint na
 count bounds. Storage derives each `WorkflowInputPosition`, and `workflow_inputs` resolves
 current values for runtime under the same generation guard. The `test-admin` point lookup
 checks historical rows in disposable stores only.
-`WorkflowRecord::from_snapshot` reads task pages under the selected generation. If a writer
+`WorkflowReader` exposes the three reads needed to verify a saved generation. Implement
+task pages, current inputs and receipt lookup on this trait when implementing `WorkflowStore`.
+Passing the reader to `WorkflowRecord::from_snapshot` or `WorkflowRecord::verify_import`
+allows reconstruction without handing the verifier a commit method. If a writer
 advances, the partial read must be discarded. `WorkflowTasks` gives consumers read-only access
 and tracks runtime changes. A serialized workflow document alone excludes task history.
 `TaskRuntime::task_window` accepts a `TaskSelection` for one task or one page. It returns a
@@ -90,9 +93,10 @@ Dropping the handle releases that lock without selecting an execution owner.
 `LegacyWorkflowSnapshot` keeps the historical envelope field order for
 `LegacyCopy::inspect_tasks`. Pass the destination limits in `RedbStoreConfig` and supply
 `WorkflowRecord::project_legacy` for inline tasks and `WorkflowRecord::upgrade_inputs`
-for the preceding addressed store. The runtime reader checks
-the old reservation rules and frozen evidence without accepting a command. The storage reader
-reopens the temporary generation under the inspection guard before returning any counts.
+for the preceding addressed store. Supply `WorkflowRecord::verify_import` as the final check.
+Storage reopens the temporary generation under the inspection guard. Runtime checks each
+reassembled workflow against its original starts, observations, charges and model decisions.
+A refusal on any page prevents returning a successful count.
 
 Use `ControlClient::verify_workflow_receipt` with `WorkflowReceiptQuery` and the original JSON
 to compare a retained request. Decoding it into today's authoring types first could add

@@ -1,5 +1,5 @@
 use milkdrift_authority::{BoundaryTimeMillis, DecisionId};
-use milkdrift_blueprint::{TaskId, WorkflowId};
+use milkdrift_blueprint::{TaskDefinition, TaskId, WorkflowId};
 use milkdrift_capability::{CancellationRequest, InvocationEvent, TerminalStatus};
 
 use super::{TaskResult, TaskRuntime, TaskState};
@@ -838,14 +838,6 @@ impl TaskReporter<'_> {
             );
         }
         if let Some(terminal) = report.kind().terminal() {
-            task.state = match terminal.status() {
-                TerminalStatus::Success => TaskState::Completed,
-                TerminalStatus::Failure | TerminalStatus::Rejected => TaskState::Failed,
-                TerminalStatus::Cancelled => TaskState::Stopped,
-                TerminalStatus::Uncertain => TaskState::Uncertain,
-            };
-            task.ended_at = task.state.is_settled().then_some(now);
-            task.reason = terminal.failure().map(|failure| format!("{failure:?}"));
             let outputs = frozen
                 .reports
                 .iter()
@@ -856,17 +848,14 @@ impl TaskReporter<'_> {
                         .map(|(name, reference)| (name.to_owned(), reference.clone()))
                 })
                 .collect::<std::collections::BTreeMap<_, _>>();
-            if task.state == TaskState::Completed
-                && let Some(reason) = super::output_contract_failure(&frozen.definition, &outputs)
-            {
-                task.state = TaskState::Failed;
-                task.reason = Some(reason);
-            }
-            task.result = Some(TaskResult {
+            let result = TaskResult {
                 terminal: terminal.clone(),
                 outputs,
                 recorded_at: now,
-            });
+            };
+            (task.state, task.reason) = terminal_outcome(&frozen.definition, &result);
+            task.ended_at = task.state.is_settled().then_some(now);
+            task.result = Some(result);
             if task.state == TaskState::Completed && frozen.definition.actions.is_some() {
                 workflow
                     .admissions
@@ -901,6 +890,32 @@ impl TaskReporter<'_> {
         }
         Ok(ObservationDisposition::Applied)
     }
+}
+
+// A provider can report success without satisfying the task's required outputs.
+// Keep its original terminal evidence even when the task itself fails.
+pub(super) fn terminal_outcome(
+    definition: &TaskDefinition,
+    result: &TaskResult,
+) -> (TaskState, Option<String>) {
+    let state = match result.terminal.status() {
+        TerminalStatus::Success => {
+            if let Some(reason) = super::output_contract_failure(definition, &result.outputs) {
+                return (TaskState::Failed, Some(reason));
+            }
+            TaskState::Completed
+        }
+        TerminalStatus::Failure | TerminalStatus::Rejected => TaskState::Failed,
+        TerminalStatus::Cancelled => TaskState::Stopped,
+        TerminalStatus::Uncertain => TaskState::Uncertain,
+    };
+    (
+        state,
+        result
+            .terminal
+            .failure()
+            .map(|failure| format!("{failure:?}")),
+    )
 }
 
 fn invalid(error: impl std::fmt::Display) -> RuntimeError {

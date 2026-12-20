@@ -8,7 +8,7 @@ use milkdrift_control_protocol::{
         TaskUploadRequest, WorkflowReceipt,
     },
 };
-use milkdrift_persistence::WorkflowStore;
+use milkdrift_persistence::WorkflowReader;
 use std::collections::BTreeMap;
 
 impl Owner {

@@ -19,7 +19,9 @@ The [offline check](../../docs/operations/daemon.md) writes one historical workf
 transaction on a disposable copy. It compares current rows with the runtime projection,
 checks historical balances and verifies that receipts retain their exact bytes. It commits
 the new counters and markers together, then reopens the guarded copy for integrity and
-artifact checks. An interrupted rehearsal has no serving owner and must start over.
+artifact checks. The runtime verifier receives a read-only view of that copy. The scan
+must reach the original workflow count in identity order while the source stays locked.
+An interrupted rehearsal has no serving owner and must start over.
 
 Input values occupy immutable rows. The latest address per name lives with the workflow.
 The same transaction charges the new keys and rows and saves the command receipt.

@@ -11,7 +11,7 @@ use milkdrift_runtime::{
 use std::collections::BTreeMap;
 use std::sync::{Arc, atomic::AtomicBool};
 
-fn next_commit(store: &RedbStore, id: &WorkflowId) -> TestResult<WorkflowCommit> {
+pub(super) fn next_commit(store: &RedbStore, id: &WorkflowId) -> TestResult<WorkflowCommit> {
     let mut snapshot = store.workflow(id)?.ok_or("workflow absent")?;
     let expected = snapshot.generation;
     snapshot.generation = expected.checked_add(1).ok_or("generation overflow")?;

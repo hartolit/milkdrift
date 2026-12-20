@@ -880,6 +880,7 @@ fn explicit_wait_survives_rejection_and_restart_until_authorized_continuation() 
         assert_eq!(resumed.tasks.len(), 2);
         assert_eq!(resumed.rejected_responses, 1);
         assert_eq!(resumed.admitted_model_batches, 1);
+        fixture.verify_import(&workflow)?;
         assert_eq!(resumed.model_admission_wait, None);
         assert_eq!(resumed.wait_question, None);
         assert_eq!(resumed.pause, None);

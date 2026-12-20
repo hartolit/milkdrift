@@ -4,10 +4,11 @@ use milkdrift_authority::BoundaryTimeMillis;
 use milkdrift_blueprint::{NodeId, TaskInputBinding, TaskInputValue};
 use milkdrift_capability::{
     BoundedJson, CapabilityCategory, IdempotencyBehavior, IdempotencyKey, InputReference,
-    InvocationId, InvocationRequest, InvocationValueReference,
+    InvocationId, InvocationRequest, InvocationValueReference, ResolvedCapabilitySnapshot,
 };
 use milkdrift_model::{
-    ContentPart, Message, MessageRole, ModelTaskRequest, ModelTaskRequestDocument, SessionSelection,
+    ContentPart, Message, MessageRole, ModelTaskRequest, ModelTaskRequestDocument,
+    SessionSelection, StructuredOutput,
 };
 use milkdrift_persistence::{AttemptId, LeaseId, NodeExecutionId, TimestampMillis};
 use milkdrift_workspace::{RunId, WorkspaceBudget};
@@ -165,7 +166,7 @@ impl TaskRuntime {
                     }
                     continue;
                 }
-                let inputs = match resolve_inputs(&workflow, &task) {
+                let inputs = match resolve_inputs(&workflow.tasks, &workflow.inputs, &task) {
                     Ok(inputs) => inputs,
                     Err(reason) => {
                         if task.reason.as_ref() != Some(&reason) {
@@ -259,21 +260,7 @@ impl TaskRuntime {
         inputs: &BTreeMap<String, TaskInputValue>,
         now: TimestampMillis,
     ) -> Result<ExecutionDispatch, RuntimeError> {
-        let mut resolved_definition = task.definition.clone();
-        resolved_definition.inputs = inputs
-            .iter()
-            .map(|(name, value)| {
-                (
-                    name.clone(),
-                    TaskInputBinding::Inline {
-                        value: value.clone(),
-                    },
-                )
-            })
-            .collect();
-        resolved_definition
-            .validate_supplied_inputs(&BTreeMap::new())
-            .map_err(invalid)?;
+        validate_resolved(task, inputs)?;
         let revision = super::admission::revision_identity(&serde_json::to_vec(&task.definition)?)?;
         let node = NodeId::new(task.id.as_str()).map_err(invalid)?;
         let execution = NodeExecutionId::new(format!("execution_{}", task.id)).map_err(invalid)?;
@@ -285,22 +272,7 @@ impl TaskRuntime {
             execution.clone(),
             attempt.clone(),
         )
-        .with_filesystem(
-            task.definition
-                .paths
-                .iter()
-                .map(|access| {
-                    milkdrift_authority::FilesystemScope::new(
-                        access.path.clone(),
-                        std::collections::BTreeSet::from([if access.write {
-                            milkdrift_authority::AccessMode::Write
-                        } else {
-                            milkdrift_authority::AccessMode::Read
-                        }]),
-                    )
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-        );
+        .with_filesystem(filesystem(task)?);
         let resolved = self.executor.resolve_authorized(
             &task.definition.capability,
             &context,
@@ -312,110 +284,16 @@ impl TaskRuntime {
             .ok_or_else(|| invalid("executor omitted exact selection authorization"))?
             .clone();
         let invocation = InvocationId::new(self.ids.next("invocation")?).map_err(invalid)?;
-        let key = match resolved.snapshot().operation_contract().idempotency() {
-            IdempotencyBehavior::Unsupported => None,
-            IdempotencyBehavior::CapabilityScoped | IdempotencyBehavior::ProviderProfileScoped => {
-                Some(IdempotencyKey::new(format!("task_{}", task.id)).map_err(invalid)?)
-            }
-        };
-        let mut invocation_inputs = Vec::new();
-        if resolved.descriptor().category() == &CapabilityCategory::Model {
-            let mut content = task.definition.instructions.clone();
-            for (name, value) in inputs {
-                content.push_str(&format!("\n\nInput {name}:\n"));
-                match value {
-                    TaskInputValue::Text { text } | TaskInputValue::TextFile { text, .. } => {
-                        content.push_str(text)
-                    }
-                    TaskInputValue::Json { value } => {
-                        content.push_str(&serde_json::to_string(value)?)
-                    }
-                    TaskInputValue::Absent => {
-                        content.push_str("[explicitly absent optional input]")
-                    }
-                    TaskInputValue::Artifact { reference } => {
-                        content.push_str("[immutable named artifact supplied with this request]");
-                        invocation_inputs.push(
-                            InputReference::new(
-                                name,
-                                InvocationValueReference::Artifact {
-                                    reference: reference.clone(),
-                                },
-                            )
-                            .map_err(invalid)?,
-                        );
-                    }
-                }
-            }
+        let request = invocation_request(task, inputs, resolved.snapshot(), invocation, || {
+            let (snapshot, schema) = super::model_actions::authoring_context(workflow, task)?;
             let message = Message::new(
                 MessageRole::User,
-                vec![ContentPart::Text { text: content }],
+                vec![ContentPart::Text { text: snapshot }],
                 None,
             )
             .map_err(invalid)?;
-            let mut messages = vec![message];
-            let structured_output = if task.definition.actions.is_some() {
-                let (snapshot, schema) = super::model_actions::authoring_context(workflow, task)?;
-                messages.push(
-                    Message::new(
-                        MessageRole::User,
-                        vec![ContentPart::Text { text: snapshot }],
-                        None,
-                    )
-                    .map_err(invalid)?,
-                );
-                Some(schema)
-            } else {
-                None
-            };
-            let model_task = ModelTaskRequest::new(
-                messages,
-                Vec::new(),
-                structured_output,
-                SessionSelection::Fresh,
-                None,
-                crate::TASK_MODEL_OUTPUT_UNITS,
-                false,
-                BTreeMap::new(),
-            )
-            .map_err(invalid)?;
-            invocation_inputs.push(inline(
-                milkdrift_model::MODEL_TASK_INPUT_NAME,
-                serde_json::to_value(ModelTaskRequestDocument::new(model_task))?,
-            )?);
-        } else {
-            invocation_inputs.push(inline(
-                "instructions",
-                serde_json::Value::String(task.definition.instructions.clone()),
-            )?);
-            for (name, value) in inputs {
-                let input = match value {
-                    TaskInputValue::Text { text } | TaskInputValue::TextFile { text, .. } => {
-                        inline(name, serde_json::Value::String(text.clone()))?
-                    }
-                    TaskInputValue::Json { value } => inline(name, value.clone())?,
-                    TaskInputValue::Absent => inline(name, serde_json::Value::Null)?,
-                    TaskInputValue::Artifact { reference } => InputReference::new(
-                        name,
-                        InvocationValueReference::Artifact {
-                            reference: reference.clone(),
-                        },
-                    )
-                    .map_err(invalid)?,
-                };
-                invocation_inputs.push(input);
-            }
-        }
-        let request = InvocationRequest::new(
-            invocation,
-            resolved.snapshot().capability().clone(),
-            resolved.snapshot().operation().clone(),
-            resolved.snapshot().provider_profile().cloned(),
-            key,
-            invocation_inputs,
-            BTreeMap::new(),
-        )
-        .map_err(invalid)?;
+            Ok((message, schema))
+        })?;
         let lease = LeaseId::new(self.ids.next("lease")?).map_err(invalid)?;
         let expires_at = TimestampMillis::new(
             now.get()
@@ -428,16 +306,7 @@ impl TaskRuntime {
         if !entry.is_allowed() || entry.request() != &entry_request {
             return Err(invalid("grant was revoked before task start"));
         }
-        let budget = WorkspaceBudget::new(
-            u64::from(workflow.limits.tasks)
-                .checked_mul(64)
-                .ok_or_else(|| invalid("output count overflow"))?,
-            super::TASK_OUTPUT_BYTES,
-            u64::from(workflow.limits.tasks)
-                .checked_mul(super::TASK_OUTPUT_BYTES)
-                .ok_or_else(|| invalid("output capacity overflow"))?,
-        )
-        .map_err(invalid)?;
+        let budget = artifact_budget(workflow.limits.tasks)?;
         let dispatch = ExecutionDispatch::from_snapshot(
             RunId::new(workflow.id.as_str()).map_err(invalid)?,
             revision,
@@ -464,6 +333,161 @@ impl TaskRuntime {
         }
         Ok(dispatch)
     }
+}
+
+pub(super) fn artifact_budget(tasks: u32) -> Result<WorkspaceBudget, RuntimeError> {
+    WorkspaceBudget::new(
+        u64::from(tasks)
+            .checked_mul(64)
+            .ok_or_else(|| invalid("output count overflow"))?,
+        super::TASK_OUTPUT_BYTES,
+        u64::from(tasks)
+            .checked_mul(super::TASK_OUTPUT_BYTES)
+            .ok_or_else(|| invalid("output capacity overflow"))?,
+    )
+    .map_err(invalid)
+}
+
+pub(super) fn validate_resolved(
+    task: &TaskRecord,
+    inputs: &BTreeMap<String, TaskInputValue>,
+) -> Result<(), RuntimeError> {
+    let mut resolved_definition = task.definition.clone();
+    resolved_definition.inputs = inputs
+        .iter()
+        .map(|(name, value)| {
+            (
+                name.clone(),
+                TaskInputBinding::Inline {
+                    value: value.clone(),
+                },
+            )
+        })
+        .collect();
+    resolved_definition
+        .validate_supplied_inputs(&BTreeMap::new())
+        .map_err(invalid)
+}
+
+pub(super) fn filesystem(
+    task: &TaskRecord,
+) -> Result<Vec<milkdrift_authority::FilesystemScope>, milkdrift_authority::AuthorityError> {
+    task.definition
+        .paths
+        .iter()
+        .map(|access| {
+            milkdrift_authority::FilesystemScope::new(
+                access.path.clone(),
+                std::collections::BTreeSet::from([if access.write {
+                    milkdrift_authority::AccessMode::Write
+                } else {
+                    milkdrift_authority::AccessMode::Read
+                }]),
+            )
+        })
+        .collect()
+}
+
+pub(super) fn invocation_request(
+    task: &TaskRecord,
+    inputs: &BTreeMap<String, TaskInputValue>,
+    resolved: &ResolvedCapabilitySnapshot,
+    invocation: InvocationId,
+    authoring_context: impl FnOnce() -> Result<(Message, StructuredOutput), RuntimeError>,
+) -> Result<InvocationRequest, RuntimeError> {
+    let key = match resolved.operation_contract().idempotency() {
+        IdempotencyBehavior::Unsupported => None,
+        IdempotencyBehavior::CapabilityScoped | IdempotencyBehavior::ProviderProfileScoped => {
+            Some(IdempotencyKey::new(format!("task_{}", task.id)).map_err(invalid)?)
+        }
+    };
+    let mut invocation_inputs = Vec::new();
+    if resolved.category() == &CapabilityCategory::Model {
+        let mut content = task.definition.instructions.clone();
+        for (name, value) in inputs {
+            content.push_str(&format!("\n\nInput {name}:\n"));
+            match value {
+                TaskInputValue::Text { text } | TaskInputValue::TextFile { text, .. } => {
+                    content.push_str(text)
+                }
+                TaskInputValue::Json { value } => content.push_str(&serde_json::to_string(value)?),
+                TaskInputValue::Absent => content.push_str("[explicitly absent optional input]"),
+                TaskInputValue::Artifact { reference } => {
+                    content.push_str("[immutable named artifact supplied with this request]");
+                    invocation_inputs.push(
+                        InputReference::new(
+                            name,
+                            InvocationValueReference::Artifact {
+                                reference: reference.clone(),
+                            },
+                        )
+                        .map_err(invalid)?,
+                    );
+                }
+            }
+        }
+        let message = Message::new(
+            MessageRole::User,
+            vec![ContentPart::Text { text: content }],
+            None,
+        )
+        .map_err(invalid)?;
+        let mut messages = vec![message];
+        let structured_output = if task.definition.actions.is_some() {
+            let (snapshot, schema) = authoring_context()?;
+            messages.push(snapshot);
+            Some(schema)
+        } else {
+            None
+        };
+        let model_task = ModelTaskRequest::new(
+            messages,
+            Vec::new(),
+            structured_output,
+            SessionSelection::Fresh,
+            None,
+            crate::TASK_MODEL_OUTPUT_UNITS,
+            false,
+            BTreeMap::new(),
+        )
+        .map_err(invalid)?;
+        invocation_inputs.push(inline(
+            milkdrift_model::MODEL_TASK_INPUT_NAME,
+            serde_json::to_value(ModelTaskRequestDocument::new(model_task))?,
+        )?);
+    } else {
+        invocation_inputs.push(inline(
+            "instructions",
+            serde_json::Value::String(task.definition.instructions.clone()),
+        )?);
+        for (name, value) in inputs {
+            let input = match value {
+                TaskInputValue::Text { text } | TaskInputValue::TextFile { text, .. } => {
+                    inline(name, serde_json::Value::String(text.clone()))?
+                }
+                TaskInputValue::Json { value } => inline(name, value.clone())?,
+                TaskInputValue::Absent => inline(name, serde_json::Value::Null)?,
+                TaskInputValue::Artifact { reference } => InputReference::new(
+                    name,
+                    InvocationValueReference::Artifact {
+                        reference: reference.clone(),
+                    },
+                )
+                .map_err(invalid)?,
+            };
+            invocation_inputs.push(input);
+        }
+    }
+    InvocationRequest::new(
+        invocation,
+        resolved.capability().clone(),
+        resolved.operation().clone(),
+        resolved.provider_profile().cloned(),
+        key,
+        invocation_inputs,
+        BTreeMap::new(),
+    )
+    .map_err(invalid)
 }
 
 fn inline(name: &str, value: serde_json::Value) -> Result<InputReference, RuntimeError> {

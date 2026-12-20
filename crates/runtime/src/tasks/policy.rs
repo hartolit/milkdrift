@@ -99,7 +99,10 @@ fn lineage_stop(workflow: &WorkflowRecord) -> Result<Option<String>, RuntimeErro
     }))
 }
 
-fn lineage_root(workflow: &WorkflowRecord, task: &TaskId) -> Result<TaskId, RuntimeError> {
+pub(super) fn lineage_root(
+    workflow: &WorkflowRecord,
+    task: &TaskId,
+) -> Result<TaskId, RuntimeError> {
     let mut current = task;
     let mut visited = BTreeSet::new();
     loop {

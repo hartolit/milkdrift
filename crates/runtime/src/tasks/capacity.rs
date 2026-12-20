@@ -76,6 +76,22 @@ fn task_remaining(task: &TaskRecord) -> Result<u64, RuntimeError> {
         .saturating_add(TERMINAL_BYTES))
 }
 
+// The observation count, encoded bytes and output charges only grow. Checking
+// the last observation and the separate terminal slot covers every prefix
+// without serializing the same history once per report during conversion.
+pub(super) fn validate_retained_reports(reports: &[InvocationEvent]) -> Result<(), RuntimeError> {
+    let Some((last, prior)) = reports.split_last() else {
+        return Ok(());
+    };
+    validate_report(prior, last)?;
+    if last.kind().terminal().is_some()
+        && let Some((observation, earlier)) = prior.split_last()
+    {
+        validate_report(earlier, observation)?;
+    }
+    Ok(())
+}
+
 pub(super) fn validate_report(
     prior: &[InvocationEvent],
     report: &InvocationEvent,
@@ -103,25 +119,17 @@ pub(super) fn validate_report(
                 "task progress capacity exhausted; terminal allowance remains reserved",
             ));
         }
-        if let Some((_, reference)) = report.kind().output() {
-            let outputs = prior
-                .iter()
-                .filter_map(|event| event.kind().output())
-                .collect::<Vec<_>>();
-            let used = outputs
-                .iter()
-                .try_fold(0_u64, |sum, (_, value)| {
-                    sum.checked_add(value.size_bytes().unwrap_or(super::TASK_OUTPUT_BYTES))
-                })
-                .ok_or_else(|| invalid("output byte accounting overflow"))?;
-            if outputs.len() >= 64
-                || reference
-                    .size_bytes()
-                    .and_then(|size| used.checked_add(size))
-                    .is_none_or(|size| size > super::TASK_OUTPUT_BYTES)
-            {
-                return Err(invalid("task output count or byte allowance exceeded"));
-            }
+        let outputs = prior
+            .iter()
+            .chain(std::iter::once(report))
+            .filter_map(|event| event.kind().output());
+        let mut total = 0u64;
+        for (index, (_, reference)) in outputs.enumerate() {
+            total = reference
+                .size_bytes()
+                .and_then(|size| total.checked_add(size))
+                .filter(|&bytes| index < 64 && bytes <= super::TASK_OUTPUT_BYTES)
+                .ok_or_else(|| invalid("task output count or byte allowance exceeded"))?;
         }
     }
     Ok(())

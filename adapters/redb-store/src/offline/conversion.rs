@@ -6,7 +6,10 @@ use crate::{
     store::{DATABASE_FILENAME, schema::ConversionSource},
 };
 use milkdrift_blueprint::TaskInputValue;
-use milkdrift_persistence::PersistenceError;
+use milkdrift_persistence::{
+    LegacyWorkflowSnapshot, PersistenceError, WorkflowImport, WorkflowPage, WorkflowReader,
+    WorkflowSnapshot, WorkflowStore,
+};
 use redb::{Database, StorageBackend, backends::FileBackend};
 use std::{collections::BTreeMap, fs, path::Path};
 
@@ -63,20 +66,24 @@ impl LegacyCopy {
     /// database fingerprint and verified workflow and receipt counts.
     /// Runtime projects the original inline tasks or extracts the current supplied
     /// values from an already addressed workflow, according to the checked format.
+    /// Once the copy reopens, `verify_workflow` must check each snapshot against
+    /// the task rows, inputs and receipts the current runtime will read.
     ///
     /// # Errors
     /// Refuses unsafe scratch, unsupported generations, damaged envelopes, counter
-    /// disagreements and any task refused by the supplied historical reader.
+    /// disagreements or a refusal from either the historical or current reader.
     pub fn inspect_tasks(
         config: &RedbStoreConfig,
         scratch: &Path,
-        verify: impl FnMut(
-            milkdrift_persistence::LegacyWorkflowSnapshot,
-        ) -> Result<milkdrift_persistence::WorkflowImport, PersistenceError>,
+        project: impl FnMut(LegacyWorkflowSnapshot) -> Result<WorkflowImport, PersistenceError>,
         upgrade_inputs: impl FnMut(
-            &mut milkdrift_persistence::WorkflowSnapshot,
+            &mut WorkflowSnapshot,
         )
             -> Result<BTreeMap<String, TaskInputValue>, PersistenceError>,
+        mut verify_workflow: impl FnMut(
+            &dyn WorkflowReader,
+            WorkflowSnapshot,
+        ) -> Result<(), PersistenceError>,
     ) -> Result<(String, u64, u64), PersistenceError> {
         let root = &config.root;
         paths::private_directory(scratch)?;
@@ -103,7 +110,7 @@ impl LegacyCopy {
         let copy = Self::stage(config, &destination)?;
         let (workflows, receipts) = match copy.format {
             ConversionSource::InlineTasks => {
-                crate::task::conversion::convert(&copy.database, config, verify)?
+                crate::task::conversion::convert(&copy.database, config, project)?
             }
             ConversionSource::AddressedTasks => {
                 crate::task::addressed::convert(&copy.database, config, upgrade_inputs)?
@@ -119,6 +126,19 @@ impl LegacyCopy {
                 "converted copy failed retained document or artifact checks",
             ));
         }
+        let mut remaining = workflows;
+        let mut after = None;
+        loop {
+            let page = converted.store.workflows(after.as_deref(), 32)?;
+            remaining = remaining_after(&page, after.as_deref(), remaining)?;
+            for snapshot in page.items {
+                verify_workflow(&converted.store, snapshot)?;
+            }
+            after = page.next;
+            if after.is_none() {
+                break;
+            }
+        }
         Ok((copy.digest, workflows, receipts))
     }
 
@@ -127,4 +147,60 @@ impl LegacyCopy {
     pub fn source_digest(&self) -> &str {
         &self.digest
     }
+}
+
+// The source count bounds the scan. Even a short page must advance to its
+// last identity until the entire inventory has passed the current reader.
+fn remaining_after(
+    page: &WorkflowPage,
+    after: Option<&str>,
+    mut remaining: u64,
+) -> Result<u64, PersistenceError> {
+    let mut previous = after;
+    for snapshot in &page.items {
+        let id = snapshot.workflow.as_str();
+        if previous.is_some_and(|last| id <= last) {
+            return Err(error::corruption("converted workflows are out of order"));
+        }
+        previous = Some(id);
+        remaining = remaining
+            .checked_sub(1)
+            .ok_or_else(|| error::corruption("converted copy has extra workflows"))?;
+    }
+    match page.next.as_deref() {
+        None if remaining == 0 => Ok(0),
+        Some(cursor) if remaining > 0 && !page.items.is_empty() && Some(cursor) == previous => {
+            Ok(remaining)
+        }
+        _ => Err(error::corruption(
+            "converted workflow continuation disagrees with the source inventory",
+        )),
+    }
+}
+
+#[test]
+fn converted_pages_must_advance_and_exhaust_the_original_inventory()
+-> Result<(), Box<dyn std::error::Error>> {
+    let snapshot = super::tests::receipt("first", b"initial")?.snapshot;
+    let id = snapshot.workflow.as_str();
+    let mut page = WorkflowPage {
+        items: vec![],
+        next: None,
+    };
+    assert_eq!(remaining_after(&page, None, 0)?, 0);
+    assert!(remaining_after(&page, None, 1).is_err());
+    page.next = Some(id.to_owned());
+    assert!(remaining_after(&page, Some(id), 1).is_err());
+    page.items.push(snapshot.clone());
+    assert_eq!(remaining_after(&page, None, 2)?, 1);
+    assert!(remaining_after(&page, Some(id), 2).is_err());
+    assert!(remaining_after(&page, None, 1).is_err());
+    page.next = Some("skipped".into());
+    assert!(remaining_after(&page, None, 2).is_err());
+    page.next = None;
+    assert_eq!(remaining_after(&page, None, 1)?, 0);
+    assert!(remaining_after(&page, None, 0).is_err());
+    page.items.push(snapshot);
+    assert!(remaining_after(&page, None, 2).is_err());
+    Ok(())
 }

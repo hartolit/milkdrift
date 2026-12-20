@@ -4,15 +4,15 @@ use std::collections::BTreeMap;
 
 use milkdrift_blueprint::{TaskInputBinding, TaskInputValue};
 
-use super::{TaskRecord, TaskState, WorkflowRecord};
+use super::{TaskRecord, TaskState, WorkflowTasks};
 
 pub(super) fn resolve_inputs(
-    workflow: &WorkflowRecord,
+    tasks: &WorkflowTasks,
+    supplied: &BTreeMap<String, TaskInputValue>,
     task: &TaskRecord,
 ) -> Result<BTreeMap<String, TaskInputValue>, String> {
     if let Some(original) = &task.definition.corrective_of
-        && workflow
-            .tasks
+        && tasks
             .get(original)
             .is_none_or(|value| !value.state.is_settled())
     {
@@ -21,8 +21,7 @@ pub(super) fn resolve_inputs(
         ));
     }
     for dependency in &task.definition.dependencies {
-        let producer = workflow
-            .tasks
+        let producer = tasks
             .get(dependency)
             .ok_or_else(|| format!("dependency {dependency} is absent"))?;
         let accepts_settled = task.definition.inputs.values().any(|binding| {
@@ -42,15 +41,14 @@ pub(super) fn resolve_inputs(
             let value = match binding {
                 TaskInputBinding::Inline { value } => value.clone(),
                 TaskInputBinding::Supplied { name, optional } => {
-                    supplied_input(workflow.inputs.get(name), name, *optional)?
+                    supplied_input(supplied.get(name), name, *optional)?
                 }
                 TaskInputBinding::TaskOutput {
                     task,
                     output,
                     optional,
                 } => {
-                    let producer = workflow
-                        .tasks
+                    let producer = tasks
                         .get(task)
                         .ok_or_else(|| format!("producer {task} is absent"))?;
                     if !optional && producer.state != TaskState::Completed {
@@ -72,8 +70,7 @@ pub(super) fn resolve_inputs(
                     }
                 }
                 TaskInputBinding::SettledOutcome { task } => {
-                    let producer = workflow
-                        .tasks
+                    let producer = tasks
                         .get(task)
                         .ok_or_else(|| format!("producer {task} is absent"))?;
                     if !producer.state.is_settled() {

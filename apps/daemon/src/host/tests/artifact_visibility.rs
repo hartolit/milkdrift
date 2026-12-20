@@ -5,7 +5,7 @@ use crate::host::Owner;
 use milkdrift_authority::{AuthorityGrant, GrantSetEvaluator, PolicyId};
 use milkdrift_control::ActorAuthorityContext;
 use milkdrift_persistence::{
-    ArtifactPublicationId, ArtifactStore, BeginArtifactPublication, WorkflowStore,
+    ArtifactPublicationId, ArtifactStore, BeginArtifactPublication, WorkflowReader,
 };
 use milkdrift_runtime::CommandAuthorityClaim;
 use milkdrift_workspace::{

@@ -135,6 +135,18 @@ impl ResolvedCapability {
         authorization: AuthorityDecisionSnapshot,
     ) -> Result<Self, ExecutorError> {
         snapshot.validate_against(&descriptor)?;
+        Self::check_authorization(&snapshot, &authorization)?;
+        Ok(Self {
+            descriptor,
+            snapshot,
+            authorization: Some(authorization),
+        })
+    }
+
+    pub(crate) fn check_authorization(
+        snapshot: &ResolvedCapabilitySnapshot,
+        authorization: &AuthorityDecisionSnapshot,
+    ) -> Result<(), ExecutorError> {
         if !authorization.is_allowed()
             || authorization.request().resources.capability.as_ref() != Some(snapshot.capability())
             || authorization
@@ -147,20 +159,16 @@ impl ResolvedCapability {
                 != snapshot.provider_profile()
             || authorization.request().provenance.descriptor_revision
                 != Some(snapshot.descriptor_revision())
-            || authorization.request().resources.locality != Some(descriptor.locality())
-            || authorization.request().resources.peer.as_ref() != descriptor.peer()
-            || authorization.request().provenance.peer.as_ref() != descriptor.peer()
-            || authorization.request().resources.trust_zones != *descriptor.trust_zones()
+            || authorization.request().resources.locality != Some(snapshot.locality())
+            || authorization.request().resources.peer.as_ref() != snapshot.peer()
+            || authorization.request().provenance.peer.as_ref() != snapshot.peer()
+            || authorization.request().resources.trust_zones != *snapshot.trust_zones()
         {
             return Err(ExecutorError::InvalidDispatch(
                 "resolution authorization does not bind the exact snapshot".to_owned(),
             ));
         }
-        Ok(Self {
-            descriptor,
-            snapshot,
-            authorization: Some(authorization),
-        })
+        Ok(())
     }
 
     /// Exact immutable descriptor selected by the boundary.

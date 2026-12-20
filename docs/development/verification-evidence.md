@@ -268,6 +268,26 @@ Logs and samples are under `target/revival-02/reads/`. Default and all-feature A
 review covered blueprint, runtime, control and daemon under `target/public-api/02-reads/`.
 The product feature tree excluded test and evidence features.
 
+### Reopened task evidence
+
+On December 20, 2026 the Windows debug daemon built from the checkout based on
+`5ab715b1` ran the [offline task check](../operations/daemon.md#offline-inspection-and-backup)
+on the five stopped fixtures used for input history. The reopened copies passed the
+runtime checks for 75 workflows and the byte comparisons for 313 receipts. All five
+source database hashes and modification times matched afterward.
+
+The storage test refused the last of 33 workflows while the original database was
+still locked. A fresh attempt checked the complete inventory. Runtime tests changed
+saved definitions, a grant decision, a frozen budget, report order, results and clock
+balances. Each inconsistency failed verification. Later input edits and policy changes
+left legitimate earlier captures readable. Control tests exercised saved and repaired
+decisions and refused a changed response, key or alias map.
+
+These are disposable inspections. They do not establish that the copied installation
+can take over the source's external work. Older entries lack a breakdown of prepaid
+nested calls. The check compares recorded totals with the grant and counts each
+entered parent as a lower bound. Logs are under `target/revival-02/verification/`.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.

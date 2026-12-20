@@ -326,15 +326,9 @@ pub struct WorkflowStorageUsage {
     pub artifact_content_bytes: u64,
 }
 
-/// Atomic task state/receipt port. Its implementation preserves exact requests, reserves
-/// settlement capacity, and refuses conflicting reuse before considering the supplied state.
-pub trait WorkflowStore: Send + Sync {
-    /// Read current retained usage without changing state or observing the clock.
-    ///
-    /// # Errors
-    /// Returns unavailable or corrupt accounting failures.
-    fn workflow_storage_usage(&self) -> Result<WorkflowStorageUsage, PersistenceError>;
-
+/// Read the evidence behind one workflow snapshot without granting permission to commit.
+/// A generation conflict invalidates any partially assembled record.
+pub trait WorkflowReader: Send + Sync {
     /// Resolve only the current supplied values at the selected generation.
     /// An absent name and an explicitly absent value have different meanings.
     ///
@@ -345,17 +339,6 @@ pub trait WorkflowStore: Send + Sync {
         workflow: &WorkflowId,
         generation: u64,
     ) -> Result<BTreeMap<String, TaskInputValue>, PersistenceError>;
-
-    /// Look up one task without decoding neighboring records.
-    ///
-    /// # Errors
-    /// Refuses a stale generation or an inconsistent record.
-    fn workflow_task(
-        &self,
-        workflow: &WorkflowId,
-        generation: u64,
-        task: &TaskId,
-    ) -> Result<Option<serde_json::Value>, PersistenceError>;
 
     /// Read up to 200 task records under the generation that selected them.
     ///
@@ -368,6 +351,37 @@ pub trait WorkflowStore: Send + Sync {
         after: Option<&TaskId>,
         limit: u16,
     ) -> Result<StoredTaskPage, PersistenceError>;
+
+    /// Recover an actor-scoped request result without knowing its workflow identity.
+    ///
+    /// # Errors
+    /// Refuses malformed identities and returns storage failures.
+    fn workflow_receipt(
+        &self,
+        actor: &str,
+        key: &str,
+    ) -> Result<Option<WorkflowCommandReceipt>, PersistenceError>;
+}
+
+/// Atomic task state/receipt port. Its implementation preserves exact requests, reserves
+/// settlement capacity, and refuses conflicting reuse before considering the supplied state.
+pub trait WorkflowStore: WorkflowReader {
+    /// Read current retained usage without changing state or observing the clock.
+    ///
+    /// # Errors
+    /// Returns unavailable or corrupt accounting failures.
+    fn workflow_storage_usage(&self) -> Result<WorkflowStorageUsage, PersistenceError>;
+
+    /// Look up one task without decoding neighboring records.
+    ///
+    /// # Errors
+    /// Refuses a stale generation or an inconsistent record.
+    fn workflow_task(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        task: &TaskId,
+    ) -> Result<Option<serde_json::Value>, PersistenceError>;
 
     /// Read one projection for an in-progress guarded transition.
     ///
@@ -396,15 +410,7 @@ pub trait WorkflowStore: Send + Sync {
     /// # Errors
     /// Refuses invalid limits/cursors and returns storage failures.
     fn workflows(&self, after: Option<&str>, limit: u16) -> Result<WorkflowPage, PersistenceError>;
-    /// Recover an actor-scoped request result without knowing its workflow identity.
-    ///
-    /// # Errors
-    /// Refuses malformed identities and returns storage failures.
-    fn workflow_receipt(
-        &self,
-        actor: &str,
-        key: &str,
-    ) -> Result<Option<WorkflowCommandReceipt>, PersistenceError>;
+
     /// Commit state, discovery fields, capacity accounting and exact response together.
     ///
     /// # Errors

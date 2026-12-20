@@ -27,7 +27,7 @@ use milkdrift_blueprint::{TaskDefinition, TaskId, TaskInputValue, WorkflowId, Wo
 use milkdrift_capability::{InvocationEvent, InvocationTerminal};
 use milkdrift_persistence::{
     TimestampMillis, WorkflowCommandAcceptance, WorkflowCommit, WorkflowCommitOutcome,
-    WorkflowInputBinding, WorkflowSnapshot, WorkflowStore,
+    WorkflowInputBinding, WorkflowReader, WorkflowSnapshot, WorkflowStore,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -333,7 +333,7 @@ impl WorkflowRecord {
     }
 
     fn read_envelope(
-        store: &dyn WorkflowStore,
+        store: &dyn WorkflowReader,
         snapshot: &mut WorkflowSnapshot,
         tasks: WorkflowTasks,
     ) -> Result<Self, RuntimeError> {
@@ -354,7 +354,7 @@ impl WorkflowRecord {
     /// # Errors
     /// Refuses inconsistent envelopes, unsupported versions and malformed timing or pause facts.
     pub fn from_snapshot(
-        store: &dyn WorkflowStore,
+        store: &dyn WorkflowReader,
         mut snapshot: WorkflowSnapshot,
     ) -> Result<Self, RuntimeError> {
         let tasks = WorkflowTasks::read(store, &snapshot)?;
@@ -572,9 +572,20 @@ impl TaskRuntime {
         {
             record.decision_generation = record.generation;
         }
-        update_workflow_state(record);
+        record.state = workflow_state(record);
         Ok(prior)
     }
+}
+
+fn reserved_controls(record: &WorkflowRecord) -> Result<u32, RuntimeError> {
+    u32::try_from(
+        record
+            .tasks
+            .values()
+            .filter(|task| !task.state.is_settled() && !task.stop_requested)
+            .count(),
+    )
+    .map_err(|_| RuntimeError::InvalidTransition("task control reservation overflow".into()))
 }
 
 fn project(record: &WorkflowRecord) -> Result<WorkflowSnapshot, RuntimeError> {
@@ -589,14 +600,6 @@ fn project(record: &WorkflowRecord) -> Result<WorkflowSnapshot, RuntimeError> {
     {
         return Err(RuntimeError::InvalidTransition("workflow document cannot reserve its remaining start, observation and settlement records".into()));
     }
-    let reserved_receipts = u32::try_from(
-        record
-            .tasks
-            .values()
-            .filter(|task| !task.state.is_settled() && !task.stop_requested)
-            .count(),
-    )
-    .map_err(|_| RuntimeError::InvalidTransition("task control reservation overflow".into()))?;
     Ok(WorkflowSnapshot {
         input_heads: BTreeMap::new(),
         task_bytes: 0,
@@ -608,7 +611,7 @@ fn project(record: &WorkflowRecord) -> Result<WorkflowSnapshot, RuntimeError> {
         updated_at: record.updated_at,
         document,
         reserved_bytes,
-        reserved_receipts,
+        reserved_receipts: reserved_controls(record)?,
         entered_invocations: entered_invocations(record),
         managed_executions: managed_executions(record),
         activity: activity(record)?,
@@ -753,7 +756,7 @@ fn output_contract_failure(
     None
 }
 
-fn update_workflow_state(workflow: &mut WorkflowRecord) {
+fn workflow_state(workflow: &WorkflowRecord) -> WorkflowState {
     let active = workflow
         .tasks
         .values()
@@ -775,7 +778,7 @@ fn update_workflow_state(workflow: &mut WorkflowRecord) {
                     .and_then(|id| workflow.tasks.get(id))
                     .is_some_and(|correction| correction.state == TaskState::Completed)
         });
-    workflow.state = if active {
+    if active {
         WorkflowState::Running
     } else if !unsettled
         && obligations_met
@@ -804,5 +807,5 @@ fn update_workflow_state(workflow: &mut WorkflowRecord) {
         WorkflowState::Stopped
     } else {
         WorkflowState::Waiting
-    };
+    }
 }

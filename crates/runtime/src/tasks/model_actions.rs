@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::ops::Bound;
 
+pub(super) const REASON_BYTES: usize = 2048;
+
 /// Retained disposition of one opted-in model task's immutable response.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -248,12 +250,7 @@ impl TaskRuntime {
         batch: TaskBatch,
         repair: bool,
     ) -> Result<WorkflowCommandReceipt, RuntimeError> {
-        let key = format!(
-            "model:{}:{}:{}",
-            if repair { "repair" } else { "actions" },
-            workflow,
-            source
-        );
+        let key = admission_key(workflow, source, repair);
         self.edit_request(actor, &key, workflow, batch, None, Some((source, repair)))
     }
 
@@ -282,7 +279,8 @@ impl TaskRuntime {
             return Ok(());
         }
         admission.status = ModelAdmissionStatus::Rejected;
-        admission.reason = Some(milkdrift_contracts::truncate_utf8(reason, 2048).to_owned());
+        admission.reason =
+            Some(milkdrift_contracts::truncate_utf8(reason, REASON_BYTES).to_owned());
         admission.repair_allowed = repair_allowed;
         record.rejected_responses = record
             .rejected_responses
@@ -329,7 +327,8 @@ impl TaskRuntime {
             return Ok(());
         }
         admission.repair_allowed = false;
-        admission.reason = Some(milkdrift_contracts::truncate_utf8(reason, 2048).to_owned());
+        admission.reason =
+            Some(milkdrift_contracts::truncate_utf8(reason, REASON_BYTES).to_owned());
         if record.wait_question.is_none() || record.model_admission_wait.as_ref() == Some(source) {
             record.wait_question = Some(format!(
                 "Automatic model feedback refused for {source}: {}",
@@ -341,6 +340,13 @@ impl TaskRuntime {
         self.save(&record, Some(prior), None)?;
         Ok(())
     }
+}
+
+pub(super) fn admission_key(workflow: &WorkflowId, source: &TaskId, repair: bool) -> String {
+    format!(
+        "model:{}:{workflow}:{source}",
+        if repair { "repair" } else { "actions" }
+    )
 }
 
 pub(super) fn check_admission(

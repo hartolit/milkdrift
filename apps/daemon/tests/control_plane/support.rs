@@ -20,7 +20,7 @@ pub(super) use milkdrift_daemon::{
     DaemonHost, DaemonPlan, PeerHostConfig, RuntimeHostConfig, SecretSourceConfig, ShutdownConfig,
     serve,
 };
-pub(super) use milkdrift_persistence::{ArtifactStore, WorkflowStore};
+pub(super) use milkdrift_persistence::{ArtifactStore, WorkflowReader, WorkflowStore};
 pub(super) use milkdrift_redb_store::RedbStore;
 pub(super) use milkdrift_workspace::{ArtifactId, CausalReference};
 pub(super) use std::{
