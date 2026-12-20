@@ -57,10 +57,21 @@ fn format_for_open(database: &Database, allow_previous: bool) -> Result<bool, Pe
             });
         }
     }
-    if previous {
-        crate::schema::validate_previous_tables(&read)?;
+    if allow_previous {
+        crate::schema::validate_legacy_tables(&read, !previous)?;
     } else {
         crate::schema::validate_tables(&read)?;
+        let heads = read
+            .open_table(crate::schema::TASK_HEADERS)
+            .map_err(error::redb)?;
+        let workflows = read
+            .open_table(crate::schema::TASK_WORKFLOWS)
+            .map_err(error::redb)?;
+        if heads.len().map_err(error::redb)? != workflows.len().map_err(error::redb)? {
+            return Err(error::corruption(
+                "workflow header count differs from records",
+            ));
+        }
     }
     Ok(previous)
 }

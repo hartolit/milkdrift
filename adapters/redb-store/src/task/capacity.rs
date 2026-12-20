@@ -1,11 +1,8 @@
 //! One retained-history allowance covers task facts, pending writes and artifact content.
 
+use super::proofs;
 use super::{Accounting, WorkflowSnapshot, add, bounds, replace};
-use crate::{
-    error, json,
-    schema::{TASK_ACCOUNTING, TASK_WORKFLOWS},
-};
-use milkdrift_capability::InvocationId;
+use crate::{error, json, schema::TASK_ACCOUNTING};
 use milkdrift_persistence::PersistenceError;
 use milkdrift_workspace::{ArtifactMetadata, ArtifactOwner, CausalReference};
 use redb::ReadableTable;
@@ -16,10 +13,6 @@ struct TaskOutputUsage {
     limit: u64,
     bytes: u64,
     count: u64,
-}
-
-fn output_key(run: &str, invocation: &InvocationId) -> String {
-    format!("{}:{run}{invocation}", run.len())
 }
 
 // A late publication still counts against its invocation ceiling, but cannot draw
@@ -36,25 +29,16 @@ fn output_owner(
     let CausalReference::Invocation { invocation } = metadata.provenance().producer() else {
         return Err(bounds("task output has no invocation producer"));
     };
-    let workflows = write.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
-    let bytes = workflows
-        .get(run.as_str())
-        .map_err(error::redb)?
+    let producer = proofs::entry(write, run.as_str(), invocation)?
         .ok_or_else(|| bounds("task output workflow is absent"))?;
-    let snapshot: WorkflowSnapshot = json::decode(bytes.value(), "task workflow")?;
-    if snapshot.workflow.as_str() != run.as_str()
-        || !snapshot.entered_invocations.contains(invocation)
-    {
-        return Err(bounds("task output has no entry proof"));
-    }
-    let credit = match snapshot.open_outputs.get(invocation) {
-        Some(ceiling) if *ceiling != limit => {
+    let credit = match producer.output_limit {
+        Some(ceiling) if ceiling != limit => {
             return Err(bounds("task output ceiling differs from its reservation"));
         }
         Some(_) => metadata.reference().size_bytes(),
         None => 0,
     };
-    Ok((output_key(run.as_str(), invocation), credit))
+    Ok((proofs::key(run.as_str(), invocation), credit))
 }
 
 fn reserve_task_output(
@@ -142,7 +126,7 @@ pub(super) fn remaining_output(
                 "open task output requires a ceiling and entry evidence",
             ));
         }
-        let key = output_key(snapshot.workflow.as_str(), invocation);
+        let key = proofs::key(snapshot.workflow.as_str(), invocation);
         let used = match usage.get(key.as_str()).map_err(error::redb)? {
             Some(row) => {
                 let item: TaskOutputUsage = json::decode(row.value(), "task output usage")?;

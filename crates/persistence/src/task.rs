@@ -35,6 +35,8 @@ pub struct WorkflowSnapshot {
     pub entered_invocations: Vec<InvocationId>,
     /// Frozen managed selections and monotonic entry/settlement facts certified by runtime.
     pub managed_executions: Vec<WorkflowManagedExecution>,
+    /// Bounded runtime facts used for discovery and selecting work to examine.
+    pub activity: WorkflowActivity,
     /// Output promised to unfinished tasks that have yet to enter an executor.
     pub unentered_output_bytes: u64,
     /// Only these producers can draw down the remaining promises, up to their own ceiling.
@@ -44,6 +46,59 @@ pub struct WorkflowSnapshot {
     pub reserved_bytes: u64,
     /// Remaining mandatory control receipt slots, inaccessible to ordinary admission.
     pub reserved_receipts: u32,
+}
+
+/// Small runtime projection for work selection. A positive flag requires a fresh
+/// state and authority check before any action can be taken.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowActivity {
+    /// Public state as encoded by the runtime.
+    pub state: String,
+    /// Immutable creation time in boundary milliseconds.
+    pub created_at: u64,
+    /// Includes withdrawn tasks visible to public reads.
+    pub task_count: u32,
+    /// Frozen running and unresolved starts occupying execution slots.
+    pub active_starts: u32,
+    /// Waiting facts that invalidate older planning decisions when changed.
+    pub wait_question: Option<String>,
+    /// Model response that owns the current wait, if any.
+    pub model_admission_wait: Option<TaskId>,
+    /// The scheduler may need to start work or account running time.
+    pub schedule: bool,
+    /// At least one cancellation may need dispatch.
+    pub cancel: bool,
+    /// At least one response or repair needs an admission check.
+    pub assess: bool,
+}
+
+/// Discovery and worker selection are independent of historical task contents.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowHeader {
+    /// Identity of the workflow.
+    pub workflow: WorkflowId,
+    /// Uninterpreted document version. Unknown versions require a checked runtime read.
+    pub document_version: Option<u64>,
+    /// Generation of the projected facts.
+    pub generation: u64,
+    /// Display title for an authorized reader.
+    pub title: String,
+    /// Searchable description for an authorized reader.
+    pub description: String,
+    /// Time of the last accepted transition.
+    pub updated_at: TimestampMillis,
+    /// Runtime-owned summary and candidate flags.
+    pub activity: WorkflowActivity,
+}
+
+/// Bounded identity-ordered window of compact headers.
+pub struct WorkflowHeaders {
+    /// At most 200 headers.
+    pub items: Vec<WorkflowHeader>,
+    /// Exclusive continuation when more identities remain.
+    pub next: Option<String>,
 }
 
 /// The runtime's exact accepted managed operation, consumed by same-transaction host guards.
@@ -171,6 +226,22 @@ pub trait WorkflowStore: Send + Sync {
     /// # Errors
     /// Returns unavailable or corrupt accounting failures.
     fn workflow_storage_usage(&self) -> Result<WorkflowStorageUsage, PersistenceError>;
+
+    /// Read one projection for an in-progress guarded transition.
+    ///
+    /// # Errors
+    /// Returns storage or projection integrity failures.
+    fn workflow_header(&self, id: &WorkflowId) -> Result<Option<WorkflowHeader>, PersistenceError>;
+
+    /// Read a bounded window without fetching workflow history.
+    ///
+    /// # Errors
+    /// Refuses unbounded requests, inconsistent headers or storage failures.
+    fn workflow_headers(
+        &self,
+        after: Option<&str>,
+        limit: u16,
+    ) -> Result<WorkflowHeaders, PersistenceError>;
 
     /// Read the authoritative workflow snapshot.
     ///

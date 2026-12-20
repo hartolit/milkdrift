@@ -64,7 +64,9 @@ impl TaskRuntime {
             return Ok(dispatches);
         }
         let round = cursor.round;
-        let page = self.store.workflows(cursor.after.as_deref(), maximum)?;
+        let page = self
+            .store
+            .workflow_headers(cursor.after.as_deref(), maximum)?;
         cursor.after = page.next.clone();
         if cursor.after.is_none() {
             // One scalar rotates each bounded task page on the next traversal, without retaining
@@ -72,6 +74,12 @@ impl TaskRuntime {
             cursor.round = cursor.round.wrapping_add(1);
         }
         for snapshot in page.items {
+            // A scheduling hint from an unfamiliar document cannot establish that it is idle.
+            if !snapshot.activity.schedule
+                && snapshot.document_version == Some(u64::from(super::duration::SCHEMA_VERSION))
+            {
+                continue;
+            }
             let mut workflow = self.require_workflow(&snapshot.workflow)?;
             self.observe_duration(&mut workflow, self.clock.now()?)?;
             if super::policy::request_limit_stop(&mut workflow)? {

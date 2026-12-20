@@ -14,7 +14,7 @@ version and redb format below.
 | Authority grant / authorization decision | 5 / 3 | Exact owning reader; incompatible input refused. |
 | Administrative integrity cursor | 5 | Exact owning reader; incompatible input refused. |
 | Peer hot record / compact tombstone | 5 / 3 | Exact owning reader; incompatible input refused. |
-| Redb internal document format / physical schema | 23 / 23 | Fresh development stores only. Older generations require their matching owner. |
+| Redb internal document format / physical schema | 24 / 24 | Fresh development stores only. Older generations require their matching owner. |
 | Runtime task workflow document | 4 | Reads version 3 conservatively. Older versions lack timing evidence and are refused. |
 | Local-process profile / host materialization | 2 / 1 | Exact owning reader; incompatible input refused. |
 | Daemon configuration | 14 | Existing version-14 files remain valid; optional `name` seeds absent metadata and defaults to `Milkdrift`. |

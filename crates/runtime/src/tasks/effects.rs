@@ -637,9 +637,11 @@ impl TaskRuntime {
             .cancellation_cursor
             .lock()
             .map_err(|_| invalid("cancellation discovery lock unavailable"))?;
-        let page = self.store.workflows(cursor.as_deref(), maximum.min(200))?;
+        let page = self
+            .store
+            .workflow_headers(cursor.as_deref(), maximum.min(200))?;
         *cursor = page.next.clone();
-        for snapshot in page.items {
+        for snapshot in page.items.into_iter().filter(|row| row.activity.cancel) {
             let workflow = self.require_workflow(&snapshot.workflow)?;
             for task in workflow.tasks.values() {
                 if actions.len() >= usize::from(maximum) {

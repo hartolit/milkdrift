@@ -283,6 +283,7 @@ impl WorkflowRecord {
             || record.title != snapshot.title
             || record.description != snapshot.description
             || record.updated_at != snapshot.updated_at
+            || activity(&record)? != snapshot.activity
             || unentered != snapshot.unentered_output_bytes
             || outputs != snapshot.open_outputs
             || entered_invocations(&record) != snapshot.entered_invocations
@@ -378,12 +379,13 @@ impl TaskRuntime {
         let mut count = 0_u64;
         let mut cursor = None;
         loop {
-            let page = self.store.workflows(cursor.as_deref(), 200)?;
+            let page = self.store.workflow_headers(cursor.as_deref(), 200)?;
             for snapshot in page.items {
-                let record = self.require_workflow(&snapshot.workflow)?;
-                count = count.checked_add(active_starts(&record)?).ok_or_else(|| {
-                    RuntimeError::Scheduling("global task occupancy overflow".into())
-                })?;
+                count = count
+                    .checked_add(u64::from(snapshot.activity.active_starts))
+                    .ok_or_else(|| {
+                        RuntimeError::Scheduling("global task occupancy overflow".into())
+                    })?;
             }
             cursor = page.next;
             if cursor.is_none() {
@@ -456,10 +458,9 @@ impl TaskRuntime {
         let next_active = (*active)
             .map(|count| {
                 let prior = self
-                    .workflow(&record.id)?
-                    .map(|value| active_starts(&value))
-                    .transpose()?
-                    .unwrap_or(0);
+                    .store
+                    .workflow_header(&record.id)?
+                    .map_or(0, |header| u64::from(header.activity.active_starts));
                 count
                     .checked_sub(prior)
                     .and_then(|count| count.checked_add(active_starts(record).ok()?))
@@ -484,6 +485,7 @@ impl TaskRuntime {
                 reserved_receipts,
                 entered_invocations: entered_invocations(record),
                 managed_executions: managed_executions(record),
+                activity: activity(record)?,
                 unentered_output_bytes,
                 open_outputs,
             },
@@ -511,15 +513,60 @@ impl TaskRuntime {
         })?;
         record.updated_at = self.clock.now()?;
         policy::request_limit_stop(record)?;
-        if self.workflow(&record.id)?.is_some_and(|saved| {
-            saved.wait_question != record.wait_question
-                || saved.model_admission_wait != record.model_admission_wait
-        }) {
+        if self
+            .store
+            .workflow_header(&record.id)?
+            .is_some_and(|saved| {
+                saved.activity.wait_question != record.wait_question
+                    || saved.activity.model_admission_wait != record.model_admission_wait
+            })
+        {
             record.decision_generation = record.generation;
         }
         update_workflow_state(record);
         Ok(prior)
     }
+}
+
+fn activity(
+    record: &WorkflowRecord,
+) -> Result<milkdrift_persistence::WorkflowActivity, RuntimeError> {
+    let overflow = || RuntimeError::InvalidHistory("workflow occupancy overflow".into());
+    let active = u32::try_from(active_starts(record)?).map_err(|_| overflow())?;
+    let schedule = active > 0
+        || (!record.held()
+            && record
+                .tasks
+                .values()
+                .any(|task| task.state == TaskState::Queued));
+    let cancel = record.tasks.values().any(|task| {
+        task.stop_requested
+            && !task.cancellation_sent
+            && !task.state.is_settled()
+            && task.frozen.is_some()
+    });
+    let assess = record.admissions.iter().any(|(id, entry)| {
+        (entry.status == ModelAdmissionStatus::Pending
+            || entry.status == ModelAdmissionStatus::Rejected && entry.repair_allowed)
+            && record
+                .tasks
+                .get(id)
+                .is_some_and(|task| task.state.is_settled())
+    });
+    Ok(milkdrift_persistence::WorkflowActivity {
+        state: serde_json::to_value(record.state)?
+            .as_str()
+            .ok_or_else(|| RuntimeError::InvalidHistory("invalid public workflow state".into()))?
+            .to_owned(),
+        created_at: record.created_at.get(),
+        task_count: u32::try_from(record.tasks.len()).map_err(|_| overflow())?,
+        active_starts: active,
+        wait_question: record.wait_question.clone(),
+        model_admission_wait: record.model_admission_wait.clone(),
+        schedule,
+        cancel,
+        assess,
+    })
 }
 
 fn active_starts(record: &WorkflowRecord) -> Result<u64, RuntimeError> {

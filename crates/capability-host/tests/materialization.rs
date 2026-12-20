@@ -387,6 +387,7 @@ fn seed_invocation(
             document: json!({"fixture":"accepted task entry"}),
             entered_invocations: vec![request.invocation().clone()],
             managed_executions: Vec::new(),
+            activity: Default::default(),
             unentered_output_bytes: 0,
             open_outputs: [(
                 request.invocation().clone(),

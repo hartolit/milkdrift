@@ -95,7 +95,7 @@ impl Owner {
         'pages: for _ in 0..20 {
             let page = self
                 .store
-                .workflows(after.as_deref(), 200)
+                .workflow_headers(after.as_deref(), 200)
                 .map_err(failure)?;
             for snapshot in page.items {
                 let previous_after = after.clone();
@@ -116,12 +116,19 @@ impl Owner {
                 {
                     continue;
                 }
-                let record = WorkflowRecord::from_snapshot(snapshot).map_err(failure)?;
                 let title_matches = search.is_empty()
-                    || record.title.to_lowercase().contains(&search)
-                    || record.description.to_lowercase().contains(&search);
+                    || snapshot.title.to_lowercase().contains(&search)
+                    || snapshot.description.to_lowercase().contains(&search);
 
                 if !title_matches {
+                    let record = self.task_workflow(
+                        session,
+                        snapshot.workflow.as_str(),
+                        AuthorityOperation::InspectRun,
+                    )?;
+                    if record.generation != snapshot.generation {
+                        return Err(failure("workflow changed during search, retry this page"));
+                    }
                     let mut found = false;
                     for task in record.tasks.values() {
                         if task.definition.title.to_lowercase().contains(&search)
@@ -136,7 +143,7 @@ impl Owner {
                         continue;
                     }
                 }
-                let summary = workflow_summary(&record)?;
+                let summary = workflow_summary(snapshot);
                 let bytes = serde_json::to_vec(&summary).map_err(failure)?.len();
                 if page_bytes + bytes > 900_000 && !items.is_empty() {
                     after = previous_after;
@@ -797,21 +804,17 @@ fn task_summary(workflow: &str, task: &TaskRecord) -> TaskSummaryDto {
         has_result: task.result.is_some(),
     }
 }
-fn workflow_summary(record: &WorkflowRecord) -> Result<WorkflowSummaryDto, PublicFailure> {
-    Ok(WorkflowSummaryDto {
-        id: record.id.to_string(),
-        title: record.title.clone(),
-        description: record.description.clone(),
-        generation: record.generation,
-        state: serde_json::to_value(record.state)
-            .map_err(failure)?
-            .as_str()
-            .ok_or_else(|| failure("workflow state encoding failed"))?
-            .into(),
-        created_at: record.created_at.get(),
-        updated_at: record.updated_at.get(),
-        task_count: u32::try_from(record.tasks.len()).map_err(failure)?,
-    })
+fn workflow_summary(header: milkdrift_persistence::WorkflowHeader) -> WorkflowSummaryDto {
+    WorkflowSummaryDto {
+        id: header.workflow.to_string(),
+        title: header.title,
+        description: header.description,
+        generation: header.generation,
+        state: header.activity.state,
+        created_at: header.activity.created_at,
+        updated_at: header.updated_at.get(),
+        task_count: header.activity.task_count,
+    }
 }
 
 fn preview(text: &str, maximum: usize) -> &str {

@@ -39,6 +39,7 @@ fn commit(
             document: serde_json::json!({"state":"queued"}),
             entered_invocations: Vec::new(),
             managed_executions: Vec::new(),
+            activity: Default::default(),
             unentered_output_bytes: 0,
             open_outputs: Default::default(),
             reserved_bytes: 4096,
@@ -129,6 +130,69 @@ fn task_output_requires_durable_entry_proof_in_the_same_workflow()
             .len(),
         1
     );
+    Ok(())
+}
+
+#[test]
+fn an_absent_or_transplanted_entry_proof_cannot_fund_output()
+-> Result<(), Box<dyn std::error::Error>> {
+    use milkdrift_capability::InvocationId;
+    use milkdrift_persistence::ArtifactStore;
+
+    use redb::ReadableTable;
+    for transplant in [false, true] {
+        let root = tempfile::tempdir()?;
+        let store = RedbStore::open_with_config(config(root.path()))?;
+        for run in ["one", "two"] {
+            let mut work = commit(run, 1, None)?;
+            let id = InvocationId::new("producer")?;
+            work.snapshot.entered_invocations.push(id.clone());
+            work.snapshot.open_outputs.insert(id, 1000);
+            store.commit_workflow(work)?;
+        }
+        let before = store.workflow_storage_usage()?;
+        drop(store);
+        let db = redb::Database::open(root.path().join("milkdrift.redb"))?;
+        let write = db.begin_write()?;
+        {
+            let mut table = write.open_table(redb::TableDefinition::<&str, &[u8]>::new(
+                "milkdrift.v2.tasks.proofs",
+            ))?;
+            assert!(table.remove("3:oneproducer")?.is_some());
+            if transplant {
+                let other = table
+                    .get("3:twoproducer")?
+                    .ok_or("missing second proof")?
+                    .value()
+                    .to_vec();
+                table.insert("3:oneproducer", other.as_slice())?;
+            }
+        }
+        write.commit()?;
+        drop(db);
+        let store = RedbStore::open_with_config(config(root.path()))?;
+        let report = output_request(
+            &store,
+            "unsafe",
+            "one",
+            &[0; 20],
+            Some("producer"),
+            Some(1000),
+        )?;
+        assert!(store.begin_publication(&report).is_err());
+        assert_eq!(store.workflow_storage_usage()?, before);
+        let other = output_request(
+            &store,
+            "safe",
+            "two",
+            &[0; 20],
+            Some("producer"),
+            Some(1000),
+        )?;
+        store.begin_publication(&other)?;
+        store.abort_publication(other.publication())?;
+        assert_eq!(store.workflow_storage_usage()?, before);
+    }
     Ok(())
 }
 
@@ -244,7 +308,7 @@ fn old_schema_refusal_preserves_database_bytes_and_modification_time()
         Err(PersistenceError::UnsupportedVersion {
             document: "storage",
             found: 17,
-            supported: 23
+            supported: 24
         })
     ));
     assert_eq!(std::fs::read(&path)?, before);
@@ -275,6 +339,8 @@ fn lost_commit_response_recovers_the_exact_acceptance_without_another_transition
         let reopened = RedbStore::open_with_config(config(root.path()))?;
         let accepted = reopened.workflow_receipt("alice", "lost-response")?;
         assert_eq!(accepted.is_some(), point == FaultPoint::AfterCommandCommit);
+        let headers = reopened.workflow_headers(None, 1)?;
+        assert_eq!(headers.items.len(), usize::from(accepted.is_some()));
         match (point, reopened.commit_workflow(request)?) {
             (FaultPoint::BeforeCommandCommit, WorkflowCommitOutcome::Applied(Some(_)))
             | (FaultPoint::AfterCommandCommit, WorkflowCommitOutcome::Replay(_)) => {}
@@ -655,6 +721,51 @@ fn mandatory_stop_reservation_has_one_durable_actor_owner() -> Result<(), Box<dy
 }
 
 #[test]
+fn headers_are_charged_and_compared_with_the_previous_acceptance()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let store = RedbStore::open_with_config(config(dir.path()))?;
+    store.commit_workflow(commit("one", 1, None)?)?;
+    let before = store.workflow_storage_usage()?;
+    let mut revision = commit("one", 2, None)?;
+    revision.snapshot.description.push_str("more");
+    store.commit_workflow(revision)?;
+    let after = store.workflow_storage_usage()?;
+    assert_eq!(after.history_bytes, before.history_bytes + 8);
+    let point = store
+        .workflow_header(&WorkflowId::new("one")?)?
+        .ok_or("missing header")?;
+    assert_eq!(point.generation, 2);
+    assert_eq!(store.workflow_headers(None, 1)?.items, vec![point]);
+    assert!(
+        store
+            .workflow_header(&WorkflowId::new("absent")?)?
+            .is_none()
+    );
+    drop(store);
+    let db = redb::Database::open(dir.path().join("milkdrift.redb"))?;
+    let write = db.begin_write()?;
+    let headers = redb::TableDefinition::<&str, &[u8]>::new("milkdrift.v2.tasks.headers");
+    write
+        .open_table(headers)?
+        .insert("one", b"invalid".as_slice())?;
+    write.commit()?;
+    drop(db);
+    let store = RedbStore::open_with_config(config(dir.path()))?;
+    assert!(store.workflow_headers(None, 1).is_err());
+    assert!(store.commit_workflow(commit("one", 3, None)?).is_err());
+    assert_eq!(store.workflow_storage_usage()?, after);
+    drop(store);
+    let db = redb::Database::open(dir.path().join("milkdrift.redb"))?;
+    let write = db.begin_write()?;
+    write.open_table(headers)?.remove("one")?;
+    write.commit()?;
+    drop(db);
+    assert!(RedbStore::open_with_config(config(dir.path())).is_err());
+    Ok(())
+}
+
+#[test]
 fn workflow_discovery_bounds_page_bytes_without_losing_large_records()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = tempfile::tempdir()?;
@@ -668,6 +779,17 @@ fn workflow_discovery_bounds_page_bytes_without_losing_large_records()
         value.snapshot.document = serde_json::json!({"large_retained_document": "x".repeat(size)});
         store.commit_workflow(value)?;
     }
+    let headers = store.workflow_headers(None, 200)?;
+    assert_eq!(headers.items.len(), 3);
+    assert_eq!(headers.next, None);
+    assert!(store.workflow_headers(None, 0).is_err());
+    assert!(store.workflow_headers(None, 201).is_err());
+    let partial = store.workflow_headers(None, 2)?;
+    assert_eq!(partial.items.len(), 2);
+    assert_eq!(partial.next.as_deref(), Some("page-b"));
+    let tail = store.workflow_headers(partial.next.as_deref(), 2)?;
+    assert_eq!(tail.items.first(), headers.items.last());
+    assert_eq!(tail.next, None);
     let first = store.workflows(None, 200)?;
     assert_eq!(first.items.len(), 1);
     assert_eq!(

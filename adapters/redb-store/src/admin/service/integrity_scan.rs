@@ -68,6 +68,7 @@ impl<'request> IntegrityDriver<'request> {
 
     fn scan_tasks(
         &mut self,
+        read: &redb::ReadTransaction,
         revisions: &impl redb::ReadableTable<&'static str, &'static [u8]>,
     ) -> Result<PhaseResult, PersistenceError> {
         if self.start_family > IntegrityScanFamily::Tasks {
@@ -97,7 +98,8 @@ impl<'request> IntegrityDriver<'request> {
                 self.request.verify_artifact_content,
                 self.anchor,
             )?);
-            if let Err(cause) = crate::task::validate_snapshot_row(key.value(), bytes.value()) {
+            if let Err(cause) = crate::task::validate_snapshot_row(read, key.value(), bytes.value())
+            {
                 push_failure(&mut self.result, "task_workflow", &cause.to_string())?;
             }
         }
@@ -229,7 +231,7 @@ pub(super) fn scan(
     let anchor = storage_anchor(&read)?;
     validate_integrity_cursor(&request, &read, &revisions, &artifacts)?;
     let mut driver = IntegrityDriver::new(&request, anchor);
-    let mut phase = driver.scan_tasks(&revisions)?;
+    let mut phase = driver.scan_tasks(&read, &revisions)?;
     if phase == PhaseResult::Complete {
         phase = driver.scan_artifacts(store, &artifacts, &artifact_manifest)?;
     }

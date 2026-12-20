@@ -1,8 +1,8 @@
 use redb::TableDefinition;
 
-pub(crate) const STORAGE_SCHEMA_VERSION: u64 = 23;
+pub(crate) const STORAGE_SCHEMA_VERSION: u64 = 24;
 pub(crate) const SCHEMA_VERSION_KEY: &str = "storage_schema_version";
-pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION: u64 = 23;
+pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION: u64 = 24;
 pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION_KEY: &str = "internal_document_format_version";
 pub(crate) const CLOCK_WATERMARK_UNIX_MS_KEY: &str = "boundary_clock_high_water_unix_ms";
 pub(crate) const SECURITY_AUDIT_NEXT_SEQUENCE_KEY: &str = "security_audit_next_sequence";
@@ -21,27 +21,34 @@ macro_rules! physical_tables {
         pub(crate) fn initialize_tables(write: &redb::WriteTransaction) -> Result<(), milkdrift_persistence::PersistenceError> {
             $(drop(write.open_table($table).map_err(crate::error::redb)?);)*
             initialize_daemon_tables(write)?;
+            drop(write.open_table(TASK_HEADERS).map_err(crate::error::redb)?);
+            drop(write.open_table(TASK_PROOFS).map_err(crate::error::redb)?);
             Ok(())
         }
 
         pub(crate) fn validate_tables(read: &redb::ReadTransaction) -> Result<(), milkdrift_persistence::PersistenceError> {
-            validate_table_membership(read, true)
+            validate_table_membership(read, true, true)
         }
 
-        pub(crate) fn validate_previous_tables(read: &redb::ReadTransaction) -> Result<(), milkdrift_persistence::PersistenceError> {
-            validate_table_membership(read, false)
+        pub(crate) fn validate_legacy_tables(read: &redb::ReadTransaction, has_daemon: bool) -> Result<(), milkdrift_persistence::PersistenceError> {
+            validate_table_membership(read, has_daemon, false)
         }
 
-        fn validate_table_membership(read: &redb::ReadTransaction, daemon_metadata: bool) -> Result<(), milkdrift_persistence::PersistenceError> {
+        fn validate_table_membership(read: &redb::ReadTransaction, daemon_metadata: bool, current: bool) -> Result<(), milkdrift_persistence::PersistenceError> {
             use redb::TableHandle as _;
             // Typed opens independently reject absent tables and wrong key/value encodings.
             $(drop(read.open_table($table).map_err(crate::error::redb)?);)*
+            if current {
+                drop(read.open_table(TASK_HEADERS).map_err(crate::error::redb)?);
+                drop(read.open_table(TASK_PROOFS).map_err(crate::error::redb)?);
+            }
             if daemon_metadata {
                 drop(read.open_table(DAEMON_METADATA).map_err(crate::error::redb)?);
                 drop(read.open_table(DAEMON_RENAME_RECEIPTS).map_err(crate::error::redb)?);
             }
             for table in read.list_tables().map_err(crate::error::redb)? {
                 if !matches!(table.name(), $($name)|*)
+                    && !(current && matches!(table.name(), TASK_HEADERS_NAME | TASK_PROOFS_NAME))
                     && !(daemon_metadata && matches!(table.name(), DAEMON_METADATA_TABLE | DAEMON_RENAME_RECEIPTS_TABLE))
                 {
                     return Err(crate::error::corruption("unexpected physical table"));
@@ -54,6 +61,14 @@ macro_rules! physical_tables {
         }
     };
 }
+
+const TASK_PROOFS_NAME: &str = "milkdrift.v2.tasks.proofs";
+pub(crate) const TASK_PROOFS: TableDefinition<'static, &'static str, &'static [u8]> =
+    TableDefinition::new(TASK_PROOFS_NAME);
+
+const TASK_HEADERS_NAME: &str = "milkdrift.v2.tasks.headers";
+pub(crate) const TASK_HEADERS: TableDefinition<'static, &'static str, &'static [u8]> =
+    TableDefinition::new(TASK_HEADERS_NAME);
 
 const DAEMON_METADATA_TABLE: &str = "milkdrift.v1.daemon.metadata";
 const DAEMON_RENAME_RECEIPTS_TABLE: &str = "milkdrift.v1.daemon.rename_receipts";

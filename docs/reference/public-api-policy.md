@@ -61,6 +61,8 @@ making a frozen start eligible again. The persistence error `NativePathContentio
 busy directory from a failed claim or uncertain cleanup. Only proven non-entry allows a retry.
 
 `WorkflowStore` commits a snapshot and exact receipt atomically with generation and capacity checks.
+The point and paged header reads expose summary and worker activity facts. A caller must
+apply the same scope as a full read and recheck actual state before performing work.
 Unentered tasks reserve their future output together. Each entered, unsettled invocation
 carries its own ceiling so that another producer's retained bytes never reduce its allowance.
 `LegacyCopy::stage` holds the source database lock while preparing an inspection-only copy.

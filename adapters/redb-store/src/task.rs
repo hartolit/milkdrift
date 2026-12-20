@@ -21,8 +21,11 @@ const MAX_RECEIPT_RESULT_BYTES: usize = 64 * 1024;
 const MAX_WORKFLOW_PAGE_BYTES: usize = 4 * 1024 * 1024;
 
 mod capacity;
+mod headers;
+mod proofs;
 pub(crate) use capacity::validate_output_usage;
 pub(crate) use capacity::{begin_artifact, commit_artifact, release_artifact};
+pub(crate) use proofs::managed_in_read;
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -67,6 +70,33 @@ impl WorkflowStore for RedbStore {
             pending_artifact_bytes: a.pending_artifact_bytes,
             artifact_content_bytes: artifact.committed_content_bytes,
         })
+    }
+
+    fn workflow_header(
+        &self,
+        id: &WorkflowId,
+    ) -> Result<Option<milkdrift_persistence::WorkflowHeader>, PersistenceError> {
+        let read = self.database().begin_read().map_err(error::redb)?;
+        let headers = read
+            .open_table(crate::schema::TASK_HEADERS)
+            .map_err(error::redb)?;
+        headers
+            .get(id.as_str())
+            .map_err(error::redb)?
+            .map(|row| headers::decode(id.as_str(), row.value()))
+            .transpose()
+    }
+
+    fn workflow_headers(
+        &self,
+        after: Option<&str>,
+        limit: u16,
+    ) -> Result<milkdrift_persistence::WorkflowHeaders, PersistenceError> {
+        headers::page(
+            &self.database().begin_read().map_err(error::redb)?,
+            after,
+            limit,
+        )
     }
 
     fn workflow(
@@ -261,6 +291,18 @@ impl WorkflowStore for RedbStore {
             old_bytes.as_ref().map_or(0, |bytes| bytes.len() as u64),
             bytes.len() as u64,
         )?;
+        accounting.history_bytes = headers::replace(
+            &write,
+            old.as_ref(),
+            &commit.snapshot,
+            accounting.history_bytes,
+        )?;
+        accounting.history_bytes = proofs::apply(
+            &write,
+            old.as_ref(),
+            &commit.snapshot,
+            accounting.history_bytes,
+        )?;
         accounting.reserved_bytes = replace(
             accounting.reserved_bytes,
             old.as_ref().map_or(0, |old| old.reserved_bytes),
@@ -352,6 +394,14 @@ fn validate(commit: &WorkflowCommit) -> Result<(), PersistenceError> {
     if commit.snapshot.title.is_empty()
         || commit.snapshot.title.len() > 512
         || commit.snapshot.description.len() > 64 * 1024
+        || commit.snapshot.activity.state.len() > 64
+        || commit
+            .snapshot
+            .activity
+            .wait_question
+            .as_ref()
+            .is_some_and(|question| question.len() > 4096)
+        || commit.snapshot.activity.active_starts > commit.snapshot.activity.task_count
         || serde_json::to_vec(&commit.snapshot.document)?.len() > MAX_WORKFLOW_DOCUMENT_BYTES
     {
         return Err(bounds(
@@ -378,30 +428,14 @@ fn validate(commit: &WorkflowCommit) -> Result<(), PersistenceError> {
     Ok(())
 }
 
-/// Task entry evidence lives in the same atomic snapshot as the frozen runtime start.
+/// Entry proof commits with the frozen runtime start and remains addressable after settlement.
 /// A task workflow never falls back to the retired journal when its proof is absent.
 pub(crate) fn validate_task_invocation_in_transaction(
     write: &redb::WriteTransaction,
     run: &milkdrift_workspace::RunId,
     invocation: &milkdrift_capability::InvocationId,
 ) -> Result<bool, PersistenceError> {
-    let workflows = write.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
-    let Some(bytes) = workflows.get(run.as_str()).map_err(error::redb)? else {
-        return Ok(false);
-    };
-    let snapshot: WorkflowSnapshot = json::decode(bytes.value(), "task workflow")?;
-    if snapshot.workflow.as_str() != run.as_str() {
-        return Err(error::corruption(
-            "task workflow key differs from its provenance owner",
-        ));
-    }
-    if !snapshot.entered_invocations.contains(invocation) {
-        return Err(PersistenceError::NotFound {
-            entity: "task_artifact_provenance_invocation",
-            identity: invocation.to_string(),
-        });
-    }
-    Ok(true)
+    Ok(proofs::entry(write, run.as_str(), invocation)?.is_some())
 }
 
 fn receipt_key(actor: &str, key: &str) -> Result<String, PersistenceError> {
@@ -440,13 +474,22 @@ fn bounds(reason: &str) -> PersistenceError {
     }
 }
 
-pub(crate) fn validate_snapshot_row(key: &str, bytes: &[u8]) -> Result<(), PersistenceError> {
+pub(crate) fn validate_snapshot_row(
+    read: &redb::ReadTransaction,
+    key: &str,
+    bytes: &[u8],
+) -> Result<(), PersistenceError> {
     let snapshot: WorkflowSnapshot = json::decode(bytes, "task workflow")?;
     if snapshot.workflow.as_str() != key || snapshot.generation == 0 {
         return Err(error::corruption(
             "task snapshot identity/generation mismatch",
         ));
     }
+    let table = read
+        .open_table(crate::schema::TASK_HEADERS)
+        .map_err(error::redb)?;
+    headers::check(&table, key, Some(&snapshot))?;
+    proofs::check(read, &snapshot)?;
     let expected_generation = snapshot.generation.checked_sub(1).filter(|n| *n != 0);
     validate(&WorkflowCommit {
         expected_generation,

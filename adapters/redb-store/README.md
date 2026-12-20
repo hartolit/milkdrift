@@ -15,6 +15,14 @@ invalid accounting and incompatible formats refuse staging. A staged copy cannot
 The tests compare source bytes and modification time across software failures. They do
 not establish power-loss durability.
 
+Workflow headers have their own bounded, checksummed rows. The writer accounts for each
+replacement in the same transaction as the workflow and receipt. It refuses to overwrite
+a projection that disagrees with the prior acceptance. Reopen checks row counts. Integrity
+inspection compares the projected fields and exact stored bytes. Invocation rows identify
+the workflow and producer together. The artifact writer checks entry and available output
+on that row. The managed integrity reader compares the frozen selection, entry and settlement
+against the resource use.
+
 ## Open and share a store
 
 `RedbStore::open` uses the ordinary limits for an owned data directory. Compose `RedbStoreConfig`

@@ -126,6 +126,14 @@ the two daemon metadata tables in one transaction. Failures before and after tha
 left source bytes unchanged and ordinary open refused the copy. These checks cover staging,
 with task conversion and activation still outstanding.
 
+The header and invocation projections passed 74 redb tests. Three headers fit on a single
+page when the corresponding 2, 2 and 5 MiB documents needed separate pages. A damaged
+header refused replacement and a missing header refused reopen. A missing entry proof
+and a proof copied from another workflow each refused publication without spending
+output space. The second producer could still publish. An older document mislabeled as idle
+initially escaped the scheduler's version check. Requiring a checked read for an unfamiliar
+version restored the refusal in the durable runtime suite.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.

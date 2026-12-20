@@ -77,6 +77,7 @@ fn workflow_snapshot(name: &str, generation: u64, items: u32) -> EvidenceResult<
         document: serde_json::json!({"generation":generation,"facts":(0..items).map(|index| serde_json::json!({"index":index,"title":"Task evidence"})).collect::<Vec<_>>()}),
         entered_invocations: Vec::new(),
         managed_executions: Vec::new(),
+        activity: Default::default(),
         unentered_output_bytes: 0,
         open_outputs: Default::default(),
         reserved_bytes: 65_536,

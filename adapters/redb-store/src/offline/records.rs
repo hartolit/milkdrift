@@ -322,7 +322,8 @@ impl OfflineStore {
                 })
             }
             InspectionFamily::Workflows => {
-                crate::task::validate_snapshot_row(text_key()?, bytes)?;
+                let read = self.store.database().begin_read().map_err(error::redb)?;
+                crate::task::validate_snapshot_row(&read, text_key()?, bytes)?;
                 let snapshot: milkdrift_persistence::WorkflowSnapshot =
                     json::decode(bytes, "task workflow")?;
                 Ok(InspectionRecord::Workflow {

@@ -96,19 +96,7 @@ pub(crate) fn record(
                 invocation,
                 accepted_generation,
             } => {
-                let table = read
-                    .open_table(crate::schema::TASK_WORKFLOWS)
-                    .map_err(error::redb)?;
-                let bytes = table
-                    .get(workflow.as_str())
-                    .map_err(error::redb)?
-                    .ok_or_else(|| invalid("managed task use lost its workflow"))?;
-                let snapshot: milkdrift_persistence::WorkflowSnapshot =
-                    json::decode(bytes.value(), "task workflow")?;
-                let fact = snapshot
-                    .managed_executions
-                    .iter()
-                    .find(|fact| &fact.invocation == invocation)
+                let fact = crate::task::managed_in_read(read, workflow, invocation)?
                     .ok_or_else(|| invalid("managed task use lost its accepted start"))?;
                 if &fact.task != task
                     || &fact.accepted_generation != accepted_generation

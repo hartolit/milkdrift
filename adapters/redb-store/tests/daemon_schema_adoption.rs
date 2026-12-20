@@ -33,6 +33,7 @@ fn task_commit() -> Result<WorkflowCommit, Box<dyn std::error::Error>> {
             document: serde_json::json!({"frozen_input":"preserve these exact bytes"}),
             entered_invocations: Vec::new(),
             managed_executions: Vec::new(),
+            activity: Default::default(),
             unentered_output_bytes: 0,
             open_outputs: Default::default(),
             reserved_bytes: 0,
@@ -55,6 +56,12 @@ fn create_previous(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     drop(store);
     let db = Database::open(root.join("milkdrift.redb"))?;
     let write = db.begin_write()?;
+    assert!(write.delete_table(TableDefinition::<&str, &[u8]>::new(
+        "milkdrift.v2.tasks.headers"
+    ))?);
+    assert!(write.delete_table(TableDefinition::<&str, &[u8]>::new(
+        "milkdrift.v2.tasks.proofs"
+    ))?);
     assert!(write.delete_table(DAEMON_METADATA)?);
     assert!(write.delete_table(DAEMON_RECEIPTS)?);
     write

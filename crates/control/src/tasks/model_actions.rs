@@ -26,8 +26,8 @@ impl TaskControlService {
             .admission_cursor
             .lock()
             .map_err(|_| invalid("model admission cursor unavailable"))?;
-        let page = workflows.workflows(cursor.as_deref(), 16)?;
-        for snapshot in &page.items {
+        let page = workflows.workflow_headers(cursor.as_deref(), 16)?;
+        for snapshot in page.items.iter().filter(|row| row.activity.assess) {
             let record = self
                 .runtime
                 .workflow(&snapshot.workflow)?

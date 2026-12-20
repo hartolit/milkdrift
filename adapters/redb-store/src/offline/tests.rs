@@ -26,6 +26,7 @@ fn receipt(command: &str, intent: &[u8]) -> Result<WorkflowCommit, Box<dyn std::
             document: serde_json::json!({"private":"never-export-this"}),
             entered_invocations: Vec::new(),
             managed_executions: Vec::new(),
+            activity: Default::default(),
             unentered_output_bytes: 0,
             open_outputs: Default::default(),
             reserved_bytes: 0,
