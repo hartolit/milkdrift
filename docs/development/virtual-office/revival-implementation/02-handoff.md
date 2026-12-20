@@ -1,12 +1,19 @@
 # 02 · Addressed storage and conversion
 
 **In progress.** [02](02-storage.md) still gates 03. Continue using the
-[orchestrator instructions](orchestrator.md). Tested through `cbdcb764` on Windows.
+[orchestrator instructions](orchestrator.md). Tested through `e248dde6` on Windows.
 [Open attempts and readiness](../../verification-evidence.md#open-attempts-and-readiness)
 passed 379 package tests and doctests, the connected CLI and all 41 connected
 browser cases. Chrome [reconnected during a restart](../../verification-evidence.md#restart-with-a-connected-observer)
 and a follow-up used the saved answer. At 513 admissions one waiting task
 kept a single 2 MiB output reservation.
+
+Physical 32 [keeps individual invocation proofs](../../verification-evidence.md#retained-invocation-proofs).
+The workflow lists open entries and unsettled managed selections. A closed
+proof retains provenance without output credit. The combined run passed 465
+tests and doctests, the daemon passed 97 plus two ordinary peer cases, the
+CLI and 17 Chromium cases passed, and 22 stopped fixtures stayed unchanged.
+The earlier binary refused the activated copy.
 
 Physical 31 [indexes consumers, artifacts and task times](../../verification-evidence.md#consumer-and-artifact-indexes).
 Input-only edits now check new or growing values against affected definitions.
@@ -68,8 +75,7 @@ envelope. [Appending tasks](../../verification-evidence.md#adding-work-to-an-acc
 reads the direct producers, model source, inputs and open starts. It passed
 189 package cases, 47 control-plane cases, 11 Chromium cases and the CLI.
 Changing prior definitions, extending earlier corrective lineages and mixed
-batches still use a complete read. Remove historical proof lists from ordinary
-writes without weakening artifact or managed execution checks. Then finish
-bounded edits, verify host and peer dependencies and repeat growth, recovery
+batches still use a complete read. Finish bounded edits and corrective
+accounts, verify host and peer dependencies and repeat growth, recovery
 and replay checks before advancing. Expiry itself belongs to 03.
 The full gate remains assigned to [10](10-acceptance.md).
