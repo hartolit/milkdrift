@@ -29,7 +29,8 @@ pub use executor::{
     ResolvedCapability, TaskExecutor,
 };
 pub use tasks::{
-    FrozenTaskStart, ModelAdmission, ModelAdmissionStatus, StepAccount, StepEntry, StepKind,
-    StepRequest, TaskExecutionDuration, TaskRecord, TaskResult, TaskRuntime, TaskSelection,
-    TaskState, TaskWindow, WorkflowPause, WorkflowRecord, WorkflowState, WorkflowTasks,
+    FrozenTaskStart, ModelAdmission, ModelAdmissionStatus, ModelResponseSource, StepAccount,
+    StepEntry, StepKind, StepRequest, TaskExecutionDuration, TaskRecord, TaskResult, TaskRows,
+    TaskRuntime, TaskSelection, TaskState, TaskWindow, WorkflowPause, WorkflowRecord,
+    WorkflowState, WorkflowTasks,
 };

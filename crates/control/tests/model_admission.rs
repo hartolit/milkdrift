@@ -20,7 +20,8 @@ use milkdrift_capability_host::{
 use milkdrift_control::{ActorAuthorityContext, TaskControlService};
 use milkdrift_model::{FinishReason, ModelResponse, ModelResponseDocument, Usage};
 use milkdrift_persistence::{
-    ArtifactReadAuthority, EvidenceId, PersistenceError, StorageFailureClass,
+    ArtifactReadAuthority, EvidenceId, PersistenceError, StorageFailureClass, WorkflowCommit,
+    WorkflowStore,
 };
 use milkdrift_redb_store::{
     FaultInjector, FaultPoint, RedbStore, RedbStoreConfig, injected_failure,
@@ -337,6 +338,76 @@ fn actor() -> TestResult<ActorAuthorityContext> {
             0,
         )?,
     ))
+}
+
+#[test]
+fn selecting_a_response_skips_unrelated_tasks_but_mutation_still_checks_them() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::open(root.path())?;
+    let (workflow, source, dispatch, mut definition) = fixture.start(false)?;
+    fixture.respond(dispatch, "no structured actions", None)?;
+    let mut snapshot = fixture
+        .store
+        .workflow(&workflow)?
+        .ok_or("missing snapshot")?;
+    definition.actions = None;
+    fixture.control.edit(
+        &actor()?,
+        "add-neighbor",
+        &workflow,
+        TaskBatch {
+            expected_generation: snapshot.generation,
+            changes: vec![TaskChange::Add {
+                alias: TaskId::new("other")?,
+                definition,
+            }],
+        },
+    )?;
+    let record = fixture
+        .runtime
+        .workflow(&workflow)?
+        .ok_or("missing workflow")?;
+    let neighbor = record
+        .tasks
+        .keys()
+        .find(|id| *id != &source)
+        .ok_or("missing neighbor")?;
+    snapshot = fixture
+        .store
+        .workflow(&workflow)?
+        .ok_or("missing snapshot")?;
+    snapshot.generation = record
+        .generation
+        .checked_add(1)
+        .ok_or("generation overflow")?;
+    snapshot
+        .document
+        .as_object_mut()
+        .ok_or("missing metadata")?
+        .insert("generation".into(), snapshot.generation.into());
+    fixture.store.commit_workflow(WorkflowCommit {
+        expected_generation: Some(record.generation),
+        snapshot,
+        task_rows: BTreeMap::from([(neighbor.clone(), serde_json::json!({"id":neighbor}))]),
+        input_bindings: Vec::new(),
+        command: None,
+    })?;
+    let selected = fixture
+        .runtime
+        .next_model_response(&workflow, None)?
+        .ok_or("missing response")?;
+    assert_eq!(selected.task.id, source);
+    assert_eq!(selected.admission.status, ModelAdmissionStatus::Pending);
+    assert!(fixture.process().is_err());
+    assert_eq!(
+        fixture
+            .store
+            .workflow_header(&workflow)?
+            .ok_or("missing header")?
+            .generation,
+        selected.generation
+    );
+    Ok(())
 }
 
 #[test]
@@ -660,6 +731,18 @@ fn uncertain_responses_do_not_starve_later_settled_admissions() -> TestResult {
         .workflow(&created.workflow)?
         .ok_or("workflow absent")?;
     assert_eq!(before.admissions.len(), 33);
+    let selected = fixture
+        .runtime
+        .next_model_response(&created.workflow, None)?
+        .ok_or("later response was skipped")?;
+    assert_eq!(selected.task.id, settled_id);
+    assert_eq!(selected.generation, before.generation);
+    assert!(
+        fixture
+            .runtime
+            .next_model_response(&created.workflow, Some(&settled_id))?
+            .is_none()
+    );
     assert_eq!(
         before
             .tasks
@@ -746,6 +829,9 @@ fn explicit_wait_survives_rejection_and_restart_until_authorized_continuation() 
             )?;
         }
         fixture.process()?;
+        fixture
+            .runtime
+            .refuse_model_repair(&workflow, &source, "a pause won the race")?;
         let paused = fixture
             .runtime
             .workflow(&workflow)?

@@ -47,16 +47,19 @@ impl TaskRuntime {
                     .map_err(invalid)?;
                 let task =
                     milkdrift_blueprint::TaskId::new(dispatch.node().as_str()).map_err(invalid)?;
-                if self.workflow(&workflow)?.is_some_and(|workflow| {
-                    workflow.tasks.get(&task).is_some_and(|task| {
-                        task.state == TaskState::Running
-                            && task.frozen.as_ref().is_some_and(|frozen| {
-                                frozen.dispatch == *dispatch
-                                    && !frozen.entered
-                                    && frozen.execution_duration.is_none()
-                            })
+                if self
+                    .task_rows(&workflow, None, super::TaskSelection::One(&task))?
+                    .is_some_and(|workflow| {
+                        workflow.tasks.get(&task).is_some_and(|task| {
+                            task.state == TaskState::Running
+                                && task.frozen.as_ref().is_some_and(|frozen| {
+                                    frozen.dispatch == *dispatch
+                                        && !frozen.entered
+                                        && frozen.execution_duration.is_none()
+                                })
+                        })
                     })
-                }) {
+                {
                     dispatches.push(dispatch.clone());
                 }
             }

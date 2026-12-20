@@ -5,12 +5,14 @@ use milkdrift_authority::{
     AuthorityBudget, AuthorityExecutionProvenance, AuthorityOperation, BoundaryTimeMillis,
     DecisionId, RequestedResourceFacts,
 };
-use milkdrift_blueprint::{TaskBatch, TaskChange, TaskId, TaskInputBinding, TaskInputValue};
+use milkdrift_blueprint::{
+    MAX_TASK_INPUTS, TaskBatch, TaskChange, TaskId, TaskInputBinding, TaskInputValue,
+};
 use milkdrift_persistence::{
     ArtifactReadAuthority, ArtifactReadRequest, ArtifactStore, EvidenceId, PersistenceError,
     StorageFailureClass, WorkflowStore,
 };
-use milkdrift_runtime::{CommandAuthorityClaim, ModelAdmissionStatus, WorkflowRecord};
+use milkdrift_runtime::{CommandAuthorityClaim, ModelAdmissionStatus, ModelResponseSource};
 
 impl TaskControlService {
     /// Processes a bounded page before daemon scheduling. A saved response survives failure at
@@ -28,17 +30,16 @@ impl TaskControlService {
             .map_err(|_| invalid("model admission cursor unavailable"))?;
         let page = workflows.workflow_headers(cursor.as_deref(), 16)?;
         for snapshot in page.items.iter().filter(|row| row.activity.assess) {
-            let record = self
-                .runtime
-                .workflow(&snapshot.workflow)?
-                .ok_or_else(|| invalid("admission workflow disappeared"))?;
-            let sources: Vec<_> = record.automatic_responses().take(32).cloned().collect();
-            for source in sources {
-                let record = self
+            let mut after = None;
+            for _ in 0..32 {
+                let Some(record) = self
                     .runtime
-                    .workflow(&snapshot.workflow)?
-                    .ok_or_else(|| invalid("admission workflow disappeared"))?;
-                self.process_response(&record, &source, self.artifacts.as_ref())?;
+                    .next_model_response(&snapshot.workflow, after.as_ref())?
+                else {
+                    break;
+                };
+                self.process_response(&record, self.artifacts.as_ref())?;
+                after = Some(record.task.id);
             }
         }
         *cursor = page.next;
@@ -47,21 +48,12 @@ impl TaskControlService {
 
     fn process_response(
         &self,
-        record: &WorkflowRecord,
-        source: &TaskId,
+        record: &ModelResponseSource,
         artifacts: &dyn ArtifactStore,
     ) -> Result<(), ControlError> {
-        let admission = record
-            .admissions
-            .get(source)
-            .ok_or_else(|| invalid("model source disappeared"))?;
-        let task = record
-            .tasks
-            .get(source)
-            .ok_or_else(|| invalid("model source task disappeared"))?;
-        if !task.state.is_settled() {
-            return Ok(());
-        }
+        let admission = &record.admission;
+        let task = &record.task;
+        let source = &task.id;
         if task.state != milkdrift_runtime::TaskState::Completed {
             self.runtime.reject_model_batch(
                 &record.id,
@@ -82,10 +74,7 @@ impl TaskControlService {
             )?,
         );
         if admission.status == ModelAdmissionStatus::Rejected {
-            if has_distinct_wait(record, source) {
-                return Ok(());
-            }
-            let result = Self::feedback_batch(record, source).and_then(|batch| {
+            let result = Self::feedback_batch(record).and_then(|batch| {
                 self.authorize_batch(&context, record, &batch)?;
                 Ok(self.runtime.admit_model_batch(
                     context.actor().as_str(),
@@ -101,32 +90,21 @@ impl TaskControlService {
                 if persistence_error(&error).is_some() && !is_capacity_error(&error) {
                     return Err(error);
                 }
-                // An explicit wait may win after the read above but before checked admission.
-                // Keep repair eligible until continuation instead of turning that race into refusal.
-                let current = self
-                    .runtime
-                    .workflow(&record.id)?
-                    .ok_or_else(|| invalid("feedback workflow disappeared"))?;
-                if has_distinct_wait(&current, source) {
-                    return Ok(());
-                }
                 self.runtime
                     .refuse_model_repair(&record.id, source, &error.to_string())?;
             }
             return Ok(());
         }
-        let result = self
-            .read_batch(record, source, artifacts)
-            .and_then(|batch| {
-                self.authorize_batch(&context, record, &batch)?;
-                Ok(self.runtime.admit_model_batch(
-                    context.actor().as_str(),
-                    &record.id,
-                    source,
-                    batch,
-                    false,
-                )?)
-            });
+        let result = self.read_batch(record, artifacts).and_then(|batch| {
+            self.authorize_batch(&context, record, &batch)?;
+            Ok(self.runtime.admit_model_batch(
+                context.actor().as_str(),
+                &record.id,
+                source,
+                batch,
+                false,
+            )?)
+        });
         if let Err(error) = result {
             // Storage outages are retried from Pending. A durable admission may have committed
             // despite a lost response, so never convert an indeterminate store result to rejection.
@@ -142,10 +120,10 @@ impl TaskControlService {
                             milkdrift_runtime::ExecutorError::AuthorityDenied { .. }
                         ))
                 )
-                && record
-                    .tasks
-                    .get(source)
-                    .and_then(|task| task.definition.actions.as_ref())
+                && task
+                    .definition
+                    .actions
+                    .as_ref()
                     .is_some_and(|policy| policy.automatic_repair);
             self.runtime
                 .reject_model_batch(&record.id, source, &error.to_string(), repair)?;
@@ -156,7 +134,7 @@ impl TaskControlService {
     fn authorize_batch(
         &self,
         context: &ActorAuthorityContext,
-        record: &WorkflowRecord,
+        record: &ModelResponseSource,
         batch: &TaskBatch,
     ) -> Result<(), ControlError> {
         self.authorize(
@@ -177,23 +155,19 @@ impl TaskControlService {
                 "model-actions",
             )?;
         }
-        self.authorize_sources(context, record, batch)?;
+        self.authorize_sources(context, &record.id, record.generation, batch)?;
         Ok(())
     }
 
     fn read_batch(
         &self,
-        record: &WorkflowRecord,
-        source: &TaskId,
+        record: &ModelResponseSource,
         artifacts: &dyn ArtifactStore,
     ) -> Result<TaskBatch, ControlError> {
-        let reference = record
-            .admissions
-            .get(source)
-            .and_then(|admission| admission.response.as_ref())
-            .ok_or_else(|| {
-                invalid("action-enabled task did not publish a canonical model_response")
-            })?;
+        let source = &record.task.id;
+        let reference = record.admission.response.as_ref().ok_or_else(|| {
+            invalid("action-enabled task did not publish a canonical model_response")
+        })?;
         let artifact = milkdrift_workspace::ArtifactId::new(reference.identity())
             .map_err(|error| invalid(error.to_string()))?;
         let metadata = artifacts
@@ -261,15 +235,10 @@ impl TaskControlService {
         Ok(serde_json::from_value(structured.value().clone())?)
     }
 
-    fn feedback_batch(record: &WorkflowRecord, source: &TaskId) -> Result<TaskBatch, ControlError> {
-        let admission = record
-            .admissions
-            .get(source)
-            .ok_or_else(|| invalid("feedback source missing"))?;
-        let original = record
-            .tasks
-            .get(source)
-            .ok_or_else(|| invalid("feedback task missing"))?;
+    fn feedback_batch(record: &ModelResponseSource) -> Result<TaskBatch, ControlError> {
+        let admission = &record.admission;
+        let original = &record.task;
+        let source = &original.id;
         let mut definition = original.definition.clone();
         definition.title = format!(
             "Repair actions: {}",
@@ -303,12 +272,12 @@ impl TaskControlService {
             original.definition.instructions
         );
         if let Some(response) = &admission.response {
-            if definition.inputs.len() >= 64 {
-                return Err(invalid(
-                    "automatic feedback cannot add its response to 64 frozen inputs",
-                ));
+            if definition.inputs.len() >= MAX_TASK_INPUTS {
+                return Err(invalid(format!(
+                    "automatic feedback cannot add its response to {MAX_TASK_INPUTS} frozen inputs"
+                )));
             }
-            let name = (0..=64)
+            let name = (0..=MAX_TASK_INPUTS)
                 .map(|index| {
                     if index == 0 {
                         "rejected_response".to_owned()
@@ -342,11 +311,6 @@ impl TaskControlService {
 
 fn invalid(message: impl Into<String>) -> ControlError {
     ControlError::InvalidContract(message.into())
-}
-
-fn has_distinct_wait(record: &WorkflowRecord, source: &TaskId) -> bool {
-    record.pause.is_some()
-        || record.wait_question.is_some() && record.model_admission_wait.as_ref() != Some(source)
 }
 
 fn persistence_error(error: &ControlError) -> Option<&PersistenceError> {

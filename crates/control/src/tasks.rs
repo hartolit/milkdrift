@@ -187,9 +187,7 @@ impl TaskControlService {
         if let Some(receipt) = replay {
             return Ok(receipt);
         }
-        if let Some(record) = self.runtime.workflow(workflow)? {
-            self.authorize_sources(context, &record, &batch)?;
-        }
+        self.authorize_sources(context, workflow, batch.expected_generation, &batch)?;
         Ok(match transport {
             Some(bytes) => {
                 self.runtime

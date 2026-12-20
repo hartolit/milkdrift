@@ -26,7 +26,8 @@ milkdrift artifact get ARTIFACT_ID --output retained-result.txt
 The create document contains `request_id`, task aliases, instructions and named input bindings.
 Substitute the uploaded identity into that document before submitting it. Preserve the exact document
 while recovering a lost acceptance reply. List/search does not require knowing an accepted ID in
-advance. Explicit cursors continue bounded workflow and task-summary pages.
+advance. For a search, repeat the same query with the printed `--cursor` while a cursor
+remains. Even a page with no matches can lead to more tasks in the same workflow.
 
 A queued task can accept a missing input or prospective definition edit. A started task keeps its
 frozen definition. A stop request does not itself establish settlement:

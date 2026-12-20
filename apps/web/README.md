@@ -57,7 +57,12 @@ advertised upload limit, currently 16 KiB; capturing a file grants no daemon fil
 
 ## Read and continue
 
-Open a workflow from **Current & recent** or search **All workflows**. For one task, choose
+Open a workflow from **Current & recent** or search **All workflows**. If the search shows
+**No matches on this page**, choose **Next page** when available. The next page may
+include more tasks from the same workflow. Submitting a new search starts at the beginning.
+While a workflow is open, live updates refresh its tasks and the recent list. Returning
+to **All workflows** refreshes your search without making you type it again.
+For one task, choose
 **View task** to inspect progress or **Read result** when a result arrives. With several tasks,
 open the one you want. The reader shows the answer once. For a model answer, expand **Response
 details** for other retained text. **Download result** includes all retained text, even when the

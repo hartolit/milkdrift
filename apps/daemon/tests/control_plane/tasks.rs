@@ -523,6 +523,25 @@ async fn task_discovery_and_uploads_recheck_actor_scope_and_cursor_binding() -> 
     assert!(observer.workflows("", None, 10).await?.items.is_empty());
     assert!(observer.workflow(&first.workflow_id).await.is_err());
     assert!(observer.workflow_receipt("first-private").await.is_err());
+    let task = first.aliases.get("inspect").ok_or("inspect missing")?;
+    let http = reqwest::Client::new();
+    for (workflow, selected) in [
+        (first.workflow_id.as_str(), task.as_str()),
+        (&first.workflow_id, "missing-task"),
+        ("missing-workflow", task),
+    ] {
+        let url = daemon.endpoint.join(&format!(
+            "v1/workflows/{workflow}/tasks/{selected}/result/content"
+        ))?;
+        let hidden = http
+            .get(url.clone())
+            .bearer_auth(OBSERVER_TOKEN)
+            .send()
+            .await?;
+        assert_eq!(hidden.status(), reqwest::StatusCode::FORBIDDEN);
+        let absent = http.get(url).bearer_auth(CONTROLLER_TOKEN).send().await?;
+        assert_eq!(absent.status(), reqwest::StatusCode::NOT_FOUND);
+    }
     let query = milkdrift_control_protocol::tasks::WorkflowReceiptQuery {
         major: 3,
         minor: 3,
@@ -572,6 +591,133 @@ async fn task_discovery_and_uploads_recheck_actor_scope_and_cursor_binding() -> 
         .send()
         .await?;
     assert!(raw.status().is_client_error());
+    daemon.stop().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn search_resumes_inside_a_workflow_after_a_shared_window_without_hits() -> TestResult {
+    let directory = TempDir::new()?;
+    let profile = configured_process_profile(&directory)?;
+    let daemon = start(
+        configuration_with_process_profiles(&directory, 32, vec![profile])?,
+        CONTROLLER_TOKEN,
+    )
+    .await?;
+    let controller = &daemon.client;
+    let mut workflows = Vec::new();
+    for request in ["search-one", "search-two", "search-three"] {
+        let receipt = controller
+            .create_workflow(&create_request(request, false))
+            .await?;
+        let task = receipt.aliases.get("inspect").ok_or("inspect missing")?;
+        wait_task(controller, &receipt.workflow_id, task, TaskStateDto::Queued).await?;
+        workflows.push((receipt.workflow_id, task.clone()));
+    }
+    workflows.sort();
+    let [_, (large, first), (last, last_task)] = workflows.as_slice() else {
+        return Err("expected three workflows".into());
+    };
+    let mut identities = std::collections::BTreeSet::from([first.clone()]);
+    for batch in 0..2 {
+        let additions = controller
+            .change_workflow(
+                large,
+                &ChangeWorkflowRequest {
+                    request_id: format!("extend-search-{batch}"),
+                    expected_generation: controller.workflow(large).await?.generation,
+                    changes: (0..25)
+                        .map(|index| TaskChangeDto::Add {
+                            alias: format!("addition-{batch}-{index}"),
+                            definition: task_definition("golden-local-process", "process.execute"),
+                        })
+                        .collect(),
+                },
+            )
+            .await?;
+        for task in additions.aliases.into_values() {
+            wait_task(controller, large, &task, TaskStateDto::Queued).await?;
+            assert!(identities.insert(task));
+        }
+    }
+    // The first workflow costs one row, leaving 49 for the second. Its two
+    // adjacent matches must appear as one workflow, followed by the last one.
+    assert_eq!(identities.len(), 51);
+    for (workflow, selected) in [
+        (large, identities.iter().rev().take(2).collect::<Vec<_>>()),
+        (last, vec![last_task]),
+    ] {
+        let mut definition = task_definition("golden-local-process", "process.execute");
+        definition.title = "Needle in the tail".into();
+        controller
+            .change_workflow(
+                workflow,
+                &ChangeWorkflowRequest {
+                    request_id: format!("mark-{workflow}"),
+                    expected_generation: controller.workflow(workflow).await?.generation,
+                    changes: selected
+                        .into_iter()
+                        .map(|task| TaskChangeDto::Revise {
+                            task: task.clone(),
+                            expected_version: 1,
+                            definition: definition.clone(),
+                        })
+                        .collect(),
+                },
+            )
+            .await?;
+    }
+    let query = "needle in the tail";
+    let first_page = controller.workflows(query, None, 10).await?;
+    assert!(first_page.items.is_empty() && first_page.truncated);
+    let cursor = first_page
+        .next_cursor
+        .as_deref()
+        .ok_or("unfinished search lost its cursor")?;
+    let observer = client(&daemon.endpoint, OBSERVER_TOKEN)?;
+    for invalid in [
+        observer.workflows(query, Some(cursor), 10).await,
+        controller
+            .workflows("another query", Some(cursor), 10)
+            .await,
+        controller
+            .workflows(query, Some(&format!("{cursor}!")), 10)
+            .await,
+    ] {
+        assert!(
+            matches!(invalid, Err(ClientError::Api(error)) if error.code == ErrorCode::InvalidInput)
+        );
+    }
+    let fresh = client(&daemon.endpoint, CONTROLLER_TOKEN)?;
+    let resumed = fresh.workflows(query, Some(cursor), 1).await?;
+    assert_eq!(resumed.items.len(), 1);
+    assert_eq!(
+        &resumed.items.first().ok_or("late match missing")?.id,
+        large
+    );
+    assert!(resumed.truncated && resumed.next_cursor.is_some());
+    let final_page = fresh
+        .workflows(query, resumed.next_cursor.as_deref(), 1)
+        .await?;
+    assert_eq!(final_page.items.len(), 1);
+    assert_eq!(
+        &final_page
+            .items
+            .first()
+            .ok_or("following workflow missing")?
+            .id,
+        last
+    );
+    assert!(!final_page.truncated && final_page.next_cursor.is_none());
+    let together = fresh.workflows(query, Some(cursor), 10).await?;
+    assert_eq!(
+        together
+            .items
+            .iter()
+            .map(|item| &item.id)
+            .collect::<Vec<_>>(),
+        [large, last]
+    );
+    assert!(!together.truncated && together.next_cursor.is_none());
     daemon.stop().await
 }
 
@@ -912,6 +1058,94 @@ async fn selected_text_is_a_bounded_preview_while_download_and_digest_cover_exac
     let denied = http.get(url).bearer_auth(OBSERVER_TOKEN).send().await?;
     assert_eq!(denied.status(), reqwest::StatusCode::FORBIDDEN);
     assert!(!denied.text().await?.contains("private-result-marker"));
+    daemon.stop().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn search_and_download_share_the_result_guard_for_mixed_output_grants() -> TestResult {
+    use milkdrift_workspace::ArtifactSensitivity;
+    use std::collections::BTreeSet;
+
+    let directory = TempDir::new()?;
+    let profile = configured_process_profile(&directory)?;
+    let mut document: serde_json::Value = serde_json::from_slice(&fs::read(&profile)?)?;
+    *document
+        .pointer_mut("/profile/arguments")
+        .ok_or("arguments missing")? = serde_json::json!(["text-output-pair", "16"]);
+    *document
+        .pointer_mut("/profile/outputs")
+        .ok_or("outputs missing")? = serde_json::json!([
+        {"name":"stdout","relative_path":"stdout.txt","media_type":"text/plain","required":true},
+        {"name":"stderr","relative_path":"stderr.txt","media_type":"application/octet-stream","required":true}
+    ]);
+    *document
+        .pointer_mut("/profile/limits/max_output_files")
+        .ok_or("output limit missing")? = serde_json::json!(2);
+    fs::write(&profile, serde_json::to_vec(&document)?)?;
+    let mut config = configuration_document_with_process_profiles(&directory, 32, vec![profile])?;
+    let daemon = start(config.clone().validate(directory.path())?, CONTROLLER_TOKEN).await?;
+    let receipt = daemon
+        .client
+        .create_workflow(&create_request("mixed-output", true))
+        .await?;
+    let workflow = &receipt.workflow_id;
+    let task = receipt.aliases.get("inspect").ok_or("inspect missing")?;
+    let completed = wait_task(&daemon.client, workflow, task, TaskStateDto::Completed).await?;
+    let result = completed.result.ok_or("result missing")?;
+    assert_eq!(result.artifacts.len(), 2);
+    let text = "o".repeat(16);
+    assert_eq!(result.text, text);
+    let artifact = result
+        .outputs
+        .get("stdout")
+        .and_then(|output| output.artifact_id.as_deref())
+        .ok_or("text artifact missing")?;
+    daemon.stop().await?;
+
+    // This actor may read the text artifact independently, but the result also
+    // includes a binary artifact outside the grant.
+    let observer = config.actors.get_mut(1).ok_or("observer missing")?;
+    observer.grant_revision += 1;
+    observer.authority.resources.workflow_run = WorkflowRunScope::Workflow {
+        workflow: WorkflowId::new(workflow)?,
+    };
+    observer.authority.resources.artifacts = ArtifactAuthorityScope::new(
+        milkdrift_authority::Selection::only(BTreeSet::from([ArtifactId::new(artifact)?]))?,
+        BTreeSet::from([
+            ArtifactSensitivity::Restricted,
+            ArtifactSensitivity::Internal,
+            ArtifactSensitivity::Public,
+        ]),
+    )?;
+    let daemon = start(config.validate(directory.path())?, CONTROLLER_TOKEN).await?;
+    let observer = client(&daemon.endpoint, OBSERVER_TOKEN)?;
+    assert_eq!(
+        observer.artifact_range(artifact, 0, 15).await?.bytes,
+        text.as_bytes()
+    );
+    let read = observer.task(workflow, task).await?;
+    assert!(read.result_restricted && read.result.is_none());
+    assert!(
+        matches!(observer.task_result(workflow, task).await, Err(ClientError::Api(error)) if error.code == ErrorCode::Unauthorized)
+    );
+    let visible = daemon.client.workflows(&text, None, 10).await?;
+    assert_eq!(visible.items.len(), 1);
+    let hidden = observer.workflows(&text, None, 10).await?;
+    assert!(hidden.items.is_empty() && !hidden.truncated && hidden.next_cursor.is_none());
+    let url = daemon.endpoint.join(&format!(
+        "v1/workflows/{workflow}/tasks/{task}/result/content"
+    ))?;
+    let http = reqwest::Client::new();
+    let denied = http
+        .get(url.clone())
+        .bearer_auth(OBSERVER_TOKEN)
+        .send()
+        .await?;
+    assert_eq!(denied.status(), reqwest::StatusCode::FORBIDDEN);
+    assert!(!denied.text().await?.contains(&text));
+    let received = http.get(url).bearer_auth(CONTROLLER_TOKEN).send().await?;
+    assert_eq!(received.status(), reqwest::StatusCode::OK);
+    assert_eq!(received.text().await?, text);
     daemon.stop().await
 }
 

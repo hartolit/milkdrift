@@ -609,7 +609,8 @@ fn adopt_correction(
     correction: &TaskId,
     redirects: &[milkdrift_blueprint::TaskBindingRedirect],
 ) -> Result<(), RuntimeError> {
-    if redirects.len() > 64 || original_id == correction {
+    if redirects.len() > milkdrift_blueprint::MAX_CORRECTION_REDIRECTS || original_id == correction
+    {
         return Err(invalid(
             "correction redirects exceed their bound or form a cycle",
         ));

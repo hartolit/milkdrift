@@ -73,9 +73,12 @@ Workflows have finite lifetime admissions. Each unfinished task reserves output 
 An entered producer draws only on its own allowance. Settled outputs count toward retained
 storage and pending writes keep their charge until they commit or abort. Workflow lists
 and worker selection use compact headers. Opening one task fetches that row and the
-workflow metadata. The canvas reads one page at a time. Text searches can still visit
-all accessible tasks. Editing and executing work still read all tasks in the affected
-workflow. Only changed tasks and workflow metadata are written together.
+workflow metadata. The canvas reads one page at a time. Each search can fetch up to
+50 tasks across workflows. Continue to the next page even if no matches appeared.
+Control checks just the referenced producers and correction inputs before an edit.
+Selecting a proposal reads the workflow metadata and candidate sources. Committing
+edits and executing work still read all tasks in the affected workflow. Storage writes
+changed task rows, new input bindings and workflow metadata together with the receipt.
 
 There is no durable project catalog or workflow-to-project association. Current **Project** choices
 are filesystem grant roots with tools configured per task. Process working directories come from

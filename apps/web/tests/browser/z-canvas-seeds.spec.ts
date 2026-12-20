@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
+import { findWorkflow } from './discovery';
 import type { TaskReadDto, WorkflowReadDto } from '../../src/lib/protocol.generated';
 
 interface Daemon { url: string; identity: string; token: string }
@@ -40,16 +41,36 @@ test.describe('public API canvas review cases', () => {
   const task = (page: Page, workflow: string, id: string) => read<TaskReadDto>(page, `/v1/workflows/${encodeURIComponent(workflow)}/tasks/${encodeURIComponent(id)}`);
   const workflow = (page: Page, id: string) => read<WorkflowReadDto>(page, `/v1/workflows/${encodeURIComponent(id)}`);
 
-  async function open(page: Page, title: string, daemon = config.a) {
+  async function connect(page: Page, daemon = config.a) {
     await page.goto('/');
     await page.getByRole('button', { name: 'Add daemon connection', exact: true }).click();
     await page.getByLabel('Daemon URL').fill(daemon.url);
     await page.getByLabel('Bearer credential').fill(daemon.token);
     await page.getByRole('button', { name: 'Connect', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Your workflows', exact: true })).toBeVisible();
-    await page.getByRole('searchbox').fill(title);
+  }
+
+  test('continues a task search across empty pages and resets the cursor on a corrected search', async ({ page }, testInfo) => {
+    await connect(page);
+    const search = page.getByRole('searchbox');
+    await search.fill('Paged cousumer');
     await page.getByRole('button', { name: 'Search', exact: true }).click();
-    await page.locator('.workflow-list').getByRole('button').filter({ has: page.getByRole('heading', { name: title, exact: true }) }).click();
+    const empty = page.getByRole('heading', { name: 'No matches on this page' });
+    await expect(empty).toBeVisible();
+    await page.getByRole('button', { name: 'Next page', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'First page', exact: true })).toBeVisible();
+    await expect(empty).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath('continued-search.png'), fullPage: true });
+    const { match, index } = await findWorkflow(page, seeds.offpage.title, 'Paged consumer');
+    expect(index).toBeGreaterThan(0);
+    await match.click();
+    await expect(page.getByRole('heading', { name: seeds.offpage.title, level: 1, exact: true })).toBeVisible();
+  });
+
+  async function open(page: Page, title: string, daemon = config.a) {
+    await connect(page, daemon);
+    const { match } = await findWorkflow(page, title);
+    await match.click();
     await expect(page.getByRole('heading', { name: title, level: 1, exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'List', exact: true }).click();
   }

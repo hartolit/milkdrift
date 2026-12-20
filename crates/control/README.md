@@ -15,6 +15,10 @@ definitions to runtime. Runtime owns alias allocation, immutable starts, prospec
 contracts, cumulative accounts and atomic persistence. Control never schedules capability work or
 interprets client presentation state.
 
+After checking for an exact replay, control reads only the task outputs and correction
+inputs referenced by the proposed changes. Those reads share one generation. A batch
+with no such references goes straight to runtime for admission.
+
 Before scheduler polling, the daemon calls `process_model_admissions` on a bounded workflow page.
 Control reads the exact retained model response with the workflow's scoped authority and parses only
 its structured batch. It never promotes result text to commands. Invalid/conflicted proposals retain

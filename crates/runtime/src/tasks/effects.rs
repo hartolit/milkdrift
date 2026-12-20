@@ -493,7 +493,7 @@ impl TaskRuntime {
     pub fn recover(&self) -> Result<(), RuntimeError> {
         let mut cursor = None;
         loop {
-            let page = self.store.workflows(cursor.as_deref(), 200)?;
+            let page = self.store.workflow_headers(cursor.as_deref(), 200)?;
             for snapshot in page.items {
                 let workflow = {
                     let _guard = self

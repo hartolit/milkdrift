@@ -85,6 +85,9 @@ An opted-in model task's accepted response output and pending admission are one 
 Control reads the immutable structured batch after successful settlement and uses the same checked
 future-edit transaction as a person. That transaction also records the source link, alias map and
 receipt. Each maintenance pass tries a bounded page of pending admissions before polling workers.
+Runtime selects settled sources in identity order. Control checks referenced task outputs
+at the generation it observed. Runtime checks the proposal again before committing and
+preserves a feedback opportunity if a separate pause won the race with a refusal.
 An error is logged and polling can still proceed. Edits and starts change
 the authoring generation; the source's progress reports do not. Conflicts retain the response and
 require a refreshed proposal. Explicitly permitted feedback is ordinary work under the same account;
@@ -203,8 +206,11 @@ evidence becomes uncertain. After entry, release of native or managed resource h
 the owning terminal or physical stop proof. A timeout or cancellation acknowledgement cannot
 establish settlement.
 
-Discovery returns compact workflow summaries. Workflow task lists are explicitly paged; a selected
-task is read separately. Large captured text and result text have labelled previews with retained
+Discovery returns compact workflow summaries. A search cursor can continue inside a workflow.
+The daemon rechecks scope on each page and pins the task reads to that workflow's observed
+generation. The same result permissions apply to search, preview and combined download.
+Workflow task lists are paged and a selected task is read separately.
+Large captured text and result text have labelled previews with retained
 digests, while complete result content has a separate bounded download. SSE supplies invalidation
 hints, not a second event journal: clients refresh authoritative snapshots and resynchronize after
 a daemon incarnation changes.

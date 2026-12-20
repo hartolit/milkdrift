@@ -3,7 +3,7 @@
 use super::TaskRecord;
 use crate::RuntimeError;
 use milkdrift_blueprint::TaskId;
-use milkdrift_persistence::{StoredTaskPage, WorkflowSnapshot, WorkflowStore};
+use milkdrift_persistence::{StoredTaskPage, TimestampMillis, WorkflowSnapshot, WorkflowStore};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -38,6 +38,25 @@ impl<'a> IntoIterator for &'a WorkflowTasks {
 }
 
 impl WorkflowTasks {
+    pub(super) fn check_starts(
+        &self,
+        updated_at: TimestampMillis,
+        legacy: bool,
+    ) -> Result<(), RuntimeError> {
+        super::duration::check_starts(self, updated_at)?;
+        for start in self.values().filter_map(|task| task.frozen.as_ref()) {
+            if let Some(steps) = &start.steps {
+                if legacy || !start.entered || start.dispatch.task_tools().is_empty() {
+                    return Err(RuntimeError::InvalidHistory(
+                        "unexpected model step account".into(),
+                    ));
+                }
+                steps.check(&start.dispatch)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn initial(rows: BTreeMap<TaskId, TaskRecord>) -> Self {
         Self {
             changed: rows.keys().cloned().collect(),
@@ -55,23 +74,22 @@ impl WorkflowTasks {
                 "workflow task inventory differs from its guarded header".into(),
             )
         };
+        let expected = usize::try_from(expected).map_err(|_| invalid())?;
         let count = self.len();
+        let total = count.checked_add(page.items.len()).ok_or_else(invalid)?;
+        if expected > 4096 || total > expected {
+            return Err(invalid());
+        }
         for (id, value) in page.items {
             let task: TaskRecord = serde_json::from_value(value)?;
-            if id != task.id
-                || self.len() >= 4096
-                || self.last_key_value().is_some_and(|(last, _)| last >= &id)
-            {
+            if id != task.id || self.last_key_value().is_some_and(|(last, _)| last >= &id) {
                 return Err(invalid());
             }
             self.rows.insert(id, task);
         }
-        let total = u32::try_from(self.len()).map_err(|_| invalid())?;
-        if total > expected
-            || page.next.as_ref().is_some_and(|next| {
-                self.len() == count || total >= expected || self.keys().next_back() != Some(next)
-            })
-        {
+        if page.next.as_ref().is_some_and(|next| {
+            self.len() == count || total >= expected || self.keys().next_back() != Some(next)
+        }) {
             return Err(invalid());
         }
         Ok(page.next)

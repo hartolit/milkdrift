@@ -14,6 +14,8 @@ const fixture = { ...sessionFixture, value: { ...sessionFixture.value, authoring
 afterEach(() => { cleanup(); vi.restoreAllMocks(); window.localStorage.clear(); window.history.replaceState(null, ''); });
 
 it('keeps the selected discovery page during observations and resets its cursor for a submitted search', async () => {
+  let release!: () => void;
+  let holdNext = true;
   let emit: (event: StreamEvent) => Promise<void> = async () => { throw new Error('stream not connected'); };
   vi.spyOn(DaemonClient.prototype, 'stream').mockImplementation(async (_path, onEvent, signal) => {
     emit = onEvent;
@@ -23,6 +25,13 @@ it('keeps the selected discovery page during observations and resets its cursor 
     if (path === '/v1/session') return fixture.value as T;
     const url = new URL(path, 'http://127.0.0.1');
     const second = url.searchParams.get('cursor') === 'page-two';
+    if (holdNext && second) {
+      holdNext = false;
+      await new Promise<void>((resolve) => { release = resolve; });
+    }
+    if (url.searchParams.get('search') === 'new search' && !second) {
+      return { items: [], next_cursor: 'page-two', truncated: true } as T;
+    }
     return { items: [{ id: second ? 'second' : 'first', title: second ? 'Second page task' : 'First page task', description: 'Retained work', generation: 1, state: 'waiting', created_at: 1, updated_at: 1, task_count: 1 }], next_cursor: second ? null : 'page-two', truncated: !second } as T;
   });
   render(App);
@@ -32,6 +41,11 @@ it('keeps the selected discovery page during observations and resets its cursor 
   await fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
   await waitFor(() => expect(screen.getByRole('heading', { name: 'First page task' })).toBeTruthy());
   await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+  // An invalidation arrives before the navigation request completes. Its
+  // replacement read must use the page the person just selected.
+  await emit({ event: 'workflow_changed', id: 'during-navigation', data: '{}' });
+  release();
+  expect(request.mock.calls.filter(([path]) => path === '/v1/workflows?limit=50&search=&cursor=page-two')).toHaveLength(2);
   await waitFor(() => expect(screen.getByRole('heading', { name: 'Second page task' })).toBeTruthy());
   await fireEvent.input(screen.getByRole('searchbox'), { target: { value: 'new search' } });
   await emit({ event: 'workflow_changed', id: 'stream-cursor', data: '{}' });
@@ -39,7 +53,42 @@ it('keeps the selected discovery page during observations and resets its cursor 
   expect(screen.getByRole('heading', { name: 'Second page task' })).toBeTruthy();
   await fireEvent.submit(screen.getByRole('searchbox').closest('form')!);
   await waitFor(() => expect(request.mock.calls.some(([path]) => path === '/v1/workflows?limit=50&search=new+search')).toBe(true));
-  await waitFor(() => expect(screen.getByRole('heading', { name: 'First page task' })).toBeTruthy());
+  await screen.findByRole('heading', { name: 'No matches on this page' });
+  expect(screen.queryByRole('button', { name: 'First page' })).toBeNull();
+  await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+  await screen.findByRole('heading', { name: 'Second page task' });
+  expect(request.mock.calls.some(([path]) => path === '/v1/workflows?limit=50&search=new+search&cursor=page-two')).toBe(true);
+  expect(screen.getByRole('searchbox')).toHaveProperty('value', 'new search');
+  await fireEvent.click(screen.getByRole('button', { name: 'First page' }));
+  await screen.findByRole('heading', { name: 'No matches on this page' });
+});
+
+it('refreshes an open task without rerunning its hidden result search until return', async () => {
+  let emit!: (event: StreamEvent) => Promise<void>;
+  vi.spyOn(DaemonClient.prototype, 'stream').mockImplementation(async (_path, onEvent, signal) => {
+    emit = onEvent;
+    await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
+  });
+  const task = workflow('chosen', 'Matching result');
+  const request = vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string): Promise<T> => {
+    if (path === '/v1/session') return fixture.value as T;
+    if (path === '/v1/workflows/chosen') return task as T;
+    const matches = path.endsWith('search=needle');
+    return { items: matches ? [workflowSummary(task)] : [], next_cursor: null, truncated: false } as T;
+  });
+  await connectApp();
+  await fireEvent.input(screen.getByRole('searchbox'), { target: { value: 'needle' } });
+  await fireEvent.submit(screen.getByRole('searchbox').closest('form')!);
+  await fireEvent.click(await within(screen.getByRole('main')).findByRole('button', { name: /Matching result/ }));
+  await screen.findByRole('heading', { name: task.title, level: 1 });
+  const queries = () => request.mock.calls.filter(([path]) => path.endsWith('search=needle'));
+  await emit({ event: 'workflow_changed', data: '{}' });
+  expect(request.mock.calls.filter(([path]) => path === '/v1/workflows/chosen')).toHaveLength(2);
+  expect(queries()).toHaveLength(1);
+  await fireEvent.click(screen.getByRole('button', { name: 'All workflows' }));
+  await screen.findByRole('searchbox');
+  expect(queries()).toHaveLength(2);
+  expect(screen.getByRole('searchbox')).toHaveProperty('value', 'needle');
 });
 
 it('keeps another daemon draft open when an earlier connection confirms a submission', async () => {

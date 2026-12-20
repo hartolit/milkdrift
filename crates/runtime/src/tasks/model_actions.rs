@@ -1,13 +1,16 @@
 //! Accepting a model-response output also saves its pending admission. Control waits for successful
 //! source settlement, then recovers that same admission after a lost reply or daemon restart.
 
-use super::{TaskRuntime, WorkflowRecord};
+use super::{
+    TaskRecord, TaskRuntime, TaskSelection, WorkflowLayout, WorkflowRecord, WorkflowTasks,
+};
 use crate::RuntimeError;
 use milkdrift_blueprint::{TaskBatch, TaskChange, TaskId, WorkflowId};
 use milkdrift_capability::ArtifactReference;
 use milkdrift_persistence::WorkflowCommandReceipt;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::ops::Bound;
 
 /// Retained disposition of one opted-in model task's immutable response.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -51,28 +54,50 @@ pub struct ModelAdmission {
     pub aliases: BTreeMap<TaskId, TaskId>,
 }
 
-impl super::TaskRecord {
+/// One settled, non-legacy planner and the authority basis for checking its proposal.
+/// The selected generation pins any further reads needed for that decision.
+pub struct ModelResponseSource {
+    /// Owning workflow.
+    pub id: WorkflowId,
+    /// Generation of the selection, which may be later than the planner's start.
+    pub generation: u64,
+    /// Basis to recheck against current grants before reading artifacts or editing.
+    pub execution_authority: milkdrift_authority::ExecutionAuthorityBasis,
+    /// The selected planner with its frozen inputs.
+    pub task: TaskRecord,
+    /// Current disposition and exact response reference, if delivered.
+    pub admission: ModelAdmission,
+}
+
+impl TaskRecord {
     /// A converted planner's unsettled response cannot be adopted or dismissed.
     /// Once the source settles, a scoped editor may decide on that response alone.
     #[must_use]
     pub fn requires_review(&self, admission: &ModelAdmission) -> bool {
         self.legacy_planner && self.state.is_settled() && admission.status.blocks_completion()
     }
+
+    fn can_assess(&self) -> bool {
+        self.state.is_settled() && !self.legacy_planner
+    }
 }
 
 impl WorkflowRecord {
-    /// Settled proposal sources eligible for a current authority check.
-    /// The runtime guards legacy sources again when applying changes.
-    pub fn automatic_responses(&self) -> impl Iterator<Item = &TaskId> {
-        self.admissions.iter().filter_map(|(id, entry)| {
-            let source = self.tasks.get(id)?;
-            let automatic = entry.status == ModelAdmissionStatus::Pending
-                || entry.status == ModelAdmissionStatus::Rejected
-                    && entry.repair_allowed
-                    && self.pause.is_none()
-                    && (self.wait_question.is_none()
-                        || self.model_admission_wait.as_ref() == Some(id));
-            (automatic && source.state.is_settled() && !source.legacy_planner).then_some(id)
+    fn feedback_blocked(&self, id: &TaskId) -> bool {
+        self.pause.is_some()
+            || self.wait_question.is_some() && self.model_admission_wait.as_ref() != Some(id)
+    }
+
+    fn needs_decision(&self, id: &TaskId, entry: &ModelAdmission) -> bool {
+        entry.status == ModelAdmissionStatus::Pending
+            || entry.status == ModelAdmissionStatus::Rejected
+                && entry.repair_allowed
+                && !self.feedback_blocked(id)
+    }
+
+    pub(super) fn needs_assessment(&self) -> bool {
+        self.admissions.iter().any(|(id, entry)| {
+            self.needs_decision(id, entry) && self.tasks.get(id).is_some_and(TaskRecord::can_assess)
         })
     }
 
@@ -91,6 +116,56 @@ impl WorkflowRecord {
 }
 
 impl TaskRuntime {
+    /// Select the next automatic decision after an exclusive task identity. Skipping
+    /// unsettled sources here keeps them from consuming the control turn's allowance.
+    /// A later turn starts over so a newly settled earlier task remains discoverable.
+    ///
+    /// # Errors
+    /// Refuses missing sources, invalid metadata and persistent generation races.
+    pub fn next_model_response(
+        &self,
+        id: &WorkflowId,
+        after: Option<&TaskId>,
+    ) -> Result<Option<ModelResponseSource>, RuntimeError> {
+        self.guarded_read(id, |mut snapshot| {
+            let record = WorkflowRecord::read_document(
+                snapshot.document.take(),
+                WorkflowLayout::Current(WorkflowTasks::default()),
+            )?;
+            record.check_envelope(&snapshot)?;
+            let bounds = (
+                after.map_or(Bound::Unbounded, Bound::Excluded),
+                Bound::Unbounded,
+            );
+            for (source, entry) in record.admissions.range::<TaskId, _>(bounds) {
+                if !record.needs_decision(source, entry) {
+                    continue;
+                }
+                let (tasks, _) = self.select_tasks(
+                    id,
+                    record.generation,
+                    record.admitted_tasks,
+                    TaskSelection::One(source),
+                )?;
+                tasks.check_starts(record.updated_at, false)?;
+                let task = tasks.get(source).ok_or_else(|| {
+                    RuntimeError::InvalidHistory("model source task is absent".into())
+                })?;
+                if task.can_assess() {
+                    return Ok(Some(ModelResponseSource {
+                        id: record.id,
+                        generation: record.generation,
+                        execution_authority: record.execution_authority,
+                        task: task.clone(),
+                        admission: entry.clone(),
+                    }));
+                }
+            }
+            Ok(None)
+        })?
+        .ok_or_else(|| invalid("admission workflow disappeared"))
+    }
+
     pub(super) fn validate_future_definition(
         &self,
         record: &WorkflowRecord,
@@ -241,6 +316,11 @@ impl TaskRuntime {
             .map_err(|_| invalid("model admission lock unavailable"))?;
         let mut record = self.require_workflow(workflow)?;
         record.check_automatic_source(source)?;
+        // A pause can win between the proposal read and a refusal. Check under the
+        // same gate as the write so continuation retains its feedback opportunity.
+        if record.feedback_blocked(source) {
+            return Ok(());
+        }
         let admission = record
             .admissions
             .get_mut(source)
@@ -282,9 +362,7 @@ pub(super) fn check_admission(
             || !admission.repair_allowed
             || record.rejected_responses >= record.limits.rejected_responses
             || batch.expected_generation != record.generation
-            || record.pause.is_some()
-            || record.wait_question.is_some()
-                && record.model_admission_wait.as_ref() != Some(source)
+            || record.feedback_blocked(source)
         {
             return Err(invalid(
                 "automatic feedback needs an eligible rejection and current snapshot within its allowance",

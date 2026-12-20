@@ -4,11 +4,13 @@ use milkdrift_authority::{
     CapabilityAuthorityScope, DecisionReasonCode, GrantId, GrantSetEvaluator, PolicyId,
     WorkflowRunScope,
 };
-use milkdrift_blueprint::{TaskBatch, TaskChange, TaskInputValue, WorkflowCreate};
+use milkdrift_blueprint::{
+    TaskBatch, TaskChange, TaskId, TaskInputBinding, TaskInputValue, WorkflowCreate,
+};
 use milkdrift_capability::{CapabilityDescriptorDocument, SideEffectClass};
 use milkdrift_control::{ActorAuthorityContext, AuthorityPreset, ControlError, TaskControlService};
 use milkdrift_persistence::{
-    PersistenceError, WorkflowInputBinding, WorkflowInputPosition, WorkflowStore,
+    PersistenceError, WorkflowCommit, WorkflowInputBinding, WorkflowInputPosition, WorkflowStore,
 };
 use milkdrift_redb_store::RedbStore;
 use milkdrift_runtime::{
@@ -40,6 +42,16 @@ fn open(
     grants: impl IntoIterator<Item = AuthorityGrant>,
     revocations: BTreeMap<GrantId, u64>,
 ) -> TestResult<(TaskControlService, Arc<RedbStore>)> {
+    let store = Arc::new(RedbStore::open(root)?);
+    let (control, _) = service(store.clone(), grants, revocations)?;
+    Ok((control, store))
+}
+
+fn service(
+    store: Arc<RedbStore>,
+    grants: impl IntoIterator<Item = AuthorityGrant>,
+    revocations: BTreeMap<GrantId, u64>,
+) -> TestResult<(TaskControlService, Arc<TaskRuntime>)> {
     let evaluator = Arc::new(GrantSetEvaluator::new(
         PolicyId::new("policy:task-control")?,
         1,
@@ -49,7 +61,6 @@ fn open(
     let descriptor = CapabilityDescriptorDocument::from_json(include_bytes!(
         "../../capability/tests/fixtures/descriptor-v1.json"
     ))?;
-    let store = Arc::new(RedbStore::open(root)?);
     let clock = Arc::new(SystemBoundaryClock);
     let runtime = Arc::new(TaskRuntime::new(
         store.clone(),
@@ -58,8 +69,8 @@ fn open(
         clock.clone(),
         Arc::new(SequentialIdGenerator::new("control-test", 1)?),
     ));
-    let control = TaskControlService::new(runtime, evaluator, clock, store.clone());
-    Ok((control, store))
+    let control = TaskControlService::new(runtime.clone(), evaluator, clock, store);
+    Ok((control, runtime))
 }
 
 fn request() -> TestResult<WorkflowCreate> {
@@ -331,5 +342,100 @@ fn stale_partial_denied_and_revoked_edits_leave_no_binding_or_receipt() -> TestR
     );
     assert_eq!(store.workflow(workflow)?.as_ref(), Some(&snapshot));
     assert_eq!(store.workflow_storage_usage()?, charged);
+    Ok(())
+}
+
+#[test]
+fn source_preflight_checks_only_the_requested_producer_at_the_observed_generation() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let store = Arc::new(RedbStore::open(root.path())?);
+    let grant = editor_grant()?;
+    let editor = context(&grant)?;
+    let apply =
+        AuthorityGrantBuilder::new(GrantId::new("grant:edit-only")?, 1, editor.actor().clone())
+            .resources(grant.resources().clone())
+            .operations(BTreeSet::from([AuthorityOperation::Apply]))
+            .build()?;
+    let edit_only = context(&apply)?;
+    let (control, runtime) = service(store.clone(), [grant, apply], BTreeMap::new())?;
+    let mut create = request()?;
+    let mut other = create.tasks.first().ok_or("missing task")?.clone();
+    other.alias = TaskId::new("other")?;
+    create.tasks.push(other);
+    let created = control.create(&editor, "create", create)?;
+    let id = &created.workflow;
+    let record = control.workflow(&editor, id)?.ok_or("missing workflow")?;
+    let mut tasks = record.tasks.values();
+    let producer = tasks.next().ok_or("missing producer")?;
+    let neighbor = tasks.next().ok_or("missing neighbor")?;
+
+    // The full edit path still needs its own validation. An unreadable neighbor
+    // makes an accidental full read during preflight fail before those checks.
+    let mut snapshot = store.workflow(id)?.ok_or("missing snapshot")?;
+    snapshot.generation = 2;
+    snapshot
+        .document
+        .as_object_mut()
+        .ok_or("missing document")?
+        .insert("generation".into(), snapshot.generation.into());
+    snapshot.input_heads.clear();
+    store.commit_workflow(WorkflowCommit {
+        expected_generation: Some(created.generation),
+        snapshot,
+        task_rows: BTreeMap::from([(neighbor.id.clone(), serde_json::json!({"id": neighbor.id}))]),
+        input_bindings: Vec::new(),
+        command: None,
+    })?;
+    assert!(control.workflow(&editor, id).is_err());
+    let before = store.workflow_storage_usage()?;
+    let mut definition = producer.definition.clone();
+    definition.dependencies.insert(producer.id.clone());
+    definition.inputs.insert(
+        "report".into(),
+        TaskInputBinding::TaskOutput {
+            task: producer.id.clone(),
+            output: "report".into(),
+            optional: false,
+        },
+    );
+    let mut batch = TaskBatch {
+        expected_generation: created.generation,
+        changes: vec![TaskChange::Add {
+            alias: TaskId::new("consumer")?,
+            definition,
+        }],
+    };
+    assert!(matches!(
+        control.edit(&editor, "stale-source", id, batch.clone()),
+        Err(ControlError::Runtime(RuntimeError::Persistence(
+            PersistenceError::WorkflowGenerationConflict {
+                expected: Some(1),
+                actual: Some(2),
+                ..
+            }
+        )))
+    ));
+    batch.expected_generation = 2;
+    assert!(matches!(
+        control.edit(&edit_only, "denied-source", id, batch.clone()),
+        Err(ControlError::AuthorizationDenied { reasons, .. })
+            if reasons.contains(&DecisionReasonCode::OperationMismatch)
+    ));
+    assert!(matches!(
+        control.edit(&editor, "unpublished", id, batch),
+        Err(ControlError::InvalidContract(message)) if message.contains("selected output is unavailable")
+    ));
+
+    // Shutdown stops a source-free command before runtime loads its mutation state.
+    runtime.begin_shutdown();
+    assert!(matches!(
+        control.edit(&editor, "no-source", id, TaskBatch {
+            expected_generation: 2,
+            changes: vec![bind("new brief")],
+        }),
+        Err(ControlError::Runtime(RuntimeError::InvalidCommand(message)))
+            if message.contains("task edits are closed")
+    ));
+    assert_eq!(store.workflow_storage_usage()?, before);
     Ok(())
 }

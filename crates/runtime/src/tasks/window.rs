@@ -5,7 +5,7 @@ use super::{
     WorkflowRecord, WorkflowSnapshot, WorkflowTasks,
 };
 use crate::RuntimeError;
-use milkdrift_persistence::{StoredTaskPage, WorkflowHeader};
+use milkdrift_persistence::{PersistenceError, StoredTaskPage, WorkflowHeader};
 use std::collections::BTreeMap;
 
 /// Select a single task or an identity-ordered window within one workflow.
@@ -20,6 +20,17 @@ pub enum TaskSelection<'a> {
         /// Maximum number of rows before the byte bound.
         limit: u16,
     },
+}
+
+/// A checked selection for callers that only need task records and the compact
+/// workflow header. Use a [`TaskWindow`] for the current input map and model admissions.
+pub struct TaskRows {
+    /// Identity, generation and totals for the whole workflow.
+    pub header: WorkflowHeader,
+    /// Only the tasks selected at this generation.
+    pub tasks: WorkflowTasks,
+    /// Exclusive continuation when another page remains.
+    pub next: Option<TaskId>,
 }
 
 /// Read-only projection. Callers must check scope before reading and independently
@@ -55,10 +66,7 @@ impl TaskRuntime {
         id: &WorkflowId,
         read: impl Fn(WorkflowSnapshot) -> Result<T, RuntimeError>,
     ) -> Result<Option<T>, RuntimeError> {
-        // A writer may advance between the header and a task page. Discard
-        // the partial read in that case. Commands keep their original guard.
-        let mut retries = 2;
-        loop {
+        consistent_read(None, || {
             let Some(snapshot) = self.store.workflow(id)? else {
                 return Ok(None);
             };
@@ -67,15 +75,60 @@ impl TaskRuntime {
                     "workflow identity mismatch".into(),
                 ));
             }
-            match read(snapshot) {
-                Err(RuntimeError::Persistence(
-                    milkdrift_persistence::PersistenceError::WorkflowGenerationConflict { .. },
-                )) if retries > 0 => {
-                    retries -= 1;
-                }
-                result => return result.map(Some),
+            read(snapshot).map(Some)
+        })
+    }
+
+    /// Read one task or page without loading the workflow document, input map or
+    /// model admissions. The caller must authorize the workflow and any artifacts.
+    /// Pass the generation of an earlier header to keep a page or point lookup
+    /// on that exact version. A missing workflow returns `None` on an unpinned read.
+    ///
+    /// # Errors
+    /// Refuses unsupported headers, invalid selected rows and stale generations.
+    /// Unpinned reads retry twice if a writer advances during selection.
+    pub fn task_rows(
+        &self,
+        id: &WorkflowId,
+        generation: Option<u64>,
+        selection: TaskSelection<'_>,
+    ) -> Result<Option<TaskRows>, RuntimeError> {
+        consistent_read(generation, || {
+            let header = self.store.workflow_header(id)?;
+            if header
+                .as_ref()
+                .is_some_and(|header| &header.workflow != id || header.generation == 0)
+            {
+                return Err(RuntimeError::InvalidHistory(
+                    "workflow header identity or generation mismatch".into(),
+                ));
             }
-        }
+            let actual = header.as_ref().map(|header| header.generation);
+            if generation.is_some() && actual != generation {
+                return Err(PersistenceError::WorkflowGenerationConflict {
+                    workflow: id.clone(),
+                    expected: generation,
+                    actual,
+                }
+                .into());
+            }
+            let Some(header) = header else {
+                return Ok(None);
+            };
+            if header.document_version != Some(u64::from(super::duration::SCHEMA_VERSION)) {
+                return Err(RuntimeError::InvalidHistory(
+                    "unsupported task workflow document schema for this storage layout".into(),
+                ));
+            }
+            let (tasks, next) =
+                self.select_tasks(id, header.generation, header.activity.task_count, selection)?;
+            tasks.check_starts(header.updated_at, false)?;
+            Ok(Some(TaskRows {
+                header,
+                tasks,
+                next,
+            }))
+        })
     }
 
     /// Read a task or page and the workflow facts needed to present it.
@@ -90,13 +143,13 @@ impl TaskRuntime {
         self.guarded_read(id, |snapshot| self.window(snapshot, selection))
     }
 
-    fn window(
+    pub(super) fn select_tasks(
         &self,
-        mut snapshot: WorkflowSnapshot,
+        id: &WorkflowId,
+        generation: u64,
+        task_count: u32,
         selection: TaskSelection<'_>,
-    ) -> Result<TaskWindow, RuntimeError> {
-        let id = &snapshot.workflow;
-        let generation = snapshot.generation;
+    ) -> Result<(WorkflowTasks, Option<TaskId>), RuntimeError> {
         let page = match selection {
             TaskSelection::One(task) => StoredTaskPage {
                 items: self
@@ -112,7 +165,7 @@ impl TaskRuntime {
             }
         };
         let mut tasks = WorkflowTasks::default();
-        let next = tasks.append_page(page, snapshot.activity.task_count)?;
+        let next = tasks.append_page(page, task_count)?;
         if let TaskSelection::Page { after, limit } = selection
             && (tasks.len() > usize::from(limit)
                 || tasks
@@ -121,10 +174,25 @@ impl TaskRuntime {
                     .is_some_and(|first| after.is_some_and(|prev| first <= prev))
                 || after.is_none()
                     && next.is_none()
-                    && u32::try_from(tasks.len()).ok() != Some(snapshot.activity.task_count))
+                    && u32::try_from(tasks.len()).ok() != Some(task_count))
         {
             return Err(RuntimeError::InvalidHistory("invalid task window".into()));
         }
+        Ok((tasks, next))
+    }
+
+    fn window(
+        &self,
+        mut snapshot: WorkflowSnapshot,
+        selection: TaskSelection<'_>,
+    ) -> Result<TaskWindow, RuntimeError> {
+        let generation = snapshot.generation;
+        let (tasks, next) = self.select_tasks(
+            &snapshot.workflow,
+            generation,
+            snapshot.activity.task_count,
+            selection,
+        )?;
         let mut record = WorkflowRecord::read_envelope(self.store.as_ref(), &mut snapshot, tasks)?;
         record.admissions.retain(|source, admission| {
             record.tasks.contains_key(source)
@@ -151,5 +219,68 @@ impl TaskRuntime {
             active_execution_ms: record.active_execution_ms,
             admissions: record.admissions,
         })
+    }
+}
+
+fn consistent_read<T>(
+    generation: Option<u64>,
+    read: impl Fn() -> Result<Option<T>, RuntimeError>,
+) -> Result<Option<T>, RuntimeError> {
+    // A writer can advance between the header and a row read. Discard the
+    // partial selection, but never move a caller's explicit generation.
+    let mut retries = if generation.is_some() { 0 } else { 2 };
+    loop {
+        match read() {
+            Err(RuntimeError::Persistence(PersistenceError::WorkflowGenerationConflict {
+                ..
+            })) if retries > 0 => {
+                retries -= 1;
+            }
+            result => return result,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PersistenceError, RuntimeError, WorkflowId, consistent_read};
+    use std::cell::Cell;
+
+    #[test]
+    fn a_moving_generation_is_retried_only_for_live_reads() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let workflow = WorkflowId::new("moving")?;
+        for (generation, races, calls, succeeds) in [
+            (None, 2, 3, true),
+            (None, 3, 3, false),
+            (Some(1), 1, 1, false),
+        ] {
+            let attempts = Cell::new(0_u64);
+            let result = consistent_read(generation, || {
+                let expected = attempts.get().saturating_add(1);
+                attempts.set(expected);
+                if expected <= races {
+                    return Err(PersistenceError::WorkflowGenerationConflict {
+                        workflow: workflow.clone(),
+                        expected: Some(expected),
+                        actual: Some(expected.saturating_add(1)),
+                    }
+                    .into());
+                }
+                Ok(Some(expected))
+            });
+            assert_eq!(attempts.get(), calls);
+            if succeeds {
+                assert_eq!(result?, Some(calls));
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(RuntimeError::Persistence(
+                        PersistenceError::WorkflowGenerationConflict { .. }
+                    ))
+                ));
+            }
+        }
+        Ok(())
     }
 }

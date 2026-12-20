@@ -1,7 +1,7 @@
 //! One cumulative elapsed-time account, advanced at the runtime's serialized boundaries.
 #![deny(clippy::arithmetic_side_effects)]
 
-use super::{TaskRuntime, TaskState, WorkflowRecord};
+use super::{TaskRuntime, TaskState, WorkflowRecord, WorkflowTasks};
 use crate::RuntimeError;
 use milkdrift_capability::{AdmissionBound, InvocationAdmissionEnvelope};
 use milkdrift_persistence::TimestampMillis;
@@ -9,15 +9,13 @@ use milkdrift_persistence::TimestampMillis;
 pub(super) const SCHEMA_VERSION: u32 = 6;
 pub(super) const EXHAUSTED: &str = "workflow cumulative active execution allowance exhausted";
 
-/// Earlier documents do not retain enforceable reservations or exact entry-time watermarks.
-/// Refuse them before a transition rather than inventing missing execution evidence.
-pub(super) fn read_version(workflow: &WorkflowRecord) -> Result<(), RuntimeError> {
-    if workflow.schema_version != SCHEMA_VERSION {
-        return Err(history(
-            "unsupported task workflow document schema; retained timing evidence cannot be reinterpreted",
-        ));
-    }
-    for task in workflow.tasks.values() {
+/// A point or page read can verify timing evidence against the same
+/// generation's update time without reading the whole workflow.
+pub(super) fn check_starts(
+    tasks: &WorkflowTasks,
+    updated_at: TimestampMillis,
+) -> Result<(), RuntimeError> {
+    for task in tasks.values() {
         if let Some(start) = &task.frozen {
             if (start.entered || task.state == TaskState::Uncertain)
                 && start.execution_duration.is_none()
@@ -29,7 +27,7 @@ pub(super) fn read_version(workflow: &WorkflowRecord) -> Result<(), RuntimeError
                     .started_at
                     .is_none_or(|started| duration.started_at < started)
                     || duration.accounted_at < duration.started_at
-                    || duration.accounted_at > workflow.updated_at)
+                    || duration.accounted_at > updated_at)
             {
                 return Err(history(
                     "execution timing contradicts durable workflow times",

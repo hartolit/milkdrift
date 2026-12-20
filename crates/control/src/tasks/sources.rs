@@ -6,72 +6,198 @@ use milkdrift_authority::{
     AuthorityBudget, AuthorityExecutionProvenance, AuthorityOperation, AuthorityRequest,
     BoundaryTimeMillis, DecisionId, RequestedResourceFacts,
 };
-use milkdrift_blueprint::{TaskBatch, TaskChange, TaskId, TaskInputBinding};
+use milkdrift_blueprint::{
+    MAX_CORRECTION_REDIRECTS, MAX_TASK_BATCH_ACTIONS, MAX_TASK_INPUTS, TaskBatch, TaskChange,
+    TaskDefinition, TaskId, TaskInputBinding, WorkflowId,
+};
 use milkdrift_capability::ArtifactReference;
-use milkdrift_runtime::WorkflowRecord;
+use milkdrift_runtime::{TaskRecord, TaskSelection};
 use milkdrift_workspace::{ArtifactId, RunId};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Default)]
+struct SourceSelection<'a> {
+    outputs: BTreeSet<&'a str>,
+    redirected_inputs: BTreeSet<&'a str>,
+    correction: bool,
+}
+
+// Keep only the names and publication references needed by this batch. The output
+// name for a correction may come from a consumer read later in the same selection.
+struct SourceFacts {
+    declared: BTreeSet<String>,
+    published: BTreeMap<String, ArtifactReference>,
+    redirected: BTreeMap<String, String>,
+}
+
+impl SourceSelection<'_> {
+    fn select(&self, task: &TaskRecord) -> SourceFacts {
+        let wanted = |name: &str| self.correction || self.outputs.contains(name);
+        SourceFacts {
+            declared: task
+                .definition
+                .outputs
+                .keys()
+                .filter(|name| wanted(name))
+                .cloned()
+                .collect(),
+            published: task
+                .result
+                .iter()
+                .flat_map(|result| &result.outputs)
+                .filter(|(name, _)| wanted(name))
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect(),
+            redirected: self
+                .redirected_inputs
+                .iter()
+                .filter_map(|&input| {
+                    output_name(&task.definition, input)
+                        .map(|name| (input.to_owned(), name.to_owned()))
+                })
+                .collect(),
+        }
+    }
+}
+
+fn output_name<'a>(definition: &'a TaskDefinition, input: &str) -> Option<&'a str> {
+    match definition.inputs.get(input)? {
+        TaskInputBinding::TaskOutput { output, .. } => Some(output),
+        _ => None,
+    }
+}
+
+fn selections(batch: &TaskBatch) -> Result<BTreeMap<&TaskId, SourceSelection<'_>>, ControlError> {
+    if batch.changes.len() > MAX_TASK_BATCH_ACTIONS {
+        return Err(invalid("task batch exceeds its change limit"));
+    }
+    let mut selected = BTreeMap::<_, SourceSelection<'_>>::new();
+    for change in &batch.changes {
+        match change {
+            TaskChange::Add { definition, .. } | TaskChange::Revise { definition, .. } => {
+                if definition.inputs.len() > MAX_TASK_INPUTS {
+                    return Err(invalid("task exceeds its input limit"));
+                }
+                for binding in definition.inputs.values() {
+                    if let TaskInputBinding::TaskOutput { task, output, .. } = binding {
+                        selected.entry(task).or_default().outputs.insert(output);
+                    }
+                }
+            }
+            TaskChange::AdoptCorrection {
+                task,
+                correction,
+                redirects,
+            } if !redirects.is_empty() => {
+                if redirects.len() > MAX_CORRECTION_REDIRECTS {
+                    return Err(invalid("correction exceeds its redirect limit"));
+                }
+                selected.entry(task).or_default().correction = true;
+                selected.entry(correction).or_default().correction = true;
+                for redirect in redirects {
+                    selected
+                        .entry(&redirect.consumer)
+                        .or_default()
+                        .redirected_inputs
+                        .insert(&redirect.input);
+                }
+            }
+            _ => {}
+        }
+    }
+    // Runtime checks alias collisions and the prospective graph atomically.
+    for change in &batch.changes {
+        if let TaskChange::Add { alias, .. } = change {
+            selected.remove(alias);
+        }
+    }
+    Ok(selected)
+}
+
+fn add_correction_outputs<'a>(
+    batch: &'a TaskBatch,
+    facts: &'a BTreeMap<&'a TaskId, SourceFacts>,
+    sources: &mut BTreeSet<(&'a TaskId, &'a str)>,
+) {
+    let mut revised = BTreeMap::new();
+    for change in &batch.changes {
+        match change {
+            TaskChange::Revise {
+                task, definition, ..
+            } => {
+                revised.insert(task, definition);
+            }
+            TaskChange::AdoptCorrection {
+                task,
+                correction,
+                redirects,
+            } => {
+                for redirect in redirects {
+                    // Adoption sees any earlier revision in this same atomic batch.
+                    let output = match revised.get(&redirect.consumer) {
+                        Some(definition) => output_name(definition, &redirect.input),
+                        None => facts
+                            .get(&redirect.consumer)
+                            .and_then(|consumer| consumer.redirected.get(&redirect.input))
+                            .map(String::as_str),
+                    };
+                    if let Some(output) = output
+                        && facts
+                            .get(task)
+                            .is_some_and(|source| !source.declared.contains(output))
+                    {
+                        sources.insert((task, output));
+                        sources.insert((correction, output));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
 
 impl TaskControlService {
     pub(super) fn authorize_sources(
         &self,
         context: &ActorAuthorityContext,
-        record: &WorkflowRecord,
+        workflow: &WorkflowId,
+        generation: u64,
         batch: &TaskBatch,
     ) -> Result<(), ControlError> {
-        let mut sources = BTreeMap::new();
-        for change in &batch.changes {
-            match change {
-                TaskChange::Add { definition, .. } | TaskChange::Revise { definition, .. } => {
-                    for binding in definition.inputs.values() {
-                        if let TaskInputBinding::TaskOutput { task, output, .. } = binding {
-                            sources.entry((task, output.as_str())).or_insert(false);
-                        }
+        let mut facts = BTreeMap::new();
+        let mut sources = BTreeSet::new();
+        for (id, selection) in selections(batch)? {
+            let rows = self
+                .runtime
+                .task_rows(workflow, Some(generation), TaskSelection::One(id))?
+                .ok_or_else(|| invalid("source workflow is unavailable"))?;
+            if let Some(task) = rows.tasks.get(id) {
+                for &output in &selection.outputs {
+                    if !task.definition.outputs.contains_key(output) {
+                        sources.insert((id, output));
                     }
                 }
-                TaskChange::AdoptCorrection {
-                    task,
-                    correction,
-                    redirects,
-                } => {
-                    for redirect in redirects {
-                        if let Some(TaskInputBinding::TaskOutput { output, .. }) = record
-                            .tasks
-                            .get(&redirect.consumer)
-                            .and_then(|consumer| consumer.definition.inputs.get(&redirect.input))
-                            && record.tasks.get(task).is_some_and(|source| {
-                                !source.definition.outputs.contains_key(output)
-                            })
-                        {
-                            sources.insert((task, output.as_str()), true);
-                            sources.insert((correction, output.as_str()), true);
-                        }
-                    }
-                }
-                _ => {}
+                facts.insert(id, selection.select(task));
             }
         }
-        for ((task, output), required) in sources {
-            let Some(producer) = record.tasks.get(task) else {
+        add_correction_outputs(batch, &facts, &mut sources);
+        for (task, output) in sources {
+            let Some(producer) = facts.get(task) else {
                 // New aliases and absent producers are decided atomically by runtime validation.
                 continue;
             };
-            if !required && producer.definition.outputs.contains_key(output) {
-                continue;
-            }
             // Denied scope is resolved before looking for publication metadata or revealing it.
             self.authorize(
                 context,
-                &record.id,
+                workflow,
                 AuthorityOperation::InspectRun,
                 "connect-output",
             )?;
             let reference = producer
-                .result
-                .as_ref()
-                .and_then(|result| result.outputs.get(output))
+                .published
+                .get(output)
                 .ok_or_else(|| invalid("selected output is unavailable"))?;
-            self.authorize_published_output(context, record, task, output, reference)?;
+            self.authorize_published_output(context, workflow, task, output, reference)?;
         }
         Ok(())
     }
@@ -79,7 +205,7 @@ impl TaskControlService {
     fn authorize_published_output(
         &self,
         context: &ActorAuthorityContext,
-        record: &WorkflowRecord,
+        workflow: &WorkflowId,
         task: &TaskId,
         output: &str,
         reference: &ArtifactReference,
@@ -93,9 +219,9 @@ impl TaskControlService {
             }
         })?;
         let mut resources = RequestedResourceFacts::empty();
-        resources.workflow = Some(record.id.clone());
+        resources.workflow = Some(workflow.clone());
         resources.run =
-            Some(RunId::new(record.id.as_str()).map_err(|error| invalid(error.to_string()))?);
+            Some(RunId::new(workflow.as_str()).map_err(|error| invalid(error.to_string()))?);
         resources.artifact = Some(artifact);
         resources.artifact_sensitivity = Some(metadata.sensitivity());
         let claim = context.authority();
@@ -104,7 +230,7 @@ impl TaskControlService {
             AuthorityOperation::ReadArtifactContent,
         ] {
             let identity =
-                serde_json::to_vec(&(context.actor(), &record.id, task, output, operation))?;
+                serde_json::to_vec(&(context.actor(), workflow, task, output, operation))?;
             let request = AuthorityRequest {
                 decision: DecisionId::new(format!("task_source_{}", blake3::hash(&identity)))?,
                 actor: context.actor().clone(),
@@ -144,4 +270,61 @@ impl TaskControlService {
 
 fn invalid(message: impl Into<String>) -> ControlError {
     ControlError::InvalidContract(message.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SourceFacts, add_correction_outputs, selections};
+    use milkdrift_blueprint::{TaskBatch, TaskId};
+    use milkdrift_capability::{CapabilityRequirement, OperationId};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    #[test]
+    fn repeated_references_share_a_read_and_redirects_use_the_revised_output()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let capability = CapabilityRequirement::new(OperationId::new("model.generate")?);
+        let batch: TaskBatch = serde_json::from_value(serde_json::json!({
+            "expected_generation": 7,
+            "changes": [
+                {"kind":"revise", "task":"consumer", "expected_version":1, "definition":{
+                    "title":"Inspect", "instructions":"Inspect the updated report",
+                    "capability":capability, "dependencies":["original", "future"],
+                    "inputs":{
+                        "brief":{"kind":"task_output","task":"original","output":"updated"},
+                        "copy":{"kind":"task_output","task":"original","output":"updated"},
+                        "extra":{"kind":"task_output","task":"future","output":"extra"}
+                    }
+                }},
+                {"kind":"adopt_correction","task":"original","correction":"correction",
+                 "redirects":[{"consumer":"consumer","expected_version":2,"input":"brief"}]},
+                {"kind":"add","alias":"future","definition":{
+                    "title":"More", "instructions":"Prepare more evidence",
+                    "capability":capability, "outputs":{"extra":{"max_bytes":512}}
+                }}
+            ]
+        }))?;
+        let original = TaskId::new("original")?;
+        let correction = TaskId::new("correction")?;
+        let selected = selections(&batch)?;
+        assert_eq!(selected.len(), 3);
+        assert!(!selected.contains_key(&TaskId::new("future")?));
+        let producer = selected.get(&original).ok_or("missing producer")?;
+        assert_eq!(producer.outputs, BTreeSet::from(["updated"]));
+        assert!(producer.correction);
+        let facts = BTreeMap::from([(
+            &original,
+            SourceFacts {
+                declared: BTreeSet::from(["old".to_owned()]),
+                published: BTreeMap::new(),
+                redirected: BTreeMap::new(),
+            },
+        )]);
+        let mut sources = BTreeSet::new();
+        add_correction_outputs(&batch, &facts, &mut sources);
+        assert_eq!(
+            sources,
+            BTreeSet::from([(&original, "updated"), (&correction, "updated")])
+        );
+        Ok(())
+    }
 }

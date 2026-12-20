@@ -96,7 +96,12 @@ fn legacy_proposals_need_individual_decisions_even_after_late_delivery_and_resta
         assert_eq!(held.admissions, before.admissions);
         assert_eq!(held.rejected_responses, before.rejected_responses);
         assert_eq!(held.tasks.len(), 1);
-        assert!(held.automatic_responses().next().is_none());
+        assert!(
+            fixture
+                .runtime
+                .next_model_response(&workflow, None)?
+                .is_none()
+        );
         let admission = held.admissions.get(&source).ok_or("no admission")?;
         let task = held.tasks.get(&source).ok_or("no task")?;
         assert!(task.requires_review(admission));

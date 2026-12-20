@@ -234,6 +234,40 @@ and evidence under `target/public-api/02-inputs/`. The product feature tree excl
 test and evidence features. These local checks do not establish power-loss safety, later
 expiry behavior or integrated acceptance.
 
+### Guarded task reads and discovery
+
+On December 20, 2026 the Windows checkout based on `0daae955` passed 309 package
+tests and doctests, 43 daemon unit tests, 46 control-plane cases and the connected CLI
+exercise. A stale selection failed at the pinned generation. A live read retried twice.
+An unreadable neighbor did not prevent checking one producer or selecting one proposal.
+The complete transition still refused the damaged history. A grant covering only the
+text in a mixed result could neither match that text nor download it as a combined result.
+
+The daemon test spent the first search window across two workflows. A new client used
+the cursor to find two adjacent matches in the second workflow, returned it once and
+continued to the third. Another actor, a different query and a changed cursor failed.
+The first connected browser run exposed a race between selecting the next page and
+receiving a live update. The app test reproduced the return to the previous page. Both
+reads now request the selected page. A separate start-race case observed preparation
+and completion without observing the running label on two runs, one without a build.
+An app test reproduced a hidden content search ahead of every visible task refresh.
+The client now refreshes the selected task directly and repeats the search on return.
+The final fresh Chromium run passed all 41 connected cases, including the original
+start-race assertion. A fresh client tried a misspelling, advanced an empty page,
+corrected the search and found the last task of a 60-task workflow. The search
+stayed visible through paging. The web checks passed 106 unit cases, type checks,
+lint and the production build. These were agent-run checks on controlled daemons.
+
+The release growth run again reached 513 admissions with one 2 MiB output promise.
+At 1, 33, 257, 481 and 513 admissions the median input edit took 1,993, 3,010, 5,708,
+9,207 and 10,381 microseconds respectively. The run shared this machine with browser
+tests. The earlier run shared it with builds. These timings do not isolate the effect of
+the change. Mutation still reads the workflow's task rows.
+
+Logs and samples are under `target/revival-02/reads/`. Default and all-feature API
+review covered blueprint, runtime, control and daemon under `target/public-api/02-reads/`.
+The product feature tree excluded test and evidence features.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.

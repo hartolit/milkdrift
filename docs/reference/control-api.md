@@ -253,15 +253,20 @@ not proof that remote physical work has terminated.
 
 ## Reads, pages and streams
 
-Discovery searches workflow/task titles, descriptions and authorized retained text results. Each
-request examines a finite window and returns `truncated` and `next_cursor`; absence from one page
-is not proof of absence. Cursors bind the daemon, actor, grant and search. Workflow task pages use
+Discovery searches workflow and task titles, descriptions and authorized retained text results.
+One request examines at most 4,000 workflow headers and fetches at most 50 task rows across
+the whole search. A title or description match on a workflow needs no task rows. Follow
+`next_cursor` even when `items` is empty. The next page may continue within a single workflow.
+Cursors bind the daemon, actor, grant and search. A changed workflow can cause a generation
+conflict during a page read. Restart the search to get a fresh view. Workflow task pages use
 `next_task_cursor` and expose `task_count`; they contain summaries, not captured inputs. These are
 live pages, not a historical snapshot transaction. Both item counts and encoded page bytes are
 bounded. Refetch from the beginning after edits when a consistent current view matters.
 
 A selected task contains its definition and frozen input provenance. Frozen text and combined
 result text have explicitly labelled 16 KiB previews; their digests refer to complete content.
+Search, preview and combined download check access to the result's artifact metadata and
+named outputs. A restricted result cannot match on the text of one accessible output.
 When a model publishes named `final_text`, the result preview and complete text download put that
 answer first, followed by the remaining textual artifacts in retained order. Canonical response and
 tool evidence remain available; clients do not parse provider JSON to extract a different answer.

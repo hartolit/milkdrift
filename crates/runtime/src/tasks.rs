@@ -16,9 +16,9 @@ mod scheduling;
 mod steps;
 mod window;
 
-pub use window::{TaskSelection, TaskWindow};
+pub use window::{TaskRows, TaskSelection, TaskWindow};
 
-pub use model_actions::{ModelAdmission, ModelAdmissionStatus};
+pub use model_actions::{ModelAdmission, ModelAdmissionStatus, ModelResponseSource};
 pub use steps::{StepAccount, StepEntry, StepKind, StepRequest};
 
 use crate::{BoundaryClock, ExecutionDispatch, IdGenerator, RuntimeError, TaskExecutor};
@@ -298,21 +298,7 @@ impl WorkflowRecord {
                 });
             }
         }
-        duration::read_version(&record)?;
-        for start in record
-            .tasks
-            .values()
-            .filter_map(|task| task.frozen.as_ref())
-        {
-            if let Some(steps) = &start.steps {
-                if legacy || !start.entered || start.dispatch.task_tools().is_empty() {
-                    return Err(RuntimeError::InvalidHistory(
-                        "unexpected model step account".into(),
-                    ));
-                }
-                steps.check(&start.dispatch)?;
-            }
-        }
+        record.tasks.check_starts(record.updated_at, legacy)?;
         if record.pause.as_ref().is_some_and(|pause| {
             pause.generation == 0
                 || pause.generation > record.generation
@@ -648,7 +634,7 @@ fn activity(
             && !task.state.is_settled()
             && task.frozen.is_some()
     });
-    let assess = record.automatic_responses().next().is_some();
+    let assess = record.needs_assessment();
     Ok(milkdrift_persistence::WorkflowActivity {
         state: serde_json::to_value(record.state)?
             .as_str()

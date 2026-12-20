@@ -71,9 +71,15 @@ and tracks runtime changes. A serialized workflow document alone excludes task h
 `TaskRuntime::task_window` accepts a `TaskSelection` for one task or one page. It returns a
 `TaskWindow` with the full count and only the selected tasks. This projection cannot be used
 as a complete record for execution. The storage point read and pages share a generation guard.
+`TaskRuntime::task_rows` returns just the header, selected tasks and continuation in
+`TaskRows`. A caller combining several reads must pin the first generation. A conflict
+invalidates the entire selection. Live reads retry twice. Control bounds its selection
+with the blueprint's `MAX_TASK_INPUTS` and `MAX_CORRECTION_REDIRECTS`.
+
 The offline reader projects one historical envelope into a `WorkflowImport`. It retains the
 original generation and identifies planners whose responses require individual review.
-`WorkflowRecord::automatic_responses` excludes them. The scoped read uses
+`TaskRuntime::next_model_response` excludes them. It returns one `ModelResponseSource`
+with the authority basis and generation needed to check the proposal. The scoped read uses
 `TaskRecord::requires_review` to tell an editor when a specific response can be closed.
 The point and paged header reads expose summary and worker activity facts. A caller must
 apply the same scope as a full read and recheck actual state before performing work.

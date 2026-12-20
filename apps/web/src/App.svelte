@@ -215,18 +215,35 @@
 
   async function refresh(connection: Connection, nextPage = false) {
     const generation = ++connection.refreshGeneration;
-    const pageCursor = nextPage ? connection.nextCursor ?? undefined : connection.pageCursor;
+    if (connection.selectedId) {
+      // Repeating a hidden content search on every event can delay the visible
+      // task until after it has already finished. Keep the query for return.
+      connection.loading = false;
+      connection.error = '';
+      const selected = readSelection(connection);
+      void refreshRecent(connection, generation);
+      await selected;
+      return;
+    }
+    // Live updates may start another read before this one returns. They must
+    // refresh the selected page, even while its first response is in flight.
+    if (nextPage) connection.pageCursor = connection.nextCursor ?? undefined;
+    const pageCursor = connection.pageCursor;
     const query = new SvelteURLSearchParams({ limit: '50', search: connection.appliedSearch });
     if (pageCursor) query.set('cursor', pageCursor);
     const discoveryKey = query.toString();
     // Stream replay refreshes the same snapshot repeatedly. Keep an already loaded empty result
     // visible; only a different search/page or the initial read needs the loading placeholder.
     connection.loading = connection.discoveryKey !== discoveryKey;
+    if (connection.loading) {
+      connection.nextCursor = null;
+      connection.workflows = [];
+      connection.truncated = false;
+    }
     try {
       const page = await connection.client.request<WorkflowPageDto>(`/v1/workflows?${query}`);
       if (generation !== connection.refreshGeneration || connection.stream.signal.aborted) return;
       connection.workflows = page.items;
-      connection.pageCursor = pageCursor;
       connection.nextCursor = page.next_cursor;
       connection.truncated = page.truncated;
       connection.discoveryKey = discoveryKey;
@@ -234,7 +251,6 @@
       if (!pageCursor && !connection.appliedSearch) updateRecent(connection, page.items);
       else void refreshRecent(connection, generation);
       connection.error = '';
-      if (connection.selectedId) await readSelection(connection);
     } catch (failure) {
       if (generation !== connection.refreshGeneration || connection.stream.signal.aborted) return;
       if (failure instanceof DaemonError && failure.status === 403) {
@@ -408,7 +424,11 @@
   async function selectWorkflow(connection: Connection, id: string, cursor?: string, history = true, resumeDraft = true) {
     if (connection === active && connection.selectedId !== id && !mayLeaveWork()) return;
     closeConnectionForm();
-    if (connection.selectedId !== id) connection.selected = null;
+    if (connection.selectedId !== id) {
+      connection.selected = null;
+      connection.refreshGeneration++;
+      connection.loading = false;
+    }
     connection.selectedId = id;
     connection.taskCursor = cursor;
     if (history) connection.view = 'work';
@@ -416,6 +436,7 @@
     if (history) rememberLocation();
     closeNavigation();
     await readSelection(connection);
+    if (!id && !connection.selectedId && !connection.visibleDraftId) await refresh(connection);
   }
 
   function search(connection: Connection) {
@@ -564,11 +585,16 @@
           {#if active.workflows.length}
             <ul class="workflow-list">{#each active.workflows as workflow (workflow.id)}<li><button class="workflow-card" onclick={() => selectWorkflow(active!, workflow.id)}><span><h3>{workflow.title}</h3><p>{workflow.description}</p><small>{workflow.task_count} {workflow.task_count === 1 ? 'task' : 'tasks'} · Updated {timeLabel(workflow.updated_at)}</small></span><span><span class="badge {workflow.state}">{workflow.state}</span></span></button></li>{/each}</ul>
           {:else if active.loading}<p role="status">Loading workflows…</p>
+          {:else if !active.error && (active.nextCursor || active.pageCursor)}
+            <div class="panel empty" role="status">
+              <h2>{active.appliedSearch ? 'No matches on this page' : 'No workflows on this page'}</h2>
+              <p>{active.nextCursor ? 'Choose Next page to keep looking.' : 'You’ve reached the last page. Go back to the first page or try another search.'}</p>
+            </div>
           {:else if !active.error}
             <div class="panel empty"><div class="empty-symbol" aria-hidden="true">↗</div><h2>{active.appliedSearch ? 'No matching workflows' : 'Your first workflow starts with a task'}</h2><p>{active.appliedSearch ? 'The daemon returned no accessible workflows for this search. Try a different title or result phrase.' : 'Choose New workflow, describe the work, and follow its progress here. Add more tasks whenever you need them.'}</p><button class="primary" onclick={() => openNewWorkflow(active!)}>Create a workflow</button></div>
           {/if}
-          {#if active.truncated}<p class="notice warning">The daemon’s bounded search window was exhausted. Refine the search to inspect more specific work.</p>{/if}
-          {#if active.pageCursor || active.nextCursor}<div class="form-actions">{#if active.pageCursor}<button onclick={() => { active!.pageCursor = undefined; void refresh(active!); }}>First page</button>{/if}{#if active.nextCursor}<button onclick={() => refresh(active!, true)}>Next page</button>{/if}</div>{/if}
+          {#if active.truncated && !active.nextCursor}<p class="notice warning">The search stopped early. Try a more specific title or result phrase.</p>{/if}
+          {#if active.pageCursor || active.nextCursor}<div class="form-actions">{#if active.pageCursor}<button disabled={active.loading} onclick={() => { active!.pageCursor = undefined; void refresh(active!); }}>First page</button>{/if}{#if active.nextCursor}<button disabled={active.loading} onclick={() => refresh(active!, true)}>Next page</button>{/if}</div>{/if}
           {/if}
         {/if}
       {/key}

@@ -12,6 +12,10 @@ use crate::TaskId;
 pub const DEFAULT_WORKFLOW_TASKS: u32 = 256;
 /// A single atomic human or agent edit is deliberately smaller than a workflow.
 pub const MAX_TASK_BATCH_ACTIONS: usize = 32;
+/// Number of input slots in one task definition.
+pub const MAX_TASK_INPUTS: usize = 64;
+/// Maximum number of future connections a single correction can redirect.
+pub const MAX_CORRECTION_REDIRECTS: usize = 64;
 /// Maximum number of distinct supplied names available for future starts.
 pub const MAX_WORKFLOW_INPUTS: usize = 256;
 /// UTF-8 byte limit for a nonempty supplied input name.
@@ -306,7 +310,7 @@ impl TaskDefinition {
         }
         if self.instructions.trim().is_empty()
             || self.instructions.len() > MAX_TASK_TEXT_BYTES
-            || self.inputs.len() > 64
+            || self.inputs.len() > MAX_TASK_INPUTS
             || self.outputs.len() > 64
             || self.dependencies.len() > 256
             || self.paths.len() > 32

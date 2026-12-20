@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
+import { findWorkflow } from './discovery';
 
 interface DaemonFixture { url: string; identity: string; token: string }
 interface BrowserFixture {
@@ -130,9 +131,8 @@ async function selectWorkflow(page: Page, title: string) {
 async function discoverWorkflow(page: Page, title: string) {
   await openDaemonNavigation(page);
   await page.getByRole('button', { name: 'All workflows', exact: true }).click();
-  await page.getByRole('searchbox').fill(title);
-  await page.getByRole('button', { name: 'Search', exact: true }).click();
-  await page.locator('.workflow-list').getByRole('button').filter({ has: page.getByRole('heading', { name: title, exact: true }) }).click();
+  const { match } = await findWorkflow(page, title);
+  await match.click();
 }
 async function createSimpleWorkflow(page: Page, title: string) {
   await newTask(page, title);
@@ -781,7 +781,7 @@ test('independent clients share a recovered rename and distinguish duplicate nam
   await connect(second, config.a);
   await second.getByRole('searchbox').fill(`No workflow matches this ${Date.now()}`);
   await second.getByRole('button', { name: 'Search', exact: true }).click();
-  await expect(second.getByRole('heading', { name: 'No matching workflows' })).toBeVisible();
+  await expect(second.getByRole('heading', { name: /^No (matching workflows|matches on this page)$/ })).toBeVisible();
   await connect(first, config.b);
   await openSavedConnections(first);
   await first.getByRole('button', { name: /^Studio A/ }).click();

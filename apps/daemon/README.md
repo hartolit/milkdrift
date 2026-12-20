@@ -12,6 +12,10 @@ A client can submit work, disappear and later rediscover it. The daemon starts c
 capability adapters; it contains no inference engine. Attached model servers retain their owner,
 and configured owned model services use the maintained resource supervisor.
 
+Workflow search can pause within a workflow after fetching 50 tasks. Pass the returned
+cursor with the same search to continue even when the page has no matches. Search and
+combined text downloads check the same result permissions as the selected task.
+
 Configuration explicitly selects `workflow_enabled` or `execution_only`. Both roles expose
 independent discovery, upload, invocation, observations, cancellation and download. The execution-only
 role has no ordinary task scheduler and refuses startup over active task obligations. Settled

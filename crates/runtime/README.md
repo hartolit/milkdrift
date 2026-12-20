@@ -11,6 +11,11 @@ one transaction. Changed reuse conflicts; retrying the original request recovers
 `create_exact` and `edit_exact` additionally preserve the canonical public envelope before transport
 mapping, so omitted defaults and different upload identities remain distinguishable.
 
+Use `task_rows` for one task or page with its header. A supplied generation must match.
+Use `task_window` when the caller also needs workflow inputs, limits and model decisions.
+Neither read grants access to referenced artifacts. `next_model_response` selects a
+settled source for control to check. A converted planner stays held for individual review.
+
 `tick` discovers bounded pages and freezes eligible tasks' definitions, named input bytes, capability
 generation and authority lineage. A required missing input keeps work queued. Optional producer
 outputs become absent only after settlement. Resolved dynamic outcomes are checked against the
