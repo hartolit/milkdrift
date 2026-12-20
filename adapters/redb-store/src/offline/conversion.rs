@@ -20,6 +20,8 @@ pub struct LegacyCopy {
     format: ConversionSource,
     _source: FileBackend,
     digest: String,
+    directories: Vec<String>,
+    files: Vec<backup::FileEntry>,
 }
 
 impl LegacyCopy {
@@ -43,10 +45,10 @@ impl LegacyCopy {
                 "conversion source exceeds database copy bounds",
             ));
         }
-        let (_, inventory) =
-            backup::copy_generation(&root, &source, bytes, destination, "conversion-incomplete")?;
-        let entry = inventory
-            .into_iter()
+        let (directories, files) =
+            backup::copy_generation(&root, &source, bytes, destination, backup::CONVERSION_GUARD)?;
+        let entry = files
+            .iter()
             .find(|file| file.path == DATABASE_FILENAME)
             .filter(|file| file.bytes == bytes)
             .ok_or_else(|| error::corruption("conversion inventory lost the database"))?;
@@ -57,13 +59,17 @@ impl LegacyCopy {
             database,
             format,
             _source: source,
-            digest: entry.blake3,
+            digest: entry.blake3.clone(),
+            directories,
+            files,
         })
     }
 
     /// Convert one historical workflow at a time on a temporary, guarded copy.
-    /// Check row digests and compare exact receipt bytes. Return the original
-    /// database fingerprint and verified workflow and receipt counts.
+    /// Check row digests and compare exact receipt bytes. After reopening, check
+    /// the records outside the task projection and every copied file outside redb
+    /// against their staged contents, including unfinished execution work.
+    /// Return the original database fingerprint and verified workflow and receipt counts.
     /// Runtime receives either inline tasks or the original addressed rows. Both
     /// projections preserve current supplied values and hold historical planners
     /// for individual review, including planners that have yet to publish a reply.
@@ -109,6 +115,10 @@ impl LegacyCopy {
         }
         let destination = temporary.path().join("generation");
         let copy = Self::stage(config, &destination)?;
+        // Physical 19 has acquired its two empty daemon tables. From here on,
+        // only the task projection, its balance and the format keys can change.
+        let preserved =
+            crate::schema::preserved_digest(&copy.database.begin_read().map_err(error::redb)?)?;
         let (workflows, receipts) = match copy.format {
             ConversionSource::InlineTasks => {
                 crate::task::conversion::convert(&copy.database, config, project)?
@@ -121,6 +131,15 @@ impl LegacyCopy {
         // ordinary offline owner to verify the committed copy and its blobs.
         drop(copy.database);
         let converted = super::OfflineStore::open(&destination, temporary.path())?;
+        if crate::schema::preserved_digest(
+            &converted.store.database.begin_read().map_err(error::redb)?,
+        )? != preserved
+        {
+            return Err(error::corruption(
+                "conversion changed records outside the task projection",
+            ));
+        }
+        backup::verify_conversion_files(&destination, &copy.directories, &copy.files)?;
         let (_, _, failures) = backup::verify_readers(&converted)?;
         if failures != 0 {
             return Err(error::corruption(

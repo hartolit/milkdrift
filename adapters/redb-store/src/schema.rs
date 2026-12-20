@@ -1,4 +1,5 @@
-use redb::TableDefinition;
+use milkdrift_persistence::PersistenceError;
+use redb::{ReadTransaction, ReadableTable, TableDefinition, TableHandle as _};
 
 pub(crate) const STORAGE_SCHEMA_VERSION: u64 = 26;
 pub(crate) const SCHEMA_VERSION_KEY: &str = "storage_schema_version";
@@ -46,8 +47,17 @@ macro_rules! physical_tables {
             validate_table_membership(read, has_daemon, TaskTables::Legacy)
         }
 
+        // Compare the staged generation after daemon adoption with the reopened
+        // copy. New shared tables participate unless conversion rewrites them.
+        pub(crate) fn preserved_digest(read: &ReadTransaction) -> Result<blake3::Hash, PersistenceError> {
+            let mut hash = blake3::Hasher::new();
+            $(digest_preserved_table(read, &mut hash, $table)?;)*
+            digest_preserved_table(read, &mut hash, DAEMON_METADATA)?;
+            digest_preserved_table(read, &mut hash, DAEMON_RENAME_RECEIPTS)?;
+            Ok(hash.finalize())
+        }
+
         fn validate_table_membership(read: &redb::ReadTransaction, daemon_metadata: bool, tasks: TaskTables) -> Result<(), milkdrift_persistence::PersistenceError> {
-            use redb::TableHandle as _;
             let addressed = !matches!(tasks, TaskTables::Legacy);
             let inputs = matches!(tasks, TaskTables::WithInputs);
             // Typed opens independently reject absent tables and wrong key/value encodings.
@@ -79,6 +89,43 @@ macro_rules! physical_tables {
             Ok(())
         }
     };
+}
+
+fn digest_preserved_table<K: redb::Key, V: redb::Value>(
+    read: &ReadTransaction,
+    hash: &mut blake3::Hasher,
+    definition: TableDefinition<'_, K, V>,
+) -> Result<(), PersistenceError> {
+    let name = definition.name();
+    // The converter checks the workflow projection and recalculates its global account.
+    if name == TASK_WORKFLOWS.name() || name == TASK_ACCOUNTING.name() {
+        return Ok(());
+    }
+    let table = read.open_table(definition).map_err(crate::error::redb)?;
+    hash.update(b"table");
+    frame(hash, name.as_bytes());
+    for row in table.iter().map_err(crate::error::redb)? {
+        let (key, value) = row.map_err(crate::error::redb)?;
+        let key = key.value();
+        let encoded = K::as_bytes(&key);
+        let bytes = encoded.as_ref();
+        if name == METADATA.name()
+            && (bytes == SCHEMA_VERSION_KEY.as_bytes()
+                || bytes == INTERNAL_DOCUMENT_FORMAT_VERSION_KEY.as_bytes())
+        {
+            continue;
+        }
+        hash.update(b"row");
+        frame(hash, bytes);
+        frame(hash, V::as_bytes(&value.value()).as_ref());
+    }
+    Ok(())
+}
+
+// Keys and values may contain arbitrary bytes, including the table and row tags.
+fn frame(hash: &mut blake3::Hasher, bytes: &[u8]) {
+    hash.update(&(bytes.len() as u64).to_be_bytes());
+    hash.update(bytes);
 }
 
 const TASK_INPUTS_NAME: &str = "milkdrift.v2.tasks.inputs";

@@ -1,4 +1,4 @@
-//! Physical membership tests bypass the host filesystem durability boundary.
+//! Physical membership and conversion checks bypass the host filesystem durability boundary.
 use milkdrift_persistence::{PersistenceError, StorageFailureClass};
 use redb::{Database, MultimapTableDefinition, TableDefinition, TableHandle as _};
 use std::path::Path;
@@ -91,5 +91,178 @@ fn extra_physical_tables_are_refused_without_repair() -> Result<(), Box<dyn std:
         assert_eq!(read.list_tables()?.count(), 50 + usize::from(!multimap));
         assert_eq!(read.list_multimap_tables()?.count(), usize::from(multimap));
     }
+    Ok(())
+}
+
+fn digest(db: &Database) -> Result<blake3::Hash, Box<dyn std::error::Error>> {
+    Ok(super::preserved_digest(&db.begin_read()?)?)
+}
+
+#[test]
+fn conversion_digest_allows_rewritten_workflow_rows_account_and_format()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = TempDir::new()?;
+    let db = initialize(directory.path())?;
+    let projections = [
+        super::TASK_HEADERS,
+        super::TASK_ROWS,
+        super::TASK_PROOFS,
+        super::TASK_INPUTS,
+    ];
+    let write = db.begin_write()?;
+    for table in projections {
+        assert!(write.delete_table(table)?);
+    }
+    {
+        let mut metadata = write.open_table(super::METADATA)?;
+        metadata.insert(super::SCHEMA_VERSION_KEY, 20)?;
+        metadata.insert(super::INTERNAL_DOCUMENT_FORMAT_VERSION_KEY, 22)?;
+        metadata.insert(super::CLOCK_WATERMARK_UNIX_MS_KEY, 55)?;
+    }
+    write
+        .open_table(super::TASK_ACCOUNTING)?
+        .insert("global", b"before".as_slice())?;
+    write
+        .open_table(super::TASK_WORKFLOWS)?
+        .insert("workflow", b"inline".as_slice())?;
+    write.commit()?;
+    let before = digest(&db)?;
+
+    let write = db.begin_write()?;
+    for table in projections {
+        write
+            .open_table(table)?
+            .insert("row", b"projection".as_slice())?;
+    }
+    {
+        let mut metadata = write.open_table(super::METADATA)?;
+        metadata.insert(super::SCHEMA_VERSION_KEY, super::STORAGE_SCHEMA_VERSION)?;
+        metadata.insert(
+            super::INTERNAL_DOCUMENT_FORMAT_VERSION_KEY,
+            super::INTERNAL_DOCUMENT_FORMAT_VERSION,
+        )?;
+    }
+    write
+        .open_table(super::TASK_ACCOUNTING)?
+        .insert("global", b"after".as_slice())?;
+    write
+        .open_table(super::TASK_WORKFLOWS)?
+        .insert("workflow", b"addressed".as_slice())?;
+    write.commit()?;
+    drop(db);
+    let reopened = Database::open(directory.path().join(DATABASE_FILENAME))?;
+    assert_eq!(digest(&reopened)?, before);
+    Ok(())
+}
+
+fn check_row<K: redb::Key, V: redb::Value>(
+    db: &Database,
+    table: TableDefinition<'_, K, V>,
+    key: K::SelfType<'_>,
+    original: V::SelfType<'_>,
+    changed: V::SelfType<'_>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let empty = digest(db)?;
+    let write = db.begin_write()?;
+    write.open_table(table)?.insert(&key, original)?;
+    write.commit()?;
+    let first = digest(db)?;
+    assert_ne!(first, empty, "ignored insertion into {table}");
+
+    let write = db.begin_write()?;
+    write.open_table(table)?.insert(&key, changed)?;
+    write.commit()?;
+    let second = digest(db)?;
+    assert_ne!(second, first, "ignored replacement in {table}");
+
+    let write = db.begin_write()?;
+    write.open_table(table)?.remove(&key)?;
+    write.commit()?;
+    let removed = digest(db)?;
+    assert_ne!(removed, second, "ignored deletion from {table}");
+    assert_eq!(removed, empty);
+    Ok(())
+}
+
+#[test]
+fn conversion_digest_tracks_retained_rows_and_non_format_metadata()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = TempDir::new()?;
+    let db = initialize(directory.path())?;
+    for table in [
+        super::TASK_RECEIPTS,
+        super::TASK_OUTPUT_USAGE,
+        super::DAEMON_METADATA,
+        super::DAEMON_RENAME_RECEIPTS,
+        super::NATIVE_PATH_CLAIMS,
+        super::MANAGED_INSTALLATIONS,
+        super::PEER_EXECUTIONS,
+        super::ARTIFACT_METADATA,
+        super::WORKSPACE_USAGE,
+    ] {
+        // A format key outside the metadata table must still participate.
+        check_row(&db, table, super::SCHEMA_VERSION_KEY, b"one", b"two")?;
+    }
+    for table in [
+        super::TASK_ACTION_OWNERS,
+        super::SERVING_HOST_IDENTITY,
+        super::MANAGED_USES,
+    ] {
+        check_row(&db, table, "id", "alice", "carol")?;
+    }
+    for key in [
+        super::CLOCK_WATERMARK_UNIX_MS_KEY,
+        super::SECURITY_AUDIT_COUNT_KEY,
+        "another_counter",
+    ] {
+        check_row(&db, super::METADATA, key, 1, 2)?;
+    }
+    check_row(&db, super::SECURITY_AUDIT, 1, b"one", b"two")?;
+    check_row(&db, super::MANAGED_RECEIPTS, b"\xff", b"one", b"two")?;
+    check_row(&db, super::PEER_ACTIVE_CLAIMS, b"\x00", "one", "two")?;
+    check_row(&db, super::ARTIFACT_DELETE_GUARDS, b"\x00", 0, 1)?;
+    check_row(&db, super::PEER_EXECUTION_LOCATIONS, "id", 1, 2)?;
+    Ok(())
+}
+
+#[test]
+fn conversion_digest_binds_each_value_to_its_key_and_table()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = TempDir::new()?;
+    let db = initialize(directory.path())?;
+    let write = db.begin_write()?;
+    {
+        let mut owners = write.open_table(super::TASK_ACTION_OWNERS)?;
+        owners.insert("a", "bc")?;
+        owners.insert("d", "ef")?;
+    }
+    write.commit()?;
+    let initial = digest(&db)?;
+    let write = db.begin_write()?;
+    {
+        let mut owners = write.open_table(super::TASK_ACTION_OWNERS)?;
+        owners.insert("a", "ef")?;
+        owners.insert("d", "bc")?;
+    }
+    write.commit()?;
+    assert_ne!(digest(&db)?, initial);
+
+    // Both rows still concatenate to "abcdef" without key and value framing.
+    let write = db.begin_write()?;
+    {
+        let mut owners = write.open_table(super::TASK_ACTION_OWNERS)?;
+        owners.remove("a")?;
+        owners.insert("ab", "c")?;
+        owners.insert("d", "ef")?;
+    }
+    write.commit()?;
+    let shifted = digest(&db)?;
+    assert_ne!(shifted, initial);
+
+    let write = db.begin_write()?;
+    write.open_table(super::TASK_ACTION_OWNERS)?.remove("d")?;
+    write.open_table(super::MANAGED_USES)?.insert("d", "ef")?;
+    write.commit()?;
+    assert_ne!(digest(&db)?, shifted);
     Ok(())
 }

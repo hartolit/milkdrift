@@ -242,15 +242,7 @@ fn check_accounts(read: &ReadTransaction) -> Result<Accounting, PersistenceError
     let mut receipt_bytes = 0;
     for row in receipts.iter().map_err(error::redb)? {
         let (key, bytes) = row.map_err(error::redb)?;
-        let receipt = super::read_receipt(key.value(), bytes.value())?;
-        let id = receipt.workflow.as_str();
-        let saved = header
-            .get(id)
-            .map_err(error::redb)?
-            .ok_or_else(|| error::corruption("receipt lost its workflow"))?;
-        if receipt.generation > headers::decode(id, saved.value())?.generation {
-            return Err(error::corruption("receipt from an unaccepted generation"));
-        }
+        super::checked_receipt(&header, key.value(), bytes.value())?;
         receipt_bytes = add(receipt_bytes, bytes.value().len() as u64)?;
     }
     if totals.receipt_entries != receipts.len().map_err(error::redb)?

@@ -212,6 +212,7 @@ fn malformed_previous_tables_or_accounting_are_refused_before_source_writes()
         "missing",
         "wrong-type",
         "accounting",
+        "extra-account",
         "old-document",
     ] {
         let root = tempfile::tempdir()?;
@@ -245,6 +246,17 @@ fn malformed_previous_tables_or_accounting_are_refused_before_source_writes()
                         "milkdrift.v1.tasks.accounting",
                     ))?
                     .insert("global", b"invalid".as_slice())?;
+            }
+            "extra-account" => {
+                let mut accounts = write.open_table(TableDefinition::<&str, &[u8]>::new(
+                    "milkdrift.v1.tasks.accounting",
+                ))?;
+                let bytes = accounts
+                    .get("global")?
+                    .ok_or("missing account")?
+                    .value()
+                    .to_vec();
+                accounts.insert("shadow", bytes.as_slice())?;
             }
             "old-document" => {
                 write

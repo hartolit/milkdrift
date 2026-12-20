@@ -67,6 +67,72 @@ fn seed(root: &Path) -> Result<WorkflowCommit, Box<dyn std::error::Error>> {
 }
 
 #[test]
+fn receipt_lookup_replay_and_inspection_require_the_same_accepted_generation() -> TestResult {
+    let parent = super::private_test_directory()?;
+    let root = parent.path().join("source");
+    let mut first = receipt("first", b"original")?;
+    first.input_bindings.clear();
+    let store = RedbStore::open(&root)?;
+    let WorkflowCommitOutcome::Applied(Some(accepted)) = store.commit_workflow(first.clone())?
+    else {
+        return Err("missing original receipt".into());
+    };
+    let usage = store.workflow_storage_usage()?;
+    let actor = &accepted.acceptance.actor;
+    let key = format!("{}:{actor}first", actor.len());
+    // Keep the envelope, checksum and charged length valid. Only its link to
+    // an accepted command or workflow is wrong.
+    for damage in ["orphan", "transplanted", "future"] {
+        let mut damaged = accepted.clone();
+        match damage {
+            "future" => damaged.generation = 2,
+            "orphan" => {
+                damaged.workflow = milkdrift_blueprint::WorkflowId::new("missing-workflow")?
+            }
+            _ => damaged.acceptance.key = "other".into(),
+        }
+        let bytes = crate::json::encode(&damaged, "task receipt")?;
+        assert_eq!(
+            bytes.len(),
+            crate::json::encode(&accepted, "task receipt")?.len()
+        );
+        let write = store.database.begin_write()?;
+        write
+            .open_table(crate::schema::TASK_RECEIPTS)?
+            .insert(key.as_str(), bytes.as_slice())?;
+        write.commit()?;
+        for result in [
+            store.workflow_receipt(actor, "first").map(drop),
+            store.commit_workflow(first.clone()).map(drop),
+        ] {
+            assert!(
+                matches!(
+                    result,
+                    Err(PersistenceError::Storage {
+                        class: StorageFailureClass::Corruption,
+                        ..
+                    })
+                ),
+                "accepted {damage} receipt"
+            );
+        }
+        assert_eq!(usage, store.workflow_storage_usage()?);
+        assert!(store.workflow_receipt(actor, "missing")?.is_none());
+    }
+    // A future receipt can have the correct key and refer to a real workflow.
+    // Reopen with just that damage and no input link to expose it indirectly.
+    drop(store);
+    let offline = OfflineStore::open(&root, parent.path())?;
+    let page = offline.inspect(InspectionFamily::Receipts, PageSize::new(1)?, None, false)?;
+    assert!(
+        matches!(&page.records[..], [InspectionRecord::Failure { classification, .. }] if classification == "corrupt_record")
+    );
+    let (_, _, failures) = backup::verify_readers(&offline)?;
+    assert_eq!(failures, 1);
+    Ok(())
+}
+
+#[test]
 fn inspection_preserves_bytes_clock_retention_and_refuses_live_writer() -> TestResult {
     let parent = super::private_test_directory()?;
     let root = parent.path().join("source");

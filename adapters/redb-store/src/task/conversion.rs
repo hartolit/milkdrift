@@ -17,6 +17,7 @@ use milkdrift_persistence::{
 };
 use milkdrift_workspace::{ArtifactOwner, RunId};
 use redb::{Database, ReadableTable, ReadableTableMetadata};
+use std::collections::BTreeSet;
 
 pub(crate) fn convert(
     db: &Database,
@@ -53,34 +54,11 @@ pub(crate) fn convert(
             old.artifact_capacity
                 .saturating_sub(add(committed, pending)?),
         )?;
-        let generation = old.generation;
-        let reserved = old.reserved_receipts;
-        let observed_inputs = old
-            .document
-            .get("inputs")
-            .cloned()
-            .ok_or_else(|| error::corruption("missing legacy input map"))?;
         let WorkflowImport {
             mut snapshot,
             task_rows,
             inputs,
-        } = project(old)?;
-        if snapshot.document.get("inputs").is_some()
-            || serde_json::to_value(&inputs)? != observed_inputs
-        {
-            return Err(error::corruption(
-                "conversion changed or duplicated observed inputs",
-            ));
-        }
-        if snapshot.workflow.as_str() != key.value()
-            || snapshot.generation != generation
-            || snapshot.reserved_receipts != reserved
-            || snapshot.activity.assess
-        {
-            return Err(error::corruption(
-                "conversion changed identity, generation, stop count or legacy admission hold",
-            ));
-        }
+        } = checked_projection(old, &mut project)?;
         let expected = task_digest(&task_rows)?;
         rows::apply(&write, None, &mut snapshot, task_rows)?;
         totals.input_count = add(totals.input_count, inputs.len() as u64)?;
@@ -119,6 +97,65 @@ pub(crate) fn convert(
         ));
     }
     finish(db, config, &source, &totals, workflows, receipts)
+}
+
+fn checked_projection(
+    mut old: LegacyWorkflowSnapshot,
+    project: impl FnOnce(LegacyWorkflowSnapshot) -> Result<WorkflowImport, PersistenceError>,
+) -> Result<WorkflowImport, PersistenceError> {
+    // Keep the accepted envelope for comparison without cloning the embedded
+    // task history. Runtime owns the document upgrade and recalculates capacity.
+    let document = old.document.take();
+    let observed_inputs = document
+        .get("inputs")
+        .cloned()
+        .ok_or_else(|| error::corruption("missing legacy input map"))?;
+    let task_ids: BTreeSet<_> = document
+        .get("tasks")
+        .and_then(serde_json::Value::as_object)
+        .ok_or_else(|| error::corruption("missing legacy task map"))?
+        .keys()
+        .cloned()
+        .collect();
+    let projected = project(LegacyWorkflowSnapshot {
+        document,
+        ..old.clone()
+    })?;
+    let next = &projected.snapshot;
+    if next.workflow != old.workflow
+        || next.generation != old.generation
+        || next.title != old.title
+        || next.description != old.description
+        || next.owner_actor != old.owner_actor
+        || next.updated_at != old.updated_at
+        || next.entered_invocations != old.entered_invocations
+        || next.managed_executions != old.managed_executions
+        || next.reserved_receipts != old.reserved_receipts
+        || next.activity.assess
+    {
+        return Err(error::corruption(
+            "conversion changed original workflow evidence",
+        ));
+    }
+    if next.document.get("inputs").is_some()
+        || serde_json::to_value(&projected.inputs)? != observed_inputs
+    {
+        return Err(error::corruption(
+            "conversion changed or duplicated observed inputs",
+        ));
+    }
+    if next.document.get("tasks").is_some()
+        || task_ids.len() != projected.task_rows.len()
+        || projected
+            .task_rows
+            .keys()
+            .any(|id| !task_ids.contains(id.as_str()))
+    {
+        return Err(error::corruption(
+            "conversion changed or duplicated legacy task identities",
+        ));
+    }
+    Ok(projected)
 }
 
 pub(super) fn finish(

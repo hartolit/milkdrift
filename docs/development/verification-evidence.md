@@ -320,6 +320,24 @@ flag prevented delivery. An unrelated unreadable row did not prevent rejecting t
 stale request. It still blocked settlement until the test restored the original row.
 The five focused cases and the original failure are under `target/revival-02/cancellation/`.
 
+### Preserving the rest of a generation
+
+On Windows the previous check accepted a same-size change to a copied execution file
+and staged a second task balance. Lookup also returned a correctly checksummed receipt
+whose workflow was missing. The regressions now refuse all three. Receipt tests also
+cover a different command key and a future generation during lookup, replay and
+inspection. The inline check refuses changes to workflow metadata, task identities
+and entry or managed proofs even if the destination callback accepts them.
+
+Storage tests changed individual rows, exchanged equal-size values, moved bytes across
+key and table boundaries and changed clock metadata. Each changed the digest of the
+records that must survive conversion. Separate tests exercised missing or renamed
+execution work, empty directories, changed artifacts, a missing guard and a foreign
+backup manifest. The daemon checked 75 workflows and 313 receipts on the same five
+stopped fixtures. The source database hashes and modification times matched afterward.
+Logs are under `target/revival-02/preservation/`. These comparisons leave external
+host readiness and ownership transfer untested.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.

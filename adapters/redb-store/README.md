@@ -19,7 +19,10 @@ The [offline check](../../docs/operations/daemon.md) writes one historical workf
 transaction on a disposable copy. It compares current rows with the runtime projection,
 checks historical balances and verifies that receipts retain their exact bytes. It commits
 the new counters and markers together, then reopens the guarded copy for integrity and
-artifact checks. The runtime verifier receives a read-only view of that copy. The scan
+artifact checks. It compares a digest of the unchanged tables and metadata with the
+staged generation. Rechecking the file inventory catches changes to temporary output
+and unfinished execution files that have no published artifact. The runtime verifier
+receives a read-only view of that copy. The scan
 must reach the original workflow count in identity order while the source stays locked.
 An interrupted rehearsal has no serving owner and must start over.
 
@@ -27,6 +30,11 @@ When the source already has individual task rows, runtime identifies the planner
 whose replies require review. Storage compares every projected task with the original.
 Only the added review flag may change a task. The workflow retains its generation and
 the updated byte account includes the flags.
+
+Lookup and replay verify that the receipt belongs to the requested actor and key.
+They read its workflow header in the same transaction. An earlier acceptance remains
+valid after later changes. A missing workflow or a receipt ahead of its generation
+fails the read. The offline receipt inventory and integrity check use the same test.
 
 Input values occupy immutable rows. The latest address per name lives with the workflow.
 The same transaction charges the new keys and rows and saves the command receipt.

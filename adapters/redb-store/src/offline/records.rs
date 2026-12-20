@@ -335,7 +335,9 @@ impl OfflineStore {
                 })
             }
             InspectionFamily::Receipts => {
-                let receipt = crate::task::read_receipt(text_key()?, bytes)?;
+                let read = self.store.database().begin_read().map_err(error::redb)?;
+                let headers = read.open_table(schema::TASK_HEADERS).map_err(error::redb)?;
+                let receipt = crate::task::checked_receipt(&headers, text_key()?, bytes)?;
                 Ok(InspectionRecord::Receipt {
                     command: receipt.acceptance.key,
                     actor: receipt.acceptance.actor,

@@ -73,11 +73,15 @@ mod tests {
         offline::LegacyCopy,
         schema,
     };
-    use milkdrift_blueprint::WorkflowId;
+    use milkdrift_blueprint::{TaskId, WorkflowId};
+    use milkdrift_capability::{InvocationId, ResolvedCapabilitySnapshotDocument};
     use milkdrift_persistence::{
-        TimestampMillis, WorkflowCommandAcceptance, WorkflowCommandReceipt, WorkflowReader,
-        WorkflowSnapshot,
+        StorageFailureClass, TimestampMillis, WorkflowCommandAcceptance, WorkflowCommandReceipt,
+        WorkflowImport, WorkflowManagedExecution, WorkflowReader, WorkflowSnapshot,
     };
+    use std::path::Path;
+
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
     struct Interrupt(FaultPoint);
     impl FaultInjector for Interrupt {
@@ -89,17 +93,23 @@ mod tests {
         }
     }
 
-    fn project(
-        old: LegacyWorkflowSnapshot,
-    ) -> Result<milkdrift_persistence::WorkflowImport, PersistenceError> {
-        Ok(milkdrift_persistence::WorkflowImport {
+    fn project(mut old: LegacyWorkflowSnapshot) -> Result<WorkflowImport, PersistenceError> {
+        let fields = old
+            .document
+            .as_object_mut()
+            .ok_or_else(|| error::corruption("missing fixture document"))?;
+        Ok(WorkflowImport {
             inputs: serde_json::from_value(
-                old.document
-                    .get("inputs")
-                    .ok_or_else(|| error::corruption("missing legacy input map"))?
-                    .clone(),
+                fields
+                    .remove("inputs")
+                    .ok_or_else(|| error::corruption("missing legacy input map"))?,
             )?,
-            snapshot: milkdrift_persistence::WorkflowSnapshot {
+            task_rows: serde_json::from_value(
+                fields
+                    .remove("tasks")
+                    .ok_or_else(|| error::corruption("missing legacy task map"))?,
+            )?,
+            snapshot: WorkflowSnapshot {
                 input_heads: Default::default(),
                 workflow: old.workflow,
                 generation: old.generation,
@@ -120,29 +130,19 @@ mod tests {
                 unentered_output_bytes: 0,
                 open_outputs: Default::default(),
             },
-            task_rows: std::collections::BTreeMap::from([(
-                milkdrift_blueprint::TaskId::new("one-task")
-                    .map_err(|_| error::corruption("invalid fixture ID"))?,
-                serde_json::json!({"id":"one-task"}),
-            )]),
         })
     }
 
     fn reject_addressed(
         _: WorkflowSnapshot,
-        _: std::collections::BTreeMap<milkdrift_blueprint::TaskId, serde_json::Value>,
-    ) -> Result<milkdrift_persistence::WorkflowImport, PersistenceError> {
+        _: std::collections::BTreeMap<TaskId, serde_json::Value>,
+    ) -> Result<WorkflowImport, PersistenceError> {
         Err(error::corruption("unexpected addressed workflow"))
     }
 
-    #[test]
-    fn legacy_reader_checks_envelope_and_counts_and_preserves_a_rejected_source()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = tempfile::tempdir()?;
-        let scratch = crate::offline::private_test_directory()?;
-        let db_path = root.path().join("milkdrift.redb");
-        drop(RedbStore::open(root.path())?);
-        let db = redb::Database::open(&db_path)?;
+    fn seed(root: &Path) -> TestResult<(LegacyWorkflowSnapshot, WorkflowCommandReceipt)> {
+        drop(RedbStore::open(root)?);
+        let db = redb::Database::open(root.join(crate::store::DATABASE_FILENAME))?;
         let write = db.begin_write()?;
         assert!(write.delete_table(schema::TASK_HEADERS)?);
         assert!(write.delete_table(schema::TASK_PROOFS)?);
@@ -164,12 +164,13 @@ mod tests {
             updated_at: TimestampMillis::new(1),
             document: serde_json::json!({
                 "schema_version": 4,
+                "tasks": {"one-task": {"id":"one-task"}},
                 "inputs": {
                     "summary": {"kind":"text","text":"current value"},
                     "appendix": {"kind":"absent"}
                 }
             }),
-            entered_invocations: vec![],
+            entered_invocations: vec![InvocationId::new("one-entry")?],
             managed_executions: vec![],
             artifact_capacity: 0,
             reserved_bytes: 0,
@@ -205,14 +206,27 @@ mod tests {
             .open_table(TASK_ACCOUNTING)?
             .insert("global", bytes.as_slice())?;
         write.commit()?;
-        drop(db);
+        Ok((snapshot, receipt))
+    }
+
+    #[test]
+    fn legacy_reader_checks_envelope_and_counts_and_preserves_a_rejected_source() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let scratch = crate::offline::private_test_directory()?;
+        let db_path = root.path().join(crate::store::DATABASE_FILENAME);
+        let (snapshot, receipt) = seed(root.path())?;
         let before = std::fs::read(&db_path)?;
         let mut verified = Vec::new();
         let mut check = |reader: &dyn WorkflowReader, row: WorkflowSnapshot| {
             assert_eq!(row.generation, snapshot.generation);
             assert_eq!(row.document, serde_json::json!({"schema_version":6}));
+            assert_eq!(row.entered_invocations, snapshot.entered_invocations);
             let tasks = reader.workflow_tasks(&row.workflow, row.generation, None, 1)?;
             assert_eq!(tasks.items.len(), 1);
+            assert_eq!(
+                tasks.items.first().map(|(id, _)| id.as_str()),
+                Some("one-task")
+            );
             assert!(tasks.next.is_none());
             assert_eq!(
                 Some(&serde_json::to_value(
@@ -243,7 +257,7 @@ mod tests {
                 &mut check,
             );
             assert!(
-                matches!(result, Err(PersistenceError::Storage { class: milkdrift_persistence::StorageFailureClass::Corruption, message })
+                matches!(result, Err(PersistenceError::Storage { class: StorageFailureClass::Corruption, message })
                 if message == "injected conversion interruption")
             );
             assert_eq!(std::fs::read(&db_path)?, before);
@@ -273,20 +287,6 @@ mod tests {
         )?;
         assert_eq!((workflows, receipts), (1, 1));
         assert_eq!(digest, blake3::hash(&before).to_hex().as_str());
-        let altered = LegacyCopy::inspect_tasks(
-            &RedbStoreConfig::new(root.path()),
-            scratch.path(),
-            |actual| {
-                let mut changed = project(actual)?;
-                changed.inputs.remove("summary");
-                Ok(changed)
-            },
-            reject_addressed,
-            &mut check,
-        );
-        assert!(matches!(altered, Err(PersistenceError::Storage {
-            class: milkdrift_persistence::StorageFailureClass::Corruption, message
-        }) if message == "conversion changed or duplicated observed inputs"));
         assert!(
             LegacyCopy::inspect_tasks(
                 &RedbStoreConfig::new(root.path()),
@@ -316,6 +316,140 @@ mod tests {
         );
         assert_eq!(damaged, std::fs::read(&db_path)?);
         assert_eq!(verified, [snapshot.workflow]);
+        assert_eq!(std::fs::read_dir(scratch.path())?.count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn inline_projection_preserves_accepted_metadata_proofs_and_task_identities() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let scratch = crate::offline::private_test_directory()?;
+        let (source, _) = seed(root.path())?;
+        let path = root.path().join(crate::store::DATABASE_FILENAME);
+        let before = std::fs::read(&path)?;
+        let config = RedbStoreConfig::new(root.path());
+        // Even a verifier that accepts the rewritten destination cannot authorize
+        // changes to evidence the storage owner can compare with the source.
+        let inspect = |change: &dyn Fn(&mut WorkflowImport)| {
+            LegacyCopy::inspect_tasks(
+                &config,
+                scratch.path(),
+                |old| {
+                    let mut projected = project(old)?;
+                    change(&mut projected);
+                    Ok(projected)
+                },
+                reject_addressed,
+                |_, _| Ok(()),
+            )
+        };
+        let (_, workflows, receipts) = inspect(&|_| {})?;
+        assert_eq!((workflows, receipts), (1, 1));
+        let refuse = |expected: &str, change: &dyn Fn(&mut WorkflowImport)| {
+            let result = inspect(change);
+            assert!(
+                matches!(
+                    &result,
+                    Err(PersistenceError::Storage {
+                        class: StorageFailureClass::Corruption,
+                        message
+                    }) if message == expected
+                ),
+                "{result:?}"
+            );
+        };
+        let workflow = "conversion changed original workflow evidence";
+        let replacement = WorkflowId::new("other")?;
+        refuse(workflow, &|p| p.snapshot.workflow = replacement.clone());
+        refuse(workflow, &|p| p.snapshot.title = "changed".into());
+        refuse(workflow, &|p| p.snapshot.description = "changed".into());
+        refuse(workflow, &|p| p.snapshot.owner_actor = "another".into());
+        refuse(workflow, &|p| {
+            p.snapshot.updated_at = TimestampMillis::new(2)
+        });
+        refuse(workflow, &|p| p.snapshot.generation = 8);
+        refuse(workflow, &|p| p.snapshot.reserved_receipts = 1);
+        refuse(workflow, &|p| p.snapshot.activity.assess = true);
+        refuse(workflow, &|p| p.snapshot.entered_invocations.clear());
+        let selection = ResolvedCapabilitySnapshotDocument::from_json(include_bytes!(
+            "../../../../crates/capability/tests/fixtures/resolved-capability-snapshot-v3.json"
+        ))?;
+        let managed = WorkflowManagedExecution {
+            task: TaskId::new("one-task")?,
+            invocation: InvocationId::new("one-entry")?,
+            accepted_generation: source.generation,
+            selection: selection.body().clone(),
+            entered: true,
+            settled: true,
+        };
+        refuse(workflow, &|p| {
+            p.snapshot.managed_executions.push(managed.clone())
+        });
+        refuse("conversion changed or duplicated observed inputs", &|p| {
+            p.inputs.remove("summary");
+        });
+        let task = "conversion changed or duplicated legacy task identities";
+        let other = TaskId::new("another")?;
+        refuse(task, &|p| {
+            p.task_rows.clear();
+            p.snapshot.activity.task_count = 0;
+        });
+        refuse(task, &|p| {
+            p.task_rows
+                .insert(other.clone(), serde_json::json!({"id":"another"}));
+            p.snapshot.activity.task_count = 2;
+        });
+        refuse(task, &|p| {
+            p.task_rows.clear();
+            p.task_rows
+                .insert(other.clone(), serde_json::json!({"id":"another"}));
+        });
+        refuse(task, &|p| {
+            p.snapshot.document = serde_json::json!({"schema_version":6, "tasks":p.task_rows});
+        });
+        assert_eq!(std::fs::read(&path)?, before);
+        assert_eq!(std::fs::read_dir(scratch.path())?.count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn inline_copy_rejects_a_same_size_receipt_from_a_future_generation() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let scratch = crate::offline::private_test_directory()?;
+        let (source, mut receipt) = seed(root.path())?;
+        let path = root.path().join(crate::store::DATABASE_FILENAME);
+        let db = redb::Database::open(&path)?;
+        let write = db.begin_write()?;
+        receipt.generation = source
+            .generation
+            .checked_add(1)
+            .ok_or("generation exhausted")?;
+        let future = json::encode(&receipt, "task receipt")?;
+        {
+            let mut receipts = write.open_table(TASK_RECEIPTS)?;
+            let prior = receipts
+                .insert("5:actorcreate", future.as_slice())?
+                .ok_or("missing fixture receipt")?;
+            assert_eq!(future.len(), prior.value().len());
+        }
+        write.commit()?;
+        drop(db);
+        let before = std::fs::read(&path)?;
+        let result = LegacyCopy::inspect_tasks(
+            &RedbStoreConfig::new(root.path()),
+            scratch.path(),
+            project,
+            reject_addressed,
+            |_, _| Ok(()),
+        );
+        assert!(matches!(
+            result,
+            Err(PersistenceError::Storage {
+                class: StorageFailureClass::Corruption,
+                ..
+            })
+        ));
+        assert_eq!(std::fs::read(&path)?, before);
         assert_eq!(std::fs::read_dir(scratch.path())?.count(), 0);
         Ok(())
     }

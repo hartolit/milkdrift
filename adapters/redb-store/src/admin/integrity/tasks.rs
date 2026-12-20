@@ -3,19 +3,20 @@ use crate::{
     error, json,
     schema::{
         NATIVE_PATH_CLAIMS, PEER_EXECUTION_TOMBSTONES, PEER_EXECUTIONS, TASK_ACCOUNTING,
-        TASK_ACTION_OWNERS, TASK_INPUTS, TASK_OUTPUT_USAGE, TASK_RECEIPTS, WORKSPACE_BUDGETS,
-        WORKSPACE_USAGE,
+        TASK_ACTION_OWNERS, TASK_HEADERS, TASK_INPUTS, TASK_OUTPUT_USAGE, TASK_RECEIPTS,
+        WORKSPACE_BUDGETS, WORKSPACE_USAGE,
     },
 };
 use milkdrift_persistence::PersistenceError;
 
 pub(super) fn scan(context: &mut ScanContext<'_, '_>) -> Result<(), PersistenceError> {
     let read = context.read;
+    let headers = read.open_table(TASK_HEADERS).map_err(error::redb)?;
     context.string_bytes(
         0,
         &read.open_table(TASK_RECEIPTS).map_err(error::redb)?,
         "task_receipts",
-        crate::task::validate_receipt_row,
+        |key, bytes| crate::task::checked_receipt(&headers, key, bytes).map(drop),
     )?;
     context.string_bytes(
         1,

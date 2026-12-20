@@ -401,6 +401,55 @@ fn only_the_newly_held_row_changes_and_its_bytes_are_charged_once() -> TestResul
 }
 
 #[test]
+fn inspection_detects_a_changed_execution_file_before_returning_counts() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let scratch = private_test_directory()?;
+    seed(root.path(), 1, source_tasks()?)?;
+    let relative = Path::new(crate::offline::EXECUTION_DIRECTORY).join("unfinished");
+    let original = root.path().join(&relative);
+    std::fs::create_dir_all(original.parent().ok_or("missing execution directory")?)?;
+    std::fs::write(&original, b"task A")?;
+    let config = RedbStoreConfig::new(root.path());
+    let mut changed = false;
+    let result = inspect(
+        &config,
+        scratch.path(),
+        |snapshot, tasks| {
+            // The workflow is projected after staging, before the inspection copy reopens.
+            let mut copies = std::fs::read_dir(scratch.path()).map_err(error::io)?;
+            let copy = copies
+                .next()
+                .ok_or_else(|| error::corruption("missing temporary copy"))?
+                .map_err(error::io)?
+                .path()
+                .join("generation")
+                .join(&relative);
+            assert_eq!(std::fs::read(&copy).map_err(error::io)?, b"task A");
+            std::fs::write(copy, b"task B").map_err(error::io)?;
+            changed = true;
+            project(snapshot, tasks)
+        },
+        check,
+    );
+    assert!(changed);
+    assert!(
+        matches!(
+            result,
+            Err(PersistenceError::Storage {
+                class: StorageFailureClass::Corruption,
+                ..
+            })
+        ),
+        "unexpected verification outcome {result:?}"
+    );
+    assert_eq!(std::fs::read(original)?, b"task A");
+    assert_eq!(std::fs::read_dir(scratch.path())?.count(), 0);
+    let (_, workflows, receipts) = inspect(&config, scratch.path(), project, check)?;
+    assert_eq!((workflows, receipts), (1, 1));
+    Ok(())
+}
+
+#[test]
 fn reopened_workflows_are_checked_across_pages_before_returning_counts() -> TestResult {
     let root = tempfile::tempdir()?;
     let scratch = private_test_directory()?;

@@ -120,8 +120,12 @@ copy for verification. Run
 `milkdrift-daemon storage-admin --root DATA --scratch PRIVATE check-legacy-tasks`.
 It verifies the historical task envelopes, frozen entries, reservations, receipt bytes
 and counts on a disposable copy. It converts one workflow at a time, reads each task back
-and compares every receipt byte. It then reopens the copy and runs the bounded integrity
-scan with artifact content checks. Runtime reads every converted workflow again. It checks
+and compares every receipt byte. When the copy reopens, the checker compares the
+unchanged database records with the staged copy, including the installation identity,
+clock, peer and managed holds. It also checks the guard, directory inventory and contents
+of copied files outside the database, including unfinished execution work. Allow time
+to read those files again. The bounded integrity scan checks artifact content against
+its recorded digest. Runtime reads every converted workflow again. It checks
 which tasks could have started, the selected grant and dispatch, the order of reported
 outputs, recorded execution time and the receipts for accepted model proposals. A mismatch
 on the last page fails the entire check. Preserve the source and its matching binary if

@@ -2,7 +2,7 @@
 
 **In progress.** [02](02-storage.md) still gates 03. Continue using the
 [orchestrator instructions](orchestrator.md). The last tested executable commit is
-`e4aabc65`. Control 3.9 checks a retained create or edit without executing a miss.
+`c7313f5d`. Control 3.9 checks a retained create or edit without executing a miss.
 [Client evidence](../../verification-evidence.md#exact-receipt-lookup) includes the CLI,
 independent JSON and 40 connected browser cases.
 
@@ -21,9 +21,13 @@ browser run passed 41 cases.
 
 The [reopened copies](../../verification-evidence.md#reopened-task-evidence) passed
 runtime checks across 75 workflows and 313 receipts. [Individual review](../../verification-evidence.md#individual-review-after-addressed-conversion)
-now covers queued, frozen and saved planners in physical 25. The focused run passed 324
-package tests and doctests, 43 daemon unit tests, 46 control-plane cases and 30 repository
-contracts. Edits and active workers still reconstruct task history.
+now covers queued, frozen and saved planners in physical 25.
+[Cancellation discovery](../../verification-evidence.md#cancellation-discovery) rotates
+across bounded pages and checks the named task at delivery.
+[Copy checks](../../verification-evidence.md#preserving-the-rest-of-a-generation) compare
+unchanged records and files and reject receipts ahead of their workflow.
+
+Edits and active workers still reconstruct task history.
 Finish separate history and decision records, guarded indexes and bounded reads.
 Verify host and peer dependencies, resumable conversion, replay and exclusive activation
 before advancing. The full gate remains assigned to [10](10-acceptance.md).

@@ -221,6 +221,11 @@ fn validate_shared_state(database: &Database) -> Result<(), PersistenceError> {
         ));
     }
     let tasks = read.open_table(TASK_ACCOUNTING).map_err(error::redb)?;
+    if tasks.len().map_err(error::redb)? != 1 {
+        return Err(error::corruption(
+            "task accounting must contain only the global balance",
+        ));
+    }
     let task_bytes = tasks
         .get("global")
         .map_err(error::redb)?

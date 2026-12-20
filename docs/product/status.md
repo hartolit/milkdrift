@@ -110,7 +110,8 @@ Both inline and addressed offline projections hold existing and late proposals f
 legacy planners for individual review. Newly created planners still use the checked proposal path.
 It preserves the input values visible at conversion. Older replacements are unavailable.
 The offline check reopens its copy and compares dependencies, frozen execution decisions,
-reported results, charges and model receipts before reporting success.
+reported results, charges and model receipts. It also checks the records that must
+remain unchanged, including host identity and peer holds, and rechecks the copied files.
 Resumable conversion and activation are unfinished. The expanded Controller preset changes its grant digest. Old frozen grants
 can refuse later entry. Follow the
 [upgrade guidance](../operations/daemon.md) and retain matching binaries/configurations for old work.

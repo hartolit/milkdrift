@@ -38,6 +38,9 @@ header excludes automatic assessment of these replies. All three readers take th
 current supplied map as an observation at cutover.
 They cannot recover earlier replacements or their acceptance times.
 The check writes current rows and markers on a disposable copy under an execution guard.
+It compares the reopened copy against the staged generation for all shared tables
+except the converted workflows, their single global balance and the two format keys.
+It checks the projected task rows and counters separately.
 It leaves no converted installation. After an interruption use fresh scratch and run again.
 
 Control 3.2 adds required session name fields, naming routes and the explicit daemon-identity

@@ -14,6 +14,7 @@ use std::{
 };
 
 const MANIFEST: &str = "milkdrift-backup.json";
+pub(super) const CONVERSION_GUARD: &str = "conversion-incomplete";
 const MAX_FILES: usize = 100_000;
 const MAX_MANIFEST_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_COPY_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
@@ -318,7 +319,7 @@ fn inventory(root: &Path) -> Result<(Vec<String>, Vec<FileEntry>), PersistenceEr
     Ok((directories, files))
 }
 
-fn verify_manifest(store: &OfflineStore) -> Result<BackupManifest, PersistenceError> {
+fn verify_guard(root: &Path, expected_source: &str) -> Result<(), PersistenceError> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Guard {
@@ -326,21 +327,87 @@ fn verify_manifest(store: &OfflineStore) -> Result<BackupManifest, PersistenceEr
         source_database_blake3: String,
     }
     let mut guard = Vec::new();
-    paths::read_file(&store.root.join(INSPECTION_MARKER))?
+    paths::read_file(&root.join(INSPECTION_MARKER))?
         .take(1025)
         .read_to_end(&mut guard)
         .map_err(error::io)?;
     if guard.len() > 1024 {
-        return Err(error::corruption(
-            "backup execution guard exceeds its bound",
-        ));
+        return Err(error::corruption("inspection guard exceeds its bound"));
     }
     let guard: Guard = serde_json::from_slice(&guard)?;
-    if !guard.inspection_only || guard.source_database_blake3 != store.database_digest {
+    if !guard.inspection_only || guard.source_database_blake3 != expected_source {
         return Err(error::corruption(
-            "backup inspection guard is missing or contradicts its source",
+            "inspection guard contradicts the expected copy",
         ));
     }
+    Ok(())
+}
+
+enum DatabaseContents<'a> {
+    Backup(&'a str),
+    Converted,
+}
+
+fn verify_inventory(
+    root: &Path,
+    directories: &[String],
+    files: &[FileEntry],
+    database: DatabaseContents<'_>,
+) -> Result<(), PersistenceError> {
+    let (actual_directories, actual_files) = inventory(root)?;
+    if actual_directories != directories
+        || actual_files.len() != files.len()
+        || !actual_files
+            .iter()
+            .any(|file| file.path == DATABASE_FILENAME)
+    {
+        return Err(error::corruption("copied generation inventory mismatch"));
+    }
+    for (actual, expected) in actual_files.iter().zip(files) {
+        if actual.path != expected.path {
+            return Err(error::corruption("copied file path mismatch"));
+        }
+        if actual.path == DATABASE_FILENAME {
+            if let DatabaseContents::Backup(digest) = database
+                && (actual.bytes != expected.bytes || digest != expected.blake3)
+            {
+                return Err(error::corruption("backup database size or digest mismatch"));
+            }
+            continue;
+        }
+        if actual.bytes != expected.bytes {
+            return Err(error::corruption("copied file size mismatch"));
+        }
+        let (bytes, digest) = paths::hash_file(&root.join(&actual.path))?;
+        if bytes != expected.bytes || digest != expected.blake3 {
+            return Err(error::corruption("copied file size or digest mismatch"));
+        }
+    }
+    Ok(())
+}
+
+// Conversion rewrites redb under its own checks. Compare everything else,
+// including unfinished execution files that have no retained artifact record.
+pub(super) fn verify_conversion_files(
+    root: &Path,
+    directories: &[String],
+    files: &[FileEntry],
+) -> Result<(), PersistenceError> {
+    verify_guard(root, CONVERSION_GUARD)?;
+    match fs::symlink_metadata(root.join(MANIFEST)) {
+        Ok(_) => {
+            return Err(error::corruption(
+                "conversion copy contains a backup manifest",
+            ));
+        }
+        Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => {}
+        Err(cause) => return Err(error::io(cause)),
+    }
+    verify_inventory(root, directories, files, DatabaseContents::Converted)
+}
+
+fn verify_manifest(store: &OfflineStore) -> Result<BackupManifest, PersistenceError> {
+    verify_guard(&store.root, &store.database_digest)?;
     let mut bytes = Vec::new();
     paths::read_file(&store.root.join(MANIFEST))?
         .take(MAX_MANIFEST_BYTES + 1)
@@ -365,26 +432,12 @@ fn verify_manifest(store: &OfflineStore) -> Result<BackupManifest, PersistenceEr
             "backup source database fingerprint mismatch",
         ));
     }
-    let (directories, files) = inventory(&store.root)?;
-    if directories != manifest.directories || files.len() != manifest.files.len() {
-        return Err(error::corruption(
-            "backup inventory differs from completion manifest",
-        ));
-    }
-    for (actual, expected) in files.iter().zip(&manifest.files) {
-        paths::relative(&expected.path)?;
-        if actual.path != expected.path || actual.bytes != expected.bytes {
-            return Err(error::corruption("backup file inventory mismatch"));
-        }
-        let digest = if actual.path == DATABASE_FILENAME {
-            store.database_digest.clone()
-        } else {
-            paths::hash_file(&store.root.join(&actual.path))?.1
-        };
-        if digest != expected.blake3 {
-            return Err(error::corruption("backup file digest mismatch"));
-        }
-    }
+    verify_inventory(
+        &store.root,
+        &manifest.directories,
+        &manifest.files,
+        DatabaseContents::Backup(&store.database_digest),
+    )?;
     if store.overview()?.clock_high_water_unix_ms != manifest.clock_high_water_unix_ms {
         return Err(error::corruption(
             "backup durable clock differs from manifest",
@@ -429,3 +482,6 @@ pub(super) fn verify_readers(store: &OfflineStore) -> Result<(u64, u64, u64), Pe
 
 #[cfg(test)]
 thread_local! { pub(super) static COPY_INTERRUPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+#[cfg(test)]
+mod tests;

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     RedbStore, error, json,
-    schema::{TASK_ACCOUNTING, TASK_ACTION_OWNERS, TASK_RECEIPTS, TASK_WORKFLOWS},
+    schema::{TASK_ACCOUNTING, TASK_ACTION_OWNERS, TASK_HEADERS, TASK_RECEIPTS, TASK_WORKFLOWS},
 };
 
 /// A control action's reserved receipt cannot consume an unbounded request/result body.
@@ -96,7 +96,10 @@ impl WorkflowReader for RedbStore {
         table
             .get(key.as_str())
             .map_err(error::redb)?
-            .map(|bytes| json::decode(bytes.value(), "task receipt"))
+            .map(|bytes| {
+                let headers = read.open_table(TASK_HEADERS).map_err(error::redb)?;
+                checked_receipt(&headers, &key, bytes.value())
+            })
             .transpose()
     }
 }
@@ -153,9 +156,7 @@ impl WorkflowStore for RedbStore {
         id: &WorkflowId,
     ) -> Result<Option<milkdrift_persistence::WorkflowHeader>, PersistenceError> {
         let read = self.database().begin_read().map_err(error::redb)?;
-        let headers = read
-            .open_table(crate::schema::TASK_HEADERS)
-            .map_err(error::redb)?;
+        let headers = read.open_table(TASK_HEADERS).map_err(error::redb)?;
         headers
             .get(id.as_str())
             .map_err(error::redb)?
@@ -235,7 +236,8 @@ impl WorkflowStore for RedbStore {
         if let Some(key) = &receipt_key
             && let Some(bytes) = receipts.get(key.as_str()).map_err(error::redb)?
         {
-            let receipt: WorkflowCommandReceipt = json::decode(bytes.value(), "task receipt")?;
+            let headers = write.open_table(TASK_HEADERS).map_err(error::redb)?;
+            let receipt = checked_receipt(&headers, key, bytes.value())?;
             let request = commit
                 .command
                 .as_ref()
@@ -571,9 +573,7 @@ pub(crate) fn validate_snapshot_row(
             "task snapshot identity/generation mismatch",
         ));
     }
-    let table = read
-        .open_table(crate::schema::TASK_HEADERS)
-        .map_err(error::redb)?;
+    let table = read.open_table(TASK_HEADERS).map_err(error::redb)?;
     headers::check(&table, key, Some(&snapshot))?;
     proofs::check(read, &snapshot)?;
     rows::check(read, &snapshot)?;
@@ -588,14 +588,26 @@ pub(crate) fn validate_snapshot_row(
     })
 }
 
-pub(crate) fn validate_receipt_row(key: &str, bytes: &[u8]) -> Result<(), PersistenceError> {
-    read_receipt(key, bytes).map(drop)
-}
-
-pub(crate) fn read_receipt(
+// A replay may predate the current head. Its actor and command key must still
+// name that receipt, and the workflow must have reached its generation.
+pub(crate) fn checked_receipt(
+    headers: &impl ReadableTable<&'static str, &'static [u8]>,
     key: &str,
     bytes: &[u8],
 ) -> Result<WorkflowCommandReceipt, PersistenceError> {
+    let receipt = read_receipt(key, bytes)?;
+    let id = receipt.workflow.as_str();
+    let saved = headers
+        .get(id)
+        .map_err(error::redb)?
+        .ok_or_else(|| error::corruption("receipt lost its workflow"))?;
+    if receipt.generation > headers::decode(id, saved.value())?.generation {
+        return Err(error::corruption("receipt from an unaccepted generation"));
+    }
+    Ok(receipt)
+}
+
+fn read_receipt(key: &str, bytes: &[u8]) -> Result<WorkflowCommandReceipt, PersistenceError> {
     let receipt: WorkflowCommandReceipt = json::decode(bytes, "task receipt")?;
     if receipt_key(&receipt.acceptance.actor, &receipt.acceptance.key)? != key
         || receipt.generation == 0
