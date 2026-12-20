@@ -18,22 +18,34 @@ use crate::config::{
 mod artifact_visibility;
 mod live_streams;
 mod unavailable_models;
+mod wakes;
 
-struct ControlledDaemonClock(AtomicU64);
+struct ControlledDaemonClock {
+    now: AtomicU64,
+    samples: AtomicU64,
+}
 
 impl ControlledDaemonClock {
     const fn new(now: u64) -> Self {
-        Self(AtomicU64::new(now))
+        Self {
+            now: AtomicU64::new(now),
+            samples: AtomicU64::new(0),
+        }
     }
 
     fn set(&self, now: u64) {
-        self.0.store(now, Ordering::SeqCst);
+        self.now.store(now, Ordering::SeqCst);
+    }
+
+    fn samples(&self) -> u64 {
+        self.samples.load(Ordering::SeqCst)
     }
 }
 
 impl DaemonClockSource for ControlledDaemonClock {
     fn now_unix_ms(&self) -> Result<u64, DaemonClockError> {
-        Ok(self.0.load(Ordering::SeqCst))
+        self.samples.fetch_add(1, Ordering::SeqCst);
+        Ok(self.now.load(Ordering::SeqCst))
     }
 }
 
@@ -240,13 +252,6 @@ async fn maintenance_refreshes_capability_health_after_an_idle_minute()
 #[tokio::test]
 async fn queued_requests_do_not_each_trigger_a_full_maintenance_pass()
 -> Result<(), Box<dyn std::error::Error>> {
-    struct CountingClock(AtomicU64);
-    impl DaemonClockSource for CountingClock {
-        fn now_unix_ms(&self) -> Result<u64, DaemonClockError> {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            Ok(100)
-        }
-    }
     let (root, initial) = queue_test_host()?;
     initial.shutdown().await?;
     let plan = owner_test_config_with_interval(
@@ -255,7 +260,7 @@ async fn queued_requests_do_not_each_trigger_a_full_maintenance_pass()
         32,
         60_000,
     )?;
-    let clock = Arc::new(CountingClock(AtomicU64::new(0)));
+    let clock = Arc::new(ControlledDaemonClock::new(100));
     let host = DaemonHost::start_with_clock(plan, clock.clone())?;
     let serving = host.peer_service().ok_or("serving owner absent")?;
     assert!(
@@ -267,12 +272,12 @@ async fn queued_requests_do_not_each_trigger_a_full_maintenance_pass()
     // request boundary. No effect, serving worker, or user operation needs the clock.
     let before_clock = clock.clone();
     let before = host
-        .dispatch(false, move |_| Ok(before_clock.0.load(Ordering::SeqCst)))
+        .dispatch(false, move |_| Ok(before_clock.samples()))
         .await
         .map_err(|error| error.message)?;
     let after_clock = clock.clone();
     let after = host
-        .dispatch(false, move |_| Ok(after_clock.0.load(Ordering::SeqCst)))
+        .dispatch(false, move |_| Ok(after_clock.samples()))
         .await
         .map_err(|error| error.message)?;
     host.shutdown().await?;

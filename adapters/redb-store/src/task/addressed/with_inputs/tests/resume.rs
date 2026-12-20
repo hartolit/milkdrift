@@ -199,7 +199,11 @@ fn resume_after_each_commit(format: u64) -> TestResult {
     if format == 26 {
         seed(root)?;
     } else {
-        create(root)?;
+        if format == 34 {
+            create_with_document(&RedbStore::open(root)?, &task(), &current_document()?)?;
+        } else {
+            create(root)?;
+        }
         previous_format(&Database::open(&source_file)?, format)?;
     }
     let pending = Path::new(ARTIFACT_DIRECTORY)
@@ -337,6 +341,11 @@ fn physical_32_rechecks_both_work_indexes_and_resumes_with_open_proofs() -> Test
 #[test]
 fn physical_33_resumes_account_adoption_and_replays_both_original_acceptances() -> TestResult {
     resume_after_each_commit(33)
+}
+
+#[test]
+fn physical_34_preserves_the_account_and_resumes_after_wake_index_commit() -> TestResult {
+    resume_after_each_commit(34)
 }
 
 #[test]

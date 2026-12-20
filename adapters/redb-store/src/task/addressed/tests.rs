@@ -121,6 +121,7 @@ fn seed(root: &Path, count: u8, tasks: BTreeMap<TaskId, Value>) -> TestResult {
 pub(super) fn previous_format(db: &Database, format: u64) -> TestResult {
     let read = db.begin_read()?;
     let write = db.begin_write()?;
+    assert!(write.delete_table(crate::schema::TASK_WAKES)?);
     if format < 31 {
         assert!(write.delete_table(crate::schema::TASK_REFERENCES)?);
         assert!(write.delete_table(crate::schema::TASK_INPUT_PINS)?);
@@ -147,6 +148,9 @@ pub(super) fn previous_format(db: &Database, format: u64) -> TestResult {
     for row in read.open_table(TASK_WORKFLOWS)?.iter()? {
         let (key, original) = row?;
         let mut snapshot: WorkflowSnapshot = json::decode(original.value(), "task workflow")?;
+        let wakes = super::super::wakes::check(&read, &snapshot)?;
+        totals.active_starts = 0;
+        totals.history_bytes = replace(totals.history_bytes, wakes, 0)?;
         if format >= 31 {
             continue;
         }
@@ -482,6 +486,7 @@ fn only_the_newly_held_row_changes_and_its_bytes_are_charged_once() -> TestResul
             crate::schema::TASK_DECISIONS,
             crate::schema::TASK_REFERENCES,
             crate::schema::TASK_INPUT_PINS,
+            crate::schema::TASK_WAKES,
         ] {
             for row in read.open_table(definition)?.iter()? {
                 let (key, bytes) = row?;

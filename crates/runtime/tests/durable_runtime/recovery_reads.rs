@@ -74,6 +74,34 @@ fn uncertain(fixture: &Fixture) -> TestResult<WorkflowSettlement> {
 }
 
 #[test]
+fn retry_releases_checks_a_bounded_page_and_leaves_no_work_once_acknowledged() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let (id, releases) = {
+        let fixture = Fixture::open(root.path())?;
+        let id = fixture.create(4)?;
+        let releases = leave_pending(&fixture, 2)?;
+        assert!(fixture.runtime.has_failed_executions()?);
+        (id, releases)
+    };
+    let fixture = Fixture::open(root.path())?;
+    assert!(!fixture.runtime.has_failed_executions()?);
+    assert!(!fixture.runtime.has_released_resources());
+    for invalid in [0, 201] {
+        assert!(fixture.runtime.retry_releases(invalid).is_err());
+    }
+    for (index, expected) in releases.into_iter().enumerate() {
+        fixture.runtime.retry_releases(1)?;
+        assert_eq!(fixture.take_releases()?, [expected]);
+        assert!(fixture.runtime.has_released_resources());
+        assert_eq!(pending(&fixture, &id)?.len(), 1 - index);
+    }
+    fixture.runtime.retry_releases(1)?;
+    assert!(fixture.take_releases()?.is_empty());
+    assert_eq!(fixture.read_faults.take_reads()?.len(), 2);
+    Ok(())
+}
+
+#[test]
 fn recovery_visits_only_open_attempts_and_unacknowledged_terminal_dispatches() -> TestResult {
     let root = tempfile::tempdir()?;
     let (id, unresolved, exact) = {

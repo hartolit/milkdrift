@@ -1,7 +1,6 @@
 use std::{
     collections::BTreeMap, collections::BTreeSet, sync::Arc, sync::Mutex, sync::Weak,
-    sync::atomic::AtomicBool, sync::atomic::Ordering, sync::mpsc::SyncSender, thread::JoinHandle,
-    time::Duration,
+    sync::atomic::AtomicBool, sync::atomic::Ordering, thread::JoinHandle, time::Duration,
 };
 
 use milkdrift_authority::GrantSetEvaluator;
@@ -43,7 +42,7 @@ pub(crate) use tasks::TaskRequest;
 use clock::DurableClock;
 use health::SharedHealth;
 use peers::{PeerRuntime, build_peer_runtime};
-use queue::OwnerRequest;
+use queue::OwnerSender;
 use read_model::{clock_unavailable, internal};
 
 const OWNER_RESPONSE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -94,7 +93,7 @@ impl PublicFailure {
 #[derive(Clone)]
 pub struct DaemonHost {
     browser_origins: Arc<Vec<String>>,
-    sender: Arc<SyncSender<OwnerRequest>>,
+    sender: Arc<OwnerSender>,
     health: Arc<SharedHealth>,
     auth: AuthRegistry,
     mutating_admission: Arc<AtomicBool>,
@@ -186,6 +185,7 @@ struct Owner {
 
 struct WorkflowServices {
     issued_grants: Arc<Vec<milkdrift_authority::AuthorityGrant>>,
+    claim_page: u16,
     tasks: Arc<milkdrift_runtime::TaskRuntime>,
     task_control: milkdrift_control::TaskControlService,
 }

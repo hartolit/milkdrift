@@ -7,6 +7,17 @@ use crate::{
     ExecutionDispatch, ExecutionReporter, ExecutorError, ObservationDisposition, RuntimeError,
 };
 
+pub(super) enum Deferral<'a> {
+    Retry(&'a str),
+    Busy(&'a str),
+}
+
+impl<'a> From<&'a str> for Deferral<'a> {
+    fn from(reason: &'a str) -> Self {
+        Self::Retry(reason)
+    }
+}
+
 impl TaskRuntime {
     /// Prepares local resources, rechecks the grant, commits entry intent, then enters once.
     ///
@@ -94,7 +105,7 @@ impl TaskRuntime {
                     &workflow_id,
                     &task_id,
                     &dispatch,
-                    &format!("waiting for capability capacity: {reason}"),
+                    Deferral::Busy(&format!("waiting for capability capacity: {reason}")),
                     execution,
                     non_entry_proven,
                 );
@@ -105,7 +116,7 @@ impl TaskRuntime {
                     &workflow_id,
                     &task_id,
                     &dispatch,
-                    "Project is in use",
+                    Deferral::Busy("Project is in use"),
                     execution,
                     non_entry_proven,
                 );
@@ -159,6 +170,15 @@ impl TaskRuntime {
                 drop(prepared);
                 return self.settle_dispatch(&dispatch);
             }
+            // A retry can spend the end of its wait in the worker queue or
+            // acquiring a prepared handle. Check it again before entry.
+            let expired = !workflow.held()
+                && !task.stop_requested
+                && workflow.hold_expired_retry(&task_id, now)?;
+            if expired {
+                let expected = self.advance(&mut workflow)?;
+                self.save(&workflow, Some(expected), None)?;
+            }
             if workflow.held() {
                 drop(_guard);
                 drop(prepared);
@@ -166,7 +186,11 @@ impl TaskRuntime {
                     &workflow_id,
                     &task_id,
                     &dispatch,
-                    "Workflow is paused",
+                    if expired {
+                        "Awaiting confirmation to retry the busy resource"
+                    } else {
+                        "Workflow is paused"
+                    },
                     execution,
                     non_entry_proven,
                 );
@@ -313,12 +337,12 @@ impl TaskRuntime {
         }))
     }
 
-    pub(super) fn defer_before_entry(
+    pub(super) fn defer_before_entry<'a>(
         &self,
         workflow_id: &WorkflowId,
         task_id: &TaskId,
         dispatch: &ExecutionDispatch,
-        reason: &str,
+        reason: impl Into<Deferral<'a>>,
         execution: &mut ExecutionClaim<'_>,
         non_entry_proven: &mut bool,
     ) -> Result<(), RuntimeError> {
@@ -366,12 +390,23 @@ impl TaskRuntime {
                 "stopped before deferred external entry",
             );
         }
+        let reason = match reason.into() {
+            Deferral::Retry(reason) => reason,
+            Deferral::Busy(reason) => {
+                workflow.note_contention(task_id, self.clock.now()?)?;
+                reason
+            }
+        };
         let task = workflow
             .tasks
             .get_mut(task_id)
             .ok_or_else(|| invalid("deferred task is absent"))?;
         task.state = TaskState::Queued;
         task.reason = Some(milkdrift_contracts::truncate_utf8(reason, 4096).to_owned());
+        // A different attempt may have consumed the last millisecond
+        // while this worker was preparing. Keep its stop and the charged
+        // clock in the same commit, even if a pause suppresses scheduling.
+        super::duration::request_limit_stop(&mut workflow);
         let expected = self.advance(&mut workflow)?;
         self.save(&workflow, Some(expected), None)?;
         // Release the old worker while scheduling is still excluded. Otherwise a new exact

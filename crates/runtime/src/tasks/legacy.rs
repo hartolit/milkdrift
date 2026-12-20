@@ -60,7 +60,7 @@ impl WorkflowRecord {
         if record.schema_version == 6 && snapshot.work_index.is_some() {
             super::index::derive_historical(&record).map(Some)
         } else {
-            super::index::derive(&record).map(Some)
+            super::index::reconstruct(&record, &snapshot).map(Some)
         }
     }
 
@@ -244,8 +244,13 @@ impl WorkflowRecord {
         snapshot: LegacyWorkflowSnapshot,
     ) -> Result<WorkflowImport, RuntimeError> {
         let record = Self::inspect_legacy(snapshot)?;
+        // The intermediate layout is the same as other pre-wake sources.
+        // Storage builds the conservative first wake only after checking
+        // all task rows, releases and invocation proofs on the private copy.
+        let mut snapshot = super::project(&record, ProofScope::Historical)?;
+        snapshot.activity.wakes = None;
         Ok(WorkflowImport {
-            snapshot: super::project(&record, ProofScope::Historical)?,
+            snapshot,
             inputs: record.inputs,
             task_rows: record
                 .tasks

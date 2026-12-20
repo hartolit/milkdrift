@@ -237,11 +237,25 @@ fn malformed_admissions_and_limits_cannot_be_read_recovered_or_imported() -> Tes
     )?;
     let receipt = control.create(&context()?, "initial", ready_request()?)?;
     let id = &receipt.workflow;
-    let saved = store.workflow(id)?.ok_or("missing snapshot")?;
     let selection = TaskSelection::Page {
         after: None,
         limit: 1,
     };
+    let mut created = store.workflow(id)?.ok_or("missing initial workflow")?;
+    *created
+        .document
+        .pointer_mut("/account/revision")
+        .ok_or("missing revision")? = 2.into();
+    faults.next_document(created.document.clone())?;
+    assert!(matches!(
+        runtime.task_window(id, selection),
+        Err(RuntimeError::InvalidHistory(_))
+    ));
+    assert!(WorkflowRecord::verify_import(store.as_ref(), created).is_err());
+    // Startup inspects only occupied slots and unsettled releases. Freeze
+    // this attempt without entering it so every damaged account is read.
+    let dispatch = runtime.tick_due(1)?.pop().ok_or("missing frozen start")?;
+    let saved = store.workflow(id)?.ok_or("missing snapshot")?;
     // Truncating the first two values to 32 bits would turn them into the
     // actual task and batch counts and hide the damaged account.
     let high_bit = 1_u64 << 32;
@@ -253,7 +267,7 @@ fn malformed_admissions_and_limits_cannot_be_read_recovered_or_imported() -> Tes
         ("/limits/tasks", u64::MAX),
         ("/limits/model_batches", 4097),
         ("/account/revision", 0),
-        ("/account/revision", 2),
+        ("/account/revision", 3),
         ("/account/model_batches", 31),
         ("/account/tasks", 255),
         ("/account/active_execution_ms", 3_599_999),
@@ -310,6 +324,7 @@ fn malformed_admissions_and_limits_cannot_be_read_recovered_or_imported() -> Tes
     assert_eq!(store.workflow(id)?.as_ref(), Some(&saved));
     assert_eq!(executor.entry_count(), 0);
     runtime.recover()?;
+    assert_eq!(runtime.tick(1)?.pop().as_ref(), Some(&dispatch));
     let window = runtime
         .task_window(id, selection)?
         .ok_or("missing window")?;

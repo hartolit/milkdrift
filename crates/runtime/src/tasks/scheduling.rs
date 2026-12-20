@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::Ordering;
 
 use milkdrift_authority::BoundaryTimeMillis;
 use milkdrift_blueprint::{NodeId, TaskInputBinding, TaskInputValue};
@@ -10,11 +11,13 @@ use milkdrift_model::{
     ContentPart, Message, MessageRole, ModelTaskRequest, ModelTaskRequestDocument,
     SessionSelection, StructuredOutput,
 };
-use milkdrift_persistence::{AttemptId, LeaseId, NodeExecutionId, TimestampMillis};
+use milkdrift_persistence::{
+    AttemptId, LeaseId, NodeExecutionId, TimestampMillis, WorkflowWake, WorkflowWakeReason,
+};
 use milkdrift_workspace::{RunId, WorkspaceBudget};
 
 use super::inputs::resolve_inputs;
-use super::{FrozenTaskStart, TaskRecord, TaskRuntime, TaskState, WorkflowRecord};
+use super::{FrozenTaskStart, TaskRecord, TaskRuntime, TaskState, WorkflowId, WorkflowRecord};
 use crate::{CapabilityResolutionContext, ExecutionDispatch, RuntimeError};
 
 impl WorkflowRecord {
@@ -28,15 +31,72 @@ impl WorkflowRecord {
 }
 
 impl TaskRuntime {
-    /// Selects a bounded fair page, freezes ready work and returns exactly the committed starts.
+    /// Explicitly try a page of work, including delayed retries, and account
+    /// a page of open attempts even before their deadlines. The daemon uses
+    /// [`Self::tick_due`] and [`Self::process_deadlines`] to wait between turns.
     ///
     /// # Errors
     /// Refuses invalid page bounds and returns authority, clock, synchronization or store failures.
     pub fn tick(&self, maximum: u16) -> Result<Vec<ExecutionDispatch>, RuntimeError> {
-        if maximum == 0 || maximum > 200 {
-            return Err(invalid("task tick bound must be 1..=200"));
+        self.schedule(maximum, true)
+    }
+
+    /// Return up to `maximum` committed starts from due workflows. A resource
+    /// release allows one early page of retries. A failed turn can leave
+    /// committed starts for delivery on the next call.
+    ///
+    /// # Errors
+    /// Refuses bounds outside 1..=200 and returns clock, selection or storage errors.
+    pub fn tick_due(&self, maximum: u16) -> Result<Vec<ExecutionDispatch>, RuntimeError> {
+        self.schedule(maximum, false)
+    }
+
+    /// Charge clocks that can have reached their limits, even while paused
+    /// or when no execution slot is free. A stop request leaves the attempt
+    /// open until the executor supplies terminal evidence.
+    ///
+    /// # Errors
+    /// Refuses bounds outside 1..=200, inconsistent clocks or storage failures.
+    pub fn process_deadlines(&self, maximum: u16) -> Result<(), RuntimeError> {
+        check_limit(maximum)?;
+        let _guard = self
+            .gate
+            .lock()
+            .map_err(|_| invalid("task scheduler lock unavailable"))?;
+        let due = self.store.workflow_wakes(
+            WorkflowWakeReason::Deadline,
+            self.clock.now()?,
+            None,
+            maximum,
+        )?;
+        for wake in due.items {
+            let mut workflow = self.control_workflow(&wake.workflow, None)?;
+            if workflow.generation != wake.generation {
+                continue;
+            }
+            self.observe_duration(&mut workflow, self.clock.now()?)?;
+            if workflow.generation == wake.generation {
+                // A converted workflow may have an immediate, conservative
+                // deadline with no elapsed time or even no entered clock.
+                // Commit an exact projection so it can sleep.
+                let expected = self.advance(&mut workflow)?;
+                self.save(&workflow, Some(expected), None)?;
+            }
         }
-        self.reconcile_failed_executions(maximum)?;
+        Ok(())
+    }
+
+    fn schedule(
+        &self,
+        maximum: u16,
+        explicit: bool,
+    ) -> Result<Vec<ExecutionDispatch>, RuntimeError> {
+        check_limit(maximum)?;
+        // The daemon retries failed handoffs on its independent release
+        // turn. A failed cleanup must not prevent unrelated selection.
+        if explicit {
+            self.reconcile_failed_executions(maximum)?;
+        }
         let _guard = self
             .gate
             .lock()
@@ -77,50 +137,70 @@ impl TaskRuntime {
             cursor.pending.drain(..count);
             return Ok(dispatches);
         }
-        let round = cursor.round;
-        let page = self
-            .store
-            .workflow_headers(cursor.after.as_deref(), maximum)?;
-        cursor.after = page.next.clone();
-        if cursor.after.is_none() {
-            // One scalar rotates each bounded task page on the next traversal, without retaining
-            // an ever-growing cursor for every workflow. Wrapping only restarts that rotation.
-            cursor.round = cursor.round.wrapping_add(1);
+        let free = u64::from(self.maximum_active_tasks).saturating_sub(self.active_task_count()?);
+        let limit = u16::try_from(free.min(u64::from(maximum))).map_err(invalid)?;
+        let released = limit != 0 && self.resources_released.swap(false, Ordering::AcqRel);
+        let through = if explicit || released {
+            TimestampMillis::new(u64::MAX)
+        } else {
+            self.clock.now()?
+        };
+        let selected = if limit == 0 {
+            Vec::new()
+        } else {
+            self.wake_page(
+                WorkflowWakeReason::Schedule,
+                through,
+                &mut cursor.after,
+                limit,
+            )?
+        };
+        if explicit {
+            let scheduled: BTreeSet<_> = selected.iter().map(|wake| &wake.workflow).collect();
+            let open = self.wake_page(
+                WorkflowWakeReason::Recovery,
+                through,
+                &mut cursor.recovery_after,
+                maximum,
+            )?;
+            for wake in open {
+                if !scheduled.contains(&wake.workflow) {
+                    let mut workflow = self.control_workflow(&wake.workflow, None)?;
+                    self.observe_duration(&mut workflow, self.clock.now()?)?;
+                }
+            }
         }
         let mut remaining = 200_usize;
-        let mut headers = page.items;
-        if !headers.is_empty() {
-            let offset = round % headers.len();
-            headers.rotate_left(offset);
-        }
-        let mut headers = headers.into_iter();
-        while let Some(snapshot) = headers.next() {
-            // A scheduling hint from an unfamiliar document cannot establish that it is idle.
-            if !snapshot.activity.schedule
-                && snapshot.document_version == Some(u64::from(super::duration::SCHEMA_VERSION))
-            {
-                continue;
-            }
-            // A busy or unavailable capability must leave room to examine at
-            // least one candidate per later workflow. Charge every open clock
-            // even after filling the dispatch slots.
+        let mut wakes = selected.into_iter();
+        while let Some(wake) = wakes.next() {
+            // Reserve a chance for each later workflow before spending
+            // spare slots on additional starts from this one.
             let slots = usize::from(maximum)
                 .checked_sub(cursor.pending.len())
                 .ok_or_else(|| invalid("scheduler exceeded its dispatch bound"))?;
-            let budget = remaining
-                .checked_sub(headers.len())
+            let budget = slots
+                .min(remaining)
+                .checked_sub(wakes.len())
                 .ok_or_else(|| invalid("scheduler exceeded its candidate bound"))?;
             let (mut workflow, candidates) =
-                self.scheduled_workflow(&snapshot.workflow, round, budget.min(slots))?;
+                self.scheduled_workflow(&wake.workflow, through, budget)?;
             remaining = remaining
                 .checked_sub(candidates.len())
                 .ok_or_else(|| invalid("scheduler selection exceeded its bound"))?;
+            if workflow.generation != wake.generation {
+                continue;
+            }
             self.observe_duration(&mut workflow, self.clock.now()?)?;
             if super::policy::request_limit_stop(&mut workflow)? {
                 let expected = self.advance(&mut workflow)?;
                 self.save(&workflow, Some(expected), None)?;
             }
-            if workflow.held() {
+            if candidates.is_empty() && workflow.generation == wake.generation {
+                // Older activity flags also selected blocked workflows.
+                // A later input or settlement publishes a fresh wake.
+                self.store.reschedule_workflow_wake(&wake, None)?;
+            }
+            if workflow.held() || candidates.is_empty() {
                 continue;
             }
             let mut active = workflow
@@ -130,7 +210,7 @@ impl TaskRuntime {
                 .count();
             for task_id in candidates {
                 if workflow.held()
-                    || cursor.pending.len() >= usize::from(maximum)
+                    || cursor.pending.len() >= usize::from(limit).saturating_sub(wakes.len())
                     || active >= usize::try_from(workflow.concurrency()).map_err(invalid)?
                 {
                     break;
@@ -140,7 +220,13 @@ impl TaskRuntime {
                     .get(&task_id)
                     .ok_or_else(|| invalid("queued task disappeared"))?
                     .clone();
-                if self.active_task_count()? >= u64::from(self.maximum_active_tasks) {
+                if !self.execution_slots_available()? {
+                    break;
+                }
+                let now = self.clock.now()?;
+                if workflow.hold_expired_retry(&task_id, now)? {
+                    let expected = self.advance(&mut workflow)?;
+                    self.save(&workflow, Some(expected), None)?;
                     break;
                 }
                 if let Some(frozen) = &task.frozen {
@@ -151,7 +237,6 @@ impl TaskRuntime {
                         let dispatch = frozen.dispatch.clone();
                         // Retain the selection, but do not hand a revoked grant to preparation.
                         // Entry independently observes revocations during preparation.
-                        let now = self.clock.now()?;
                         let mut request = dispatch.entry_authorization().request().clone();
                         request.evaluated_at = BoundaryTimeMillis::new(now.get());
                         let decision = self.authority.evaluate(&request)?;
@@ -241,7 +326,8 @@ impl TaskRuntime {
                     Err(
                         error @ RuntimeError::Executor(
                             crate::ExecutorError::CapacityUnavailable(_)
-                            | crate::ExecutorError::Unavailable(_),
+                            | crate::ExecutorError::Unavailable(_)
+                            | crate::ExecutorError::NativePathBusy,
                         ),
                     ) => {
                         let reason =
@@ -252,9 +338,10 @@ impl TaskRuntime {
                                 .get_mut(&task_id)
                                 .ok_or_else(|| invalid("task disappeared"))?
                                 .reason = Some(reason);
-                            let expected = self.advance(&mut workflow)?;
-                            self.save(&workflow, Some(expected), None)?;
                         }
+                        workflow.note_contention(&task_id, now)?;
+                        let expected = self.advance(&mut workflow)?;
+                        self.save(&workflow, Some(expected), None)?;
                     }
                     Err(error) => {
                         let selected = workflow
@@ -273,6 +360,24 @@ impl TaskRuntime {
             }
         }
         Ok(std::mem::take(&mut cursor.pending))
+    }
+
+    fn wake_page(
+        &self,
+        reason: WorkflowWakeReason,
+        through: TimestampMillis,
+        after: &mut Option<(TimestampMillis, WorkflowId)>,
+        limit: u16,
+    ) -> Result<Vec<WorkflowWake>, RuntimeError> {
+        let mut page = self
+            .store
+            .workflow_wakes(reason, through, after.as_ref(), limit)?;
+        if page.items.is_empty() && after.is_some() {
+            // A concurrent edit can park the entire tail of a prior page.
+            page = self.store.workflow_wakes(reason, through, None, limit)?;
+        }
+        *after = page.next;
+        Ok(page.items)
     }
 
     fn artifact_budget(&self, workflow: &WorkflowRecord) -> Result<WorkspaceBudget, RuntimeError> {
@@ -537,6 +642,13 @@ fn inline(name: &str, value: serde_json::Value) -> Result<InputReference, Runtim
         },
     )
     .map_err(invalid)
+}
+
+fn check_limit(maximum: u16) -> Result<(), RuntimeError> {
+    if !(1..=200).contains(&maximum) {
+        return Err(invalid("task tick bound must be 1..=200"));
+    }
+    Ok(())
 }
 
 fn invalid(error: impl std::fmt::Display) -> RuntimeError {

@@ -157,6 +157,21 @@ absent on an older copy before `WorkflowRecord::project_work_index` builds it.
 Storage accounts for its bytes. Runtime checks the projection and determines
 whether any task may start.
 
+Storage adapters must implement `WorkflowStore::workflow_wakes` with an
+exclusive time and workflow cursor and an inclusive due time. Return the
+earliest time with `next_workflow_wake`. Only reschedule a matching time
+and generation. `active_workflow_starts` includes uncertain starts.
+Commit the occupied count and the workflow's `WorkflowWakeTimes` together.
+An older header with no times needs an initial check. A current header
+can explicitly park one reason while another remains due.
+
+Daemon workers use `poll_executions` and `poll_cancellations` separately.
+The owner installs coalescing callbacks with `TaskRuntime::with_wake`
+and `EffectWorkerHost::set_wake`. Use `tick_due` for due work and service
+`process_deadlines` and `retry_releases` even with no free execution slots.
+Check pending dispatches, released resources and failed handoffs before
+sleeping. Explicit `tick` can still request an early retry.
+
 The offline reader projects one historical envelope into a `WorkflowImport`. It retains the
 original generation and identifies planners whose responses require individual review.
 `TaskRuntime::next_model_response` excludes them. It returns one `ModelResponseSource`
@@ -178,7 +193,7 @@ starts a worker or grants a workflow permission.
 `WorkflowRecord::project_legacy` for inline tasks and `WorkflowRecord::project_addressed`
 for physical 25. Both receive the complete inventory of one workflow
 so they can identify planners whose replies require individual review, even before a
-reply exists. Physical 26 through 33 keep their previously recorded bindings and review
+reply exists. Physical 26 through 34 keep their previously recorded bindings and review
 flags without calling either historical projector. Supply
 `WorkflowRecord::project_work_index` and then `WorkflowRecord::verify_import`
 for every source format. To compare a prior work index, pass that index

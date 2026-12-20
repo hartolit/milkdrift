@@ -5,7 +5,7 @@
 //! only authenticated controls with execution permanently closed. An error returns to the
 //! launcher with admission closed. Controller lifecycle installation remains separately gated.
 use super::{
-    DaemonHost, HostError, LEGACY_SIDECAR_FILE, Owner, OwnerRequest, PeerRuntime, WorkflowServices,
+    DaemonHost, HostError, LEGACY_SIDECAR_FILE, Owner, OwnerSender, PeerRuntime, WorkflowServices,
     build_peer_runtime, capabilities, clock::DaemonClockSource, clock::DurableClock,
     clock::StoreClockAdapter, clock::SystemDaemonClock, health::Lifecycle, health::SharedHealth,
     queue::OwnerQueue,
@@ -24,8 +24,7 @@ use milkdrift_redb_store::{RedbStore, RedbStoreConfig};
 use milkdrift_runtime::SequentialIdGenerator;
 use std::{
     collections::BTreeMap, collections::BTreeSet, fs, sync::Arc, sync::Mutex, sync::Weak,
-    sync::atomic::AtomicBool, sync::mpsc::SyncSender, sync::mpsc::sync_channel, thread,
-    time::Duration,
+    sync::atomic::AtomicBool, sync::mpsc::sync_channel, thread, time::Duration,
 };
 use tracing::{info, warn};
 
@@ -90,8 +89,7 @@ impl DaemonHost {
         let shutdown_deadline = Duration::from_millis(shutdown.deadline_ms);
         let queue_size = usize::try_from(queue_capacity)
             .map_err(|_| HostError::Configuration("request queue exceeds platform".to_owned()))?;
-        let (sender, receiver) = sync_channel(queue_size);
-        let sender = Arc::new(sender);
+        let (sender, receiver) = OwnerSender::channel(queue_size);
         let (startup_sender, startup_receiver) = sync_channel(1);
         let health = Arc::new(SharedHealth::new(
             queue_capacity,
@@ -298,7 +296,7 @@ impl Owner {
         plan: OwnerPlan,
         auth: AuthRegistry,
         health: Arc<SharedHealth>,
-        sender: Weak<SyncSender<OwnerRequest>>,
+        sender: Weak<OwnerSender>,
         clock_source: Arc<dyn DaemonClockSource>,
     ) -> Result<(Self, StartedServices), String> {
         let OwnerPlan {
@@ -352,6 +350,7 @@ impl Owner {
             &host_identity,
         )
         .map_err(|error| error.to_string())?;
+        let wake = OwnerSender::workflow_wake(sender.clone());
         let owner_queue = OwnerQueue::new(sender, health.clone(), thread::current().id());
         milkdrift_persistence::DaemonMetadataStore::initialize_daemon_metadata(
             store.as_ref(),
@@ -415,11 +414,13 @@ impl Owner {
                                 .map_err(|error| error.to_string())?,
                         ),
                     )
+                    .with_wake(wake.clone())
                     .with_maximum_active_tasks(runtime_plan.global_concurrency)
                     .map_err(|error| error.to_string())?,
                 );
                 Some(WorkflowServices {
                     issued_grants: auth.issued_grants(),
+                    claim_page: runtime_plan.maximum_effect_claim.min(200),
                     task_control: milkdrift_control::TaskControlService::new(
                         tasks.clone(),
                         authority.clone(),
@@ -534,7 +535,11 @@ impl Owner {
                     },
                 )
                 .map_err(|error| error.to_string())?;
-                startup_cleanup.effects = Some(workers);
+                startup_cleanup
+                    .effects
+                    .insert(workers)
+                    .set_wake(wake)
+                    .map_err(|error| error.to_string())?;
             }
             // This is the last fallible startup operation. Until it succeeds, serving workers
             // cannot claim and workflow workers have never been polled by the owner loop.

@@ -7,7 +7,8 @@ use milkdrift_persistence::{
     PersistenceError, StoredTaskPage, TimestampMillis, WorkflowAdmissionSelection,
     WorkflowCommandReceipt, WorkflowCommit, WorkflowCommitOutcome, WorkflowDeadline,
     WorkflowDependency, WorkflowHeader, WorkflowHeaders, WorkflowPage, WorkflowReader,
-    WorkflowSettlement, WorkflowSnapshot, WorkflowStorageUsage, WorkflowStore,
+    WorkflowSettlement, WorkflowSnapshot, WorkflowStorageUsage, WorkflowStore, WorkflowWake,
+    WorkflowWakeReason, WorkflowWakes,
 };
 use milkdrift_redb_store::RedbStore;
 use milkdrift_runtime::ManualClock;
@@ -243,6 +244,35 @@ impl WorkflowReader for ReadFaults {
 }
 
 impl WorkflowStore for ReadFaults {
+    fn workflow_wakes(
+        &self,
+        reason: WorkflowWakeReason,
+        through: TimestampMillis,
+        after: Option<&(TimestampMillis, WorkflowId)>,
+        limit: u16,
+    ) -> Result<WorkflowWakes, PersistenceError> {
+        self.store.workflow_wakes(reason, through, after, limit)
+    }
+
+    fn next_workflow_wake(
+        &self,
+        reason: WorkflowWakeReason,
+    ) -> Result<Option<TimestampMillis>, PersistenceError> {
+        self.store.next_workflow_wake(reason)
+    }
+
+    fn reschedule_workflow_wake(
+        &self,
+        wake: &WorkflowWake,
+        due: Option<TimestampMillis>,
+    ) -> Result<(), PersistenceError> {
+        self.store.reschedule_workflow_wake(wake, due)
+    }
+
+    fn active_workflow_starts(&self) -> Result<u64, PersistenceError> {
+        self.store.active_workflow_starts()
+    }
+
     fn workflow_artifact_budget(
         &self,
         workflow: &WorkflowId,

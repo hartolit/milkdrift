@@ -163,7 +163,8 @@ impl LegacyCopy {
                     | ConversionSource::WithDecisions
                     | ConversionSource::WithReferences
                     | ConversionSource::WithOpenProofs
-                    | ConversionSource::WithLineageAccounts => {
+                    | ConversionSource::WithLineageAccounts
+                    | ConversionSource::WithRenewals => {
                         addressed::with_facts(source, original.format)?
                     }
                 };

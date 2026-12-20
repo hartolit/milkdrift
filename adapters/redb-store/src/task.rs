@@ -5,7 +5,8 @@ use milkdrift_persistence::{
     MAX_WORKFLOW_DOCUMENT_BYTES, MAX_WORKFLOW_REQUEST_BYTES, PersistenceError, StoredTaskPage,
     TimestampMillis, WorkflowAdmissionSelection, WorkflowCommandReceipt, WorkflowCommit,
     WorkflowCommitOutcome, WorkflowDeadline, WorkflowDependency, WorkflowPage, WorkflowReader,
-    WorkflowSettlement, WorkflowSnapshot, WorkflowStore,
+    WorkflowSettlement, WorkflowSnapshot, WorkflowStore, WorkflowWake, WorkflowWakeReason,
+    WorkflowWakes,
 };
 use redb::{ReadableTable, ReadableTableMetadata};
 use serde::{Deserialize, Serialize};
@@ -36,6 +37,8 @@ mod proofs;
 mod references;
 mod rows;
 mod settlements;
+mod wakes;
+pub(crate) use wakes::validate_count as validate_wake_count;
 mod workspace;
 pub(crate) use capacity::validate_output_usage;
 pub(crate) use capacity::{begin_artifact, commit_artifact, release_artifact};
@@ -50,6 +53,8 @@ struct Accounting {
     // Older stores have no input table. Preserve their exact envelope for offline inspection.
     #[serde(default, skip_serializing_if = "is_zero")]
     input_count: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    active_starts: u64,
     history_bytes: u64,
     receipt_bytes: u64,
     receipt_entries: u64,
@@ -171,6 +176,53 @@ impl WorkflowReader for TaskRead {
 }
 
 impl WorkflowStore for RedbStore {
+    fn workflow_wakes(
+        &self,
+        reason: WorkflowWakeReason,
+        through: TimestampMillis,
+        after: Option<&(TimestampMillis, WorkflowId)>,
+        limit: u16,
+    ) -> Result<WorkflowWakes, PersistenceError> {
+        wakes::page(
+            &self.database().begin_read().map_err(error::redb)?,
+            reason,
+            through,
+            after,
+            limit,
+        )
+    }
+
+    fn next_workflow_wake(
+        &self,
+        reason: WorkflowWakeReason,
+    ) -> Result<Option<TimestampMillis>, PersistenceError> {
+        Ok(self
+            .workflow_wakes(reason, TimestampMillis::new(u64::MAX), None, 1)?
+            .items
+            .first()
+            .map(|wake| wake.due))
+    }
+
+    fn reschedule_workflow_wake(
+        &self,
+        wake: &WorkflowWake,
+        due: Option<TimestampMillis>,
+    ) -> Result<(), PersistenceError> {
+        wakes::reschedule(self, wake, due)
+    }
+
+    fn active_workflow_starts(&self) -> Result<u64, PersistenceError> {
+        let read = self.database().begin_read().map_err(error::redb)?;
+        let table = read.open_table(TASK_ACCOUNTING).map_err(error::redb)?;
+        let a: Accounting = table
+            .get("global")
+            .map_err(error::redb)?
+            .map(|v| json::decode(v.value(), "task accounting"))
+            .transpose()?
+            .ok_or_else(|| error::corruption("task accounting is missing"))?;
+        Ok(a.active_starts)
+    }
+
     fn workflow_artifact_budget(
         &self,
         workflow: &WorkflowId,
@@ -468,6 +520,7 @@ impl WorkflowStore for RedbStore {
             }),
         )?;
         let mut pending = settlements::Pending::begin(&write, old.as_ref(), &commit.snapshot)?;
+        let previous_releases = pending.len();
         let references =
             references::apply(&write, old.as_ref(), &commit.snapshot, &commit.task_rows)?;
         let proof_changes =
@@ -542,6 +595,14 @@ impl WorkflowStore for RedbStore {
         accounting.history_bytes = proof_changes.charge(accounting.history_bytes)?;
         accounting.history_bytes =
             pending.save(&write, accounting.history_bytes, &commit.snapshot)?;
+        wakes::apply(
+            &write,
+            old.as_ref(),
+            &commit.snapshot,
+            previous_releases,
+            pending.len(),
+            &mut accounting,
+        )?;
         accounting.reserved_bytes = replace(
             accounting.reserved_bytes,
             old.as_ref().map_or(0, |old| old.reserved_bytes),
@@ -750,6 +811,7 @@ pub(crate) fn validate_snapshot_row(
 ) -> Result<(), PersistenceError> {
     let snapshot = current_snapshot(bytes)?;
     settlements::check(read, &snapshot)?;
+    wakes::check(read, &snapshot)?;
     decisions::check(read, &snapshot)?;
     references::check(read, &snapshot)?;
     inputs::pins::check(read, &snapshot.workflow)?;

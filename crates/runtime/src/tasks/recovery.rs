@@ -2,7 +2,9 @@
 //! exact worker ownership until the durable handoff succeeds.
 
 use milkdrift_blueprint::{TaskId, WorkflowId};
-use milkdrift_persistence::WorkflowSettlement;
+use milkdrift_persistence::{TimestampMillis, WorkflowSettlement, WorkflowWakeReason};
+
+mod releases;
 
 use super::{FailedExecution, TaskRuntime, TaskState, WorkflowRecord, effects::ExecutionClaim};
 use crate::{ExecutionDispatch, RuntimeError};
@@ -17,41 +19,65 @@ impl TaskRuntime {
     /// Refuses inconsistent evidence, conflicting worker ownership and failed cleanup
     /// or storage operations. Uncertain effects remain unresolved.
     pub fn recover(&self) -> Result<(), RuntimeError> {
+        // Recovery keys sort by stable identity, even when the observation
+        // itself advances the workflow. Count the original occupied starts
+        // before any redispatch can take a newly available slot.
+        let occupied = self.active_task_count()?;
+        let mut counted = 0_u64;
         let mut cursor = None;
         loop {
-            let page = self
-                .store
-                .workflow_headers(cursor.as_deref(), RECOVERY_PAGE)?;
+            let page = self.store.workflow_wakes(
+                WorkflowWakeReason::Recovery,
+                TimestampMillis::new(u64::MAX),
+                cursor.as_ref(),
+                RECOVERY_PAGE,
+            )?;
             if page.items.len() > usize::from(RECOVERY_PAGE)
+                || page
+                    .items
+                    .iter()
+                    .any(|wake| wake.due.get() != 0 || wake.reason != WorkflowWakeReason::Recovery)
                 || !page
                     .items
                     .is_sorted_by(|left, right| left.workflow < right.workflow)
                 || page.items.first().is_some_and(|first| {
                     cursor
-                        .as_deref()
-                        .is_some_and(|after| first.workflow.as_str() <= after)
+                        .as_ref()
+                        .is_some_and(|(_, after)| first.workflow <= *after)
                 })
-                || page.next.as_deref().is_some_and(|next| {
+                || page.next.as_ref().is_some_and(|(due, id)| {
                     page.items
                         .last()
-                        .is_none_or(|last| last.workflow.as_str() != next)
+                        .is_none_or(|last| &last.due != due || &last.workflow != id)
                 })
             {
                 return Err(RuntimeError::InvalidHistory(
-                    "invalid recovery header page".into(),
+                    "invalid recovery wake page".into(),
                 ));
             }
-            for header in page.items {
-                self.recover_workflow(&header.workflow)?;
+            for wake in page.items {
+                counted = counted
+                    .checked_add(self.recover_workflow(&wake.workflow)?)
+                    .ok_or_else(|| invalid("recovery slot count overflow"))?;
             }
             cursor = page.next;
             if cursor.is_none() {
+                if counted != occupied
+                    || self
+                        .store
+                        .next_workflow_wake(WorkflowWakeReason::Release)?
+                        .is_some()
+                {
+                    return Err(RuntimeError::InvalidHistory(
+                        "recovered starts or releases differ from the storage account".into(),
+                    ));
+                }
                 return Ok(());
             }
         }
     }
 
-    fn recover_workflow(&self, id: &WorkflowId) -> Result<(), RuntimeError> {
+    fn recover_workflow(&self, id: &WorkflowId) -> Result<u64, RuntimeError> {
         let workflow = {
             let _guard = self
                 .gate
@@ -91,7 +117,7 @@ impl TaskRuntime {
                 )?;
             }
         }
-        Ok(())
+        super::active_starts(&workflow)
     }
 
     fn recover_settlements(&self, workflow: &WorkflowRecord) -> Result<(), RuntimeError> {
@@ -171,6 +197,9 @@ impl TaskRuntime {
         };
         self.executor.settle(dispatch)?;
         self.store.acknowledge_workflow_settlement(&settlement)?;
+        self.resources_released
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.notify_wake();
         Ok(())
     }
 
@@ -246,6 +275,8 @@ impl TaskRuntime {
             non_entry_proven,
         });
         execution.active = false;
+        drop(pending);
+        self.notify_wake();
         Ok(())
     }
 

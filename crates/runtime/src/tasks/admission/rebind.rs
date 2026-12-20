@@ -37,15 +37,16 @@ impl TaskRuntime {
                 ));
             }
             let mut rows = WorkflowTasks::default();
-            let policy = if needs_policy_check(&snapshot.input_heads) {
-                let index = index::WorkIndex::read(&snapshot)?;
-                for id in index.open() {
-                    self.select_one(&snapshot, &mut rows, id)?;
-                }
-                Some(index)
-            } else {
-                None
-            };
+            let policy =
+                if snapshot.activity.wakes.is_none() || needs_policy_check(&snapshot.input_heads) {
+                    let index = index::WorkIndex::read(&snapshot)?;
+                    for id in index.open() {
+                        self.select_one(&snapshot, &mut rows, id)?;
+                    }
+                    Some(index)
+                } else {
+                    None
+                };
             let mut record = WorkflowRecord::read_envelope(
                 self.store.as_ref(),
                 &mut snapshot,
@@ -103,12 +104,7 @@ impl TaskRuntime {
                 let previous_decision = record.decision_generation;
                 self.advance_generation(&mut record)?;
                 record.decision_generation = record.generation;
-                index::rebind(
-                    &mut snapshot,
-                    &record.inputs,
-                    previous_decision,
-                    record.decision_generation,
-                )?;
+                index::rebind(&mut snapshot, &record, previous_decision)?;
                 snapshot.generation = record.generation;
                 snapshot.updated_at = record.updated_at;
                 snapshot.document = checked_document(&record, snapshot.reserved_bytes)?;

@@ -10,7 +10,7 @@ use milkdrift_blueprint::{
 };
 use milkdrift_capability::{CapabilityDescriptorDocument, CapabilityRequirement};
 use milkdrift_control::TaskControlService;
-use milkdrift_persistence::WorkflowStore;
+use milkdrift_persistence::{WorkflowStore, WorkflowWakeReason};
 use milkdrift_redb_store::{RedbStore, RedbStoreConfig};
 use milkdrift_runtime::{
     DeterministicExecutor, EffectAction, ExecutionDispatch, ExecutorError, ManualClock,
@@ -606,6 +606,169 @@ fn repeated_busy_start_yields_same_workflow_and_global_slots_without_growing_his
 }
 
 #[test]
+fn a_busy_start_sleeps_until_retry_and_requests_help_at_its_original_expiry() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let clock = Arc::new(ManualClock::new(1_000));
+    let authority = Arc::new(InvocationAllowance(Some(8)));
+    let (workflow, dispatch) = {
+        let fixture = Fixture::open(root.path(), authority.clone(), clock.clone())?;
+        let workflow = fixture
+            .control
+            .create(&context()?, "initial", ready()?)?
+            .workflow;
+        let dispatch = fixture
+            .runtime
+            .tick_due(1)?
+            .pop()
+            .ok_or("dispatch absent")?;
+        *fixture.executor.busy.lock().map_err(|_| "busy lock")? =
+            Some(dispatch.node().as_str().to_owned());
+        fixture.runtime.execute(dispatch.clone())?;
+        let queued = fixture.record(&workflow)?;
+        assert_eq!(queued.active_execution_ms, 0);
+        assert_eq!(fixture.store.active_workflow_starts()?, 0);
+        assert_eq!(
+            fixture
+                .store
+                .next_workflow_wake(WorkflowWakeReason::Schedule)?
+                .ok_or("retry absent")?
+                .get(),
+            2_000
+        );
+        clock.advance(999)?;
+        assert!(fixture.runtime.tick_due(1)?.is_empty());
+        assert_eq!(fixture.record(&workflow)?, queued);
+        clock.advance(1)?;
+        let retry = fixture.runtime.tick_due(1)?.pop().ok_or("retry absent")?;
+        assert_eq!(retry, dispatch);
+        fixture.runtime.execute(retry)?;
+        assert_eq!(fixture.executor.deferrals.load(Ordering::SeqCst), 2);
+        (workflow, dispatch)
+    };
+    let fixture = Fixture::open(root.path(), authority, clock.clone())?;
+    fixture.runtime.recover()?;
+    assert!(fixture.runtime.tick_due(1)?.is_empty());
+    clock.advance(299_000)?;
+    assert!(fixture.runtime.tick_due(1)?.is_empty());
+    let held = fixture.record(&workflow)?;
+    assert!(
+        held.wait_question
+            .as_deref()
+            .is_some_and(|question| question.contains("five minutes"))
+    );
+    assert_eq!(held.active_execution_ms, 0);
+    assert_eq!(held.committed_allowance, AuthorityBudget::default());
+    assert_eq!(
+        fixture
+            .store
+            .next_workflow_wake(WorkflowWakeReason::Schedule)?,
+        None
+    );
+    assert!(fixture.runtime.tick(1)?.is_empty());
+    assert_eq!(fixture.record(&workflow)?, held);
+    fixture.edit(&workflow, "continue", TaskChange::Continue)?;
+    let retry = fixture
+        .runtime
+        .tick_due(1)?
+        .pop()
+        .ok_or("retry after continue absent")?;
+    assert_eq!(retry, dispatch);
+    fixture.runtime.execute(retry)?;
+    assert_eq!(fixture.executor.inner.entry_count(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_retry_expiring_during_preparation_cannot_cross_final_entry() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let clock = Arc::new(ManualClock::new(1_000));
+    let fixture = Fixture::open(
+        root.path(),
+        Arc::new(InvocationAllowance(Some(8))),
+        clock.clone(),
+    )?;
+    let id = fixture
+        .control
+        .create(&context()?, "initial", ready()?)?
+        .workflow;
+    let dispatch = fixture
+        .runtime
+        .tick_due(1)?
+        .pop()
+        .ok_or("dispatch absent")?;
+    *fixture.executor.busy.lock().map_err(|_| "busy lock")? =
+        Some(dispatch.node().as_str().to_owned());
+    fixture.runtime.execute(dispatch.clone())?;
+    clock.advance(1_000)?;
+    let retry = fixture.runtime.tick_due(1)?.pop().ok_or("retry absent")?;
+    assert_eq!(retry, dispatch);
+    *fixture.executor.busy.lock().map_err(|_| "busy lock")? = None;
+    *fixture
+        .executor
+        .preparation_hook
+        .lock()
+        .map_err(|_| "hook lock")? = Some(Box::new(move || {
+        clock.advance(299_000)?;
+        Ok(())
+    }));
+    fixture.runtime.execute(retry)?;
+    assert_eq!(fixture.executor.prepared.load(Ordering::SeqCst), 0);
+    assert_eq!(fixture.executor.deferrals.load(Ordering::SeqCst), 2);
+    assert_eq!(fixture.executor.inner.entry_count(), 0);
+    let held = fixture.record(&id)?;
+    assert!(held.wait_question.is_some());
+    assert_eq!(held.active_execution_ms, 0);
+    assert_eq!(fixture.store.active_workflow_starts()?, 0);
+    assert!(fixture.runtime.tick_due(1)?.is_empty());
+    fixture.edit(&id, "continue", TaskChange::Continue)?;
+    let resumed = fixture
+        .runtime
+        .tick_due(1)?
+        .pop()
+        .ok_or("no resumed start")?;
+    assert_eq!(resumed, dispatch);
+    fixture.runtime.execute(resumed)?;
+    assert_eq!(fixture.executor.inner.entry_count(), 1);
+    Ok(())
+}
+
+#[test]
+fn releasing_a_neighbor_allows_one_early_try_at_a_busy_start() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::open(
+        root.path(),
+        Arc::new(InvocationAllowance(Some(8))),
+        Arc::new(ManualClock::new(1_000)),
+    )?;
+    fixture.control.create(&context()?, "busy", ready()?)?;
+    let dispatch = fixture
+        .runtime
+        .tick_due(1)?
+        .pop()
+        .ok_or("dispatch absent")?;
+    *fixture.executor.busy.lock().map_err(|_| "busy lock")? =
+        Some(dispatch.node().as_str().to_owned());
+    fixture.runtime.execute(dispatch.clone())?;
+    assert!(fixture.runtime.tick_due(1)?.is_empty());
+    fixture.control.create(&context()?, "neighbor", ready()?)?;
+    let other = fixture
+        .runtime
+        .tick_due(1)?
+        .pop()
+        .ok_or("neighbor absent")?;
+    assert_ne!(other.run(), dispatch.run());
+    fixture.runtime.execute(other)?;
+    assert!(fixture.runtime.has_released_resources());
+    let retry = fixture.runtime.tick_due(1)?.pop().ok_or("no early retry")?;
+    assert_eq!(retry, dispatch);
+    fixture.runtime.execute(retry)?;
+    assert!(!fixture.runtime.has_released_resources());
+    assert!(fixture.runtime.tick_due(1)?.is_empty());
+    assert_eq!(fixture.executor.inner.entry_count(), 1);
+    Ok(())
+}
+
+#[test]
 fn unresolved_pre_entry_cleanup_remains_uncertain_after_stop_and_restart() -> TestResult {
     let root = tempfile::tempdir()?;
     let clock = Arc::new(ManualClock::new(1000));
@@ -744,6 +907,7 @@ fn offline_legacy_wait_keeps_a_pause_start_and_receipt_at_row_cutover() -> TestR
     assert_eq!(projected.inputs, create.inputs);
     assert!(projected.snapshot.input_heads.is_empty());
     assert!(projected.snapshot.work_index.is_some());
+    assert!(projected.snapshot.activity.wakes.is_none());
     snapshot.work_index = projected.snapshot.work_index;
     snapshot.document = projected.snapshot.document;
     assert!(snapshot.document.get("inputs").is_none());

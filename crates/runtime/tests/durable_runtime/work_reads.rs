@@ -14,7 +14,7 @@ use milkdrift_capability::{
     SideEffectClass, TerminalStatus,
 };
 use milkdrift_control::ControlError;
-use milkdrift_persistence::{PersistenceError, WorkflowStore};
+use milkdrift_persistence::{PersistenceError, WorkflowStore, WorkflowWakeReason};
 use milkdrift_runtime::{ManualClock, RuntimeError, TaskState, WorkflowRecord, WorkflowState};
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -90,6 +90,16 @@ fn scheduling_entry_and_reports_skip_settled_waiting_and_unselected_tasks() -> T
     );
     faults.take_reads()?;
     let before_poll = faults.input_reads();
+    assert_eq!(
+        store.next_workflow_wake(WorkflowWakeReason::Schedule)?,
+        None
+    );
+    assert_eq!(
+        store.next_workflow_wake(WorkflowWakeReason::Deadline)?,
+        None
+    );
+    assert!(runtime.tick_due(32)?.is_empty());
+    runtime.process_deadlines(32)?;
     assert!(runtime.tick(32)?.is_empty());
     check_reads(&faults, &[], 0)?;
     assert_eq!(faults.input_reads(), before_poll);
@@ -173,6 +183,9 @@ fn scheduling_entry_and_reports_skip_settled_waiting_and_unselected_tasks() -> T
     check_reads(&faults, &[&open, &selected], 8)?;
     assert_eq!(faults.input_reads(), after_start);
     clock.advance(3)?;
+    assert!(runtime.tick_due(1)?.is_empty());
+    runtime.process_deadlines(1)?;
+    check_reads(&faults, &[], 0)?;
     assert!(runtime.tick(1)?.is_empty());
     check_reads(&faults, &[&open], 1)?;
     assert_eq!(faults.input_reads(), after_start);
@@ -191,6 +204,187 @@ fn scheduling_entry_and_reports_skip_settled_waiting_and_unselected_tasks() -> T
         store.as_ref(),
         store.workflow(&id)?.ok_or("snapshot absent")?,
     )?;
+    Ok(())
+}
+
+#[test]
+fn older_activity_is_checked_once_and_rebuilt_on_the_next_change() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let ((runtime, executor, control, store), faults) = fixture(
+        root.path(),
+        Arc::new(InvocationAllowance(Some(8))),
+        Arc::new(ManualClock::new(1_000)),
+        1,
+    )?;
+    let actor = context()?;
+    let mut create = request()?;
+    create
+        .inputs
+        .insert("manifest".into(), TaskInputValue::Absent);
+    let id = control.create(&actor, "initial", create)?.workflow;
+    assert!(runtime.tick_due(1)?.is_empty());
+    // The pre-wake header marked any queued task as potentially runnable.
+    // It retained the predicate and its explanation in the same work index.
+    let mut earlier = next_commit(&store, &id)?;
+    assert!(earlier.snapshot.activity.schedule);
+    earlier.snapshot.activity.wakes = None;
+    store.commit_workflow(earlier)?;
+    let before = store.workflow(&id)?.ok_or("missing snapshot")?;
+    WorkflowRecord::verify_import(store.as_ref(), before.clone())?;
+    assert_eq!(
+        store.next_workflow_wake(WorkflowWakeReason::Schedule)?,
+        Some(before.updated_at)
+    );
+    faults.take_reads()?;
+    assert!(runtime.tick_due(1)?.is_empty());
+    assert_eq!(
+        store.next_workflow_wake(WorkflowWakeReason::Schedule)?,
+        None
+    );
+    assert_eq!(store.workflow(&id)?.as_ref(), Some(&before));
+    assert!(runtime.tick_due(1)?.is_empty());
+    check_reads(&faults, &[], 0)?;
+    control.edit(
+        &actor,
+        "supply",
+        &id,
+        TaskBatch {
+            expected_generation: before.generation,
+            changes: vec![TaskChange::BindInput {
+                name: "manifest".into(),
+                value: TaskInputValue::Text {
+                    text: "ready".into(),
+                },
+            }],
+        },
+    )?;
+    let dispatch = runtime.tick_due(1)?.pop().ok_or("input wake absent")?;
+    // A conservative deadline for a start still in preparation cannot
+    // charge execution, even when it wakes before the worker arrives.
+    let mut preparing = next_commit(&store, &id)?;
+    preparing.snapshot.activity.wakes = None;
+    store.commit_workflow(preparing)?;
+    assert!(
+        store
+            .next_workflow_wake(WorkflowWakeReason::Deadline)?
+            .is_some()
+    );
+    runtime.process_deadlines(1)?;
+    assert_eq!(
+        store.next_workflow_wake(WorkflowWakeReason::Deadline)?,
+        None
+    );
+    assert_eq!(
+        store.next_workflow_wake(WorkflowWakeReason::Schedule)?,
+        None
+    );
+    let checked = runtime.workflow(&id)?.ok_or("missing workflow")?;
+    assert_eq!(checked.active_execution_ms, 0);
+    assert_eq!(store.active_workflow_starts()?, 1);
+    runtime.execute(dispatch)?;
+    assert_eq!(executor.entry_count(), 1);
+    Ok(())
+}
+
+#[test]
+fn newly_supplied_input_joins_behind_an_older_ready_neighbor() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let ((runtime, executor, control, store), faults) = fixture(
+        root.path(),
+        Arc::new(InvocationAllowance(Some(8))),
+        Arc::new(ManualClock::new(1_000)),
+        1,
+    )?;
+    let actor = context()?;
+    let mut create = request()?;
+    let mut older = create.tasks.first().ok_or("missing task")?.clone();
+    older.alias = TaskId::new("already-ready")?;
+    older.definition.inputs.clear();
+    create.tasks.push(older);
+    let created = control.create(&actor, "initial", create)?;
+    let id = &created.workflow;
+    let before = runtime.workflow(id)?.ok_or("workflow absent")?;
+    let (waiting, _) = before
+        .tasks
+        .first_key_value()
+        .ok_or("waiting task absent")?;
+    let (ready, task) = before.tasks.last_key_value().ok_or("ready task absent")?;
+    assert!(waiting < ready && task.definition.inputs.is_empty());
+    control.edit(
+        &actor,
+        "unblock",
+        id,
+        TaskBatch {
+            expected_generation: created.generation,
+            changes: vec![TaskChange::BindInput {
+                name: "manifest".into(),
+                value: TaskInputValue::Text {
+                    text: "ready".into(),
+                },
+            }],
+        },
+    )?;
+    WorkflowRecord::verify_import(
+        store.as_ref(),
+        store.workflow(id)?.ok_or("snapshot absent")?,
+    )?;
+    faults.take_reads()?;
+    let first = runtime.tick_due(1)?.pop().ok_or("older task absent")?;
+    assert_eq!(first.node().as_str(), ready.as_str());
+    check_reads(&faults, &[ready], 1)?;
+    assert!(runtime.tick_due(1)?.is_empty());
+    check_reads(&faults, &[], 0)?;
+    runtime.execute(first)?;
+    let next = runtime
+        .tick_due(1)?
+        .pop()
+        .ok_or("newly ready task absent")?;
+    assert_eq!(next.node().as_str(), waiting.as_str());
+    runtime.execute(next)?;
+    assert_eq!(executor.entry_count(), 2);
+    Ok(())
+}
+
+#[test]
+fn a_single_free_slot_rotates_between_workflows_at_the_same_time() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let ((runtime, executor, control, store), _) = fixture(
+        root.path(),
+        Arc::new(InvocationAllowance(Some(8))),
+        Arc::new(ManualClock::new(1_000)),
+        1,
+    )?;
+    let mut create = request()?;
+    create.inputs.insert(
+        "manifest".into(),
+        TaskInputValue::Text {
+            text: "ready".into(),
+        },
+    );
+    let mut second = create.tasks.first().ok_or("task absent")?.clone();
+    second.alias = TaskId::new("second")?;
+    create.tasks.push(second);
+    for key in ["a", "b", "c"] {
+        control.create(&context()?, key, create.clone())?;
+    }
+    let mut seen = Vec::new();
+    for _ in 0..6 {
+        let starts = runtime.tick_due(200)?;
+        let [start] = starts.as_slice() else {
+            return Err("expected one due dispatch".into());
+        };
+        seen.push(start.run().clone());
+        assert_eq!(store.active_workflow_starts()?, 1);
+        runtime.execute(start.clone())?;
+    }
+    assert_eq!(seen.iter().take(3).collect::<BTreeSet<_>>().len(), 3);
+    assert_eq!(seen.get(..3), seen.get(3..));
+    assert_eq!(executor.entry_count(), 6);
+    assert_eq!(store.active_workflow_starts()?, 0);
+    assert_eq!(
+        store.next_workflow_wake(WorkflowWakeReason::Schedule)?,
+        None
+    );
     Ok(())
 }
 
@@ -266,6 +460,10 @@ fn non_growing_rebinding_blocks_a_required_slot_and_replay_cannot_block_it_again
     )?;
     let ready = store.workflow(id)?.ok_or("snapshot absent")?;
     let usage = store.workflow_storage_usage()?;
+    assert_eq!(
+        store.next_workflow_wake(WorkflowWakeReason::Schedule)?,
+        Some(ready.updated_at)
+    );
     assert_eq!(control.edit(&actor, "withdraw", id, withdraw)?, receipt);
     assert!(matches!(
         control.edit(
@@ -281,7 +479,10 @@ fn non_growing_rebinding_blocks_a_required_slot_and_replay_cannot_block_it_again
     assert_eq!(store.workflow_storage_usage()?, usage);
     assert_eq!(store.workflow(id)?.as_ref(), Some(&ready));
     check_reads(&faults, &[], 0)?;
-    let next = runtime.tick(1)?.pop().ok_or("required task did not wake")?;
+    let next = runtime
+        .tick_due(1)?
+        .pop()
+        .ok_or("required task did not wake")?;
     assert_eq!(next.node().as_str(), required.id.as_str());
     check_reads(&faults, &[&required.id], 1)?;
 
@@ -551,7 +752,11 @@ fn an_old_wait_cannot_hide_a_revised_ready_task_with_the_same_reservations() -> 
         },
     )?;
     let ready = store.workflow(&id)?.ok_or("snapshot absent")?;
-    assert_eq!(ready.activity, blocked.activity);
+    let mut expected = blocked.activity.clone();
+    let times = expected.wakes.as_mut().ok_or("missing wake projection")?;
+    assert_eq!(times.schedule, None);
+    times.schedule = Some(ready.updated_at);
+    assert_eq!(ready.activity, expected);
     assert_eq!(ready.reserved_bytes, blocked.reserved_bytes);
     let mut stale = next_commit(&store, &id)?;
     stale.snapshot.work_index = blocked.work_index;

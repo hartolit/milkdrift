@@ -6,6 +6,7 @@
 
 mod historical;
 mod obligations;
+mod queue;
 
 use super::{
     ModelAdmission, ProofScope, TASK_OUTPUT_BYTES, TaskId, TaskInputValue, TaskRecord, TaskState,
@@ -15,7 +16,7 @@ use super::{
 use crate::RuntimeError;
 use milkdrift_blueprint::MAX_LIVE_WORKFLOW_TASKS;
 use milkdrift_capability::InvocationId;
-use milkdrift_persistence::PersistenceError;
+use milkdrift_persistence::{PersistenceError, WorkflowActivity};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,6 +32,7 @@ pub(super) use obligations::{outstanding_failures, prepare_edit, workflow_state}
 #[derive(Clone, Debug)]
 pub(super) struct Baseline {
     index: WorkIndex,
+    generation: u64,
     // Selected rows whose original lineage and settlement are still in the
     // index. An edit takes affected rows out before processing the batch.
     covered: BTreeSet<TaskId>,
@@ -45,7 +47,8 @@ impl Baseline {
 
     // A replacement may change readiness even for tasks outside this edit.
     pub(super) fn rebind_inputs(&mut self, inputs: &BTreeMap<String, TaskInputValue>) {
-        self.index.rebind_inputs(inputs);
+        self.index
+            .rebind_inputs(inputs, self.generation.saturating_add(1));
     }
 }
 
@@ -64,6 +67,12 @@ struct Work {
     #[serde(skip_serializing_if = "Option::is_none")]
     root: Option<TaskId>,
     stage: Stage,
+    // The generation that made this task eligible. Initial and converted
+    // queues share one oldest position, with ties broken by task identity.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ready_since: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    busy: Option<queue::Contention>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -142,6 +151,7 @@ impl WorkIndex {
         let (index, digest): (Self, String) =
             Deserialize::deserialize(value).map_err(|_| inconsistent())?;
         index.settled.check_counts()?;
+        index.check_queue(snapshot)?;
         if !(1..=snapshot.generation).contains(&decision)
             || digest != index_digest(&index, &snapshot.workflow, decision)?
             || index.task_count()? != snapshot.activity.task_count
@@ -180,55 +190,6 @@ impl WorkIndex {
             })
     }
 
-    fn rebind_inputs(&mut self, inputs: &BTreeMap<String, TaskInputValue>) {
-        for work in self.live.values_mut() {
-            if let Stage::Queued { readiness, .. } = &mut work.stage {
-                readiness.rebind(inputs);
-            }
-        }
-    }
-
-    pub(super) fn candidates(&self, round: usize, maximum: usize) -> Vec<TaskId> {
-        let mut ready = Vec::new();
-        let mut explain = Vec::new();
-        for (id, work) in &self.live {
-            match &work.stage {
-                Stage::Frozen {
-                    state,
-                    stop_requested,
-                    ..
-                } => {
-                    if *state == TaskState::Queued && !stop_requested {
-                        ready.push(id);
-                    }
-                }
-                Stage::Queued {
-                    readiness,
-                    reason_digest,
-                    ..
-                } => match readiness.reason() {
-                    None => ready.push(id),
-                    Some(reason) => {
-                        if reason_digest.as_ref() != Some(&reason_hash(&reason)) {
-                            explain.push(id);
-                        }
-                    }
-                },
-            }
-        }
-        for ids in [&mut ready, &mut explain] {
-            if let Some(offset) = round.checked_rem(ids.len()) {
-                ids.rotate_left(offset);
-            }
-        }
-        ready
-            .into_iter()
-            .chain(explain)
-            .take(maximum)
-            .cloned()
-            .collect()
-    }
-
     pub(super) fn attach(
         self,
         record: &mut WorkflowRecord,
@@ -261,13 +222,17 @@ impl WorkIndex {
         }
         record.tasks.baseline = Some(Box::new(Baseline {
             index: self,
+            generation: snapshot.generation,
             covered: record.tasks.keys().cloned().collect(),
             omitted,
             reserved,
         }));
         // Of the live tasks, only unfrozen queued work may be absent. All
         // open invocation proofs must follow directly from the selected rows.
-        let checked = project(record, ProofScope::Open)?;
+        let mut checked = project(record, ProofScope::Open)?;
+        if snapshot.activity.wakes.is_none() {
+            checked.activity.wakes = None;
+        }
         if checked.work_index != snapshot.work_index
             || checked.activity != snapshot.activity
             || checked.reserved_bytes != snapshot.reserved_bytes
@@ -377,6 +342,48 @@ pub(super) fn derive(record: &WorkflowRecord) -> Result<Value, RuntimeError> {
     encode(&build(record)?, &record.id, record.decision_generation)
 }
 
+pub(super) fn reconstruct(
+    record: &WorkflowRecord,
+    snapshot: &WorkflowSnapshot,
+) -> Result<Value, RuntimeError> {
+    let index = reconstructed(record, snapshot)?;
+    encode(&index, &record.id, record.decision_generation)
+}
+
+// Task rows prove current predicates. Only the index records when a
+// predicate became true or an executor last refused capacity.
+fn reconstructed(
+    record: &WorkflowRecord,
+    snapshot: &WorkflowSnapshot,
+) -> Result<WorkIndex, RuntimeError> {
+    let mut index = build(record)?;
+    if snapshot.work_index.is_some()
+        && snapshot.activity.wakes.is_some()
+        && record.schema_version == super::duration::SCHEMA_VERSION
+    {
+        let prior = WorkIndex::at_decision(snapshot, record.decision_generation)?;
+        for (id, work) in &mut index.live {
+            if let Some(saved) = prior.live.get(id) {
+                work.ready_since = saved.ready_since;
+                work.busy = saved.busy;
+            }
+        }
+        index.check_queue(snapshot)?;
+    }
+    Ok(index)
+}
+
+pub(super) fn checked_activity(
+    record: &WorkflowRecord,
+    snapshot: &WorkflowSnapshot,
+) -> Result<WorkflowActivity, RuntimeError> {
+    let mut result = activity(record)?;
+    if snapshot.activity.wakes.is_some() {
+        result.wakes = Some(reconstructed(record, snapshot)?.wakes(record, result.active_starts)?);
+    }
+    Ok(result)
+}
+
 fn build(record: &WorkflowRecord) -> Result<WorkIndex, RuntimeError> {
     let baseline = record.tasks.baseline.as_deref();
     let mut live = BTreeMap::new();
@@ -388,6 +395,7 @@ fn build(record: &WorkflowRecord) -> Result<WorkIndex, RuntimeError> {
                     return Err(inconsistent());
                 };
                 readiness.observe(&record.tasks);
+                retained.inherit_position(Some(work), record.generation);
                 live.insert(id.clone(), retained);
             }
         }
@@ -402,13 +410,16 @@ fn build(record: &WorkflowRecord) -> Result<WorkIndex, RuntimeError> {
         } else {
             None
         };
-        live.insert(
-            id.clone(),
-            Work {
-                root,
-                stage: stage(record, task, prior)?,
-            },
-        );
+        let mut work = Work {
+            root,
+            stage: stage(record, task, prior)?,
+            ready_since: None,
+            busy: None,
+        };
+        if baseline.is_some() {
+            work.inherit_position(prior, record.generation);
+        }
+        live.insert(id.clone(), work);
     }
     let index = WorkIndex {
         live,
@@ -426,13 +437,20 @@ fn build(record: &WorkflowRecord) -> Result<WorkIndex, RuntimeError> {
 
 pub(super) fn rebind(
     snapshot: &mut WorkflowSnapshot,
-    inputs: &BTreeMap<String, TaskInputValue>,
+    record: &WorkflowRecord,
     previous_decision: u64,
-    next_decision: u64,
 ) -> Result<(), RuntimeError> {
     let mut index = WorkIndex::at_decision(snapshot, previous_decision)?;
-    index.rebind_inputs(inputs);
-    snapshot.work_index = Some(encode(&index, &snapshot.workflow, next_decision)?);
+    index.rebind_inputs(&record.inputs, record.generation);
+    if let Some(wakes) = &mut snapshot.activity.wakes {
+        // No clock changed. The previous projection still owns the deadline.
+        wakes.schedule = index.schedule(record, snapshot.activity.active_starts);
+    }
+    snapshot.work_index = Some(encode(
+        &index,
+        &snapshot.workflow,
+        record.decision_generation,
+    )?);
     Ok(())
 }
 
@@ -460,6 +478,7 @@ pub(super) fn project(
         activity.task_count = index.task_count()?;
         activity.schedule |= prior.omitted != 0 && !record.held();
     }
+    activity.wakes = Some(index.wakes(record, activity.active_starts)?);
     Ok(WorkflowSnapshot {
         work_index: Some(encode(&index, &record.id, record.decision_generation)?),
         input_heads: BTreeMap::new(),
@@ -499,6 +518,8 @@ fn live_limit_includes_unselected_work_but_excludes_settled_rows()
             TaskId::new("unresolved")?,
             Work {
                 root: None,
+                ready_since: None,
+                busy: None,
                 stage: Stage::Frozen {
                     invocation: InvocationId::new("invocation")?,
                     state: TaskState::Uncertain,
@@ -529,6 +550,8 @@ fn publication_and_settlement_share_the_source_slot_until_a_decision_closes_it()
 
     let queued = Work {
         root: None,
+        ready_since: None,
+        busy: None,
         stage: Stage::Queued {
             version: 1,
             required: true,
@@ -545,6 +568,8 @@ fn publication_and_settlement_share_the_source_slot_until_a_decision_closes_it()
                 source.clone(),
                 Work {
                     root: None,
+                    ready_since: None,
+                    busy: None,
                     stage: Stage::Frozen {
                         invocation: InvocationId::new("planner-invocation")?,
                         state: TaskState::Uncertain,

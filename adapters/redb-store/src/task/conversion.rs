@@ -64,6 +64,20 @@ pub(super) fn adopt_account(document: &mut Value, version: u64) -> Result<(), Pe
     Ok(())
 }
 
+// The accepted account can differ from today's policy after a reduction or
+// a renewal. The decision chain binds it to the original approved changes.
+pub(super) fn check_account(document: &Value) -> Result<(), PersistenceError> {
+    let invalid = || error::corruption("missing or invalid accepted workflow account");
+    if document.get("schema_version").and_then(Value::as_u64) != Some(ACCOUNT_DOCUMENT) {
+        return Err(invalid());
+    }
+    let limits = WorkflowLimits::deserialize(document.get("limits").ok_or_else(invalid)?)
+        .map_err(|_| invalid())?;
+    let account = WorkflowAccount::deserialize(document.get("account").ok_or_else(invalid)?)
+        .map_err(|_| invalid())?;
+    account.check(&limits).map_err(|_| invalid())
+}
+
 pub(super) fn check_initial_account(document: &Value) -> Result<(), PersistenceError> {
     if document.get("schema_version").and_then(Value::as_u64) != Some(ACCOUNT_DOCUMENT)
         || document.get("account") != Some(&initial_account(document)?)
@@ -266,6 +280,7 @@ pub(crate) fn finish(
     index_workflows(db, config, &mut totals, workflows, &source, index)?;
     let write = db.begin_write().map_err(error::redb)?;
     // Empty stores also need the destination tables.
+    drop(write.open_table(schema::TASK_WAKES).map_err(error::redb)?);
     drop(
         write
             .open_table(schema::TASK_REFERENCES)
@@ -412,7 +427,12 @@ fn index_workflows(
         let prior: WorkflowSnapshot = json::decode(original.value(), "task workflow")?;
         // Through physical 33 all admissions shared a single lifetime
         // limit. Reject an oversized source before expanding any proofs.
-        if prior.activity.task_count > 4096 {
+        if prior.activity.wakes.is_some() {
+            return Err(error::corruption(
+                "unexpected scheduling hints in historical workflow",
+            ));
+        }
+        if version < 34 && prior.activity.task_count > 4096 {
             return Err(error::corruption("historical task count exceeds 4096"));
         }
         let mut snapshot = if version >= 32 {
@@ -441,7 +461,7 @@ fn index_workflows(
         let projected = snapshot.work_index.take();
         snapshot.work_index = index(&reader, snapshot.clone())?;
         super::require_work_index(&snapshot)?;
-        if (!historical || version == 33) && projected.is_some() && projected != snapshot.work_index
+        if (!historical || version >= 33) && projected.is_some() && projected != snapshot.work_index
         {
             return Err(error::corruption(
                 "projected work index differs from staged rows",
@@ -488,6 +508,7 @@ fn index_workflows(
                 super::settlements::backfill(&write, &reader.0, &snapshot)?,
             )?;
         }
+        super::wakes::backfill(&write, &snapshot, totals)?;
         super::require_capacity(&write, totals, config.workflow_limits)?;
         write
             .open_table(TASK_WORKFLOWS)
@@ -608,6 +629,7 @@ fn digest_tables(
         TASK_INPUTS,
         schema::TASK_FACTS,
         schema::TASK_SETTLEMENTS,
+        schema::TASK_WAKES,
         schema::TASK_ADMISSIONS,
         schema::TASK_DECISIONS,
         schema::TASK_REFERENCES,

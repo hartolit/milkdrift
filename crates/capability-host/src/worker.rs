@@ -4,7 +4,7 @@ use std::{
     collections::BTreeSet,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard, OnceLock,
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{Receiver, SyncSender, TrySendError, sync_channel},
     },
@@ -134,9 +134,9 @@ pub enum EffectWorkerError {
 
 /// Runs claimed runtime effects on fixed threads, with a separate cancellation queue and thread.
 ///
-/// The embedding owner calls [`Self::poll`] to admit work and [`Self::shutdown`] before releasing
-/// persistence. Keeping cancellation separate lets stop requests proceed while all execution
-/// threads are occupied. Queue space limits claims, not the amount of durable pending work.
+/// The daemon polls each queue when its durable work is due. Cancellation can
+/// proceed while all execution threads are occupied. Queue space limits each
+/// claim. Call [`Self::shutdown`] before releasing persistence.
 pub struct EffectWorkerHost {
     runtime: Arc<WorkerRuntime>,
     capability_host: CapabilityHost,
@@ -156,7 +156,7 @@ impl WorkerRuntime {
     fn claim_execution_effects(&self, page: PageSize) -> Result<Vec<EffectAction>, RuntimeError> {
         Ok(self
             .runtime
-            .tick(
+            .tick_due(
                 u16::try_from(page.get().min(200))
                     .map_err(|error| RuntimeError::Scheduling(error.to_string()))?,
             )?
@@ -288,95 +288,139 @@ impl EffectWorkerHost {
         })
     }
 
-    /// Claims only enough actions to fit the exact currently available queue space.
+    /// Ask the owner to check due work when a worker frees a queue slot.
+    /// Install this before polling. The callback runs on worker threads and
+    /// must return without blocking or entering the runtime.
+    ///
+    /// # Errors
+    /// Returns [`EffectWorkerError::InvalidConfig`] if a callback was already installed.
+    pub fn set_wake(&self, wake: Arc<dyn Fn() + Send + Sync>) -> Result<(), EffectWorkerError> {
+        self.shared
+            .wake
+            .set(wake)
+            .map_err(|_| EffectWorkerError::InvalidConfig)
+    }
+
+    /// Claims a bounded page for each queue. An owner with separate deadlines
+    /// can poll each queue independently.
     ///
     /// # Errors
     /// Rejects closed admission and unavailable synchronization, and returns runtime-claim,
     /// disconnected-queue, or capacity-accounting failures. Claimed durable work remains
     /// subject to recovery when it cannot be queued.
     pub fn poll(&self) -> Result<EffectPollReport, EffectWorkerError> {
-        let _poll = self
+        let executions = self
+            .poll_executions()?
+            .map_or(0, |report| report.executions);
+        let mut report = self.poll_cancellations()?.unwrap_or_default();
+        report.executions = executions;
+        Ok(report)
+    }
+
+    fn lock_poll(&self) -> Result<MutexGuard<'_, ()>, EffectWorkerError> {
+        let guard = self
             .poll_gate
             .lock()
             .map_err(|_error| EffectWorkerError::StateUnavailable)?;
         if !self.shared.admission.load(Ordering::SeqCst) {
             return Err(EffectWorkerError::AdmissionClosed);
         }
+        Ok(guard)
+    }
+
+    /// Claims due starts up to the available execution queue space.
+    /// A full queue returns `None` without attempting to claim work.
+    ///
+    /// # Errors
+    /// Returns admission, runtime, synchronization and queue failures as in [`Self::poll`].
+    pub fn poll_executions(&self) -> Result<Option<EffectPollReport>, EffectWorkerError> {
+        let _poll = self.lock_poll()?;
         let mut report = EffectPollReport::default();
         let execution_free = usize::from(self.config.execution_queue)
             .saturating_sub(self.shared.queued_executions.load(Ordering::SeqCst));
         let execution_claim = execution_free.min(usize::from(self.config.maximum_claim_page));
-        if execution_claim != 0 {
-            let actions = self
-                .runtime
-                .claim_execution_effects(page_size(execution_claim)?)
-                .map_err(|error| EffectWorkerError::Runtime(bounded(&error.to_string())))?;
-            let sender = self
-                .execution_sender
-                .lock()
-                .map_err(|_error| EffectWorkerError::StateUnavailable)?;
-            let sender = sender.as_ref().ok_or(EffectWorkerError::AdmissionClosed)?;
-            for action in actions {
-                self.shared.queued_executions.fetch_add(1, Ordering::SeqCst);
-                if let Err(error) = sender.try_send(action) {
-                    self.shared.queued_executions.fetch_sub(1, Ordering::SeqCst);
-                    return Err(match error {
-                        TrySendError::Full(_action) => EffectWorkerError::Runtime(
-                            "execution queue contradicted its bounded capacity accounting"
-                                .to_owned(),
-                        ),
-                        TrySendError::Disconnected(_action) => EffectWorkerError::QueueDisconnected,
-                    });
-                }
-                report.executions = report.executions.saturating_add(1);
+        if execution_claim == 0 {
+            return Ok(None);
+        }
+        let actions = self
+            .runtime
+            .claim_execution_effects(page_size(execution_claim)?)
+            .map_err(|error| EffectWorkerError::Runtime(bounded(&error.to_string())))?;
+        let sender = self
+            .execution_sender
+            .lock()
+            .map_err(|_error| EffectWorkerError::StateUnavailable)?;
+        let sender = sender.as_ref().ok_or(EffectWorkerError::AdmissionClosed)?;
+        for action in actions {
+            self.shared.queued_executions.fetch_add(1, Ordering::SeqCst);
+            if let Err(error) = sender.try_send(action) {
+                self.shared.queued_executions.fetch_sub(1, Ordering::SeqCst);
+                return Err(match error {
+                    TrySendError::Full(_action) => EffectWorkerError::Runtime(
+                        "execution queue contradicted its bounded capacity accounting".to_owned(),
+                    ),
+                    TrySendError::Disconnected(_action) => EffectWorkerError::QueueDisconnected,
+                });
             }
+            report.executions = report.executions.saturating_add(1);
         }
 
+        Ok(Some(report))
+    }
+
+    /// Claims requested stops independently of execution capacity.
+    /// A full queue returns `None` without attempting to claim work.
+    ///
+    /// # Errors
+    /// Returns admission, runtime, synchronization and queue failures as in [`Self::poll`].
+    pub fn poll_cancellations(&self) -> Result<Option<EffectPollReport>, EffectWorkerError> {
+        let _poll = self.lock_poll()?;
+        let mut report = EffectPollReport::default();
         let cancellation_free = usize::from(self.config.cancellation_queue)
             .saturating_sub(self.shared.queued_cancellations.load(Ordering::SeqCst));
         let cancellation_claim = cancellation_free.min(usize::from(self.config.maximum_claim_page));
-        if cancellation_claim != 0 {
-            let actions = self
-                .runtime
-                .claim_cancellation_effects(page_size(cancellation_claim)?)
-                .map_err(|error| EffectWorkerError::Runtime(bounded(&error.to_string())))?;
-            let sender = self
-                .cancellation_sender
-                .lock()
-                .map_err(|_error| EffectWorkerError::StateUnavailable)?;
-            let sender = sender.as_ref().ok_or(EffectWorkerError::AdmissionClosed)?;
-            let mut pending = self
-                .shared
-                .pending_cancellations
-                .lock()
-                .map_err(|_error| EffectWorkerError::StateUnavailable)?;
-            for action in actions {
-                let invocation = cancellation_invocation(&action)?;
-                if !pending.insert(invocation) {
-                    report.duplicate_cancellations =
-                        report.duplicate_cancellations.saturating_add(1);
-                    continue;
-                }
+        if cancellation_claim == 0 {
+            return Ok(None);
+        }
+        let actions = self
+            .runtime
+            .claim_cancellation_effects(page_size(cancellation_claim)?)
+            .map_err(|error| EffectWorkerError::Runtime(bounded(&error.to_string())))?;
+        let sender = self
+            .cancellation_sender
+            .lock()
+            .map_err(|_error| EffectWorkerError::StateUnavailable)?;
+        let sender = sender.as_ref().ok_or(EffectWorkerError::AdmissionClosed)?;
+        let mut pending = self
+            .shared
+            .pending_cancellations
+            .lock()
+            .map_err(|_error| EffectWorkerError::StateUnavailable)?;
+        for action in actions {
+            let invocation = cancellation_invocation(&action)?;
+            if !pending.insert(invocation) {
+                report.duplicate_cancellations = report.duplicate_cancellations.saturating_add(1);
+                continue;
+            }
+            self.shared
+                .queued_cancellations
+                .fetch_add(1, Ordering::SeqCst);
+            if let Err(error) = sender.try_send(action) {
                 self.shared
                     .queued_cancellations
-                    .fetch_add(1, Ordering::SeqCst);
-                if let Err(error) = sender.try_send(action) {
-                    self.shared
-                        .queued_cancellations
-                        .fetch_sub(1, Ordering::SeqCst);
-                    pending.remove(&cancellation_invocation_from_error(&error));
-                    return Err(match error {
-                        TrySendError::Full(_action) => EffectWorkerError::Runtime(
-                            "cancellation queue contradicted its bounded capacity accounting"
-                                .to_owned(),
-                        ),
-                        TrySendError::Disconnected(_action) => EffectWorkerError::QueueDisconnected,
-                    });
-                }
-                report.cancellations = report.cancellations.saturating_add(1);
+                    .fetch_sub(1, Ordering::SeqCst);
+                pending.remove(&cancellation_invocation_from_error(&error));
+                return Err(match error {
+                    TrySendError::Full(_action) => EffectWorkerError::Runtime(
+                        "cancellation queue contradicted its bounded capacity accounting"
+                            .to_owned(),
+                    ),
+                    TrySendError::Disconnected(_action) => EffectWorkerError::QueueDisconnected,
+                });
             }
+            report.cancellations = report.cancellations.saturating_add(1);
         }
-        Ok(report)
+        Ok(Some(report))
     }
 
     /// Returns one bounded lock-free/small-lock health snapshot.
@@ -503,6 +547,7 @@ struct WorkerCounters {
 
 struct WorkerShared {
     admission: AtomicBool,
+    wake: OnceLock<Arc<dyn Fn() + Send + Sync>>,
     retain_queued: AtomicBool,
     queued_executions: AtomicUsize,
     active_executions: AtomicUsize,
@@ -516,6 +561,7 @@ impl Default for WorkerShared {
     fn default() -> Self {
         Self {
             admission: AtomicBool::new(true),
+            wake: OnceLock::new(),
             retain_queued: AtomicBool::new(false),
             queued_executions: AtomicUsize::new(0),
             active_executions: AtomicUsize::new(0),
@@ -523,6 +569,17 @@ impl Default for WorkerShared {
             active_cancellations: AtomicUsize::new(0),
             pending_cancellations: Mutex::new(BTreeSet::new()),
             counters: Mutex::new(WorkerCounters::default()),
+        }
+    }
+}
+
+impl WorkerShared {
+    fn dequeued(&self, queued: &AtomicUsize) {
+        queued.fetch_sub(1, Ordering::SeqCst);
+        if self.admission.load(Ordering::SeqCst)
+            && let Some(wake) = self.wake.get()
+        {
+            wake();
         }
     }
 }
@@ -540,7 +597,7 @@ fn execution_worker(
         let Ok(action) = action else {
             return;
         };
-        shared.queued_executions.fetch_sub(1, Ordering::SeqCst);
+        shared.dequeued(&shared.queued_executions);
         if shared.retain_queued.load(Ordering::SeqCst) {
             continue;
         }
@@ -563,7 +620,7 @@ fn cancellation_worker(
         let Ok(action) = action else {
             return;
         };
-        shared.queued_cancellations.fetch_sub(1, Ordering::SeqCst);
+        shared.dequeued(&shared.queued_cancellations);
         let invocation = cancellation_invocation(&action).ok();
         if shared.retain_queued.load(Ordering::SeqCst) {
             remove_pending_cancellation(&shared, invocation.as_ref());

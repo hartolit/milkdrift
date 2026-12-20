@@ -320,6 +320,7 @@ fn check_accounts(
     };
     let mut reserved = 0;
     let mut stops = 0;
+    let mut active_starts = 0;
     let mut tasks = 0;
     let mut proofs = 0;
     let mut outputs = 0;
@@ -332,7 +333,11 @@ fn check_accounts(
         let saved: WorkflowSnapshot = json::decode(value.value(), "task workflow")?;
         headers::check(&header, key.value(), Some(&saved))?;
         if source.is_none() {
-            conversion::check_initial_account(&saved.document)?;
+            history = add(history, super::wakes::check(read, &saved)?)?;
+            active_starts = add(active_starts, u64::from(saved.activity.active_starts))?;
+        }
+        if source.is_none_or(|format| format >= ConversionSource::WithRenewals) {
+            conversion::check_account(&saved.document)?;
         }
         if saved.workflow.as_str() != key.value()
             || saved.generation == 0
@@ -391,7 +396,8 @@ fn check_accounts(
             history = add(history, bytes.value().len() as u64)?;
         }
     }
-    if totals.input_count != input_count
+    if totals.active_starts != active_starts
+        || totals.input_count != input_count
         || totals.history_bytes != history
         || totals.reserved_bytes != reserved
         || totals.reserved_receipts != stops

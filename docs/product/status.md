@@ -11,8 +11,11 @@ captured text files, revise queued definitions and adopt corrections for future 
 dependencies and named inputs determine readiness. Starts freeze instructions, selected inputs,
 capability generation and authority; later edits preserve those facts. Failed work remains failed,
 and a stop request remains distinct from proof that execution stopped.
-Stop discovery checks open starts with indexed requests. A pending stop at the front
-of a workflow no longer prevents a one-slot poll from reaching later requests.
+The daemon waits for changes and deadlines. A slow safety check looks up
+the first pending work of each kind. It can deliver stops and account for
+elapsed execution time even when every execution slot is occupied. A busy
+resource can be retried on release or after one second. After five minutes
+of contention the workflow asks for help before retrying.
 
 Each accepted supplied input now has its own stored value. If an edit replaces the same
 name twice, future starts see the last value. Both bindings remain in history and count
@@ -141,17 +144,17 @@ The store is a development cutover. Earlier graph, revision, proposal, controlle
 prompt-sequence, workflow-publication and evaluated-learning product paths are retired, with no
 migration or compatibility reader in the current executable. Only offline inspection reads task documents 3–6.
 A version 3 question without an identified owner becomes an explicit pause. The current daemon opens
-fresh development stores only. Offline staging preserves the source and guards its copy.
+physical 35 stores created fresh or activated after offline checks. Offline staging preserves the source and guards its copy.
 Both inline and addressed offline projections hold existing and late proposals from
 legacy planners for individual review. Newly created planners still use the checked proposal path.
 The offline check keeps the input values visible in physical 19, 20 and 25. Older
-replacements are unavailable there. Physical 26 through 33 retain their binding
+replacements are unavailable there. Physical 26 through 34 retain their binding
 history and review flags. The check compares an existing work index with
 the copied tasks and builds one for earlier sources. It preserves executor
 release acknowledgments from physical 29 and decision history from physical 30. Conversion records the controls
 and model decisions still visible at cutover. The store indexes
 dependencies, captured artifacts, supplied uploads, leases and settlement times.
-Conversion preserves these links from physical 31 through 33. Settled producers retain their
+Conversion preserves these links from physical 31 through 34. Settled producers retain their
 entry proofs outside the workflow's open list. These indexes do not expire any data. Subsequent changes to pauses,
 waits, limits, finish requests and model decisions have a separate history.
 The offline check reopens its copy and compares dependencies, frozen execution decisions,

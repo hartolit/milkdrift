@@ -10,6 +10,7 @@ use super::{
 };
 use crate::RuntimeError;
 use milkdrift_blueprint::TaskChange;
+use milkdrift_persistence::TimestampMillis;
 use std::collections::BTreeSet;
 
 enum Selection<'a> {
@@ -17,7 +18,10 @@ enum Selection<'a> {
     Control(Option<&'a TaskId>),
     Addition(Option<&'a TaskId>, &'a BTreeSet<&'a TaskId>),
     Edit(Option<&'a TaskId>, &'a [TaskChange]),
-    Schedule { round: usize, maximum: usize },
+    Schedule {
+        through: TimestampMillis,
+        maximum: usize,
+    },
 }
 
 #[derive(Default)]
@@ -76,10 +80,10 @@ impl TaskRuntime {
     pub(super) fn scheduled_workflow(
         &self,
         id: &WorkflowId,
-        round: usize,
+        through: TimestampMillis,
         maximum: usize,
     ) -> Result<(WorkflowRecord, Vec<TaskId>), RuntimeError> {
-        self.transition(id, Selection::Schedule { round, maximum })
+        self.transition(id, Selection::Schedule { through, maximum })
             .map(|selection| (selection.record, selection.candidates))
     }
 
@@ -113,12 +117,12 @@ impl TaskRuntime {
                     }
                     Vec::new()
                 }
-                Selection::Schedule { round, maximum }
+                Selection::Schedule { through, maximum }
                     if maximum != 0
                         && !record.held()
                         && snapshot.activity.active_starts < record.concurrency() =>
                 {
-                    index.candidates(round, maximum)
+                    index.candidates(through, maximum)
                 }
                 Selection::Schedule { .. } => Vec::new(),
             };

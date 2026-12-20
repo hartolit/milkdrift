@@ -162,12 +162,18 @@ result joins the lifecycle thread; timeout reports no completion and keeps the h
 thread. Both roles retain storage while owned workers can still report. The daemon applies its
 single shutdown deadline rather than granting each phase a fresh timeout.
 
-`EffectWorkerHost::start` creates fixed execution threads plus one cancellation thread. The owner
-calls `poll` to claim only as much work as its bounded queues can accept. The separate cancellation
-queue lets a stop request run while execution workers are occupied.
-Keep polling even after an empty cancellation page. Runtime can have more tasks to
-check. The host skips invocations already in its cancellation queue or worker, and
-the next poll can reach later requests.
+`EffectWorkerHost::start_tasks` recovers the open attempts before starting fixed
+execution threads and one cancellation thread. The daemon calls `set_wake` once
+before polling. A worker taking an item signals that its queue has space.
+The callback must return immediately because the owner can be waiting for
+the same runtime transition as a worker.
+
+The [daemon owner](../../apps/daemon/src/host/maintenance.rs) checks the next
+deadline and calls `poll_cancellations` and `poll_executions` independently.
+Either call returns `None` if its queue is full. A stop can still proceed when
+all execution slots are occupied. An empty cancellation page can mean the
+requested invocations are already waiting in the queue. Runtime keeps the
+outstanding requests discoverable and advances to later ones on the next turn.
 
 ```text
 runtime cancellation effect -> host locates invocation's owning generation

@@ -158,6 +158,10 @@ pub struct WorkflowSnapshot {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowActivity {
+    /// Scheduling hints at this generation. Older stores need one
+    /// conservative inspection before their first exact projection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wakes: Option<WorkflowWakeTimes>,
     /// Public state as encoded by the runtime.
     pub state: String,
     /// Immutable creation time in boundary milliseconds.
@@ -176,6 +180,56 @@ pub struct WorkflowActivity {
     pub cancel: bool,
     /// At least one response or repair needs an admission check.
     pub assess: bool,
+}
+
+/// Runtime-owned earliest useful times. A parked reason has no time.
+/// A selection always rechecks the task, direction, holds and authority.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowWakeTimes {
+    /// Earliest turn that can select or explain work.
+    pub schedule: Option<TimestampMillis>,
+    /// First entered-task or shared elapsed-time limit requiring observation.
+    pub deadline: Option<TimestampMillis>,
+}
+
+/// Independent sources of work. Each workflow has at most one pending
+/// wake of each kind regardless of the number of requests or reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkflowWakeReason {
+    /// Check readiness for new or deferred starts.
+    Schedule,
+    /// Account for execution time even when all workers are occupied.
+    Deadline,
+    /// Deliver an authorized stop.
+    Cancel,
+    /// Assess a settled planner response or proposed repair.
+    Assess,
+    /// Confirm executor cleanup for a terminal task.
+    Release,
+    /// Restore occupied slots, frozen attempts and pending releases at startup.
+    Recovery,
+}
+
+/// One versioned hint from the due index. It confers no execution authority.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkflowWake {
+    /// Target of the next guarded read.
+    pub workflow: WorkflowId,
+    /// Generation that supplied this hint.
+    pub generation: u64,
+    /// Work to inspect independently of other queues.
+    pub reason: WorkflowWakeReason,
+    /// Inclusive earliest time.
+    pub due: TimestampMillis,
+}
+
+/// A bounded slice ordered by time and stable workflow identity.
+pub struct WorkflowWakes {
+    /// At most 200 matching keys.
+    pub items: Vec<WorkflowWake>,
+    /// Exclusive last returned coordinate if further matching work exists.
+    pub next: Option<(TimestampMillis, WorkflowId)>,
 }
 
 /// Discovery and worker selection are independent of historical task contents.
@@ -442,6 +496,47 @@ pub enum WorkflowDeadline {
 /// Atomic task state/receipt port. Its implementation preserves exact requests, reserves
 /// settlement capacity, and refuses conflicting reuse before considering the supplied state.
 pub trait WorkflowStore: WorkflowReader {
+    /// Select up to `limit` keys due through the supplied clock reading.
+    /// Advancing a workflow can make a selected hint obsolete.
+    ///
+    /// # Errors
+    /// Refuses limits outside 1..=200 or an inconsistent index.
+    fn workflow_wakes(
+        &self,
+        reason: WorkflowWakeReason,
+        through: TimestampMillis,
+        after: Option<&(TimestampMillis, WorkflowId)>,
+        limit: u16,
+    ) -> Result<WorkflowWakes, PersistenceError>;
+
+    /// Returns the earliest saved time for one reason, including future work.
+    ///
+    /// # Errors
+    /// Returns storage errors or a disagreement with the current workflow.
+    fn next_workflow_wake(
+        &self,
+        reason: WorkflowWakeReason,
+    ) -> Result<Option<TimestampMillis>, PersistenceError>;
+
+    /// Delay this exact hint following a bounded attempt. An obsolete hint
+    /// cannot overwrite a newer decision. Only a conservative readiness
+    /// check that found no work can park its wake without a retry.
+    ///
+    /// # Errors
+    /// Refuses postponing a deadline or recovery, invalid delays and
+    /// inconsistent durable coordinates.
+    fn reschedule_workflow_wake(
+        &self,
+        wake: &WorkflowWake,
+        due: Option<TimestampMillis>,
+    ) -> Result<(), PersistenceError>;
+
+    /// Returns the total running and unresolved starts across this store.
+    ///
+    /// # Errors
+    /// Refuses missing or inconsistent accounting.
+    fn active_workflow_starts(&self) -> Result<u64, PersistenceError>;
+
     /// Read the immutable artifact workspace budget at this generation.
     /// Returns `None` until the first start or publication initializes
     /// the workspace. A change to admission limits cannot replace it.

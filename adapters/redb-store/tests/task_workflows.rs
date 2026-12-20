@@ -23,6 +23,8 @@ use proofs::{producer, settle};
 mod references;
 #[path = "task_workflows/settlements.rs"]
 mod settlements;
+#[path = "task_workflows/wakes.rs"]
+mod wakes;
 
 #[cfg(feature = "test-admin")]
 #[path = "support/fault.rs"]
@@ -430,7 +432,7 @@ fn old_schema_refusal_preserves_database_bytes_and_modification_time()
         Err(PersistenceError::UnsupportedVersion {
             document: "storage",
             found: 17,
-            supported: 34
+            supported: 35
         })
     ));
     assert_eq!(std::fs::read(&path)?, before);

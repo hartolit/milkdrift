@@ -10,7 +10,7 @@ use milkdrift_blueprint::{
 };
 use milkdrift_persistence::{
     ArtifactReadAuthority, ArtifactReadRequest, ArtifactStore, EvidenceId, PersistenceError,
-    StorageFailureClass, WorkflowStore,
+    StorageFailureClass, WorkflowStore, WorkflowWakeReason,
 };
 use milkdrift_runtime::{CommandAuthorityClaim, ModelAdmissionStatus, ModelResponseSource};
 
@@ -28,13 +28,21 @@ impl TaskControlService {
             .admission_cursor
             .lock()
             .map_err(|_| invalid("model admission cursor unavailable"))?;
-        let page = workflows.workflow_headers(cursor.as_deref(), 16)?;
-        for snapshot in page.items.iter().filter(|row| row.activity.assess) {
+        // Twelve sources per workflow let the owner yield to controls within
+        // one slice even when all sixteen workflows have a backlog.
+        let page = workflows.workflow_wakes(
+            WorkflowWakeReason::Assess,
+            self.clock.now()?,
+            cursor.as_ref(),
+            16,
+        )?;
+        for wake in &page.items {
+            *cursor = Some((wake.due, wake.workflow.clone()));
             let mut after = None;
-            for _ in 0..32 {
+            for _ in 0..12 {
                 let Some(record) = self
                     .runtime
-                    .next_model_response(&snapshot.workflow, after.as_ref())?
+                    .next_model_response(&wake.workflow, after.as_ref())?
                 else {
                     break;
                 };

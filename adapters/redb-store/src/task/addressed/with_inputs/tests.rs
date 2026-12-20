@@ -62,6 +62,14 @@ fn create(root: &Path) -> TestResult<WorkflowSnapshot> {
 }
 
 fn create_with_task(store: &RedbStore, entered: &Value) -> TestResult<WorkflowSnapshot> {
+    create_with_document(store, entered, &prior_document())
+}
+
+fn create_with_document(
+    store: &RedbStore,
+    entered: &Value,
+    document: &Value,
+) -> TestResult<WorkflowSnapshot> {
     let workflow = WorkflowId::new("waiting")?;
     let invocation = InvocationId::new("entered")?;
     for (generation, key, bindings) in [
@@ -92,7 +100,7 @@ fn create_with_task(store: &RedbStore, entered: &Value) -> TestResult<WorkflowSn
                 description: String::new(),
                 owner_actor: "actor".into(),
                 updated_at: TimestampMillis::new(generation),
-                document: prior_document(),
+                document: document.clone(),
                 input_heads: BTreeMap::new(),
                 activity: milkdrift_persistence::WorkflowActivity {
                     task_count: 1,
@@ -136,6 +144,8 @@ fn seed(root: &Path) -> TestResult {
     let saved = create(root)?;
     let db = Database::open(root.join(DATABASE_FILENAME))?;
     let write = db.begin_write()?;
+    let wakes = crate::task::wakes::check(&db.begin_read()?, &saved)?;
+    assert!(write.delete_table(crate::schema::TASK_WAKES)?);
     let reference_bytes = crate::task::references::check(&db.begin_read()?, &saved)?;
     let decision_bytes = crate::task::decisions::check(&db.begin_read()?, &saved)?;
     assert!(write.delete_table(crate::schema::TASK_REFERENCES)?);
@@ -184,6 +194,8 @@ fn seed(root: &Path) -> TestResult {
         )?,
         add(bytes.len() as u64, snapshot.task_bytes)?,
     )?;
+    totals.active_starts = 0;
+    totals.history_bytes = replace(totals.history_bytes, wakes, 0)?;
     totals.reserved_bytes = saved.reserved_bytes;
     totals.history_bytes = replace(totals.history_bytes, decision_bytes, 0)?;
     totals.history_bytes = headers::replace(&write, Some(&saved), &snapshot, totals.history_bytes)?;
@@ -251,6 +263,7 @@ fn preserved_history(
         .len() as u64;
     for table in [
         crate::schema::TASK_REFERENCES,
+        crate::schema::TASK_WAKES,
         crate::schema::TASK_DECISIONS,
     ] {
         for link in after.open_table(table)?.iter()? {
@@ -312,7 +325,7 @@ fn physical_27_indexes_only_the_workflow_and_preserves_every_original_fact() -> 
         RedbStore::open(root.path()),
         Err(PersistenceError::UnsupportedVersion {
             found: 27,
-            supported: 34,
+            supported: 35,
             ..
         })
     ));
@@ -354,7 +367,7 @@ fn physical_27_indexes_only_the_workflow_and_preserves_every_original_fact() -> 
                     .get(key)?
                     .ok_or("missing marker")?
                     .value(),
-                34
+                35
             );
         }
         let encoded = json::encode(&expected, "task workflow")?;

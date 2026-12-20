@@ -70,7 +70,8 @@ fn request_stop(
 }
 
 #[test]
-fn cancellation_reaches_a_later_workflow_after_an_empty_header_page() -> TestResult {
+fn cancellation_reaches_a_later_workflow_in_one_turn_despite_two_hundred_idle_neighbors()
+-> TestResult {
     let root = tempfile::tempdir()?;
     let (runtime, _, control) = runtime(
         root.path(),
@@ -96,7 +97,6 @@ fn cancellation_reaches_a_later_workflow_after_an_empty_header_page() -> TestRes
     }
 
     assert!(runtime.cancellation_actions(0).is_err());
-    assert!(runtime.cancellation_actions(200)?.is_empty());
     let actions = runtime.cancellation_actions(200)?;
     assert!(matches!(actions.as_slice(), [EffectAction::Cancel(stop)]
         if stop.run().as_str() == last.as_str() && stop.attempt() == start.attempt()));
@@ -587,7 +587,9 @@ fn task_rows_distinguish_missing_workflow_and_task_and_refuse_unknown_headers() 
             workflow, expected: Some(1), actual: None
         })) if workflow == absent
     ));
-    let id = control.create(&context()?, "header", request()?)?.workflow;
+    let id = control
+        .create(&context()?, "header", ready_request()?)?
+        .workflow;
     let empty = runtime
         .task_rows(&id, None, point)?
         .ok_or("workflow absent")?;
@@ -617,6 +619,9 @@ fn task_rows_distinguish_missing_workflow_and_task_and_refuse_unknown_headers() 
     let rows = runtime.task_rows(&id, None, page)?.ok_or("rows absent")?;
     assert_eq!(rows.tasks.len(), 1);
     assert!(runtime.task_window(&id, page).is_err());
+    // Only workflows with pending stops are considered by cancellation.
+    let start = runtime.tick_due(1)?.pop().ok_or("missing start")?;
+    request_stop(&runtime, &control, &start)?;
     for version in [Some(5), Some(6), Some(8), None] {
         let mut commit = next_commit(&store, &id)?;
         let metadata = commit

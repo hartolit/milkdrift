@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{CancellationDispatch, EffectAction, RuntimeError};
 use milkdrift_capability::{CancellationRequest, InvocationId};
+use milkdrift_persistence::{TimestampMillis, WorkflowWakeReason};
 use std::cell::Cell;
 
 const SCAN_LIMIT: u16 = 200;
@@ -14,7 +15,7 @@ const SCAN_LIMIT: u16 = 200;
 #[derive(Default)]
 pub(super) struct CancellationCursor {
     // Continue here once the partially scanned workflow, if any, is complete.
-    after_workflow: Option<String>,
+    after_workflow: Option<(TimestampMillis, WorkflowId)>,
     // First unexamined identity. A failed last lookup can leave the entire
     // workflow for the next poll, even when there was no previous task.
     resume: Option<(WorkflowId, TaskId)>,
@@ -61,7 +62,7 @@ fn cancellation_action(
 
 impl TaskRuntime {
     /// Selects up to `maximum` requests for the separate cancellation worker.
-    /// One poll checks up to 200 headers and reads at most 200 task rows,
+    /// One poll checks up to 200 stop keys and reads at most 200 task rows,
     /// including retries. Only open starts with an indexed stop need a row
     /// read to check whether the adapter has already acknowledged the request.
     /// Keep polling after an empty result. A stop can lie beyond this page.
@@ -96,18 +97,14 @@ impl TaskRuntime {
             }
         }
 
-        let page = self
-            .store
-            .workflow_headers(cursor.after_workflow.as_deref(), SCAN_LIMIT)?;
+        let page = self.store.workflow_wakes(
+            WorkflowWakeReason::Cancel,
+            self.clock.now()?,
+            cursor.after_workflow.as_ref(),
+            SCAN_LIMIT,
+        )?;
         let mut headers = page.items.into_iter().peekable();
         while let Some(header) = headers.next() {
-            // Only a supported header can rule out a stop. The guarded workflow
-            // reader refuses an unknown version before it can dispatch work.
-            if !header.activity.cancel
-                && header.document_version == Some(u64::from(super::duration::SCHEMA_VERSION))
-            {
-                continue;
-            }
             let next = self.scan_cancellations(
                 &header.workflow,
                 None,
@@ -117,7 +114,7 @@ impl TaskRuntime {
             )?;
             if next.is_some() || remaining == 0 || actions.len() == usize::from(maximum) {
                 cursor.after_workflow = (headers.peek().is_some() || page.next.is_some())
-                    .then(|| header.workflow.to_string());
+                    .then(|| (header.due, header.workflow.clone()));
                 cursor.resume = next.map(|id| (header.workflow, id));
                 return Ok(actions);
             }

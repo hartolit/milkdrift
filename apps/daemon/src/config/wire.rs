@@ -136,7 +136,8 @@ impl ActorGrantConfig {
 pub struct RuntimeHostConfig {
     /// Bounded synchronous owner queue.
     pub request_queue: u32,
-    /// Scheduler/effect notification maintenance maximum interval.
+    /// Interval between capability health, worker health and peer retention checks.
+    /// Workflow commits and execution deadlines wake the owner independently.
     pub maintenance_interval_ms: u64,
     /// Global active lease bound.
     pub global_concurrency: u32,

@@ -420,7 +420,7 @@ impl WorkflowRecord {
     }
 
     fn check_work_index(&self, snapshot: &WorkflowSnapshot) -> Result<(), RuntimeError> {
-        if snapshot.work_index.as_ref() != Some(&index::derive(self)?) {
+        if snapshot.work_index.as_ref() != Some(&index::reconstruct(self, snapshot)?) {
             return Err(RuntimeError::InvalidHistory(
                 "work index differs from the accepted task evidence".into(),
             ));
@@ -444,7 +444,7 @@ impl WorkflowRecord {
         scope: ProofScope,
     ) -> Result<(), RuntimeError> {
         let proofs = scope.project(self)?;
-        if activity(self)? != snapshot.activity
+        if index::checked_activity(self, snapshot)? != snapshot.activity
             || proofs.unentered_bytes != snapshot.unentered_output_bytes
             || proofs.open_outputs != snapshot.open_outputs
             || proofs.entered != snapshot.entered_invocations
@@ -468,17 +468,19 @@ pub struct TaskRuntime {
     gate: Mutex<()>,
     cursor: Mutex<SchedulingCursor>,
     cancellation_cursor: Mutex<cancellation::CancellationCursor>,
+    release_cursor: Mutex<Option<(TimestampMillis, WorkflowId)>>,
     maximum_active_tasks: u32,
-    active_tasks: Mutex<Option<u64>>,
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
     executing: Mutex<BTreeSet<milkdrift_capability::InvocationId>>,
     failed_executions: Mutex<VecDeque<FailedExecution>>,
+    resources_released: std::sync::atomic::AtomicBool,
     admission_closed: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Default)]
 struct SchedulingCursor {
-    after: Option<String>,
-    round: usize,
+    after: Option<(TimestampMillis, WorkflowId)>,
+    recovery_after: Option<(TimestampMillis, WorkflowId)>,
     pending: Vec<ExecutionDispatch>,
 }
 
@@ -506,10 +508,12 @@ impl TaskRuntime {
             gate: Mutex::new(()),
             cursor: Mutex::new(SchedulingCursor::default()),
             cancellation_cursor: Mutex::default(),
+            release_cursor: Mutex::default(),
             maximum_active_tasks: 32,
-            active_tasks: Mutex::new(None),
+            wake: None,
             executing: Mutex::new(BTreeSet::new()),
             failed_executions: Mutex::new(VecDeque::new()),
+            resources_released: std::sync::atomic::AtomicBool::new(false),
             admission_closed: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -529,32 +533,51 @@ impl TaskRuntime {
         Ok(self)
     }
 
+    /// Notify the owner after a committed transition or a worker handoff.
+    /// The callback must be nonblocking. Durable keys survive dropped notifications.
+    #[must_use]
+    pub fn with_wake(mut self, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+        self.wake = Some(wake);
+        self
+    }
+
+    fn notify_wake(&self) {
+        if let Some(wake) = &self.wake {
+            wake();
+        }
+    }
+
+    /// Whether settlement has freed resources since the last scheduling turn.
+    #[must_use]
+    pub fn has_released_resources(&self) -> bool {
+        self.resources_released
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
     fn active_task_count(&self) -> Result<u64, RuntimeError> {
-        let mut active = self
-            .active_tasks
+        Ok(self.store.active_workflow_starts()?)
+    }
+
+    /// Whether a new dispatch could fit under the global concurrency bound.
+    /// Selection rechecks this observation under the transition gate.
+    ///
+    /// # Errors
+    /// Returns storage errors while checking occupied slots.
+    pub fn execution_slots_available(&self) -> Result<bool, RuntimeError> {
+        Ok(self.active_task_count()? < u64::from(self.maximum_active_tasks))
+    }
+
+    /// Whether a prior turn froze starts before another attempted selection failed.
+    ///
+    /// # Errors
+    /// Refuses a poisoned scheduling cursor.
+    pub fn has_pending_dispatches(&self) -> Result<bool, RuntimeError> {
+        Ok(!self
+            .cursor
             .lock()
-            .map_err(|_| RuntimeError::Scheduling("task occupancy lock unavailable".into()))?;
-        if let Some(count) = *active {
-            return Ok(count);
-        }
-        let mut count = 0_u64;
-        let mut cursor = None;
-        loop {
-            let page = self.store.workflow_headers(cursor.as_deref(), 200)?;
-            for snapshot in page.items {
-                count = count
-                    .checked_add(u64::from(snapshot.activity.active_starts))
-                    .ok_or_else(|| {
-                        RuntimeError::Scheduling("global task occupancy overflow".into())
-                    })?;
-            }
-            cursor = page.next;
-            if cursor.is_none() {
-                break;
-            }
-        }
-        *active = Some(count);
-        Ok(count)
+            .map_err(|_| RuntimeError::Scheduling("task cursor unavailable".into()))?
+            .pending
+            .is_empty())
     }
 
     /// Closes new admission and scheduling while accepted reports and stop requests remain writable.
@@ -599,41 +622,9 @@ impl TaskRuntime {
     }
 
     fn commit(&self, change: WorkflowCommit) -> Result<WorkflowCommitOutcome, RuntimeError> {
-        // This count caches dispatched/unresolved starts, rebuilt from the same store on reopen.
-        // Keeping it under the transition gate avoids rescanning every workflow on each worker poll.
-        let mut active = self
-            .active_tasks
-            .lock()
-            .map_err(|_| RuntimeError::Scheduling("task occupancy lock unavailable".into()))?;
-        let next_active = (*active)
-            .map(|count| {
-                let prior = self
-                    .store
-                    .workflow_header(&change.snapshot.workflow)?
-                    .map_or(0, |header| u64::from(header.activity.active_starts));
-                count
-                    .checked_sub(prior)
-                    .and_then(|count| {
-                        count.checked_add(u64::from(change.snapshot.activity.active_starts))
-                    })
-                    .ok_or_else(|| {
-                        RuntimeError::Scheduling(
-                            "global task occupancy contradicts durable starts".into(),
-                        )
-                    })
-            })
-            .transpose()?;
-        let outcome = match self.store.commit_workflow(change) {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                // The durable commit may have succeeded before its reply failed. Rebuild from
-                // the store rather than carrying a stale concurrency count into the next tick.
-                *active = None;
-                return Err(error.into());
-            }
-        };
+        let outcome = self.store.commit_workflow(change)?;
         if matches!(outcome, WorkflowCommitOutcome::Applied(_)) {
-            *active = next_active;
+            self.notify_wake();
         }
         Ok(outcome)
     }
@@ -709,6 +700,7 @@ fn activity(
         .any(|task| cancellation::pending_cancellation(task).is_some());
     let assess = record.needs_assessment();
     Ok(milkdrift_persistence::WorkflowActivity {
+        wakes: None,
         state: serde_json::to_value(record.state)?
             .as_str()
             .ok_or_else(|| RuntimeError::InvalidHistory("invalid public workflow state".into()))?

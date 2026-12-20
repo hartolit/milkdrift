@@ -123,7 +123,11 @@ impl Pending {
         Ok(())
     }
 
-    fn decode(
+    pub(super) fn len(&self) -> usize {
+        self.tasks.len()
+    }
+
+    pub(super) fn decode(
         bytes: &[u8],
         workflow: &WorkflowId,
         generation: u64,
@@ -302,6 +306,7 @@ pub(super) fn acknowledge(
         "task accounting",
     )?;
     let history = pending.persist(&write, totals.history_bytes)?;
+    super::wakes::released(&write, workflow, generation, pending.tasks.len())?;
     if history >= totals.history_bytes {
         return Err(invalid());
     }

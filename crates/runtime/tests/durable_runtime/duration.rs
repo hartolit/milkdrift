@@ -25,7 +25,7 @@ use milkdrift_capability::{
     OperationId, SideEffectClass, TerminalStatus,
 };
 use milkdrift_control::{ActorAuthorityContext, TaskControlService};
-use milkdrift_persistence::{StorageFailureClass, WorkflowStore};
+use milkdrift_persistence::{StorageFailureClass, WorkflowStore, WorkflowWakeReason};
 use milkdrift_redb_store::{RedbStore, RedbStoreConfig, StoreClock};
 use milkdrift_runtime::{
     BoundaryClock, DeterministicExecutor, ExecutionDispatch, ExecutorError, ManualClock,
@@ -634,6 +634,160 @@ fn concurrent_clocks_reach_exact_shared_boundary_before_continuing() -> TestResu
 }
 
 #[test]
+fn due_clocks_honor_an_earlier_shared_deadline_while_paused() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::open(root.path(), Arc::new(ManualClock::new(1_000)), 5_000)?;
+    let id = fixture.create(2)?;
+    let runtime = &fixture.runtime;
+    for bound in [0, 201] {
+        assert!(runtime.tick_due(bound).is_err());
+        assert!(runtime.process_deadlines(bound).is_err());
+    }
+    let mut starts = runtime.tick_due(2)?;
+    let deadline = || {
+        fixture
+            .store
+            .next_workflow_wake(WorkflowWakeReason::Deadline)
+    };
+    assert_eq!(deadline()?, None, "preparation has no execution clock");
+    let first = fixture.start(starts.pop().ok_or("missing first start")?)?;
+    let second = fixture.start(starts.pop().ok_or("missing second start")?)?;
+    assert_eq!(deadline()?.ok_or("deadline absent")?.get(), 6_000);
+    let record = fixture.record(&id)?;
+    let mut limits = record.limits;
+    limits.active_execution_ms = 6_999;
+    fixture.control.edit(
+        &context()?,
+        "pause-and-tighten",
+        &id,
+        TaskBatch {
+            expected_generation: record.generation,
+            changes: vec![
+                TaskChange::Wait {
+                    question: "Keep future work paused".into(),
+                },
+                TaskChange::SetLimits { limits },
+            ],
+        },
+    )?;
+    let paused = fixture.record(&id)?;
+    assert!(paused.pause.is_some());
+    assert_eq!(deadline()?.ok_or("shared deadline absent")?.get(), 4_500);
+    fixture.clock.advance(3_499)?;
+    runtime.process_deadlines(1)?;
+    assert!(runtime.tick_due(2)?.is_empty());
+    assert_eq!(fixture.record(&id)?, paused);
+    fixture.clock.advance(1)?;
+    runtime.process_deadlines(1)?;
+    let stopped = fixture.record(&id)?;
+    assert_eq!(stopped.pause, paused.pause);
+    assert_eq!(stopped.active_execution_ms, 7_000);
+    assert!(
+        stopped
+            .tasks
+            .values()
+            .all(|task| task.stop_requested && task.state == TaskState::Running)
+    );
+    assert_eq!(deadline()?, None);
+    assert_eq!(runtime.cancellation_actions(2)?.len(), 2);
+    runtime.process_deadlines(1)?;
+    assert_eq!(fixture.record(&id)?, stopped);
+    first.finish(TerminalStatus::Cancelled)?;
+    second.finish(TerminalStatus::Cancelled)?;
+    Ok(())
+}
+
+#[test]
+fn a_deferral_charging_the_last_millisecond_preserves_the_stop() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::open(root.path(), Arc::new(ManualClock::new(1_000)), 10_000)?;
+    let id = fixture.create(2)?;
+    let mut starts = fixture.runtime.tick_due(2)?;
+    let first = fixture.start(starts.pop().ok_or("missing first start")?)?;
+    let second = starts.pop().ok_or("missing second start")?;
+    fixture.control.edit(
+        &context()?,
+        "pause",
+        &id,
+        TaskBatch {
+            expected_generation: fixture.record(&id)?.generation,
+            changes: vec![TaskChange::Wait {
+                question: "Keep future work paused".into(),
+            }],
+        },
+    )?;
+    fixture.clock.advance(10_000)?;
+    fixture.runtime.execute(second)?;
+    let held = fixture.record(&id)?;
+    assert_eq!(held.active_execution_ms, 10_000);
+    assert!(held.pause.is_some() && held.wait_question.is_some());
+    assert!(held.tasks.values().all(|task| task.stop_requested));
+    assert_eq!(fixture.executor.entries.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        fixture
+            .store
+            .next_workflow_wake(WorkflowWakeReason::Deadline)?,
+        None
+    );
+    let stops = fixture.runtime.cancellation_actions(2)?;
+    assert_eq!(stops.len(), 2);
+    for stop in stops {
+        let milkdrift_runtime::EffectAction::Cancel(request) = stop else {
+            return Err("wrong cancellation action".into());
+        };
+        fixture.runtime.execute_cancellation(&request)?;
+    }
+    first.finish(TerminalStatus::Cancelled)?;
+    assert_eq!(fixture.store.active_workflow_starts()?, 0);
+    Ok(())
+}
+
+#[test]
+fn individual_deadline_keeps_charging_an_unsettled_attempt() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::open(root.path(), Arc::new(ManualClock::new(1_000)), 2_000)?;
+    let id = fixture.create(1)?;
+    let active = fixture.start(
+        fixture
+            .runtime
+            .tick_due(1)?
+            .pop()
+            .ok_or("missing dispatch")?,
+    )?;
+    let deadline = || {
+        fixture
+            .store
+            .next_workflow_wake(WorkflowWakeReason::Deadline)
+    };
+    assert_eq!(deadline()?.ok_or("missing deadline")?.get(), 3_000);
+    fixture.clock.advance(2_000)?;
+    fixture.runtime.process_deadlines(1)?;
+    assert!(
+        fixture
+            .record(&id)?
+            .tasks
+            .values()
+            .all(|task| task.stop_requested)
+    );
+    assert_eq!(deadline()?.ok_or("missing shared deadline")?.get(), 11_000);
+    active.lose_outcome()?;
+    fixture.clock.advance(8_000)?;
+    fixture.runtime.process_deadlines(1)?;
+    let exhausted = fixture.record(&id)?;
+    assert_eq!(exhausted.active_execution_ms, 10_000);
+    assert!(exhausted.wait_question.is_some());
+    assert!(
+        exhausted
+            .tasks
+            .values()
+            .all(|task| task.state == TaskState::Uncertain)
+    );
+    assert_eq!(deadline()?, None);
+    assert_eq!(fixture.store.active_workflow_starts()?, 1);
+    Ok(())
+}
+
+#[test]
 fn acknowledged_cancel_and_restart_do_not_refund_unknown_execution() -> TestResult {
     let root = tempfile::tempdir()?;
     let clock = Arc::new(ManualClock::new(1_000));
@@ -722,9 +876,16 @@ fn acknowledged_cancel_and_restart_do_not_refund_unknown_execution() -> TestResu
 #[test]
 fn missing_enforceable_duration_refuses_entry_and_old_document_version_refuses_mutation()
 -> TestResult {
+    for count in [1, 2] {
+        refuse_unknown_document(count)?;
+    }
+    Ok(())
+}
+
+fn refuse_unknown_document(count: usize) -> TestResult {
     let root = tempfile::tempdir()?;
     let fixture = Fixture::open(root.path(), Arc::new(ManualClock::new(1_000)), u64::MAX)?;
-    let id = fixture.create(1)?;
+    let id = fixture.create(count)?;
     fixture
         .runtime
         .execute(fixture.runtime.tick(4)?.pop().ok_or("dispatch absent")?)?;
@@ -751,7 +912,15 @@ fn missing_enforceable_duration_refuses_entry_and_old_document_version_refuses_m
         fixture.runtime.workflow(&id),
         Err(RuntimeError::InvalidHistory(_))
     ));
-    assert!(fixture.runtime.tick(4).is_err());
+    // A parked workflow receives no automatic selection. When a second
+    // start still occupies a slot, even an explicit check must refuse.
+    assert!(fixture.runtime.tick_due(4)?.is_empty());
+    if count == 2 {
+        assert!(matches!(
+            fixture.runtime.tick(4),
+            Err(RuntimeError::InvalidHistory(_))
+        ));
+    }
     assert_eq!(
         fixture.store.workflow(&id)?.ok_or("snapshot absent")?,
         snapshot

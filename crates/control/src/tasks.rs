@@ -19,7 +19,8 @@ pub struct TaskControlService {
     authority: Arc<dyn AuthorityEvaluator>,
     clock: Arc<dyn BoundaryClock>,
     artifacts: Arc<dyn milkdrift_persistence::ArtifactStore>,
-    admission_cursor: std::sync::Mutex<Option<String>>,
+    admission_cursor:
+        std::sync::Mutex<Option<(milkdrift_persistence::TimestampMillis, WorkflowId)>>,
 }
 
 impl TaskControlService {

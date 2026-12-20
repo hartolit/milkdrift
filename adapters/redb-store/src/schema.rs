@@ -2,9 +2,9 @@ use crate::store::schema::ConversionSource;
 use milkdrift_persistence::PersistenceError;
 use redb::{ReadTransaction, ReadableTable, TableDefinition, TableHandle as _};
 
-pub(crate) const STORAGE_SCHEMA_VERSION: u64 = 34;
+pub(crate) const STORAGE_SCHEMA_VERSION: u64 = 35;
 pub(crate) const SCHEMA_VERSION_KEY: &str = "storage_schema_version";
-pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION: u64 = 34;
+pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION: u64 = 35;
 pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION_KEY: &str = "internal_document_format_version";
 pub(crate) const CLOCK_WATERMARK_UNIX_MS_KEY: &str = "boundary_clock_high_water_unix_ms";
 pub(crate) const SECURITY_AUDIT_NEXT_SEQUENCE_KEY: &str = "security_audit_next_sequence";
@@ -21,6 +21,7 @@ enum TaskTables {
     WithSettlements,
     WithDecisions,
     WithReferences,
+    WithWakes,
 }
 
 // One declaration owns physical names, types, initialization and exact membership.
@@ -38,6 +39,7 @@ macro_rules! physical_tables {
             drop(write.open_table(TASK_ROWS).map_err(crate::error::redb)?);
             drop(write.open_table(TASK_INPUTS).map_err(crate::error::redb)?);
             drop(write.open_table(TASK_FACTS).map_err(crate::error::redb)?);
+            drop(write.open_table(TASK_WAKES).map_err(crate::error::redb)?);
             drop(write.open_table(TASK_SETTLEMENTS).map_err(crate::error::redb)?);
             drop(write.open_table(TASK_DECISIONS).map_err(crate::error::redb)?);
             drop(write.open_table(TASK_ADMISSIONS).map_err(crate::error::redb)?);
@@ -47,6 +49,10 @@ macro_rules! physical_tables {
         }
 
         pub(crate) fn validate_tables(read: &redb::ReadTransaction) -> Result<(), milkdrift_persistence::PersistenceError> {
+            validate_table_membership(read, true, TaskTables::WithWakes)
+        }
+
+        pub(crate) fn validate_reference_tables(read: &redb::ReadTransaction) -> Result<(), milkdrift_persistence::PersistenceError> {
             validate_table_membership(read, true, TaskTables::WithReferences)
         }
 
@@ -109,7 +115,8 @@ macro_rules! physical_tables {
 
         fn validate_table_membership(read: &redb::ReadTransaction, daemon_metadata: bool, tasks: TaskTables) -> Result<(), milkdrift_persistence::PersistenceError> {
             let addressed = !matches!(tasks, TaskTables::Legacy);
-            let references = matches!(tasks, TaskTables::WithReferences);
+            let wakes = matches!(tasks, TaskTables::WithWakes);
+            let references = wakes || matches!(tasks, TaskTables::WithReferences);
             let decisions = references || matches!(tasks, TaskTables::WithDecisions);
             let settlements = decisions || matches!(tasks, TaskTables::WithSettlements);
             let facts = settlements || matches!(tasks, TaskTables::WithFacts);
@@ -126,6 +133,9 @@ macro_rules! physical_tables {
             }
             if facts {
                 drop(read.open_table(TASK_FACTS).map_err(crate::error::redb)?);
+            }
+            if wakes {
+                drop(read.open_table(TASK_WAKES).map_err(crate::error::redb)?);
             }
             if settlements {
                 drop(read.open_table(TASK_SETTLEMENTS).map_err(crate::error::redb)?);
@@ -147,6 +157,7 @@ macro_rules! physical_tables {
                     && !(addressed && matches!(table.name(), TASK_HEADERS_NAME | TASK_PROOFS_NAME | TASK_ROWS_NAME))
                     && !(inputs && table.name() == TASK_INPUTS_NAME)
                     && !(facts && table.name() == TASK_FACTS_NAME)
+                    && !(wakes && table.name() == TASK_WAKES_NAME)
                     && !(settlements && table.name() == TASK_SETTLEMENTS_NAME)
                     && !(references && matches!(table.name(), TASK_REFERENCES_NAME | TASK_INPUT_PINS_NAME))
                     && !(decisions && matches!(table.name(), TASK_DECISIONS_NAME | TASK_ADMISSIONS_NAME))
@@ -212,6 +223,9 @@ pub(crate) const TASK_DECISIONS: TableDefinition<'static, &'static str, &'static
 const TASK_ADMISSIONS_NAME: &str = "milkdrift.v2.tasks.admissions";
 pub(crate) const TASK_ADMISSIONS: TableDefinition<'static, &'static str, &'static [u8]> =
     TableDefinition::new(TASK_ADMISSIONS_NAME);
+const TASK_WAKES_NAME: &str = "milkdrift.v2.tasks.wakes";
+pub(crate) const TASK_WAKES: TableDefinition<'static, &'static str, &'static [u8]> =
+    TableDefinition::new(TASK_WAKES_NAME);
 const TASK_SETTLEMENTS_NAME: &str = "milkdrift.v2.tasks.settlements";
 pub(crate) const TASK_SETTLEMENTS: TableDefinition<'static, &'static str, &'static [u8]> =
     TableDefinition::new(TASK_SETTLEMENTS_NAME);

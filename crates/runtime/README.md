@@ -30,7 +30,14 @@ reports and model decisions without calling an executor or reevaluating a histor
 Both projection paths identify planners before handing the result to storage. A saved
 proposal, a reply still in flight and a planner still in the queue all require review.
 
-`tick` discovers bounded pages and freezes eligible tasks' definitions, named input bytes, capability
+The daemon uses `tick_due` for eligible workflows and `process_deadlines`
+for running clocks. A resource release permits an early retry. Otherwise a
+busy task waits one second between attempts. Five minutes of contention
+requires a decision to continue. A workflow rotates behind its neighbors
+and the oldest eligible task gets the next available position. Explicit
+`tick` can inspect open clocks and request a retry before its scheduled time.
+
+The scheduler freezes eligible tasks' definitions, named input bytes, capability
 generation and authority lineage. A required missing input keeps work queued. Optional producer
 outputs become absent only after settlement. Resolved dynamic outcomes are checked against the
 same bounded content contract before a start is committed; an oversized immutable outcome fails
@@ -141,7 +148,7 @@ a proposal before settling. A batch that closes the proposal can use the
 freed position for its replacement. Neither closure nor removal restores an
 admission. The separate retained row bound includes closed tasks.
 
-`cancellation_actions` scans at most one discovery page of 200 headers and
+`cancellation_actions` reads up to 200 workflows with pending stops and
 checks up to 200 indexed stop candidates per poll. Each lookup, including
 a retry after a competing report, spends one position. Runtime continues
 from the first unread identity. It rechecks the frozen start and any

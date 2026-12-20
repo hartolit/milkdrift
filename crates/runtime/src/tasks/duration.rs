@@ -136,6 +136,47 @@ pub(super) fn remaining(workflow: &WorkflowRecord) -> u64 {
         .saturating_sub(workflow.active_execution_ms)
 }
 
+// Charging at time t adds the sum of (t - accounted_at) across open
+// clocks. The shared allowance can run out before any individual maximum.
+// Include unresolved and stopping attempts until there is terminal proof.
+pub(super) fn deadline(workflow: &WorkflowRecord) -> Result<Option<TimestampMillis>, RuntimeError> {
+    let mut total = u128::from(remaining(workflow));
+    let mut count = 0_u128;
+    let mut earliest = None;
+    for task in workflow
+        .tasks
+        .values()
+        .filter(|task| !task.state.is_settled())
+    {
+        let Some(clock) = task
+            .frozen
+            .as_ref()
+            .and_then(|start| start.execution_duration.as_ref())
+        else {
+            continue;
+        };
+        total = total
+            .checked_add(u128::from(clock.accounted_at.get()))
+            .ok_or_else(|| history("cumulative deadline overflow"))?;
+        count = count
+            .checked_add(1)
+            .ok_or_else(|| history("open clock count overflow"))?;
+        if clock.maximum_ms != 0
+            && !task.stop_requested
+            && let Some(limit) = clock.started_at.get().checked_add(clock.maximum_ms)
+        {
+            earliest = Some(earliest.map_or(limit, |prior: u64| prior.min(limit)));
+        }
+    }
+    if count > 0
+        && remaining(workflow) > 0
+        && let Ok(shared) = u64::try_from(total.div_ceil(count))
+    {
+        earliest = Some(earliest.map_or(shared, |prior| prior.min(shared)));
+    }
+    Ok(earliest.map(TimestampMillis::new))
+}
+
 pub(super) fn request_limit_stop(workflow: &mut WorkflowRecord) -> bool {
     let exhausted = remaining(workflow) == 0;
     let mut changed = false;

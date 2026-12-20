@@ -250,8 +250,7 @@ mod tests {
             None,
             milkdrift_control_protocol::HostRole::WorkflowEnabled,
         ));
-        let (sender, _receiver) = std::sync::mpsc::sync_channel(1);
-        let sender = Arc::new(sender);
+        let (sender, _receiver) = crate::host::OwnerSender::channel(1);
         let queue = OwnerQueue::new(
             Arc::downgrade(&sender),
             health.clone(),

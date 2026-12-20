@@ -212,7 +212,24 @@ impl Checkpoint<Accounting> {
         {
             return Err(invalid());
         }
-        check_initial_account(&snapshot.document)?;
+        let source_version = if phase == Phase::Index {
+            Some(
+                read.open_table(crate::schema::METADATA)
+                    .map_err(error::redb)?
+                    .get(crate::schema::SCHEMA_VERSION_KEY)
+                    .map_err(error::redb)?
+                    .ok_or_else(invalid)?
+                    .value(),
+            )
+        } else {
+            // Inline and addressed projections always predate account adoption.
+            None
+        };
+        if source_version.is_some_and(|version| version >= 34) {
+            super::check_account(&snapshot.document)?;
+        } else {
+            check_initial_account(&snapshot.document)?;
+        }
         // A later index commit can add an index to an originally unindexed
         // envelope. Its own checkpoint checks the exact indexed bytes.
         if self.snapshot != digest(row.value()) {
@@ -234,20 +251,15 @@ impl Checkpoint<Accounting> {
                 }
             }
         }
-        if phase == Phase::Index {
+        if let Some(version) = source_version {
             headers::check(
                 &read.open_table(TASK_HEADERS).map_err(error::redb)?,
                 key,
                 Some(&snapshot),
             )?;
-            let version = read
-                .open_table(crate::schema::METADATA)
-                .map_err(error::redb)?
-                .get(crate::schema::SCHEMA_VERSION_KEY)
-                .map_err(error::redb)?
-                .ok_or_else(invalid)?
-                .value();
+
             crate::task::proofs::expand(read, &snapshot)?;
+
             crate::task::references::check(read, &snapshot)?;
             crate::task::inputs::pins::check(read, &snapshot.workflow)?;
             if version < 30 {
@@ -260,6 +272,7 @@ impl Checkpoint<Accounting> {
             } else {
                 crate::task::settlements::check(read, &snapshot)?;
             }
+            crate::task::wakes::check_backfill(read, &snapshot)?;
         }
         if let Some(expected) = &self.rows {
             let tasks = stored_task_digest(read, &snapshot)?;
