@@ -4,7 +4,19 @@ use milkdrift_authority::CapabilityAuthorityScopeBuilder;
 use milkdrift_capability::{
     CapabilityCategory, ExecutionTrustClass, Locality, OperationId, SideEffectClass,
 };
+use milkdrift_persistence::WorkflowStore;
+use milkdrift_runtime::WorkflowRecord;
 use serde_json::json;
+
+fn reopened_workflow(root: &TempDir, id: &str) -> TestResult<WorkflowRecord> {
+    let store = milkdrift_redb_store::RedbStore::open(root.path().join("data"))?;
+    let snapshot = store
+        .workflow(&milkdrift_blueprint::WorkflowId::new(id)?)?
+        .ok_or("durable workflow absent")?;
+    // Exercise the same evidence checks a converted peer workflow must pass.
+    WorkflowRecord::verify_import(&store, snapshot.clone())?;
+    Ok(WorkflowRecord::from_snapshot(&store, snapshot)?)
+}
 
 fn placement_profile(
     root: &TempDir,
@@ -201,12 +213,8 @@ async fn two_repository_hosts_enforce_placement_return_artifacts_and_retain_sele
     a.stop().await?;
     b.stop().await?;
     let retained_selections = {
-        use milkdrift_persistence::WorkflowStore;
-        let store = milkdrift_redb_store::RedbStore::open(origin_root.path().join("data"))?;
-        let saved = store
-            .workflow(&milkdrift_blueprint::WorkflowId::new(&receipt.workflow_id)?)?
-            .ok_or("durable workflow absent")?;
-        let record: milkdrift_runtime::WorkflowRecord = serde_json::from_value(saved.document)?;
+        let record = reopened_workflow(&origin_root, &receipt.workflow_id)?;
+        assert_eq!(record.tasks.len(), attempts.len());
         let mut peers = Vec::new();
         for task in record.tasks.values() {
             let dispatch = &task
@@ -291,12 +299,7 @@ async fn two_repository_hosts_enforce_placement_return_artifacts_and_retain_sele
     a.stop().await?;
     b.stop().await?;
     {
-        use milkdrift_persistence::WorkflowStore;
-        let store = milkdrift_redb_store::RedbStore::open(origin_root.path().join("data"))?;
-        let snapshot = store
-            .workflow(&milkdrift_blueprint::WorkflowId::new(&receipt.workflow_id)?)?
-            .ok_or("restarted workflow absent")?;
-        let record: milkdrift_runtime::WorkflowRecord = serde_json::from_value(snapshot.document)?;
+        let record = reopened_workflow(&origin_root, &receipt.workflow_id)?;
         let after = record
             .tasks
             .iter()

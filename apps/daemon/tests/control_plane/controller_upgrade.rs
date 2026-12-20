@@ -240,14 +240,20 @@ async fn changed_controller_grants_refuse_old_entry_without_rewriting_claims_or_
         );
         daemon.stop().await?;
         let store = RedbStore::open(directory.path().join("data"))?;
-        let record: WorkflowRecord = serde_json::from_value(
+        let record = WorkflowRecord::from_snapshot(
+            &store,
             store
                 .workflow(&WorkflowId::new(&accepted.workflow_id)?)?
-                .ok_or("workflow absent after restart")?
-                .document,
+                .ok_or("workflow absent after restart")?,
         )?;
         assert_eq!(record.execution_authority, original_basis);
-        assert!(record.tasks.values().all(|task| task.frozen.is_none()));
+        assert_eq!(record.tasks.len(), 1);
+        let retained = record
+            .tasks
+            .get(&TaskId::new(task)?)
+            .ok_or("refused task absent after restart")?;
+        assert_eq!(retained.state, milkdrift_runtime::TaskState::Failed);
+        assert!(retained.frozen.is_none() && retained.result.is_none());
         assert_eq!(
             store
                 .workflow_receipt("human:integration-controller", &request.request_id)?

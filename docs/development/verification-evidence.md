@@ -420,6 +420,22 @@ not cover hostile concurrent changes, copied databases with distinct file
 identities or exclusive activation. The Unix check was not exercised here.
 Logs are under `target/revival-02/ownership/`.
 
+### Retained peer and controller tasks
+
+The two-daemon placement test found zero retained selections after successfully
+checking both remote results. Its stopped-store assertion decoded the metadata
+alone. Requiring the expected task count in the controller upgrade test exposed
+the same error. Both tests now reopen the addressed rows at the saved generation.
+For each old grant the controller test found the refused task, with no start
+or result, and checked the original authority and receipt.
+
+On Windows the two selected peers retained their different repository results
+and exact capability generations across restart. Both reopened snapshots also
+passed the runtime import verifier. The two ordinary peer scenarios and 57
+peer service tests passed. The separate release longevity case was excluded.
+These fixtures used controlled local hosts. Logs are under
+`target/revival-02/ownership/`.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.

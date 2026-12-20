@@ -16,6 +16,12 @@ Use `task_window` when the caller also needs workflow inputs, limits and model d
 Neither read grants access to referenced artifacts. `next_model_response` selects a
 settled source for control to check. A converted planner stays held for individual review.
 
+For a complete record use `TaskRuntime::workflow` or
+`WorkflowRecord::from_snapshot` with the store that supplied the snapshot.
+Decoding `WorkflowSnapshot.document` alone misses the task rows and supplied
+values. An assertion over an empty set of tasks can then pass without
+examining any of the intended work.
+
 The [offline check](../../docs/operations/daemon.md#offline-inspection-and-backup) calls
 `WorkflowRecord::verify_import` on each reopened snapshot. It compares queued work with
 current inputs and started work with the values captured at entry. It checks retained
