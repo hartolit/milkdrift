@@ -23,6 +23,29 @@ async fn task_event(response: &mut reqwest::Response) -> TestResult<String> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn task_stream_does_not_hold_shutdown_open_for_a_connected_observer() -> TestResult {
+    let directory = TempDir::new()?;
+    let daemon = start(configuration(&directory, 32)?, CONTROLLER_TOKEN).await?;
+    let mut response = reqwest::Client::new()
+        .get(daemon.endpoint.join("v1/workflows/stream")?)
+        .bearer_auth(CONTROLLER_TOKEN)
+        .send()
+        .await?
+        .error_for_status()?;
+    let first = task_event(&mut response).await?;
+    assert!(first.contains("event: workflow_changed"), "{first}");
+
+    // Keep the observer connected until serve joins, then drain any buffered hints to EOF.
+    daemon.stop().await?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::timeout_at(deadline, response.chunk())
+        .await??
+        .is_some()
+    {}
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn task_stream_cursor_is_actor_bound_and_resynchronizes_after_restart() -> TestResult {
     let directory = TempDir::new()?;
     let profile = configured_process_profile(&directory)?;

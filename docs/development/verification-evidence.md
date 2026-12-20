@@ -81,6 +81,21 @@ the drawing. Screenshot review caught labels showing through the phone editor ev
 the graph was marked hidden. Removing the covered view from layout cleared the labels.
 These are simulated viewport checks, with scripted model replies and no owner rating.
 
+### Restart with a connected observer
+
+On Windows, keeping a result open in Chrome prevented the supervised daemon
+from exiting within the fixture's 30 seconds. An HTTP test that left the
+workflow stream connected reproduced the failure at its 15-second deadline.
+Closing that stream when the host drains or stops let the test observe a
+clean end of response. All four control-plane stream tests passed.
+
+Codex repeated the restart with a result open in a private Chrome window.
+The browser reconnected to the same daemon. Follow up kept the configured
+reviewer and one input connection. Both tasks completed. The controlled
+second answer required the first task's text. This checks restart and
+context delivery on one host. The fixture supplied both answers.
+See `target/revival-02/indexes/{sse-red,stream-green,direct2-owner}.log`.
+
 ### Snapshot growth with one outstanding obligation
 
 The [release probe](../../tools/evidence/README.md) at `e1ac1826` ran on Windows 11 Home

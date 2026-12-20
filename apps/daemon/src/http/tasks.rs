@@ -343,6 +343,12 @@ pub(super) async fn stream(
                 yield Ok(Event::default().event("forbidden").data("{\"message\":\"Authority changed; reconnect\"}"));
                 return;
             }
+            // HTTP shutdown waits for open responses. An idle owner can finish draining
+            // between polls, so close the stream even if we missed the draining state.
+            let health = state.host.health();
+            if health.draining || !health.live {
+                return;
+            }
             // This is an invalidation hint, not a durable event log. Refreshing the visible
             // page and selected workflow also observes work outside the first discovery page.
             yield Ok(Event::default().event("workflow_changed").id(cursor.clone()).data("{}"));

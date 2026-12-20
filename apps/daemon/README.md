@@ -60,6 +60,8 @@ registers capabilities, recovers durable tasks and starts workers. `serve` conne
 that host. Library callers must arrange shutdown; dropping an HTTP connection is not host shutdown.
 Startup failure attempts bounded rollback, and failed cleanup remains explicit. Shutdown closes
 admission before joining workers and retains uncertainty when terminal evidence cannot be established.
+An open workflow notification stream closes on its next poll when the host drains or stops.
+A browser can keep the result open during restart and fetch current state after reconnecting.
 
 `config` and `auth` own configuration and rotating credentials. `http` owns routes and framing.
 The host request/queue modules serialize durable task, authority and independent execution calls.
