@@ -65,6 +65,10 @@ metadata and the exact receipt atomically. Runtime and redb use the blueprint na
 count bounds. Storage derives each `WorkflowInputPosition`, and `workflow_inputs` resolves
 current values for runtime under the same generation guard. The `test-admin` point lookup
 checks historical rows in disposable stores only.
+`TaskInputValue::rendered_bytes` validates the value and counts its contribution
+to one supplied slot in the blueprint's escaped input budget. Runtime compares
+these counts per name before reusing a previously accepted size check.
+
 `WorkflowReader` exposes the three reads needed to verify a saved generation. Implement
 task pages, current inputs and receipt lookup on this trait when implementing `WorkflowStore`.
 Passing the reader to `WorkflowRecord::from_snapshot` or `WorkflowRecord::verify_import`

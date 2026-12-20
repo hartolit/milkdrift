@@ -40,6 +40,13 @@ A refusal that cannot establish exclusive non-entry remains uncertain and retain
 Supplying input never answers a human wait. An edit can bind the same name more than once.
 Runtime sends every binding in order to storage, including equal replacements. Future tasks
 use the last binding. A deferred start still uses its own frozen bytes after restart.
+An ordinary replacement batch can reuse the accepted task checks when each final
+value fits the previous escaped byte count for that name. Runtime reads the current
+metadata and input values at one generation and keeps the accepted reservations,
+start proofs and activity. A new name, growth in any one name, a model decision
+or a mixed batch requires the complete task set. So does the first replacement
+when the only known inputs came from offline conversion. A historical pause may
+still need a separate policy hold.
 Resume names the accepted pause generation.
 Continue checks a separate policy or model hold. Singleton controls tolerate intervening
 progress but still refuse a superseded decision.

@@ -92,6 +92,82 @@ fn dependency_and_correction_cycles_are_refused_without_hiding_missing_inputs() 
 }
 
 #[test]
+fn rendered_bytes_count_quoted_content_for_each_input_kind() -> TestResult {
+    let text = "é\n\"\u{1}\\";
+    let escaped = r#""é\n\"\u0001\\""#;
+    let artifact = milkdrift_capability::ArtifactReference::new(
+        "retained-report",
+        "0".repeat(64),
+        Some("text/plain".into()),
+        Some(50_000),
+    )?;
+    for (value, encoded) in [
+        (TaskInputValue::Text { text: text.into() }, escaped),
+        (
+            TaskInputValue::text_file("brief.txt".into(), text.into())?,
+            escaped,
+        ),
+        (
+            TaskInputValue::Text {
+                text: String::new(),
+            },
+            r#""""#,
+        ),
+        (TaskInputValue::Json { value: json!(null) }, r#""null""#),
+        (
+            TaskInputValue::Json {
+                value: json!({"q": "\n"}),
+            },
+            r#""{\"q\":\"\\n\"}""#,
+        ),
+        (
+            TaskInputValue::Artifact {
+                reference: artifact,
+            },
+            r#""[immutable named artifact supplied with this request]""#,
+        ),
+        (
+            TaskInputValue::Absent,
+            r#""[explicitly absent optional input]""#,
+        ),
+    ] {
+        assert_eq!(value.rendered_bytes()?, encoded.len(), "{value:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn repeated_supplied_slots_charge_each_escaped_value_at_the_combined_limit() -> TestResult {
+    let mut task = task()?;
+    task.instructions = "go".into();
+    for slot in ["a", "b"] {
+        task.inputs.insert(
+            slot.into(),
+            TaskInputBinding::Supplied {
+                name: "brief".into(),
+                optional: false,
+            },
+        );
+    }
+    let supplied = |text| BTreeMap::from([("brief".into(), TaskInputValue::Text { text })]);
+    // Four instruction bytes and two 16-byte slot labels leave 12,270 bytes
+    // per quoted value. Each newline takes two bytes after escaping.
+    task.validate_supplied_inputs(&supplied("x".repeat(12_268)))?;
+    task.validate_supplied_inputs(&supplied("\n".repeat(6_134)))?;
+    assert!(
+        task.validate_supplied_inputs(&supplied("\n".repeat(6_135)))
+            .is_err()
+    );
+    task.instructions.push('!');
+    assert!(
+        task.validate_supplied_inputs(&supplied("\n".repeat(6_134)))
+            .is_err()
+    );
+    task.validate_supplied_inputs(&BTreeMap::new())?;
+    Ok(())
+}
+
+#[test]
 fn captured_bytes_have_verified_identity_and_output_contracts_have_finite_bounds() -> TestResult {
     let captured = TaskInputValue::text_file(
         "Cargo.toml".into(),
@@ -99,11 +175,9 @@ fn captured_bytes_have_verified_identity_and_output_contracts_have_finite_bounds
     )?;
     let mut wire = serde_json::to_value(&captured)?;
     *wire.get_mut("text").ok_or("captured text absent")? = json!("changed bytes");
-    assert!(
-        serde_json::from_value::<TaskInputValue>(wire)?
-            .validate()
-            .is_err()
-    );
+    let damaged = serde_json::from_value::<TaskInputValue>(wire)?;
+    assert!(damaged.validate().is_err());
+    assert!(damaged.rendered_bytes().is_err());
     assert!(TaskInputValue::text_file("../Cargo.toml".into(), "x".into()).is_err());
     let mut value = serde_json::to_value(task()?)?;
     *value

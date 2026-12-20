@@ -13,6 +13,8 @@ use milkdrift_workspace::RunId;
 use super::{TaskRecord, TaskRuntime, TaskState, WorkflowRecord, WorkflowState};
 use crate::RuntimeError;
 
+mod rebind;
+
 pub(super) const MAX_PREVIOUS_DEFINITIONS: usize = 128;
 
 pub(super) fn command_result(
@@ -312,6 +314,27 @@ impl TaskRuntime {
                 "task edits are closed during shutdown; stop remains available",
             ));
         }
+        let acceptance = |generation, reserved_action, aliases: &BTreeMap<TaskId, TaskId>| {
+            WorkflowCommandAcceptance {
+                reserved_action,
+                actor: owner_actor.to_owned(),
+                key: key.to_owned(),
+                canonical_request,
+                result: command_result(workflow, generation, aliases),
+            }
+        };
+        if model_source.is_none()
+            && let Some((snapshot, input_bindings)) = self.prepare_rebinding(workflow, &batch)?
+        {
+            let command = acceptance(snapshot.generation, None, &BTreeMap::new());
+            return receipt(self.commit(milkdrift_persistence::WorkflowCommit {
+                expected_generation: Some(batch.expected_generation),
+                command: Some(command),
+                snapshot,
+                input_bindings,
+                task_rows: BTreeMap::new(),
+            })?);
+        }
         let mut record = self.require_workflow(workflow)?;
         if let Some((source, repair)) = model_source {
             super::model_actions::check_admission(&record, source, &batch, repair)?;
@@ -523,13 +546,7 @@ impl TaskRuntime {
         }
         let expected = self.advance(&mut record)?;
         record.decision_generation = record.generation;
-        let acceptance = WorkflowCommandAcceptance {
-            reserved_action,
-            actor: owner_actor.to_owned(),
-            key: key.to_owned(),
-            canonical_request,
-            result: command_result(workflow, record.generation, &aliases),
-        };
+        let acceptance = acceptance(record.generation, reserved_action, &aliases);
         receipt(self.save(&record, Some(expected), Some((acceptance, input_bindings)))?)
     }
 

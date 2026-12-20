@@ -174,11 +174,14 @@ impl MutationShard {
             },
             Self::Inputs => ShardSpecification {
                 files: &[
+                    "crates/blueprint/src/task.rs",
+                    "crates/runtime/src/tasks/admission/rebind.rs",
                     "crates/runtime/src/tasks/inputs.rs",
                     "crates/runtime/src/tasks/scheduling.rs",
                 ],
-                pattern: "(resolve_inputs|supplied_input|prepare_dispatch|inline)",
+                pattern: "(rendered_bytes|prepare_rebinding|resolve_inputs|supplied_input|prepare_dispatch|inline)",
                 test_packages: &[
+                    "milkdrift-blueprint",
                     "milkdrift-runtime",
                     "milkdrift-daemon",
                     "milkdrift-local-process",
@@ -653,6 +656,12 @@ mod tests {
         );
         let inputs = MutationShard::Inputs.specification();
         assert!(inputs.files.contains(&"crates/runtime/src/tasks/inputs.rs"));
+        assert!(
+            inputs
+                .files
+                .contains(&"crates/runtime/src/tasks/admission/rebind.rs")
+        );
+        assert!(inputs.files.contains(&"crates/blueprint/src/task.rs"));
         let authority = MutationShard::Authority.specification();
         assert!(
             authority

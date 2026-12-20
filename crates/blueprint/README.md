@@ -14,6 +14,8 @@ origin rather than reopening the source path when work starts. Each instruction 
 captured file or JSON value is limited to 16 KiB. Before admission, the combined instructions and
 known input content must fit 24 KiB after JSON escaping; oversized submissions and edits return a
 refusal that asks the caller to shorten or split the task.
+`TaskInputValue::rendered_bytes` counts one slot using that same escaping rule.
+If a task uses a supplied name twice, both slots count toward its limit.
 
 `WorkflowCreate` accepts client-local task aliases. Runtime allocates durable identities and returns
 the complete alias mapping in the accepted receipt. `TaskBatch` changes future work under the exact

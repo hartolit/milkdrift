@@ -262,7 +262,7 @@ The release growth run again reached 513 admissions with one 2 MiB output promis
 At 1, 33, 257, 481 and 513 admissions the median input edit took 1,993, 3,010, 5,708,
 9,207 and 10,381 microseconds respectively. The run shared this machine with browser
 tests. The earlier run shared it with builds. These timings do not isolate the effect of
-the change. Mutation still reads the workflow's task rows.
+the change. At this checkpoint, edits still read the workflow's task rows.
 
 Logs and samples are under `target/revival-02/reads/`. Default and all-feature API
 review covered blueprint, runtime, control and daemon under `target/public-api/02-reads/`.
@@ -353,6 +353,30 @@ database bytes matched. Direct storage tests exercised the 1,028-byte key and
 position. Exact replay after reopening returned the earlier acceptance and a
 different request conflicted without changing usage. The 512-byte limit still
 applies to other record families. Logs are under `target/revival-02/cursors/`.
+
+### Replacing supplied values
+
+Before the change an input replacement failed when an unrelated task version
+was unavailable. The same edit now succeeds with a paused start and preserves
+its frozen value, unentered state and output reservation. This case isolates
+the read set. It does not repair damaged history. A new name or a final value
+that grows in even one slot still needs the task graph. Tests included repeated
+names, quotes, control characters, captured files and the combined input limit.
+
+The control test interrupted the commit on both sides of publication. Reopening
+showed either the original usage and bindings or the entire batch with its
+receipt. Changing just an intermediate value conflicted. Revoking access
+blocked replay.
+
+On Windows a release run with no concurrent build measured eleven replacements
+at each of 1, 33, 257, 481 and 513 admissions. Median times were 2,042, 2,133,
+1,952, 2,220 and 2,584 microseconds. The single waiting task kept one 2 MiB
+output reservation. Each restart recovered the latest probe and the original
+create replayed exactly. These samples cover an existing one-letter value.
+They do not measure other edits or establish a speedup over earlier runs with
+different machine loads. See `target/revival-02/rebind/growth/baseline.json`.
+The release daemon also checked five disposable legacy copies containing
+75 workflows and 313 receipts. Source hashes and modification times matched.
 
 ## First workflow and result
 

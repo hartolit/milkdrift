@@ -113,6 +113,27 @@ impl TaskInputValue {
         Ok(())
     }
 
+    /// Counts the bytes this value contributes to each slot in
+    /// [`TaskDefinition::validate_supplied_inputs`], including JSON escapes and quotes.
+    /// A replacement can cost more even if its raw text is shorter.
+    ///
+    /// # Errors
+    /// Refuses invalid values, including damaged captures, or a failed JSON encoding.
+    pub fn rendered_bytes(&self) -> Result<usize, TaskDefinitionError> {
+        self.validate()?;
+        match self {
+            Self::Text { text } | Self::TextFile { text, .. } => json_string_bytes(text),
+            Self::Json { value } => json_string_bytes(
+                &serde_json::to_string(value)
+                    .map_err(|error| TaskDefinitionError(error.to_string()))?,
+            ),
+            Self::Artifact { .. } => {
+                json_string_bytes("[immutable named artifact supplied with this request]")
+            }
+            Self::Absent => json_string_bytes("[explicitly absent optional input]"),
+        }
+    }
+
     /// Makes a byte-identified UTF-8 file input from accepted upload bytes.
     ///
     /// # Errors
@@ -127,6 +148,12 @@ impl TaskInputValue {
         value.validate()?;
         Ok(value)
     }
+}
+
+fn json_string_bytes(text: &str) -> Result<usize, TaskDefinitionError> {
+    serde_json::to_vec(text)
+        .map(|bytes| bytes.len())
+        .map_err(|error| TaskDefinitionError(error.to_string()))
 }
 
 /// A named task input. Output and outcome bindings imply an explicit dependency.
@@ -412,15 +439,10 @@ impl TaskDefinition {
         &self,
         supplied: &BTreeMap<String, TaskInputValue>,
     ) -> Result<(), TaskDefinitionError> {
-        let encoded = |text: &str| {
-            serde_json::to_vec(text)
-                .map(|bytes| bytes.len())
-                .map_err(|error| TaskDefinitionError(error.to_string()))
-        };
-        let mut total = encoded(&self.instructions)?;
+        let mut total = json_string_bytes(&self.instructions)?;
         for (name, binding) in &self.inputs {
             total = total
-                .checked_add(encoded(&format!("\n\nInput {name}:\n"))?)
+                .checked_add(json_string_bytes(&format!("\n\nInput {name}:\n"))?)
                 .ok_or_else(|| TaskDefinitionError("task input budget overflow".into()))?;
             let value = match binding {
                 TaskInputBinding::Inline { value } => Some(value),
@@ -430,20 +452,8 @@ impl TaskDefinition {
                 }
             };
             if let Some(value) = value {
-                value.validate()?;
-                let rendered = match value {
-                    TaskInputValue::Text { text } | TaskInputValue::TextFile { text, .. } => {
-                        text.clone()
-                    }
-                    TaskInputValue::Json { value } => serde_json::to_string(value)
-                        .map_err(|error| TaskDefinitionError(error.to_string()))?,
-                    TaskInputValue::Artifact { .. } => {
-                        "[immutable named artifact supplied with this request]".into()
-                    }
-                    TaskInputValue::Absent => "[explicitly absent optional input]".into(),
-                };
                 total = total
-                    .checked_add(encoded(&rendered)?)
+                    .checked_add(value.rendered_bytes()?)
                     .ok_or_else(|| TaskDefinitionError("task input budget overflow".into()))?;
             }
         }

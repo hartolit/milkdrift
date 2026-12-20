@@ -507,7 +507,20 @@ impl TaskRuntime {
         expected_generation: Option<u64>,
         admission: Option<(WorkflowCommandAcceptance, Vec<WorkflowInputBinding>)>,
     ) -> Result<WorkflowCommitOutcome, RuntimeError> {
-        let snapshot = project(record)?;
+        let (command, input_bindings) = match admission {
+            Some((command, bindings)) => (Some(command), bindings),
+            None => (None, Vec::new()),
+        };
+        self.commit(WorkflowCommit {
+            snapshot: project(record)?,
+            task_rows: record.tasks.changes()?,
+            expected_generation,
+            input_bindings,
+            command,
+        })
+    }
+
+    fn commit(&self, change: WorkflowCommit) -> Result<WorkflowCommitOutcome, RuntimeError> {
         // This count caches dispatched/unresolved starts, rebuilt from the same store on reopen.
         // Keeping it under the transition gate avoids rescanning every workflow on each worker poll.
         let mut active = self
@@ -518,11 +531,13 @@ impl TaskRuntime {
             .map(|count| {
                 let prior = self
                     .store
-                    .workflow_header(&record.id)?
+                    .workflow_header(&change.snapshot.workflow)?
                     .map_or(0, |header| u64::from(header.activity.active_starts));
                 count
                     .checked_sub(prior)
-                    .and_then(|count| count.checked_add(active_starts(record).ok()?))
+                    .and_then(|count| {
+                        count.checked_add(u64::from(change.snapshot.activity.active_starts))
+                    })
                     .ok_or_else(|| {
                         RuntimeError::Scheduling(
                             "global task occupancy contradicts durable starts".into(),
@@ -530,18 +545,7 @@ impl TaskRuntime {
                     })
             })
             .transpose()?;
-        let (command, input_bindings) = match admission {
-            Some((command, bindings)) => (Some(command), bindings),
-            None => (None, Vec::new()),
-        };
-        let outcome = self.store.commit_workflow(WorkflowCommit {
-            input_bindings,
-            task_rows: record.tasks.changes()?,
-            expected_generation,
-            snapshot,
-            command,
-        });
-        let outcome = match outcome {
+        let outcome = match self.store.commit_workflow(change) {
             Ok(outcome) => outcome,
             Err(error) => {
                 // The durable commit may have succeeded before its reply failed. Rebuild from
@@ -556,12 +560,17 @@ impl TaskRuntime {
         Ok(outcome)
     }
 
-    fn advance(&self, record: &mut WorkflowRecord) -> Result<u64, RuntimeError> {
+    fn advance_generation(&self, record: &mut WorkflowRecord) -> Result<u64, RuntimeError> {
         let prior = record.generation;
         record.generation = prior.checked_add(1).ok_or_else(|| {
             RuntimeError::InvalidTransition("workflow generation exhausted".into())
         })?;
         record.updated_at = self.clock.now()?;
+        Ok(prior)
+    }
+
+    fn advance(&self, record: &mut WorkflowRecord) -> Result<u64, RuntimeError> {
+        let prior = self.advance_generation(record)?;
         policy::request_limit_stop(record)?;
         if self
             .store
@@ -589,9 +598,10 @@ fn reserved_controls(record: &WorkflowRecord) -> Result<u32, RuntimeError> {
     .map_err(|_| RuntimeError::InvalidTransition("task control reservation overflow".into()))
 }
 
-fn project(record: &WorkflowRecord) -> Result<WorkflowSnapshot, RuntimeError> {
-    let (unentered_output_bytes, open_outputs) = output_reservations(record)?;
-    let reserved_bytes = capacity::remaining(record)?;
+fn checked_document(
+    record: &WorkflowRecord,
+    reserved_bytes: u64,
+) -> Result<serde_json::Value, RuntimeError> {
     let document = serde_json::to_value(record)?;
     let document_bytes = u64::try_from(serde_json::to_vec(&document)?.len())
         .map_err(|e| RuntimeError::InvalidTransition(e.to_string()))?;
@@ -601,6 +611,12 @@ fn project(record: &WorkflowRecord) -> Result<WorkflowSnapshot, RuntimeError> {
     {
         return Err(RuntimeError::InvalidTransition("workflow document cannot reserve its remaining start, observation and settlement records".into()));
     }
+    Ok(document)
+}
+
+fn project(record: &WorkflowRecord) -> Result<WorkflowSnapshot, RuntimeError> {
+    let (unentered_output_bytes, open_outputs) = output_reservations(record)?;
+    let reserved_bytes = capacity::remaining(record)?;
     Ok(WorkflowSnapshot {
         input_heads: BTreeMap::new(),
         task_bytes: 0,
@@ -610,7 +626,7 @@ fn project(record: &WorkflowRecord) -> Result<WorkflowSnapshot, RuntimeError> {
         description: record.description.clone(),
         owner_actor: record.owner_actor.clone(),
         updated_at: record.updated_at,
-        document,
+        document: checked_document(record, reserved_bytes)?,
         reserved_bytes,
         reserved_receipts: reserved_controls(record)?,
         entered_invocations: entered_invocations(record),

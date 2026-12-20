@@ -10,10 +10,12 @@ use milkdrift_blueprint::{
 use milkdrift_capability::{CapabilityDescriptorDocument, SideEffectClass};
 use milkdrift_control::{ActorAuthorityContext, AuthorityPreset, ControlError, TaskControlService};
 use milkdrift_persistence::{
-    PersistenceError, WorkflowCommit, WorkflowInputBinding, WorkflowInputPosition, WorkflowReader,
-    WorkflowStore,
+    PersistenceError, StorageFailureClass, WorkflowCommit, WorkflowInputBinding,
+    WorkflowInputPosition, WorkflowReader, WorkflowStore,
 };
-use milkdrift_redb_store::RedbStore;
+use milkdrift_redb_store::{
+    FaultInjector, FaultPoint, RedbStore, RedbStoreConfig, injected_failure,
+};
 use milkdrift_runtime::{
     CommandAuthorityClaim, DeterministicExecutor, RuntimeError, SequentialIdGenerator,
     SystemBoundaryClock, TaskRuntime,
@@ -170,14 +172,18 @@ fn position(generation: u64, ordinal: u16) -> WorkflowInputPosition {
 }
 
 fn replacement(first: &str) -> TestResult<(TaskBatch, Vec<u8>)> {
+    replacement_batch(vec![
+        bind(first),
+        TaskChange::Finish,
+        bind("final"),
+        bind("final"),
+    ])
+}
+
+fn replacement_batch(changes: Vec<TaskChange>) -> TestResult<(TaskBatch, Vec<u8>)> {
     let batch = TaskBatch {
         expected_generation: 1,
-        changes: vec![
-            bind(first),
-            TaskChange::Finish,
-            bind("final"),
-            bind("final"),
-        ],
+        changes,
     };
     let canonical = serde_json::to_vec(&serde_json::json!({
         "request_id": "replace",
@@ -185,6 +191,108 @@ fn replacement(first: &str) -> TestResult<(TaskBatch, Vec<u8>)> {
         "changes": batch.changes,
     }))?;
     Ok((batch, canonical))
+}
+
+struct InterruptEdit(FaultPoint);
+
+impl FaultInjector for InterruptEdit {
+    fn check(&self, point: FaultPoint) -> Result<(), PersistenceError> {
+        if point == self.0 {
+            return Err(injected_failure(point));
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn input_only_edit_recovers_exactly_one_batch_on_either_side_of_commit() -> TestResult {
+    let grant = editor_grant()?;
+    let editor = context(&grant)?;
+    // Only the last value reaches a future task. The larger draft still belongs
+    // to both the accepted history and the request used to recover the reply.
+    let rebind = |first| replacement_batch(vec![bind(first), bind("final")]);
+    let (batch, canonical) = rebind("longer draft")?;
+    for point in [
+        FaultPoint::BeforeCommandCommit,
+        FaultPoint::AfterCommandCommit,
+    ] {
+        let root = tempfile::tempdir()?;
+        let (workflow, before) = {
+            let (control, store) = open(root.path(), [grant.clone()], BTreeMap::new())?;
+            let created = control.create(&editor, "create", request()?)?;
+            (created.workflow, store.workflow_storage_usage()?)
+        };
+        let id = &workflow;
+        {
+            let config = RedbStoreConfig::new(root.path())
+                .with_fault_injector(Arc::new(InterruptEdit(point)));
+            let store = Arc::new(RedbStore::open_with_config(config)?);
+            let (control, _) = service(store, [grant.clone()], BTreeMap::new())?;
+            assert!(matches!(
+                control.edit_exact(&editor, "replace", id, batch.clone(), &canonical),
+                Err(ControlError::Runtime(RuntimeError::Persistence(
+                    PersistenceError::Storage {
+                        class: StorageFailureClass::Unavailable,
+                        ..
+                    }
+                )))
+            ));
+        }
+
+        let (control, store) = open(root.path(), [grant.clone()], BTreeMap::new())?;
+        let recovered = control.replay_exact(&editor, "replace", Some(id), &canonical)?;
+        let reopened = store.workflow_storage_usage()?;
+        assert_eq!(recovered.is_some(), point == FaultPoint::AfterCommandCommit);
+        if recovered.is_none() {
+            assert_eq!(reopened, before);
+            assert_eq!(store.input_binding(id, position(2, 0))?, None);
+            assert_eq!(
+                store.workflow_inputs(id, 1)?.get("brief"),
+                Some(&text("original"))
+            );
+        }
+        let accepted = control.edit_exact(&editor, "replace", id, batch.clone(), &canonical)?;
+        let charged = store.workflow_storage_usage()?;
+        if let Some(receipt) = recovered {
+            assert_eq!(accepted, receipt);
+            assert_eq!(charged, reopened);
+        }
+        assert_eq!(accepted.generation, 2);
+        assert_eq!(charged.receipt_entries, 2);
+        assert!(charged.history_bytes > before.history_bytes);
+        assert_eq!(charged.reserved_bytes, before.reserved_bytes);
+        assert_eq!(charged.reserved_receipts, before.reserved_receipts);
+        assert_eq!(
+            charged.artifact_reserved_bytes,
+            before.artifact_reserved_bytes
+        );
+        let record = control.workflow(&editor, id)?.ok_or("missing workflow")?;
+        assert_eq!(record.decision_generation, 2);
+        assert_eq!(record.inputs.get("brief"), Some(&text("final")));
+        assert_eq!(
+            store.input_binding(id, position(2, 0))?,
+            Some(WorkflowInputBinding {
+                name: "brief".into(),
+                value: text("longer draft")
+            })
+        );
+        let (changed, bytes) = rebind("other draft")?;
+        assert!(matches!(
+            control.edit_exact(&editor, "replace", id, changed, &bytes),
+            Err(ControlError::Runtime(RuntimeError::Persistence(
+                PersistenceError::WorkflowIdempotencyConflict { .. }
+            )))
+        ));
+        let revocations = BTreeMap::from([(grant.identity().clone(), 1)]);
+        let (revoked, _) = service(store.clone(), [grant.clone()], revocations)?;
+        assert!(matches!(
+            revoked.edit_exact(&editor, "replace", id, batch.clone(), &canonical),
+            Err(ControlError::AuthorizationDenied { reasons, .. })
+                if reasons.contains(&DecisionReasonCode::Revoked)
+        ));
+        assert_eq!(store.workflow_storage_usage()?, charged);
+    }
+    Ok(())
 }
 
 #[test]

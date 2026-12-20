@@ -196,6 +196,14 @@ Atomic workflow commits retain the runtime's append-only facts and exact command
 Runtime sends all bindings in command order, including repeated values. Storage assigns
 their positions and charges the rows before publishing the latest addresses. A read at
 an older generation must retry if the addresses have changed.
+
+An ordinary edit containing only replacements can reuse the accepted graph when
+each final value costs at most as many escaped bytes as before. Each occurrence
+of a supplied name then fits its original slot, even in a task that uses it twice.
+Runtime checks every intermediate value and changes the inputs, workflow and
+decision generations and update time through the same guarded commit. A cutover
+observation alone does not establish that the current policy checks have run.
+
 The storage owner reserves space for settlement and mandatory stop actions before ordinary
 admission can consume it. Artifact publication proves the entered task invocation in the same
 transaction that exposes its metadata. Pending and retained artifact bytes participate in capacity

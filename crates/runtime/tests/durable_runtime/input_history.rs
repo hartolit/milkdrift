@@ -4,7 +4,7 @@ use std::sync::{Arc, atomic::AtomicBool};
 
 use milkdrift_blueprint::{TaskActionPolicy, TaskBatch, TaskChange, TaskId, TaskInputValue};
 use milkdrift_capability::CapabilityDescriptorDocument;
-use milkdrift_control::TaskControlService;
+use milkdrift_control::{ControlError, TaskControlService};
 use milkdrift_persistence::{
     WorkflowInputBinding, WorkflowInputPosition, WorkflowReader, WorkflowSnapshot, WorkflowStore,
 };
@@ -41,6 +41,220 @@ fn bind(name: &str, value: TaskInputValue) -> TaskChange {
         name: name.into(),
         value,
     }
+}
+
+fn text(value: &str) -> TaskInputValue {
+    TaskInputValue::Text { text: value.into() }
+}
+
+#[test]
+fn non_growing_bindings_preserve_a_paused_start_without_reading_task_history() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let clock = Arc::new(ManualClock::new(1000));
+    let (runtime, executor, control, store) = runtime_and_store(
+        root.path(),
+        Arc::new(RevocableAuthority(AtomicBool::new(false))),
+        clock.clone(),
+        1,
+    )?;
+    let actor = context()?;
+    let mut create = request()?;
+    let mut other = create.tasks.first().ok_or("missing task")?.clone();
+    other.definition.dependencies.insert(other.alias.clone());
+    other.alias = TaskId::new("other")?;
+    other.definition.inputs.clear();
+    create.tasks.push(other);
+    create.inputs.insert("manifest".into(), text("\0"));
+    create.inputs.insert("notes".into(), text("longer"));
+    let id = control.create(&actor, "create", create)?.workflow;
+    let start = runtime.tick(1)?.pop().ok_or("missing start")?;
+    let started = TaskId::new(start.node().as_str())?;
+    let record = runtime.workflow(&id)?.ok_or("missing workflow")?;
+    let neighbor = record
+        .tasks
+        .keys()
+        .find(|id| **id != started)
+        .ok_or("missing neighbor")?;
+    let pause = control.edit(
+        &actor,
+        "hold",
+        &id,
+        TaskBatch {
+            expected_generation: record.generation,
+            changes: vec![TaskChange::Wait {
+                question: "Review before entry".into(),
+            }],
+        },
+    )?;
+
+    // Damage only the unrelated runtime payload. Loading the task set now fails,
+    // but existing inputs, their addresses and the accepted start remain readable.
+    let mut broken = super::task_reads::next_commit(&store, &id)?;
+    broken
+        .task_rows
+        .insert(neighbor.clone(), serde_json::json!({"id": neighbor}));
+    store.commit_workflow(broken)?;
+    assert!(matches!(runtime.workflow(&id), Err(RuntimeError::Json(_))));
+    let mut expected = store.workflow(&id)?.ok_or("missing snapshot")?;
+    assert_eq!(expected.activity.active_starts, 1);
+    let before = store.workflow_storage_usage()?;
+    let edit = |key, changes| {
+        control.edit(
+            &actor,
+            key,
+            &id,
+            TaskBatch {
+                expected_generation: expected.generation,
+                changes,
+            },
+        )
+    };
+    for (key, changes) in [
+        ("growth", vec![bind("manifest", text("1234567"))]),
+        ("new", vec![bind("new", text(""))]),
+        (
+            "mixed",
+            vec![bind("manifest", text("x")), TaskChange::Finish],
+        ),
+    ] {
+        assert!(
+            matches!(
+                edit(key, changes),
+                Err(ControlError::Runtime(RuntimeError::Json(_)))
+            ),
+            "{key}"
+        );
+        assert!(
+            store
+                .workflow_receipt(actor.actor().as_str(), key)?
+                .is_none()
+        );
+    }
+    assert_eq!(store.workflow_storage_usage()?, before);
+
+    // One escaped NUL and six plain characters use the same rendered space.
+    // A larger intermediate value counts in history, but no start can select it.
+    let file = TaskInputValue::text_file("Cargo.toml".into(), "123456".into())?;
+    let draft = text(&"\0".repeat(5000));
+    let changes = vec![
+        bind("notes", draft.clone()),
+        bind("manifest", file.clone()),
+        bind("notes", text("ok")),
+    ];
+    let now = clock.advance(10)?;
+    let accepted = edit("replace", changes.clone())?;
+    let charged = store.workflow_storage_usage()?;
+    assert!(charged.history_bytes > before.history_bytes);
+    assert_eq!(charged.receipt_entries, before.receipt_entries + 1);
+    assert_eq!(edit("replace", changes)?, accepted);
+    assert_eq!(store.workflow_storage_usage()?, charged);
+    assert_eq!(accepted.generation, expected.generation + 1);
+    expected.generation = accepted.generation;
+    expected.updated_at = now;
+    for (field, value) in [
+        ("generation", accepted.generation.into()),
+        ("decision_generation", accepted.generation.into()),
+        ("updated_at", serde_json::to_value(now)?),
+    ] {
+        *expected
+            .document
+            .get_mut(field)
+            .ok_or("missing acceptance field")? = value;
+    }
+    for (ordinal, name, value) in [
+        (0, "notes", draft),
+        (1, "manifest", file.clone()),
+        (2, "notes", text("ok")),
+    ] {
+        let address = position(accepted.generation, ordinal);
+        assert_eq!(
+            store.input_binding(&id, address)?,
+            Some(WorkflowInputBinding {
+                name: name.into(),
+                value
+            })
+        );
+        expected.input_heads.insert(name.into(), address);
+    }
+    assert_eq!(store.workflow(&id)?.as_ref(), Some(&expected));
+    let window = runtime
+        .task_window(&id, TaskSelection::One(&started))?
+        .ok_or("missing start")?;
+    assert_eq!(window.pause.map(|p| p.generation), Some(pause.generation));
+    assert_eq!(window.tasks.get(&started), record.tasks.get(&started));
+    assert_eq!(window.inputs.get("manifest"), Some(&file));
+    assert_eq!(window.inputs.get("notes"), Some(&text("ok")));
+    assert_eq!(executor.entry_count(), 0);
+    Ok(())
+}
+
+#[test]
+fn binding_checks_every_value_and_each_consumers_combined_escaped_budget() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let (runtime, _, control, store) = open(root.path())?;
+    let actor = context()?;
+    let mut create = request()?;
+    let slots = &mut create
+        .tasks
+        .first_mut()
+        .ok_or("missing task")?
+        .definition
+        .inputs;
+    let manifest = slots.get("manifest").ok_or("missing slot")?.clone();
+    slots.insert("copy".into(), manifest);
+    create
+        .inputs
+        .insert("manifest".into(), text(&"a".repeat(12_000)));
+    create
+        .inputs
+        .insert("notes".into(), text(&"b".repeat(10_000)));
+    let created = control.create(&actor, "create", create)?;
+    let id = &created.workflow;
+    let before = runtime.workflow(id)?.ok_or("missing workflow")?;
+    let usage = store.workflow_storage_usage()?;
+    // A shorter raw value can overflow two slots after escaping. Shrinking
+    // an unrelated value cannot make room in this consumer.
+    for (key, changes, reason) in [
+        (
+            "oversized",
+            vec![
+                bind("manifest", text(&"x".repeat(16_385))),
+                bind("manifest", text("ok")),
+            ],
+            "16 KiB",
+        ),
+        (
+            "overflow",
+            vec![
+                bind("manifest", text(&"\0".repeat(2100))),
+                bind("notes", text("")),
+            ],
+            "24 KiB",
+        ),
+    ] {
+        let result = control.edit(
+            &actor,
+            key,
+            id,
+            TaskBatch {
+                expected_generation: created.generation,
+                changes,
+            },
+        );
+        assert!(
+            matches!(&result, Err(ControlError::Runtime(RuntimeError::InvalidCommand(error))) if error.contains(reason)),
+            "{key}: {result:?}"
+        );
+        assert!(
+            store
+                .workflow_receipt(actor.actor().as_str(), key)?
+                .is_none()
+        );
+    }
+    assert_eq!(runtime.workflow(id)?.as_ref(), Some(&before));
+    assert_eq!(store.workflow_storage_usage()?, usage);
+    assert!(store.input_binding(id, position(2, 0))?.is_none());
+    Ok(())
 }
 
 #[test]
