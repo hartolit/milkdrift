@@ -60,7 +60,10 @@ traits. The host checks the same maximum tool count as runtime. Only runtime com
 making a frozen start eligible again. The persistence error `NativePathContention` distinguishes a
 busy directory from a failed claim or uncertain cleanup. Only proven non-entry allows a retry.
 
-`WorkflowStore` commits a snapshot and exact receipt atomically with generation and capacity checks.
+`WorkflowStore` commits changed task rows, workflow metadata and the exact receipt atomically.
+`WorkflowRecord::from_snapshot` reads task pages under the selected generation. If a writer
+advances, the partial read must be discarded. `WorkflowTasks` gives consumers read-only access
+and tracks runtime changes. A serialized workflow document alone excludes task history.
 The point and paged header reads expose summary and worker activity facts. A caller must
 apply the same scope as a full read and recheck actual state before performing work.
 Unentered tasks reserve their future output together. Each entered, unsettled invocation

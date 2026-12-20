@@ -1484,6 +1484,7 @@ fn discovery_fields_cannot_contradict_the_authoritative_workflow_document() -> T
             _ => unreachable!(),
         }
         store.commit_workflow(WorkflowCommit {
+            task_rows: Default::default(),
             expected_generation: Some(expected),
             snapshot,
             command: None,

@@ -10,6 +10,8 @@ mod legacy;
 mod model_actions;
 mod policy;
 mod recovery;
+mod rows;
+pub use rows::WorkflowTasks;
 mod scheduling;
 mod steps;
 
@@ -210,7 +212,8 @@ pub struct WorkflowRecord {
     /// Rejected model source that owns this diagnostic wait; explicit and policy waits have none.
     pub model_admission_wait: Option<TaskId>,
     /// Task facts, including removed obligations and failed attempts.
-    pub tasks: BTreeMap<TaskId, TaskRecord>,
+    #[serde(default, skip_serializing)]
+    pub tasks: WorkflowTasks,
     /// Frozen authority lineage rechecked against revocation before each entry.
     pub execution_authority: ExecutionAuthorityBasis,
     /// Cumulative tasks ever admitted, unaffected by removal or restart.
@@ -230,17 +233,36 @@ impl WorkflowRecord {
         self.pause.is_some() || self.wait_question.is_some()
     }
 
-    fn read_document(document: serde_json::Value) -> Result<Self, RuntimeError> {
-        let legacy = document
+    fn read_document(
+        document: serde_json::Value,
+        rows: Option<WorkflowTasks>,
+    ) -> Result<Self, RuntimeError> {
+        if document.get("tasks").is_some() == rows.is_some() {
+            return Err(RuntimeError::InvalidHistory(
+                "workflow has ambiguous task ownership".into(),
+            ));
+        }
+        let version = document
             .get("schema_version")
-            .and_then(serde_json::Value::as_u64)
-            == Some(3);
+            .and_then(serde_json::Value::as_u64);
+        let offline = rows.is_none();
+        if (offline && !matches!(version, Some(3 | 4)))
+            || (!offline && version != Some(u64::from(duration::SCHEMA_VERSION)))
+        {
+            return Err(RuntimeError::InvalidHistory(
+                "unsupported task workflow document schema for this storage layout".into(),
+            ));
+        }
+        let legacy = version == Some(3);
         if document.get("pause").is_some() == legacy {
             return Err(RuntimeError::InvalidHistory(
                 "pause field contradicts workflow version".into(),
             ));
         }
         let mut record: Self = serde_json::from_value(document)?;
+        if let Some(rows) = rows {
+            record.tasks = rows;
+        }
         if legacy {
             // Version 3 stored user questions and policy diagnostics together. An unowned
             // question must survive as a hold even if a later input or repair becomes ready.
@@ -250,6 +272,8 @@ impl WorkflowRecord {
                     question,
                 });
             }
+        }
+        if offline {
             record.schema_version = duration::SCHEMA_VERSION;
         }
         duration::read_version(&record)?;
@@ -284,8 +308,12 @@ impl WorkflowRecord {
     ///
     /// # Errors
     /// Refuses inconsistent envelopes, unsupported versions and malformed timing or pause facts.
-    pub fn from_snapshot(snapshot: WorkflowSnapshot) -> Result<Self, RuntimeError> {
-        let record = Self::read_document(snapshot.document)?;
+    pub fn from_snapshot(
+        store: &dyn WorkflowStore,
+        snapshot: WorkflowSnapshot,
+    ) -> Result<Self, RuntimeError> {
+        let tasks = WorkflowTasks::read(store, &snapshot)?;
+        let record = Self::read_document(snapshot.document, Some(tasks))?;
         let (unentered, outputs) = output_reservations(&record)?;
         if record.id != snapshot.workflow
             || record.generation != snapshot.generation
@@ -423,10 +451,22 @@ impl TaskRuntime {
     /// # Errors
     /// Returns storage, decoding, or mismatched durable-envelope errors.
     pub fn workflow(&self, id: &WorkflowId) -> Result<Option<WorkflowRecord>, RuntimeError> {
-        self.store
-            .workflow(id)?
-            .map(WorkflowRecord::from_snapshot)
-            .transpose()
+        // A writer may advance between the header and a task page. Discard
+        // the partial read in that case. Commands keep their original guard.
+        let mut retries = 2;
+        loop {
+            let Some(snapshot) = self.store.workflow(id)? else {
+                return Ok(None);
+            };
+            match WorkflowRecord::from_snapshot(self.store.as_ref(), snapshot) {
+                Err(RuntimeError::Persistence(
+                    milkdrift_persistence::PersistenceError::WorkflowGenerationConflict { .. },
+                )) if retries > 0 => {
+                    retries -= 1;
+                }
+                result => return result.map(Some),
+            }
+        }
     }
 
     fn require_workflow(&self, id: &WorkflowId) -> Result<WorkflowRecord, RuntimeError> {
@@ -482,8 +522,10 @@ impl TaskRuntime {
             })
             .transpose()?;
         let outcome = self.store.commit_workflow(WorkflowCommit {
+            task_rows: record.tasks.changes()?,
             expected_generation,
             snapshot: WorkflowSnapshot {
+                task_bytes: 0,
                 workflow: record.id.clone(),
                 generation: record.generation,
                 title: record.title.clone(),

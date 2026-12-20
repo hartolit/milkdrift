@@ -1,4 +1,4 @@
-//! Snapshot baseline. Run against a fresh store, one paused task and no other work.
+//! Task storage growth exercise. Run against a fresh store, one paused task and no other work.
 //! Timing includes client encoding, loopback HTTP, daemon work and response decoding.
 use super::{Daemon, check::client, ready, start};
 use milkdrift_blueprint::{MAX_TASK_BATCH_ACTIONS, MAX_TASK_OUTPUT_BYTES, WorkflowId};
@@ -155,7 +155,7 @@ async fn checkpoint(
     instance.child.shutdown()?;
     let data = root.join("daemon-a/data");
     let physical = fs::metadata(data.join("milkdrift.redb"))?.len();
-    let (usage, document_bytes) = {
+    let (usage, document_bytes, task_row_bytes) = {
         let store = RedbStore::open(&data)?;
         let snapshot = store
             .workflow(&WorkflowId::new(&receipt.workflow_id)?)?
@@ -167,9 +167,14 @@ async fn checkpoint(
             "reservation or generation mismatch",
         )?;
         // The public task count includes withdrawn obligations. Verify the one live
-        // row across the entire document, including the rows outside the first page.
+        // row across the entire task set, including rows outside the first page.
         let bytes = serde_json::to_vec(&snapshot.document)?.len();
-        let record = WorkflowRecord::from_snapshot(snapshot)?;
+        let task_bytes = snapshot.task_bytes;
+        ensure(
+            snapshot.document.get("tasks").is_none() && task_bytes > 0,
+            "task history leaked back into the workflow document",
+        )?;
+        let record = WorkflowRecord::from_snapshot(&store, snapshot)?;
         ensure(
             record.tasks.len() == usize::try_from(admissions)?
                 && record.tasks.values().filter(|task| !task.removed).count() == 1
@@ -189,7 +194,7 @@ async fn checkpoint(
             usage.artifact_reserved_bytes == MAX_TASK_OUTPUT_BYTES,
             "withdrawn history consumed future output",
         )?;
-        (usage, bytes)
+        (usage, bytes, task_bytes)
     };
     let started = Instant::now();
     instance.child = start(binary, &instance.config, &instance.log)?;
@@ -202,6 +207,6 @@ async fn checkpoint(
         "reopen lost the accepted edit or pause",
     )?;
     Ok(
-        json!({"admissions":admissions,"read_us":reads,"edit_us":edits,"spawn_to_ready_us":recovery,"physical_bytes":physical,"snapshot_document_bytes":document_bytes,"usage":usage}),
+        json!({"admissions":admissions,"read_us":reads,"edit_us":edits,"spawn_to_ready_us":recovery,"physical_bytes":physical,"workflow_document_bytes":document_bytes,"task_row_bytes":task_row_bytes,"usage":usage}),
     )
 }

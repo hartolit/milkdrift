@@ -609,7 +609,7 @@ fn refuse_workflow_obligations(store: &RedbStore) -> Result<(), String> {
             .workflows(after.as_deref(), 200)
             .map_err(|error| error.to_string())?;
         for snapshot in &page.items {
-            let record = milkdrift_runtime::WorkflowRecord::from_snapshot(snapshot.clone())
+            let record = milkdrift_runtime::WorkflowRecord::from_snapshot(store, snapshot.clone())
                 .map_err(|error| error.to_string())?;
             if record.state != milkdrift_runtime::WorkflowState::Completed {
                 return Err("execution_only role refused: this store retains active or unresolved workflow obligations; start workflow_enabled to settle them".to_owned());

@@ -87,6 +87,7 @@ mod tests {
         let write = db.begin_write()?;
         assert!(write.delete_table(schema::TASK_HEADERS)?);
         assert!(write.delete_table(schema::TASK_PROOFS)?);
+        assert!(write.delete_table(schema::TASK_ROWS)?);
         write
             .open_table(schema::METADATA)?
             .insert(schema::SCHEMA_VERSION_KEY, 20)?;

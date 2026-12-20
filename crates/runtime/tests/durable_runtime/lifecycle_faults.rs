@@ -237,7 +237,8 @@ impl Fixture {
     fn task(&self, dispatch: &ExecutionDispatch) -> TestResult<TaskRecord> {
         self.record(&WorkflowId::new(dispatch.run().as_str())?)?
             .tasks
-            .remove(&TaskId::new(dispatch.node().as_str())?)
+            .get(&TaskId::new(dispatch.node().as_str())?)
+            .cloned()
             .ok_or_else(|| "task absent".into())
     }
 

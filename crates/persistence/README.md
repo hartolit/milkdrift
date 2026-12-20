@@ -6,9 +6,9 @@ these synchronous ports without scheduling tasks or interpreting model output.
 
 ## Accept work and recover its reply
 
-Ordinary daemon tasks use [`WorkflowStore`](src/task.rs). Runtime supplies one bounded document
-containing retained definitions, frozen starts, observations and results. A compare-and-swap commit
-saves that document together with discovery metadata, capacity reservations and the exact
+Ordinary daemon tasks use [`WorkflowStore`](src/task.rs). Runtime supplies the workflow metadata
+and the task rows it changed. Each task carries its retained definitions, frozen start, observations
+and result. A compare-and-swap commit saves the changes with capacity reservations and the exact
 actor-scoped request receipt. The same transaction updates a compact, separately readable
 header. Discovery can page through titles and counts without decoding task history. Workers
 use the activity flags to choose records for a fresh check. Only runtime can decide whether

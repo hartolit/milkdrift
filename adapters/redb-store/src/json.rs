@@ -5,7 +5,7 @@ use milkdrift_persistence::PersistenceError;
 const MAX_INTERNAL_DOCUMENT_BYTES: usize = 8_388_608;
 
 fn document_limit(family: &str) -> usize {
-    if family == "task workflow" {
+    if matches!(family, "task workflow" | "workflow task row") {
         milkdrift_persistence::MAX_WORKFLOW_DOCUMENT_BYTES.saturating_add(2 * 1024 * 1024)
     } else {
         MAX_INTERNAL_DOCUMENT_BYTES

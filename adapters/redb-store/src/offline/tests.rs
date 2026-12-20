@@ -15,8 +15,10 @@ fn producer() -> BackupProducer {
 }
 fn receipt(command: &str, intent: &[u8]) -> Result<WorkflowCommit, Box<dyn std::error::Error>> {
     Ok(WorkflowCommit {
+        task_rows: Default::default(),
         expected_generation: None,
         snapshot: WorkflowSnapshot {
+            task_bytes: 0,
             workflow: milkdrift_blueprint::WorkflowId::new("offline-workflow")?,
             generation: 1,
             title: "Private offline fixture".into(),

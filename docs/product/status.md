@@ -68,7 +68,8 @@ Workflows have finite lifetime admissions. Each unfinished task reserves output 
 An entered producer draws only on its own allowance. Settled outputs count toward retained
 storage and pending writes keep their charge until they commit or abort. Workflow lists
 and worker selection use compact headers. Searches inside tasks, detailed reads and edits
-still load whole workflow documents.
+still load all task rows. An edit writes the workflow metadata and changed tasks together.
+Unchanged tasks retain their stored bytes.
 
 There is no durable project catalog or workflow-to-project association. Current **Project** choices
 are filesystem grant roots with tools configured per task. Process working directories come from
@@ -91,7 +92,7 @@ advanced index. These gaps do not authorize the former sprint's remaining featur
 
 The store is a development cutover. Earlier graph, revision, proposal, controller, structured-child,
 prompt-sequence, workflow-publication and evaluated-learning product paths are retired, with no
-migration or compatibility reader in the current executable. The runtime reads task documents 3 and 4.
+migration or compatibility reader in the current executable. Only offline inspection reads task documents 3 and 4.
 A version 3 question without an identified owner becomes an explicit pause. The current daemon opens
 fresh development stores only. Offline staging preserves the source and guards its copy.
 Task conversion and activation are unfinished. The expanded Controller preset changes its grant digest. Old frozen grants

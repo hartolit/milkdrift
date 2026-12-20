@@ -14,8 +14,8 @@ version and redb format below.
 | Authority grant / authorization decision | 5 / 3 | Exact owning reader; incompatible input refused. |
 | Administrative integrity cursor | 5 | Exact owning reader; incompatible input refused. |
 | Peer hot record / compact tombstone | 5 / 3 | Exact owning reader; incompatible input refused. |
-| Redb internal document format / physical schema | 24 / 24 | Fresh development stores only. Older generations require their matching owner. |
-| Runtime task workflow document | 4 | Reads version 3 conservatively. Older versions lack timing evidence and are refused. |
+| Redb internal document format / physical schema | 25 / 25 | Fresh development stores only. Older generations require their matching owner. |
+| Runtime task workflow document | 5 | Tasks live in addressed rows. Only offline inspection reads versions 3 and 4. |
 | Local-process profile / host materialization | 2 / 1 | Exact owning reader; incompatible input refused. |
 | Daemon configuration | 14 | Existing version-14 files remain valid; optional `name` seeds absent metadata and defaults to `Milkdrift`. |
 | CLI JSON output | 2 | Exact owning reader; incompatible input refused. |
@@ -42,7 +42,7 @@ Control 3.7 distinguishes explicit pauses from policy holds and projects externa
 task summaries. Model authoring choices identify support for proposals and tools. Absent flags
 confer no permission. The daemon and clients upgrade together. Intermediate numbers were used on
 a separate development branch. A version 3 task document with an unattributed question
-retains a pause identified by the observed generation. The next accepted write saves version 4.
+retains a pause identified by the observed generation. The offline reader preserves that pause without modifying the source.
 Earlier receipts keep their original bytes and comparisons. A new tool-using start records
 its bounded step account at entry. Earlier starts have no such evidence and retain that absence.
 

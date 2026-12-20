@@ -15,9 +15,10 @@ pub use native_paths::{NativePathClaim, NativePathClaimStore, NativePathRoot};
 
 pub use task::{
     LegacyWorkflowSnapshot, MAX_WORKFLOW_DOCUMENT_BYTES, MAX_WORKFLOW_REQUEST_BYTES,
-    WorkflowActivity, WorkflowCommandAcceptance, WorkflowCommandReceipt, WorkflowCommit,
-    WorkflowCommitOutcome, WorkflowHeader, WorkflowHeaders, WorkflowManagedExecution, WorkflowPage,
-    WorkflowSnapshot, WorkflowStorageLimits, WorkflowStorageUsage, WorkflowStore,
+    StoredTaskPage, WorkflowActivity, WorkflowCommandAcceptance, WorkflowCommandReceipt,
+    WorkflowCommit, WorkflowCommitOutcome, WorkflowHeader, WorkflowHeaders,
+    WorkflowManagedExecution, WorkflowPage, WorkflowSnapshot, WorkflowStorageLimits,
+    WorkflowStorageUsage, WorkflowStore,
 };
 
 pub use admin::{

@@ -376,8 +376,10 @@ fn seed_invocation(
             .as_str(),
     )?;
     store.commit_workflow(WorkflowCommit {
+        task_rows: Default::default(),
         expected_generation: None,
         snapshot: WorkflowSnapshot {
+            task_bytes: 0,
             workflow,
             generation: 1,
             title: "materialization fixture".into(),

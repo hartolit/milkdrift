@@ -212,7 +212,7 @@ impl TaskRuntime {
             wait_question: None,
             model_admission_wait: None,
             admitted_tasks: u32::try_from(tasks.len()).map_err(invalid)?,
-            tasks,
+            tasks: super::WorkflowTasks::initial(tasks),
             execution_authority,
             active_execution_ms: 0,
             allowance: decision.evaluated_budget(),

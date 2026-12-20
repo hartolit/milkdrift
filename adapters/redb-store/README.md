@@ -52,13 +52,15 @@ bytes per receipt. At capacity, reads and exact replay remain available; new ren
 accepted key is evicted. Startup scans at most that finite receipt set to verify its generation and
 current name. These records neither create workflows nor consume task settlement reservations.
 
-[`task.rs`](src/task.rs) atomically saves a workflow snapshot, discovery fields, exact command result,
-managed-execution holds and capacity counters. Defaults admit at most 1 GiB of retained task documents,
+[`task.rs`](src/task.rs) commits workflow metadata, changed task rows, discovery fields, the exact
+command result, managed-execution holds and capacity counters together. The writer accounts for
+encoded row sizes and rejects task counts that would silently discard history. Unchanged rows
+keep their original bytes and generation. Defaults admit at most 1 GiB of retained task documents,
 reserved remaining growth, pending artifact writes and committed physical content combined. A separate
 256 MiB or 100,000 receipt allowance stops admission at whichever limit is reached first.
 `with_workflow_limits` selects explicit bounds. Missing accounting is corruption, never an empty store.
 
-Each unfinished workflow reserves its possible output growth and remaining state growth. Mandatory
+Each unfinished task reserves its possible output and remaining state growth. Mandatory
 stop controls reserve 8 KiB and one receipt entry each. The stable server-issued stop identity consumes
 its slot once; ordinary requests cannot use those reserved slots. Exact request replay succeeds before
 new capacity checks, including after reopening. No task record or accepted key is evicted to admit work.
@@ -77,7 +79,7 @@ bounded cleanup reconcile these states. Deduplicated content has independently c
 metadata, while physical content is charged once. Pending and committed output share a frozen
 per-invocation ceiling; task provenance requires durable entry in the exact owning workflow.
 
-Managed task acceptance acquires frozen installation holds in the snapshot transaction. Descriptor
+Managed task acceptance acquires frozen installation holds in the task transaction. Descriptor
 changes, physical fences, conflicting editors and removal guards remain enforced independently of
 task state. Entered uses need physical stop evidence before release; an unentered accepted task can
 release its hold on settlement. Task workflows do not support legacy parent/child editing transfers.
@@ -96,9 +98,10 @@ elapsed downtime independently of the clock.
 
 ## Read and verify
 
-Reads verify checksums, identities and the relationships needed for their result. Discovery pages task
-snapshots in stable workflow order with a 4 MiB aggregate page target. A larger valid document is
-returned alone, within its separate document bound; boundary callers perform current authority filtering. Integrity
+Reads verify checksums, identities and the relationships needed for their result. Discovery pages
+compact headers in stable workflow order. Task pages bind to one workflow generation. Restart a
+read when that generation changes. A row over the 4 MiB page target can travel alone within the
+workflow byte limit. Boundary callers apply current authority filtering. Integrity
 scans separately cover task documents, artifact content and retained indexes, returning bounded
 continuations instead of silently dropping work. A sampled health result does not prove every record
 or filesystem byte is sound.

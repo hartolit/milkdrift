@@ -22,8 +22,10 @@ const DAEMON_RECEIPTS: TableDefinition<'static, &'static str, &'static [u8]> =
 
 fn task_commit() -> Result<WorkflowCommit, Box<dyn std::error::Error>> {
     Ok(WorkflowCommit {
+        task_rows: Default::default(),
         expected_generation: None,
         snapshot: WorkflowSnapshot {
+            task_bytes: 0,
             workflow: WorkflowId::new("workflow:preserved")?,
             generation: 1,
             title: "Preserved task".into(),
@@ -61,6 +63,9 @@ fn create_previous(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     ))?);
     assert!(write.delete_table(TableDefinition::<&str, &[u8]>::new(
         "milkdrift.v2.tasks.proofs"
+    ))?);
+    assert!(write.delete_table(TableDefinition::<&str, &[u8]>::new(
+        "milkdrift.v2.tasks.rows"
     ))?);
     assert!(write.delete_table(DAEMON_METADATA)?);
     assert!(write.delete_table(DAEMON_RECEIPTS)?);

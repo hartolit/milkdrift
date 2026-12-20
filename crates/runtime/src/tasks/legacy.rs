@@ -18,7 +18,7 @@ impl WorkflowRecord {
             .get("schema_version")
             .and_then(serde_json::Value::as_u64)
             == Some(4);
-        let record = Self::read_document(snapshot.document)?;
+        let record = Self::read_document(snapshot.document, None)?;
         let invalid = || {
             RuntimeError::InvalidHistory(
                 "legacy workflow contradicts its accepted task evidence".into(),

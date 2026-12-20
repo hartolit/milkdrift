@@ -24,12 +24,14 @@ fn commit(
     key: Option<&str>,
 ) -> Result<WorkflowCommit, Box<dyn std::error::Error>> {
     Ok(WorkflowCommit {
+        task_rows: Default::default(),
         expected_generation: if generation == 1 {
             None
         } else {
             generation.checked_sub(1)
         },
         snapshot: WorkflowSnapshot {
+            task_bytes: 0,
             workflow: WorkflowId::new(id)?,
             generation,
             title: id.to_owned(),
@@ -308,7 +310,7 @@ fn old_schema_refusal_preserves_database_bytes_and_modification_time()
         Err(PersistenceError::UnsupportedVersion {
             document: "storage",
             found: 17,
-            supported: 24
+            supported: 25
         })
     ));
     assert_eq!(std::fs::read(&path)?, before);
@@ -717,6 +719,83 @@ fn mandatory_stop_reservation_has_one_durable_actor_owner() -> Result<(), Box<dy
             .workflow_receipt("bob", "stop:workflow-stops:first")?
             .is_some()
     );
+    Ok(())
+}
+
+#[test]
+fn task_rows_change_independently_and_cursors_never_cross_generations()
+-> Result<(), Box<dyn std::error::Error>> {
+    use milkdrift_blueprint::TaskId;
+    let dir = tempfile::tempdir()?;
+    let id = WorkflowId::new("one")?;
+    let a = TaskId::new("task-a")?;
+    let b = TaskId::new("task-b")?;
+    let read_a = || -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        let db = redb::Database::open(dir.path().join("milkdrift.redb"))?;
+        let read = db.begin_read()?;
+        let table = read.open_table(redb::TableDefinition::<&str, &[u8]>::new(
+            "milkdrift.v2.tasks.rows",
+        ))?;
+        Ok(table
+            .get("3:onetask-a")?
+            .ok_or("row absent")?
+            .value()
+            .to_vec())
+    };
+    let store = RedbStore::open_with_config(config(dir.path()))?;
+    let mut created = commit("one", 1, Some("both-tasks"))?;
+    created.snapshot.activity.task_count = 2;
+    created.task_rows = [
+        (
+            a.clone(),
+            serde_json::json!({"id":"task-a","text":"untouched"}),
+        ),
+        (
+            b.clone(),
+            serde_json::json!({"id":"task-b","text":"before"}),
+        ),
+    ]
+    .into();
+    store.commit_workflow(created.clone())?;
+    let first = store.workflow_tasks(&id, 1, None, 1)?;
+    assert_eq!(first.next.as_ref(), Some(&a));
+    assert_eq!(first.items.len(), 1);
+    assert!(store.workflow_tasks(&id, 1, None, 201).is_err());
+    let usage = store.workflow_storage_usage()?;
+    drop(store);
+    let bytes = read_a()?;
+    let store = RedbStore::open_with_config(config(dir.path()))?;
+    let mut update = commit("one", 2, Some("edit"))?;
+    update.snapshot.activity.task_count = 2;
+    update
+        .task_rows
+        .insert(b.clone(), serde_json::json!({"id":"task-a","text":"wrong"}));
+    assert!(store.commit_workflow(update.clone()).is_err());
+    assert_eq!(store.workflow_storage_usage()?, usage);
+    assert!(store.workflow_receipt("alice", "edit")?.is_none());
+    update
+        .task_rows
+        .insert(b.clone(), serde_json::json!({"id":"task-b","text":"after"}));
+    store.commit_workflow(update)?;
+    assert!(matches!(
+        store.workflow_tasks(&id, 1, first.next.as_ref(), 1),
+        Err(PersistenceError::WorkflowGenerationConflict { .. })
+    ));
+    assert!(matches!(
+        store.commit_workflow(created)?,
+        WorkflowCommitOutcome::Replay(_)
+    ));
+    let second = store.workflow_tasks(&id, 2, first.next.as_ref(), 1)?;
+    assert_eq!(
+        second.items,
+        vec![(b, serde_json::json!({"id":"task-b","text":"after"}))]
+    );
+    assert!(second.next.is_none());
+    let mut remove = commit("one", 3, None)?;
+    remove.snapshot.activity.task_count = 1;
+    assert!(store.commit_workflow(remove).is_err());
+    drop(store);
+    assert_eq!(read_a()?, bytes);
     Ok(())
 }
 

@@ -1,4 +1,4 @@
-//! Atomic storage of the runtime-owned task document and its externally recoverable receipt.
+//! Atomic storage of workflow metadata, changed tasks and recoverable receipts.
 
 use milkdrift_blueprint::{TaskId, WorkflowId};
 use milkdrift_capability::{InvocationId, ResolvedCapabilitySnapshot};
@@ -28,7 +28,7 @@ pub struct LegacyWorkflowSnapshot {
     pub owner_actor: String,
     /// Last accepted runtime transition time.
     pub updated_at: TimestampMillis,
-    /// Canonical runtime-owned document, including frozen starts and immutable results.
+    /// Workflow-level state. Read task records separately at this generation.
     pub document: serde_json::Value,
     /// Runtime-certified external entries, retained monotonically for artifact provenance.
     pub entered_invocations: Vec<InvocationId>,
@@ -48,6 +48,8 @@ pub struct LegacyWorkflowSnapshot {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowSnapshot {
+    /// Encoded task row bytes computed by storage. New requests never supply this total.
+    pub task_bytes: u64,
     /// Daemon-issued workflow identity.
     pub workflow: WorkflowId,
     /// Storage compare-and-swap generation; starts at one.
@@ -182,9 +184,11 @@ pub struct WorkflowCommandReceipt {
 /// All durable facts of a task transition, committed atomically.
 #[derive(Clone, Debug)]
 pub struct WorkflowCommit {
+    /// Only rows changed since the guarded read. Absence preserves all other task rows.
+    pub task_rows: std::collections::BTreeMap<TaskId, serde_json::Value>,
     /// None means a new identity must be absent; Some guards an existing state.
     pub expected_generation: Option<u64>,
-    /// Next complete runtime state and its discovery fields.
+    /// Next workflow-level state and its discovery fields.
     pub snapshot: WorkflowSnapshot,
     /// External requests retain a receipt; internal runtime transitions do not allocate one.
     pub command: Option<WorkflowCommandAcceptance>,
@@ -206,6 +210,15 @@ pub struct WorkflowPage {
     pub items: Vec<WorkflowSnapshot>,
     /// Last returned identity when additional records remain.
     pub next: Option<String>,
+}
+
+/// A generation-checked, identity-ordered task page. Row payloads belong to runtime.
+#[derive(Debug)]
+pub struct StoredTaskPage {
+    /// Accepted rows in this page.
+    pub items: Vec<(TaskId, serde_json::Value)>,
+    /// Exclusive continuation if more task rows remain.
+    pub next: Option<TaskId>,
 }
 
 /// Independent bounds for retained task facts and exact command recovery content.
@@ -232,7 +245,7 @@ impl Default for WorkflowStorageLimits {
 /// Current retained usage and capacity promised to accepted work.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct WorkflowStorageUsage {
-    /// Encoded runtime snapshot bytes.
+    /// Encoded workflow, task, discovery and provenance bytes.
     pub history_bytes: u64,
     /// Exact retained command receipt bytes.
     pub receipt_bytes: u64,
@@ -259,6 +272,18 @@ pub trait WorkflowStore: Send + Sync {
     /// Returns unavailable or corrupt accounting failures.
     fn workflow_storage_usage(&self) -> Result<WorkflowStorageUsage, PersistenceError>;
 
+    /// Read up to 200 task records under the generation that selected them.
+    ///
+    /// # Errors
+    /// Refuses a stale generation, an invalid bound or inconsistent rows.
+    fn workflow_tasks(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        after: Option<&TaskId>,
+        limit: u16,
+    ) -> Result<StoredTaskPage, PersistenceError>;
+
     /// Read one projection for an in-progress guarded transition.
     ///
     /// # Errors
@@ -275,7 +300,7 @@ pub trait WorkflowStore: Send + Sync {
         limit: u16,
     ) -> Result<WorkflowHeaders, PersistenceError>;
 
-    /// Read the authoritative workflow snapshot.
+    /// Read workflow-level state and the generation for task reads.
     ///
     /// # Errors
     /// Returns storage corruption or unavailable-store failures.

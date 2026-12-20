@@ -1,8 +1,8 @@
 use redb::TableDefinition;
 
-pub(crate) const STORAGE_SCHEMA_VERSION: u64 = 24;
+pub(crate) const STORAGE_SCHEMA_VERSION: u64 = 25;
 pub(crate) const SCHEMA_VERSION_KEY: &str = "storage_schema_version";
-pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION: u64 = 24;
+pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION: u64 = 25;
 pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION_KEY: &str = "internal_document_format_version";
 pub(crate) const CLOCK_WATERMARK_UNIX_MS_KEY: &str = "boundary_clock_high_water_unix_ms";
 pub(crate) const SECURITY_AUDIT_NEXT_SEQUENCE_KEY: &str = "security_audit_next_sequence";
@@ -23,6 +23,7 @@ macro_rules! physical_tables {
             initialize_daemon_tables(write)?;
             drop(write.open_table(TASK_HEADERS).map_err(crate::error::redb)?);
             drop(write.open_table(TASK_PROOFS).map_err(crate::error::redb)?);
+            drop(write.open_table(TASK_ROWS).map_err(crate::error::redb)?);
             Ok(())
         }
 
@@ -41,6 +42,7 @@ macro_rules! physical_tables {
             if current {
                 drop(read.open_table(TASK_HEADERS).map_err(crate::error::redb)?);
                 drop(read.open_table(TASK_PROOFS).map_err(crate::error::redb)?);
+                drop(read.open_table(TASK_ROWS).map_err(crate::error::redb)?);
             }
             if daemon_metadata {
                 drop(read.open_table(DAEMON_METADATA).map_err(crate::error::redb)?);
@@ -48,7 +50,7 @@ macro_rules! physical_tables {
             }
             for table in read.list_tables().map_err(crate::error::redb)? {
                 if !matches!(table.name(), $($name)|*)
-                    && !(current && matches!(table.name(), TASK_HEADERS_NAME | TASK_PROOFS_NAME))
+                    && !(current && matches!(table.name(), TASK_HEADERS_NAME | TASK_PROOFS_NAME | TASK_ROWS_NAME))
                     && !(daemon_metadata && matches!(table.name(), DAEMON_METADATA_TABLE | DAEMON_RENAME_RECEIPTS_TABLE))
                 {
                     return Err(crate::error::corruption("unexpected physical table"));
@@ -65,6 +67,10 @@ macro_rules! physical_tables {
 const TASK_PROOFS_NAME: &str = "milkdrift.v2.tasks.proofs";
 pub(crate) const TASK_PROOFS: TableDefinition<'static, &'static str, &'static [u8]> =
     TableDefinition::new(TASK_PROOFS_NAME);
+
+const TASK_ROWS_NAME: &str = "milkdrift.v2.tasks.rows";
+pub(crate) const TASK_ROWS: TableDefinition<'static, &'static str, &'static [u8]> =
+    TableDefinition::new(TASK_ROWS_NAME);
 
 const TASK_HEADERS_NAME: &str = "milkdrift.v2.tasks.headers";
 pub(crate) const TASK_HEADERS: TableDefinition<'static, &'static str, &'static [u8]> =

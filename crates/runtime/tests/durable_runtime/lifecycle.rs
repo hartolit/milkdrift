@@ -652,7 +652,7 @@ fn unresolved_pre_entry_cleanup_remains_uncertain_after_stop_and_restart() -> Te
 }
 
 #[test]
-fn legacy_wait_upgrades_only_on_write_and_keeps_start_and_receipt() -> TestResult {
+fn offline_legacy_wait_keeps_a_pause_start_and_receipt_at_row_cutover() -> TestResult {
     let root = tempfile::tempdir()?;
     let fixture = Fixture::open(
         root.path(),
@@ -688,6 +688,15 @@ fn legacy_wait_upgrades_only_on_write_and_keeps_start_and_receipt() -> TestResul
         reserved_bytes: snapshot.reserved_bytes,
         reserved_receipts: snapshot.reserved_receipts,
     };
+    let current = fixture
+        .runtime
+        .workflow(workflow)?
+        .ok_or("workflow absent")?;
+    historical
+        .document
+        .as_object_mut()
+        .ok_or("legacy document absent")?
+        .insert("tasks".into(), serde_json::to_value(&*current.tasks)?);
     let inspected = milkdrift_runtime::WorkflowRecord::inspect_legacy(historical.clone())?;
     assert_eq!(
         inspected
@@ -696,6 +705,14 @@ fn legacy_wait_upgrades_only_on_write_and_keeps_start_and_receipt() -> TestResul
             .map(|pause| pause.question.as_str()),
         Some("Review old request")
     );
+    // Online readers refuse the old envelope. Only a checked projection
+    // of the historical state can be paired with the original task rows.
+    assert!(
+        milkdrift_runtime::WorkflowRecord::from_snapshot(fixture.store.as_ref(), snapshot.clone())
+            .is_err()
+    );
+    snapshot.document = serde_json::to_value(&inspected)?;
+    assert!(snapshot.document.get("tasks").is_none());
     let mut wrong_proof = historical.clone();
     wrong_proof
         .entered_invocations
@@ -709,6 +726,7 @@ fn legacy_wait_upgrades_only_on_write_and_keeps_start_and_receipt() -> TestResul
     fixture
         .store
         .commit_workflow(milkdrift_persistence::WorkflowCommit {
+            task_rows: Default::default(),
             expected_generation: Some(prior),
             snapshot: snapshot.clone(),
             command: None,
@@ -729,7 +747,7 @@ fn legacy_wait_upgrades_only_on_write_and_keeps_start_and_receipt() -> TestResul
             .ok_or("record absent")?
             .document
             .get("schema_version"),
-        Some(&serde_json::json!(4))
+        Some(&serde_json::json!(5))
     );
     fixture.edit(workflow, "answer", pause)?;
     assert_eq!(fixture.runtime.tick(1)?, vec![dispatch.clone()]);

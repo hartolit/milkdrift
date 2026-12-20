@@ -6,7 +6,7 @@ use crate::RuntimeError;
 use milkdrift_capability::{AdmissionBound, InvocationAdmissionEnvelope};
 use milkdrift_persistence::TimestampMillis;
 
-pub(super) const SCHEMA_VERSION: u32 = 4;
+pub(super) const SCHEMA_VERSION: u32 = 5;
 pub(super) const EXHAUSTED: &str = "workflow cumulative active execution allowance exhausted";
 
 /// Earlier documents do not retain enforceable reservations or exact entry-time watermarks.
@@ -47,11 +47,7 @@ pub(super) fn accrue(
     now: TimestampMillis,
 ) -> Result<bool, RuntimeError> {
     let mut changed = false;
-    for task in workflow
-        .tasks
-        .values_mut()
-        .filter(|task| !task.state.is_settled())
-    {
+    for task in workflow.tasks.unsettled_starts_mut() {
         let Some(start) = &mut task.frozen else {
             continue;
         };
@@ -150,7 +146,7 @@ pub(super) fn request_limit_stop(workflow: &mut WorkflowRecord) -> bool {
         workflow.model_admission_wait = None;
         changed = true;
     }
-    for task in workflow.tasks.values_mut() {
+    for task in workflow.tasks.unsettled_starts_mut() {
         let elapsed_limit = task
             .frozen
             .as_ref()

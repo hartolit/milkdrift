@@ -62,7 +62,7 @@ pub(super) fn request_limit_stop(workflow: &mut WorkflowRecord) -> Result<bool, 
         workflow.model_admission_wait = None;
         changed = true;
     }
-    for task in workflow.tasks.values_mut() {
+    for task in workflow.tasks.unsettled_starts_mut() {
         if task.frozen.is_some() && !task.state.is_settled() && !task.stop_requested {
             task.stop_requested = true;
             changed = true;

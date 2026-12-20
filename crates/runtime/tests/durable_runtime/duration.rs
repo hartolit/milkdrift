@@ -714,6 +714,7 @@ fn missing_enforceable_duration_refuses_entry_and_old_document_version_refuses_m
     fixture
         .store
         .commit_workflow(milkdrift_persistence::WorkflowCommit {
+            task_rows: Default::default(),
             expected_generation: Some(prior),
             snapshot: snapshot.clone(),
             command: None,

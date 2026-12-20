@@ -24,6 +24,7 @@ mod capacity;
 mod headers;
 pub(crate) mod legacy;
 mod proofs;
+mod rows;
 pub(crate) use capacity::validate_output_usage;
 pub(crate) use capacity::{begin_artifact, commit_artifact, release_artifact};
 pub(crate) use proofs::managed_in_read;
@@ -71,6 +72,22 @@ impl WorkflowStore for RedbStore {
             pending_artifact_bytes: a.pending_artifact_bytes,
             artifact_content_bytes: artifact.committed_content_bytes,
         })
+    }
+
+    fn workflow_tasks(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        after: Option<&milkdrift_blueprint::TaskId>,
+        limit: u16,
+    ) -> Result<milkdrift_persistence::StoredTaskPage, PersistenceError> {
+        rows::page(
+            &self.database().begin_read().map_err(error::redb)?,
+            workflow,
+            generation,
+            after,
+            limit,
+        )
     }
 
     fn workflow_header(
@@ -163,7 +180,7 @@ impl WorkflowStore for RedbStore {
 
     fn commit_workflow(
         &self,
-        commit: WorkflowCommit,
+        mut commit: WorkflowCommit,
     ) -> Result<WorkflowCommitOutcome, PersistenceError> {
         let write = self.database().begin_write().map_err(error::redb)?;
         let receipt_key = commit
@@ -258,6 +275,7 @@ impl WorkflowStore for RedbStore {
                 return Err(bounds("mandatory action reservation was already consumed"));
             }
         }
+        rows::apply(&write, old.as_ref(), &mut commit.snapshot, commit.task_rows)?;
         let bytes = json::encode(&commit.snapshot, "task workflow")?;
         crate::managed::apply_task_resources(&write, old.as_ref(), &commit.snapshot)?;
         let receipt = commit.command.map(|acceptance| WorkflowCommandReceipt {
@@ -291,6 +309,11 @@ impl WorkflowStore for RedbStore {
             accounting.history_bytes,
             old_bytes.as_ref().map_or(0, |bytes| bytes.len() as u64),
             bytes.len() as u64,
+        )?;
+        accounting.history_bytes = replace(
+            accounting.history_bytes,
+            old.as_ref().map_or(0, |snapshot| snapshot.task_bytes),
+            commit.snapshot.task_bytes,
         )?;
         accounting.history_bytes = headers::replace(
             &write,
@@ -491,8 +514,10 @@ pub(crate) fn validate_snapshot_row(
         .map_err(error::redb)?;
     headers::check(&table, key, Some(&snapshot))?;
     proofs::check(read, &snapshot)?;
+    rows::check(read, &snapshot)?;
     let expected_generation = snapshot.generation.checked_sub(1).filter(|n| *n != 0);
     validate(&WorkflowCommit {
+        task_rows: Default::default(),
         expected_generation,
         snapshot,
         command: None,
