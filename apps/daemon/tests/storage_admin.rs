@@ -50,6 +50,7 @@ fn seed_maximum_receipts(root: &Path) -> TestResult<(String, [String; 2])> {
     for (generation, key) in [1, 2].into_iter().zip(&keys) {
         let outcome = writer.commit_workflow(WorkflowCommit {
             expected_generation: (generation == 2).then_some(1),
+            lineage_changes: Default::default(),
             input_bindings: Vec::new(),
             task_rows: Default::default(),
             snapshot: WorkflowSnapshot {

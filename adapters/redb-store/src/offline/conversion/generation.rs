@@ -169,7 +169,8 @@ impl LegacyCopy {
                     | ConversionSource::WithLineageAccounts
                     | ConversionSource::WithRenewals
                     | ConversionSource::WithWakes
-                    | ConversionSource::WithFanout => {
+                    | ConversionSource::WithFanout
+                    | ConversionSource::WithActiveLoad => {
                         addressed::with_facts(source, original.format)?
                     }
                 };

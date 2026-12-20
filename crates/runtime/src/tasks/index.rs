@@ -4,6 +4,7 @@
 //! obligations outside their guarded selection.
 #![deny(clippy::arithmetic_side_effects)]
 
+mod closed;
 mod fanout;
 mod historical;
 mod load;
@@ -25,6 +26,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
+pub(super) use closed::{lineage_changes, select_origins};
 pub(super) use historical::{derive_historical, reconstruct_previous};
 use obligations::Settled;
 pub(super) use obligations::{outstanding_failures, prepare_edit, workflow_state};
@@ -40,6 +42,9 @@ pub(super) struct Baseline {
     // Selected rows whose original lineage and settlement are still in the
     // index. An edit takes affected rows out before processing the batch.
     covered: BTreeSet<TaskId>,
+    // Settled roots on selected correction paths. An outstanding root had
+    // no separate proof. A closed root can have an explicit zero count.
+    settled_origins: BTreeMap<TaskId, Option<u32>>,
     omitted: u32,
     pub(super) omitted_planners: u32,
     reserved: u64,
@@ -163,7 +168,9 @@ impl WorkIndex {
             .get("decision_generation")
             .and_then(Value::as_u64)
             .ok_or_else(inconsistent)?;
-        Self::at_decision(snapshot, decision)
+        let index = Self::at_decision(snapshot, decision)?;
+        index.check_outstanding()?;
+        Ok(index)
     }
 
     fn at_decision(snapshot: &WorkflowSnapshot, decision: u64) -> Result<Self, RuntimeError> {
@@ -266,20 +273,22 @@ impl WorkIndex {
             index: self,
             generation: snapshot.generation,
             covered: record.tasks.keys().cloned().collect(),
+            settled_origins: BTreeMap::new(),
             omitted,
             omitted_planners,
             reserved,
         }));
         // Of the live tasks, only unfrozen queued work may be absent. All
         // open invocation proofs must follow directly from the selected rows.
-        let mut checked = project(record, ProofScope::Open)?;
+        let (mut checked, closed) = project(record, ProofScope::Open)?;
         if snapshot.activity.wakes.is_none() {
             let old = scheduling_credit(&checked)?;
             checked.activity.wakes = None;
             let current = scheduling_credit(&checked)?;
             adjust_credit(&mut checked, old, current)?;
         }
-        if checked.work_index != snapshot.work_index
+        if !closed.is_empty()
+            || checked.work_index != snapshot.work_index
             || checked.load != snapshot.load
             || checked.activity != snapshot.activity
             || checked.reserved_bytes != snapshot.reserved_bytes
@@ -405,14 +414,25 @@ fn stage(
     })
 }
 
+pub(super) struct Reconstruction {
+    pub(super) work_index: Value,
+    pub(super) load: WorkflowLoad,
+    pub(super) closed_lineages: BTreeMap<TaskId, u32>,
+}
+
 pub(super) fn reconstruct(
     record: &WorkflowRecord,
     snapshot: &WorkflowSnapshot,
-) -> Result<(Value, WorkflowLoad), RuntimeError> {
-    let index = reconstructed(record, snapshot)?;
+) -> Result<Reconstruction, RuntimeError> {
+    let mut index = reconstructed(record, snapshot)?;
+    let closed_lineages = index.close_lineages(record)?;
     let load = index.load(record)?;
-    let value = encode(&index, &record.id, record.decision_generation, Some(load))?;
-    Ok((value, load))
+    let work_index = encode(&index, &record.id, record.decision_generation, Some(load))?;
+    Ok(Reconstruction {
+        work_index,
+        load,
+        closed_lineages,
+    })
 }
 
 // Task rows prove current predicates. Only the index records when a
@@ -516,6 +536,7 @@ pub(super) fn rebind(
     previous_decision: u64,
 ) -> Result<(), RuntimeError> {
     let mut index = WorkIndex::at_decision(snapshot, previous_decision)?;
+    index.check_outstanding()?;
     // Input replacement changes readiness but not the declared slots or
     // capture allowances. Verify even the tasks outside this edit.
     if snapshot.load != Some(index.load(record)?) {
@@ -565,11 +586,18 @@ fn adjust_credit(
 pub(super) fn remaining_for_check(
     record: &WorkflowRecord,
     snapshot: &WorkflowSnapshot,
+    include_lineages: bool,
 ) -> Result<u64, RuntimeError> {
     let index = WorkIndex::at_decision(snapshot, record.decision_generation)?;
     let credit = scheduling_credit(snapshot)?;
+    let lineages = if include_lineages {
+        index.lineage_credit()?
+    } else {
+        0
+    };
     capacity::remaining(record)?
         .checked_add(index.cursor_credit()?)
+        .and_then(|bytes| bytes.checked_add(lineages))
         .and_then(|bytes| bytes.checked_add(credit))
         .ok_or_else(inconsistent)
 }
@@ -577,7 +605,7 @@ pub(super) fn remaining_for_check(
 pub(super) fn project(
     record: &WorkflowRecord,
     scope: ProofScope,
-) -> Result<WorkflowSnapshot, RuntimeError> {
+) -> Result<(WorkflowSnapshot, BTreeMap<TaskId, u32>), RuntimeError> {
     let historical = matches!(scope, ProofScope::Historical);
     let proofs = scope.project(record)?;
     let mut unentered = proofs.unentered_bytes;
@@ -605,22 +633,25 @@ pub(super) fn project(
         activity.task_count = index.task_count()?;
         activity.schedule |= prior.omitted != 0 && !record.held();
     }
-    let load = if historical {
+    let (load, closed) = if historical {
         index.previous_fields(record)?;
-        None
+        (None, BTreeMap::new())
     } else {
+        let closed = index.close_lineages(record)?;
         activity.wakes = Some(index.wakes(record, activity.active_starts)?);
-        Some(index.load(record)?)
+        (Some(index.load(record)?), closed)
     };
     let work_index = encode(&index, &record.id, record.decision_generation, load)?;
     if !historical {
         let credit = capacity::scheduling::credit(&work_index, &activity)?;
+        let lineages = index.lineage_credit()?;
         reserved_bytes = reserved_bytes
             .checked_add(index.cursor_credit()?)
+            .and_then(|bytes| bytes.checked_add(lineages))
             .and_then(|bytes| bytes.checked_add(credit))
             .ok_or_else(inconsistent)?;
     }
-    Ok(WorkflowSnapshot {
+    let snapshot = WorkflowSnapshot {
         load,
         work_index: Some(work_index),
         input_heads: BTreeMap::new(),
@@ -639,7 +670,8 @@ pub(super) fn project(
         activity,
         unentered_output_bytes: unentered,
         open_outputs: proofs.open_outputs,
-    })
+    };
+    Ok((snapshot, closed))
 }
 
 fn inconsistent() -> RuntimeError {

@@ -290,6 +290,11 @@ pub(crate) fn finish(
     drop(write.open_table(schema::TASK_WAKES).map_err(error::redb)?);
     drop(
         write
+            .open_table(schema::TASK_CLOSED_LINEAGES)
+            .map_err(error::redb)?,
+    );
+    drop(
+        write
             .open_table(schema::TASK_REFERENCES)
             .map_err(error::redb)?,
     );
@@ -485,7 +490,22 @@ fn index_workflows(
         )?;
         snapshot.reserved_bytes = upgrade.reserved_bytes;
         snapshot.reserved_receipts = upgrade.reserved_receipts;
+        if version == 37 && prior.load != Some(upgrade.load) {
+            return Err(error::corruption(
+                "historical active workflow load differs from staged tasks",
+            ));
+        }
         let write = db.begin_write().map_err(error::redb)?;
+        totals.history_bytes = super::references::lineages::apply(
+            &write,
+            None,
+            &snapshot,
+            upgrade
+                .closed_lineages
+                .into_iter()
+                .map(|(root, spent)| (root, Some(spent))),
+        )?
+        .charge(totals.history_bytes)?;
         if version >= 27 {
             totals.history_bytes =
                 headers::replace(&write, Some(&prior), &snapshot, totals.history_bytes)?;
@@ -686,6 +706,7 @@ fn digest_tables(
         schema::TASK_FACTS,
         schema::TASK_SETTLEMENTS,
         schema::TASK_WAKES,
+        schema::TASK_CLOSED_LINEAGES,
         schema::TASK_ADMISSIONS,
         schema::TASK_DECISIONS,
         schema::TASK_REFERENCES,

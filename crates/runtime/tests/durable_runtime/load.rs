@@ -413,10 +413,15 @@ fn physical_36_verifies_the_old_index_and_credits_even_without_wake_hints() -> T
             source.reserved_bytes +=
                 2 * u64::try_from(before - serde_json::to_vec(&source.activity)?.len())?;
         }
+        // The current owner also reserves a proof for this live root.
         source.reserved_bytes += additional;
+        source.reserved_bytes -= 512;
         let result = WorkflowRecord::upgrade_work_index(store.as_ref(), source.clone(), 36)?;
         assert_eq!(result.previous, source.work_index);
-        assert_eq!(result.reserved_bytes + additional, source.reserved_bytes);
+        assert_eq!(
+            result.reserved_bytes + additional,
+            source.reserved_bytes + 512
+        );
         assert_eq!(result.reserved_receipts, source.reserved_receipts);
         assert_eq!(result.work_index, current.work_index);
         assert_eq!(Some(result.load), current.load);

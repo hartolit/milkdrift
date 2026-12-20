@@ -1,6 +1,6 @@
 //! A settled task never runs again, but adopting a correction can satisfy its
 //! obligation. Reparenting queued work can also move a stopped descendant to
-//! another lineage. Keep reversible counts even after the last live task ends.
+//! another lineage. Keep reversible counts until the last obligation closes.
 use super::{RuntimeError, Stage, TaskId, WorkflowRecord, inconsistent, policy};
 use crate::tasks::{TaskRecord, TaskState, WorkflowState, admission};
 use serde::{Deserialize, Serialize};
@@ -11,7 +11,17 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct Settled {
     pub(super) count: u32,
     pub(super) non_stopped: bool,
+    // Omit empty totals to reproduce the stopped owner's original bytes
+    // before extracting the individual proofs during offline conversion.
+    #[serde(default, skip_serializing_if = "zero")]
+    pub(super) closed_roots: u32,
+    #[serde(default, skip_serializing_if = "zero")]
+    pub(super) closed_failures: u32,
     pub(super) lineages: BTreeMap<TaskId, Lineage>,
+}
+
+fn zero(value: &u32) -> bool {
+    *value == 0
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -64,7 +74,7 @@ pub(in crate::tasks) fn prepare_edit(
 // An unrelated producer or planner context row can already be counted even
 // though its adopted correction is outside this read. Recompute only expanded
 // rows, new tasks and work that was live at selection time.
-fn contributions(record: &WorkflowRecord) -> impl Iterator<Item = &TaskRecord> {
+pub(super) fn contributions(record: &WorkflowRecord) -> impl Iterator<Item = &TaskRecord> {
     let baseline = record.tasks.baseline.as_deref();
     record.tasks.values().filter(move |task| {
         baseline.is_none_or(|prior| {
@@ -176,10 +186,18 @@ impl Settled {
     }
 
     pub(super) fn check_counts(&self) -> Result<(), RuntimeError> {
-        if self.count == 0 && self.non_stopped {
+        if self.count == 0 && self.non_stopped
+            || self.closed_roots == 0 && self.closed_failures != 0
+            || !self.non_stopped && self.closed_failures != 0
+        {
             return Err(inconsistent());
         }
-        let mut remaining = self.count;
+        // A closed root can account for more than one failed task. A
+        // zero-failure root still represents at least one settled task.
+        let mut remaining = self
+            .count
+            .checked_sub(self.closed_roots.max(self.closed_failures))
+            .ok_or_else(inconsistent)?;
         // A required failure may count in both columns, but a task can
         // belong to only one root. Empty accounts should have been removed.
         for account in self.lineages.values() {
@@ -193,7 +211,7 @@ impl Settled {
     }
 
     pub(super) fn failed(&self) -> bool {
-        self.lineages.values().any(|account| account.failures != 0)
+        self.closed_failures != 0 || self.lineages.values().any(|account| account.failures != 0)
     }
 
     pub(super) fn unmet(&self) -> bool {
@@ -205,29 +223,24 @@ impl Settled {
             total.checked_add(account.unmet).ok_or_else(inconsistent)
         })
     }
-
-    pub(super) fn outstanding_failures(
-        mut self,
-        active_roots: impl FnOnce() -> Result<BTreeSet<TaskId>, RuntimeError>,
-    ) -> Result<impl Iterator<Item = (TaskId, u32)>, RuntimeError> {
-        // Closed optional or satisfied work can spend its allowance without
-        // blocking finish. Reopening its lineage makes that spending relevant.
-        if self.lineages.values().any(|account| account.unmet == 0) {
-            let active = active_roots()?;
-            self.lineages
-                .retain(|id, account| account.unmet != 0 || active.contains(id));
-        }
-        Ok(self
-            .lineages
-            .into_iter()
-            .map(|(root, account)| (root, account.failures)))
-    }
 }
 
 pub(in crate::tasks) fn outstanding_failures(
     record: &WorkflowRecord,
 ) -> Result<impl Iterator<Item = (TaskId, u32)>, RuntimeError> {
-    Settled::from_record(record)?.outstanding_failures(|| active_lineages(record))
+    // Continue may run before a later edit reopens a selected origin.
+    // Count only failures attached to work that is outstanding right now.
+    let mut settled = Settled::from_record(record)?;
+    if settled.lineages.values().any(|entry| entry.unmet == 0) {
+        let active = active_lineages(record)?;
+        settled
+            .lineages
+            .retain(|id, entry| entry.unmet != 0 || active.contains(id));
+    }
+    Ok(settled
+        .lineages
+        .into_iter()
+        .map(|(root, entry)| (root, entry.failures)))
 }
 
 pub(in crate::tasks) fn workflow_state(record: &WorkflowRecord) -> WorkflowState {
@@ -292,6 +305,7 @@ mod tests {
                     unmet: count,
                 },
             )]),
+            ..Settled::default()
         };
         // Each required failure occupies one task, even though it appears in
         // both columns. A stopped sibling adds one unmet obligation only.

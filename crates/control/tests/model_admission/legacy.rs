@@ -62,6 +62,17 @@ impl WorkflowReader for Staged<'_> {
         Ok(self.0.inputs.clone())
     }
 
+    fn workflow_closed_lineage(
+        &self,
+        _: &WorkflowId,
+        _: u64,
+        _: &TaskId,
+    ) -> Result<u32, PersistenceError> {
+        Err(PersistenceError::InvalidDocument(
+            "closed lineage proofs are unavailable before conversion".into(),
+        ))
+    }
+
     fn workflow_admissions(
         &self,
         _: &WorkflowId,
@@ -200,6 +211,11 @@ fn project_fixture(fixture: &Fixture, workflow: &WorkflowId, source: Source) -> 
         .ok_or("missing metadata")?
         .insert("generation".into(), next.into());
     fixture.store.commit_workflow(WorkflowCommit {
+        lineage_changes: upgrade
+            .closed_lineages
+            .into_iter()
+            .map(|(root, count)| (root, Some(count)))
+            .collect(),
         input_bindings: Vec::new(),
         task_rows: projected.task_rows,
         expected_generation: Some(generation),

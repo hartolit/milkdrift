@@ -40,6 +40,7 @@ pub(super) fn next_commit(store: &RedbStore, id: &WorkflowId) -> TestResult<Work
         .insert("generation".into(), snapshot.generation.into());
     snapshot.input_heads.clear();
     Ok(WorkflowCommit {
+        lineage_changes: BTreeMap::new(),
         input_bindings: Vec::new(),
         task_rows: BTreeMap::new(),
         expected_generation: Some(expected),

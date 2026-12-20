@@ -22,6 +22,7 @@ const DAEMON_RECEIPTS: TableDefinition<'static, &'static str, &'static [u8]> =
 
 fn task_commit() -> Result<WorkflowCommit, Box<dyn std::error::Error>> {
     Ok(WorkflowCommit {
+        lineage_changes: Default::default(),
         input_bindings: Vec::new(),
         task_rows: Default::default(),
         expected_generation: None,
@@ -94,6 +95,9 @@ fn create_previous(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     ))?);
     assert!(write.delete_table(TableDefinition::<&str, &[u8]>::new(
         "milkdrift.v2.tasks.wakes"
+    ))?);
+    assert!(write.delete_table(TableDefinition::<&str, &[u8]>::new(
+        "milkdrift.v2.tasks.closed_lineages"
     ))?);
     assert!(write.delete_table(DAEMON_METADATA)?);
     assert!(write.delete_table(DAEMON_RECEIPTS)?);

@@ -301,6 +301,7 @@ fn check_accounts(
     let decisions = references || source == Some(ConversionSource::WithDecisions);
     let releases = decisions || source == Some(ConversionSource::WithSettlements);
     let indexed = releases || source == Some(ConversionSource::WithWorkIndex);
+    let active_load = source.is_none_or(|format| format >= ConversionSource::WithActiveLoad);
     if decisions {
         super::decisions::check_owners(read)?;
     }
@@ -308,7 +309,13 @@ fn check_accounts(
         for definition in [
             crate::schema::TASK_REFERENCES,
             crate::schema::TASK_INPUT_PINS,
-        ] {
+        ]
+        .into_iter()
+        .chain(
+            source
+                .is_none()
+                .then_some(crate::schema::TASK_CLOSED_LINEAGES),
+        ) {
             for item in read
                 .open_table(definition)
                 .map_err(error::redb)?
@@ -328,7 +335,7 @@ fn check_accounts(
     let mut reserved = 0;
     let mut stops = 0;
     let mut active_starts = 0;
-    let mut active = source.is_none().then(WorkflowLoad::default);
+    let mut active = active_load.then(WorkflowLoad::default);
     let mut tasks = 0;
     let mut proofs = 0;
     let mut outputs = 0;
@@ -340,7 +347,7 @@ fn check_accounts(
         let (key, value) = row.map_err(error::redb)?;
         let saved: WorkflowSnapshot = json::decode(value.value(), "task workflow")?;
         headers::check(&header, key.value(), Some(&saved))?;
-        if source.is_some() && saved.load.is_some() {
+        if !active_load && saved.load.is_some() {
             return Err(error::corruption(
                 "unexpected historical active workflow load",
             ));
@@ -374,6 +381,9 @@ fn check_accounts(
             history = add(history, super::references::check(read, &saved)?)?;
             history = add(history, super::inputs::pins::check(read, &saved.workflow)?)?;
             reserved = add(reserved, rows::reserve::inventory(read, &saved)?)?;
+        }
+        if source.is_none() {
+            history = add(history, super::references::lineages::check(read, &saved)?)?;
         }
         outputs = add(outputs, capacity::remaining_output_in(&usage, &saved)?)?;
         history = add(history, add(value.value().len() as u64, saved.task_bytes)?)?;

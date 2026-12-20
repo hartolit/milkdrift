@@ -112,6 +112,7 @@ fn live_and_retained_limits_refuse_independently_before_the_first_start() -> Tes
     first.activity.active_starts = 0;
     let workflow = first.workflow.clone();
     store.commit_workflow(WorkflowCommit {
+        lineage_changes: Default::default(),
         expected_generation: None,
         snapshot: first,
         task_rows: BTreeMap::from([(
@@ -138,6 +139,7 @@ fn live_and_retained_limits_refuse_independently_before_the_first_start() -> Tes
         next.activity.task_count = count;
         next.unentered_output_bytes = unentered;
         let result = store.commit_workflow(WorkflowCommit {
+            lineage_changes: Default::default(),
             expected_generation: Some(1),
             snapshot: next,
             task_rows: BTreeMap::new(),
@@ -324,6 +326,7 @@ fn a_pending_task_output_uses_its_own_reservation_exactly_once() -> TestResult {
         .open_outputs
         .insert(invocation.clone(), MAX_TASK_OUTPUT_BYTES);
     store.commit_workflow(WorkflowCommit {
+        lineage_changes: Default::default(),
         expected_generation: None,
         snapshot: first.clone(),
         task_rows: BTreeMap::from([(TaskId::new("task-1")?, producer)]),
@@ -346,6 +349,7 @@ fn a_pending_task_output_uses_its_own_reservation_exactly_once() -> TestResult {
     second.unentered_output_bytes = MAX_TASK_OUTPUT_BYTES;
     second.reserved_receipts = 2;
     store.commit_workflow(WorkflowCommit {
+        lineage_changes: Default::default(),
         expected_generation: Some(1),
         snapshot: second,
         task_rows: start(&budget)?,

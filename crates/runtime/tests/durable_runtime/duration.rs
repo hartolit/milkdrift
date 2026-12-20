@@ -902,6 +902,7 @@ fn refuse_unknown_document(count: usize) -> TestResult {
     fixture
         .store
         .commit_workflow(milkdrift_persistence::WorkflowCommit {
+            lineage_changes: Default::default(),
             input_bindings: Vec::new(),
             task_rows: Default::default(),
             expected_generation: Some(prior),

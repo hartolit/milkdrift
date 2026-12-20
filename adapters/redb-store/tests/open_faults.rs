@@ -131,7 +131,8 @@ fn a_multimap_only_database_is_not_reinitialized() -> Result<(), Box<dyn std::er
 #[test]
 fn older_and_future_internal_document_formats_are_refused_without_migration()
 -> Result<(), Box<dyn std::error::Error>> {
-    for found in (16..=36).chain([38]) {
+    const CURRENT: u32 = 38;
+    for found in (16..CURRENT).chain([CURRENT + 1]).map(u64::from) {
         let directory = TempDir::new()?;
         drop(RedbStore::open(directory.path())?);
 
@@ -153,7 +154,7 @@ fn older_and_future_internal_document_formats_are_refused_without_migration()
             Err(PersistenceError::UnsupportedVersion {
                 document: "redb internal document envelope",
                 found: observed,
-                supported: 37,
+                supported: CURRENT,
             }) if u64::from(observed) == found
         ));
         assert_eq!(std::fs::read(&path)?, before);

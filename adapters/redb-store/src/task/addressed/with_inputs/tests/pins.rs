@@ -37,6 +37,7 @@ fn seed_uploads(root: &Path) -> TestResult<WorkflowSnapshot> {
         result: json!({"generation":3}),
     };
     store.commit_workflow(WorkflowCommit {
+        lineage_changes: Default::default(),
         snapshot: snapshot.clone(),
         expected_generation: Some(2),
         command: Some(command),

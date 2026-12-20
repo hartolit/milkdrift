@@ -97,7 +97,13 @@ impl TaskRuntime {
                 prior.rebind_inputs(&record.inputs);
                 self.advance(&mut record)?;
                 record.decision_generation = record.generation;
-                snapshot = index::project(&record, ProofScope::Open)?;
+                let (projected, closed) = index::project(&record, ProofScope::Open)?;
+                if !closed.is_empty() {
+                    return Err(RuntimeError::InvalidHistory(
+                        "input binding unexpectedly closed a lineage".into(),
+                    ));
+                }
+                snapshot = projected;
             } else {
                 // A previous acceptance already ran the policy check. No
                 // task changed, so keep all proofs and reservations intact.
@@ -112,6 +118,7 @@ impl TaskRuntime {
                 snapshot.task_bytes = 0;
             }
             Ok(WorkflowCommit {
+                lineage_changes: BTreeMap::new(),
                 expected_generation: Some(batch.expected_generation),
                 command: None,
                 snapshot,

@@ -155,17 +155,20 @@ The store is a development cutover. Earlier graph, revision, proposal, controlle
 prompt-sequence, workflow-publication and evaluated-learning product paths are retired, with no
 migration or compatibility reader in the current executable. Only offline inspection reads task documents 3–6.
 A version 3 question without an identified owner becomes an explicit pause. The current daemon opens
-physical 37 stores created fresh or activated after offline checks. Offline staging preserves the source and guards its copy.
+physical 38 stores created fresh or activated after offline checks. Offline staging preserves the source and guards its copy.
 Both inline and addressed offline projections hold existing and late proposals from
 legacy planners for individual review. Newly created planners still use the checked proposal path.
 The offline check keeps the input values visible in physical 19, 20 and 25. Older
-replacements are unavailable there. Physical 26 through 36 retain their binding
+replacements are unavailable there. Physical 26 through 37 retain their binding
 history and review flags. The check compares an existing work index with
 the copied tasks and builds one for earlier sources. It preserves executor
 release acknowledgments from physical 29 and decision history from physical 30. Conversion records the controls
 and model decisions still visible at cutover. The store indexes
 dependencies, captured artifacts, supplied uploads, leases and settlement times.
-Conversion preserves these links from physical 31 through 36.
+Once a corrective chain has no live work or unmet requirement,
+its failure count leaves routine scheduler reads. Reopening the chain
+requires that stored count, including when it was zero.
+Conversion preserves these links from physical 31 through 37.
 Physical 36 also keeps a durable position for high fan-out updates. A consumer
 waits until its page has been checked and runtime has rechecked its inputs.
 Busy retries, time accounting, stops and proposal dismissals have protected

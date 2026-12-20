@@ -1,5 +1,8 @@
 //! Observe both page and point reads during admission. A separate complete
 //! read after reopening checks the resulting index against every task.
+#[path = "mixed_reads/closed.rs"]
+mod closed;
+
 use super::{
     InvocationAllowance, RevocableAuthority, StoredTaskRuntime, TestResult,
     addition_reads::{add, allocated, initial, report},
@@ -804,6 +807,13 @@ fn adopting_a_correction_releases_only_the_named_consumer_and_preserves_the_fail
 
 #[test]
 fn extending_a_closed_lineage_counts_failed_siblings_but_not_independent_failures() -> TestResult {
+    for required in [false, true] {
+        extend_failed_siblings(required)?;
+    }
+    Ok(())
+}
+
+fn extend_failed_siblings(required: bool) -> TestResult {
     let root = tempfile::tempdir()?;
     let ((runtime, executor, control, store), faults) = open(root.path())?;
     let actor = context()?;
@@ -811,6 +821,7 @@ fn extending_a_closed_lineage_counts_failed_siblings_but_not_independent_failure
     create.limits.corrective_failures = 3;
     let first = create.tasks.first_mut().ok_or("missing producer")?;
     first.definition.inputs.clear();
+    first.definition.required = required;
     let mut independent = first.definition.clone();
     independent.required = false;
     let mut repair = first.definition.clone();
@@ -841,9 +852,18 @@ fn extending_a_closed_lineage_counts_failed_siblings_but_not_independent_failure
     }
     assert!(before.wait_question.is_none());
     faults.take_reads()?;
+    faults.take_lineage_reads()?;
+    if !required {
+        assert_eq!(
+            store.workflow_closed_lineage(id, before.generation, &original)?,
+            2
+        );
+    }
     // Neither failed correction is the other's predecessor. Their common
     // origin still makes both failures count against the same allowance.
+    // Only the optional pair had already left the active index.
     repair.corrective_of = Some(original.clone());
+    repair.required = true;
     let added = control.edit(
         &actor,
         "sibling",
@@ -853,7 +873,13 @@ fn extending_a_closed_lineage_counts_failed_siblings_but_not_independent_failure
             changes: vec![add(TaskId::new("sibling")?, repair)],
         },
     )?;
-    only_related(&faults, &[&original, &earlier])?;
+    only_related(&faults, &[&original])?;
+    let restored = faults.take_lineage_reads()?;
+    if required {
+        assert!(restored.is_empty());
+    } else {
+        assert_eq!(restored, std::slice::from_ref(&original));
+    }
     let sibling = allocated(&added, "sibling")?;
     verify(&store, id)?;
     let dispatch = runtime.tick(1)?.pop().ok_or("missing sibling start")?;

@@ -111,7 +111,14 @@ pub(super) fn scan(context: &mut ScanContext<'_, '_>) -> Result<(), PersistenceE
             },
         )?;
     }
-    Ok(())
+    context.string_bytes(
+        super::phase::TASK_CLOSED_LINEAGES,
+        &read
+            .open_table(crate::schema::TASK_CLOSED_LINEAGES)
+            .map_err(error::redb)?,
+        "task_closed_lineages",
+        |key, _| crate::task::validate_index_owner(read, key),
+    )
 }
 
 pub(super) fn scan_peers(context: &mut ScanContext<'_, '_>) -> Result<(), PersistenceError> {

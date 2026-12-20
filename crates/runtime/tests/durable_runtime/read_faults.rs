@@ -45,6 +45,8 @@ pub(super) struct ReadFaults {
     hide_output_credit: AtomicBool,
     decisions: Mutex<Option<BTreeMap<TaskId, Value>>>,
     decision_reads: Mutex<Vec<Vec<TaskId>>>,
+    lineage_reads: Mutex<Vec<TaskId>>,
+    hidden_lineage: Mutex<Option<TaskId>>,
     dependents: Mutex<Option<Vec<TaskId>>>,
     settlement_page: Mutex<Option<Vec<WorkflowSettlement>>>,
     artifact_budget: Mutex<Option<WorkspaceBudget>>,
@@ -64,6 +66,8 @@ impl ReadFaults {
             hide_output_credit: AtomicBool::default(),
             decisions: Mutex::default(),
             decision_reads: Mutex::default(),
+            lineage_reads: Mutex::default(),
+            hidden_lineage: Mutex::default(),
             dependents: Mutex::default(),
             settlement_page: Mutex::default(),
             artifact_budget: Mutex::default(),
@@ -135,6 +139,22 @@ impl ReadFaults {
             .decisions
             .lock()
             .map_err(|_| "decision fault poisoned")? = Some(rows);
+        Ok(())
+    }
+
+    pub(super) fn take_lineage_reads(&self) -> TestResult<Vec<TaskId>> {
+        let mut reads = self
+            .lineage_reads
+            .lock()
+            .map_err(|_| "lineage reads poisoned")?;
+        Ok(std::mem::take(&mut *reads))
+    }
+
+    pub(super) fn hide_lineage(&self, id: &TaskId) -> TestResult {
+        *self
+            .hidden_lineage
+            .lock()
+            .map_err(|_| "lineage fault poisoned")? = Some(id.clone());
         Ok(())
     }
 
@@ -265,6 +285,32 @@ impl ReadFaults {
 }
 
 impl WorkflowReader for ReadFaults {
+    fn workflow_closed_lineage(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        root: &TaskId,
+    ) -> Result<u32, PersistenceError> {
+        self.lineage_reads
+            .lock()
+            .map_err(|_| PersistenceError::Corruption("lineage reads poisoned".into()))?
+            .push(root.clone());
+        let count = self
+            .store
+            .workflow_closed_lineage(workflow, generation, root)?;
+        let mut hidden = self
+            .hidden_lineage
+            .lock()
+            .map_err(|_| PersistenceError::Corruption("lineage fault poisoned".into()))?;
+        if hidden.as_ref() == Some(root) {
+            *hidden = None;
+            return Err(PersistenceError::Corruption(
+                "missing closed lineage".into(),
+            ));
+        }
+        Ok(count)
+    }
+
     fn workflow_admissions(
         &self,
         workflow: &WorkflowId,

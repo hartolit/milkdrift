@@ -55,6 +55,12 @@ owner grant changes only future starts. The old allowance cannot be
 added to the new one. Earlier dispatches still need their own grant at
 entry and must fit its original ceilings.
 A new policy cannot undo an elapsed time stop.
+When the last task in a corrective chain settles and its requirements
+are met, the scheduler keeps only aggregate counts in the active index.
+An edit that could reopen the chain restores its exact failures before
+checking whether execution can continue. Editing another chain leaves
+those records alone.
+
 A `TaskWindow` includes a `WorkflowCapacity` sample across all pages.
 Use its wait counts together with any explicit pause. A single queued
 task can need both a producer and a supplied input. The count of pending

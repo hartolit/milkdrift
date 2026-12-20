@@ -17,6 +17,16 @@ pub(super) struct Admission<'a> {
 }
 
 impl WorkflowReader for Admission<'_> {
+    fn workflow_closed_lineage(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        root: &TaskId,
+    ) -> Result<u32, PersistenceError> {
+        self.store
+            .workflow_closed_lineage(workflow, generation, root)
+    }
+
     fn workflow_admissions(
         &self,
         workflow: &WorkflowId,

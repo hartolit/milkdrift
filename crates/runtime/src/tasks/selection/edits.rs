@@ -183,7 +183,7 @@ impl TaskRuntime {
         )?;
         graph.recount.retain(|id| graph.subjects.contains(id));
         origins.extend(graph.recount.iter().cloned());
-        self.select_lineages(snapshot, rows, origins)?;
+        graph.settled_origins = self.select_lineages(snapshot, rows, origins)?;
         (graph.subjects, graph.boundary) =
             self.select_ancestors(snapshot, rows, graph.subjects, descendants)?;
         Ok(graph)
@@ -197,8 +197,9 @@ impl TaskRuntime {
         snapshot: &WorkflowSnapshot,
         rows: &mut WorkflowTasks,
         mut pending: BTreeSet<TaskId>,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<BTreeSet<TaskId>, RuntimeError> {
         let mut visited = BTreeSet::new();
+        let mut roots = BTreeSet::new();
         while let Some(id) = pending.pop_first() {
             if !visited.insert(id.clone()) {
                 continue;
@@ -208,13 +209,17 @@ impl TaskRuntime {
                 // Admission reports absent origins after alias resolution.
                 continue;
             };
-            pending.extend(task.definition.corrective_of.iter().cloned());
+            if let Some(parent) = &task.definition.corrective_of {
+                pending.insert(parent.clone());
+            } else if task.state.is_settled() {
+                roots.insert(task.id.clone());
+            }
             // The prior settled account may already be satisfied.
             if let Some(replacement) = task.adopted_correction.clone() {
                 self.select_one(snapshot, rows, &replacement)?;
             }
         }
-        Ok(())
+        Ok(roots)
     }
 
     fn select_task_consumers(

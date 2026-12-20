@@ -82,6 +82,7 @@ fn insert_workflow(store: &RedbStore, index: u8, task_rows: BTreeMap<TaskId, Val
     // Both commands predate the separate input history. The seed strips the
     // current work index when installing the historical envelope below.
     store.commit_workflow(WorkflowCommit {
+        lineage_changes: Default::default(),
         expected_generation: None,
         snapshot: snapshot.clone(),
         task_rows,
@@ -96,6 +97,7 @@ fn insert_workflow(store: &RedbStore, index: u8, task_rows: BTreeMap<TaskId, Val
     })?;
     // Keep the command and all rows at their original acceptance generation.
     store.commit_workflow(WorkflowCommit {
+        lineage_changes: Default::default(),
         expected_generation: Some(1),
         snapshot: WorkflowSnapshot {
             generation: 2,
@@ -122,6 +124,7 @@ fn seed(root: &Path, count: u8, tasks: BTreeMap<TaskId, Value>) -> TestResult {
 pub(super) fn previous_format(db: &Database, format: u64) -> TestResult {
     let read = db.begin_read()?;
     let write = db.begin_write()?;
+    assert!(write.delete_table(crate::schema::TASK_CLOSED_LINEAGES)?);
     if format < 35 {
         assert!(write.delete_table(crate::schema::TASK_WAKES)?);
     }
@@ -143,20 +146,31 @@ pub(super) fn previous_format(db: &Database, format: u64) -> TestResult {
     for key in [SCHEMA_VERSION_KEY, INTERNAL_DOCUMENT_FORMAT_VERSION_KEY] {
         write.open_table(METADATA)?.insert(key, format)?;
     }
-    write
-        .open_table(METADATA)?
-        .remove(crate::schema::ACTIVE_WORKFLOW_CHECK_KEY)?;
+    if format < 37 {
+        write
+            .open_table(METADATA)?
+            .remove(crate::schema::ACTIVE_WORKFLOW_CHECK_KEY)?;
+    }
     let mut accounts = write.open_table(TASK_ACCOUNTING)?;
     let mut totals: Accounting = json::decode(
         accounts.get("global")?.ok_or("missing account")?.value(),
         "task accounting",
     )?;
-    totals.active = None;
+    if format < 37 {
+        totals.active = None;
+    }
     for row in read.open_table(TASK_WORKFLOWS)?.iter()? {
         let (key, original) = row?;
         let mut snapshot: WorkflowSnapshot = json::decode(original.value(), "task workflow")?;
         let current_counters = rows::reserve::counters(&read, &snapshot)?;
-        snapshot.load = None;
+        totals.history_bytes = replace(
+            totals.history_bytes,
+            super::super::references::lineages::check(&read, &snapshot)?,
+            0,
+        )?;
+        if format < 37 {
+            snapshot.load = None;
+        }
         if format < 28 {
             assert!(snapshot.work_index.take().is_some());
         }
@@ -508,6 +522,7 @@ fn only_the_newly_held_row_changes_and_its_bytes_are_charged_once() -> TestResul
             crate::schema::TASK_REFERENCES,
             crate::schema::TASK_INPUT_PINS,
             crate::schema::TASK_WAKES,
+            crate::schema::TASK_CLOSED_LINEAGES,
         ] {
             for row in read.open_table(definition)?.iter()? {
                 let (key, bytes) = row?;

@@ -79,7 +79,7 @@ Admission and publication check both the logical bytes and the number
 of output records still promised, including a pending upload. A partial
 upload uses one slot and reserves its entire declared size.
 
-Physical 32 through 36 already have the compact proof list. For historical work
+Physical 32 through 37 already have the compact proof list. For historical work
 indexes, the converter compares the earlier projection with the saved
 one before asking runtime to derive current failure and obligation counts.
 An interruption after this step must preserve the new index byte for byte.
@@ -111,6 +111,13 @@ generation check. A terminal start transfers its reservation to the pending
 release list until the executor confirms cleanup. Conversion checks the
 previous task and proposal reserves before building the total. Restarting
 a conversion under lower ceilings still checks the combined inventory.
+
+Physical 38 keeps [closed corrective roots](src/task/references/lineages.rs)
+in their own ordered index. Opening a chain reads its failure count
+at the same generation as the edited tasks. A missing record refuses
+the edit. The write charges the changed records and checks their totals
+against the new workflow state. Offline conversion rebuilds the counts
+from the original tasks, including roots without failures.
 
 During [scheduling](src/task/scheduling.rs) the adapter charges encoded
 values before decoding them, including the header used to guard a task

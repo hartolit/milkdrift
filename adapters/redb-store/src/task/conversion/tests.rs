@@ -17,6 +17,7 @@ pub(in crate::task) fn projected(
     work_index: Option<Value>,
 ) -> milkdrift_persistence::WorkflowIndexUpgrade {
     milkdrift_persistence::WorkflowIndexUpgrade {
+        closed_lineages: Default::default(),
         load: if snapshot.open_outputs.is_empty() {
             WorkflowLoad::default()
         } else {

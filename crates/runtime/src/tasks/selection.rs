@@ -28,6 +28,7 @@ pub(super) struct EditGraph {
     pub(super) boundary: BTreeSet<TaskId>,
     // Only moved lineages and newly adopted results change earlier accounts.
     recount: BTreeSet<TaskId>,
+    settled_origins: BTreeSet<TaskId>,
 }
 
 struct Transition {
@@ -133,6 +134,11 @@ impl TaskRuntime {
             }
             index.attach(&mut record, &snapshot)?;
             if matches!(selection, Selection::Edit(..)) {
+                super::index::select_origins(
+                    &mut record,
+                    self.store.as_ref(),
+                    &expanded.settled_origins,
+                )?;
                 super::index::prepare_edit(&mut record, &expanded.recount)?;
             }
             Ok(Transition { record, expanded })

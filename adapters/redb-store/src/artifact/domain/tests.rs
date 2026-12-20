@@ -17,6 +17,7 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn commit(store: &RedbStore, workflow: &WorkflowId, generation: u64) -> TestResult {
     store.commit_workflow(WorkflowCommit {
+        lineage_changes: Default::default(),
         expected_generation: generation.checked_sub(1).filter(|n| *n != 0),
         snapshot: WorkflowSnapshot {
             workflow: workflow.clone(),

@@ -69,6 +69,11 @@ Discovery uses bounded pages and requires no previously retained workflow ID. Th
 filters those pages against current grants. Storage cursors and recorded actor identities do not
 grant access, and corruption remains an error rather than an empty result.
 
+A closed corrective root has a stored count even if no task failed.
+Apply `WorkflowCommit::lineage_changes` with the task rows. Resolve only
+the roots selected for the edit through `workflow_closed_lineage`. A
+stale generation or missing proof must refuse the read.
+
 Return the pending count from `workflow_pending_releases` at the
 requested generation. A release acknowledgement updates the count
 without changing that generation. Report a stale generation even if the

@@ -414,6 +414,7 @@ fn reject_with_unreadable_neighbor(open: bool) -> TestResult {
         expected_generation: Some(record.generation),
         snapshot,
         task_rows: BTreeMap::from([(neighbor.id.clone(), unreadable)]),
+        lineage_changes: Default::default(),
         input_bindings: Vec::new(),
         command: None,
     })?;

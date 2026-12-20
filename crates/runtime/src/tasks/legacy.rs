@@ -56,9 +56,11 @@ impl WorkflowRecord {
     /// from the same task evidence. The offline converter compares the old
     /// bytes before charging the new reservations. Queue positions and
     /// pending retries survive wherever the source actually recorded them.
-    /// Pass the stopped source's physical version. An older copy converted
-    /// to physical 36 may still lack exact wake times, but it already owns
-    /// the expanded scheduling and proposal reservations.
+    /// Pass the stopped source's physical version. Physical 36 and 37
+    /// already hold the scheduling and proposal reservations, even if an
+    /// earlier conversion left no exact wake times. Physical 37 also owns
+    /// the active charge. Only the destination reserves separate proofs
+    /// for the failure counts of roots that leave the active index.
     ///
     /// # Errors
     /// Refuses inconsistent historical reservations, old evidence or queue metadata.
@@ -67,8 +69,8 @@ impl WorkflowRecord {
         mut snapshot: WorkflowSnapshot,
         physical: u32,
     ) -> Result<WorkflowIndexUpgrade, RuntimeError> {
-        if !matches!(physical, 19 | 20 | 25..=36)
-            || snapshot.load.is_some()
+        if !matches!(physical, 19 | 20 | 25..=37)
+            || snapshot.load.is_some() != (physical == 37)
             || physical >= 28 && snapshot.work_index.is_none()
         {
             return Err(RuntimeError::InvalidHistory(
@@ -76,9 +78,9 @@ impl WorkflowRecord {
             ));
         }
         let record = Self::projection_record(store, &mut snapshot)?;
-        let reservations = if physical == 36 {
+        let reservations = if physical >= 36 {
             (
-                index::remaining_for_check(&record, &snapshot)?,
+                index::remaining_for_check(&record, &snapshot, false)?,
                 capacity::controls(&record)?,
             )
         } else {
@@ -104,13 +106,14 @@ impl WorkflowRecord {
                 "historical work index differs from the accepted task evidence".into(),
             ));
         }
-        let (index, load) = index::reconstruct(&record, &snapshot)?;
-        snapshot.work_index = Some(index);
-        snapshot.load = Some(load);
+        let rebuilt = index::reconstruct(&record, &snapshot)?;
+        snapshot.work_index = Some(rebuilt.work_index);
+        snapshot.load = Some(rebuilt.load);
         Ok(WorkflowIndexUpgrade {
-            load,
+            load: rebuilt.load,
+            closed_lineages: rebuilt.closed_lineages,
             previous,
-            reserved_bytes: index::remaining_for_check(&record, &snapshot)?,
+            reserved_bytes: index::remaining_for_check(&record, &snapshot, true)?,
             reserved_receipts: capacity::controls(&record)?,
             work_index: snapshot.work_index,
         })
@@ -130,7 +133,7 @@ impl WorkflowRecord {
         if record.schema_version == 6 && snapshot.work_index.is_some() {
             super::index::derive_historical(&record).map(Some)
         } else {
-            super::index::reconstruct(&record, &snapshot).map(|(index, _)| Some(index))
+            super::index::reconstruct(&record, &snapshot).map(|rebuilt| Some(rebuilt.work_index))
         }
     }
 
@@ -152,7 +155,7 @@ impl WorkflowRecord {
         record.check_inventory()?;
         if reservations
             != (
-                index::remaining_for_check(&record, &snapshot)?,
+                index::remaining_for_check(&record, &snapshot, true)?,
                 capacity::controls(&record)?,
             )
         {
@@ -168,7 +171,7 @@ impl WorkflowRecord {
         graph::check(&record)?;
         reports::check(&record)?;
         admissions::check(&record, store)?;
-        record.check_work_index(&snapshot)
+        record.check_work_index(store, &snapshot)
     }
 
     fn check_inventory(&self) -> Result<(), RuntimeError> {
@@ -321,7 +324,7 @@ impl WorkflowRecord {
         // The intermediate layout is the same as other pre-wake sources.
         // Storage builds the conservative first wake only after checking
         // all task rows, releases and invocation proofs on the private copy.
-        let mut snapshot = super::project(&record, ProofScope::Historical)?;
+        let (mut snapshot, _) = super::project(&record, ProofScope::Historical)?;
         snapshot.activity.wakes = None;
         Ok(WorkflowImport {
             snapshot,

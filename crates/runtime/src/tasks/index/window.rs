@@ -129,16 +129,11 @@ impl WorkIndex {
         if starts != snapshot.activity.active_starts {
             return Err(inconsistent());
         }
-        let failures = self.settled.outstanding_failures(|| {
-            Ok(self
-                .live
-                .iter()
-                .map(|(id, work)| work.root.as_ref().unwrap_or(id).clone())
-                .collect())
-        })?;
         capacity.exhausted_lineages = u32::try_from(
-            failures
-                .filter(|(_, failures)| policy::exhausted(record, *failures))
+            self.settled
+                .lineages
+                .values()
+                .filter(|entry| policy::exhausted(record, entry.failures))
                 .count(),
         )
         .map_err(|_| inconsistent())?;

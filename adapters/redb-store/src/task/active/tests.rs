@@ -18,6 +18,7 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn waiting(id: &str) -> TestResult<WorkflowCommit> {
     Ok(WorkflowCommit {
+        lineage_changes: Default::default(),
         expected_generation: None,
         command: None,
         input_bindings: vec![],

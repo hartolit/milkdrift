@@ -69,6 +69,9 @@ pub struct WorkflowImport {
 /// The converter compares the earlier index before replacing it and charges
 /// any additional reservations before publishing the new store.
 pub struct WorkflowIndexUpgrade {
+    /// Complete failure evidence for closed corrective roots, including zero.
+    /// The offline converter installs it alongside the replacement work index.
+    pub closed_lineages: BTreeMap<TaskId, u32>,
     /// Active obligations at adoption, before adding storage-owned pending releases.
     pub load: WorkflowLoad,
     /// Reconstructed earlier index, absent when the source had none.
@@ -335,6 +338,10 @@ pub struct WorkflowCommandReceipt {
 /// All durable facts of a task transition, committed atomically.
 #[derive(Clone, Debug)]
 pub struct WorkflowCommit {
+    /// Closed corrective roots changed by this transition. Store the exact
+    /// failure count, even zero. Remove the proof when a root returns to
+    /// the work index. Omitted roots keep their current evidence.
+    pub lineage_changes: BTreeMap<TaskId, Option<u32>>,
     /// All accepted bindings in order. Creation supplies the initial map in name order.
     /// An edit preserves repeated names and equal values, and other transitions send none.
     /// Nonempty changes require a command receipt and commit with it or not at all.
@@ -458,6 +465,19 @@ pub enum WorkflowAdmissionSelection<'a> {
 /// Read the evidence behind one workflow snapshot without granting permission to commit.
 /// A generation conflict invalidates any partially assembled record.
 pub trait WorkflowReader: Send + Sync {
+    /// Recover the failure count before reopening a closed corrective root.
+    /// A closed root with no failures has an explicit zero count.
+    ///
+    /// # Errors
+    /// Refuse stale generations and absent or damaged evidence. A caller
+    /// cannot recover a missing proof by assuming an unspent allowance.
+    fn workflow_closed_lineage(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        root: &TaskId,
+    ) -> Result<u32, PersistenceError>;
+
     /// Recover final model dispositions keyed by their source. Pending and
     /// rejected proposals remain in the current workflow. For a page, an
     /// empty result proves exhaustion. A single task has at most two matches.

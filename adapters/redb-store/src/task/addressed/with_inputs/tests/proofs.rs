@@ -174,6 +174,7 @@ fn settle(root: &Path) -> TestResult<WorkflowSnapshot> {
     snapshot.work_index = Some(json!({"open":[]}));
     let store = RedbStore::open(root)?;
     store.commit_workflow(WorkflowCommit {
+        lineage_changes: Default::default(),
         expected_generation: Some(2),
         snapshot: snapshot.clone(),
         task_rows: BTreeMap::from([(TaskId::new("draft")?, stopped)]),
@@ -359,6 +360,7 @@ fn physical_31_cannot_resume_without_the_original_closed_proof() -> TestResult {
     snapshot.task_bytes = 0;
     snapshot.input_heads.clear();
     store.commit_workflow(WorkflowCommit {
+        lineage_changes: Default::default(),
         snapshot: snapshot.clone(),
         expected_generation: Some(3),
         task_rows: BTreeMap::new(),

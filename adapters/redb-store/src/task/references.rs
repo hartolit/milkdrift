@@ -4,6 +4,7 @@
 //! task. Only integrity inspection and offline adoption visit the entire set.
 #![deny(clippy::arithmetic_side_effects)]
 
+pub(super) mod lineages;
 mod links;
 mod projection;
 #[cfg(test)]

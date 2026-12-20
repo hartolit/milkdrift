@@ -20,6 +20,8 @@ mod decisions;
 mod dispatch;
 #[path = "task_workflows/facts.rs"]
 mod facts;
+#[path = "task_workflows/lineages.rs"]
+mod lineages;
 #[path = "task_workflows/proofs.rs"]
 mod proofs;
 use proofs::{producer, settle};
@@ -56,6 +58,7 @@ fn commit(
     key: Option<&str>,
 ) -> Result<WorkflowCommit, Box<dyn std::error::Error>> {
     Ok(WorkflowCommit {
+        lineage_changes: Default::default(),
         input_bindings: Vec::new(),
         task_rows: Default::default(),
         expected_generation: if generation == 1 {
@@ -439,7 +442,7 @@ fn old_schema_refusal_preserves_database_bytes_and_modification_time()
         Err(PersistenceError::UnsupportedVersion {
             document: "storage",
             found: 17,
-            supported: 37
+            supported: 38
         })
     ));
     assert_eq!(std::fs::read(&path)?, before);

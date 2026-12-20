@@ -32,6 +32,7 @@ fn lowering_the_limit_after_indexing_blocks_publication_without_repeating_the_ch
     snapshot.task_bytes = 0;
     snapshot.input_heads.clear();
     store.commit_workflow(WorkflowCommit {
+        lineage_changes: Default::default(),
         expected_generation: Some(2),
         snapshot,
         task_rows: Default::default(),

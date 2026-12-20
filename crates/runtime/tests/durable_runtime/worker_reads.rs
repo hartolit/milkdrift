@@ -109,6 +109,7 @@ fn completion_without_entry_during_preparation_cannot_release_the_claim() -> Tes
         task.state = TaskState::Completed;
         task.ended_at = task.started_at;
         faults.replace_on_read(&id, &task)?;
+        broken.lineage_changes.insert(task.id.clone(), Some(0));
         broken
             .task_rows
             .insert(task.id.clone(), serde_json::to_value(task)?);

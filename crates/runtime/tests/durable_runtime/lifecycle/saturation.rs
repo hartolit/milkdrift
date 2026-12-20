@@ -8,7 +8,7 @@ use milkdrift_persistence::{
     PersistenceError, WorkflowCommandReceipt, WorkflowStorageLimits, WorkflowStorageUsage,
     WorkflowStore, WorkflowWakeReason,
 };
-use milkdrift_runtime::{ExecutionDispatch, ManualClock, RuntimeError, TaskState};
+use milkdrift_runtime::{ExecutionDispatch, ManualClock, RuntimeError, TaskState, WorkflowRecord};
 use std::sync::{Arc, atomic::Ordering};
 
 fn exact_limits(usage: WorkflowStorageUsage) -> TestResult<WorkflowStorageLimits> {
@@ -181,6 +181,37 @@ fn start_busy(fixture: &Fixture) -> TestResult<(WorkflowCommandReceipt, Executio
         Some(dispatch.node().as_str().to_owned());
     fixture.runtime.execute(dispatch.clone())?;
     Ok((receipt, dispatch))
+}
+
+#[test]
+fn physical_37_conversion_preserves_busy_retry_and_checks_the_prior_reservation() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::open(
+        root.path(),
+        Arc::new(InvocationAllowance(Some(8))),
+        Arc::new(ManualClock::new(9)),
+    )?;
+    let (receipt, _) = start_busy(&fixture)?;
+    let saved = fixture
+        .store
+        .workflow(&receipt.workflow)?
+        .ok_or("missing retry")?;
+    let store = fixture.store.as_ref();
+    // Both formats have the same live charge and queue position. Only the
+    // destination protects a future closed proof in the retained byte limit.
+    let mut source = saved.clone();
+    source.reserved_bytes -= 512;
+    let result = WorkflowRecord::upgrade_work_index(store, source.clone(), 37)?;
+    assert_eq!(result.previous, saved.work_index);
+    assert_eq!(result.work_index, saved.work_index);
+    assert_eq!(result.reserved_bytes, saved.reserved_bytes);
+    assert_eq!(Some(result.load), saved.load);
+    assert!(result.closed_lineages.is_empty());
+    assert!(WorkflowRecord::upgrade_work_index(store, saved, 37).is_err());
+    let wake = source.activity.wakes.as_mut().ok_or("missing wakes")?;
+    assert!(wake.schedule.take().is_some());
+    assert!(WorkflowRecord::upgrade_work_index(store, source, 37).is_err());
+    Ok(())
 }
 
 #[test]

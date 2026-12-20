@@ -398,6 +398,7 @@ impl WorkflowRecord {
     }
 
     /// Reassemble all tasks and model decisions at the snapshot's generation.
+    /// This complete read also checks each closed root's stored failure count.
     ///
     /// # Errors
     /// Refuses stale generations, unsupported versions and inconsistent task or decision evidence.
@@ -416,16 +417,29 @@ impl WorkflowRecord {
         mut snapshot: WorkflowSnapshot,
     ) -> Result<Self, RuntimeError> {
         let record = Self::read_graph(store, &mut snapshot)?;
-        record.check_work_index(&snapshot)?;
+        record.check_work_index(store, &snapshot)?;
         Ok(record)
     }
 
-    fn check_work_index(&self, snapshot: &WorkflowSnapshot) -> Result<(), RuntimeError> {
-        let (index, load) = index::reconstruct(self, snapshot)?;
-        if snapshot.work_index.as_ref() != Some(&index) || snapshot.load != Some(load) {
+    fn check_work_index(
+        &self,
+        store: &dyn WorkflowReader,
+        snapshot: &WorkflowSnapshot,
+    ) -> Result<(), RuntimeError> {
+        let rebuilt = index::reconstruct(self, snapshot)?;
+        if snapshot.work_index.as_ref() != Some(&rebuilt.work_index)
+            || snapshot.load != Some(rebuilt.load)
+        {
             return Err(RuntimeError::InvalidHistory(
                 "work index differs from the accepted task evidence".into(),
             ));
+        }
+        for (root, failures) in rebuilt.closed_lineages {
+            if store.workflow_closed_lineage(&self.id, self.generation, &root)? != failures {
+                return Err(RuntimeError::InvalidHistory(
+                    "closed lineage differs from its settled tasks".into(),
+                ));
+            }
         }
         Ok(())
     }
@@ -622,8 +636,10 @@ impl TaskRuntime {
             Some((command, bindings)) => (Some(command), bindings),
             None => (None, Vec::new()),
         };
+        let (snapshot, closed) = project(record, ProofScope::Open)?;
         self.commit(WorkflowCommit {
-            snapshot: project(record, ProofScope::Open)?,
+            snapshot,
+            lineage_changes: index::lineage_changes(record, closed),
             task_rows: record.tasks.changes()?,
             expected_generation,
             input_bindings,

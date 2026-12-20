@@ -60,7 +60,15 @@ pub(in crate::tasks) fn reconstruct_previous(
     physical: u32,
 ) -> Result<Value, RuntimeError> {
     let mut index = reconstructed(record, snapshot)?;
-    if physical == 36 {
+    if physical == 37 {
+        // The source hashed its active charge together with the original
+        // lineage map. Check that charge independently of the stored digest.
+        let load = index.load(record)?;
+        if snapshot.load != Some(load) {
+            return Err(inconsistent());
+        }
+        return encode(&index, &record.id, record.decision_generation, Some(load));
+    } else if physical == 36 {
         // Fan-out, planner markers and diagnostic credits all predate the
         // active account. Preserve them in the stopped-source comparison.
         for work in index.live.values_mut() {

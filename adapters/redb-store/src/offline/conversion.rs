@@ -96,7 +96,9 @@ impl LegacyCopy {
     /// Conversion counts open starts and indexes wake and release obligations
     /// without granting a renewal or changing spending. The index reader
     /// receives the source format so it can also verify physical 36's
-    /// pending fan-out before reserving space for active work.
+    /// pending fan-out and physical 37's active charges. Rebuilding the
+    /// closed roots includes those with no failures. Missing evidence on
+    /// a later correction must never be treated as an unused allowance.
     /// An index returned by either earlier projection must also match the rows.
     /// Once the copy reopens, `verify_workflow` must check each snapshot against
     /// the task rows, inputs and receipts the current runtime will read.
@@ -172,7 +174,8 @@ impl LegacyCopy {
             | ConversionSource::WithLineageAccounts
             | ConversionSource::WithRenewals
             | ConversionSource::WithWakes
-            | ConversionSource::WithFanout => {
+            | ConversionSource::WithFanout
+            | ConversionSource::WithActiveLoad => {
                 crate::task::addressed::with_facts(source, copy.format)?
             }
         };

@@ -83,6 +83,15 @@ fn is_zero(value: &u64) -> bool {
 }
 
 impl WorkflowReader for RedbStore {
+    fn workflow_closed_lineage(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        root: &TaskId,
+    ) -> Result<u32, PersistenceError> {
+        TaskRead::new(self.database())?.workflow_closed_lineage(workflow, generation, root)
+    }
+
     fn workflow_admissions(
         &self,
         workflow: &WorkflowId,
@@ -130,6 +139,15 @@ impl TaskRead {
 }
 
 impl WorkflowReader for TaskRead {
+    fn workflow_closed_lineage(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        root: &TaskId,
+    ) -> Result<u32, PersistenceError> {
+        references::lineages::read(&self.0, workflow, generation, root)
+    }
+
     fn workflow_admissions(
         &self,
         workflow: &WorkflowId,
@@ -604,6 +622,13 @@ impl WorkflowStore for RedbStore {
             commit.snapshot.task_bytes,
         )?;
         accounting.history_bytes = references.charge(accounting.history_bytes)?;
+        accounting.history_bytes = references::lineages::apply(
+            &write,
+            old.as_ref(),
+            &commit.snapshot,
+            commit.lineage_changes.into_iter(),
+        )?
+        .charge(accounting.history_bytes)?;
         accounting.input_count = add(accounting.input_count, input_count)?;
         accounting.history_bytes =
             add(accounting.history_bytes, add(input_bytes, decision_bytes)?)?;
@@ -865,6 +890,7 @@ pub(crate) fn validate_snapshot_row(
     wakes::check(read, &snapshot)?;
     decisions::check(read, &snapshot)?;
     references::check(read, &snapshot)?;
+    references::lineages::check(read, &snapshot)?;
     inputs::pins::check(read, &snapshot.workflow)?;
     validate_snapshot(read, key, proofs::expand(read, &snapshot)?)
 }
@@ -887,6 +913,7 @@ fn validate_snapshot(
     read_inputs(read, &snapshot)?;
     let expected_generation = snapshot.generation.checked_sub(1).filter(|n| *n != 0);
     validate(&WorkflowCommit {
+        lineage_changes: Default::default(),
         input_bindings: Vec::new(),
         task_rows: Default::default(),
         expected_generation,

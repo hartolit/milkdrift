@@ -66,6 +66,7 @@ struct Checkpoint<A> {
     snapshot: String,
     before_index: Option<String>,
     proofs: String,
+    lineages: Option<String>,
     rows: Option<String>,
     totals: A,
     original_output: u64,
@@ -158,12 +159,22 @@ impl Progress {
             previous: self.previous.take(),
             snapshot: digest(bytes),
             before_index,
-            proofs: proof_digest(
+            proofs: range_digest(
                 &write
                     .open_table(crate::schema::TASK_PROOFS)
                     .map_err(error::redb)?,
                 key,
             )?,
+            lineages: if self.phase == Phase::Index {
+                Some(range_digest(
+                    &write
+                        .open_table(crate::schema::TASK_CLOSED_LINEAGES)
+                        .map_err(error::redb)?,
+                    key,
+                )?)
+            } else {
+                None
+            },
             rows,
             totals,
             original_output,
@@ -206,7 +217,7 @@ impl Checkpoint<Accounting> {
     ) -> Result<(), PersistenceError> {
         let key = self.workflow.as_str();
         if self.proofs
-            != proof_digest(
+            != range_digest(
                 &read
                     .open_table(crate::schema::TASK_PROOFS)
                     .map_err(error::redb)?,
@@ -224,6 +235,7 @@ impl Checkpoint<Accounting> {
         if snapshot.workflow.as_str() != key
             || (phase == Phase::Projection) != self.rows.is_some()
             || (phase == Phase::Index) != self.before_index.is_some()
+            || (phase == Phase::Index) != self.lineages.is_some()
         {
             return Err(invalid());
         }
@@ -275,6 +287,13 @@ impl Checkpoint<Accounting> {
             crate::task::proofs::expand(read, &snapshot)?;
 
             crate::task::references::check(read, &snapshot)?;
+            crate::task::references::lineages::check(read, &snapshot)?;
+            let lineages = read
+                .open_table(crate::schema::TASK_CLOSED_LINEAGES)
+                .map_err(error::redb)?;
+            if self.lineages.as_ref() != Some(&range_digest(&lineages, key)?) {
+                return Err(invalid());
+            }
             crate::task::inputs::pins::check(read, &snapshot.workflow)?;
             if version < 30 {
                 crate::task::decisions::check_backfill(read, &snapshot)?;
@@ -316,7 +335,7 @@ impl Checkpoint<Accounting> {
     }
 }
 
-fn proof_digest(
+fn range_digest(
     table: &impl ReadableTable<&'static str, &'static [u8]>,
     workflow: &str,
 ) -> Result<String, PersistenceError> {

@@ -150,6 +150,7 @@ fn artifact_commit_accepts_an_authoritative_invocation_provenance_fact()
 
     let store = RedbStore::open(directory.path())?;
     store.commit_workflow(WorkflowCommit {
+        lineage_changes: Default::default(),
         input_bindings: Vec::new(),
         task_rows: [(task, row)].into(),
         expected_generation: None,

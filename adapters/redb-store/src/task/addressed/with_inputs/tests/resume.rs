@@ -90,6 +90,7 @@ fn check_replay(store: &RedbStore) -> TestResult {
         assert_eq!(receipt.generation, generation);
         assert_eq!(receipt.acceptance.result, json!({"generation":generation}));
         let mut retry = WorkflowCommit {
+            lineage_changes: Default::default(),
             expected_generation: None,
             snapshot: snapshot.clone(),
             task_rows: BTreeMap::new(),
@@ -135,6 +136,7 @@ fn edit_after_activation(destination: &Path) -> TestResult {
     snapshot.input_heads.clear();
     let bindings = vec![binding("reconsider"), binding("approved")];
     let request = WorkflowCommit {
+        lineage_changes: Default::default(),
         expected_generation: Some(2),
         snapshot,
         task_rows: BTreeMap::new(),
@@ -344,6 +346,11 @@ fn physical_32_rechecks_both_work_indexes_and_resumes_with_open_proofs() -> Test
 #[test]
 fn physical_33_resumes_account_adoption_and_replays_both_original_acceptances() -> TestResult {
     resume_after_each_commit(33)
+}
+
+#[test]
+fn physical_37_resumes_without_recharging_active_work_and_replays_both_acceptances() -> TestResult {
+    resume_after_each_commit(37)
 }
 
 #[test]

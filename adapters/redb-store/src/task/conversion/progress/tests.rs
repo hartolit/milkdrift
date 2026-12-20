@@ -110,6 +110,7 @@ fn retry_checks_both_snapshots_and_restores_each_account_once() -> TestResult {
         .insert(crate::schema::SCHEMA_VERSION_KEY, 26)?;
     crate::task::decisions::backfill(&write, &mut snapshot)?;
     crate::task::references::backfill(&write, &db.begin_read()?, &snapshot)?;
+    crate::task::references::lineages::apply(&write, None, &snapshot, std::iter::empty())?;
     crate::task::inputs::pins::backfill(&write, &db.begin_read()?, &snapshot.workflow)?;
     let pending = crate::task::settlements::backfill(&write, &db.begin_read()?, &snapshot)?;
     totals.history_bytes = crate::task::add(731, pending)?;

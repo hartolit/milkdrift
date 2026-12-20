@@ -13,6 +13,7 @@ pub(super) fn reference_bytes(read: &redb::ReadTransaction) -> TestResult<u64> {
     let mut total = 0;
     for name in [
         "milkdrift.v2.tasks.wakes",
+        "milkdrift.v2.tasks.closed_lineages",
         "milkdrift.v2.tasks.references",
         "milkdrift.v2.tasks.input_pins",
     ] {

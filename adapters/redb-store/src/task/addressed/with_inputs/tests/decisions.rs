@@ -50,6 +50,7 @@ fn source(root: &Path) -> TestResult<(WorkflowSnapshot, WorkflowCommandReceipt, 
             result: json!({"workflow_id":"waiting", "generation":4, "aliases":{"measure":"trace"}}),
         });
         store.commit_workflow(WorkflowCommit {
+            lineage_changes: Default::default(),
             snapshot: snapshot.clone(),
             task_rows,
             command,
@@ -243,6 +244,7 @@ fn physical_29_resume_requires_the_observed_decisions_and_keeps_the_earlier_rece
     assert_eq!(receipt.generation, 4);
     assert_eq!(
         store.commit_workflow(WorkflowCommit {
+            lineage_changes: Default::default(),
             snapshot,
             expected_generation: Some(3),
             command: Some(receipt.acceptance.clone()),

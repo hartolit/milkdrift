@@ -438,6 +438,12 @@ pub(crate) fn index_integrity_cursor_exists(
             .get(string_key()?)
             .map_err(error::redb)
             .map(|row| row.is_some()),
+        super::integrity::phase::TASK_CLOSED_LINEAGES => read
+            .open_table(crate::schema::TASK_CLOSED_LINEAGES)
+            .map_err(error::redb)?
+            .get(string_key()?)
+            .map_err(error::redb)
+            .map(|row| row.is_some()),
         62 => read
             .open_table(PEER_EXECUTIONS)
             .map_err(error::redb)?
