@@ -1,3 +1,4 @@
+mod decisions;
 mod releases;
 mod resume;
 use super::super::{
@@ -135,6 +136,8 @@ fn seed(root: &Path) -> TestResult {
         .ok_or("missing release index")?
         .value()
         .len();
+    assert!(write.delete_table(crate::schema::TASK_DECISIONS)?);
+    assert!(write.delete_table(crate::schema::TASK_ADMISSIONS)?);
     assert!(write.delete_table(crate::schema::TASK_SETTLEMENTS)?);
     for key in [SCHEMA_VERSION_KEY, INTERNAL_DOCUMENT_FORMAT_VERSION_KEY] {
         write.open_table(METADATA)?.insert(key, 26)?;
@@ -273,7 +276,7 @@ fn physical_27_indexes_only_the_workflow_and_preserves_every_original_fact() -> 
         RedbStore::open(root.path()),
         Err(PersistenceError::UnsupportedVersion {
             found: 27,
-            supported: 29,
+            supported: 30,
             ..
         })
     ));
@@ -315,7 +318,7 @@ fn physical_27_indexes_only_the_workflow_and_preserves_every_original_fact() -> 
                     .get(key)?
                     .ok_or("missing marker")?
                     .value(),
-                29
+                30
             );
         }
         let encoded = json::encode(&expected, "task workflow")?;

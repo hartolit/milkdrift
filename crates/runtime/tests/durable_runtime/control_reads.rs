@@ -1,5 +1,8 @@
 //! Controls and model additions need open attempts and their direct subjects.
 //! The full reader independently checks the projection after these edits.
+#[path = "decision_reads.rs"]
+mod decision_reads;
+
 use super::{
     RedbStore, RevocableAuthority, TestResult, context,
     model_actions::ModelExecutor,
@@ -508,6 +511,7 @@ fn automatic_addition_reads_the_planner_predecessor_and_open_attempt_once() -> T
     );
     assert!(runtime.next_model_response(&id, None)?.is_none());
     assert!(faults.take_reads()?.is_empty());
+    assert!(faults.take_decision_reads()?.is_empty());
     let after = runtime.workflow(&id)?.ok_or("missing workflow")?;
     let accepted = after.admissions.get(&source).ok_or("missing admission")?;
     assert_eq!(accepted.status, ModelAdmissionStatus::Accepted);
@@ -522,10 +526,25 @@ fn automatic_addition_reads_the_planner_predecessor_and_open_attempt_once() -> T
 
     let (runtime, _control, store, faults) = model_fixture(root.path())?;
     assert_eq!(
-        runtime.admit_model_batch(actor.actor().as_str(), &id, &source, edit, false)?,
+        runtime.admit_model_batch(actor.actor().as_str(), &id, &source, edit.clone(), false)?,
         receipt
     );
+    let mut different = edit;
+    different.expected_generation = receipt.generation;
+    assert!(matches!(
+        runtime.admit_model_batch(actor.actor().as_str(), &id, &source, different, false),
+        Err(RuntimeError::Persistence(
+            PersistenceError::WorkflowIdempotencyConflict { .. }
+        ))
+    ));
     assert!(faults.take_reads()?.is_empty());
+    assert!(faults.take_decision_reads()?.is_empty());
+    // The child has an origin, but no proposal of its own to reject.
+    assert!(matches!(
+        runtime.reject_model_batch(&id, assigned, "unrelated rejection", false),
+        Err(RuntimeError::InvalidTransition(_))
+    ));
+    assert_eq!(faults.take_decision_reads()?, vec![vec![source]]);
     assert_eq!(store.workflow_storage_usage()?, usage);
     WorkflowRecord::verify_import(
         store.as_ref(),

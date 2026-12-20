@@ -23,6 +23,10 @@ pub(crate) fn validate_format(database: &Database) -> Result<(), PersistenceErro
     crate::schema::validate_tables(&read)?;
     crate::task::validate_input_count(&read)?;
     check_headers(&read)?;
+    check_settlement_count(&read)
+}
+
+fn check_settlement_count(read: &redb::ReadTransaction) -> Result<(), PersistenceError> {
     let count = read
         .open_table(crate::schema::TASK_SETTLEMENTS)
         .map_err(error::redb)?
@@ -95,6 +99,7 @@ pub(crate) enum ConversionSource {
     WithInputs,
     WithFacts,
     WithWorkIndex,
+    WithSettlements,
 }
 
 /// Only a private offline copy enters this reader. Physical 19 first gains the
@@ -141,9 +146,17 @@ pub(crate) fn prepare_conversion(
                 ConversionSource::WithWorkIndex
             }
         }
+        29 => {
+            require_format(&read, 29, 29)?;
+            crate::schema::validate_settlement_tables(&read)?;
+            crate::task::validate_input_count(&read)?;
+            check_headers(&read)?;
+            check_settlement_count(&read)?;
+            ConversionSource::WithSettlements
+        }
         _ => {
             return Err(PersistenceError::InvalidDocument(
-                "offline conversion requires physical 19, 20, 25, 26, 27 or 28".into(),
+                "offline conversion requires physical 19, 20 or 25 through 29".into(),
             ));
         }
     };

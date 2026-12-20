@@ -69,6 +69,25 @@ pub(super) fn scan(context: &mut ScanContext<'_, '_>) -> Result<(), PersistenceE
         |key, _| crate::task::validate_fact_owner(read, key),
     )?;
     for (phase, table, component) in [
+        (
+            super::phase::TASK_DECISIONS,
+            crate::schema::TASK_DECISIONS,
+            "task_decisions",
+        ),
+        (
+            super::phase::TASK_ADMISSIONS,
+            crate::schema::TASK_ADMISSIONS,
+            "task_admissions",
+        ),
+    ] {
+        context.string_bytes(
+            phase,
+            &read.open_table(table).map_err(error::redb)?,
+            component,
+            |key, _| crate::task::validate_decision_owner(read, key),
+        )?;
+    }
+    for (phase, table, component) in [
         (12, WORKSPACE_USAGE, "artifact_owner_usage"),
         (13, WORKSPACE_BUDGETS, "artifact_owner_budget"),
     ] {

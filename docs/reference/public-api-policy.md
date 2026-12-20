@@ -81,8 +81,13 @@ and invocation. Repeating an acknowledgment preserves the stored receipt,
 workflow generation and charge. Both methods belong to the runtime's storage
 port. They grant no public client the ability to release a host claim.
 
-`WorkflowReader` exposes the three reads needed to verify a saved generation. Implement
-task pages, current inputs and receipt lookup on this trait when implementing `WorkflowStore`.
+Implement task pages, current inputs, model decisions and receipt lookup on
+`WorkflowReader` when implementing `WorkflowStore`. The required
+`workflow_admissions` method returns closed proposals by source. With
+`WorkflowAdmissionSelection::One` return the task's own decision and the
+decision that allocated it, when present. With `Page`, use the last source as
+the exclusive cursor until an empty page proves exhaustion. Pending and
+rejected proposals remain in the current document.
 Passing the reader to `WorkflowRecord::from_snapshot` or `WorkflowRecord::verify_import`
 allows reconstruction without handing the verifier a commit method. If a writer
 advances, the partial read must be discarded. `WorkflowTasks` gives consumers read-only access
@@ -122,7 +127,7 @@ starts a worker or grants a workflow permission.
 `WorkflowRecord::project_legacy` for inline tasks and `WorkflowRecord::project_addressed`
 for physical 25. Both receive the complete inventory of one workflow
 so they can identify planners whose replies require individual review, even before a
-reply exists. Physical 26, 27 and 28 keep their previously recorded bindings and review
+reply exists. Physical 26 through 29 keep their previously recorded bindings and review
 flags without calling either historical projector. Supply
 `WorkflowRecord::project_work_index` and then `WorkflowRecord::verify_import`
 for every source format.

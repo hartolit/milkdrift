@@ -1,0 +1,333 @@
+//! A generation can change the workflow controls and several proposals together.
+//! Keep the control delta followed by one fact per changed source, in source order.
+//! The head binds this sequence to the controls and open proposals in the workflow.
+//! Closed proposals remain addressable without reading the earlier decisions.
+#![deny(clippy::arithmetic_side_effects)]
+
+use super::{add, bounds, rows};
+use crate::{
+    error, json,
+    schema::{TASK_ADMISSIONS, TASK_DECISIONS, TASK_ROWS},
+};
+use milkdrift_blueprint::{TaskId, WorkflowId};
+use milkdrift_persistence::{PersistenceError, WorkflowCommandAcceptance, WorkflowSnapshot};
+use redb::{ReadableTable, WriteTransaction};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+mod admissions;
+mod integrity;
+pub(super) use admissions::read;
+pub(super) use integrity::{check, check_backfill, check_owner, check_owners};
+
+const CONTROL_FIELDS: [&str; 5] = [
+    "pause",
+    "wait_question",
+    "model_admission_wait",
+    "finish_when_settled",
+    "limits",
+];
+type Controls = BTreeMap<String, Value>;
+type Table<'a> = redb::Table<'a, &'static str, &'static [u8]>;
+
+fn invalid() -> PersistenceError {
+    error::corruption("workflow decisions differ from their history or current projection")
+}
+
+#[derive(Default, Serialize, PartialEq)]
+struct Projection {
+    controls: Controls,
+    admissions: BTreeMap<TaskId, Value>,
+}
+
+impl Projection {
+    fn from_snapshot(snapshot: &WorkflowSnapshot) -> Result<Option<Self>, PersistenceError> {
+        let document = &snapshot.document;
+        let controls = CONTROL_FIELDS
+            .iter()
+            .filter_map(|&name| document.get(name).map(|v| (name.to_owned(), v.clone())))
+            .collect::<Controls>();
+        // Sparse storage fixtures can have no runtime decisions at all.
+        if controls.is_empty() && document.get("admissions").is_none() {
+            return Ok(None);
+        }
+        let mut admissions = BTreeMap::new();
+        if let Some(value) = document.get("admissions") {
+            let map = value.as_object().ok_or_else(invalid)?;
+            if map.len() > 4096 {
+                return Err(bounds("too many workflow admissions"));
+            }
+            for (id, value) in map {
+                admissions.insert(TaskId::new(id).map_err(|_| invalid())?, value.clone());
+            }
+        }
+        Ok(Some(Self {
+            controls,
+            admissions,
+        }))
+    }
+
+    fn digest(&self) -> Result<String, PersistenceError> {
+        Ok(digest(&serde_json::to_vec(self)?))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Head {
+    workflow: WorkflowId,
+    owner: String,
+    last: String,
+    current: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Decision {
+    workflow: WorkflowId,
+    generation: u64,
+    observed: bool,
+    receipt: Option<String>,
+    previous: Option<String>,
+    change: Change,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+enum Change {
+    Controls(Controls),
+    Admission { source: TaskId, value: Value },
+}
+
+fn digest(bytes: &[u8]) -> String {
+    blake3::hash(bytes).to_hex().to_string()
+}
+
+fn address(base: &str, generation: u64, source: Option<&TaskId>) -> String {
+    format!(
+        "{base}:{generation:020}:{}",
+        source.map_or("", TaskId::as_str)
+    )
+}
+
+impl Decision {
+    fn key(&self, base: &str) -> String {
+        let source = match &self.change {
+            Change::Controls(_) => None,
+            Change::Admission { source, .. } => Some(source),
+        };
+        address(base, self.generation, source)
+    }
+
+    fn decode(
+        workflow: &WorkflowId,
+        generation: u64,
+        key: &str,
+        bytes: &[u8],
+    ) -> Result<Self, PersistenceError> {
+        let saved: Self = json::decode(bytes, "workflow decision")?;
+        if saved.workflow != *workflow
+            || !(1..=generation).contains(&saved.generation)
+            || saved.key(&rows::prefix(workflow)) != key
+            || saved.observed && saved.receipt.is_some()
+        {
+            return Err(invalid());
+        }
+        Ok(saved)
+    }
+}
+
+// The bare length-prefixed workflow key holds the only replaceable record.
+// Both digests have a fixed width, so only its initial insertion is charged.
+fn head(
+    table: &impl ReadableTable<&'static str, &'static [u8]>,
+    workflow: &WorkflowId,
+    generation: u64,
+) -> Result<Option<Head>, PersistenceError> {
+    let base = rows::prefix(workflow);
+    let start = format!("{base}:");
+    let end = format!("{base};");
+    let last = table
+        .range(start.as_str()..end.as_str())
+        .map_err(error::redb)?
+        .next_back()
+        .transpose()
+        .map_err(error::redb)?;
+    let row = table.get(base.as_str()).map_err(error::redb)?;
+    match (row, last) {
+        (None, None) => Ok(None),
+        (Some(row), Some((key, value))) => {
+            let saved: Head = json::decode(row.value(), "workflow decision head")?;
+            if saved.workflow != *workflow || saved.last != digest(value.value()) {
+                return Err(invalid());
+            }
+            Decision::decode(workflow, generation, key.value(), value.value())?;
+            Ok(Some(saved))
+        }
+        _ => Err(invalid()),
+    }
+}
+
+fn charge(key: &str, value: &[u8]) -> Result<u64, PersistenceError> {
+    add(key.len() as u64, value.len() as u64)
+}
+
+fn append(table: &mut Table<'_>, key: &str, bytes: &[u8]) -> Result<u64, PersistenceError> {
+    if table.insert(key, bytes).map_err(error::redb)?.is_some() {
+        return Err(invalid());
+    }
+    charge(key, bytes)
+}
+
+pub(super) fn apply(
+    write: &WriteTransaction,
+    old: Option<&WorkflowSnapshot>,
+    next: &mut WorkflowSnapshot,
+    receipt: Option<(&str, &WorkflowCommandAcceptance)>,
+) -> Result<u64, PersistenceError> {
+    save(write, old, next, receipt, false)
+}
+
+pub(super) fn backfill(
+    write: &WriteTransaction,
+    next: &mut WorkflowSnapshot,
+) -> Result<u64, PersistenceError> {
+    save(write, None, next, None, true)
+}
+
+fn save(
+    write: &WriteTransaction,
+    old: Option<&WorkflowSnapshot>,
+    next: &mut WorkflowSnapshot,
+    receipt: Option<(&str, &WorkflowCommandAcceptance)>,
+    observed: bool,
+) -> Result<u64, PersistenceError> {
+    let workflow = &next.workflow;
+    let base = rows::prefix(workflow);
+    let generation = old.map_or(0, |row| row.generation);
+    let mut decisions = write.open_table(TASK_DECISIONS).map_err(error::redb)?;
+    let mut index = write.open_table(TASK_ADMISSIONS).map_err(error::redb)?;
+    let saved = head(&decisions, workflow, generation)?;
+    let prior = old.map(Projection::from_snapshot).transpose()?.flatten();
+    if let (Some(saved), Some(prior)) = (&saved, &prior) {
+        if saved.owner != next.owner_actor || saved.current != prior.digest()? {
+            return Err(invalid());
+        }
+    } else if saved.is_some() != prior.is_some() {
+        return Err(invalid());
+    }
+    let Some(mut current) = Projection::from_snapshot(next)? else {
+        return if prior.is_some() {
+            Err(invalid())
+        } else {
+            Ok(0)
+        };
+    };
+    let prior = prior.unwrap_or_default();
+    if old.is_some_and(|s| s.document.get("admissions").is_some())
+        && next.document.get("admissions").is_none()
+        || prior
+            .controls
+            .keys()
+            .any(|name| !current.controls.contains_key(name))
+        || prior
+            .admissions
+            .keys()
+            .any(|id| !current.admissions.contains_key(id))
+    {
+        return Err(bounds("workflow decisions cannot be removed"));
+    }
+    let mut changes = Vec::new();
+    let mut controls = current.controls.clone();
+    controls.retain(|name, value| prior.controls.get(name) != Some(value));
+    if saved.is_none() || !controls.is_empty() {
+        changes.push(Change::Controls(controls));
+    }
+    let tasks = write.open_table(TASK_ROWS).map_err(error::redb)?;
+    for (source, value) in &current.admissions {
+        let previous = prior.admissions.get(source);
+        if previous == Some(value) {
+            continue;
+        }
+        if let Some(archived) =
+            admissions::lookup(&index, &decisions, workflow, generation, source)?
+        {
+            if previous.is_some() || archived != *value {
+                return Err(invalid());
+            }
+            continue;
+        }
+        let status = admissions::verify(source, value, previous, next.generation, observed)?;
+        status.require_tasks(&tasks, &base, source)?;
+        if status.closed() && !observed {
+            let (key, command) = receipt.ok_or_else(invalid)?;
+            status.require_acceptance(
+                &next.owner_actor,
+                key,
+                command,
+                workflow,
+                next.generation,
+            )?;
+        }
+        changes.push(Change::Admission {
+            source: source.clone(),
+            value: value.clone(),
+        });
+    }
+    current
+        .admissions
+        .retain(|_, value| !admissions::is_closed(value));
+    if let Some(metadata) = next
+        .document
+        .get_mut("admissions")
+        .and_then(Value::as_object_mut)
+    {
+        metadata.retain(|_, value| !admissions::is_closed(value));
+    }
+    if changes.is_empty() {
+        return Ok(0);
+    }
+    let mut previous = saved.map(|h| h.last);
+    let mut bytes = 0;
+    for change in changes {
+        let decision = Decision {
+            workflow: workflow.clone(),
+            generation: next.generation,
+            observed,
+            receipt: receipt.map(|(key, _)| key.to_owned()),
+            previous,
+            change,
+        };
+        let value = json::encode(&decision, "workflow decision")?;
+        bytes = add(bytes, append(&mut decisions, &decision.key(&base), &value)?)?;
+        let hash = digest(&value);
+        if let Change::Admission { source, value } = &decision.change
+            && admissions::is_closed(value)
+        {
+            bytes = add(
+                bytes,
+                admissions::insert(&mut index, &base, source, value, next.generation, &hash)?,
+            )?;
+        }
+        previous = Some(hash);
+    }
+    let head = Head {
+        workflow: workflow.clone(),
+        owner: next.owner_actor.clone(),
+        last: previous.ok_or_else(invalid)?,
+        current: current.digest()?,
+    };
+    let value = json::encode(&head, "workflow decision head")?;
+    let replaced = decisions
+        .insert(base.as_str(), value.as_slice())
+        .map_err(error::redb)?;
+    if let Some(row) = replaced {
+        if row.value().len() != value.len() {
+            return Err(invalid());
+        }
+    } else {
+        bytes = add(bytes, charge(&base, &value)?)?;
+    }
+    Ok(bytes)
+}

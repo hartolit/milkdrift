@@ -11,12 +11,14 @@ mod artifacts;
 mod managed;
 mod tasks;
 
-/// Stable physical diagnostic phases for integrity cursor schema v7.
+/// Stable physical diagnostic phases for integrity cursor schema v8.
 /// Gaps retain artifact and managed-resource phase identities; retired graph phases are absent.
 pub(super) mod phase {
     pub(super) const TASK_RECEIPTS: u8 = 0;
     pub(in crate::admin) const TASK_INPUTS: u8 = 5;
     pub(in crate::admin) const TASK_FACTS: u8 = 6;
+    pub(in crate::admin) const TASK_DECISIONS: u8 = 7;
+    pub(in crate::admin) const TASK_ADMISSIONS: u8 = 8;
     pub(super) const ARTIFACT_MANIFEST: u8 = 17;
     pub(super) const ARTIFACT_DIGESTS: u8 = 18;
     pub(super) const ARTIFACT_REFERENCES: u8 = 19;

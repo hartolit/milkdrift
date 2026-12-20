@@ -4,9 +4,9 @@ use super::{StoredTaskRuntime, TaskRecord, TestResult, start_runtime, task_store
 use milkdrift_authority::AuthorityEvaluator;
 use milkdrift_blueprint::{TaskId, TaskInputValue, WorkflowId};
 use milkdrift_persistence::{
-    PersistenceError, StoredTaskPage, WorkflowCommandReceipt, WorkflowCommit,
-    WorkflowCommitOutcome, WorkflowHeader, WorkflowHeaders, WorkflowPage, WorkflowReader,
-    WorkflowSettlement, WorkflowSnapshot, WorkflowStorageUsage, WorkflowStore,
+    PersistenceError, StoredTaskPage, WorkflowAdmissionSelection, WorkflowCommandReceipt,
+    WorkflowCommit, WorkflowCommitOutcome, WorkflowHeader, WorkflowHeaders, WorkflowPage,
+    WorkflowReader, WorkflowSettlement, WorkflowSnapshot, WorkflowStorageUsage, WorkflowStore,
 };
 use milkdrift_redb_store::RedbStore;
 use milkdrift_runtime::ManualClock;
@@ -38,6 +38,9 @@ type PageWriter = Box<dyn Fn(&WorkflowId, u64) -> TestResult + Send + Sync>;
 pub(super) struct ReadFaults {
     store: Arc<RedbStore>,
     fault: Mutex<Option<(WorkflowId, TaskId, Value)>>,
+    document: Mutex<Option<Value>>,
+    decisions: Mutex<Option<BTreeMap<TaskId, Value>>>,
+    decision_reads: Mutex<Vec<Vec<TaskId>>>,
     settlement_page: Mutex<Option<Vec<WorkflowSettlement>>>,
     reads: Mutex<BTreeMap<TaskId, usize>>,
     input_reads: AtomicUsize,
@@ -49,6 +52,9 @@ impl ReadFaults {
         Self {
             store,
             fault: Mutex::default(),
+            document: Mutex::default(),
+            decisions: Mutex::default(),
+            decision_reads: Mutex::default(),
             settlement_page: Mutex::default(),
             reads: Mutex::default(),
             input_reads: AtomicUsize::default(),
@@ -77,6 +83,30 @@ impl ReadFaults {
             .lock()
             .map_err(|_| "settlement fault poisoned")? = Some(rows);
         Ok(())
+    }
+
+    pub(super) fn next_document(&self, value: Value) -> TestResult {
+        *self
+            .document
+            .lock()
+            .map_err(|_| "document fault poisoned")? = Some(value);
+        Ok(())
+    }
+
+    pub(super) fn next_decisions(&self, rows: BTreeMap<TaskId, Value>) -> TestResult {
+        *self
+            .decisions
+            .lock()
+            .map_err(|_| "decision fault poisoned")? = Some(rows);
+        Ok(())
+    }
+
+    pub(super) fn take_decision_reads(&self) -> TestResult<Vec<Vec<TaskId>>> {
+        let mut reads = self
+            .decision_reads
+            .lock()
+            .map_err(|_| "decision reads poisoned")?;
+        Ok(std::mem::take(&mut *reads))
     }
 
     // Both point and page reads pass through inject. Count rows at that
@@ -124,6 +154,28 @@ impl ReadFaults {
 }
 
 impl WorkflowReader for ReadFaults {
+    fn workflow_admissions(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        selection: WorkflowAdmissionSelection<'_>,
+    ) -> Result<BTreeMap<TaskId, Value>, PersistenceError> {
+        let rows = self
+            .store
+            .workflow_admissions(workflow, generation, selection)?;
+        let rows = self
+            .decisions
+            .lock()
+            .map_err(|_| PersistenceError::Corruption("decision fault poisoned".into()))?
+            .take()
+            .unwrap_or(rows);
+        self.decision_reads
+            .lock()
+            .map_err(|_| PersistenceError::Corruption("decision reads poisoned".into()))?
+            .push(rows.keys().cloned().collect());
+        Ok(rows)
+    }
+
     fn workflow_inputs(
         &self,
         workflow: &WorkflowId,
@@ -217,7 +269,16 @@ impl WorkflowStore for ReadFaults {
         &self,
         workflow: &WorkflowId,
     ) -> Result<Option<WorkflowSnapshot>, PersistenceError> {
-        self.store.workflow(workflow)
+        let mut snapshot = self.store.workflow(workflow)?;
+        let document = self
+            .document
+            .lock()
+            .map_err(|_| PersistenceError::Corruption("document fault poisoned".into()))?
+            .take();
+        if let (Some(snapshot), Some(document)) = (snapshot.as_mut(), document) {
+            snapshot.document = document;
+        }
+        Ok(snapshot)
     }
     fn workflows(&self, after: Option<&str>, limit: u16) -> Result<WorkflowPage, PersistenceError> {
         self.store.workflows(after, limit)

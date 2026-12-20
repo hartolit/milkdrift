@@ -2,9 +2,9 @@ use crate::store::schema::ConversionSource;
 use milkdrift_persistence::PersistenceError;
 use redb::{ReadTransaction, ReadableTable, TableDefinition, TableHandle as _};
 
-pub(crate) const STORAGE_SCHEMA_VERSION: u64 = 29;
+pub(crate) const STORAGE_SCHEMA_VERSION: u64 = 30;
 pub(crate) const SCHEMA_VERSION_KEY: &str = "storage_schema_version";
-pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION: u64 = 29;
+pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION: u64 = 30;
 pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION_KEY: &str = "internal_document_format_version";
 pub(crate) const CLOCK_WATERMARK_UNIX_MS_KEY: &str = "boundary_clock_high_water_unix_ms";
 pub(crate) const SECURITY_AUDIT_NEXT_SEQUENCE_KEY: &str = "security_audit_next_sequence";
@@ -19,6 +19,7 @@ enum TaskTables {
     WithInputs,
     WithFacts,
     WithSettlements,
+    WithDecisions,
 }
 
 // One declaration owns physical names, types, initialization and exact membership.
@@ -37,10 +38,16 @@ macro_rules! physical_tables {
             drop(write.open_table(TASK_INPUTS).map_err(crate::error::redb)?);
             drop(write.open_table(TASK_FACTS).map_err(crate::error::redb)?);
             drop(write.open_table(TASK_SETTLEMENTS).map_err(crate::error::redb)?);
+            drop(write.open_table(TASK_DECISIONS).map_err(crate::error::redb)?);
+            drop(write.open_table(TASK_ADMISSIONS).map_err(crate::error::redb)?);
             Ok(())
         }
 
         pub(crate) fn validate_tables(read: &redb::ReadTransaction) -> Result<(), milkdrift_persistence::PersistenceError> {
+            validate_table_membership(read, true, TaskTables::WithDecisions)
+        }
+
+        pub(crate) fn validate_settlement_tables(read: &redb::ReadTransaction) -> Result<(), milkdrift_persistence::PersistenceError> {
             validate_table_membership(read, true, TaskTables::WithSettlements)
         }
 
@@ -67,22 +74,26 @@ macro_rules! physical_tables {
             $(digest_preserved_table(read, &mut hash, $table)?;)*
             digest_preserved_table(read, &mut hash, DAEMON_METADATA)?;
             digest_preserved_table(read, &mut hash, DAEMON_RENAME_RECEIPTS)?;
-            if matches!(source, ConversionSource::WithInputs | ConversionSource::WithFacts | ConversionSource::WithWorkIndex) {
+            if matches!(source, ConversionSource::WithInputs | ConversionSource::WithFacts | ConversionSource::WithWorkIndex | ConversionSource::WithSettlements) {
                 for table in [TASK_INPUTS, TASK_HEADERS, TASK_PROOFS] {
                     digest_preserved_table(read, &mut hash, table)?;
                 }
             }
-            if matches!(source, ConversionSource::WithFacts | ConversionSource::WithWorkIndex) {
+            if matches!(source, ConversionSource::WithFacts | ConversionSource::WithWorkIndex | ConversionSource::WithSettlements) {
                 for table in [TASK_ROWS, TASK_FACTS] {
                     digest_preserved_table(read, &mut hash, table)?;
                 }
+            }
+            if source == ConversionSource::WithSettlements {
+                digest_preserved_table(read, &mut hash, TASK_SETTLEMENTS)?;
             }
             Ok(hash.finalize())
         }
 
         fn validate_table_membership(read: &redb::ReadTransaction, daemon_metadata: bool, tasks: TaskTables) -> Result<(), milkdrift_persistence::PersistenceError> {
             let addressed = !matches!(tasks, TaskTables::Legacy);
-            let settlements = matches!(tasks, TaskTables::WithSettlements);
+            let decisions = matches!(tasks, TaskTables::WithDecisions);
+            let settlements = decisions || matches!(tasks, TaskTables::WithSettlements);
             let facts = settlements || matches!(tasks, TaskTables::WithFacts);
             let inputs = facts || matches!(tasks, TaskTables::WithInputs);
             // Typed opens independently reject absent tables and wrong key/value encodings.
@@ -101,6 +112,10 @@ macro_rules! physical_tables {
             if settlements {
                 drop(read.open_table(TASK_SETTLEMENTS).map_err(crate::error::redb)?);
             }
+            if decisions {
+                drop(read.open_table(TASK_DECISIONS).map_err(crate::error::redb)?);
+                drop(read.open_table(TASK_ADMISSIONS).map_err(crate::error::redb)?);
+            }
             if daemon_metadata {
                 drop(read.open_table(DAEMON_METADATA).map_err(crate::error::redb)?);
                 drop(read.open_table(DAEMON_RENAME_RECEIPTS).map_err(crate::error::redb)?);
@@ -111,6 +126,7 @@ macro_rules! physical_tables {
                     && !(inputs && table.name() == TASK_INPUTS_NAME)
                     && !(facts && table.name() == TASK_FACTS_NAME)
                     && !(settlements && table.name() == TASK_SETTLEMENTS_NAME)
+                    && !(decisions && matches!(table.name(), TASK_DECISIONS_NAME | TASK_ADMISSIONS_NAME))
                     && !(daemon_metadata && matches!(table.name(), DAEMON_METADATA_TABLE | DAEMON_RENAME_RECEIPTS_TABLE))
                 {
                     return Err(crate::error::corruption("unexpected physical table"));
@@ -161,6 +177,12 @@ pub(crate) fn frame(hash: &mut blake3::Hasher, bytes: &[u8]) {
     hash.update(bytes);
 }
 
+const TASK_DECISIONS_NAME: &str = "milkdrift.v2.tasks.decisions";
+pub(crate) const TASK_DECISIONS: TableDefinition<'static, &'static str, &'static [u8]> =
+    TableDefinition::new(TASK_DECISIONS_NAME);
+const TASK_ADMISSIONS_NAME: &str = "milkdrift.v2.tasks.admissions";
+pub(crate) const TASK_ADMISSIONS: TableDefinition<'static, &'static str, &'static [u8]> =
+    TableDefinition::new(TASK_ADMISSIONS_NAME);
 const TASK_SETTLEMENTS_NAME: &str = "milkdrift.v2.tasks.settlements";
 pub(crate) const TASK_SETTLEMENTS: TableDefinition<'static, &'static str, &'static [u8]> =
     TableDefinition::new(TASK_SETTLEMENTS_NAME);

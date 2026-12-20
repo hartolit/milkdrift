@@ -1,6 +1,6 @@
 //! A replacement that fits every existing slot cannot invalidate an accepted
 //! task's input budget. Definitions, published outputs and policy stay fixed.
-use super::super::{WorkflowTasks, checked_document};
+use super::super::{WorkflowLayout, WorkflowTasks, checked_document};
 use super::{
     MAX_TASK_BATCH_ACTIONS, TaskBatch, TaskChange, TaskRuntime, WorkflowId, WorkflowRecord,
     bind_input, invalid,
@@ -39,7 +39,7 @@ impl TaskRuntime {
             let mut record = WorkflowRecord::read_envelope(
                 self.store.as_ref(),
                 &mut snapshot,
-                WorkflowTasks::default(),
+                WorkflowLayout::Current(WorkflowTasks::default()),
             )?;
             if record.decision_generation > batch.expected_generation {
                 return Ok(None);

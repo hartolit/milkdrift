@@ -12,9 +12,9 @@ version and redb format below.
 | Invocation request | 3 | Exact owning reader; incompatible input refused. |
 | Model document / endpoint profile | 1 / 2 | Exact owning reader; incompatible input refused. |
 | Authority grant / authorization decision | 5 / 3 | Exact owning reader; incompatible input refused. |
-| Administrative integrity cursor | 7 | Checks that each immutable task record has an owner. A position can occupy 1,062 bytes to accommodate the longest stored receipt key. Restart older scans from the beginning. |
+| Administrative integrity cursor | 8 | Checks ownership of task records, workflow decisions and links from model-created tasks. A position can occupy 1,062 bytes to accommodate the longest stored receipt key. Restart older scans from the beginning. |
 | Peer hot record / compact tombstone | 5 / 3 | Exact owning reader; incompatible input refused. |
-| Redb internal document format / physical schema | 29 / 29 | Each workflow also records which terminal dispatches still need an executor release. Older generations require their matching owner. |
+| Redb internal document format / physical schema | 30 / 30 | Closed model decisions and changes to workflow controls have separate records. Older generations require their matching owner. |
 | Runtime task workflow document | 6 | Tasks and supplied values live in separate rows. Only offline conversion reads versions 3, 4 and 5. |
 | Local-process profile / host materialization | 2 / 1 | Exact owning reader; incompatible input refused. |
 | Daemon configuration | 14 | Existing version-14 files remain valid; optional `name` seeds absent metadata and defaults to `Milkdrift`. |
@@ -24,7 +24,7 @@ version and redb format below.
 | Peer protocol and catalog messages | 1.6 | Exact owning reader; incompatible input refused. |
 
 The daemon refuses earlier formats, including project branch stores. The offline staging
-reader accepts physical 19 or 20 with internal format 22, physical 25, 26, 27 or 28 with
+reader accepts physical 19 or 20 with internal format 22, physical 25 through 29 with
 the matching internal format.
 It locks the stopped source,
 copies a bounded inventory to a new private destination and checks file digests. Only on
@@ -47,9 +47,14 @@ Physical 27 already stores definitions, starts, decisions, reports and results s
 The check keeps these rows intact. Physical 28 also has a work index. It must
 agree with the copied tasks and current inputs. Runtime builds the index for
 earlier sources. It checks the projection again after reopening the copy.
-No earlier format recorded successful executor cleanup. The new release
-index therefore includes every settled dispatch with a frozen start.
-Restart retries the idempotent release using the saved attempt and invocation.
+Through physical 28 the copy has to include every settled dispatch with a frozen
+start in the release index. Restart retries the idempotent release using the saved
+attempt and invocation. Physical 29 already records successful cleanup. Its index
+survives unchanged so a restart only retries outstanding releases.
+
+The copy records controls and model decisions as observed at cutover. It cannot
+reconstruct earlier pauses, waits or reviews. Existing model acceptances still
+have to match their original command receipts.
 The check writes current rows and markers on a disposable copy under an execution guard.
 It compares the reopened copy against the staged generation for all shared tables
 except the converted workflows, their single global balance and the two format keys.
@@ -60,8 +65,9 @@ It leaves no converted installation. After an interruption use fresh scratch and
 uses the same readers. A private copy journal binds the ordered source files.
 The start marker binds the source digest, destination and required format.
 Each workflow projection has a checksummed checkpoint. A second checkpoint
-covers the work index and pending releases. Restart checks those releases
-against the staged task rows. The transaction that publishes physical 29 removes both
+covers the work index, pending releases and observed decisions. Restart checks
+the records against the staged task rows and restores closed proposals for the
+comparison with the earlier projection. Publishing physical 30 removes both
 tables. An external seal retains the expected digest of the converted records
 and their balance for reopen and activation. These files belong only to the
 named conversion. They cannot authorize a different generation or a backup.

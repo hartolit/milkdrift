@@ -332,9 +332,37 @@ pub struct WorkflowStorageUsage {
     pub artifact_content_bytes: u64,
 }
 
+/// Choose the closed model decisions needed for a task view.
+#[derive(Clone, Copy, Debug)]
+pub enum WorkflowAdmissionSelection<'a> {
+    /// Include the task's own decision and any earlier decision that created
+    /// the task. The new task can itself be a planner.
+    One(&'a TaskId),
+    /// Order by proposal source, starting after the last source returned.
+    Page {
+        /// Exclusive source identity. Omit for the first page.
+        after: Option<&'a TaskId>,
+        /// Maximum entries, from 1 to 200.
+        limit: u16,
+    },
+}
+
 /// Read the evidence behind one workflow snapshot without granting permission to commit.
 /// A generation conflict invalidates any partially assembled record.
 pub trait WorkflowReader: Send + Sync {
+    /// Recover final model dispositions keyed by their source. Pending and
+    /// rejected proposals remain in the current workflow. For a page, an
+    /// empty result proves exhaustion. A single task has at most two matches.
+    ///
+    /// # Errors
+    /// Refuses stale generations, invalid limits and inconsistent records.
+    fn workflow_admissions(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        selection: WorkflowAdmissionSelection<'_>,
+    ) -> Result<BTreeMap<TaskId, serde_json::Value>, PersistenceError>;
+
     /// Resolve only the current supplied values at the selected generation.
     /// An absent name and an explicitly absent value have different meanings.
     ///

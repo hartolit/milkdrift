@@ -458,7 +458,7 @@ fn task_windows_do_not_decode_unselected_history_or_feed_partial_state_to_execut
 #[test]
 fn task_rows_distinguish_missing_workflow_and_task_and_refuse_unknown_headers() -> TestResult {
     let root = tempfile::tempdir()?;
-    let (runtime, _, control, store) = runtime_and_store(
+    let ((runtime, _, control, store), faults) = super::read_faults::fixture(
         root.path(),
         Arc::new(RevocableAuthority(AtomicBool::new(false))),
         Arc::new(ManualClock::new(1000)),
@@ -490,14 +490,13 @@ fn task_rows_distinguish_missing_workflow_and_task_and_refuse_unknown_headers() 
 
     // The compact reader can still select task rows when the full metadata
     // contains an unreadable admission. The richer view must refuse it.
-    let mut broken = next_commit(&store, &id)?;
+    let mut broken = store.workflow(&id)?.ok_or("missing workflow")?;
     broken
-        .snapshot
         .document
         .as_object_mut()
         .ok_or("metadata absent")?
         .insert("admissions".into(), serde_json::Value::Null);
-    store.commit_workflow(broken)?;
+    faults.next_document(broken.document)?;
     let page = TaskSelection::Page {
         after: None,
         limit: 1,

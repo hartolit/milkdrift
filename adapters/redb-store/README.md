@@ -48,10 +48,16 @@ including superseded values, and preserves their original addresses.
 Physical 27 also has separate immutable task records. The check leaves those
 rows in place. Physical 28 already has the index of open attempts and queued
 work. Runtime checks it against the staged rows before publication and after
-reopening. All earlier owners can leave a claim behind after terminal evidence
-commits. The copy reserves space for an outstanding release for each such
-dispatch. The current writer records the same obligation at settlement and
+reopening. Through physical 28 the copy reserves space for an outstanding
+executor release for each settled dispatch. Physical 29 keeps its release index
+intact, so acknowledged attempts stay closed. The current writer records the same obligation at settlement and
 removes its charge only after the executor confirms release.
+
+The [decision writer](src/task/decisions.rs) appends changes to controls and
+proposals alongside the task rows and command receipt. It keeps open proposals
+in workflow metadata and links each closed decision to its source and any tasks
+it created. Integrity checks the sequence against the current controls, the links
+and the exact receipts. Conversion records only what the old owner retained.
 
 Lookup and replay verify that the receipt belongs to the requested actor and key.
 They read its workflow header in the same transaction. An earlier acceptance remains

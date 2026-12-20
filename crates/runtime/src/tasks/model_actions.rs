@@ -294,6 +294,27 @@ impl TaskRuntime {
         self.edit_request(actor, &key, workflow, batch, None, Some((source, repair)))
     }
 
+    // A competing acceptance or dismissal can win after maintenance selects
+    // the source. Its late refusal is a no-op, but the absence of a proposal
+    // (including a task that is only an allocated child) is still an error.
+    fn refusal_workflow(
+        &self,
+        workflow: &WorkflowId,
+        source: &TaskId,
+    ) -> Result<WorkflowRecord, RuntimeError> {
+        let mut record = self.attempt_workflow(workflow, source)?;
+        record.check_automatic_source(source)?;
+        if !record.admissions.contains_key(source) {
+            record.read_task_decisions(self.store.as_ref(), source)?;
+            let task = record
+                .tasks
+                .get(source)
+                .ok_or_else(|| invalid("model source task is absent"))?;
+            record.check_decision(task)?;
+        }
+        Ok(record)
+    }
+
     /// Saves a bounded rejection once. Retrying maintenance cannot spend another rejection slot.
     ///
     /// # Errors
@@ -309,8 +330,7 @@ impl TaskRuntime {
             .gate
             .lock()
             .map_err(|_| invalid("model admission lock unavailable"))?;
-        let mut record = self.attempt_workflow(workflow, source)?;
-        record.check_automatic_source(source)?;
+        let mut record = self.refusal_workflow(workflow, source)?;
         let admission = record
             .admissions
             .get_mut(source)
@@ -352,8 +372,7 @@ impl TaskRuntime {
             .gate
             .lock()
             .map_err(|_| invalid("model admission lock unavailable"))?;
-        let mut record = self.attempt_workflow(workflow, source)?;
-        record.check_automatic_source(source)?;
+        let mut record = self.refusal_workflow(workflow, source)?;
         // A pause can win between the proposal read and a refusal. Check under the
         // same gate as the write so continuation retains its feedback opportunity.
         if record.feedback_blocked(source) {

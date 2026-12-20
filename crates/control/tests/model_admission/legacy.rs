@@ -1,4 +1,7 @@
 //! Conversion holds saved proposals and future replies from frozen or queued planners.
+#[path = "legacy/damaged.rs"]
+mod damaged;
+
 use super::{
     Fixture, ModelAdmissionStatus, TaskBatch, TaskChange, TaskDefinition, TaskId, TestResult,
     WorkflowId, actor,
@@ -381,15 +384,16 @@ fn import_requires_the_published_reply_and_the_original_acceptance() -> TestResu
         ("aliases", serde_json::json!({"research": source})),
         ("repair_allowed", true.into()),
     ] {
-        let mut damaged = saved.clone();
-        damaged
-            .document
-            .get_mut("admissions")
-            .and_then(|entries| entries.get_mut(source.as_str()))
-            .and_then(serde_json::Value::as_object_mut)
-            .ok_or("missing decision")?
-            .insert(name.into(), value);
-        assert!(check(damaged).is_err(), "accepted damaged {name}");
+        let reader = damaged::Admission {
+            store: fixture.store.as_ref(),
+            source: &source,
+            name,
+            value,
+        };
+        assert!(
+            WorkflowRecord::verify_import(&reader, saved.clone()).is_err(),
+            "accepted damaged {name}"
+        );
     }
     let mut damaged = saved.clone();
     damaged

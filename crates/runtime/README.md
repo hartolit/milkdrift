@@ -13,13 +13,14 @@ mapping, so omitted defaults and different upload identities remain distinguisha
 
 Use `task_rows` for one task or page with its header. A supplied generation must match.
 Use `task_window` when the caller also needs workflow inputs, limits and model decisions.
-Neither read grants access to referenced artifacts. `next_model_response` selects a
+A page includes decisions for its sources. A single task can also show the
+decision that created it. Neither read grants access to referenced artifacts. `next_model_response` selects a
 settled source for control to check. A converted planner stays held for individual review.
 
 For a complete record use `TaskRuntime::workflow` or
 `WorkflowRecord::from_snapshot` with the store that supplied the snapshot.
-Decoding `WorkflowSnapshot.document` alone misses the task rows and supplied
-values. An assertion over an empty set of tasks can then pass without
+Decoding `WorkflowSnapshot.document` alone misses task rows, supplied values and
+closed model decisions. An assertion over an empty set of tasks can then pass without
 examining any of the intended work.
 
 The [offline check](../../docs/operations/daemon.md#offline-inspection-and-backup) calls

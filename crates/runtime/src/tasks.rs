@@ -4,6 +4,7 @@ mod account;
 mod admission;
 mod cancellation;
 mod capacity;
+mod decisions;
 mod dispatch;
 mod duration;
 mod effects;
@@ -247,6 +248,7 @@ pub struct WorkflowRecord {
 enum WorkflowLayout {
     EmbeddedTasks,
     EmbeddedInputs,
+    EmbeddedAdmissions(WorkflowTasks),
     Current(WorkflowTasks),
 }
 
@@ -265,7 +267,9 @@ impl WorkflowRecord {
         let supported = match layout {
             WorkflowLayout::EmbeddedTasks => matches!(version, Some(3 | 4)),
             WorkflowLayout::EmbeddedInputs => version == Some(5),
-            WorkflowLayout::Current(_) => version == Some(u64::from(duration::SCHEMA_VERSION)),
+            WorkflowLayout::EmbeddedAdmissions(_) | WorkflowLayout::Current(_) => {
+                version == Some(u64::from(duration::SCHEMA_VERSION))
+            }
         };
         if !supported {
             return Err(RuntimeError::InvalidHistory(
@@ -277,7 +281,12 @@ impl WorkflowRecord {
                 "workflow has ambiguous task ownership".into(),
             ));
         }
-        if document.get("inputs").is_some() == matches!(layout, WorkflowLayout::Current(_)) {
+        if document.get("inputs").is_some()
+            != matches!(
+                layout,
+                WorkflowLayout::EmbeddedTasks | WorkflowLayout::EmbeddedInputs
+            )
+        {
             return Err(RuntimeError::InvalidHistory(
                 "workflow supplied inputs are missing or have two owners".into(),
             ));
@@ -289,7 +298,10 @@ impl WorkflowRecord {
             ));
         }
         let mut record: Self = serde_json::from_value(document)?;
-        if let WorkflowLayout::Current(rows) = layout {
+        if matches!(layout, WorkflowLayout::Current(_)) {
+            record.check_active_admissions()?;
+        }
+        if let WorkflowLayout::Current(rows) | WorkflowLayout::EmbeddedAdmissions(rows) = layout {
             record.tasks = rows;
         } else {
             record.check_cutover()?;
@@ -342,10 +354,9 @@ impl WorkflowRecord {
     fn read_envelope(
         store: &dyn WorkflowReader,
         snapshot: &mut WorkflowSnapshot,
-        tasks: WorkflowTasks,
+        layout: WorkflowLayout,
     ) -> Result<Self, RuntimeError> {
-        let mut record =
-            Self::read_document(snapshot.document.take(), WorkflowLayout::Current(tasks))?;
+        let mut record = Self::read_document(snapshot.document.take(), layout)?;
         record.check_envelope(snapshot)?;
         record.read_inputs(store, snapshot)?;
         Ok(record)
@@ -365,15 +376,26 @@ impl WorkflowRecord {
         Ok(())
     }
 
-    /// Check the persisted envelope and interpret supported versions without changing storage.
+    /// Reassemble all tasks and model decisions at the snapshot's generation.
     ///
     /// # Errors
-    /// Refuses inconsistent envelopes, unsupported versions and malformed timing or pause facts.
+    /// Refuses stale generations, unsupported versions and inconsistent task or decision evidence.
     pub fn from_snapshot(
+        store: &dyn WorkflowReader,
+        snapshot: WorkflowSnapshot,
+    ) -> Result<Self, RuntimeError> {
+        let mut record = Self::read_checked_graph(store, snapshot)?;
+        record.read_decisions(store)?;
+        Ok(record)
+    }
+
+    // Mixed edits still need the complete dependency graph. Only pending and
+    // rejected proposals can affect those edits or keep completion on hold.
+    fn read_checked_graph(
         store: &dyn WorkflowReader,
         mut snapshot: WorkflowSnapshot,
     ) -> Result<Self, RuntimeError> {
-        let record = Self::read_full(store, &mut snapshot)?;
+        let record = Self::read_graph(store, &mut snapshot)?;
         record.check_work_index(&snapshot)?;
         Ok(record)
     }
@@ -387,24 +409,29 @@ impl WorkflowRecord {
         Ok(())
     }
 
-    fn read_full(
+    fn read_graph(
         store: &dyn WorkflowReader,
         snapshot: &mut WorkflowSnapshot,
     ) -> Result<Self, RuntimeError> {
         let tasks = WorkflowTasks::read(store, snapshot)?;
-        let record = Self::read_envelope(store, snapshot, tasks)?;
-        let (unentered, outputs) = output_reservations(&record)?;
-        if activity(&record)? != snapshot.activity
+        let record = Self::read_envelope(store, snapshot, WorkflowLayout::Current(tasks))?;
+        record.check_graph(snapshot)?;
+        Ok(record)
+    }
+
+    fn check_graph(&self, snapshot: &WorkflowSnapshot) -> Result<(), RuntimeError> {
+        let (unentered, outputs) = output_reservations(self)?;
+        if activity(self)? != snapshot.activity
             || unentered != snapshot.unentered_output_bytes
             || outputs != snapshot.open_outputs
-            || entered_invocations(&record) != snapshot.entered_invocations
-            || managed_executions(&record) != snapshot.managed_executions
+            || entered_invocations(self) != snapshot.entered_invocations
+            || managed_executions(self) != snapshot.managed_executions
         {
             return Err(RuntimeError::InvalidHistory(
                 "task workflow envelope or pause differs from its durable document".into(),
             ));
         }
-        Ok(record)
+        Ok(())
     }
 }
 
@@ -530,8 +557,10 @@ impl TaskRuntime {
     }
 
     fn require_workflow(&self, id: &WorkflowId) -> Result<WorkflowRecord, RuntimeError> {
-        self.workflow(id)?
-            .ok_or_else(|| RuntimeError::InvalidCommand("workflow does not exist".into()))
+        self.guarded_read(id, |snapshot| {
+            WorkflowRecord::read_checked_graph(self.store.as_ref(), snapshot)
+        })?
+        .ok_or_else(|| RuntimeError::InvalidCommand("workflow does not exist".into()))
     }
 
     fn save(

@@ -213,6 +213,16 @@ pub(crate) fn finish(
     // Empty stores also need the destination tables.
     drop(write.open_table(TASK_ROWS).map_err(error::redb)?);
     drop(write.open_table(schema::TASK_FACTS).map_err(error::redb)?);
+    drop(
+        write
+            .open_table(schema::TASK_DECISIONS)
+            .map_err(error::redb)?,
+    );
+    drop(
+        write
+            .open_table(schema::TASK_ADMISSIONS)
+            .map_err(error::redb)?,
+    );
     if write
         .open_table(schema::TASK_SETTLEMENTS)
         .map_err(error::redb)?
@@ -329,7 +339,7 @@ fn index_workflows(
             .get(key.value())
             .map_err(error::redb)?
             .ok_or_else(|| error::corruption("workflow not present in the source generation"))?;
-        if matches!(version, 27 | 28) && original.value() != accepted.value() {
+        if matches!(version, 27..=29) && original.value() != accepted.value() {
             return Err(error::corruption(
                 "untouched workflow changed before indexing",
             ));
@@ -343,6 +353,8 @@ fn index_workflows(
                 "projected work index differs from staged rows",
             ));
         }
+        let write = db.begin_write().map_err(error::redb)?;
+        let decisions = super::decisions::backfill(&write, &mut snapshot)?;
         rows::require_size(&snapshot)?;
         let bytes = json::encode(&snapshot, "task workflow")?;
         totals.history_bytes = replace(
@@ -350,13 +362,15 @@ fn index_workflows(
             original.value().len() as u64,
             bytes.len() as u64,
         )?;
-        let write = db.begin_write().map_err(error::redb)?;
-        // Earlier owners recorded settlement, but never acknowledged the
-        // executor release. Retry it even if no native claim is visible.
-        totals.history_bytes = add(
-            totals.history_bytes,
-            super::settlements::backfill(&write, &reader.0, &snapshot)?,
-        )?;
+        totals.history_bytes = add(totals.history_bytes, decisions)?;
+        if version < 29 {
+            // Earlier owners never acknowledged executor releases. A newer
+            // source must keep its exact set, including prior acknowledgments.
+            totals.history_bytes = add(
+                totals.history_bytes,
+                super::settlements::backfill(&write, &reader.0, &snapshot)?,
+            )?;
+        }
         super::require_capacity(&write, totals, config.workflow_limits)?;
         write
             .open_table(TASK_WORKFLOWS)
@@ -477,6 +491,8 @@ fn digest_tables(
         TASK_INPUTS,
         schema::TASK_FACTS,
         schema::TASK_SETTLEMENTS,
+        schema::TASK_ADMISSIONS,
+        schema::TASK_DECISIONS,
     ] {
         hash.update(b"table");
         schema::frame(&mut hash, table.name().as_bytes());

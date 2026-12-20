@@ -18,7 +18,7 @@ and candidates within that generation. Only runtime can decide whether
 work may proceed. Typed entry and managed-execution facts let storage enforce artifact
 provenance and resource holds in the same transaction, without becoming a second task state machine.
 
-`WorkflowReader` supplies task pages, input values and exact receipt lookup to a verifier
+`WorkflowReader` supplies task pages, input values, closed proposals and exact receipts to a verifier
 of a reopened copy. It has no operation to change that copy or schedule work.
 The workflow keeps the address of the latest supplied value for each name. Use
 `workflow_inputs` with the selected generation to get those values. If an edit wins

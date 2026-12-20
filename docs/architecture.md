@@ -87,7 +87,11 @@ The [version rules](reference/versions.md) distinguish the runtime reader from t
 An opted-in model task's accepted response output and pending admission are one durable transition.
 Control reads the immutable structured batch after successful settlement and uses the same checked
 future-edit transaction as a person. That transaction also records the source link, alias map and
-receipt. Each maintenance pass tries a bounded page of pending admissions before polling workers.
+receipt. Storage appends the changed controls and proposal decisions at that
+generation. A pending or rejected proposal stays in the current workflow for review.
+An acceptance, repair or dismissal closes it. A reader can then look up that decision
+by the source task or a task it created without loading the other decisions.
+Each maintenance pass tries a bounded page of pending admissions before polling workers.
 Runtime selects settled sources in identity order. Control checks referenced task outputs
 at the generation it observed. Runtime checks the proposal again before committing and
 preserves a feedback opportunity if a separate pause won the race with a refusal.

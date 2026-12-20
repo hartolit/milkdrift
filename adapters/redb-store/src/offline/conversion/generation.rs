@@ -157,7 +157,9 @@ impl LegacyCopy {
                     ConversionSource::WithInputs => {
                         addressed::convert_with_inputs(&database, source, config)?
                     }
-                    ConversionSource::WithFacts | ConversionSource::WithWorkIndex => {
+                    ConversionSource::WithFacts
+                    | ConversionSource::WithWorkIndex
+                    | ConversionSource::WithSettlements => {
                         addressed::with_facts(source, original.format)?
                     }
                 };
@@ -294,6 +296,7 @@ impl Original {
             ConversionSource::WithInputs => 26,
             ConversionSource::WithFacts => 27,
             ConversionSource::WithWorkIndex => 28,
+            ConversionSource::WithSettlements => 29,
         };
         if conversion::has_progress(&read)? {
             let internal = metadata

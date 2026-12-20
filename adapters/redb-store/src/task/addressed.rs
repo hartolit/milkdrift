@@ -287,7 +287,11 @@ fn check_accounts(
     let totals: Accounting = json::decode(global.value(), "task accounting")?;
     let workflows = read.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
     let has_inputs = source != Some(ConversionSource::AddressedTasks);
-    let indexed = source.is_none() || source == Some(ConversionSource::WithWorkIndex);
+    let releases = matches!(source, None | Some(ConversionSource::WithSettlements));
+    let indexed = releases || source == Some(ConversionSource::WithWorkIndex);
+    if source.is_none() {
+        super::decisions::check_owners(read)?;
+    }
     let (input_count, mut history) = if has_inputs {
         with_inputs::inventory(read)?
     } else {
@@ -316,8 +320,11 @@ fn check_accounts(
         if indexed {
             super::require_work_index(&saved)?;
         }
-        if source.is_none() {
+        if releases {
             history = add(history, super::settlements::check(read, &saved)?)?;
+        }
+        if source.is_none() {
+            history = add(history, super::decisions::check(read, &saved)?)?;
         }
         outputs = add(outputs, capacity::remaining_output_in(&usage, &saved)?)?;
         history = add(history, add(value.value().len() as u64, saved.task_bytes)?)?;

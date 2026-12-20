@@ -1,8 +1,8 @@
 //! An authorized read can project a single task or a bounded page. Keep partial
 //! results distinct from the complete records consumed by execution and edits.
 use super::{
-    ModelAdmission, TaskId, TaskInputValue, TaskRuntime, WorkflowId, WorkflowLimits, WorkflowPause,
-    WorkflowRecord, WorkflowSnapshot, WorkflowTasks,
+    ModelAdmission, TaskId, TaskInputValue, TaskRuntime, WorkflowId, WorkflowLayout,
+    WorkflowLimits, WorkflowPause, WorkflowRecord, WorkflowSnapshot, WorkflowTasks,
 };
 use crate::RuntimeError;
 use milkdrift_persistence::{PersistenceError, StoredTaskPage, WorkflowHeader};
@@ -186,14 +186,22 @@ impl TaskRuntime {
         mut snapshot: WorkflowSnapshot,
         selection: TaskSelection<'_>,
     ) -> Result<TaskWindow, RuntimeError> {
-        // Fetch inputs before the task page. Once its transaction has checked
+        // Fetch inputs and decisions before the task page. Once its transaction has checked
         // this generation, a worker can commit while the page is assembled
         // without invalidating any further lookup for the same view.
         let mut record = WorkflowRecord::read_envelope(
             self.store.as_ref(),
             &mut snapshot,
-            WorkflowTasks::default(),
+            WorkflowLayout::Current(WorkflowTasks::default()),
         )?;
+        // Source IDs are a subset of task IDs, so the same exclusive cursor
+        // and limit cover the whole task window, even when the byte cap cuts it short.
+        match selection {
+            TaskSelection::One(task) => record.read_task_decisions(self.store.as_ref(), task)?,
+            TaskSelection::Page { after, limit } => {
+                record.read_decision_pages(self.store.as_ref(), after, Some(limit))?;
+            }
+        }
         let (tasks, next) = self.select_tasks(
             &record.id,
             record.generation,
@@ -201,6 +209,9 @@ impl TaskRuntime {
             selection,
         )?;
         tasks.check_starts(record.updated_at, false)?;
+        for task in tasks.values() {
+            record.check_decision(task)?;
+        }
         record.admissions.retain(|source, admission| {
             tasks.contains_key(source)
                 || matches!(selection, TaskSelection::One(task) if admission.aliases.values().any(|id| id == task))

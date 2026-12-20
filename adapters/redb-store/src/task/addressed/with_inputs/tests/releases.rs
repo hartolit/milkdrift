@@ -4,7 +4,7 @@ use milkdrift_persistence::{AttemptId, WorkflowSettlement};
 
 // Keep the original entered draft open. Only this stopped, unentered
 // dispatch needs an idempotent release after upgrading from physical 28.
-fn stopped(root: &Path) -> TestResult<(WorkflowSettlement, Vec<u8>)> {
+fn stopped(root: &Path, format: u64) -> TestResult<(WorkflowSettlement, Vec<u8>)> {
     let mut snapshot = create(root, true)?;
     let item = WorkflowSettlement {
         workflow: snapshot.workflow.clone(),
@@ -35,7 +35,7 @@ fn stopped(root: &Path) -> TestResult<(WorkflowSettlement, Vec<u8>)> {
         command: None,
     })?;
     // Capture a valid empty row for this same workflow and generation.
-    // Physical 28 has no evidence that the executor acknowledged this release.
+    // Physical 28 loses the acknowledgment. Physical 29 already has it.
     store.acknowledge_workflow_settlement(&item)?;
     let empty = store
         .database()
@@ -46,7 +46,7 @@ fn stopped(root: &Path) -> TestResult<(WorkflowSettlement, Vec<u8>)> {
         .value()
         .to_vec();
     drop(store);
-    previous_format(&Database::open(root.join(DATABASE_FILENAME))?, 28)?;
+    previous_format(&Database::open(root.join(DATABASE_FILENAME))?, format)?;
     Ok((item, empty))
 }
 
@@ -56,7 +56,7 @@ fn physical_28_resume_requires_the_exact_settled_dispatch_until_release() -> Tes
     let scratch = private_test_directory()?;
     let destination = &scratch.path().join("converted");
     let target = destination.join(DATABASE_FILENAME);
-    let (item, empty) = stopped(root.path())?;
+    let (item, empty) = stopped(root.path(), 28)?;
     let mut config = RedbStoreConfig::new(root.path());
     config.faults = Arc::new(Interrupt(FaultPoint::AfterWorkIndexCommit));
     let prepare = ConversionOperation::Prepare { destination };
@@ -142,5 +142,55 @@ fn physical_28_resume_requires_the_exact_settled_dispatch_until_release() -> Tes
     );
     store.acknowledge_workflow_settlement(&item)?;
     assert_eq!(store.workflow_storage_usage()?, usage);
+    Ok(())
+}
+
+#[test]
+fn physical_29_keeps_an_acknowledged_release_closed_through_activation() -> TestResult {
+    let root = private_test_directory()?;
+    let scratch = private_test_directory()?;
+    let destination = &scratch.path().join("converted");
+    let (item, empty) = stopped(root.path(), 29)?;
+    let config = RedbStoreConfig::new(root.path());
+    let convert = |operation: ConversionOperation<'_>| {
+        LegacyCopy::convert_tasks(
+            &config,
+            scratch.path(),
+            operation,
+            |_| Err(error::corruption("unexpected inline projection")),
+            |_, _| Err(error::corruption("unexpected input cutover")),
+            |_, _| Ok(Some(json!({"open":["draft"]}))),
+            |reader, snapshot| {
+                let tasks = reader.workflow_tasks(&snapshot.workflow, 3, None, 2)?;
+                assert!(tasks.items.iter().any(
+                    |(id, row)| id == &item.task && row.get("state") == Some(&json!("stopped"))
+                ));
+                Ok(())
+            },
+        )
+    };
+    let prepared = convert(ConversionOperation::Prepare { destination })?;
+    let active = convert(ConversionOperation::Activate {
+        destination,
+        source_digest: &prepared.source_database_blake3,
+        destination_digest: &prepared.destination_database_blake3,
+    })?;
+    assert!(active.activated);
+    let store = RedbStore::open(destination)?;
+    assert!(
+        store
+            .workflow_settlements(&item.workflow, 3, None, 2)?
+            .is_empty()
+    );
+    assert_eq!(
+        store
+            .database()
+            .begin_read()?
+            .open_table(TASK_SETTLEMENTS)?
+            .get(item.workflow.as_str())?
+            .ok_or("lost acknowledgment")?
+            .value(),
+        empty
+    );
     Ok(())
 }

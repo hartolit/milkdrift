@@ -650,6 +650,34 @@ inventories in `target/public-api/02-append/` added only the blueprint
 validator. Corrections of earlier work and mixed edits still use a full
 graph read.
 
+### Workflow decisions and proposal history
+
+On Windows the physical 30 storage cases checked exact byte charges,
+interrupted closure, conflicting aliases and restoration of the previous
+decision after refusal. A probe initially let a pending proposal skip
+rejection and reach repair. The writer now requires the original rejection
+and its repair permission. One-row integrity pages found orphaned links
+and past decisions even after a later resume.
+
+Runtime probes followed a planner that created another planner. A point
+read recovered both decisions, short pages continued in order and a mixed
+edit read no closed proposals. Conversion recovered a generation-four
+acceptance from a generation-five observation and refused a missing staged
+fact. Acknowledged executor releases stayed closed across activation.
+
+The runtime, control, host, client, CLI, protocol, persistence and redb
+suites passed 434 tests and doctests. The daemon passed 97 library, control
+plane and storage administration tests plus both ordinary two-daemon
+tests. The manual longevity lane was outside this run. The connected CLI,
+30 repository contracts and ten Chromium cases passed. The browser cases
+included a repair with dismissal that preserved a human pause and work
+admitted by the daemon without a browser command.
+
+Eighteen stopped fixtures retained their database hashes and modification
+times through offline checks. The CLI activated a separate physical 29
+fixture with three workflows and six receipts. The old binary refused
+physical 30 without changing the new database. No live owner was converted.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.

@@ -119,7 +119,11 @@ fn seed(root: &Path, count: u8, tasks: BTreeMap<TaskId, Value>) -> TestResult {
 pub(super) fn previous_format(db: &Database, format: u64) -> TestResult {
     let read = db.begin_read()?;
     let write = db.begin_write()?;
-    assert!(write.delete_table(crate::schema::TASK_SETTLEMENTS)?);
+    assert!(write.delete_table(crate::schema::TASK_DECISIONS)?);
+    assert!(write.delete_table(crate::schema::TASK_ADMISSIONS)?);
+    if format < 29 {
+        assert!(write.delete_table(crate::schema::TASK_SETTLEMENTS)?);
+    }
     if format == 25 {
         assert!(write.delete_table(TASK_INPUTS)?);
         assert!(write.delete_table(crate::schema::TASK_FACTS)?);
@@ -135,6 +139,11 @@ pub(super) fn previous_format(db: &Database, format: u64) -> TestResult {
     for row in read.open_table(TASK_WORKFLOWS)?.iter()? {
         let (key, original) = row?;
         let mut snapshot: WorkflowSnapshot = json::decode(original.value(), "task workflow")?;
+        let decisions = super::super::decisions::check(&read, &snapshot)?;
+        totals.history_bytes = replace(totals.history_bytes, decisions, 0)?;
+        if format == 29 {
+            continue;
+        }
         let releases = read.open_table(crate::schema::TASK_SETTLEMENTS)?;
         let bytes = releases.get(key.value())?.ok_or("missing release index")?;
         totals.history_bytes = replace(totals.history_bytes, bytes.value().len() as u64, 0)?;

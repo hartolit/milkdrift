@@ -7,7 +7,8 @@ mod reports;
 use std::collections::BTreeMap;
 
 use super::{
-    TASK_OUTPUT_BYTES, WorkflowLayout, WorkflowRecord, entered_invocations, managed_executions,
+    TASK_OUTPUT_BYTES, WorkflowLayout, WorkflowRecord, WorkflowTasks, entered_invocations,
+    managed_executions,
 };
 use crate::RuntimeError;
 use milkdrift_blueprint::{MAX_WORKFLOW_INPUTS, TaskId};
@@ -27,7 +28,15 @@ impl WorkflowRecord {
         store: &dyn WorkflowReader,
         mut snapshot: WorkflowSnapshot,
     ) -> Result<Option<serde_json::Value>, RuntimeError> {
-        let record = Self::read_full(store, &mut snapshot)?;
+        // The source generation can still have embedded decisions. No
+        // addressed decision or origin is available until the copy commits.
+        let tasks = WorkflowTasks::read(store, &snapshot)?;
+        let record = Self::read_envelope(
+            store,
+            &mut snapshot,
+            WorkflowLayout::EmbeddedAdmissions(tasks),
+        )?;
+        record.check_graph(&snapshot)?;
         super::index::derive(&record).map(Some)
     }
 
@@ -43,7 +52,8 @@ impl WorkflowRecord {
         mut snapshot: WorkflowSnapshot,
     ) -> Result<(), RuntimeError> {
         let reservations = (snapshot.reserved_bytes, snapshot.reserved_receipts);
-        let record = Self::read_full(store, &mut snapshot)?;
+        let mut record = Self::read_graph(store, &mut snapshot)?;
+        record.read_decisions(store)?;
         record.check_cutover()?;
         record.check_inventory()?;
         if reservations

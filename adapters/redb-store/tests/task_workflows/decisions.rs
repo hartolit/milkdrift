@@ -1,0 +1,632 @@
+use super::{commit, config};
+use milkdrift_blueprint::{TaskId, WorkflowId};
+use milkdrift_persistence::{
+    IntegrityScanRequest, PageSize, PersistenceError, StorageAdmin,
+    WorkflowAdmissionSelection::{One, Page},
+    WorkflowCommit, WorkflowCommitOutcome, WorkflowReader, WorkflowStorageLimits,
+    WorkflowStorageUsage, WorkflowStore,
+};
+use milkdrift_redb_store::RedbStore;
+use redb::{Database, ReadableTable, TableDefinition};
+use serde_json::{Value, json};
+use std::path::Path;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+type Table = TableDefinition<'static, &'static str, &'static [u8]>;
+const DECISIONS: Table = Table::new("milkdrift.v2.tasks.decisions");
+const ADMISSIONS: Table = Table::new("milkdrift.v2.tasks.admissions");
+const ACCEPT: &str = "model:actions:brief:source";
+const REPAIR: &str = "model:repair:brief:review";
+
+fn proposal(start: u64, status: &str) -> Value {
+    let (receipt, aliases) = match status {
+        "accepted" => (Some(ACCEPT), json!({"check":"review", "write":"notes"})),
+        "repaired" => (Some(REPAIR), json!({"feedback":"retry"})),
+        _ => (None, json!({})),
+    };
+    let rejected = matches!(status, "rejected" | "repaired");
+    json!({
+        "status":status, "expected_generation":start,
+        "response":{"identity":format!("reply-{start}"),"digest":"a".repeat(64),
+            "media_type":"application/json","size_bytes":128},
+        "reason":rejected.then_some("missing input"), "repair_allowed":rejected,
+        "receipt_key":receipt, "aliases":aliases
+    })
+}
+
+// The first planner creates a second planner. Its rejected proposal then
+// creates feedback. A separate converted planner waits for individual review.
+// Only fields checked at the storage boundary are needed in the task rows.
+fn change(generation: u64) -> TestResult<WorkflowCommit> {
+    let legacy = proposal(1, "pending");
+    let admissions = match generation {
+        1 => json!({"legacy":legacy,"source":proposal(1,"pending")}),
+        2 => json!({"legacy":legacy,"source":proposal(1,"accepted")}),
+        3 => json!({"legacy":legacy,"review":proposal(3,"pending")}),
+        4 => json!({"legacy":legacy,"review":proposal(3,"rejected")}),
+        5 => json!({"legacy":legacy,"review":proposal(3,"repaired")}),
+        6 => json!({"legacy":proposal(1,"dismissed")}),
+        _ => json!({}),
+    };
+    let wait = "Check measurements?";
+    let edit = match generation {
+        2 => Some((
+            ACCEPT,
+            json!([{"kind":"add","alias":"check"},{"kind":"add","alias":"write"}]),
+            json!({"check":"review","write":"notes"}),
+        )),
+        5 => Some((
+            REPAIR,
+            json!([{"kind":"add","alias":"feedback"}]),
+            json!({"feedback":"retry"}),
+        )),
+        6 => Some((
+            "dismiss",
+            json!([{"kind":"dismiss_admission","task":"legacy"}]),
+            json!({}),
+        )),
+        7 => Some(("pause", json!([{"kind":"wait","question":wait}]), json!({}))),
+        8 => Some((
+            "resume",
+            json!([{"kind":"resume","pause_generation":7}]),
+            json!({}),
+        )),
+        _ => None,
+    };
+    let mut request = commit("brief", generation, edit.as_ref().map(|(key, _, _)| *key))?;
+    let pause = (generation == 7).then(|| json!({"generation":7,"question":wait}));
+    request.snapshot.document = json!({
+        "schema_version":6, "admissions":admissions, "pause":pause,
+        "wait_question":(generation == 4).then_some("missing input"),
+        "model_admission_wait":(generation == 4).then_some("review"),
+        "finish_when_settled":false
+    });
+    request.snapshot.work_index = Some(json!({}));
+    request.snapshot.activity.task_count = match generation {
+        1 => 2,
+        2..=4 => 4,
+        _ => 5,
+    };
+    let tasks: &[&str] = match generation {
+        1 => &["legacy", "source"],
+        2 => &["review", "notes"],
+        5 => &["retry"],
+        _ => &[],
+    };
+    for task in tasks {
+        request.task_rows.insert(
+            TaskId::new(*task)?,
+            json!({"id":task,"legacy_planner":*task=="legacy"}),
+        );
+    }
+    if let Some((key, changes, aliases)) = edit {
+        let command = request.command.as_mut().ok_or("missing edit")?;
+        if key == "dismiss" {
+            command.actor = "bob".into();
+        }
+        command.canonical_request = serde_json::to_vec(&json!({
+            "operation":"edit_workflow","workflow":"brief",
+            "batch":{"expected_generation":generation-1,"changes":changes}
+        }))?;
+        command.result = json!({"workflow_id":"brief","generation":generation,"aliases":aliases});
+    }
+    Ok(request)
+}
+
+fn seed(root: &Path, through: u64) -> TestResult<RedbStore> {
+    let store = RedbStore::open_with_config(config(root))?;
+    for generation in 1..=through {
+        store.commit_workflow(change(generation)?)?;
+    }
+    Ok(store)
+}
+
+fn active(store: &RedbStore, id: &WorkflowId) -> TestResult<Value> {
+    let workflow = store.workflow(id)?.ok_or("missing workflow")?;
+    Ok(workflow
+        .document
+        .get("admissions")
+        .ok_or("missing admissions")?
+        .clone())
+}
+
+// Physical bytes are independent of the store's running account. Only the
+// decision and admission tables in this fixture charge both key and value.
+fn check_charges(root: &Path, usage: WorkflowStorageUsage) -> TestResult {
+    let db = Database::open(root.join("milkdrift.redb"))?;
+    let read = db.begin_read()?;
+    let mut history = 0;
+    for name in [
+        "milkdrift.v1.tasks.workflows",
+        "milkdrift.v2.tasks.headers",
+        "milkdrift.v2.tasks.settlements",
+        "milkdrift.v2.tasks.rows",
+    ] {
+        for row in read.open_table(Table::new(name))?.iter()? {
+            history += row?.1.value().len() as u64;
+        }
+    }
+    for table in [DECISIONS, ADMISSIONS] {
+        for row in read.open_table(table)?.iter()? {
+            let (key, value) = row?;
+            history += (key.value().len() + value.value().len()) as u64;
+        }
+    }
+    assert_eq!(usage.history_bytes, history);
+    let mut receipts = 0;
+    for row in read
+        .open_table(Table::new("milkdrift.v1.tasks.receipts"))?
+        .iter()?
+    {
+        receipts += row?.1.value().len() as u64;
+    }
+    assert_eq!(usage.receipt_bytes, receipts);
+    Ok(())
+}
+
+#[test]
+fn rejection_cannot_be_undone_and_repair_needs_an_eligible_rejection() -> TestResult {
+    for prior in ["pending", "rejected", "ineligible"] {
+        let root = tempfile::tempdir()?;
+        let store = seed(root.path(), 3)?;
+        let mut request = change(4)?;
+        let review = request
+            .snapshot
+            .document
+            .pointer_mut("/admissions/review")
+            .ok_or("review")?;
+        match prior {
+            "pending" => *review = proposal(3, "pending"),
+            "ineligible" => *review.get_mut("repair_allowed").ok_or("eligibility")? = false.into(),
+            _ => {}
+        }
+        store.commit_workflow(request)?;
+        let usage = store.workflow_storage_usage()?;
+        let mut next = change(5)?;
+        if prior == "rejected" {
+            *next
+                .snapshot
+                .document
+                .pointer_mut("/admissions/review")
+                .ok_or("review")? = proposal(3, "pending");
+        }
+        assert!(
+            store.commit_workflow(next).is_err(),
+            "accepted invalid change from {prior}"
+        );
+        assert_eq!(store.workflow_storage_usage()?, usage);
+        assert!(store.workflow_receipt("alice", REPAIR)?.is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn closed_decisions_page_by_source_and_link_both_generations_of_a_planner() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let id = WorkflowId::new("brief")?;
+    let source = TaskId::new("source")?;
+    let review = TaskId::new("review")?;
+    let legacy = TaskId::new("legacy")?;
+    let store = seed(root.path(), 4)?;
+    assert_eq!(
+        active(&store, &id)?,
+        json!({"legacy":proposal(1,"pending"),"review":proposal(3,"rejected")})
+    );
+    let first = (source.clone(), proposal(1, "accepted"));
+    let second = (review.clone(), proposal(3, "repaired"));
+    assert_eq!(
+        store.workflow_admissions(&id, 4, One(&review))?,
+        [first.clone()].into()
+    );
+    store.commit_workflow(change(5)?)?;
+    assert_eq!(
+        active(&store, &id)?,
+        json!({"legacy":proposal(1,"pending")})
+    );
+    assert!(store.workflow_admissions(&id, 5, One(&legacy))?.is_empty());
+    store.commit_workflow(change(6)?)?;
+    let usage = store.workflow_storage_usage()?;
+    drop(store);
+    check_charges(root.path(), usage)?;
+    let store = RedbStore::open_with_config(config(root.path()))?;
+    assert_eq!(active(&store, &id)?, json!({}));
+    assert_eq!(
+        store.workflow_admissions(&id, 6, One(&review))?,
+        [first.clone(), second.clone()].into()
+    );
+    assert_eq!(
+        store.workflow_admissions(&id, 6, One(&TaskId::new("retry")?))?,
+        [second.clone()].into()
+    );
+    assert!(
+        store
+            .workflow_admissions(&id, 6, One(&TaskId::new("feedback")?))?
+            .is_empty()
+    );
+    let page = |after, limit| store.workflow_admissions(&id, 6, Page { after, limit });
+    assert_eq!(
+        page(None, 1)?,
+        [(legacy.clone(), proposal(1, "dismissed"))].into()
+    );
+    assert_eq!(page(Some(&legacy), 1)?, [second].into());
+    assert_eq!(page(Some(&review), 200)?, [first].into());
+    assert!(page(Some(&source), 1)?.is_empty());
+    for limit in [0, 201] {
+        assert!(matches!(
+            page(None, limit),
+            Err(PersistenceError::Bounds { .. })
+        ));
+    }
+    for stale in [
+        One(&review),
+        Page {
+            after: Some(&review),
+            limit: 1,
+        },
+    ] {
+        assert!(matches!(
+            store.workflow_admissions(&id, 5, stale),
+            Err(PersistenceError::WorkflowGenerationConflict { .. })
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn incomplete_or_conflicting_decisions_leave_the_last_acceptance_intact() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let id = WorkflowId::new("brief")?;
+    let store = seed(root.path(), 1)?;
+    let before = store.workflow_storage_usage()?;
+    let mut missing = change(2)?;
+    *missing
+        .snapshot
+        .document
+        .get_mut("admissions")
+        .ok_or("admissions")? = json!({"source":proposal(1,"accepted")});
+    let mut no_receipt = change(2)?;
+    no_receipt.command = None;
+    let mut wrong_actor = change(2)?;
+    wrong_actor.command.as_mut().ok_or("acceptance")?.actor = "bob".into();
+    let mut wrong_key = change(2)?;
+    wrong_key.command.as_mut().ok_or("acceptance")?.key = "other".into();
+    let mut wrong_result = change(2)?;
+    *wrong_result
+        .command
+        .as_mut()
+        .ok_or("acceptance")?
+        .result
+        .get_mut("aliases")
+        .ok_or("aliases")? = json!({});
+    let mut missing_child = change(2)?;
+    missing_child.task_rows.remove(&TaskId::new("notes")?);
+    missing_child.snapshot.activity.task_count = 3;
+    for (field, invalid) in [
+        ("pending admission", missing),
+        ("receipt", no_receipt),
+        ("actor", wrong_actor),
+        ("key", wrong_key),
+        ("aliases", wrong_result),
+        ("child", missing_child),
+    ] {
+        assert!(
+            store.commit_workflow(invalid).is_err(),
+            "accepted inconsistent {field}"
+        );
+        assert_eq!(store.workflow_storage_usage()?, before);
+        assert!(store.workflow_receipt("alice", ACCEPT)?.is_none());
+        assert!(
+            store
+                .workflow_task(&id, 1, &TaskId::new("review")?)?
+                .is_none()
+        );
+    }
+
+    store.commit_workflow(change(2)?)?;
+    let accepted = store.workflow_storage_usage()?;
+    let mut altered = proposal(1, "accepted");
+    *altered
+        .pointer_mut("/response/identity")
+        .ok_or("response")? = json!("other");
+    for replacement in [proposal(1, "pending"), altered] {
+        let mut rewrite = change(3)?;
+        rewrite
+            .snapshot
+            .document
+            .get_mut("admissions")
+            .and_then(Value::as_object_mut)
+            .ok_or("admissions")?
+            .insert("source".into(), replacement);
+        assert!(store.commit_workflow(rewrite).is_err());
+        assert_eq!(store.workflow_storage_usage()?, accepted);
+    }
+    store.commit_workflow(change(3)?)?;
+    store.commit_workflow(change(4)?)?;
+    let rejected = store.workflow_storage_usage()?;
+    let mut collision = change(5)?;
+    *collision
+        .snapshot
+        .document
+        .pointer_mut("/admissions/review/aliases/feedback")
+        .ok_or("feedback child")? = json!("notes");
+    *collision
+        .command
+        .as_mut()
+        .ok_or("repair")?
+        .result
+        .pointer_mut("/aliases/feedback")
+        .ok_or("feedback result")? = json!("notes");
+    assert!(store.commit_workflow(collision).is_err());
+    assert_eq!(store.workflow_storage_usage()?, rejected);
+    assert!(store.workflow_receipt("alice", REPAIR)?.is_none());
+    store.commit_workflow(change(5)?)?;
+    Ok(())
+}
+
+#[test]
+fn a_full_projection_cannot_append_or_charge_closed_decisions_again() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let store = seed(root.path(), 6)?;
+    let initial = store.workflow_storage_usage()?;
+    store.commit_workflow(change(7)?)?;
+    store.commit_workflow(change(8)?)?;
+    let resumed = store.workflow_storage_usage()?;
+    assert!(resumed.history_bytes > initial.history_bytes);
+    let mut projection = change(9)?;
+    *projection
+        .snapshot
+        .document
+        .get_mut("admissions")
+        .ok_or("admissions")? = json!({
+        "source":proposal(1,"accepted"), "review":proposal(3,"repaired"), "legacy":proposal(1,"dismissed")
+    });
+    store.commit_workflow(projection)?;
+    assert_eq!(store.workflow_storage_usage()?, resumed);
+    drop(store);
+    check_charges(root.path(), resumed)?;
+    let store = RedbStore::open_with_config(config(root.path()))?;
+    assert!(store.workflow_receipt("alice", "dismiss")?.is_none());
+    for (generation, actor, key) in [
+        (2, "alice", ACCEPT),
+        (5, "alice", REPAIR),
+        (6, "bob", "dismiss"),
+        (7, "alice", "pause"),
+        (8, "alice", "resume"),
+    ] {
+        let receipt = store
+            .workflow_receipt(actor, key)?
+            .ok_or("missing receipt")?;
+        assert_eq!(receipt.generation, generation);
+        assert_eq!(
+            store.commit_workflow(change(generation)?)?,
+            WorkflowCommitOutcome::Replay(receipt)
+        );
+    }
+    assert_eq!(store.workflow_storage_usage()?, resumed);
+    assert_eq!(active(&store, &WorkflowId::new("brief")?)?, json!({}));
+    Ok(())
+}
+
+#[test]
+fn one_byte_short_of_closure_capacity_preserves_the_pending_proposal() -> TestResult {
+    let reference = tempfile::tempdir()?;
+    let store = seed(reference.path(), 1)?;
+    let pending = store.workflow_storage_usage()?;
+    store.commit_workflow(change(2)?)?;
+    let accepted = store.workflow_storage_usage()?;
+    drop(store);
+    check_charges(reference.path(), accepted)?;
+    let exact = accepted.history_bytes + accepted.reserved_bytes;
+    let root = tempfile::tempdir()?;
+    let settings = |history_bytes| {
+        config(root.path()).with_workflow_limits(WorkflowStorageLimits {
+            history_bytes,
+            ..WorkflowStorageLimits::default()
+        })
+    };
+    let store = RedbStore::open_with_config(settings(exact - 1))?;
+    store.commit_workflow(change(1)?)?;
+    assert!(matches!(
+        store.commit_workflow(change(2)?),
+        Err(PersistenceError::Bounds { .. })
+    ));
+    assert!(store.workflow_receipt("alice", ACCEPT)?.is_none());
+    assert_eq!(store.workflow_storage_usage()?, pending);
+    drop(store);
+    check_charges(root.path(), pending)?;
+    let store = RedbStore::open_with_config(settings(exact))?;
+    assert_eq!(
+        active(&store, &WorkflowId::new("brief")?)?.get("source"),
+        Some(&proposal(1, "pending"))
+    );
+    store.commit_workflow(change(2)?)?;
+    assert_eq!(store.workflow_storage_usage()?, accepted);
+    Ok(())
+}
+
+fn failures(store: &RedbStore) -> TestResult<Vec<String>> {
+    let mut cursor = None;
+    let mut failures = Vec::new();
+    for _ in 0..64 {
+        let report = store.scan_integrity(IntegrityScanRequest {
+            cursor,
+            limit: PageSize::new(1)?,
+            verify_artifact_content: false,
+        })?;
+        assert!(report.documents_checked <= 1);
+        for failure in report.failures {
+            failures.push(failure.component.as_str().to_owned());
+        }
+        cursor = report.next_cursor;
+        if cursor.is_none() {
+            return Ok(failures);
+        }
+    }
+    Err("decision scan did not finish".into())
+}
+
+#[test]
+fn integrity_pages_find_decisions_and_links_outside_every_workflow() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let store = seed(root.path(), 2)?;
+    assert!(failures(&store)?.is_empty());
+    drop(store);
+    let db = Database::open(root.path().join("milkdrift.redb"))?;
+    let write = db.begin_write()?;
+    for (table, suffix) in [
+        (DECISIONS, ":00000000000000000002:source"),
+        (ADMISSIONS, "ssource"),
+    ] {
+        let mut rows = write.open_table(table)?;
+        let bytes = rows
+            .get(format!("5:brief{suffix}").as_str())?
+            .ok_or("missing source")?
+            .value()
+            .to_vec();
+        rows.insert(format!("5:other{suffix}").as_str(), bytes.as_slice())?;
+    }
+    write.commit()?;
+    drop(db);
+    let store = RedbStore::open_with_config(config(root.path()))?;
+    assert_eq!(failures(&store)?, ["task_decisions", "task_admissions"]);
+    Ok(())
+}
+
+#[test]
+fn assigning_a_child_to_another_planner_invalidates_only_the_damaged_links() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let id = WorkflowId::new("brief")?;
+    let store = seed(root.path(), 5)?;
+    drop(store);
+    let db = Database::open(root.path().join("milkdrift.redb"))?;
+    let write = db.begin_write()?;
+    {
+        let mut links = write.open_table(ADMISSIONS)?;
+        let other = links
+            .get("5:briefcretry")?
+            .ok_or("missing feedback")?
+            .value()
+            .to_vec();
+        assert!(links.insert("5:briefcreview", other.as_slice())?.is_some());
+    }
+    write.commit()?;
+    drop(db);
+    let store = RedbStore::open_with_config(config(root.path()))?;
+    assert!(!failures(&store)?.is_empty());
+    for task in ["source", "review"] {
+        assert!(
+            store
+                .workflow_admissions(&id, 5, One(&TaskId::new(task)?))
+                .is_err()
+        );
+    }
+    assert_eq!(
+        store.workflow_admissions(&id, 5, One(&TaskId::new("retry")?))?,
+        [(TaskId::new("review")?, proposal(3, "repaired"))].into()
+    );
+    Ok(())
+}
+
+#[test]
+fn a_resume_cannot_hide_missing_or_transplanted_past_decisions() -> TestResult {
+    for transplant in [false, true] {
+        let root = tempfile::tempdir()?;
+        let store = seed(root.path(), 8)?;
+        assert!(failures(&store)?.is_empty());
+        drop(store);
+        let db = Database::open(root.path().join("milkdrift.redb"))?;
+        let write = db.begin_write()?;
+        {
+            let mut rows = write.open_table(DECISIONS)?;
+            let pause_key = "5:brief:00000000000000000007:";
+            let pause: Value =
+                serde_json::from_slice(rows.remove(pause_key)?.ok_or("missing pause")?.value())?;
+            assert_eq!(
+                pause.pointer("/payload/change/controls/pause/question"),
+                Some(&json!("Check measurements?"))
+            );
+            assert_eq!(
+                pause.pointer("/payload/receipt"),
+                Some(&json!("5:alicepause"))
+            );
+            if transplant {
+                let resume = rows
+                    .get("5:brief:00000000000000000008:")?
+                    .ok_or("missing resume")?
+                    .value()
+                    .to_vec();
+                rows.insert(pause_key, resume.as_slice())?;
+            }
+        }
+        write.commit()?;
+        drop(db);
+        let store = RedbStore::open_with_config(config(root.path()))?;
+        assert!(!failures(&store)?.is_empty());
+    }
+    Ok(())
+}
+
+#[cfg(feature = "test-admin")]
+#[test]
+fn interrupted_closure_recovers_receipt_child_and_charges_together() -> TestResult {
+    use milkdrift_redb_store::FaultPoint::{AfterCommandCommit, BeforeCommandCommit};
+    let id = WorkflowId::new("brief")?;
+    let child = TaskId::new("review")?;
+    for point in [BeforeCommandCommit, AfterCommandCommit] {
+        let root = tempfile::tempdir()?;
+        let store = seed(root.path(), 1)?;
+        let before = store.workflow_storage_usage()?;
+        drop(store);
+        let store = RedbStore::open_with_config(
+            config(root.path())
+                .with_fault_injector(std::sync::Arc::new(super::fault::FailOnce::new(point))),
+        )?;
+        assert!(matches!(
+            store.commit_workflow(change(2)?),
+            Err(PersistenceError::Storage { .. })
+        ));
+        drop(store);
+        let store = RedbStore::open_with_config(config(root.path()))?;
+        let applied = point == AfterCommandCommit;
+        let generation = if applied { 2 } else { 1 };
+        assert_eq!(active(&store, &id)?.get("source").is_none(), applied);
+        assert_eq!(
+            store.workflow_task(&id, generation, &child)?.is_some(),
+            applied
+        );
+        assert_eq!(
+            store
+                .workflow_admissions(&id, generation, One(&child))?
+                .len(),
+            usize::from(applied)
+        );
+        let observed = store.workflow_storage_usage()?;
+        let existing = store.workflow_receipt("alice", ACCEPT)?;
+        assert_eq!(existing.is_some(), applied);
+        assert!(store.workflow_receipt("bob", ACCEPT)?.is_none());
+        let retry = store.commit_workflow(change(2)?)?;
+        if let Some(receipt) = existing {
+            assert_eq!(retry, WorkflowCommitOutcome::Replay(receipt));
+            assert_eq!(store.workflow_storage_usage()?, observed);
+        } else {
+            assert_eq!(observed, before);
+            assert!(matches!(retry, WorkflowCommitOutcome::Applied(Some(_))));
+        }
+        let after = store.workflow_storage_usage()?;
+        assert_eq!(after.receipt_entries, 1);
+        let mut conflict = change(2)?;
+        conflict
+            .command
+            .as_mut()
+            .ok_or("acceptance")?
+            .canonical_request = br#"{"operation":"different"}"#.to_vec();
+        assert!(matches!(
+            store.commit_workflow(conflict),
+            Err(PersistenceError::WorkflowIdempotencyConflict { .. })
+        ));
+        assert_eq!(store.workflow_storage_usage()?, after);
+        drop(store);
+        check_charges(root.path(), after)?;
+    }
+    Ok(())
+}

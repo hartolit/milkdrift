@@ -79,8 +79,11 @@ impl LegacyCopy {
     /// Return the original database fingerprint and verified workflow and receipt counts.
     /// Old inline and addressed planners require individual review. From physical
     /// 26 onward preserve those holds and the binding history. Keep the individual
-    /// execution records in 27 and 28 and check the existing work index in 28.
-    /// Each terminal dispatch may still need an idempotent executor release.
+    /// execution records from 27 onward and check the work index from 28.
+    /// Physical 29 already tracks unconfirmed executor releases. Preserve
+    /// those records, including any acknowledgments. Earlier formats need
+    /// a conservative release retry for each terminal dispatch.
+    /// Separate closed admissions and retain only observed decisions at cutover.
     /// Runtime builds the work index from the staged rows. An index returned by
     /// either earlier projection must match this independent read.
     /// Once the copy reopens, `verify_workflow` must check each snapshot against
@@ -146,7 +149,9 @@ impl LegacyCopy {
             ConversionSource::WithInputs => {
                 crate::task::addressed::convert_with_inputs(&copy.database, source, config)?
             }
-            ConversionSource::WithFacts | ConversionSource::WithWorkIndex => {
+            ConversionSource::WithFacts
+            | ConversionSource::WithWorkIndex
+            | ConversionSource::WithSettlements => {
                 crate::task::addressed::with_facts(source, copy.format)?
             }
         };

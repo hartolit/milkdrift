@@ -198,18 +198,37 @@ impl Checkpoint<Accounting> {
         // A later index commit can add an index to an originally unindexed
         // envelope. Its own checkpoint checks the exact indexed bytes.
         if self.snapshot != digest(row.value()) {
-            if phase != Phase::Projection || snapshot.work_index.take().is_none() {
+            if phase != Phase::Projection {
                 return Err(invalid());
             }
             let indexes = read.open_table(Phase::Index.table()).map_err(error::redb)?;
-            if indexes.get(key).map_err(error::redb)?.is_none()
-                || self.snapshot != digest(&json::encode(&snapshot, "task workflow")?)
-            {
+            if indexes.get(key).map_err(error::redb)?.is_none() {
                 return Err(invalid());
+            }
+            // Indexing also moves observed final decisions out of metadata.
+            // Compare the projection with those same decisions restored.
+            snapshot = crate::task::decisions::check_backfill(read, &snapshot)?;
+            if self.snapshot != digest(&json::encode(&snapshot, "task workflow")?) {
+                snapshot.work_index = None;
+                if self.snapshot != digest(&json::encode(&snapshot, "task workflow")?) {
+                    return Err(invalid());
+                }
             }
         }
         if phase == Phase::Index {
-            crate::task::settlements::check_backfill(read, &snapshot)?;
+            crate::task::decisions::check_backfill(read, &snapshot)?;
+            let version = read
+                .open_table(crate::schema::METADATA)
+                .map_err(error::redb)?
+                .get(crate::schema::SCHEMA_VERSION_KEY)
+                .map_err(error::redb)?
+                .ok_or_else(invalid)?
+                .value();
+            if version < 29 {
+                crate::task::settlements::check_backfill(read, &snapshot)?;
+            } else {
+                crate::task::settlements::check(read, &snapshot)?;
+            }
         }
         if let Some(expected) = &self.rows {
             let tasks = stored_task_digest(read, &snapshot)?;
