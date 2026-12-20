@@ -56,7 +56,9 @@ impl Projection {
         let mut admissions = BTreeMap::new();
         if let Some(value) = document.get("admissions") {
             let map = value.as_object().ok_or_else(invalid)?;
-            if map.len() > 4096 {
+            if u32::try_from(map.len()).map_or(true, |len| {
+                len > milkdrift_blueprint::MAX_LIVE_WORKFLOW_TASKS
+            }) {
                 return Err(bounds("too many workflow admissions"));
             }
             for (id, value) in map {

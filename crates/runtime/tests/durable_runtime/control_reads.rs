@@ -3,6 +3,9 @@
 #[path = "decision_reads.rs"]
 mod decision_reads;
 
+#[path = "proposal_slots.rs"]
+mod proposal_slots;
+
 #[path = "renewal.rs"]
 mod renewal;
 

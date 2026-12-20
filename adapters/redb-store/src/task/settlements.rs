@@ -2,14 +2,14 @@
 //! to release a host claim. Keep the exact dispatch pending until the host
 //! confirms cleanup. Even an empty set has a checked row at this generation.
 
-use super::{Accounting, bounds, headers, replace, rows};
+use super::{Accounting, add, bounds, headers, references, replace, rows, workspace};
 use crate::{
     RedbStore, error,
     fault::FaultPoint,
     json,
     schema::{TASK_ACCOUNTING, TASK_HEADERS, TASK_SETTLEMENTS},
 };
-use milkdrift_blueprint::{TaskId, WorkflowId};
+use milkdrift_blueprint::{MAX_LIVE_WORKFLOW_TASKS, TaskId, WorkflowId};
 use milkdrift_capability::InvocationId;
 use milkdrift_persistence::{AttemptId, PersistenceError, WorkflowSettlement, WorkflowSnapshot};
 use redb::{ReadTransaction, ReadableTable, WriteTransaction};
@@ -21,6 +21,9 @@ use std::{
 };
 
 const FAMILY: &str = "workflow settlements";
+
+#[cfg(test)]
+mod tests;
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -39,6 +42,12 @@ pub(super) struct Pending {
 
 fn invalid() -> PersistenceError {
     error::corruption("workflow settlement index differs from its guarded dispatch")
+}
+
+fn full() -> PersistenceError {
+    bounds(&format!(
+        "live tasks and pending executor releases exceed {MAX_LIVE_WORKFLOW_TASKS} slots. Finish executor cleanup before adding work"
+    ))
 }
 
 // Task rows keep the settlement time and state. The immutable start owns
@@ -92,12 +101,24 @@ impl Pending {
         let mut attempts = BTreeSet::new();
         let mut invocations = BTreeSet::new();
         if self.generation == 0
-            || self.tasks.len() > 4096
+            || self.tasks.len() as u64 > u64::from(MAX_LIVE_WORKFLOW_TASKS)
             || self.tasks.values().any(|dispatch| {
                 !attempts.insert(&dispatch.attempt) || !invocations.insert(&dispatch.invocation)
             })
         {
             return Err(invalid());
+        }
+        Ok(())
+    }
+
+    // Every unfinished task may need cleanup, even if it stops before
+    // entry. Settlement transfers its slot to the pending set until the
+    // executor replies. Older entry lists also include closed producers.
+    fn require_room(&self, snapshot: &WorkflowSnapshot) -> Result<(), PersistenceError> {
+        let unentered = workspace::checked_unentered_count(snapshot)?;
+        let live = add(unentered, snapshot.open_outputs.len() as u64)?;
+        if add(live, self.tasks.len() as u64)? > u64::from(MAX_LIVE_WORKFLOW_TASKS) {
+            return Err(full());
         }
         Ok(())
     }
@@ -142,6 +163,7 @@ impl Pending {
             (None, None) => Ok(Self::empty(next)),
             (Some(old), Some(bytes)) => {
                 let mut pending = Self::decode(bytes.value(), &old.workflow, old.generation)?;
+                pending.require_room(old).map_err(|_| invalid())?;
                 pending.generation = next.generation;
                 Ok(pending)
             }
@@ -174,6 +196,9 @@ impl Pending {
         } else if self.tasks.contains_key(task) {
             return Err(invalid());
         } else if let Some(dispatch) = dispatch {
+            if self.tasks.len() as u64 >= u64::from(MAX_LIVE_WORKFLOW_TASKS) {
+                return Err(full());
+            }
             self.tasks.insert(task.clone(), dispatch);
         }
         Ok(())
@@ -183,7 +208,13 @@ impl Pending {
         &self,
         write: &WriteTransaction,
         history: u64,
+        snapshot: &WorkflowSnapshot,
     ) -> Result<u64, PersistenceError> {
+        self.require_room(snapshot)?;
+        self.persist(write, history)
+    }
+
+    fn persist(&self, write: &WriteTransaction, history: u64) -> Result<u64, PersistenceError> {
         self.validate()?;
         let bytes = json::encode(self, FAMILY)?;
         let mut table = write.open_table(TASK_SETTLEMENTS).map_err(error::redb)?;
@@ -270,7 +301,7 @@ pub(super) fn acknowledge(
             .value(),
         "task accounting",
     )?;
-    let history = pending.save(&write, totals.history_bytes)?;
+    let history = pending.persist(&write, totals.history_bytes)?;
     if history >= totals.history_bytes {
         return Err(invalid());
     }
@@ -292,6 +323,7 @@ pub(super) fn check(
     snapshot: &WorkflowSnapshot,
 ) -> Result<u64, PersistenceError> {
     let (pending, bytes) = Pending::read(read, &snapshot.workflow, snapshot.generation)?;
+    pending.require_room(snapshot).map_err(|_| invalid())?;
     for task in pending.tasks.keys() {
         pending.dispatch(read, task)?;
     }
@@ -305,23 +337,11 @@ fn historical(
     snapshot: &WorkflowSnapshot,
 ) -> Result<Pending, PersistenceError> {
     let mut pending = Pending::empty(snapshot);
-    let mut after = None;
-    loop {
-        let page = rows::page(
-            read,
-            &snapshot.workflow,
-            snapshot.generation,
-            after.as_ref(),
-            200,
-        )?;
-        for (task, document) in page.items {
-            pending.observe(&task, None, &document)?;
-        }
-        after = page.next;
-        if after.is_none() {
-            return Ok(pending);
-        }
-    }
+    references::visit(read, snapshot, |task, document| {
+        pending.observe(task, None, document)
+    })?;
+    pending.require_room(snapshot).map_err(|_| invalid())?;
+    Ok(pending)
 }
 
 pub(super) fn backfill(
@@ -329,7 +349,7 @@ pub(super) fn backfill(
     read: &ReadTransaction,
     snapshot: &WorkflowSnapshot,
 ) -> Result<u64, PersistenceError> {
-    historical(read, snapshot)?.save(write, 0)
+    historical(read, snapshot)?.persist(write, 0)
 }
 
 pub(super) fn check_backfill(

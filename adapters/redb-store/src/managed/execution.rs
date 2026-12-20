@@ -1,14 +1,19 @@
 use super::{bump, busy, conflict, invalid, put_record, read_record, uses::locate};
 use crate::{error, schema::MANAGED_USES};
+use milkdrift_blueprint::MAX_LIVE_WORKFLOW_TASKS;
 use milkdrift_capability::ResolvedCapabilitySnapshot;
 use milkdrift_capability::managed::{
     MANAGED_BINDING_EXTENSION, MAX_MANAGED_USES, ManagedBinding, ManagedResourceKind,
 };
 use milkdrift_persistence::{
-    PeerExecutionRecord, PersistenceError,
+    PeerExecutionRecord, PersistenceError, WorkflowManagedExecution, WorkflowSnapshot,
     managed::{ManagedExecution, ManagedUse, ManagedUsePhase},
 };
 use redb::ReadableTable;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[cfg(test)]
+mod tests;
 
 fn acquire(
     write: &redb::WriteTransaction,
@@ -57,7 +62,7 @@ fn acquire(
         .resources
         .iter()
         .map(|r| &r.resource)
-        .collect::<std::collections::BTreeSet<_>>()
+        .collect::<BTreeSet<_>>()
         .len()
         != binding.resources.len()
     {
@@ -192,26 +197,47 @@ fn terminal(write: &redb::WriteTransaction, id: &str) -> Result<(), PersistenceE
     Ok(())
 }
 
+// The proof writer appends terminal transitions to the next live set so
+// that each closing hold still reaches its installation. Only a previously
+// accepted selection can close in this transaction.
+fn check_task_counts(
+    previous: usize,
+    next: &[WorkflowManagedExecution],
+) -> Result<(), PersistenceError> {
+    let excess = || invalid("managed task acceptance count exceeds its bound");
+    let mut live = usize::try_from(MAX_LIVE_WORKFLOW_TASKS).map_err(|_| excess())?;
+    if previous > live {
+        return Err(excess());
+    }
+    let mut closing = previous;
+    for fact in next {
+        let slots = if fact.settled {
+            &mut closing
+        } else {
+            &mut live
+        };
+        *slots = slots.checked_sub(1).ok_or_else(excess)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn apply_task_resources(
     write: &redb::WriteTransaction,
-    old: Option<&milkdrift_persistence::WorkflowSnapshot>,
-    next: &milkdrift_persistence::WorkflowSnapshot,
+    old: Option<&WorkflowSnapshot>,
+    next: &WorkflowSnapshot,
 ) -> Result<(), PersistenceError> {
     let previous = old.map_or(&[][..], |snapshot| snapshot.managed_executions.as_slice());
-    for prior in previous {
-        if !next
-            .managed_executions
-            .iter()
-            .any(|fact| fact.invocation == prior.invocation)
-        {
-            return Err(invalid("managed task acceptance cannot be removed"));
-        }
+    if previous.is_empty() && next.managed_executions.is_empty() {
+        return Ok(());
     }
-    if next.managed_executions.len() > 4096 {
-        return Err(invalid("managed task acceptance count exceeds its bound"));
-    }
-    let mut identities = std::collections::BTreeSet::new();
-    let mut tasks = std::collections::BTreeSet::new();
+    check_task_counts(previous.len(), &next.managed_executions)?;
+    let mut remaining: BTreeMap<_, _> = previous
+        .iter()
+        .map(|fact| (&fact.invocation, fact))
+        .collect();
+    let entered: BTreeSet<_> = next.entered_invocations.iter().collect();
+    let mut identities = BTreeSet::new();
+    let mut tasks = BTreeSet::new();
     for fact in &next.managed_executions {
         if !identities.insert(&fact.invocation)
             || !tasks.insert(&fact.task)
@@ -222,15 +248,13 @@ pub(crate) fn apply_task_resources(
                 .descriptor_extensions()
                 .keys()
                 .any(|key| key.as_str() == MANAGED_BINDING_EXTENSION)
-            || fact.entered != next.entered_invocations.contains(&fact.invocation)
+            || fact.entered != entered.contains(&fact.invocation)
         {
             return Err(invalid(
                 "managed task acceptance contradicts its bounded frozen entry",
             ));
         }
-        let prior = previous
-            .iter()
-            .find(|prior| prior.invocation == fact.invocation);
+        let prior = remaining.remove(&fact.invocation);
         if let Some(prior) = prior {
             if prior.task != fact.task
                 || prior.accepted_generation != fact.accepted_generation
@@ -266,6 +290,9 @@ pub(crate) fn apply_task_resources(
         if fact.settled && prior.is_some_and(|prior| !prior.settled) {
             terminal(write, &id)?;
         }
+    }
+    if !remaining.is_empty() {
+        return Err(invalid("managed task acceptance cannot be removed"));
     }
     Ok(())
 }

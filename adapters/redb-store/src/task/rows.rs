@@ -15,9 +15,7 @@ mod facts;
 mod history;
 pub(super) mod reserve;
 
-// Full inventory checks and offline conversion also visit settled and
-// withdrawn tasks. Bound those reads separately from outstanding work.
-pub(super) const MAX_RETAINED_TASK_ROWS: u32 = 4096;
+pub(super) use milkdrift_persistence::MAX_RETAINED_TASK_ROWS;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

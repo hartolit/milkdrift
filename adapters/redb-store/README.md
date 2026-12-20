@@ -162,6 +162,11 @@ reserved remaining growth, pending artifact writes and committed physical conten
 256 MiB or 100,000 receipt allowance stops admission at whichever limit is reached first.
 `with_workflow_limits` selects explicit bounds. Missing accounting is corruption, never an empty store.
 
+One workflow can retain 16,384 task rows. Live tasks and pending executor
+releases share 4,096 slots. A terminal report transfers its slot to the
+release queue until the executor acknowledges cleanup. Admission can fail
+while that queue is full even when the workflow has spending left.
+
 [Task history](src/task/rows/history.rs) stores each definition version once.
 A start reuses its final definition and keeps its selected inputs and dispatch.
 Entry appends the new authorization decision and leaves the preparation decision

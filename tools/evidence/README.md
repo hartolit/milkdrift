@@ -35,10 +35,12 @@ Run `target/release/connected-tasks baseline --root target/snapshot-probe --daem
 with a fresh directory. It holds one queued task, adds and removes batches of 32 and measures
 one page, the selected task, input edits and process restart at fixed admission counts.
 It also walks the public pages at each count and checks order and completeness. The private
-`baseline.json` retains all repetitions through 513 admissions. Each checkpoint verifies one
+`baseline.json` retains all repetitions through 8,192 admissions. Each checkpoint verifies one
 remaining output reservation and replays the last edit after restart.
-After the final sample a second fixture actor approves more admissions.
-Restart must keep the original receipt, amount spent and pause. Recovery time includes
+At 4,096 and 6,144 admissions a second actor approves 2,048 more after
+the owner verifies that the next addition is refused. The last refusal at
+8,192 leaves the same one paused task. Restart must keep the original
+receipts, amount spent and pause. Recovery time includes
 the session readiness poll. Workflow document sizes exclude the separate task rows. Both sizes
 are logical bytes and do not measure disk traffic.
 

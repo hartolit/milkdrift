@@ -77,10 +77,13 @@ impl WorkflowTasks {
                 "workflow task inventory differs from its guarded header".into(),
             )
         };
+        if expected > milkdrift_persistence::MAX_RETAINED_TASK_ROWS {
+            return Err(invalid());
+        }
         let expected = usize::try_from(expected).map_err(|_| invalid())?;
         let count = self.len();
         let total = count.checked_add(page.items.len()).ok_or_else(invalid)?;
-        if expected > 4096 || total > expected {
+        if total > expected {
             return Err(invalid());
         }
         for (id, value) in page.items {

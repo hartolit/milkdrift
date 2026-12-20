@@ -8,13 +8,14 @@ mod historical;
 mod obligations;
 
 use super::{
-    ProofScope, TASK_OUTPUT_BYTES, TaskId, TaskInputValue, TaskRecord, TaskState, WorkflowId,
-    WorkflowRecord, WorkflowSnapshot, activity, capacity, checked_document, inputs::Readiness,
-    policy, reserved_controls,
+    ModelAdmission, ProofScope, TASK_OUTPUT_BYTES, TaskId, TaskInputValue, TaskRecord, TaskState,
+    WorkflowId, WorkflowRecord, WorkflowSnapshot, activity, capacity, checked_document,
+    inputs::Readiness, policy, reserved_controls,
 };
 use crate::RuntimeError;
 use milkdrift_blueprint::MAX_LIVE_WORKFLOW_TASKS;
 use milkdrift_capability::InvocationId;
+use milkdrift_persistence::PersistenceError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -85,18 +86,45 @@ enum Stage {
     },
 }
 
-fn live_count(selected: usize, omitted: u32) -> Option<u32> {
-    u32::try_from(selected)
+fn slot_count(additional: usize, occupied: u32) -> Option<u32> {
+    u32::try_from(additional)
         .ok()?
-        .checked_add(omitted)
+        .checked_add(occupied)
         .filter(|count| *count <= MAX_LIVE_WORKFLOW_TASKS)
 }
 
 impl WorkIndex {
     fn task_count(&self) -> Result<u32, RuntimeError> {
-        live_count(self.live.len(), 0)
+        slot_count(self.live.len(), 0)
             .and_then(|count| count.checked_add(self.settled.count))
             .ok_or_else(inconsistent)
+    }
+
+    // Reserve room for a response before the task can start. Publication
+    // and settlement can then transfer that slot to a pending proposal.
+    // Even a rejection with no automatic feedback keeps its slot until closed.
+    fn check_capacity(
+        &self,
+        admissions: &BTreeMap<TaskId, ModelAdmission>,
+    ) -> Result<(), RuntimeError> {
+        let live = slot_count(self.live.len(), 0).ok_or_else(|| PersistenceError::Bounds {
+            location: "workflow.live",
+            reason: format!("workflow exceeds the limit of {MAX_LIVE_WORKFLOW_TASKS} live tasks"),
+        })?;
+        let settled_sources = admissions
+            .iter()
+            .filter(|(id, entry)| entry.status.blocks_completion() && !self.live.contains_key(*id))
+            .count();
+        if slot_count(settled_sources, live).is_none() {
+            return Err(PersistenceError::Bounds {
+                location: "workflow.admissions",
+                reason: format!(
+                    "live tasks and open proposals exceed the combined limit of {MAX_LIVE_WORKFLOW_TASKS}. Settle tasks or close proposals before adding work"
+                ),
+            }
+            .into());
+        }
+        Ok(())
     }
 
     pub(super) fn read(snapshot: &WorkflowSnapshot) -> Result<Self, RuntimeError> {
@@ -234,25 +262,6 @@ impl WorkIndex {
 }
 
 impl WorkflowRecord {
-    pub(super) fn check_live_capacity(&self) -> Result<(), RuntimeError> {
-        let selected = self
-            .tasks
-            .values()
-            .filter(|task| !task.state.is_settled())
-            .count();
-        let omitted = self
-            .tasks
-            .baseline
-            .as_ref()
-            .map_or(0, |prior| prior.omitted);
-        if live_count(selected, omitted).is_none() {
-            return Err(RuntimeError::InvalidCommand(format!(
-                "workflow exceeds the limit of {MAX_LIVE_WORKFLOW_TASKS} live tasks"
-            )));
-        }
-        Ok(())
-    }
-
     // A worker or planner has only a selection of rows. The index covers the
     // whole inventory at that generation, before any changes in this batch.
     pub(super) fn indexed_task_count(&self) -> Result<u32, RuntimeError> {
@@ -383,6 +392,9 @@ fn build(record: &WorkflowRecord) -> Result<WorkIndex, RuntimeError> {
         settled: Settled::from_record(record)?,
         pending: record.assessment_candidates().cloned().collect(),
     };
+    // This includes omitted queued tasks and sees any acceptance, repair or
+    // dismissal in the batch that also adds replacement tasks.
+    index.check_capacity(&record.admissions)?;
     if u64::from(index.task_count()?) != record.admitted_tasks {
         return Err(inconsistent());
     }
@@ -455,9 +467,9 @@ fn inconsistent() -> RuntimeError {
 #[test]
 fn live_limit_includes_unselected_work_but_excludes_settled_rows()
 -> Result<(), Box<dyn std::error::Error>> {
-    assert_eq!(live_count(1, 4095), Some(4096));
-    assert_eq!(live_count(2, 4095), None);
-    assert_eq!(live_count(1, u32::MAX), None);
+    assert_eq!(slot_count(1, 4095), Some(4096));
+    assert_eq!(slot_count(2, 4095), None);
+    assert_eq!(slot_count(1, u32::MAX), None);
 
     let mut index = WorkIndex {
         live: BTreeMap::from([(
@@ -484,5 +496,90 @@ fn live_limit_includes_unselected_work_but_excludes_settled_rows()
         index.task_count(),
         Err(RuntimeError::InvalidHistory(_))
     ));
+    Ok(())
+}
+
+#[test]
+fn publication_and_settlement_share_the_source_slot_until_a_decision_closes_it()
+-> Result<(), Box<dyn std::error::Error>> {
+    use super::ModelAdmissionStatus::{Accepted, Dismissed, Pending, Rejected, Repaired};
+
+    let queued = Work {
+        root: None,
+        stage: Stage::Queued {
+            version: 1,
+            required: true,
+            reserved: 1,
+            readiness: Readiness::default(),
+            reason_digest: None,
+        },
+    };
+    let source = TaskId::new("planner")?;
+    let mut index = WorkIndex {
+        live: BTreeMap::from([
+            (TaskId::new("waiting")?, queued.clone()),
+            (
+                source.clone(),
+                Work {
+                    root: None,
+                    stage: Stage::Frozen {
+                        invocation: InvocationId::new("planner-invocation")?,
+                        state: TaskState::Uncertain,
+                        stop_requested: false,
+                        accounted_at: Some(1),
+                    },
+                },
+            ),
+        ]),
+        settled: Settled {
+            count: 4094,
+            non_stopped: true,
+            ..Settled::default()
+        },
+        pending: BTreeSet::new(),
+    };
+    let pending = ModelAdmission {
+        response: None,
+        expected_generation: 1,
+        status: Pending,
+        reason: None,
+        repair_allowed: false,
+        receipt_key: None,
+        aliases: BTreeMap::new(),
+    };
+    let mut admissions = BTreeMap::new();
+    for number in 0..4094 {
+        admissions.insert(
+            TaskId::new(format!("review-{number}"))?,
+            ModelAdmission {
+                status: Rejected,
+                reason: Some("review required".into()),
+                ..pending.clone()
+            },
+        );
+    }
+    // Nothing is available for automatic assessment. All 4,096 slots
+    // are still occupied, both before and after the planner's response.
+    index.check_capacity(&admissions)?;
+    admissions.insert(source.clone(), pending);
+    index.check_capacity(&admissions)?;
+    index.live.remove(&source);
+    index.settled.count = 4095;
+    index.pending.insert(source.clone());
+    index.check_capacity(&admissions)?;
+
+    index.live.insert(TaskId::new("replacement")?, queued);
+    assert!(matches!(
+        index.check_capacity(&admissions),
+        Err(RuntimeError::Persistence(PersistenceError::Bounds {
+            location: "workflow.admissions",
+            ..
+        }))
+    ));
+    for status in [Accepted, Repaired, Dismissed] {
+        admissions.get_mut(&source).ok_or("missing source")?.status = status;
+        index.check_capacity(&admissions)?;
+    }
+    assert_eq!(index.task_count()?, 4097);
     Ok(())
 }

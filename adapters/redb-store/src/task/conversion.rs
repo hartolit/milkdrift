@@ -409,6 +409,11 @@ fn index_workflows(
             ));
         }
         let prior: WorkflowSnapshot = json::decode(original.value(), "task workflow")?;
+        // Through physical 33 all admissions shared a single lifetime
+        // limit. Reject an oversized source before expanding any proofs.
+        if prior.activity.task_count > 4096 {
+            return Err(error::corruption("historical task count exceeds 4096"));
+        }
         let mut snapshot = if version >= 32 {
             proofs::expand(&reader.0, &prior)?
         } else {

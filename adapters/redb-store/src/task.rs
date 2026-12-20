@@ -540,7 +540,8 @@ impl WorkflowStore for RedbStore {
             accounting.history_bytes,
         )?;
         accounting.history_bytes = proof_changes.charge(accounting.history_bytes)?;
-        accounting.history_bytes = pending.save(&write, accounting.history_bytes)?;
+        accounting.history_bytes =
+            pending.save(&write, accounting.history_bytes, &commit.snapshot)?;
         accounting.reserved_bytes = replace(
             accounting.reserved_bytes,
             old.as_ref().map_or(0, |old| old.reserved_bytes),

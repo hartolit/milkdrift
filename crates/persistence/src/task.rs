@@ -10,6 +10,10 @@ use crate::{AttemptId, PersistenceError, TimestampMillis};
 
 /// Largest runtime document accepted by the task storage boundary.
 pub const MAX_WORKFLOW_DOCUMENT_BYTES: usize = 256 * 1024 * 1024;
+/// Maximum number of task rows in a retained workflow inventory. Settled
+/// and withdrawn tasks occupy rows without consuming live slots. Storage
+/// may refuse an addition earlier when the byte budget runs out.
+pub const MAX_RETAINED_TASK_ROWS: u32 = 16_384;
 /// Largest canonical client request retained for exact conflict detection.
 pub const MAX_WORKFLOW_REQUEST_BYTES: usize = 1024 * 1024;
 

@@ -106,7 +106,9 @@ async fn main() -> EvidenceResult {
         Action::Check { root, daemon, cli } => {
             run_fixture(&root, &daemon, 300, Mode::Check(&cli)).await
         }
-        Action::Baseline { root, daemon } => run_fixture(&root, &daemon, 300, Mode::Baseline).await,
+        Action::Baseline { root, daemon } => {
+            run_fixture(&root, &daemon, 1200, Mode::Baseline).await
+        }
         Action::CargoReport { file, delay_ms } => report::run(&file, delay_ms),
         Action::Control { root, operation } => {
             let operation = match operation {

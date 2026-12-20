@@ -100,10 +100,16 @@ impl TaskRuntime {
                 "outstanding settlement differs from the terminal task or its workflow".into(),
             )
         };
-        let mut remaining = usize::try_from(workflow.indexed_task_count()?)
-            .ok()
-            .and_then(|total| total.checked_sub(workflow.tasks.len()))
-            .ok_or_else(inconsistent)?;
+        // A release occupies its live slot until the host acknowledges it.
+        // A larger retained inventory must not widen recovery's read bound.
+        let mut remaining = usize::try_from(
+            workflow
+                .indexed_task_count()?
+                .min(milkdrift_blueprint::MAX_LIVE_WORKFLOW_TASKS),
+        )
+        .ok()
+        .and_then(|total| total.checked_sub(workflow.tasks.len()))
+        .ok_or_else(inconsistent)?;
         let mut after = None;
         loop {
             let page = self.store.workflow_settlements(

@@ -165,6 +165,13 @@ impl TaskRuntime {
                                 Some("Authority refused redispatch before preparation".into());
                             selected.ended_at = Some(now);
                             let expected = self.advance(&mut workflow)?;
+                            // No preparation worker will receive this dispatch.
+                            // Claim it before saving so even a lost commit reply
+                            // goes through the normal bounded release retry.
+                            // Reconciliation rechecks the row outside this tick.
+                            let mut claim =
+                                self.claim_execution(dispatch.request().invocation())?;
+                            self.retain_failed_execution(dispatch, true, &mut claim)?;
                             self.save(&workflow, Some(expected), None)?;
                             continue;
                         }

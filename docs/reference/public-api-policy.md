@@ -32,8 +32,10 @@ Cumulative task and model-batch counts use `u64` in the blueprint, runtime
 and client contracts. The retained row count stays `u32`. Read a guarded
 page against that count, since the total ever admitted measures spending.
 `MAX_LIVE_WORKFLOW_TASKS` bounds outstanding work for the runtime index
-and storage's output reservations. A settled task no longer needs those
-slots even when the owner keeps its history.
+and storage's output reservations. An unresolved proposal or an outstanding
+executor release still needs a slot after settlement. Persistence exports
+`MAX_RETAINED_TASK_ROWS` so runtime and storage agree on the maximum task
+inventory they can page and verify, including withdrawn tasks.
 
 The blueprint's `WorkflowAccount` validates the accepted totals in runtime
 and when redb adopts an older generation. `WorkflowRenewal` is the typed

@@ -1,23 +1,56 @@
 //! Task storage growth exercise. Run against a fresh store, one paused task and no other work.
 //! Timing includes client encoding, loopback HTTP, daemon work and response decoding.
+mod renewal;
+
 use super::{Daemon, check::client, ready, start};
 use milkdrift_blueprint::{
     MAX_TASK_BATCH_ACTIONS, MAX_TASK_OUTPUT_BYTES, TaskInputValue, WorkflowId,
 };
-use milkdrift_control_client::{BearerCredential, ClientConfig, ControlClient};
+use milkdrift_control_client::ControlClient;
 use milkdrift_control_protocol::tasks::{
-    ChangeWorkflowRequest, CreateWorkflowRequest, InputValue, TaskChangeDto, TaskStateDto,
-    WorkflowReceipt, WorkflowRenewalDto,
+    ChangeWorkflowRequest, CreateWorkflowRequest, InputValue, TaskChangeDto, TaskDefinitionDto,
+    TaskStateDto, WorkflowAccountDto, WorkflowReadDto, WorkflowReceipt,
 };
 use milkdrift_evidence::{
     EvidenceResult,
     application::{ensure, write_private},
 };
-use milkdrift_persistence::{WorkflowStorageLimits, WorkflowStore};
+use milkdrift_persistence::{MAX_RETAINED_TASK_ROWS, WorkflowStorageLimits, WorkflowStore};
 use milkdrift_redb_store::RedbStore;
 use milkdrift_runtime::{TaskState, WorkflowRecord};
 use serde_json::{Value, json};
 use std::{fs, path::Path, time::Instant};
+
+struct PausedWork<'a> {
+    held: &'a str,
+    pause_generation: u64,
+    account: WorkflowAccountDto,
+}
+
+impl PausedWork<'_> {
+    fn check(
+        &self,
+        row: &WorkflowReadDto,
+        receipt: &WorkflowReceipt,
+        admissions: u32,
+    ) -> EvidenceResult {
+        ensure(
+            row.id == receipt.workflow_id
+                && row.generation == receipt.generation
+                && row.task_count == admissions
+                && row.admitted_tasks == u64::from(admissions)
+                && row.admitted_model_batches == 0
+                && row.active_execution_ms == 0
+                && row
+                    .pause
+                    .as_ref()
+                    .is_some_and(|pause| pause.generation == self.pause_generation)
+                && row.account == self.account
+                && row.limits.tasks == self.account.tasks,
+            "workflow identity, pause, spending or allowance changed",
+        )
+    }
+}
 
 fn change(receipt: &WorkflowReceipt, changes: Vec<TaskChangeDto>) -> ChangeWorkflowRequest {
     ChangeWorkflowRequest {
@@ -69,104 +102,106 @@ pub(super) async fn run(
         }],
     )
     .await?;
+    let mut work = PausedWork {
+        held,
+        pause_generation: receipt.generation,
+        account: WorkflowAccountDto {
+            revision: 1,
+            tasks: limits.tasks,
+            model_batches: limits.model_batches,
+            active_execution_ms: limits.active_execution_ms,
+        },
+    };
     let mut samples = Vec::new();
+    let mut approvals = Vec::new();
+    let mut exhausted = Vec::new();
     let mut admissions = 1u32;
     let batch = u32::try_from(MAX_TASK_BATCH_ACTIONS)?;
-    let capacity = WorkflowStorageLimits::default().history_bytes;
-    loop {
-        if matches!(admissions, 1 | 33 | 257 | 481 | 513) {
+    for target in [1, 33, 257, 481, 513, 4096, 6144, 8192] {
+        while admissions < target {
+            // From 513 the last batch reaching 4,096 has only 31 additions.
+            let count = batch.min(target - admissions);
+            withdraw_batch(&api, &mut receipt, definition, count).await?;
+            admissions = admissions.checked_add(count).ok_or("admission overflow")?;
+        }
+        // The intermediate approval is separate from the timed samples.
+        if target != 6144 {
             let observation =
-                checkpoint(root, binary, instance, &mut receipt, admissions, held).await?;
+                checkpoint(root, binary, instance, &mut receipt, admissions, &work).await?;
             write_private(
                 &root.join(format!("checkpoint-{admissions}.json")),
                 &serde_json::to_vec_pretty(&observation)?,
             )?;
             samples.push(observation);
         }
-        if admissions == 513 {
-            let approval = renew(instance, &receipt).await?;
-            instance.child.shutdown()?;
-            instance.child = start(binary, &instance.config, &instance.log)?;
-            ready(instance).await?;
-            let saved = api.workflow(&receipt.workflow_id).await?;
-            ensure(
-                saved.account.revision == 2
-                    && saved.limits.tasks == 8192
-                    && saved.admitted_tasks == u64::from(admissions)
-                    && saved.pause.is_some()
-                    && renew(instance, &receipt).await? == approval,
-                "reopen changed the renewal, spending or pause",
-            )?;
-            ensure(
-                api.create_workflow(&create).await? == original,
-                "first receipt changed after growth",
-            )?;
-            return Ok(json!({
-                "history_limit_bytes":capacity,"admission_limit":limits.tasks,"batch":batch,
-                "observations":samples,"exact_create_replay":true,"renewal_replay":approval.renewal
-            }));
+        if u64::from(admissions) == work.account.tasks {
+            let before = api.workflow(&receipt.workflow_id).await?;
+            work.check(&before, &receipt, admissions)?;
+            renewal::verify_exhaustion(&api, &receipt, definition, &before).await?;
+            exhausted.push(admissions);
+            if admissions < 8192 {
+                let approval = renewal::approve(instance, binary, &receipt, &before).await?;
+                receipt = approval.receipt.clone();
+                work.account = approval.details()?.after;
+                work.check(
+                    &api.workflow(&receipt.workflow_id).await?,
+                    &receipt,
+                    admissions,
+                )?;
+                approvals.push(approval);
+            }
         }
-        let target = admissions.checked_add(batch).ok_or("admission overflow")?;
-        let adds = (0..batch)
-            .map(|i| TaskChangeDto::Add {
-                alias: format!("pending_{i}"),
-                definition: definition.clone(),
-            })
-            .collect();
-        let request = change(&receipt, adds);
-        let added = api.change_workflow(&receipt.workflow_id, &request).await?;
-        ensure(
-            added.aliases.len() == MAX_TASK_BATCH_ACTIONS,
-            "incomplete batch acceptance",
-        )?;
-        let remove = added
-            .aliases
-            .values()
-            .map(|task| TaskChangeDto::Remove {
-                task: task.clone(),
-                expected_version: 1,
-            })
-            .collect();
-        receipt = added;
-        edit(&api, &mut receipt, remove).await?;
-        admissions = target;
     }
+    ensure(
+        exhausted == [4096, 6144, 8192] && approvals.len() == 2,
+        "missing approval or admission refusal",
+    )?;
+    let before = api.workflow(&original.workflow_id).await?;
+    let mut renewals = Vec::new();
+    for approval in &approvals {
+        approval.replay(instance).await?;
+        renewals.push(approval.details()?);
+    }
+    renewal::verify_create(&api, &create, &original).await?;
+    ensure(
+        api.workflow(&original.workflow_id).await? == before,
+        "replay or conflict changed the final workflow",
+    )?;
+    Ok(json!({
+        "history_limit_bytes":WorkflowStorageLimits::default().history_bytes,
+        "retained_task_limit":MAX_RETAINED_TASK_ROWS,
+        "admission_limit":limits.tasks,"batch":batch,
+        "observations":samples,"exact_create_replay":true,"renewal_replay":renewals.first(),
+        "renewals":renewals,"refused_at":exhausted,"changed_reuse":"conflict"
+    }))
 }
 
-// Use a second authenticated actor. Retain the reviewed generation even
-// after restart so the retry has to find the original approval.
-async fn renew(instance: &Daemon, prior: &WorkflowReceipt) -> EvidenceResult<WorkflowReceipt> {
-    let mut config = ClientConfig::new(instance.endpoint.parse()?);
-    config.request_timeout = std::time::Duration::from_secs(10);
-    config.safe_query_retries = 0;
-    let actor = instance
-        .renewer_token
-        .clone()
-        .ok_or("missing renewal fixture")?;
-    let reviewer = ControlClient::new(config, BearerCredential::new(actor)?)?;
-    let request = change(
-        prior,
-        vec![TaskChangeDto::Renew {
-            renewal: WorkflowRenewalDto {
-                expected_account: 1,
-                tasks: 4096,
-                model_batches: 0,
-                active_execution_ms: 0,
-                currency: None,
-                reason: "Continue the same bounded growth exercise".into(),
-            },
-        }],
-    );
-    let approved = reviewer
-        .change_workflow(&prior.workflow_id, &request)
-        .await?;
+async fn withdraw_batch(
+    api: &ControlClient,
+    receipt: &mut WorkflowReceipt,
+    definition: &TaskDefinitionDto,
+    count: u32,
+) -> EvidenceResult {
+    let adds = (0..count)
+        .map(|i| TaskChangeDto::Add {
+            alias: format!("pending_{i}"),
+            definition: definition.clone(),
+        })
+        .collect();
+    edit(api, receipt, adds).await?;
     ensure(
-        approved.renewal.as_ref().is_some_and(|item| {
-            item.before.tasks == 4096 && item.after.tasks == 8192 && item.after.revision == 2
-        }),
-        "unexpected growth allowance",
+        receipt.aliases.len() == usize::try_from(count)?,
+        "incomplete batch acceptance",
     )?;
-    Ok(approved)
+    let remove = receipt
+        .aliases
+        .values()
+        .map(|task| TaskChangeDto::Remove {
+            task: task.clone(),
+            expected_version: 1,
+        })
+        .collect();
+    edit(api, receipt, remove).await
 }
 
 async fn verify_pages(
@@ -214,9 +249,10 @@ async fn checkpoint(
     instance: &mut Daemon,
     receipt: &mut WorkflowReceipt,
     admissions: u32,
-    held: &str,
+    work: &PausedWork<'_>,
 ) -> EvidenceResult<Value> {
     let api = client(instance)?;
+    let held = work.held;
     let pages = verify_pages(&api, receipt, admissions, held).await?;
     let mut points = Vec::new();
     let mut reads = Vec::new();
@@ -225,13 +261,7 @@ async fn checkpoint(
         let started = Instant::now();
         let row = api.workflow(&receipt.workflow_id).await?;
         reads.push(started.elapsed().as_micros());
-        ensure(
-            row.task_count == admissions
-                && row.admitted_tasks == u64::from(admissions)
-                && row.pause.is_some()
-                && row.limits.tasks == 4096,
-            "live work or allowance changed",
-        )?;
+        work.check(&row, receipt, admissions)?;
         let started = Instant::now();
         let task = api.task(&receipt.workflow_id, held).await?;
         points.push(started.elapsed().as_micros());
@@ -258,7 +288,7 @@ async fn checkpoint(
     instance.child.shutdown()?;
     let data = root.join("daemon-a/data");
     let physical = fs::metadata(data.join("milkdrift.redb"))?.len();
-    let (usage, document_bytes, task_row_bytes) = {
+    let (usage, document_bytes, task_row_bytes, work_index_bytes, live_tasks) = {
         let store = RedbStore::open(&data)?;
         let snapshot = store
             .workflow(&WorkflowId::new(&receipt.workflow_id)?)?
@@ -273,6 +303,8 @@ async fn checkpoint(
         // row across the entire task set, including rows outside the first page.
         let bytes = serde_json::to_vec(&snapshot.document)?.len();
         let task_bytes = snapshot.task_bytes;
+        let index_bytes =
+            serde_json::to_vec(snapshot.work_index.as_ref().ok_or("missing work index")?)?.len();
         ensure(
             snapshot.document.get("tasks").is_none()
                 && snapshot.document.get("inputs").is_none()
@@ -296,17 +328,17 @@ async fn checkpoint(
             matches!(record.inputs.get("probe"), Some(TaskInputValue::Text { text }) if text == expected),
             "reopen lost the current supplied value",
         )?;
+        let live_tasks = record.tasks.values().filter(|task| !task.removed).count();
         ensure(
             record.tasks.len() == usize::try_from(admissions)?
-                && record.tasks.values().filter(|task| !task.removed).count() == 1
+                && live_tasks == 1
                 && record.tasks.values().all(|task| {
                     task.frozen.is_none()
-                        && task.state
-                            == if task.removed {
-                                TaskState::Stopped
-                            } else {
-                                TaskState::Queued
-                            }
+                        && if task.id.as_str() == held {
+                            !task.removed && task.state == TaskState::Queued
+                        } else {
+                            task.removed && task.state == TaskState::Stopped
+                        }
                 }),
             "expected one pending obligation and only withdrawn history",
         )?;
@@ -315,7 +347,7 @@ async fn checkpoint(
             usage.artifact_reserved_bytes == MAX_TASK_OUTPUT_BYTES,
             "withdrawn history consumed future output",
         )?;
-        (usage, bytes, task_bytes)
+        (usage, bytes, task_bytes, index_bytes, live_tasks)
     };
     let started = Instant::now();
     instance.child = start(binary, &instance.config, &instance.log)?;
@@ -323,11 +355,20 @@ async fn checkpoint(
     let recovery = started.elapsed().as_micros();
     let api = client(instance)?;
     ensure(
-        api.workflow_receipt(&receipt.request_id).await? == *receipt
-            && api.workflow(&receipt.workflow_id).await?.pause.is_some(),
-        "reopen lost the accepted edit or pause",
+        api.workflow_receipt(&receipt.request_id).await? == *receipt,
+        "reopen lost the accepted edit",
     )?;
-    Ok(
-        json!({"admissions":admissions,"task_pages":pages,"task_read_us":points,"read_us":reads,"edit_us":edits,"spawn_to_ready_us":recovery,"physical_bytes":physical,"workflow_document_bytes":document_bytes,"task_row_bytes":task_row_bytes,"usage":usage}),
-    )
+    work.check(
+        &api.workflow(&receipt.workflow_id).await?,
+        receipt,
+        admissions,
+    )?;
+    Ok(json!({
+        "workflow_id":receipt.workflow_id, "generation":receipt.generation,
+        "admissions":admissions, "task_pages":pages, "account_revision":work.account.revision,
+        "admission_limit":work.account.tasks, "live_tasks":live_tasks, "task_read_us":points,
+        "read_us":reads, "edit_us":edits, "spawn_to_ready_us":recovery,
+        "physical_bytes":physical, "workflow_document_bytes":document_bytes,
+        "work_index_bytes":work_index_bytes, "task_row_bytes":task_row_bytes, "usage":usage
+    }))
 }

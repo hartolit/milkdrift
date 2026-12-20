@@ -821,6 +821,12 @@ fn revocation_before_redispatch_prevents_preparation() -> TestResult {
     );
     assert_eq!(fixture.executor.prepared.load(Ordering::SeqCst), 0);
     assert_eq!(fixture.executor.inner.entry_count(), 0);
+    // No worker receives a revoked dispatch. The live scheduler still owes
+    // this frozen attempt one release, even if the daemon never restarts.
+    assert!(fixture.runtime.tick(1)?.is_empty());
+    assert_eq!(fixture.executor.settlements.load(Ordering::SeqCst), 1);
+    fixture.runtime.recover()?;
+    assert_eq!(fixture.executor.settlements.load(Ordering::SeqCst), 1);
     Ok(())
 }
 

@@ -1,9 +1,9 @@
 use super::{commit, config};
-use milkdrift_blueprint::{TaskId, WorkflowId};
+use milkdrift_blueprint::{MAX_LIVE_WORKFLOW_TASKS, MAX_TASK_OUTPUT_BYTES, TaskId, WorkflowId};
 use milkdrift_capability::InvocationId;
 use milkdrift_persistence::{
-    AttemptId, PersistenceError, WorkflowCommit, WorkflowCommitOutcome, WorkflowSettlement,
-    WorkflowStore,
+    AttemptId, PersistenceError, WorkflowCommit, WorkflowCommitOutcome, WorkflowReader,
+    WorkflowSettlement, WorkflowStorageLimits, WorkflowStore,
 };
 use milkdrift_redb_store::RedbStore;
 use redb::{Database, TableDefinition};
@@ -51,6 +51,92 @@ fn encoded(root: &Path) -> TestResult<Vec<u8>> {
         .ok_or("missing settlement index")?
         .value()
         .to_vec())
+}
+
+#[test]
+fn settlement_keeps_its_slot_until_cleanup_even_when_admission_races_the_terminal() -> TestResult {
+    let root = tempfile::tempdir()?;
+    // Let the executor release count bind before storage bytes do.
+    let open = || {
+        RedbStore::open_with_config(config(root.path()).with_workflow_limits(
+            WorkflowStorageLimits {
+                history_bytes: 16 * 1024 * 1024 * 1024,
+                ..Default::default()
+            },
+        ))
+    };
+    let store = open()?;
+    let queued = MAX_LIVE_WORKFLOW_TASKS - 2;
+    let mut first = request(1, queued)?;
+    first.snapshot.unentered_output_bytes = u64::from(queued) * MAX_TASK_OUTPUT_BYTES;
+    first.snapshot.activity.active_starts = 2;
+    super::producer(&mut first, "closing", 1)?;
+    super::producer(&mut first, "running", 1)?;
+    let mut close = first.clone();
+    for number in 0..queued {
+        let task = TaskId::new(format!("waiting-{number}"))?;
+        first
+            .task_rows
+            .insert(task.clone(), json!({"id":task,"state":"queued"}));
+    }
+    store.commit_workflow(first)?;
+    super::settle(&mut close, "closing")?;
+    close.snapshot.activity.active_starts = 1;
+    let workflow = close.snapshot.workflow.clone();
+    let mut add = close.clone();
+    add.command = commit("brief", 2, Some("append"))?.command;
+    add.snapshot.activity.task_count += 1;
+    add.snapshot.unentered_output_bytes += MAX_TASK_OUTPUT_BYTES;
+    add.task_rows.insert(
+        TaskId::new("extra")?,
+        json!({"id":"extra","state":"queued"}),
+    );
+
+    // In the first attempt the release is part of this write. On retry
+    // after restart it is already pending. Neither may spend its slot.
+    let refused = |store: &RedbStore, add: &WorkflowCommit| -> TestResult {
+        let usage = store.workflow_storage_usage()?;
+        let before = store.workflow(&workflow)?;
+        assert!(matches!(
+            store.commit_workflow(add.clone()),
+            Err(PersistenceError::Bounds { location: "task_storage", reason })
+                if reason.contains("pending executor releases")
+        ));
+        assert_eq!(store.workflow_storage_usage()?, usage);
+        assert_eq!(store.workflow(&workflow)?, before);
+        assert!(store.workflow_receipt("alice", "append")?.is_none());
+        Ok(())
+    };
+    refused(&store, &add)?;
+    assert!(
+        store
+            .workflow_settlements(&workflow, 1, None, 1)?
+            .is_empty()
+    );
+    store.commit_workflow(close)?;
+    drop(store);
+
+    let store = open()?;
+    add.expected_generation = Some(2);
+    add.snapshot.generation = 3;
+    add.task_rows.retain(|task, _| task.as_str() == "extra");
+    refused(&store, &add)?;
+    let pending = store.workflow_settlements(&workflow, 2, None, 2)?;
+    assert_eq!(pending.len(), 1);
+    let item = pending.first().ok_or("lost executor release")?;
+    assert_eq!(item.invocation.as_str(), "closing");
+    store.acknowledge_workflow_settlement(item)?;
+    store.commit_workflow(add.clone())?;
+    assert!(matches!(
+        store.commit_workflow(add)?,
+        WorkflowCommitOutcome::Replay(_)
+    ));
+    assert!(
+        store
+            .workflow_settlements(&workflow, 3, None, 1)?
+            .is_empty()
+    );
+    Ok(())
 }
 
 #[test]

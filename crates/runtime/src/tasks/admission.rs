@@ -7,7 +7,8 @@ use milkdrift_blueprint::{
     validate_task_set,
 };
 use milkdrift_persistence::{
-    WorkflowCommandAcceptance, WorkflowCommandReceipt, WorkflowCommitOutcome, WorkflowInputBinding,
+    MAX_RETAINED_TASK_ROWS, WorkflowCommandAcceptance, WorkflowCommandReceipt,
+    WorkflowCommitOutcome, WorkflowInputBinding,
 };
 use milkdrift_workspace::RunId;
 
@@ -595,9 +596,6 @@ impl TaskRuntime {
                 TaskChange::Finish => record.finish_when_settled = true,
             }
         }
-        if !aliases.is_empty() {
-            record.check_live_capacity()?;
-        }
         if let Some(mut graph) = expanded {
             graph.subjects.extend(aliases.values().cloned());
             // Check affected consumers and all paths back to the edit.
@@ -667,7 +665,7 @@ impl TaskRuntime {
         record: &WorkflowRecord,
         aliases: &BTreeMap<TaskId, TaskId>,
     ) -> Result<TaskId, RuntimeError> {
-        for _ in 0..=4096 {
+        for _ in 0..=MAX_RETAINED_TASK_ROWS {
             let id = TaskId::new(self.ids.next("task")?).map_err(invalid)?;
             if !aliases.values().any(|value| value == &id) && !self.task_exists(record, &id)? {
                 return Ok(id);

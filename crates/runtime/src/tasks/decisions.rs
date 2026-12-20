@@ -5,12 +5,22 @@ use super::{
     model_actions::{REASON_BYTES, admission_key},
 };
 use crate::RuntimeError;
-use milkdrift_blueprint::MAX_TASK_BATCH_ACTIONS;
+use milkdrift_blueprint::{MAX_LIVE_WORKFLOW_TASKS, MAX_TASK_BATCH_ACTIONS};
 use milkdrift_persistence::{WorkflowAdmissionSelection, WorkflowReader};
 use std::collections::{BTreeMap, BTreeSet};
 
 impl WorkflowRecord {
     pub(super) fn check_active_admissions(&self) -> Result<(), RuntimeError> {
+        // Current envelopes contain only open proposals. Archived decisions
+        // join them later on detail reads and can span many renewals.
+        if u32::try_from(self.admissions.len())
+            .ok()
+            .is_none_or(|count| {
+                count > MAX_LIVE_WORKFLOW_TASKS || u64::from(count) > self.admitted_tasks
+            })
+        {
+            return Err(invalid());
+        }
         if self.admissions.values().any(|entry| {
             !entry.status.blocks_completion()
                 || entry.receipt_key.is_some()

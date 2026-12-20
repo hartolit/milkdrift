@@ -132,6 +132,12 @@ releases. It checks the frozen attempt and invocation against the terminal task,
 the same release and confirms success to storage. A lost reply can repeat that release
 without repeating external work.
 
+The runtime reserves one of 4,096 positions for each live task or open
+proposal source. A source occupies a single position even when it reports
+a proposal before settling. A batch that closes the proposal can use the
+freed position for its replacement. Neither closure nor removal restores an
+admission. The separate retained row bound includes closed tasks.
+
 `cancellation_actions` scans at most one discovery page of 200 headers and up to 200
 task rows per poll. A poll can return no actions while work remains on a later page.
 Keep polling to reach it. Runtime remembers its place between polls and rechecks the
