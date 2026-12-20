@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+mod steps;
+
 type Records = BTreeMap<String, Vec<u8>>;
 
 #[derive(Serialize, Deserialize, Eq, PartialEq)]
@@ -99,6 +101,7 @@ pub(super) fn append(
         .into_iter()
         .map(|(suffix, value)| Ok((suffix, serde_json::to_vec(&value)?)))
         .collect::<Result<Records, PersistenceError>>()?;
+    steps::check(prior, next, &old, &records)?;
     // Before entry the dispatch carries the preparation decision. Final entry
     // replaces that field in the projection, never the accepted evidence.
     if records.contains_key("e")

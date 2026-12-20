@@ -9,6 +9,9 @@ use milkdrift_redb_store::RedbStore;
 use redb::{Database, ReadableTable, TableDefinition};
 use serde_json::{Value, json};
 
+#[path = "facts/steps.rs"]
+mod steps;
+
 const FACTS: TableDefinition<'static, &'static str, &'static [u8]> =
     TableDefinition::new("milkdrift.v2.tasks.facts");
 const ROWS: TableDefinition<'static, &'static str, &'static [u8]> =
@@ -124,6 +127,10 @@ fn work_index(generation: u64) -> Value {
 }
 
 fn check_reads(store: &RedbStore, generation: u64) -> TestResult {
+    check_task(store, generation, task(generation))
+}
+
+fn check_task(store: &RedbStore, generation: u64, expected: Value) -> TestResult {
     let id = WorkflowId::new("brief")?;
     let task_id = TaskId::new("task-1")?;
     let snapshot = store.workflow(&id)?.ok_or("missing work index")?;
@@ -160,10 +167,10 @@ fn check_reads(store: &RedbStore, generation: u64) -> TestResult {
     }
     assert_eq!(
         store.workflow_task(&id, generation, &task_id)?,
-        Some(task(generation))
+        Some(expected.clone())
     );
     let page = store.workflow_tasks(&id, generation, None, 1)?;
-    assert_eq!(page.items, vec![(task_id, task(generation))]);
+    assert_eq!(page.items, vec![(task_id, expected)]);
     assert!(page.next.is_none());
     Ok(())
 }
@@ -378,55 +385,68 @@ fn revisions_starts_reports_and_results_cannot_be_replaced_or_retracted() -> Tes
 #[test]
 #[cfg(feature = "test-admin")]
 fn interrupted_appends_reopen_with_the_entire_previous_or_next_sequence() -> TestResult {
-    use milkdrift_redb_store::FaultPoint;
     for generation in [2, 4, 5, 6, 9] {
         let key = (generation == 2).then_some("revise");
-        for point in [
-            FaultPoint::BeforeCommandCommit,
-            FaultPoint::AfterCommandCommit,
-        ] {
-            let root = tempfile::tempdir()?;
-            let store = RedbStore::open_with_config(config(root.path()))?;
-            for prior in 1..generation {
-                store.commit_workflow(change(prior, task(prior), None)?)?;
-            }
-            let before = store.workflow_storage_usage()?;
-            drop(store);
-            let request = change(generation, task(generation), key)?;
-            let store = RedbStore::open_with_config(
-                config(root.path())
-                    .with_fault_injector(std::sync::Arc::new(super::fault::FailOnce::new(point))),
-            )?;
-            assert!(store.commit_workflow(request.clone()).is_err());
-            drop(store);
-            let store = RedbStore::open_with_config(config(root.path()))?;
-            let applied = point == FaultPoint::AfterCommandCommit;
-            check_reads(&store, if applied { generation } else { generation - 1 })?;
-            assert_eq!(
-                store.workflow_receipt("alice", "revise")?.is_some(),
-                applied && key.is_some()
-            );
-            let observed = store.workflow_storage_usage()?;
-            if !applied {
-                assert_eq!(observed, before);
-                assert!(matches!(
-                    store.commit_workflow(request)?,
-                    WorkflowCommitOutcome::Applied(_)
-                ));
-            } else {
-                let retry = store.commit_workflow(request);
-                if key.is_some() {
-                    assert!(matches!(retry, Ok(WorkflowCommitOutcome::Replay(_))));
-                } else {
-                    assert!(matches!(
-                        retry,
-                        Err(PersistenceError::WorkflowGenerationConflict { .. })
-                    ));
-                }
-                assert_eq!(store.workflow_storage_usage()?, observed);
-            }
-            check_reads(&store, generation)?;
+        interrupted_append(generation, key, |at| Ok(task(at)))?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "test-admin")]
+fn interrupted_append(
+    generation: u64,
+    key: Option<&str>,
+    row: impl Fn(u64) -> TestResult<Value>,
+) -> TestResult {
+    use milkdrift_redb_store::FaultPoint;
+    for point in [
+        FaultPoint::BeforeCommandCommit,
+        FaultPoint::AfterCommandCommit,
+    ] {
+        let root = tempfile::tempdir()?;
+        let store = RedbStore::open_with_config(config(root.path()))?;
+        for prior in 1..generation {
+            store.commit_workflow(change(prior, row(prior)?, None)?)?;
         }
+        let before = store.workflow_storage_usage()?;
+        drop(store);
+        let request = change(generation, row(generation)?, key)?;
+        let store = RedbStore::open_with_config(
+            config(root.path())
+                .with_fault_injector(std::sync::Arc::new(super::fault::FailOnce::new(point))),
+        )?;
+        assert!(store.commit_workflow(request.clone()).is_err());
+        drop(store);
+        let store = RedbStore::open_with_config(config(root.path()))?;
+        let applied = point == FaultPoint::AfterCommandCommit;
+        let current = if applied { generation } else { generation - 1 };
+        check_task(&store, current, row(current)?)?;
+        let receipt = store.workflow_receipt("alice", key.unwrap_or("revise"))?;
+        assert_eq!(receipt.is_some(), applied && key.is_some());
+        if let Some(saved) = &receipt {
+            assert_eq!(saved.generation, generation);
+            assert_eq!(Some(&saved.acceptance), request.command.as_ref());
+        }
+        let observed = store.workflow_storage_usage()?;
+        if !applied {
+            assert_eq!(observed, before);
+            assert!(matches!(
+                store.commit_workflow(request)?,
+                WorkflowCommitOutcome::Applied(_)
+            ));
+        } else {
+            let retry = store.commit_workflow(request);
+            if let Some(saved) = receipt {
+                assert_eq!(retry?, WorkflowCommitOutcome::Replay(saved));
+            } else {
+                assert!(matches!(
+                    retry,
+                    Err(PersistenceError::WorkflowGenerationConflict { .. })
+                ));
+            }
+            assert_eq!(store.workflow_storage_usage()?, observed);
+        }
+        check_task(&store, generation, row(generation)?)?;
     }
     Ok(())
 }
