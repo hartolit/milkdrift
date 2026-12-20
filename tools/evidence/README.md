@@ -33,7 +33,8 @@ owner. Tokens and private request bodies must not be printed or retained in brow
 For the storage growth comparison, build the daemon and `connected-tasks` with `--release`.
 Run `target/release/connected-tasks baseline --root target/snapshot-probe --daemon target/release/milkdrift-daemon`
 with a fresh directory. It holds one queued task, adds and removes batches of 32 and measures
-public reads, input edits and process restart at fixed admission counts. The private
+one page, the selected task, input edits and process restart at fixed admission counts.
+It also walks the public pages at each count and checks order and completeness. The private
 `baseline.json` retains all repetitions through 513 admissions. Each checkpoint verifies one
 remaining output reservation and replays the last edit after restart. Recovery time includes
 the session readiness poll. Workflow document sizes exclude the separate task rows. Both sizes

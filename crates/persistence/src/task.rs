@@ -272,6 +272,17 @@ pub trait WorkflowStore: Send + Sync {
     /// Returns unavailable or corrupt accounting failures.
     fn workflow_storage_usage(&self) -> Result<WorkflowStorageUsage, PersistenceError>;
 
+    /// Look up one task without decoding neighboring records.
+    ///
+    /// # Errors
+    /// Refuses a stale generation or an inconsistent record.
+    fn workflow_task(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        task: &TaskId,
+    ) -> Result<Option<serde_json::Value>, PersistenceError>;
+
     /// Read up to 200 task records under the generation that selected them.
     ///
     /// # Errors

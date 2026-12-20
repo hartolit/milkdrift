@@ -44,16 +44,27 @@ fn row(
     Ok(saved)
 }
 
-pub(super) fn page(
+pub(super) fn get(
     read: &redb::ReadTransaction,
     workflow: &WorkflowId,
     generation: u64,
-    after: Option<&TaskId>,
-    limit: u16,
-) -> Result<StoredTaskPage, PersistenceError> {
-    if !(1..=200).contains(&limit) {
-        return Err(bounds("task page must contain 1..=200 records"));
-    }
+    task: &TaskId,
+) -> Result<Option<serde_json::Value>, PersistenceError> {
+    guard(read, workflow, generation)?;
+    let table = read.open_table(TASK_ROWS).map_err(error::redb)?;
+    let key = format!("{}{task}", prefix(workflow));
+    table
+        .get(key.as_str())
+        .map_err(error::redb)?
+        .map(|value| row(value.value(), workflow, generation, task.as_str()).map(|r| r.document))
+        .transpose()
+}
+
+fn guard(
+    read: &redb::ReadTransaction,
+    workflow: &WorkflowId,
+    generation: u64,
+) -> Result<(), PersistenceError> {
     let heads = read.open_table(TASK_HEADERS).map_err(error::redb)?;
     let actual = heads
         .get(workflow.as_str())
@@ -69,6 +80,20 @@ pub(super) fn page(
             actual,
         });
     }
+    Ok(())
+}
+
+pub(super) fn page(
+    read: &redb::ReadTransaction,
+    workflow: &WorkflowId,
+    generation: u64,
+    after: Option<&TaskId>,
+    limit: u16,
+) -> Result<StoredTaskPage, PersistenceError> {
+    if !(1..=200).contains(&limit) {
+        return Err(bounds("task page must contain 1..=200 records"));
+    }
+    guard(read, workflow, generation)?;
     let table = read.open_table(TASK_ROWS).map_err(error::redb)?;
     let prefix = prefix(workflow);
     let start = format!("{prefix}{}", after.map_or("", TaskId::as_str));

@@ -64,6 +64,9 @@ busy directory from a failed claim or uncertain cleanup. Only proven non-entry a
 `WorkflowRecord::from_snapshot` reads task pages under the selected generation. If a writer
 advances, the partial read must be discarded. `WorkflowTasks` gives consumers read-only access
 and tracks runtime changes. A serialized workflow document alone excludes task history.
+`TaskRuntime::task_window` accepts a `TaskSelection` for one task or one page. It returns a
+`TaskWindow` with the full count and only the selected tasks. This projection cannot be used
+as a complete record for execution. The storage point read and pages share a generation guard.
 The point and paged header reads expose summary and worker activity facts. A caller must
 apply the same scope as a full read and recheck actual state before performing work.
 Unentered tasks reserve their future output together. Each entered, unsettled invocation

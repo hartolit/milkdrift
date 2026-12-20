@@ -785,6 +785,16 @@ fn task_rows_change_independently_and_cursors_never_cross_generations()
         store.commit_workflow(created)?,
         WorkflowCommitOutcome::Replay(_)
     ));
+    assert!(matches!(
+        store.workflow_task(&id, 1, &b),
+        Err(PersistenceError::WorkflowGenerationConflict { .. })
+    ));
+    assert_eq!(
+        store.workflow_task(&id, 2, &b)?,
+        Some(serde_json::json!({"id":"task-b","text":"after"}))
+    );
+    let absent = milkdrift_blueprint::TaskId::new("missing")?;
+    assert_eq!(store.workflow_task(&id, 2, &absent)?, None);
     let second = store.workflow_tasks(&id, 2, first.next.as_ref(), 1)?;
     assert_eq!(
         second.items,

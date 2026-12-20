@@ -1,6 +1,6 @@
 use super::{ActorSession, Owner, PublicFailure, failure, mapping};
 use milkdrift_authority::{AuthorityOperation, RequestedResourceFacts};
-use milkdrift_blueprint::{TaskInputBinding, TaskInputValue};
+use milkdrift_blueprint::{TaskId, TaskInputBinding, TaskInputValue, WorkflowId};
 use milkdrift_control_protocol::{
     Cursor, ErrorCode,
     tasks::{
@@ -9,7 +9,7 @@ use milkdrift_control_protocol::{
     },
 };
 use milkdrift_persistence::WorkflowStore;
-use milkdrift_runtime::{TaskRecord, TaskState, WorkflowRecord};
+use milkdrift_runtime::{TaskRecord, TaskSelection, TaskState};
 use std::collections::BTreeMap;
 
 impl Owner {
@@ -120,28 +120,8 @@ impl Owner {
                     || snapshot.title.to_lowercase().contains(&search)
                     || snapshot.description.to_lowercase().contains(&search);
 
-                if !title_matches {
-                    let record = self.task_workflow(
-                        session,
-                        snapshot.workflow.as_str(),
-                        AuthorityOperation::InspectRun,
-                    )?;
-                    if record.generation != snapshot.generation {
-                        return Err(failure("workflow changed during search, retry this page"));
-                    }
-                    let mut found = false;
-                    for task in record.tasks.values() {
-                        if task.definition.title.to_lowercase().contains(&search)
-                            || task.definition.description.to_lowercase().contains(&search)
-                            || self.search_task_text(session, task, &search)?
-                        {
-                            found = true;
-                            break;
-                        }
-                    }
-                    if !found {
-                        continue;
-                    }
+                if !title_matches && !self.search_workflow_tasks(session, &snapshot, &search)? {
+                    continue;
                 }
                 let summary = workflow_summary(snapshot);
                 let bytes = serde_json::to_vec(&summary).map_err(failure)?.len();
@@ -189,23 +169,48 @@ impl Owner {
         })
     }
 
+    fn search_workflow_tasks(
+        &self,
+        session: &ActorSession,
+        header: &milkdrift_persistence::WorkflowHeader,
+        search: &str,
+    ) -> Result<bool, PublicFailure> {
+        let mut after = None;
+        loop {
+            let window = self.task_window(
+                session,
+                &header.workflow,
+                TaskSelection::Page {
+                    after: after.as_ref(),
+                    limit: 50,
+                },
+            )?;
+            if window.header.generation != header.generation {
+                return Err(failure("workflow changed during search, retry this page"));
+            }
+            for task in window.tasks.values() {
+                if task.definition.title.to_lowercase().contains(search)
+                    || task.definition.description.to_lowercase().contains(search)
+                    || self.search_task_text(session, task, search)?
+                {
+                    return Ok(true);
+                }
+            }
+            after = window.next;
+            if after.is_none() {
+                return Ok(false);
+            }
+        }
+    }
+
     pub(in crate::host) fn read_task_workflow(
         &self,
         session: &ActorSession,
         workflow: &str,
         cursor: Option<&str>,
     ) -> Result<WorkflowReadDto, PublicFailure> {
-        let record = self.task_workflow(session, workflow, AuthorityOperation::InspectRun)?;
-        self.task_workflow_read(session, &record, cursor)
-    }
-
-    fn task_workflow_read(
-        &self,
-        session: &ActorSession,
-        record: &WorkflowRecord,
-        cursor: Option<&str>,
-    ) -> Result<WorkflowReadDto, PublicFailure> {
-        let feed = format!("workflow-tasks:{}:{}", self.host_id, record.id);
+        let id = WorkflowId::new(workflow).map_err(failure)?;
+        let feed = format!("workflow-tasks:{}:{id}", self.host_id);
         let binding = session.cursor_binding(&feed);
         let after = cursor
             .map(|cursor| {
@@ -217,22 +222,23 @@ impl Owner {
                     .map_err(failure)
             })
             .transpose()?;
-        let mut tasks = record
-            .tasks
-            .values()
-            .filter(|task| {
-                after
-                    .as_ref()
-                    .is_none_or(|after| task.id.as_str() > after.as_str())
-            })
-            .peekable();
+        let after = after.map(TaskId::new).transpose().map_err(failure)?;
+        let record = self.task_window(
+            session,
+            &id,
+            TaskSelection::Page {
+                after: after.as_ref(),
+                limit: 50,
+            },
+        )?;
+        let mut tasks = record.tasks.values().peekable();
         let mut page = Vec::new();
         let mut page_bytes = 0;
         while page.len() < 50 {
             let Some(task) = tasks.peek() else {
                 break;
             };
-            let summary = task_summary(record.id.as_str(), task);
+            let summary = task_summary(id.as_str(), task);
             let bytes = serde_json::to_vec(&summary).map_err(failure)?.len();
             if page_bytes + bytes > 900_000 && !page.is_empty() {
                 break;
@@ -241,7 +247,7 @@ impl Owner {
             page_bytes += bytes;
             page.push(summary);
         }
-        let next_task_cursor = if tasks.peek().is_some() {
+        let next_task_cursor = if tasks.peek().is_some() || record.next.is_some() {
             page.last()
                 .map(|task| {
                     let cursor = Cursor::new_bound_key(
@@ -264,7 +270,7 @@ impl Owner {
         };
         Ok(WorkflowReadDto {
             supplied_inputs: self.supplied_input_reads(session, record.inputs.iter(), 65_536)?,
-            wait_question: record.wait_question.clone(),
+            wait_question: record.header.activity.wait_question,
             pause: record.pause.as_ref().map(|pause| {
                 milkdrift_control_protocol::tasks::WorkflowPauseDto {
                     generation: pause.generation,
@@ -285,20 +291,16 @@ impl Owner {
                 })
                 .map(|(source, admission)| self.model_admission_read(session, source, admission))
                 .collect::<Result<_, _>>()?,
-            id: record.id.to_string(),
-            title: record.title.clone(),
-            description: record.description.clone(),
-            generation: record.generation,
-            state: serde_json::to_value(record.state)
-                .map_err(failure)?
-                .as_str()
-                .ok_or_else(|| failure("workflow state encoding failed"))?
-                .into(),
-            created_at: record.created_at.get(),
-            updated_at: record.updated_at.get(),
+            id: id.to_string(),
+            title: record.header.title,
+            description: record.header.description,
+            generation: record.header.generation,
+            state: record.header.activity.state,
+            created_at: record.header.activity.created_at,
+            updated_at: record.header.updated_at.get(),
             limits: mapping::limits(&record.limits),
             tasks: page,
-            task_count: u32::try_from(record.tasks.len()).map_err(failure)?,
+            task_count: record.header.activity.task_count,
             next_task_cursor,
         })
     }
@@ -594,10 +596,12 @@ impl Owner {
         workflow: &str,
         task: &str,
     ) -> Result<String, PublicFailure> {
-        let record = self.task_workflow(session, workflow, AuthorityOperation::InspectRun)?;
+        let id = WorkflowId::new(workflow).map_err(failure)?;
+        let task_id = TaskId::new(task).map_err(failure)?;
+        let record = self.task_window(session, &id, TaskSelection::One(&task_id))?;
         let task = record
             .tasks
-            .get(&milkdrift_blueprint::TaskId::new(task).map_err(failure)?)
+            .get(&task_id)
             .ok_or_else(super::super::read_model::not_found)?;
         String::from_utf8(self.task_text_bytes(session, task)?).map_err(|_| {
             failure("declared text output is not UTF-8; download individual artifacts")
@@ -610,10 +614,12 @@ impl Owner {
         workflow: &str,
         task: &str,
     ) -> Result<TaskReadDto, PublicFailure> {
-        let record = self.task_workflow(session, workflow, AuthorityOperation::InspectRun)?;
+        let id = WorkflowId::new(workflow).map_err(failure)?;
+        let task_id = TaskId::new(task).map_err(failure)?;
+        let record = self.task_window(session, &id, TaskSelection::One(&task_id))?;
         let task = record
             .tasks
-            .get(&milkdrift_blueprint::TaskId::new(task).map_err(failure)?)
+            .get(&task_id)
             .ok_or_else(super::super::read_model::not_found)?;
         let mut read = self.task_read(session, workflow, task)?;
         read.supplied_inputs = self.supplied_input_reads(session, record.inputs.iter().filter(|(name, _)| task.definition.inputs.values().any(|binding| matches!(binding, TaskInputBinding::Supplied { name: selected, .. } if selected == *name))), 65_536)?;

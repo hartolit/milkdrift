@@ -138,6 +138,23 @@ The header build at `955ebd8b` also reached 513, charged one 2 MiB output promis
 replayed the create (`target/revival-02/growth2/baseline.json`). At 513, the store reported
 491,399 history bytes. The workflow document remained 490,187 bytes.
 
+With addressed rows (`f0dcccb0`), the release exercise again recovered the pause and last
+edit after each restart. The create replayed exactly and output reserved stayed at 2 MiB.
+The smaller workflow document came with additional per-row storage. Logical history includes
+the checked envelopes and discovery header. It excludes the separate exact receipt allowance.
+
+| Admissions | Workflow document bytes | Task row bytes | Total history bytes |
+| ---: | ---: | ---: | ---: |
+| 1 | 1,856 | 1,154 | 4,236 |
+| 33 | 1,857 | 39,938 | 43,024 |
+| 257 | 1,858 | 311,426 | 314,516 |
+| 481 | 1,858 | 582,914 | 586,004 |
+| 513 | 1,858 | 621,698 | 624,788 |
+
+The raw report is `target/revival-02/growth4/baseline.json`. A separate storage regression
+compared the bytes for task A before and after editing task B. They matched. A stale
+continuation, a mismatched identity and an attempted count reduction were refused.
+
 The [offline historical check](../operations/daemon.md) ran on three stopped physical 20
 fixture stores from the prior checkpoint. The growth store contained one workflow and
 76 receipts, the browser store 35 and 71, and the connected exercise three and six.

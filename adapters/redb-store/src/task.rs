@@ -74,6 +74,20 @@ impl WorkflowStore for RedbStore {
         })
     }
 
+    fn workflow_task(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        task: &milkdrift_blueprint::TaskId,
+    ) -> Result<Option<serde_json::Value>, PersistenceError> {
+        rows::get(
+            &self.database().begin_read().map_err(error::redb)?,
+            workflow,
+            generation,
+            task,
+        )
+    }
+
     fn workflow_tasks(
         &self,
         workflow: &WorkflowId,

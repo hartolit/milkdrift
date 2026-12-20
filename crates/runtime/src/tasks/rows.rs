@@ -3,7 +3,7 @@
 use super::TaskRecord;
 use crate::RuntimeError;
 use milkdrift_blueprint::TaskId;
-use milkdrift_persistence::{WorkflowSnapshot, WorkflowStore};
+use milkdrift_persistence::{StoredTaskPage, WorkflowSnapshot, WorkflowStore};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -45,12 +45,44 @@ impl WorkflowTasks {
         }
     }
 
+    pub(super) fn append_page(
+        &mut self,
+        page: StoredTaskPage,
+        expected: u32,
+    ) -> Result<Option<TaskId>, RuntimeError> {
+        let invalid = || {
+            RuntimeError::InvalidHistory(
+                "workflow task inventory differs from its guarded header".into(),
+            )
+        };
+        let count = self.len();
+        for (id, value) in page.items {
+            let task: TaskRecord = serde_json::from_value(value)?;
+            if id != task.id
+                || self.len() >= 4096
+                || self.last_key_value().is_some_and(|(last, _)| last >= &id)
+            {
+                return Err(invalid());
+            }
+            self.rows.insert(id, task);
+        }
+        let total = u32::try_from(self.len()).map_err(|_| invalid())?;
+        if total > expected
+            || page.next.as_ref().is_some_and(|next| {
+                self.len() == count || total >= expected || self.keys().next_back() != Some(next)
+            })
+        {
+            return Err(invalid());
+        }
+        Ok(page.next)
+    }
+
     pub(super) fn read(
         store: &dyn WorkflowStore,
         snapshot: &WorkflowSnapshot,
     ) -> Result<Self, RuntimeError> {
         let expected = snapshot.activity.task_count;
-        let mut rows = BTreeMap::new();
+        let mut rows = Self::default();
         let mut after = None;
         let invalid = || {
             RuntimeError::InvalidHistory(
@@ -64,29 +96,15 @@ impl WorkflowTasks {
                 after.as_ref(),
                 200,
             )?;
-            for (id, value) in page.items {
-                let task: TaskRecord = serde_json::from_value(value)?;
-                if id != task.id || rows.len() >= 4096 || rows.insert(id, task).is_some() {
-                    return Err(invalid());
-                }
-            }
-            let Some(next) = page.next else {
+            after = rows.append_page(page, expected)?;
+            if after.is_none() {
                 break;
-            };
-            if Some(&next) != rows.last_key_value().map(|(key, _)| key)
-                || after.as_ref() == Some(&next)
-            {
-                return Err(invalid());
             }
-            after = Some(next);
         }
         if u32::try_from(rows.len()).ok() != Some(expected) {
             return Err(invalid());
         }
-        Ok(Self {
-            rows,
-            changed: BTreeSet::new(),
-        })
+        Ok(rows)
     }
 
     pub(super) fn insert(&mut self, id: TaskId, value: TaskRecord) {

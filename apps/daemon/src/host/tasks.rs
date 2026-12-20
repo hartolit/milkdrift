@@ -9,7 +9,7 @@ use crate::auth::ActorSession;
 use milkdrift_authority::AuthorityOperation;
 use milkdrift_blueprint::WorkflowId;
 use milkdrift_control_protocol::ErrorCode;
-use milkdrift_runtime::{RuntimeError, WorkflowRecord};
+use milkdrift_runtime::{RuntimeError, TaskSelection, TaskWindow};
 
 fn failure(error: impl std::fmt::Display) -> PublicFailure {
     PublicFailure::new(ErrorCode::InvalidInput, error.to_string(), false)
@@ -29,17 +29,16 @@ fn runtime_failure(error: RuntimeError) -> PublicFailure {
 }
 
 impl Owner {
-    fn task_workflow(
+    fn task_window(
         &self,
         session: &ActorSession,
-        workflow: &str,
-        operation: AuthorityOperation,
-    ) -> Result<WorkflowRecord, PublicFailure> {
-        let id = WorkflowId::new(workflow).map_err(failure)?;
-        self.authorize_task_workflow(session, &id, operation)?;
+        id: &WorkflowId,
+        selection: TaskSelection<'_>,
+    ) -> Result<TaskWindow, PublicFailure> {
+        self.authorize_task_workflow(session, id, AuthorityOperation::InspectRun)?;
         self.workflow()?
             .tasks
-            .workflow(&id)
+            .task_window(id, selection)
             .map_err(runtime_failure)?
             .ok_or_else(super::read_model::not_found)
     }

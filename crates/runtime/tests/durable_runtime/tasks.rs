@@ -25,6 +25,9 @@ use milkdrift_runtime::{
 
 use super::{TestResult, claim};
 
+#[path = "task_reads.rs"]
+mod task_reads;
+
 #[path = "policy.rs"]
 mod policy;
 
@@ -1447,62 +1450,5 @@ fn oversized_dynamic_settled_outcomes_fail_before_external_entry() -> TestResult
     assert!(consumer.ended_at.is_some());
     assert_eq!(executor.entry_count(), 1);
     assert!(runtime.tick(4)?.is_empty());
-    Ok(())
-}
-
-#[test]
-fn discovery_fields_cannot_contradict_the_authoritative_workflow_document() -> TestResult {
-    use milkdrift_persistence::{TimestampMillis, WorkflowCommit, WorkflowStore};
-    for field in ["title", "description", "updated_at"] {
-        let root = tempfile::tempdir()?;
-        let clock = Arc::new(ManualClock::new(1000));
-        let authority = Arc::new(RevocableAuthority(AtomicBool::new(false)));
-        let (runtime, executor, control) = runtime(root.path(), authority.clone(), clock.clone())?;
-        let receipt = control.create(&context()?, "discovery-proof", request()?)?;
-        drop(control);
-        drop(runtime);
-        let store = Arc::new(RedbStore::open_with_config(
-            RedbStoreConfig::new(root.path()).with_clock(Arc::new(TaskStoreClock(clock.clone()))),
-        )?);
-        let mut snapshot = store
-            .workflow(&receipt.workflow)?
-            .ok_or("snapshot absent")?;
-        let expected = snapshot.generation;
-        snapshot.generation = snapshot
-            .generation
-            .checked_add(1)
-            .ok_or("generation overflow")?;
-        snapshot
-            .document
-            .as_object_mut()
-            .ok_or("workflow document is not an object")?
-            .insert("generation".into(), serde_json::json!(snapshot.generation));
-        match field {
-            "title" => snapshot.title = "Different discovery title".into(),
-            "description" => snapshot.description = "Different discovery description".into(),
-            "updated_at" => snapshot.updated_at = TimestampMillis::new(1001),
-            _ => unreachable!(),
-        }
-        store.commit_workflow(WorkflowCommit {
-            task_rows: Default::default(),
-            expected_generation: Some(expected),
-            snapshot,
-            command: None,
-        })?;
-        let runtime = TaskRuntime::new(
-            store.clone(),
-            executor,
-            authority,
-            clock,
-            Arc::new(SequentialIdGenerator::new("discovery-test", 1)?),
-        );
-        assert!(
-            matches!(
-                runtime.workflow(&receipt.workflow),
-                Err(milkdrift_runtime::RuntimeError::InvalidHistory(_))
-            ),
-            "discovery field {field} was accepted despite contradiction"
-        );
-    }
     Ok(())
 }

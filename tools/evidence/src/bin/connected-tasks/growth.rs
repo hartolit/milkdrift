@@ -4,7 +4,8 @@ use super::{Daemon, check::client, ready, start};
 use milkdrift_blueprint::{MAX_TASK_BATCH_ACTIONS, MAX_TASK_OUTPUT_BYTES, WorkflowId};
 use milkdrift_control_client::ControlClient;
 use milkdrift_control_protocol::tasks::{
-    ChangeWorkflowRequest, CreateWorkflowRequest, InputValue, TaskChangeDto, WorkflowReceipt,
+    ChangeWorkflowRequest, CreateWorkflowRequest, InputValue, TaskChangeDto, TaskStateDto,
+    WorkflowReceipt,
 };
 use milkdrift_evidence::{
     EvidenceResult,
@@ -56,6 +57,7 @@ pub(super) async fn run(
     }))?;
     let definition = &create.tasks.first().ok_or("missing task")?.definition;
     let original = api.create_workflow(&create).await?;
+    let held = original.aliases.get("held").ok_or("missing first task")?;
     let mut receipt = original.clone();
     edit(
         &api,
@@ -71,7 +73,8 @@ pub(super) async fn run(
     let capacity = WorkflowStorageLimits::default().history_bytes;
     loop {
         if matches!(admissions, 1 | 33 | 257 | 481 | 513) {
-            let observation = checkpoint(root, binary, instance, &mut receipt, admissions).await?;
+            let observation =
+                checkpoint(root, binary, instance, &mut receipt, admissions, held).await?;
             write_private(
                 &root.join(format!("checkpoint-{admissions}.json")),
                 &serde_json::to_vec_pretty(&observation)?,
@@ -115,14 +118,56 @@ pub(super) async fn run(
     }
 }
 
+async fn verify_pages(
+    api: &ControlClient,
+    receipt: &WorkflowReceipt,
+    admissions: u32,
+    held: &str,
+) -> EvidenceResult<u32> {
+    let mut cursor = None;
+    let mut last = None;
+    let mut seen = 0u32;
+    let mut pages = 0u32;
+    let mut found = false;
+    loop {
+        let page = api
+            .workflow_page(&receipt.workflow_id, cursor.as_deref())
+            .await?;
+        ensure(
+            page.generation == receipt.generation
+                && page.task_count == admissions
+                && (1..=50).contains(&page.tasks.len()),
+            "unexpected task page size or generation",
+        )?;
+        pages = pages.checked_add(1).ok_or("page count overflow")?;
+        for task in page.tasks {
+            seen = seen.checked_add(1).ok_or("inventory overflow")?;
+            ensure(
+                seen <= admissions && last.as_ref().is_none_or(|id: &String| id < &task.id),
+                "duplicate, out-of-order or extra task",
+            )?;
+            found |= task.id == held;
+            last = Some(task.id);
+        }
+        cursor = page.next_task_cursor;
+        if cursor.is_none() {
+            ensure(seen == admissions && found, "incomplete task inventory")?;
+            return Ok(pages);
+        }
+    }
+}
+
 async fn checkpoint(
     root: &Path,
     binary: &Path,
     instance: &mut Daemon,
     receipt: &mut WorkflowReceipt,
     admissions: u32,
+    held: &str,
 ) -> EvidenceResult<Value> {
     let api = client(instance)?;
+    let pages = verify_pages(&api, receipt, admissions, held).await?;
+    let mut points = Vec::new();
     let mut reads = Vec::new();
     let mut edits = Vec::new();
     for _ in 0..11 {
@@ -135,6 +180,13 @@ async fn checkpoint(
                 && row.pause.is_some()
                 && row.limits.tasks == 4096,
             "live work or allowance changed",
+        )?;
+        let started = Instant::now();
+        let task = api.task(&receipt.workflow_id, held).await?;
+        points.push(started.elapsed().as_micros());
+        ensure(
+            task.id == held && matches!(task.state, TaskStateDto::Queued) && task.frozen.is_none(),
+            "point lookup lost the one waiting task",
         )?;
         let changes = vec![TaskChangeDto::BindInput {
             name: "probe".into(),
@@ -207,6 +259,6 @@ async fn checkpoint(
         "reopen lost the accepted edit or pause",
     )?;
     Ok(
-        json!({"admissions":admissions,"read_us":reads,"edit_us":edits,"spawn_to_ready_us":recovery,"physical_bytes":physical,"workflow_document_bytes":document_bytes,"task_row_bytes":task_row_bytes,"usage":usage}),
+        json!({"admissions":admissions,"task_pages":pages,"task_read_us":points,"read_us":reads,"edit_us":edits,"spawn_to_ready_us":recovery,"physical_bytes":physical,"workflow_document_bytes":document_bytes,"task_row_bytes":task_row_bytes,"usage":usage}),
     )
 }

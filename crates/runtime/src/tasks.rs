@@ -14,6 +14,9 @@ mod rows;
 pub use rows::WorkflowTasks;
 mod scheduling;
 mod steps;
+mod window;
+
+pub use window::{TaskSelection, TaskWindow};
 
 pub use model_actions::{ModelAdmission, ModelAdmissionStatus};
 pub use steps::{StepAccount, StepEntry, StepKind, StepRequest};
@@ -304,24 +307,41 @@ impl WorkflowRecord {
         Ok(record)
     }
 
-    /// Check the persisted envelope and interpret supported versions without changing storage.
-    ///
-    /// # Errors
-    /// Refuses inconsistent envelopes, unsupported versions and malformed timing or pause facts.
-    pub fn from_snapshot(
-        store: &dyn WorkflowStore,
-        snapshot: WorkflowSnapshot,
+    fn read_envelope(
+        snapshot: &mut WorkflowSnapshot,
+        tasks: WorkflowTasks,
     ) -> Result<Self, RuntimeError> {
-        let tasks = WorkflowTasks::read(store, &snapshot)?;
-        let record = Self::read_document(snapshot.document, Some(tasks))?;
-        let (unentered, outputs) = output_reservations(&record)?;
+        let record = Self::read_document(snapshot.document.take(), Some(tasks))?;
         if record.id != snapshot.workflow
             || record.generation != snapshot.generation
             || record.owner_actor != snapshot.owner_actor
             || record.title != snapshot.title
             || record.description != snapshot.description
             || record.updated_at != snapshot.updated_at
-            || activity(&record)? != snapshot.activity
+            || record.created_at.get() != snapshot.activity.created_at
+            || record.wait_question != snapshot.activity.wait_question
+            || record.model_admission_wait != snapshot.activity.model_admission_wait
+            || serde_json::to_value(record.state)? != snapshot.activity.state
+        {
+            return Err(RuntimeError::InvalidHistory(
+                "workflow metadata differs from its durable document".into(),
+            ));
+        }
+        Ok(record)
+    }
+
+    /// Check the persisted envelope and interpret supported versions without changing storage.
+    ///
+    /// # Errors
+    /// Refuses inconsistent envelopes, unsupported versions and malformed timing or pause facts.
+    pub fn from_snapshot(
+        store: &dyn WorkflowStore,
+        mut snapshot: WorkflowSnapshot,
+    ) -> Result<Self, RuntimeError> {
+        let tasks = WorkflowTasks::read(store, &snapshot)?;
+        let record = Self::read_envelope(&mut snapshot, tasks)?;
+        let (unentered, outputs) = output_reservations(&record)?;
+        if activity(&record)? != snapshot.activity
             || unentered != snapshot.unentered_output_bytes
             || outputs != snapshot.open_outputs
             || entered_invocations(&record) != snapshot.entered_invocations
@@ -451,22 +471,9 @@ impl TaskRuntime {
     /// # Errors
     /// Returns storage, decoding, or mismatched durable-envelope errors.
     pub fn workflow(&self, id: &WorkflowId) -> Result<Option<WorkflowRecord>, RuntimeError> {
-        // A writer may advance between the header and a task page. Discard
-        // the partial read in that case. Commands keep their original guard.
-        let mut retries = 2;
-        loop {
-            let Some(snapshot) = self.store.workflow(id)? else {
-                return Ok(None);
-            };
-            match WorkflowRecord::from_snapshot(self.store.as_ref(), snapshot) {
-                Err(RuntimeError::Persistence(
-                    milkdrift_persistence::PersistenceError::WorkflowGenerationConflict { .. },
-                )) if retries > 0 => {
-                    retries -= 1;
-                }
-                result => return result.map(Some),
-            }
-        }
+        self.guarded_read(id, |snapshot| {
+            WorkflowRecord::from_snapshot(self.store.as_ref(), snapshot)
+        })
     }
 
     fn require_workflow(&self, id: &WorkflowId) -> Result<WorkflowRecord, RuntimeError> {

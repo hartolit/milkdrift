@@ -67,9 +67,10 @@ Keep consequential acceptance decisions under manual review.
 Workflows have finite lifetime admissions. Each unfinished task reserves output space.
 An entered producer draws only on its own allowance. Settled outputs count toward retained
 storage and pending writes keep their charge until they commit or abort. Workflow lists
-and worker selection use compact headers. Searches inside tasks, detailed reads and edits
-still load all task rows. An edit writes the workflow metadata and changed tasks together.
-Unchanged tasks retain their stored bytes.
+and worker selection use compact headers. Opening one task fetches that row and the
+workflow metadata. The canvas reads one page at a time. Text searches can still visit
+all accessible tasks. Editing and executing work still read all tasks in the affected
+workflow. Only changed tasks and workflow metadata are written together.
 
 There is no durable project catalog or workflow-to-project association. Current **Project** choices
 are filesystem grant roots with tools configured per task. Process working directories come from
