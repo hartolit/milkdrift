@@ -948,6 +948,36 @@ focused Clippy, strict rustdoc and all 30 repository contracts passed. The
 known Windows managed Linux warnings remained. The public interface review
 covered default and all-feature consumers. The full gate is still due in 10.
 
+### Paged dependency updates and reserved controls
+
+On Windows, physical 36 tests stopped or revised consumers while their
+producers had unread pages. A join rotated across producers, survived
+a pause, an input change and restart, and resumed with a fresh generation
+check. A stale page could neither hide a stop nor turn failure into
+success. These cases measure the continuation and its candidates. They
+do not establish a total read bound including auxiliary inputs and context.
+
+Two early failures at exact history capacity exposed growth in timestamps
+and generation numbers. The final runs covered a long escaped diagnostic,
+a waiting neighbor, repeated retries of the same dispatch, a deadline,
+stop acknowledgment and a later terminal report. Exact receipt limits
+allowed a standalone dismissal after a lost reply. A mixed submission
+could not borrow the released slot. The owner checks also refused duplicate
+claims, cross-workflow substitutions and a receipt one byte over its reserve.
+
+Offline checks of eleven stopped stores verified 206 workflows and 1,040
+receipts, including the renewed 8,192-task workflow. Source database hashes
+and last-write times remained unchanged. Conversion tests also changed
+the reserved balance between checkpoints and observed refusal on restart.
+
+The ten-package run passed 597 tests and documentation examples. The
+daemon run passed 105 cases and excluded manual peer longevity.
+All 43 Chromium cases passed against a fresh controlled fixture.
+Workspace checking, formatting, strict Clippy for affected packages,
+strict rustdoc and all 30 repository contracts passed. The API review compared
+default and all-feature consumers. The known Windows managed Linux warnings
+remained. This is focused evidence for 03. The full gate is due in 10.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.

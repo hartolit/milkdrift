@@ -1,6 +1,6 @@
 # 03 · Continuation and spending
 
-**In progress through `83852732` on Windows.** The
+**In progress through `ad9735c1` on Windows.** The
 [renewal checks](../../verification-evidence.md#independent-workflow-renewal)
 cover a separate reviewer, exact replay, retained spending and a pause
 across restart. Physical 34 adds the initial account at offline conversion.
@@ -17,7 +17,9 @@ leaves earlier starts and model responses under their original authority.
 [Indexed workflow wakes](../../verification-evidence.md#indexed-workflow-wakes)
 replace repeated discovery scans. The daemon checks deadlines and cancellation even at
 full concurrency. Physical 35 adoption retained prior approvals and receipts.
-[03](03-continuation.md) still needs bounded dependency updates, collection,
-reserved controls at saturation,
-client visibility and the remaining production growth and interruption cases.
+Physical 36 [pages dependency updates and protects control receipts](../../verification-evidence.md#paged-dependency-updates-and-reserved-controls).
+[03](03-continuation.md) still needs a total scheduling read budget for
+open clocks, context, inputs and direct producers. Finish active and backlog
+limits, rolling collection, capacity management, client visibility and the
+remaining production growth and interruption cases.
 Finish those checks before 04. [10](10-acceptance.md) owns the full gate.
