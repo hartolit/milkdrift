@@ -3,9 +3,11 @@
 
 use super::{
     FrozenTaskStart, TaskId, TaskRecord, TaskRuntime, TaskSelection, TaskState, WorkflowId,
+    WorkflowLayout, WorkflowRecord, WorkflowTasks, index::WorkIndex,
 };
 use crate::{CancellationDispatch, EffectAction, RuntimeError};
-use milkdrift_capability::CancellationRequest;
+use milkdrift_capability::{CancellationRequest, InvocationId};
+use std::cell::Cell;
 
 const SCAN_LIMIT: u16 = 200;
 
@@ -13,6 +15,8 @@ const SCAN_LIMIT: u16 = 200;
 pub(super) struct CancellationCursor {
     // Continue here once the partially scanned workflow, if any, is complete.
     after_workflow: Option<String>,
+    // First unexamined identity. A failed last lookup can leave the entire
+    // workflow for the next poll, even when there was no previous task.
     resume: Option<(WorkflowId, TaskId)>,
 }
 
@@ -30,10 +34,36 @@ fn matches_dispatch(frozen: &FrozenTaskStart, dispatch: &CancellationDispatch) -
         && execution.request().invocation() == dispatch.request().invocation()
 }
 
+fn cancellation_action(
+    record: &WorkflowRecord,
+    task: &TaskRecord,
+    invocation: &InvocationId,
+) -> Result<Option<EffectAction>, RuntimeError> {
+    record.check_worker(task)?;
+    let Some(frozen) = pending_cancellation(task) else {
+        return Ok(None);
+    };
+    let execution = &frozen.dispatch;
+    if execution.request().invocation() != invocation {
+        return Err(RuntimeError::InvalidHistory(
+            "indexed stop names a different invocation from its frozen start".into(),
+        ));
+    }
+    let request = CancellationRequest::new(invocation.clone(), 1, "authorized task stop request")
+        .map_err(invalid)?;
+    Ok(Some(EffectAction::Cancel(CancellationDispatch::new(
+        execution.run().clone(),
+        task.id.clone(),
+        execution.attempt().clone(),
+        request,
+    ))))
+}
+
 impl TaskRuntime {
     /// Selects up to `maximum` requests for the separate cancellation worker.
-    /// One poll reads one discovery page of up to 200 headers and selects at
-    /// most 200 task rows. Each selection rechecks its workflow generation.
+    /// One poll checks up to 200 headers and reads at most 200 task rows,
+    /// including retries. Only open starts with an indexed stop need a row
+    /// read to check whether the adapter has already acknowledged the request.
     /// Keep polling after an empty result. A stop can lie beyond this page.
     ///
     /// # Errors
@@ -71,7 +101,7 @@ impl TaskRuntime {
             .workflow_headers(cursor.after_workflow.as_deref(), SCAN_LIMIT)?;
         let mut headers = page.items.into_iter().peekable();
         while let Some(header) = headers.next() {
-            // Only a supported header can rule out a stop. The guarded row
+            // Only a supported header can rule out a stop. The guarded workflow
             // reader refuses an unknown version before it can dispatch work.
             if !header.activity.cancel
                 && header.document_version == Some(u64::from(super::duration::SCHEMA_VERSION))
@@ -99,53 +129,55 @@ impl TaskRuntime {
     fn scan_cancellations(
         &self,
         workflow: &WorkflowId,
-        after: Option<&TaskId>,
+        from: Option<&TaskId>,
         maximum: u16,
         remaining: &mut u16,
         actions: &mut Vec<EffectAction>,
     ) -> Result<Option<TaskId>, RuntimeError> {
-        // A report can advance the generation on every poll. Keep the position
-        // in identity order but read the next rows at a fresh guarded generation.
-        let selection = TaskSelection::Page {
-            after,
-            limit: *remaining,
-        };
-        let Some(rows) = self.task_rows(workflow, None, selection)? else {
+        // A report can advance the generation between point reads. Retry from
+        // the same identity, discarding the partial actions but charging every
+        // lookup, including the one that found the generation conflict.
+        let remaining = Cell::from_mut(remaining);
+        let slots = usize::from(maximum)
+            .checked_sub(actions.len())
+            .ok_or_else(|| invalid("cancellation scan exceeded its action bound"))?;
+        let Some((selected, next)) = self.guarded_read(workflow, |mut snapshot| {
+            let index = WorkIndex::read(&snapshot)?;
+            let record = WorkflowRecord::read_document(
+                snapshot.document.take(),
+                WorkflowLayout::Current(WorkflowTasks::default()),
+            )?;
+            record.check_envelope(&snapshot)?;
+            let mut selected = Vec::new();
+            if !snapshot.activity.cancel {
+                return Ok((selected, None));
+            }
+            for (id, invocation) in index.requested_stops(from) {
+                if remaining.get() == 0 || selected.len() == slots {
+                    return Ok((selected, Some(id.clone())));
+                }
+                remaining.set(remaining.get() - 1);
+                let (rows, _) = self.select_tasks(
+                    workflow,
+                    snapshot.generation,
+                    snapshot.activity.task_count,
+                    TaskSelection::One(id),
+                )?;
+                rows.check_starts(record.updated_at, false)?;
+                let task = rows.get(id).ok_or_else(|| {
+                    RuntimeError::InvalidHistory("indexed stop has no task row".into())
+                })?;
+                if let Some(action) = cancellation_action(&record, task, invocation)? {
+                    selected.push(action);
+                }
+            }
+            Ok((selected, None))
+        })?
+        else {
             return Ok(None);
         };
-        *remaining = remaining
-            .checked_sub(u16::try_from(rows.tasks.len()).map_err(invalid)?)
-            .ok_or_else(|| invalid("cancellation scan exceeded its task bound"))?;
-        let mut tasks = rows.tasks.values().peekable();
-        while let Some(task) = tasks.next() {
-            let Some(frozen) = pending_cancellation(task) else {
-                continue;
-            };
-            let execution = &frozen.dispatch;
-            if execution.run().as_str() != workflow.as_str()
-                || execution.node().as_str() != task.id.as_str()
-            {
-                return Err(RuntimeError::InvalidHistory(
-                    "cancellation target differs from its frozen start".into(),
-                ));
-            }
-            let request = CancellationRequest::new(
-                execution.request().invocation().clone(),
-                1,
-                "authorized task stop request",
-            )
-            .map_err(invalid)?;
-            actions.push(EffectAction::Cancel(CancellationDispatch::new(
-                execution.run().clone(),
-                task.id.clone(),
-                execution.attempt().clone(),
-                request,
-            )));
-            if actions.len() == usize::from(maximum) && tasks.peek().is_some() {
-                return Ok(Some(task.id.clone()));
-            }
-        }
-        Ok(rows.next)
+        actions.extend(selected);
+        Ok(next)
     }
 
     /// Dispatches a pending stop for the exact task and invocation selected by

@@ -104,13 +104,14 @@ fn cancellation_reaches_a_later_workflow_after_an_empty_header_page() -> TestRes
 }
 
 #[test]
-fn cancellation_scans_at_most_200_task_rows_across_workflows_and_resumes() -> TestResult {
+fn cancellation_reaches_the_last_stop_without_reading_settled_history() -> TestResult {
     for preceding in [0, 1] {
         let root = tempfile::tempdir()?;
-        let (runtime, executor, control) = runtime(
+        let ((runtime, executor, control, _), faults) = super::read_faults::fixture(
             root.path(),
             Arc::new(RevocableAuthority(AtomicBool::new(false))),
             Arc::new(ManualClock::new(1000)),
+            2,
         )?;
         let actor = context()?;
         let mut workflows = (0..=preceding)
@@ -142,8 +143,7 @@ fn cancellation_scans_at_most_200_task_rows_across_workflows_and_resumes() -> Te
             }
             Ok(())
         };
-        // Keep only the last task ready in the last workflow. Its stop will be
-        // the 201st row, whether or not a different workflow used the first slot.
+        // The last stop is the 201st retained row, just beyond a full task page.
         let definition = ready_request()?
             .tasks
             .pop()
@@ -178,12 +178,18 @@ fn cancellation_scans_at_most_200_task_rows_across_workflows_and_resumes() -> Te
             request_stop(&runtime, &control, start)?;
         }
 
-        let first = runtime.cancellation_actions(200)?;
-        assert_eq!(first.len(), preceding);
-        assert!(first.iter().all(|action| matches!(action, EffectAction::Cancel(stop) if stop.run().as_str() != last.as_str())));
+        faults.take_reads()?;
+        let inputs = faults.input_reads();
         let actions = runtime.cancellation_actions(200)?;
-        let [EffectAction::Cancel(stop)] = actions.as_slice() else {
-            return Err("missing cancellation after the row boundary".into());
+        assert_eq!(actions.len(), starts.len());
+        let reads = starts
+            .iter()
+            .map(|start| Ok((TaskId::new(start.node().as_str())?, 1)))
+            .collect::<TestResult<BTreeMap<_, _>>>()?;
+        assert_eq!(faults.take_reads()?, reads);
+        assert_eq!(faults.input_reads(), inputs);
+        let Some(EffectAction::Cancel(stop)) = actions.last() else {
+            return Err("missing cancellation beyond the retained page".into());
         };
         assert_eq!(stop.run().as_str(), last.as_str());
         runtime.execute_cancellation(stop)?;
@@ -197,6 +203,89 @@ fn cancellation_scans_at_most_200_task_rows_across_workflows_and_resumes() -> Te
         );
         assert_eq!(executor.entry_count(), 0);
     }
+    Ok(())
+}
+
+#[test]
+fn cancellation_retries_discard_obsolete_actions_and_share_the_200_row_limit() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let clock = Arc::new(ManualClock::new(1_000));
+    let authority = Arc::new(RevocableAuthority(AtomicBool::new(false)));
+    let (writer, executor, control, store) =
+        runtime_and_store(root.path(), authority.clone(), clock.clone(), 204)?;
+    let actor = context()?;
+    let mut create = ready_request()?;
+    for i in 1..4 {
+        let mut task = create.tasks.first().ok_or("missing task")?.clone();
+        task.alias = TaskId::new(format!("task-{i}"))?;
+        create.tasks.push(task);
+    }
+    let mut workflows = Vec::new();
+    for i in 0..51 {
+        workflows.push(
+            control
+                .create(&actor, &format!("busy-{i}"), create.clone())?
+                .workflow,
+        );
+    }
+    workflows.sort();
+    assert_eq!(writer.tick(200)?.len() + writer.tick(200)?.len(), 204);
+    let mut expected = Vec::new();
+    for (i, id) in workflows.iter().enumerate() {
+        let record = writer.workflow(id)?.ok_or("missing running tasks")?;
+        // Leave two starts alone. The final workflow gets two lookups.
+        let mut changes = Vec::new();
+        for task in record.tasks.values().skip(if i == 0 { 2 } else { 0 }) {
+            let start = task.frozen.as_ref().ok_or("missing frozen start")?;
+            expected.push(start.dispatch.request().invocation().clone());
+            changes.push(TaskChange::Stop {
+                task: task.id.clone(),
+            });
+        }
+        control.edit(
+            &actor,
+            &format!("stops-{i}"),
+            id,
+            TaskBatch {
+                expected_generation: record.generation,
+                changes,
+            },
+        )?;
+    }
+
+    // Settle stop 199 immediately after its read. The 200th lookup sees a
+    // generation conflict. Retrying must discard the obsolete action and
+    // continue on the next poll without issuing a 201st lookup.
+    let Some(EffectAction::Cancel(stop)) = writer.cancellation_actions(199)?.pop() else {
+        return Err("missing stop before the boundary".into());
+    };
+    assert_eq!(Some(stop.request().invocation()), expected.get(198));
+    expected.retain(|invocation| invocation != stop.request().invocation());
+    let mut faults = super::read_faults::ReadFaults::new(store.clone());
+    let settled = AtomicBool::new(false);
+    faults.write_after_task(Box::new(move |workflow, _| {
+        if workflow.as_str() == stop.run().as_str()
+            && !settled.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            writer.execute_cancellation(&stop)?;
+        }
+        Ok(())
+    }));
+    let faults = Arc::new(faults);
+    let (reader, _, _, _) = super::start_runtime(store, faults.clone(), authority, clock, 204)?;
+    let first = reader.cancellation_actions(u16::MAX)?;
+    assert_eq!(first.len(), 198);
+    assert_eq!(faults.take_reads()?.values().sum::<usize>(), 199);
+    let tail = reader.cancellation_actions(u16::MAX)?;
+    assert_eq!(tail.len(), 3);
+    assert_eq!(faults.take_reads()?.values().sum::<usize>(), 3);
+    assert_eq!(expected.len(), 201);
+    for (action, invocation) in first.iter().chain(&tail).zip(&expected) {
+        assert!(
+            matches!(action, EffectAction::Cancel(stop) if stop.request().invocation() == invocation)
+        );
+    }
+    assert_eq!(executor.entry_count(), 0);
     Ok(())
 }
 
@@ -224,7 +313,20 @@ fn cancel_beside_unreadable_task(maximum: u16) -> TestResult {
     let mut starts = runtime.tick(maximum)?;
     assert_eq!(starts.len(), usize::from(maximum));
     let start = starts.pop().ok_or("missing start")?;
+    let before_stop = store.workflow(&id)?.ok_or("missing workflow")?;
     request_stop(&runtime, &control, &start)?;
+    let mut stale = next_commit(&store, &id)?;
+    let accepted = std::mem::replace(&mut stale.snapshot.work_index, before_stop.work_index);
+    store.commit_workflow(stale)?;
+    faults.take_reads()?;
+    assert!(matches!(
+        runtime.cancellation_actions(2),
+        Err(RuntimeError::InvalidHistory(_))
+    ));
+    assert!(faults.take_reads()?.is_empty());
+    let mut repair = next_commit(&store, &id)?;
+    repair.snapshot.work_index = accepted;
+    store.commit_workflow(repair)?;
     let actions = runtime.cancellation_actions(2)?;
     let [EffectAction::Cancel(stop)] = actions.as_slice() else {
         return Err("missing stop".into());
@@ -246,6 +348,9 @@ fn cancel_beside_unreadable_task(maximum: u16) -> TestResult {
         .insert(unrelated.id.clone(), super::without_state(unrelated)?);
     store.commit_workflow(broken)?;
     assert!(runtime.workflow(&id).is_err());
+    faults.take_reads()?;
+    assert_eq!(runtime.cancellation_actions(2)?, actions);
+    assert_eq!(faults.take_reads()?, BTreeMap::from([(task.clone(), 1)]));
     for (field, replacement) in [
         ("/frozen/dispatch/run", "other-run".into()),
         ("/frozen/dispatch/node", "other-task".into()),
@@ -260,6 +365,14 @@ fn cancel_beside_unreadable_task(maximum: u16) -> TestResult {
         *row.pointer_mut(field).ok_or("missing stop coordinate")? = replacement;
         let generation = store.workflow(&id)?.ok_or("missing workflow")?.generation;
         faults.replace_on_read(&id, &serde_json::from_value(row)?)?;
+        if field == "/stop_requested" {
+            assert!(runtime.cancellation_actions(2)?.is_empty());
+        } else {
+            assert!(matches!(
+                runtime.cancellation_actions(2),
+                Err(RuntimeError::InvalidHistory(_))
+            ));
+        }
         runtime.execute_cancellation(stop)?;
         assert_eq!(
             store.workflow(&id)?.ok_or("missing workflow")?.generation,
@@ -517,6 +630,10 @@ fn task_rows_distinguish_missing_workflow_and_task_and_refuse_unknown_headers() 
             metadata.remove("schema_version");
         }
         store.commit_workflow(commit)?;
+        assert!(matches!(
+            runtime.cancellation_actions(1),
+            Err(RuntimeError::InvalidHistory(_))
+        ));
         for selected in [page, point] {
             assert!(matches!(
                 runtime.task_rows(&id, None, selected),

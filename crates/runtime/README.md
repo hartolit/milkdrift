@@ -138,10 +138,12 @@ a proposal before settling. A batch that closes the proposal can use the
 freed position for its replacement. Neither closure nor removal restores an
 admission. The separate retained row bound includes closed tasks.
 
-`cancellation_actions` scans at most one discovery page of 200 headers and up to 200
-task rows per poll. A poll can return no actions while work remains on a later page.
-Keep polling to reach it. Runtime remembers its place between polls and rechecks the
-addressed task before delivery. Only the durable stop and its evidence survive restart.
+`cancellation_actions` scans at most one discovery page of 200 headers and
+checks up to 200 indexed stop candidates per poll. Each lookup, including
+a retry after a competing report, spends one position. Runtime continues
+from the first unread identity. It rechecks the frozen start and any
+acknowledgment before delivery. A poll can return no actions while later
+requests remain. The stop and its evidence survive restart.
 
 `begin_shutdown` closes new admission and scheduling while preserving exact receipt replay, stop
 requests and settlement. The host separately chooses whether accepted workers drain or remain for

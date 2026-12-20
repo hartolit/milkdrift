@@ -19,6 +19,7 @@ use milkdrift_persistence::PersistenceError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 
 pub(super) use historical::derive_historical;
 use obligations::Settled;
@@ -145,6 +146,7 @@ impl WorkIndex {
             || digest != index_digest(&index, &snapshot.workflow, decision)?
             || index.task_count()? != snapshot.activity.task_count
             || index.pending.is_empty() && snapshot.activity.assess
+            || snapshot.activity.cancel && index.requested_stops(None).next().is_none()
         {
             return Err(inconsistent());
         }
@@ -155,6 +157,27 @@ impl WorkIndex {
         self.live
             .iter()
             .filter_map(|(id, work)| matches!(work.stage, Stage::Frozen { .. }).then_some(id))
+    }
+
+    // Acknowledged stops can remain open. The task row owns that evidence.
+    pub(super) fn requested_stops(
+        &self,
+        from: Option<&TaskId>,
+    ) -> impl Iterator<Item = (&TaskId, &InvocationId)> {
+        let bounds = (
+            from.map_or(Bound::Unbounded, Bound::Included),
+            Bound::Unbounded,
+        );
+        self.live
+            .range::<TaskId, _>(bounds)
+            .filter_map(|(id, work)| match &work.stage {
+                Stage::Frozen {
+                    invocation,
+                    stop_requested: true,
+                    ..
+                } => Some((id, invocation)),
+                _ => None,
+            })
     }
 
     fn rebind_inputs(&mut self, inputs: &BTreeMap<String, TaskInputValue>) {

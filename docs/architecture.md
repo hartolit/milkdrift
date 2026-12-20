@@ -23,7 +23,8 @@ A **start** freezes the accepted definition, selected input bytes, capability ge
 authority. An **entry intent** records that an external invocation is about to cross its final
 entry boundary. A **result** is the retained terminal evidence and its immutable output artifacts.
 An acknowledged stop request is a separate fact from evidence that the invocation stopped.
-The cancellation worker uses a rotating task cursor to find outstanding requests. A
+The cancellation worker follows the index of open attempts with requested stops.
+It continues from the first unread identity when it reaches its read limit. A
 queued request identifies one task, attempt and invocation. Runtime checks those
 coordinates again before asking the owning adapter to cancel.
 

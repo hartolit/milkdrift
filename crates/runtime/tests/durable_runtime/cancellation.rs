@@ -59,6 +59,30 @@ fn one_slot_polls_reach_later_stops_while_the_first_request_is_pending() -> Test
 }
 
 #[test]
+fn an_acknowledged_open_stop_does_not_consume_a_delivery_slot() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::open(root.path(), Arc::new(ManualClock::new(1_000)), 1_000)?;
+    let workflow = fixture.create(2)?;
+    let [first, second] = two_starts(&fixture)?;
+    fixture.start(first)?.lose_outcome()?;
+    stop_all(&fixture, &workflow)?;
+    let acknowledged = next_stop(&fixture)?;
+    fixture.runtime.execute_cancellation(&acknowledged)?;
+
+    // The first pass resumes at the second task. After wrapping, the same
+    // one-slot poll must skip the acknowledged request and reach it again.
+    for _ in 0..2 {
+        let pending = next_stop(&fixture)?;
+        assert_eq!(
+            pending.request().invocation(),
+            second.request().invocation()
+        );
+    }
+    assert_eq!(fixture.executor.cancellations.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[test]
 fn polling_survives_progress_and_rechecks_terminal_and_acknowledged_stops() -> TestResult {
     let root = tempfile::tempdir()?;
     let fixture = Fixture::open(root.path(), Arc::new(ManualClock::new(1_000)), 1_000)?;

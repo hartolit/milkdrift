@@ -35,7 +35,7 @@ pub(super) fn fixture(
     ))
 }
 
-type PageWriter = Box<dyn Fn(&WorkflowId, u64) -> TestResult + Send + Sync>;
+type ReadHook = Box<dyn Fn(&WorkflowId, u64) -> TestResult + Send + Sync>;
 
 pub(super) struct ReadFaults {
     store: Arc<RedbStore>,
@@ -48,7 +48,8 @@ pub(super) struct ReadFaults {
     artifact_budget: Mutex<Option<WorkspaceBudget>>,
     reads: Mutex<BTreeMap<TaskId, usize>>,
     input_reads: AtomicUsize,
-    after_page: Option<PageWriter>,
+    after_page: Option<ReadHook>,
+    after_task: Option<ReadHook>,
 }
 
 impl ReadFaults {
@@ -65,11 +66,16 @@ impl ReadFaults {
             reads: Mutex::default(),
             input_reads: AtomicUsize::default(),
             after_page: None,
+            after_task: None,
         }
     }
 
-    pub(super) fn write_after_page(&mut self, write: PageWriter) {
+    pub(super) fn write_after_page(&mut self, write: ReadHook) {
         self.after_page = Some(write);
+    }
+
+    pub(super) fn write_after_task(&mut self, write: ReadHook) {
+        self.after_task = Some(write);
     }
 
     pub(super) fn replace_on_read(&self, id: &WorkflowId, task: &TaskRecord) -> TestResult {
@@ -313,6 +319,10 @@ impl WorkflowStore for ReadFaults {
         let mut row = self.store.workflow_task(workflow, generation, task)?;
         if let Some(value) = &mut row {
             self.inject(workflow, task, value)?;
+            if let Some(write) = &self.after_task {
+                write(workflow, generation)
+                    .map_err(|error| PersistenceError::Corruption(error.to_string()))?;
+            }
         }
         Ok(row)
     }

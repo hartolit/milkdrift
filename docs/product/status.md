@@ -11,7 +11,7 @@ captured text files, revise queued definitions and adopt corrections for future 
 dependencies and named inputs determine readiness. Starts freeze instructions, selected inputs,
 capability generation and authority; later edits preserve those facts. Failed work remains failed,
 and a stop request remains distinct from proof that execution stopped.
-Stop discovery continues across bounded task pages. A pending stop at the front
+Stop discovery checks open starts with indexed requests. A pending stop at the front
 of a workflow no longer prevents a one-slot poll from reaching later requests.
 
 Each accepted supplied input now has its own stored value. If an edit replaces the same
