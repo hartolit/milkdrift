@@ -1,6 +1,6 @@
 # 03 · Continuation and spending
 
-**In progress through `2dd05caa` on Windows.** The
+**In progress through `cbc1b648` on Windows.** The
 [renewal checks](../../verification-evidence.md#independent-workflow-renewal)
 cover a separate reviewer, exact replay, retained spending and a pause
 across restart. Physical 34 adds the initial account at offline conversion.
@@ -23,7 +23,9 @@ share a turn across clocks, context, inputs and direct producers.
 The [active exercise](../../verification-evidence.md#active-work-during-growth)
 verified overlapping starts, an adopted correction, a pinned consumer
 and cumulative spending through 8,192 admissions. It did not expire data.
-[03](03-continuation.md) still needs host-wide active and backlog
-limits, rolling collection, capacity management, client visibility and the
+Physical 37 [charges shared active work](../../verification-evidence.md#shared-limits-on-active-work)
+including executor cleanup across restart.
+[03](03-continuation.md) still needs rolling collection, capacity
+management, client visibility, a review of remaining backlog bounds and the
 remaining production growth and interruption cases.
 Finish those checks before 04. [10](10-acceptance.md) owns the full gate.

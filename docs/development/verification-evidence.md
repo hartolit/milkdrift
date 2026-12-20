@@ -1047,6 +1047,31 @@ These small samples describe this run only. The observations precede
 rolling collection and do not measure internal idle wakeups or bytes
 read and rewritten by each transition.
 
+### Shared limits on active work
+
+On December 21, Windows checks of physical 37 charged two workflows
+against the same row, edge, check, reservation and byte limits. Each
+one-unit shortage refused the competing creation without a receipt.
+An unchanged request succeeded after release. Lowering the limits across
+restart preserved exact replay, rejected changed reuse and allowed
+settlement. The executor's reservation remained charged until its
+specific acknowledgement. A repeated acknowledgement charged nothing.
+A separately replaced aggregate failed the integrity check.
+
+The ten focused packages passed 621 tests and their doctests. The daemon
+passed 109 tests including configuration, storage administration and
+ordinary two-daemon cases. The manual peer longevity case was excluded.
+Workspace checking, formatting, focused Clippy and rustdoc, 30 repository
+contracts and patch checks passed. The review of default and all-feature
+APIs covered the required load at upgrade, conversion callbacks, host
+configuration and the storage limit accessors.
+
+Offline checks of 13 stopped stores from physical 28 through 36 counted
+281 workflows and 1,756 receipts. Both 8,192-admission exercises were
+included. Each source database retained its SHA-256 digest and last
+write time. These checks used scratch destinations. They did not activate
+an existing installation or establish rolling collection.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.
