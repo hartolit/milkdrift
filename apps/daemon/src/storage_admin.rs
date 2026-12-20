@@ -28,7 +28,7 @@ pub(super) struct Arguments {
 
 #[derive(Subcommand)]
 enum Operation {
-    /// Check task and receipt evidence on a temporary copy of a physical 19, 20, 25, 26 or 27 store.
+    /// Check task and receipt evidence on a temporary copy of a physical 19, 20, 25, 26, 27 or 28 store.
     CheckLegacyTasks,
     /// Prepare or resume a private converted generation without enabling execution.
     PrepareTaskConversion {

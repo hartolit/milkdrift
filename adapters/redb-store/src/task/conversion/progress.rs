@@ -208,6 +208,9 @@ impl Checkpoint<Accounting> {
                 return Err(invalid());
             }
         }
+        if phase == Phase::Index {
+            crate::task::settlements::check_backfill(read, &snapshot)?;
+        }
         if let Some(expected) = &self.rows {
             let tasks = stored_task_digest(read, &snapshot)?;
             let inputs = read_inputs(read, &snapshot)?;

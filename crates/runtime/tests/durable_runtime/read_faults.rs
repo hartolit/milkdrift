@@ -6,7 +6,7 @@ use milkdrift_blueprint::{TaskId, TaskInputValue, WorkflowId};
 use milkdrift_persistence::{
     PersistenceError, StoredTaskPage, WorkflowCommandReceipt, WorkflowCommit,
     WorkflowCommitOutcome, WorkflowHeader, WorkflowHeaders, WorkflowPage, WorkflowReader,
-    WorkflowSnapshot, WorkflowStorageUsage, WorkflowStore,
+    WorkflowSettlement, WorkflowSnapshot, WorkflowStorageUsage, WorkflowStore,
 };
 use milkdrift_redb_store::RedbStore;
 use milkdrift_runtime::ManualClock;
@@ -38,6 +38,7 @@ type PageWriter = Box<dyn Fn(&WorkflowId, u64) -> TestResult + Send + Sync>;
 pub(super) struct ReadFaults {
     store: Arc<RedbStore>,
     fault: Mutex<Option<(WorkflowId, TaskId, Value)>>,
+    settlement_page: Mutex<Option<Vec<WorkflowSettlement>>>,
     reads: Mutex<BTreeMap<TaskId, usize>>,
     input_reads: AtomicUsize,
     after_page: Option<PageWriter>,
@@ -48,6 +49,7 @@ impl ReadFaults {
         Self {
             store,
             fault: Mutex::default(),
+            settlement_page: Mutex::default(),
             reads: Mutex::default(),
             input_reads: AtomicUsize::default(),
             after_page: None,
@@ -66,6 +68,14 @@ impl ReadFaults {
 
     pub(super) fn clear(&self) -> TestResult {
         *self.fault.lock().map_err(|_| "read fault poisoned")? = None;
+        Ok(())
+    }
+
+    pub(super) fn next_settlements(&self, rows: Vec<WorkflowSettlement>) -> TestResult {
+        *self
+            .settlement_page
+            .lock()
+            .map_err(|_| "settlement fault poisoned")? = Some(rows);
         Ok(())
     }
 
@@ -153,6 +163,30 @@ impl WorkflowReader for ReadFaults {
 }
 
 impl WorkflowStore for ReadFaults {
+    fn workflow_settlements(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        after: Option<&TaskId>,
+        limit: u16,
+    ) -> Result<Vec<WorkflowSettlement>, PersistenceError> {
+        let rows = self
+            .store
+            .workflow_settlements(workflow, generation, after, limit)?;
+        let mut replacement = self
+            .settlement_page
+            .lock()
+            .map_err(|_| PersistenceError::Corruption("settlement fault poisoned".into()))?;
+        Ok(replacement.take().unwrap_or(rows))
+    }
+
+    fn acknowledge_workflow_settlement(
+        &self,
+        settlement: &WorkflowSettlement,
+    ) -> Result<(), PersistenceError> {
+        self.store.acknowledge_workflow_settlement(settlement)
+    }
+
     fn workflow_task(
         &self,
         workflow: &WorkflowId,

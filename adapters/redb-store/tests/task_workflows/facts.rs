@@ -127,6 +127,16 @@ fn check_reads(store: &RedbStore, generation: u64) -> TestResult {
     let snapshot = store.workflow(&id)?.ok_or("missing work index")?;
     assert_eq!(snapshot.generation, generation);
     assert_eq!(snapshot.work_index, Some(work_index(generation)));
+    let pending = store.workflow_settlements(&id, generation, None, 2)?;
+    if generation < 9 {
+        assert!(pending.is_empty());
+    } else {
+        assert_eq!(pending.len(), 1);
+        let release = pending.first().ok_or("lost terminal release")?;
+        assert_eq!(release.task, task_id);
+        assert_eq!(release.attempt.as_str(), "try-1");
+        assert_eq!(release.invocation.as_str(), "compare-1");
+    }
     assert_eq!(
         store.workflow_task(&id, generation, &task_id)?,
         Some(task(generation))
@@ -255,6 +265,7 @@ fn live_changes_preserve_each_accepted_fact_and_charge_its_bytes_once() -> TestR
         for table in [
             "milkdrift.v1.tasks.workflows",
             "milkdrift.v2.tasks.headers",
+            "milkdrift.v2.tasks.settlements",
             "milkdrift.v2.tasks.proofs",
         ] {
             for row in read

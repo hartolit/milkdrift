@@ -236,7 +236,7 @@ fn preparation_unknown_ownership_never_fabricates_non_entry_or_releases_claims()
             assert_eq!(executor.inner.entry_count(), 1);
             runtime.recover()?;
             assert!(runtime.tick(1)?.is_empty());
-            assert_eq!(executor.settlements.load(Ordering::SeqCst), 2);
+            assert_eq!(executor.settlements.load(Ordering::SeqCst), 1);
             continue;
         }
         if matches!(behavior, PreparationBehavior::ObservationCapacity) {
@@ -260,7 +260,7 @@ fn preparation_unknown_ownership_never_fabricates_non_entry_or_releases_claims()
         assert!(runtime.tick(1)?.is_empty());
         assert_eq!(
             executor.settlements.load(Ordering::SeqCst),
-            expected_settles * 2
+            expected_settles
         );
     }
     Ok(())

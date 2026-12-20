@@ -1,3 +1,4 @@
+mod releases;
 mod resume;
 use super::super::{
     convert_with_inputs,
@@ -76,7 +77,7 @@ fn create(root: &Path, with_facts: bool) -> TestResult<WorkflowSnapshot> {
         store.commit_workflow(WorkflowCommit {
             expected_generation: (generation == 2).then_some(1),
             snapshot: WorkflowSnapshot {
-                work_index: Some(json!({"fixture":true})),
+                work_index: Some(json!({"open":["draft"]})),
                 workflow: workflow.clone(),
                 generation,
                 title: "Input history".into(),
@@ -128,6 +129,13 @@ fn seed(root: &Path) -> TestResult {
     let db = Database::open(root.join(DATABASE_FILENAME))?;
     let write = db.begin_write()?;
     assert!(write.delete_table(TASK_FACTS)?);
+    let release_bytes = write
+        .open_table(crate::schema::TASK_SETTLEMENTS)?
+        .get(saved.workflow.as_str())?
+        .ok_or("missing release index")?
+        .value()
+        .len();
+    assert!(write.delete_table(crate::schema::TASK_SETTLEMENTS)?);
     for key in [SCHEMA_VERSION_KEY, INTERNAL_DOCUMENT_FORMAT_VERSION_KEY] {
         write.open_table(METADATA)?.insert(key, 26)?;
     }
@@ -155,7 +163,7 @@ fn seed(root: &Path) -> TestResult {
     )?;
     totals.history_bytes = replace(
         totals.history_bytes,
-        old_len as u64,
+        add(old_len as u64, release_bytes as u64)?,
         add(bytes.len() as u64, snapshot.task_bytes)?,
     )?;
     totals.history_bytes = headers::replace(&write, Some(&saved), &snapshot, totals.history_bytes)?;
@@ -213,7 +221,12 @@ fn preserved_history(
     after: &redb::ReadTransaction,
     with_facts: bool,
 ) -> TestResult<u64> {
-    let mut history = 0;
+    let mut history = after
+        .open_table(crate::schema::TASK_SETTLEMENTS)?
+        .get("waiting")?
+        .ok_or("lost release index")?
+        .value()
+        .len() as u64;
     for (table, count) in [
         (TASK_INPUTS, 3),
         (TASK_HEADERS, 1),
@@ -260,7 +273,7 @@ fn physical_27_indexes_only_the_workflow_and_preserves_every_original_fact() -> 
         RedbStore::open(root.path()),
         Err(PersistenceError::UnsupportedVersion {
             found: 27,
-            supported: 28,
+            supported: 29,
             ..
         })
     ));
@@ -286,7 +299,10 @@ fn physical_27_indexes_only_the_workflow_and_preserves_every_original_fact() -> 
         drop(exclusive);
         let db = Database::open(copy.join(DATABASE_FILENAME))?;
         let before = db.begin_read()?;
-        let staged = with_facts(db.begin_read()?)?;
+        let staged = with_facts(
+            db.begin_read()?,
+            crate::store::schema::ConversionSource::WithFacts,
+        )?;
         assert_eq!(
             conversion::finish(&db, &config, staged, index, |_| Ok(()))?,
             (1, 2)
@@ -299,7 +315,7 @@ fn physical_27_indexes_only_the_workflow_and_preserves_every_original_fact() -> 
                     .get(key)?
                     .ok_or("missing marker")?
                     .value(),
-                28
+                29
             );
         }
         let encoded = json::encode(&expected, "task workflow")?;
@@ -379,6 +395,7 @@ fn a_false_historical_marker_or_a_missing_index_cannot_adopt_a_workflow() -> Tes
         write.commit()?;
         Ok(())
     };
+    previous_format(&Database::open(&path)?, 28)?;
     set_version(27)?;
     let before = std::fs::read(&path)?;
     assert!(matches!(inspect(&config, scratch.path(), |_, _| Ok(())),
@@ -386,7 +403,20 @@ fn a_false_historical_marker_or_a_missing_index_cannot_adopt_a_workflow() -> Tes
         if message.contains("work index")));
     assert_eq!(std::fs::read(&path)?, before);
 
+    set_version(28)?;
+    assert!(matches!(LegacyCopy::inspect_tasks(
+        &config, scratch.path(),
+        |_| Err(error::corruption("unexpected inline reader")),
+        |_, _| Err(error::corruption("unexpected input cutover")),
+        |_, _| Ok(Some(json!({"open":[]}))),
+        |_, _| Ok(()),
+    ), Err(PersistenceError::Storage { class: StorageFailureClass::Corruption, message })
+        if message.contains("work index")));
+    let unindexed = tempfile::tempdir()?;
+    create(unindexed.path(), true)?;
+    let path = unindexed.path().join(DATABASE_FILENAME);
     previous_format(&Database::open(&path)?, 27)?;
+    let config = RedbStoreConfig::new(unindexed.path());
     let before = std::fs::read(&path)?;
     for invalid in [None, Some(Value::Null)] {
         assert!(matches!(LegacyCopy::inspect_tasks(
@@ -398,8 +428,22 @@ fn a_false_historical_marker_or_a_missing_index_cannot_adopt_a_workflow() -> Tes
         ), Err(PersistenceError::InvalidDocument(message)) if message.contains("work index")));
     }
     assert_eq!(std::fs::read(&path)?, before);
-    set_version(28)?;
-    let store = RedbStore::open(root.path())?;
+    let current = tempfile::tempdir()?;
+    create(current.path(), true)?;
+    {
+        let db = Database::open(current.path().join(DATABASE_FILENAME))?;
+        let write = db.begin_write()?;
+        let mut workflows = write.open_table(TASK_WORKFLOWS)?;
+        let mut saved: WorkflowSnapshot = json::decode(
+            workflows.get("waiting")?.ok_or("missing workflow")?.value(),
+            "task workflow",
+        )?;
+        saved.work_index = None;
+        workflows.insert("waiting", json::encode(&saved, "task workflow")?.as_slice())?;
+        drop(workflows);
+        write.commit()?;
+    }
+    let store = RedbStore::open(current.path())?;
     assert!(store.workflow(&WorkflowId::new("waiting")?).is_err());
     assert!(store.workflows(None, 1).is_err());
     let scan = milkdrift_persistence::StorageAdmin::scan_integrity(

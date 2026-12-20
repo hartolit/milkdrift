@@ -6,6 +6,7 @@
 
 use super::conversion::progress::{Phase, Progress};
 use super::{Accounting, add, capacity, conversion, headers, import_inputs, replace, rows};
+use crate::store::schema::ConversionSource;
 use crate::{
     RedbStoreConfig, error,
     fault::FaultPoint,
@@ -54,8 +55,9 @@ pub(crate) fn convert_with_inputs(
 
 pub(crate) fn with_facts(
     source: ReadTransaction,
+    format: ConversionSource,
 ) -> Result<conversion::Projected, PersistenceError> {
-    let totals = check_accounts(&source, true, false)?;
+    let totals = check_accounts(&source, Some(format))?;
     let records = source.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
     for row in records.iter().map_err(error::redb)? {
         let (key, value) = row.map_err(error::redb)?;
@@ -79,7 +81,11 @@ fn convert_rows(
     config: &RedbStoreConfig,
     mut layout: Layout<'_>,
 ) -> Result<conversion::Projected, PersistenceError> {
-    let mut totals = check_accounts(&source, matches!(layout, Layout::InputHistory), false)?;
+    let format = match layout {
+        Layout::InputHistory => ConversionSource::WithInputs,
+        Layout::EmbeddedInputs(_) => ConversionSource::AddressedTasks,
+    };
+    let mut totals = check_accounts(&source, Some(format))?;
     let records = source.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
     let mut progress = Progress::load(db, Phase::Projection)?;
     for row in records.iter().map_err(error::redb)? {
@@ -263,7 +269,7 @@ pub(crate) fn check_current(
     config: &RedbStoreConfig,
 ) -> Result<(), PersistenceError> {
     let read = db.begin_read().map_err(error::redb)?;
-    let totals = check_accounts(&read, true, true)?;
+    let totals = check_accounts(&read, None)?;
     let write = db.begin_write().map_err(error::redb)?;
     super::require_capacity(&write, &totals, config.workflow_limits)?;
     write.abort().map_err(error::redb)
@@ -271,8 +277,7 @@ pub(crate) fn check_current(
 
 fn check_accounts(
     read: &ReadTransaction,
-    has_inputs: bool,
-    current: bool,
+    source: Option<ConversionSource>,
 ) -> Result<Accounting, PersistenceError> {
     let accounts = read.open_table(TASK_ACCOUNTING).map_err(error::redb)?;
     let global = accounts
@@ -281,6 +286,8 @@ fn check_accounts(
         .ok_or_else(|| error::corruption("missing task accounting"))?;
     let totals: Accounting = json::decode(global.value(), "task accounting")?;
     let workflows = read.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
+    let has_inputs = source != Some(ConversionSource::AddressedTasks);
+    let indexed = source.is_none() || source == Some(ConversionSource::WithWorkIndex);
     let (input_count, mut history) = if has_inputs {
         with_inputs::inventory(read)?
     } else {
@@ -300,14 +307,17 @@ fn check_accounts(
         if saved.workflow.as_str() != key.value()
             || saved.generation == 0
             || !has_inputs && !saved.input_heads.is_empty()
-            || !current && saved.work_index.is_some()
+            || !indexed && saved.work_index.is_some()
         {
             return Err(error::corruption(
                 "unexpected addressed workflow identity, input history or work index",
             ));
         }
-        if current {
+        if indexed {
             super::require_work_index(&saved)?;
+        }
+        if source.is_none() {
+            history = add(history, super::settlements::check(read, &saved)?)?;
         }
         outputs = add(outputs, capacity::remaining_output_in(&usage, &saved)?)?;
         history = add(history, add(value.value().len() as u64, saved.task_bytes)?)?;

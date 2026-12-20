@@ -213,6 +213,15 @@ pub(crate) fn finish(
     // Empty stores also need the destination tables.
     drop(write.open_table(TASK_ROWS).map_err(error::redb)?);
     drop(write.open_table(schema::TASK_FACTS).map_err(error::redb)?);
+    if write
+        .open_table(schema::TASK_SETTLEMENTS)
+        .map_err(error::redb)?
+        .len()
+        .map_err(error::redb)?
+        != workflows
+    {
+        return Err(error::corruption("converted settlement inventory differs"));
+    }
     drop(write.open_table(TASK_PROOFS).map_err(error::redb)?);
     if write
         .open_table(TASK_INPUTS)
@@ -320,7 +329,7 @@ fn index_workflows(
             .get(key.value())
             .map_err(error::redb)?
             .ok_or_else(|| error::corruption("workflow not present in the source generation"))?;
-        if version == 27 && original.value() != accepted.value() {
+        if matches!(version, 27 | 28) && original.value() != accepted.value() {
             return Err(error::corruption(
                 "untouched workflow changed before indexing",
             ));
@@ -334,12 +343,6 @@ fn index_workflows(
                 "projected work index differs from staged rows",
             ));
         }
-        if projected == snapshot.work_index {
-            let write = db.begin_write().map_err(error::redb)?;
-            progress.record(&write, key.value(), original.value(), totals, 0, None)?;
-            write.commit().map_err(error::redb)?;
-            continue;
-        }
         rows::require_size(&snapshot)?;
         let bytes = json::encode(&snapshot, "task workflow")?;
         totals.history_bytes = replace(
@@ -348,6 +351,12 @@ fn index_workflows(
             bytes.len() as u64,
         )?;
         let write = db.begin_write().map_err(error::redb)?;
+        // Earlier owners recorded settlement, but never acknowledged the
+        // executor release. Retry it even if no native claim is visible.
+        totals.history_bytes = add(
+            totals.history_bytes,
+            super::settlements::backfill(&write, &reader.0, &snapshot)?,
+        )?;
         super::require_capacity(&write, totals, config.workflow_limits)?;
         write
             .open_table(TASK_WORKFLOWS)
@@ -467,6 +476,7 @@ fn digest_tables(
         TASK_PROOFS,
         TASK_INPUTS,
         schema::TASK_FACTS,
+        schema::TASK_SETTLEMENTS,
     ] {
         hash.update(b"table");
         schema::frame(&mut hash, table.name().as_bytes());

@@ -235,13 +235,24 @@ fn read_page(
     Ok(StoredTaskPage { items, next })
 }
 
+pub(super) fn commit(
+    write: &redb::WriteTransaction,
+    old: Option<&WorkflowSnapshot>,
+    snapshot: &mut WorkflowSnapshot,
+    changes: BTreeMap<TaskId, serde_json::Value>,
+    pending: &mut super::settlements::Pending,
+) -> Result<(), PersistenceError> {
+    write_rows(write, old, snapshot, changes, WriteKind::Online(pending))
+}
+
+// Historical imports build their cleanup index after every row is projected.
 pub(super) fn apply(
     write: &redb::WriteTransaction,
     old: Option<&WorkflowSnapshot>,
     snapshot: &mut WorkflowSnapshot,
     changes: BTreeMap<TaskId, serde_json::Value>,
 ) -> Result<(), PersistenceError> {
-    write_rows(write, old, snapshot, changes, WriteKind::Online)
+    write_rows(write, old, snapshot, changes, WriteKind::Import)
 }
 
 pub(super) fn convert(
@@ -265,8 +276,9 @@ pub(super) fn seed_legacy(
     write_rows(write, None, snapshot, changes, WriteKind::LegacyFixture)
 }
 
-enum WriteKind {
-    Online,
+enum WriteKind<'a> {
+    Online(&'a mut super::settlements::Pending),
+    Import,
     Convert,
     #[cfg(test)]
     LegacyFixture,
@@ -277,11 +289,11 @@ fn write_rows(
     old: Option<&WorkflowSnapshot>,
     snapshot: &mut WorkflowSnapshot,
     changes: BTreeMap<TaskId, serde_json::Value>,
-    kind: WriteKind,
+    mut kind: WriteKind<'_>,
 ) -> Result<(), PersistenceError> {
     let mut table = write.open_table(TASK_ROWS).map_err(error::redb)?;
     let mut history = match kind {
-        WriteKind::Online | WriteKind::Convert => {
+        WriteKind::Online(_) | WriteKind::Import | WriteKind::Convert => {
             Some(write.open_table(TASK_FACTS).map_err(error::redb)?)
         }
         #[cfg(test)]
@@ -314,6 +326,13 @@ fn write_rows(
                 )
             })
             .transpose()?;
+        if let WriteKind::Online(pending) = &mut kind {
+            pending.observe(
+                &next.task,
+                previous.as_ref().map(|saved| &saved.document),
+                &next.document,
+            )?;
+        }
         if matches!(kind, WriteKind::Convert) {
             let saved = previous
                 .as_ref()

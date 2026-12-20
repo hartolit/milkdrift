@@ -157,8 +157,7 @@ impl TaskRuntime {
                 // release after that preparation returns, using the retained terminal proof.
                 drop(_guard);
                 drop(prepared);
-                self.executor.settle(&dispatch)?;
-                return Ok(());
+                return self.settle_dispatch(&dispatch);
             }
             if workflow.held() {
                 drop(_guard);
@@ -272,8 +271,7 @@ impl TaskRuntime {
             return Err(invalid("entered task no longer matches the worker"));
         }
         if start.state.is_settled() {
-            self.executor.settle(&final_dispatch)?;
-            return Ok(());
+            return self.settle_dispatch(&final_dispatch);
         }
         if start.state == TaskState::Uncertain {
             return Ok(());
@@ -285,7 +283,7 @@ impl TaskRuntime {
         self.mark_uncertain(&workflow_id, &task_id, &reason)
     }
 
-    fn claim_execution(
+    pub(super) fn claim_execution(
         &self,
         invocation: &milkdrift_capability::InvocationId,
     ) -> Result<ExecutionClaim<'_>, RuntimeError> {
@@ -343,8 +341,7 @@ impl TaskRuntime {
         }
         if task.state.is_settled() {
             drop(guard);
-            self.executor.settle(dispatch)?;
-            return Ok(());
+            return self.settle_dispatch(dispatch);
         }
         if task.state != TaskState::Running {
             return Err(invalid("deferral does not own the exact unentered task"));
@@ -419,7 +416,7 @@ impl TaskRuntime {
             let dispatch = task.frozen.as_ref().map(|start| start.dispatch.clone());
             drop(_guard);
             if let Some(dispatch) = dispatch {
-                self.executor.settle(&dispatch)?;
+                self.settle_dispatch(&dispatch)?;
             }
             return Ok(());
         }
@@ -444,7 +441,7 @@ impl TaskRuntime {
         self.save(&workflow, Some(expected), None)?;
         drop(_guard);
         if let Some(dispatch) = dispatch {
-            self.executor.settle(&dispatch)?;
+            self.settle_dispatch(&dispatch)?;
         }
         Ok(())
     }
@@ -487,66 +484,6 @@ impl TaskRuntime {
         super::duration::request_limit_stop(&mut workflow);
         let expected = self.advance(&mut workflow)?;
         self.save(&workflow, Some(expected), None)?;
-        Ok(())
-    }
-
-    /// Missing workers after restart never establish absence of an entered external effect.
-    /// Proven-unentered frozen starts return to the ordinary queue with their identity intact.
-    /// Call before starting workers; live failures retain their own bounded reconciliation owner.
-    ///
-    /// # Errors
-    /// Returns storage, integrity or cleanup failures. Unresolved starts are never redispatched.
-    pub fn recover(&self) -> Result<(), RuntimeError> {
-        let mut cursor = None;
-        loop {
-            let page = self.store.workflow_headers(cursor.as_deref(), 200)?;
-            for snapshot in page.items {
-                let workflow = {
-                    let _guard = self
-                        .gate
-                        .lock()
-                        .map_err(|_| invalid("task recovery lock unavailable"))?;
-                    let mut workflow = self.require_workflow(&snapshot.workflow)?;
-                    self.observe_duration(&mut workflow, self.clock.now()?)?;
-                    workflow
-                };
-                for (id, task) in &workflow.tasks {
-                    workflow.check_worker(task)?;
-                    if task.state.is_settled() {
-                        if let Some(frozen) = &task.frozen {
-                            self.executor.settle(&frozen.dispatch)?;
-                        }
-                        continue;
-                    }
-                    if task.state != TaskState::Running {
-                        continue;
-                    }
-                    let frozen = task
-                        .frozen
-                        .as_ref()
-                        .ok_or_else(|| invalid("running task lost its frozen start"))?;
-                    if frozen.entered || frozen.execution_duration.is_some() {
-                        self.mark_uncertain(&workflow.id, id, "daemon restarted after durable external entry; no terminal evidence is available")?;
-                    } else {
-                        let mut execution =
-                            self.claim_execution(frozen.dispatch.request().invocation())?;
-                        let mut non_entry_proven = true;
-                        self.defer_before_entry(
-                            &workflow.id,
-                            id,
-                            &frozen.dispatch,
-                            "Accepted start is awaiting redispatch after restart",
-                            &mut execution,
-                            &mut non_entry_proven,
-                        )?;
-                    }
-                }
-            }
-            cursor = page.next;
-            if cursor.is_none() {
-                break;
-            }
-        }
         Ok(())
     }
 }

@@ -233,6 +233,13 @@ It resolves the actual inputs before freezing a new start. A planner also
 receives the first 32 tasks in identity order for its authoring context.
 The runtime compares the index against the tasks on a complete read.
 
+Settlement and executor cleanup can fail independently. Storage records a pending
+release for the exact task, attempt and invocation in the terminal transaction.
+Only successful cleanup permits an acknowledgment. That removes the outstanding
+charge without changing a workflow generation, command receipt or terminal fact.
+Startup pages pending releases and checks each frozen dispatch before retrying.
+An unresolved start stays in the work index. It cannot authorize cleanup.
+
 Discovery returns compact workflow summaries. A search cursor can continue inside a workflow.
 The daemon rechecks scope on each page and pins the task reads to that workflow's observed
 generation. The same result permissions apply to search, preview and combined download.

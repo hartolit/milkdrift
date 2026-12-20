@@ -90,7 +90,8 @@ fn retry_checks_both_snapshots_and_restores_each_account_once() -> TestResult {
     write
         .open_table(TASK_WORKFLOWS)?
         .insert("a", bytes.as_slice())?;
-    totals.history_bytes = 731;
+    let pending = crate::task::settlements::backfill(&write, &db.begin_read()?, &snapshot)?;
+    totals.history_bytes = crate::task::add(731, pending)?;
     index.record(&write, "a", &bytes, &totals, 0, None)?;
     write.commit()?;
     drop(db);
@@ -103,7 +104,10 @@ fn retry_checks_both_snapshots_and_restores_each_account_once() -> TestResult {
     resumed.finish()?;
     let mut resumed = Progress::load(&db, Phase::Index)?;
     assert!(resumed.restore(&db, "a", &mut totals, &mut output)?);
-    assert_eq!((totals.history_bytes, output), (731, 0));
+    assert_eq!(
+        (totals.history_bytes, output),
+        (crate::task::add(731, pending)?, 0)
+    );
     resumed.finish()?;
 
     snapshot.work_index = Some(serde_json::json!({"ready":["two"]}));

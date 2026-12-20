@@ -6,7 +6,7 @@ use milkdrift_blueprint::{MAX_WORKFLOW_INPUT_NAME_BYTES, TaskId, TaskInputValue,
 use milkdrift_capability::{InvocationId, ResolvedCapabilitySnapshot};
 use serde::{Deserialize, Serialize};
 
-use crate::{PersistenceError, TimestampMillis};
+use crate::{AttemptId, PersistenceError, TimestampMillis};
 
 /// Largest runtime document accepted by the task storage boundary.
 pub const MAX_WORKFLOW_DOCUMENT_BYTES: usize = 256 * 1024 * 1024;
@@ -369,9 +369,47 @@ pub trait WorkflowReader: Send + Sync {
     ) -> Result<Option<WorkflowCommandReceipt>, PersistenceError>;
 }
 
+/// A terminal dispatch whose executor may still hold resources. A successful
+/// release acknowledges just this attempt, without advancing the workflow.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowSettlement {
+    /// Workflow that accepted the dispatch.
+    pub workflow: WorkflowId,
+    /// Task with a retained frozen start and terminal evidence.
+    pub task: TaskId,
+    /// Exact worker attempt that may own claims.
+    pub attempt: AttemptId,
+    /// Invocation belonging to that same start.
+    pub invocation: InvocationId,
+}
+
 /// Atomic task state/receipt port. Its implementation preserves exact requests, reserves
 /// settlement capacity, and refuses conflicting reuse before considering the supplied state.
 pub trait WorkflowStore: WorkflowReader {
+    /// List outstanding terminal releases in task order, excluding `after`.
+    /// Request 1 to 200 at a time. An empty page proves the end of the range.
+    ///
+    /// # Errors
+    /// Refuses stale generations, invalid limits and inconsistent evidence.
+    fn workflow_settlements(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        after: Option<&TaskId>,
+        limit: u16,
+    ) -> Result<Vec<WorkflowSettlement>, PersistenceError>;
+
+    /// Confirm an idempotent release after the executor reports success.
+    /// Repeating the same confirmation cannot spend or release anything twice.
+    ///
+    /// # Errors
+    /// Returns storage failures and refuses a different pending dispatch.
+    fn acknowledge_workflow_settlement(
+        &self,
+        settlement: &WorkflowSettlement,
+    ) -> Result<(), PersistenceError>;
+
     /// Read current retained usage without changing state or observing the clock.
     ///
     /// # Errors

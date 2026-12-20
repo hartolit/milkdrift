@@ -4,7 +4,7 @@ use milkdrift_blueprint::{TaskId, TaskInputValue, WorkflowId};
 use milkdrift_persistence::{
     MAX_WORKFLOW_DOCUMENT_BYTES, MAX_WORKFLOW_REQUEST_BYTES, PersistenceError, StoredTaskPage,
     WorkflowCommandReceipt, WorkflowCommit, WorkflowCommitOutcome, WorkflowPage, WorkflowReader,
-    WorkflowSnapshot, WorkflowStore,
+    WorkflowSettlement, WorkflowSnapshot, WorkflowStore,
 };
 use redb::{ReadableTable, ReadableTableMetadata};
 use serde::{Deserialize, Serialize};
@@ -32,6 +32,7 @@ mod inputs;
 pub(crate) mod legacy;
 mod proofs;
 mod rows;
+mod settlements;
 pub(crate) use capacity::validate_output_usage;
 pub(crate) use capacity::{begin_artifact, commit_artifact, release_artifact};
 pub(crate) use inputs::{import_inputs, read_inputs, validate_input_count, validate_input_row};
@@ -140,6 +141,29 @@ impl WorkflowReader for TaskRead {
 }
 
 impl WorkflowStore for RedbStore {
+    fn workflow_settlements(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        after: Option<&TaskId>,
+        limit: u16,
+    ) -> Result<Vec<WorkflowSettlement>, PersistenceError> {
+        settlements::page(
+            &self.database().begin_read().map_err(error::redb)?,
+            workflow,
+            generation,
+            after,
+            limit,
+        )
+    }
+
+    fn acknowledge_workflow_settlement(
+        &self,
+        settlement: &WorkflowSettlement,
+    ) -> Result<(), PersistenceError> {
+        settlements::acknowledge(self, settlement)
+    }
+
     fn workflow_storage_usage(
         &self,
     ) -> Result<milkdrift_persistence::WorkflowStorageUsage, PersistenceError> {
@@ -376,7 +400,14 @@ impl WorkflowStore for RedbStore {
                     .is_some_and(|command| command.reserved_action.is_none())
             }),
         )?;
-        rows::apply(&write, old.as_ref(), &mut commit.snapshot, commit.task_rows)?;
+        let mut pending = settlements::Pending::begin(&write, old.as_ref(), &commit.snapshot)?;
+        rows::commit(
+            &write,
+            old.as_ref(),
+            &mut commit.snapshot,
+            commit.task_rows,
+            &mut pending,
+        )?;
         let bytes = json::encode(&commit.snapshot, "task workflow")?;
         crate::managed::apply_task_resources(&write, old.as_ref(), &commit.snapshot)?;
         let receipt = commit.command.map(|acceptance| WorkflowCommandReceipt {
@@ -430,6 +461,7 @@ impl WorkflowStore for RedbStore {
             &commit.snapshot,
             accounting.history_bytes,
         )?;
+        accounting.history_bytes = pending.save(&write, accounting.history_bytes)?;
         accounting.reserved_bytes = replace(
             accounting.reserved_bytes,
             old.as_ref().map_or(0, |old| old.reserved_bytes),
@@ -632,7 +664,9 @@ pub(crate) fn validate_snapshot_row(
     key: &str,
     bytes: &[u8],
 ) -> Result<(), PersistenceError> {
-    validate_snapshot(read, key, current_snapshot(bytes)?)
+    let snapshot = current_snapshot(bytes)?;
+    settlements::check(read, &snapshot)?;
+    validate_snapshot(read, key, snapshot)
 }
 
 fn validate_snapshot(

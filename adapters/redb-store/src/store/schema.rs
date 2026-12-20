@@ -22,7 +22,24 @@ pub(crate) fn validate_format(database: &Database) -> Result<(), PersistenceErro
     )?;
     crate::schema::validate_tables(&read)?;
     crate::task::validate_input_count(&read)?;
-    check_headers(&read)
+    check_headers(&read)?;
+    let count = read
+        .open_table(crate::schema::TASK_SETTLEMENTS)
+        .map_err(error::redb)?
+        .len()
+        .map_err(error::redb)?;
+    if count
+        != read
+            .open_table(crate::schema::TASK_WORKFLOWS)
+            .map_err(error::redb)?
+            .len()
+            .map_err(error::redb)?
+    {
+        return Err(error::corruption(
+            "workflow settlement count differs from records",
+        ));
+    }
+    Ok(())
 }
 
 fn require_format(
@@ -77,6 +94,7 @@ pub(crate) enum ConversionSource {
     AddressedTasks,
     WithInputs,
     WithFacts,
+    WithWorkIndex,
 }
 
 /// Only a private offline copy enters this reader. Physical 19 first gains the
@@ -112,16 +130,20 @@ pub(crate) fn prepare_conversion(
             check_headers(&read)?;
             ConversionSource::WithInputs
         }
-        27 => {
-            require_format(&read, 27, 27)?;
-            crate::schema::validate_tables(&read)?;
+        27 | 28 => {
+            require_format(&read, physical, physical)?;
+            crate::schema::validate_fact_tables(&read)?;
             crate::task::validate_input_count(&read)?;
             check_headers(&read)?;
-            ConversionSource::WithFacts
+            if physical == 27 {
+                ConversionSource::WithFacts
+            } else {
+                ConversionSource::WithWorkIndex
+            }
         }
         _ => {
             return Err(PersistenceError::InvalidDocument(
-                "offline conversion requires physical 19, 20, 25, 26 or 27".into(),
+                "offline conversion requires physical 19, 20, 25, 26, 27 or 28".into(),
             ));
         }
     };

@@ -69,6 +69,14 @@ checks historical rows in disposable stores only.
 to one supplied slot in the blueprint's escaped input budget. Runtime compares
 these counts per name before reusing a previously accepted size check.
 
+The store must keep the `WorkflowSettlement` for each newly settled frozen
+dispatch until cleanup succeeds. Page outstanding releases through
+`workflow_settlements` at one generation, starting after the last task returned.
+Use `acknowledge_workflow_settlement` only after releasing that exact attempt
+and invocation. Repeating an acknowledgment preserves the stored receipt,
+workflow generation and charge. Both methods belong to the runtime's storage
+port. They grant no public client the ability to release a host claim.
+
 `WorkflowReader` exposes the three reads needed to verify a saved generation. Implement
 task pages, current inputs and receipt lookup on this trait when implementing `WorkflowStore`.
 Passing the reader to `WorkflowRecord::from_snapshot` or `WorkflowRecord::verify_import`
@@ -110,7 +118,7 @@ starts a worker or grants a workflow permission.
 `WorkflowRecord::project_legacy` for inline tasks and `WorkflowRecord::project_addressed`
 for physical 25. Both receive the complete inventory of one workflow
 so they can identify planners whose replies require individual review, even before a
-reply exists. Physical 26 and 27 keep their previously recorded bindings and review
+reply exists. Physical 26, 27 and 28 keep their previously recorded bindings and review
 flags without calling either historical projector. Supply
 `WorkflowRecord::project_work_index` and then `WorkflowRecord::verify_import`
 for every source format.

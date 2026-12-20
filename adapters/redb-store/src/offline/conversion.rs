@@ -77,9 +77,10 @@ impl LegacyCopy {
     /// the records outside the task projection and every copied file outside redb
     /// against their staged contents, including unfinished execution work.
     /// Return the original database fingerprint and verified workflow and receipt counts.
-    /// Old inline and addressed planners require individual review. Physical 26
-    /// and 27 already have those holds and a binding history. Keep both exactly
-    /// as saved, including physical 27's individual execution records.
+    /// Old inline and addressed planners require individual review. From physical
+    /// 26 onward preserve those holds and the binding history. Keep the individual
+    /// execution records in 27 and 28 and check the existing work index in 28.
+    /// Each terminal dispatch may still need an idempotent executor release.
     /// Runtime builds the work index from the staged rows. An index returned by
     /// either earlier projection must match this independent read.
     /// Once the copy reopens, `verify_workflow` must check each snapshot against
@@ -145,7 +146,9 @@ impl LegacyCopy {
             ConversionSource::WithInputs => {
                 crate::task::addressed::convert_with_inputs(&copy.database, source, config)?
             }
-            ConversionSource::WithFacts => crate::task::addressed::with_facts(source)?,
+            ConversionSource::WithFacts | ConversionSource::WithWorkIndex => {
+                crate::task::addressed::with_facts(source, copy.format)?
+            }
         };
         let (workflows, receipts) =
             crate::task::conversion::finish(&copy.database, config, projected, index, |_| Ok(()))?;

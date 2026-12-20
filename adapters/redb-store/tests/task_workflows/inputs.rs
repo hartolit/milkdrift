@@ -48,7 +48,11 @@ fn history(root: &Path) -> TestResult<(u64, BTreeMap<String, Vec<u8>>)> {
     let db = Database::open(root.join("milkdrift.redb"))?;
     let read = db.begin_read()?;
     let mut total = 0;
-    for name in ["milkdrift.v1.tasks.workflows", "milkdrift.v2.tasks.headers"] {
+    for name in [
+        "milkdrift.v1.tasks.workflows",
+        "milkdrift.v2.tasks.headers",
+        "milkdrift.v2.tasks.settlements",
+    ] {
         let table = read.open_table(TableDefinition::<&str, &[u8]>::new(name))?;
         total += table
             .get("brief")?

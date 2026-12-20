@@ -18,7 +18,8 @@ pub use task::{
     StoredTaskPage, WorkflowActivity, WorkflowCommandAcceptance, WorkflowCommandReceipt,
     WorkflowCommit, WorkflowCommitOutcome, WorkflowHeader, WorkflowHeaders, WorkflowImport,
     WorkflowInputBinding, WorkflowInputPosition, WorkflowManagedExecution, WorkflowPage,
-    WorkflowReader, WorkflowSnapshot, WorkflowStorageLimits, WorkflowStorageUsage, WorkflowStore,
+    WorkflowReader, WorkflowSettlement, WorkflowSnapshot, WorkflowStorageLimits,
+    WorkflowStorageUsage, WorkflowStore,
 };
 
 pub use admin::{

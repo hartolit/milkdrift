@@ -119,6 +119,7 @@ fn seed(root: &Path, count: u8, tasks: BTreeMap<TaskId, Value>) -> TestResult {
 pub(super) fn previous_format(db: &Database, format: u64) -> TestResult {
     let read = db.begin_read()?;
     let write = db.begin_write()?;
+    assert!(write.delete_table(crate::schema::TASK_SETTLEMENTS)?);
     if format == 25 {
         assert!(write.delete_table(TASK_INPUTS)?);
         assert!(write.delete_table(crate::schema::TASK_FACTS)?);
@@ -134,6 +135,12 @@ pub(super) fn previous_format(db: &Database, format: u64) -> TestResult {
     for row in read.open_table(TASK_WORKFLOWS)?.iter()? {
         let (key, original) = row?;
         let mut snapshot: WorkflowSnapshot = json::decode(original.value(), "task workflow")?;
+        let releases = read.open_table(crate::schema::TASK_SETTLEMENTS)?;
+        let bytes = releases.get(key.value())?.ok_or("missing release index")?;
+        totals.history_bytes = replace(totals.history_bytes, bytes.value().len() as u64, 0)?;
+        if format == 28 {
+            continue;
+        }
         assert!(snapshot.work_index.take().is_some());
         let bytes = json::encode(&snapshot, "task workflow")?;
         write
@@ -425,7 +432,11 @@ fn only_the_newly_held_row_changes_and_its_bytes_are_charged_once() -> TestResul
             }
             used = add(used, bytes.value().len() as u64)?;
         }
-        for table in [TASK_WORKFLOWS, TASK_HEADERS] {
+        for table in [
+            TASK_WORKFLOWS,
+            TASK_HEADERS,
+            crate::schema::TASK_SETTLEMENTS,
+        ] {
             let bytes = read
                 .open_table(table)?
                 .get("waiting-00")?

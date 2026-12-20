@@ -105,6 +105,7 @@ struct Executor {
     after_preparation: WorkerFault,
     after_report: WorkerFault,
     fail_settle_once: AtomicBool,
+    releases: Mutex<Vec<ExecutionDispatch>>,
     prepared: AtomicUsize,
     cleanup_calls: AtomicUsize,
     claim_held: AtomicBool,
@@ -162,8 +163,12 @@ impl TaskExecutor for Executor {
         Ok(())
     }
 
-    fn settle(&self, _dispatch: &ExecutionDispatch) -> Result<(), ExecutorError> {
+    fn settle(&self, dispatch: &ExecutionDispatch) -> Result<(), ExecutorError> {
         assert_eq!(self.prepared.load(Ordering::SeqCst), 0);
+        self.releases
+            .lock()
+            .map_err(|_| ExecutorError::Boundary("release log poisoned".into()))?
+            .push(dispatch.clone());
         if self.fail_settle_once.swap(false, Ordering::SeqCst) {
             return Err(ExecutorError::Boundary("settlement interrupted".into()));
         }
@@ -179,17 +184,17 @@ impl TaskExecutor for Executor {
     }
 }
 
-struct Fixture {
-    runtime: Arc<TaskRuntime>,
-    store: Arc<RedbStore>,
-    read_faults: Arc<ReadFaults>,
+pub(super) struct Fixture {
+    pub(super) runtime: Arc<TaskRuntime>,
+    pub(super) store: Arc<RedbStore>,
+    pub(super) read_faults: Arc<ReadFaults>,
     executor: Arc<Executor>,
     control: TaskControlService,
     faults: Arc<Faults>,
 }
 
 impl Fixture {
-    fn open(path: &std::path::Path) -> TestResult<Self> {
+    pub(super) fn open(path: &std::path::Path) -> TestResult<Self> {
         let clock = Arc::new(ManualClock::new(1_000));
         let faults = Arc::new(Faults::default());
         let store = Arc::new(RedbStore::open_with_config(
@@ -212,6 +217,7 @@ impl Fixture {
             after_preparation: WorkerFault::default(),
             after_report: WorkerFault::default(),
             fail_settle_once: AtomicBool::new(false),
+            releases: Mutex::default(),
             prepared: AtomicUsize::new(0),
             cleanup_calls: AtomicUsize::new(0),
             claim_held: AtomicBool::new(false),
@@ -237,7 +243,7 @@ impl Fixture {
         })
     }
 
-    fn create(&self, count: usize) -> TestResult<WorkflowId> {
+    pub(super) fn create(&self, count: usize) -> TestResult<WorkflowId> {
         let mut create = request()?;
         let mut definition = create
             .tasks
@@ -258,7 +264,7 @@ impl Fixture {
         Ok(self.control.create(&context()?, "create", create)?.workflow)
     }
 
-    fn record(&self, workflow: &WorkflowId) -> TestResult<WorkflowRecord> {
+    pub(super) fn record(&self, workflow: &WorkflowId) -> TestResult<WorkflowRecord> {
         self.runtime
             .workflow(workflow)?
             .ok_or_else(|| "workflow absent".into())
@@ -272,7 +278,24 @@ impl Fixture {
             .ok_or_else(|| "task absent".into())
     }
 
-    fn arm_after_preparation(&self, point: FaultPoint, persistent: bool) -> TestResult {
+    pub(super) fn take_releases(&self) -> TestResult<Vec<ExecutionDispatch>> {
+        let mut releases = self
+            .executor
+            .releases
+            .lock()
+            .map_err(|_| "release log poisoned")?;
+        Ok(std::mem::take(&mut *releases))
+    }
+
+    pub(super) fn interrupt_ack(&self, point: FaultPoint) -> TestResult {
+        self.faults.arm(Failure {
+            point,
+            skip: 0,
+            persistent: true,
+        })
+    }
+
+    pub(super) fn arm_after_preparation(&self, point: FaultPoint, persistent: bool) -> TestResult {
         let faults = self.faults.clone();
         self.executor.after_preparation.arm(move || {
             faults.arm(Failure {

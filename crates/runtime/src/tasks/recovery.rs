@@ -1,11 +1,173 @@
-//! Retain exact worker ownership when a local failure prevents a durable handoff.
+//! Recover open attempts and retry outstanding releases. Live failures retain
+//! exact worker ownership until the durable handoff succeeds.
 
 use milkdrift_blueprint::{TaskId, WorkflowId};
+use milkdrift_persistence::WorkflowSettlement;
 
-use super::{FailedExecution, TaskRuntime, TaskState, effects::ExecutionClaim};
+use super::{FailedExecution, TaskRuntime, TaskState, WorkflowRecord, effects::ExecutionClaim};
 use crate::{ExecutionDispatch, RuntimeError};
 
+const RECOVERY_PAGE: u16 = 200;
+
 impl TaskRuntime {
+    /// Recover outstanding resources and frozen starts before starting workers.
+    /// Only a proven unentered start can return to the queue with its identity intact.
+    ///
+    /// # Errors
+    /// Refuses inconsistent evidence, conflicting worker ownership and failed cleanup
+    /// or storage operations. Uncertain effects remain unresolved.
+    pub fn recover(&self) -> Result<(), RuntimeError> {
+        let mut cursor = None;
+        loop {
+            let page = self
+                .store
+                .workflow_headers(cursor.as_deref(), RECOVERY_PAGE)?;
+            if page.items.len() > usize::from(RECOVERY_PAGE)
+                || !page
+                    .items
+                    .is_sorted_by(|left, right| left.workflow < right.workflow)
+                || page.items.first().is_some_and(|first| {
+                    cursor
+                        .as_deref()
+                        .is_some_and(|after| first.workflow.as_str() <= after)
+                })
+                || page.next.as_deref().is_some_and(|next| {
+                    page.items
+                        .last()
+                        .is_none_or(|last| last.workflow.as_str() != next)
+                })
+            {
+                return Err(RuntimeError::InvalidHistory(
+                    "invalid recovery header page".into(),
+                ));
+            }
+            for header in page.items {
+                self.recover_workflow(&header.workflow)?;
+            }
+            cursor = page.next;
+            if cursor.is_none() {
+                return Ok(());
+            }
+        }
+    }
+
+    fn recover_workflow(&self, id: &WorkflowId) -> Result<(), RuntimeError> {
+        let workflow = {
+            let _guard = self
+                .gate
+                .lock()
+                .map_err(|_| invalid("task recovery lock unavailable"))?;
+            let mut workflow = self.control_workflow(id, None)?;
+            self.observe_duration(&mut workflow, self.clock.now()?)?;
+            workflow
+        };
+        // Acknowledgments leave this generation intact. Finish paging before
+        // requeueing or marking attempts uncertain, which can advance it.
+        self.recover_settlements(&workflow)?;
+        for (task_id, task) in &workflow.tasks {
+            if task.state != TaskState::Running {
+                continue;
+            }
+            let frozen = task
+                .frozen
+                .as_ref()
+                .ok_or_else(|| invalid("running task lost its frozen start"))?;
+            let mut execution = self.claim_execution(frozen.dispatch.request().invocation())?;
+            if frozen.entered || frozen.execution_duration.is_some() {
+                self.mark_uncertain(
+                    id,
+                    task_id,
+                    "daemon restarted after durable external entry; no terminal evidence is available",
+                )?;
+            } else {
+                let mut non_entry_proven = true;
+                self.defer_before_entry(
+                    id,
+                    task_id,
+                    &frozen.dispatch,
+                    "Accepted start is awaiting redispatch after restart",
+                    &mut execution,
+                    &mut non_entry_proven,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn recover_settlements(&self, workflow: &WorkflowRecord) -> Result<(), RuntimeError> {
+        let inconsistent = || {
+            RuntimeError::InvalidHistory(
+                "outstanding settlement differs from the terminal task or its workflow".into(),
+            )
+        };
+        let mut remaining = usize::try_from(workflow.admitted_tasks)
+            .ok()
+            .and_then(|total| total.checked_sub(workflow.tasks.len()))
+            .ok_or_else(inconsistent)?;
+        let mut after = None;
+        loop {
+            let page = self.store.workflow_settlements(
+                &workflow.id,
+                workflow.generation,
+                after.as_ref(),
+                RECOVERY_PAGE,
+            )?;
+            if page.is_empty() {
+                return Ok(());
+            }
+            remaining = remaining.checked_sub(page.len()).ok_or_else(inconsistent)?;
+            if page.len() > usize::from(RECOVERY_PAGE) {
+                return Err(inconsistent());
+            }
+            let mut previous = after.as_ref();
+            for pending in &page {
+                if pending.workflow != workflow.id
+                    || previous.is_some_and(|id| id >= &pending.task)
+                    || workflow.tasks.contains_key(&pending.task)
+                    || workflow.tasks.values().any(|task| {
+                        task.frozen.as_ref().is_some_and(|start| {
+                            start.dispatch.attempt() == &pending.attempt
+                                || start.dispatch.request().invocation() == &pending.invocation
+                        })
+                    })
+                {
+                    return Err(inconsistent());
+                }
+                previous = Some(&pending.task);
+            }
+            for pending in page {
+                // A terminal report can commit before the worker drops its prepared
+                // resources. Never take that worker's cleanup out from under it.
+                let _execution = self.claim_execution(&pending.invocation)?;
+                let start = self
+                    .worker_start(&workflow.id, &pending.task)?
+                    .ok_or_else(inconsistent)?;
+                if !start.state.is_settled()
+                    || start.dispatch.attempt() != &pending.attempt
+                    || start.dispatch.request().invocation() != &pending.invocation
+                {
+                    return Err(inconsistent());
+                }
+                self.settle_dispatch(&start.dispatch)?;
+                after = Some(pending.task);
+            }
+        }
+    }
+
+    // Both operations are idempotent. A crash or lost reply between them
+    // leaves enough information to release this same attempt again.
+    pub(super) fn settle_dispatch(&self, dispatch: &ExecutionDispatch) -> Result<(), RuntimeError> {
+        let settlement = WorkflowSettlement {
+            workflow: WorkflowId::new(dispatch.run().as_str()).map_err(invalid)?,
+            task: TaskId::new(dispatch.node().as_str()).map_err(invalid)?,
+            attempt: dispatch.attempt().clone(),
+            invocation: dispatch.request().invocation().clone(),
+        };
+        self.executor.settle(dispatch)?;
+        self.store.acknowledge_workflow_settlement(&settlement)?;
+        Ok(())
+    }
+
     pub(super) fn reconcile_execution_failure(
         &self,
         dispatch: &ExecutionDispatch,
@@ -30,7 +192,7 @@ impl TaskRuntime {
         }
         if start.state.is_settled() {
             drop(guard);
-            return self.executor.settle(&start.dispatch).map_err(Into::into);
+            return self.settle_dispatch(&start.dispatch);
         }
         if start.state == TaskState::Queued {
             // A deferral commit can succeed while its reply is lost. Release the former worker

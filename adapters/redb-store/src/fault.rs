@@ -47,6 +47,10 @@ pub enum FaultPoint {
     BeforeCommandCommit,
     /// Immediately after redb has committed a command transaction.
     AfterCommandCommit,
+    /// After preparing to acknowledge a terminal release, before committing.
+    BeforeSettlementAckCommit,
+    /// After acknowledging the release but before returning to the worker.
+    AfterSettlementAckCommit,
     /// After peer admission rows and accounting are prepared, before their atomic commit.
     BeforePeerAdmissionCommit,
     /// Immediately after durable peer admission commits, before its response is returned.

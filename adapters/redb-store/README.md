@@ -46,9 +46,12 @@ Only that added flag may change a task's content. Physical 26 already records
 the holds and ordered input changes. Its conversion checks all those rows,
 including superseded values, and preserves their original addresses.
 Physical 27 also has separate immutable task records. The check leaves those
-rows in place. For each supported source it asks runtime to index the open
-attempts and queued work. The copy must have room for the index and runtime
-must agree with it after reopening.
+rows in place. Physical 28 already has the index of open attempts and queued
+work. Runtime checks it against the staged rows before publication and after
+reopening. All earlier owners can leave a claim behind after terminal evidence
+commits. The copy reserves space for an outstanding release for each such
+dispatch. The current writer records the same obligation at settlement and
+removes its charge only after the executor confirms release.
 
 Lookup and replay verify that the receipt belongs to the requested actor and key.
 They read its workflow header in the same transaction. An earlier acceptance remains

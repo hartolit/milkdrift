@@ -591,6 +591,40 @@ plane passed 47, the repository contracts passed 30 and the connected CLI
 journey completed. These checks cover single controls. Changes to the
 graph and mixed edits still use a complete read.
 
+### Pending executor releases
+
+On Windows runtime requested three task rows when restarting a 24-task
+workflow. One
+was uncertain and two had pending releases. The executor received just
+the two exact terminal dispatches, including when a short first page
+forced another read. A second restart skipped confirmed releases.
+The adapter also checked each terminal dispatch inside the write lock.
+Faults immediately before and after acknowledgment commit tested both
+possible outcomes. The task generation, receipt and frozen execution
+stayed fixed. An exact repeated acknowledgment did not refund bytes twice.
+
+Storage tests paged 201 pending releases and refused stale, transplanted
+or inconsistent records. Tests interrupted conversion from physical 28
+and removed the pending row or substituted a checksummed empty one.
+Neither could resume. Restoring the correct row allowed activation and
+one release of a stopped unentered attempt. An open entered attempt
+had no release obligation.
+
+The daemon checked 14 stopped test directories with 192 workflows and 811
+receipts. Source database hashes and modification times stayed fixed.
+A separate physical 28 growth fixture with 89 receipts was converted and
+activated. The previous binary refused physical 29 without changing the new
+database. No live owner was converted. These software tests do not establish
+physical power-loss behavior or release on a different host.
+
+The combined runtime, control, host, client, CLI, protocol, persistence
+and redb suites passed 413 tests and doctests. The additional test for
+the incomplete release index passed alongside the physical 28 resume
+case. The daemon passed 97 library, control plane and storage administration
+cases and both ordinary two-daemon cases. The manual longevity case stayed
+outside this run. The connected CLI, six Chromium cases for follow-up,
+pause, recovery and reconnect, and 30 repository contracts passed.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.

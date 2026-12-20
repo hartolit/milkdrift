@@ -127,7 +127,7 @@ choice. A receipt position includes the actor and command key. A truncated posit
 can lose the final distinguishing bytes. Use the same binary for the whole scan.
 
 For a stopped physical 19 or 20 task store with internal format 22, or physical
-25, 26 or 27 with the matching internal format, use a private scratch directory outside the
+25, 26, 27 or 28 with the matching internal format, use a private scratch directory outside the
 data root with space for the complete store, the new task rows and an additional database
 copy for verification. Run
 `milkdrift-daemon storage-admin --root DATA --scratch PRIVATE check-legacy-tasks`.
@@ -153,12 +153,15 @@ that proposal in one authorized edit. Reviewing one proposal leaves the others h
 The disposable check itself submits no decisions.
 
 Those generations retain only the supplied values still visible in the workflow.
-They receive a cutover marker. Physical 26 and 27 preserve accepted replacements
+They receive a cutover marker. Physical 26, 27 and 28 preserve accepted replacements
 and individual review flags. The check keeps both, including the distinction between
 held planners and new ones. Existing frozen starts keep their own captured values.
-Allow space for the index of open attempts and queued work. The check reconstructs
-it on the copy, charges it against the destination limits and verifies it again
-after reopening. Failure leaves the previous owner and its data in place.
+Allow space for open attempts, queued work and outstanding releases. The check
+compares any existing work index with the copied rows, counts the new records
+against destination limits and verifies them after reopening. Failure leaves
+the previous owner and its data in place. Earlier owners did not record which
+executor releases succeeded. The first restart after activation can take longer
+as it retries those releases for settled starts. It keeps unresolved work on hold.
 Historical spending totals survive. Older records can lack the separate cost of nested
 calls, so the check can compare those totals to the grant but cannot itemize each call.
 The destination accepts up to 256 distinct supplied names per workflow, each 1–128 UTF-8

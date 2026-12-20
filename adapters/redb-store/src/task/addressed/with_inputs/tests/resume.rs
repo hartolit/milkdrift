@@ -141,8 +141,8 @@ fn resume_after_each_commit(format: u64) -> TestResult {
         (BeforeWorkIndexCommit, AfterWorkIndexCommit),
         (BeforeTaskFormatCommit, AfterTaskFormatCommit),
     ] {
-        // Physical 27 already stores each execution fact separately.
-        if format == 27 && before == BeforeTaskProjectionCommit {
+        // Physical 27 and 28 already store each execution fact separately.
+        if format >= 27 && before == BeforeTaskProjectionCommit {
             continue;
         }
         for stop in [before, after] {
@@ -235,4 +235,9 @@ fn physical_26_resumes_the_split_index_and_format_then_replays_after_activation(
 #[test]
 fn physical_27_resumes_the_index_and_format_without_splitting_entered_facts() -> TestResult {
     resume_after_each_commit(27)
+}
+
+#[test]
+fn physical_28_rechecks_the_existing_index_and_resumes_release_backfill() -> TestResult {
+    resume_after_each_commit(28)
 }

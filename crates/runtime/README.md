@@ -91,8 +91,10 @@ A persisted entry with no terminal proof becomes uncertain after restart. It is 
 entered again. Recovery returns an accepted unentered start to ordinary scheduling, preserving a
 human pause and its exact frozen inputs. Cancellation
 acknowledgement alone does not establish stop. Proven terminal settlement permits the executor to
-release native claims; recovery repeats that release idempotently if the daemon stopped between the
-durable settlement and the release callback.
+release native claims. On restart, runtime loads open attempts and pages any outstanding
+releases. It checks the frozen attempt and invocation against the terminal task, retries
+the same release and confirms success to storage. A lost reply can repeat that release
+without repeating external work.
 
 `cancellation_actions` scans at most one discovery page of 200 headers and up to 200
 task rows per poll. A poll can return no actions while work remains on a later page.
