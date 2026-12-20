@@ -14,7 +14,7 @@ version and redb format below.
 | Authority grant / authorization decision | 5 / 3 | Exact owning reader; incompatible input refused. |
 | Administrative integrity cursor | 5 | Exact owning reader; incompatible input refused. |
 | Peer hot record / compact tombstone | 5 / 3 | Exact owning reader; incompatible input refused. |
-| Redb internal document format / physical schema | 22 / 20 | Current format, plus bounded adoption of physical 19 with internal format 22; other formats refused. |
+| Redb internal document format / physical schema | 23 / 23 | Fresh development stores only. Older generations require their matching owner. |
 | Runtime task workflow document | 4 | Reads version 3 conservatively. Older versions lack timing evidence and are refused. |
 | Local-process profile / host materialization | 2 / 1 | Exact owning reader; incompatible input refused. |
 | Daemon configuration | 14 | Existing version-14 files remain valid; optional `name` seeds absent metadata and defaults to `Milkdrift`. |
@@ -23,14 +23,13 @@ version and redb format below.
 | External control / authenticated cursor | 3.7 / 2 | Exact owning reader; incompatible input refused. |
 | Peer protocol and catalog messages | 1.6 | Exact owning reader; incompatible input refused. |
 
-Opening a physical-schema-19 store is supported only when its internal document format is exactly
-22 and its original tables and required metadata pass validation. One transaction adds the two
-daemon metadata/rename-receipt tables and advances the physical marker to 20. Existing workflow,
-receipt and installation-identity rows are not rewritten. Interruption leaves either the original
-format or the complete adopted table set; a later open can continue. The daemon then initializes
-its absent name from configuration. This is an addition of bounded metadata to the current task
-store, not a migration of obsolete graph or earlier task documents. Older executables that require
-physical schema 19 cannot reopen the adopted store.
+The daemon refuses earlier formats, including project branch stores. The offline staging
+reader accepts physical 19 or 20 with internal format 22. It locks the stopped source,
+copies a bounded inventory to a new private destination and checks file digests. Only on
+the guarded copy of physical 19 does one transaction add both daemon metadata tables and
+advance the marker to 20. Interruption on either side of that transaction leaves the
+source intact. The copy still requires conversion and verification before it can serve.
+Staging does not activate a new owner.
 
 Control 3.2 adds required session name fields, naming routes and the explicit daemon-identity
 mismatch code; daemon and clients upgrade together. Grant schema 5 is unchanged, but adding

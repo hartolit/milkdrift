@@ -64,9 +64,10 @@ task with its reported evidence. Resume cannot automatically repeat those effect
 A required flag does not protect a queued task against authorized removal, including by an opted-in model batch.
 Keep consequential acceptance decisions under manual review.
 
-Workflows have finite lifetime admissions. With pending work, output reservation is based on
-all admissions, including removals. Store capacity can refuse a batch well before the configured
-task maximum. Paging the display does not reduce the size of the stored workflow document.
+Workflows have finite lifetime admissions. Each unfinished task reserves output space.
+An entered producer draws only on its own allowance. Settled outputs count toward retained
+storage and pending writes keep their charge until they commit or abort. Paging the display
+still leaves the whole workflow document on the read and write path.
 
 There is no durable project catalog or workflow-to-project association. Current **Project** choices
 are filesystem grant roots with tools configured per task. Process working directories come from
@@ -90,9 +91,9 @@ advanced index. These gaps do not authorize the former sprint's remaining featur
 The store is a development cutover. Earlier graph, revision, proposal, controller, structured-child,
 prompt-sequence, workflow-publication and evaluated-learning product paths are retired, with no
 migration or compatibility reader in the current executable. The runtime reads task documents 3 and 4.
-A version 3 question without an identified owner becomes an explicit pause. Physical schema 20
-can adopt only schema 19 with internal format 22, adding daemon metadata without rewriting workflow
-records or receipts. The expanded Controller preset changes its grant digest. Old frozen grants
+A version 3 question without an identified owner becomes an explicit pause. The current daemon opens
+fresh development stores only. Offline staging preserves the source and guards its copy.
+Task conversion and activation are unfinished. The expanded Controller preset changes its grant digest. Old frozen grants
 can refuse later entry. Follow the
 [upgrade guidance](../operations/daemon.md) and retain matching binaries/configurations for old work.
 Generic managed lifecycle operations lack an enforced total deadline and refuse bounded task/peer

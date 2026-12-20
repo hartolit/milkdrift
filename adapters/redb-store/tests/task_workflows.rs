@@ -39,7 +39,8 @@ fn commit(
             document: serde_json::json!({"state":"queued"}),
             entered_invocations: Vec::new(),
             managed_executions: Vec::new(),
-            artifact_capacity: 0,
+            unentered_output_bytes: 0,
+            open_outputs: Default::default(),
             reserved_bytes: 4096,
             reserved_receipts: 1,
         },
@@ -243,7 +244,7 @@ fn old_schema_refusal_preserves_database_bytes_and_modification_time()
         Err(PersistenceError::UnsupportedVersion {
             document: "storage",
             found: 17,
-            supported: 20
+            supported: 23
         })
     ));
     assert_eq!(std::fs::read(&path)?, before);
@@ -347,7 +348,11 @@ fn artifact_uploads_share_capacity_with_protected_work_and_pending_writes_surviv
     };
     let store = RedbStore::open_with_config(settings())?;
     let mut accepted = commit("capacity-workflow", 1, Some("capacity-create"))?;
-    accepted.snapshot.artifact_capacity = 30_000;
+    accepted.snapshot.unentered_output_bytes = 8_000;
+    accepted.snapshot.open_outputs.insert(
+        milkdrift_capability::InvocationId::new("capacity-invocation")?,
+        22_000,
+    );
     accepted
         .snapshot
         .entered_invocations
@@ -442,7 +447,8 @@ fn artifact_uploads_share_capacity_with_protected_work_and_pending_writes_surviv
     settled.expected_generation = Some(1);
     settled.snapshot.generation = 2;
     settled.command = None;
-    settled.snapshot.artifact_capacity = 0;
+    settled.snapshot.unentered_output_bytes = 0;
+    settled.snapshot.open_outputs.clear();
     settled.snapshot.reserved_bytes = 0;
     settled.snapshot.reserved_receipts = 0;
     store.commit_workflow(settled)?;
@@ -459,13 +465,99 @@ fn artifact_uploads_share_capacity_with_protected_work_and_pending_writes_surviv
 }
 
 #[test]
+fn settling_one_producer_never_consumes_or_replenishes_anothers_output()
+-> Result<(), Box<dyn std::error::Error>> {
+    use milkdrift_capability::InvocationId;
+    use milkdrift_persistence::ArtifactStore;
+
+    let root = tempfile::tempdir()?;
+    let store = RedbStore::open_with_config(config(root.path()))?;
+    let workflow = "parallel-outputs";
+    let first = InvocationId::new("one")?;
+    let second = InvocationId::new("two")?;
+    let mut work = commit(workflow, 1, Some("both"))?;
+    work.snapshot.open_outputs = [(first.clone(), 1000), (second.clone(), 2000)].into();
+    assert!(store.commit_workflow(work.clone()).is_err());
+    work.snapshot.entered_invocations = vec![first.clone(), second];
+    store.commit_workflow(work.clone())?;
+    let wrong = output_request(
+        &store,
+        "wrong-limit",
+        workflow,
+        &[1; 100],
+        Some("one"),
+        Some(1200),
+    )?;
+    assert!(store.begin_publication(&wrong).is_err());
+    let saved = output_request(
+        &store,
+        "saved",
+        workflow,
+        &[2; 600],
+        Some("one"),
+        Some(1000),
+    )?;
+    store.begin_publication(&saved)?;
+    store.write_chunk(saved.publication(), 0, &[2; 600])?;
+    store.commit_publication(saved.publication())?;
+    let pending = output_request(
+        &store,
+        "pending",
+        workflow,
+        &[3; 300],
+        Some("one"),
+        Some(1000),
+    )?;
+    store.begin_publication(&pending)?;
+    assert_eq!(
+        store.workflow_storage_usage()?.artifact_reserved_bytes,
+        2100
+    );
+    work.snapshot.open_outputs.remove(&first);
+    work.expected_generation = Some(1);
+    work.snapshot.generation = 2;
+    work.command = None;
+    store.commit_workflow(work.clone())?;
+    drop(store);
+
+    let store = RedbStore::open_with_config(config(root.path()))?;
+    let usage = store.workflow_storage_usage()?;
+    assert_eq!(usage.artifact_reserved_bytes, 2000);
+    assert_eq!(usage.artifact_content_bytes, 600);
+    assert_eq!(usage.pending_artifact_bytes, 300);
+    store.abort_publication(pending.publication())?;
+    assert_eq!(
+        store.workflow_storage_usage()?.artifact_reserved_bytes,
+        2000
+    );
+    let next = output_request(&store, "next", workflow, &[4; 750], Some("two"), Some(2000))?;
+    store.begin_publication(&next)?;
+    work.expected_generation = Some(2);
+    work.snapshot.generation = 3;
+    store.commit_workflow(work)?;
+    assert_eq!(
+        store.workflow_storage_usage()?.artifact_reserved_bytes,
+        1250
+    );
+    store.abort_publication(next.publication())?;
+    assert_eq!(
+        store.workflow_storage_usage()?.artifact_reserved_bytes,
+        2000
+    );
+    Ok(())
+}
+
+#[test]
 fn pending_outputs_remain_charged_after_workflow_releases_its_reservation()
 -> Result<(), Box<dyn std::error::Error>> {
     use milkdrift_persistence::ArtifactStore;
     let root = tempfile::tempdir()?;
     let store = RedbStore::open_with_config(config(root.path()))?;
     let mut accepted = commit("pending-workflow", 1, None)?;
-    accepted.snapshot.artifact_capacity = 1000;
+    accepted.snapshot.open_outputs.insert(
+        milkdrift_capability::InvocationId::new("pending-invocation")?,
+        1000,
+    );
     accepted
         .snapshot
         .entered_invocations
@@ -484,7 +576,7 @@ fn pending_outputs_remain_charged_after_workflow_releases_its_reservation()
     store.begin_publication(&report)?;
     accepted.expected_generation = Some(1);
     accepted.snapshot.generation = 2;
-    accepted.snapshot.artifact_capacity = 0;
+    accepted.snapshot.open_outputs.clear();
     store.commit_workflow(accepted)?;
     let pending = store.workflow_storage_usage()?;
     assert_eq!(pending.artifact_reserved_bytes, 0);

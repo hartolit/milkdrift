@@ -208,7 +208,8 @@ fn snapshot(store: &RedbStore, workflow: &WorkflowId) -> TestResult<WorkflowSnap
         document: json!({"fixture":"managed acceptance"}),
         entered_invocations: Vec::new(),
         managed_executions: Vec::new(),
-        artifact_capacity: 0,
+        unentered_output_bytes: 0,
+        open_outputs: Default::default(),
         reserved_bytes: 65536,
         reserved_receipts: 0,
     }))

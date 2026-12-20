@@ -271,6 +271,7 @@ impl WorkflowRecord {
                 steps.check(&start.dispatch)?;
             }
         }
+        let (unentered, outputs) = output_reservations(&record)?;
         if record.pause.as_ref().is_some_and(|pause| {
             pause.generation == 0
                 || pause.generation > record.generation
@@ -282,6 +283,8 @@ impl WorkflowRecord {
             || record.title != snapshot.title
             || record.description != snapshot.description
             || record.updated_at != snapshot.updated_at
+            || unentered != snapshot.unentered_output_bytes
+            || outputs != snapshot.open_outputs
             || entered_invocations(&record) != snapshot.entered_invocations
             || managed_executions(&record) != snapshot.managed_executions
         {
@@ -425,11 +428,7 @@ impl TaskRuntime {
         expected_generation: Option<u64>,
         command: Option<WorkflowCommandAcceptance>,
     ) -> Result<WorkflowCommitOutcome, RuntimeError> {
-        let pending = record
-            .tasks
-            .values()
-            .filter(|task| !task.state.is_settled())
-            .count();
+        let (unentered_output_bytes, open_outputs) = output_reservations(record)?;
         let reserved_bytes = capacity::remaining(record)?;
         let document = serde_json::to_value(record)?;
         let document_bytes = u64::try_from(serde_json::to_vec(&document)?.len())
@@ -485,15 +484,8 @@ impl TaskRuntime {
                 reserved_receipts,
                 entered_invocations: entered_invocations(record),
                 managed_executions: managed_executions(record),
-                artifact_capacity: if pending == 0 {
-                    0
-                } else {
-                    u64::from(record.admitted_tasks)
-                        .checked_mul(TASK_OUTPUT_BYTES)
-                        .ok_or_else(|| {
-                            RuntimeError::InvalidTransition("artifact reservation overflow".into())
-                        })?
-                },
+                unentered_output_bytes,
+                open_outputs,
             },
             command,
         });
@@ -573,6 +565,32 @@ fn managed_executions(
             })
         })
         .collect()
+}
+
+fn output_reservations(
+    record: &WorkflowRecord,
+) -> Result<(u64, BTreeMap<milkdrift_capability::InvocationId, u64>), RuntimeError> {
+    let mut unentered = 0u64;
+    let mut outputs = BTreeMap::new();
+    for task in record
+        .tasks
+        .values()
+        .filter(|task| !task.state.is_settled())
+    {
+        if let Some(start) = task.frozen.as_ref().filter(|start| start.entered) {
+            let id = start.dispatch.request().invocation().clone();
+            if outputs.insert(id, TASK_OUTPUT_BYTES).is_some() {
+                return Err(RuntimeError::InvalidHistory(
+                    "multiple obligations share one output invocation".into(),
+                ));
+            }
+        } else {
+            unentered = unentered.checked_add(TASK_OUTPUT_BYTES).ok_or_else(|| {
+                RuntimeError::InvalidTransition("artifact reservation overflow".into())
+            })?;
+        }
+    }
+    Ok((unentered, outputs))
 }
 
 fn entered_invocations(record: &WorkflowRecord) -> Vec<milkdrift_capability::InvocationId> {

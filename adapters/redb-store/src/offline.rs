@@ -9,6 +9,8 @@
 //! guarantee. All supported writers must retain the database lock for their lifetime.
 
 mod backup;
+mod conversion;
+pub use conversion::LegacyCopy;
 mod paths;
 #[cfg(any(test, feature = "test-admin"))]
 pub(crate) use paths::private_test_directory;
@@ -72,7 +74,7 @@ pub(crate) fn preflight_format(root: &Path) -> Result<(), PersistenceError> {
     let database = Database::open(&copy).map_err(error::database)?;
     // An interrupted first schema transaction can leave a genuine empty redb file.
     if !crate::store::open::database_is_uninitialized(&database)? {
-        crate::store::schema::validate_for_open(&database)?;
+        crate::store::schema::validate_schema(&database)?;
     }
     Ok(())
 }

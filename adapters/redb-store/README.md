@@ -4,17 +4,16 @@ This adapter implements Milkdrift's [persistence contracts](../../crates/persist
 one redb database and owned artifact directories. Runtime decides what task transitions mean; this
 package makes accepted snapshots, receipts, resource holds and artifacts durable.
 
-The current task format uses internal document format 22 and physical schema 20. Earlier task
-documents lack the enforced-duration reservations and elapsed-time watermarks required by runtime.
-Existing databases are locked through a read-only
-handle and copied privately for the format check before redb can open the source for housekeeping
-writes. The exact prompt-03 format (physical schema 19, internal format 22) gains two empty daemon
-metadata tables and the new physical marker in one transaction. Existing task, receipt and host
-identity rows keep their exact bytes. Unexpected tables, partial adoption and invalid accounting
-refuse before the source opens for writes. Other older formats are refused without migration.
-Keep preserved generations with their matching
-binary and use an explicitly new directory for task development. Tested byte and modification-time
-invariance establishes software-level refusal, not power-loss durability.
+Online open checks [current format markers](../../docs/reference/versions.md) on a private
+copy before redb housekeeping can change an existing database. Use a fresh private directory
+for development. Keep earlier generations with their matching executable.
+
+`offline::LegacyCopy::stage` locks the stopped source and copies it to a new directory
+under a private parent. Only that guarded copy may acquire the two daemon metadata tables.
+The source stays locked for the lifetime of the handle. Unexpected tables, partial adoption,
+invalid accounting and incompatible formats refuse staging. A staged copy cannot run.
+The tests compare source bytes and modification time across software failures. They do
+not establish power-loss durability.
 
 ## Open and share a store
 

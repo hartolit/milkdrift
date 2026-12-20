@@ -22,10 +22,22 @@ fn format_for_open(database: &Database, allow_previous: bool) -> Result<bool, Pe
     let table = read.open_table(METADATA).map_err(error::redb)?;
     let mut previous = false;
     for (key, supported, document) in [
-        (SCHEMA_VERSION_KEY, STORAGE_SCHEMA_VERSION, "storage"),
+        (
+            SCHEMA_VERSION_KEY,
+            if allow_previous {
+                20
+            } else {
+                STORAGE_SCHEMA_VERSION
+            },
+            "storage",
+        ),
         (
             INTERNAL_DOCUMENT_FORMAT_VERSION_KEY,
-            INTERNAL_DOCUMENT_FORMAT_VERSION,
+            if allow_previous {
+                22
+            } else {
+                INTERNAL_DOCUMENT_FORMAT_VERSION
+            },
             "redb internal document envelope",
         ),
     ] {
@@ -53,8 +65,8 @@ fn format_for_open(database: &Database, allow_previous: bool) -> Result<bool, Pe
     Ok(previous)
 }
 
-/// Preflight the exact current or prompt-03 format before opening the source for writing.
-pub(crate) fn validate_for_open(database: &Database) -> Result<bool, PersistenceError> {
+/// Only a private offline copy may enter this reader for physical 19 or 20.
+fn validate_legacy_copy(database: &Database) -> Result<bool, PersistenceError> {
     let previous = format_for_open(database, true)?;
     validate_shared_state(database)?;
     if !previous {
@@ -69,7 +81,7 @@ pub(crate) fn adopt_daemon_metadata(
     database: &Database,
     faults: &dyn FaultInjector,
 ) -> Result<(), PersistenceError> {
-    if !validate_for_open(database)? {
+    if !validate_legacy_copy(database)? {
         return Ok(());
     }
     let write = database.begin_write().map_err(error::redb)?;
@@ -77,7 +89,7 @@ pub(crate) fn adopt_daemon_metadata(
     write
         .open_table(METADATA)
         .map_err(error::redb)?
-        .insert(SCHEMA_VERSION_KEY, STORAGE_SCHEMA_VERSION)
+        .insert(SCHEMA_VERSION_KEY, 20)
         .map_err(error::redb)?;
     faults.check(crate::fault::FaultPoint::BeforeDaemonSchemaAdoptionCommit)?;
     write.commit().map_err(error::redb)?;

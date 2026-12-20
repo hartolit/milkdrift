@@ -114,7 +114,8 @@ fn artifact_commit_accepts_an_authoritative_invocation_provenance_fact()
         document: json!({}),
         entered_invocations: vec![invocation.clone()],
         managed_executions: Vec::new(),
-        artifact_capacity: 0,
+        unentered_output_bytes: 0,
+        open_outputs: Default::default(),
         reserved_bytes: 0,
         reserved_receipts: 0,
     };

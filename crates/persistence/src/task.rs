@@ -35,9 +35,11 @@ pub struct WorkflowSnapshot {
     pub entered_invocations: Vec<InvocationId>,
     /// Frozen managed selections and monotonic entry/settlement facts certified by runtime.
     pub managed_executions: Vec<WorkflowManagedExecution>,
-    /// Aggregate accepted output ceiling while obligations remain unfinished.
-    /// Storage credits already retained and pending outputs against this reservation.
-    pub artifact_capacity: u64,
+    /// Output promised to unfinished tasks that have yet to enter an executor.
+    pub unentered_output_bytes: u64,
+    /// Only these producers can draw down the remaining promises, up to their own ceiling.
+    /// Completed producers retain their provenance without spending another task's allowance.
+    pub open_outputs: std::collections::BTreeMap<InvocationId, u64>,
     /// Remaining bytes protected for accepted tasks' entry, result and settlement records.
     pub reserved_bytes: u64,
     /// Remaining mandatory control receipt slots, inaccessible to ordinary admission.

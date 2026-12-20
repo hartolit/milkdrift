@@ -387,7 +387,12 @@ fn seed_invocation(
             document: json!({"fixture":"accepted task entry"}),
             entered_invocations: vec![request.invocation().clone()],
             managed_executions: Vec::new(),
-            artifact_capacity: 4096,
+            unentered_output_bytes: 0,
+            open_outputs: [(
+                request.invocation().clone(),
+                milkdrift_blueprint::MAX_TASK_OUTPUT_BYTES,
+            )]
+            .into(),
             reserved_bytes: 0,
             reserved_receipts: 0,
         },

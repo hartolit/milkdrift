@@ -1,14 +1,15 @@
-//! Current task stores gain daemon metadata without rewriting their accepted work.
+//! Metadata adoption runs on a guarded offline copy and never on the source.
 #![cfg(feature = "test-admin")]
 
 use milkdrift_blueprint::WorkflowId;
 use milkdrift_capability::PeerId;
 use milkdrift_persistence::{
-    DaemonDisplayName, DaemonMetadataStore, PeerExecutionStore, StorageAdmin, TimestampMillis,
-    WorkflowCommandAcceptance, WorkflowCommit, WorkflowCommitOutcome, WorkflowSnapshot,
-    WorkflowStore,
+    PeerExecutionStore, TimestampMillis, WorkflowCommandAcceptance, WorkflowCommit,
+    WorkflowSnapshot, WorkflowStore,
 };
-use milkdrift_redb_store::{FaultPoint, RedbStore, RedbStoreConfig};
+use milkdrift_redb_store::{
+    FaultPoint, RedbStore, RedbStoreConfig, offline::LegacyCopy, testing::private_offline_directory,
+};
 use redb::{Database, ReadableTable, TableDefinition};
 use std::path::Path;
 
@@ -32,7 +33,8 @@ fn task_commit() -> Result<WorkflowCommit, Box<dyn std::error::Error>> {
             document: serde_json::json!({"frozen_input":"preserve these exact bytes"}),
             entered_invocations: Vec::new(),
             managed_executions: Vec::new(),
-            artifact_capacity: 0,
+            unentered_output_bytes: 0,
+            open_outputs: Default::default(),
             reserved_bytes: 0,
             reserved_receipts: 0,
         },
@@ -58,6 +60,9 @@ fn create_previous(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     write
         .open_table(METADATA)?
         .insert("storage_schema_version", 19)?;
+    write
+        .open_table(METADATA)?
+        .insert("internal_document_format_version", 22)?;
     write.commit()?;
     assert_eq!(db.begin_read()?.list_tables()?.count(), 44);
     Ok(())
@@ -83,60 +88,62 @@ fn task_bytes(root: &Path) -> Result<TaskBytes, Box<dyn std::error::Error>> {
         }
         result.push((name.to_owned(), rows));
     }
-    let mut rows = Vec::new();
-    for row in read
-        .open_table(TableDefinition::<&str, &str>::new(
-            "milkdrift.v1.tasks.action_owners",
-        ))?
-        .iter()?
-    {
-        let (key, value) = row?;
-        rows.push((key.value().to_owned(), value.value().as_bytes().to_vec()));
+    for name in [
+        "milkdrift.v1.tasks.action_owners",
+        "milkdrift.v1.serving.host_identity",
+    ] {
+        let mut rows = Vec::new();
+        for row in read
+            .open_table(TableDefinition::<&str, &str>::new(name))?
+            .iter()?
+        {
+            let (key, value) = row?;
+            rows.push((key.value().to_owned(), value.value().as_bytes().to_vec()));
+        }
+        result.push((name.to_owned(), rows));
     }
-    result.push(("milkdrift.v1.tasks.action_owners".to_owned(), rows));
     Ok(result)
 }
 
 #[test]
-fn prompt03_adoption_preserves_task_bytes_receipts_and_installation()
+fn adoption_is_exclusive_and_preserves_task_bytes_receipts_and_source()
 -> Result<(), Box<dyn std::error::Error>> {
+    let parent = private_offline_directory()?;
     let root = tempfile::tempdir()?;
     create_previous(root.path())?;
     let before = task_bytes(root.path())?;
-    let store = RedbStore::open(root.path())?;
-    assert_eq!(store.schema_info()?.stored_version, 20);
-    let host = PeerId::new("host:original")?;
+    let path = root.path().join("milkdrift.redb");
+    let bytes = std::fs::read(&path)?;
+    let modified = std::fs::metadata(&path)?.modified()?;
+    let dest = parent.path().join("copy");
+    let config = RedbStoreConfig::new(root.path());
+    assert!(RedbStore::open(root.path()).is_err());
+    let copy = LegacyCopy::stage(&config, &dest)?;
+    assert_eq!(copy.source_digest(), blake3::hash(&bytes).to_hex().as_str());
+    assert!(LegacyCopy::stage(&config, &parent.path().join("conflict")).is_err());
+    drop(copy);
+    assert_eq!(std::fs::read(&path)?, bytes);
+    assert_eq!(std::fs::metadata(&path)?.modified()?, modified);
+    assert_eq!(task_bytes(&dest)?, before);
+    assert!(LegacyCopy::stage(&config, &dest).is_err());
+    assert!(RedbStore::open(&dest).is_err());
+    let db = Database::open(dest.join("milkdrift.redb"))?;
+    let read = db.begin_read()?;
+    assert_eq!(read.list_tables()?.count(), 46);
     assert_eq!(
-        store
-            .initialize_daemon_metadata(&host, &DaemonDisplayName::default())?
-            .display_name
-            .as_str(),
-        "Milkdrift"
+        read.open_table(METADATA)?
+            .get("storage_schema_version")?
+            .ok_or("missing marker")?
+            .value(),
+        20
     );
-    assert!(
-        store
-            .initialize_daemon_metadata(
-                &PeerId::new("host:replacement")?,
-                &DaemonDisplayName::default()
-            )
-            .is_err()
-    );
-    assert_eq!(
-        store.workflow(&WorkflowId::new("workflow:preserved")?)?,
-        Some(task_commit()?.snapshot)
-    );
-    assert!(matches!(
-        store.commit_workflow(task_commit()?)?,
-        WorkflowCommitOutcome::Replay(_)
-    ));
-    drop(store);
-    assert_eq!(task_bytes(root.path())?, before);
     Ok(())
 }
 
 #[test]
-fn interrupted_adoption_is_wholly_old_or_new_and_reopens_without_losing_tasks()
+fn interrupted_adoption_is_wholly_old_or_new_and_both_copies_remain_guarded()
 -> Result<(), Box<dyn std::error::Error>> {
+    let parent = private_offline_directory()?;
     for point in [
         FaultPoint::BeforeDaemonSchemaAdoptionCommit,
         FaultPoint::AfterDaemonSchemaAdoptionCommit,
@@ -144,39 +151,36 @@ fn interrupted_adoption_is_wholly_old_or_new_and_reopens_without_losing_tasks()
         let root = tempfile::tempdir()?;
         create_previous(root.path())?;
         let before = task_bytes(root.path())?;
-        assert!(
-            RedbStore::open_with_config(
-                RedbStoreConfig::new(root.path())
-                    .with_fault_injector(std::sync::Arc::new(fault::FailOnce::new(point)))
-            )
-            .is_err()
+        let path = root.path().join("milkdrift.redb");
+        let bytes = std::fs::read(&path)?;
+        let dest = parent.path().join(format!("{point:?}"));
+        let config = RedbStoreConfig::new(root.path())
+            .with_fault_injector(std::sync::Arc::new(fault::FailOnce::new(point)));
+        assert!(LegacyCopy::stage(&config, &dest).is_err());
+        assert_eq!(std::fs::read(&path)?, bytes);
+        assert!(RedbStore::open(&dest).is_err());
+        assert_eq!(task_bytes(&dest)?, before);
+        let db = Database::open(dest.join("milkdrift.redb"))?;
+        let read = db.begin_read()?;
+        let expected = if point == FaultPoint::BeforeDaemonSchemaAdoptionCommit {
+            (19, 44)
+        } else {
+            (20, 46)
+        };
+        assert_eq!(
+            read.open_table(METADATA)?
+                .get("storage_schema_version")?
+                .ok_or("missing marker")?
+                .value(),
+            expected.0
         );
-        {
-            let db = Database::open(root.path().join("milkdrift.redb"))?;
-            let read = db.begin_read()?;
-            let expected = if point == FaultPoint::BeforeDaemonSchemaAdoptionCommit {
-                (19, 44)
-            } else {
-                (20, 46)
-            };
-            assert_eq!(
-                read.open_table(METADATA)?
-                    .get("storage_schema_version")?
-                    .ok_or("missing marker")?
-                    .value(),
-                expected.0
-            );
-            assert_eq!(read.list_tables()?.count(), expected.1);
-        }
-        let store = RedbStore::open(root.path())?;
-        assert_eq!(store.schema_info()?.stored_version, 20);
-        assert!(
-            store
-                .workflow_receipt("alice", "original-command")?
-                .is_some()
-        );
-        drop(store);
-        assert_eq!(task_bytes(root.path())?, before);
+        assert_eq!(read.list_tables()?.count(), expected.1);
+        let retry = parent.path().join(format!("retry-{point:?}"));
+        drop(LegacyCopy::stage(
+            &RedbStoreConfig::new(root.path()),
+            &retry,
+        )?);
+        assert_eq!(task_bytes(&retry)?, before);
     }
     Ok(())
 }
@@ -184,6 +188,7 @@ fn interrupted_adoption_is_wholly_old_or_new_and_reopens_without_losing_tasks()
 #[test]
 fn malformed_previous_tables_or_accounting_are_refused_before_source_writes()
 -> Result<(), Box<dyn std::error::Error>> {
+    let parent = private_offline_directory()?;
     for mutation in [
         "extra",
         "partial-adoption",
@@ -236,6 +241,14 @@ fn malformed_previous_tables_or_accounting_are_refused_before_source_writes()
         let bytes = std::fs::read(&path)?;
         let modified = std::fs::metadata(&path)?.modified()?;
         assert!(RedbStore::open(root.path()).is_err(), "accepted {mutation}");
+        assert!(
+            LegacyCopy::stage(
+                &RedbStoreConfig::new(root.path()),
+                &parent.path().join(mutation)
+            )
+            .is_err(),
+            "copied {mutation}"
+        );
         assert_eq!(std::fs::read(&path)?, bytes, "modified {mutation}");
         assert_eq!(std::fs::metadata(&path)?.modified()?, modified);
     }

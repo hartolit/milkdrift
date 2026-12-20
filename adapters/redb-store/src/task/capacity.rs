@@ -5,9 +5,9 @@ use crate::{
     error, json,
     schema::{TASK_ACCOUNTING, TASK_WORKFLOWS},
 };
-use milkdrift_blueprint::WorkflowId;
+use milkdrift_capability::InvocationId;
 use milkdrift_persistence::PersistenceError;
-use milkdrift_workspace::{ArtifactOwner, RunId};
+use milkdrift_workspace::{ArtifactMetadata, ArtifactOwner, CausalReference};
 use redb::ReadableTable;
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -18,31 +18,55 @@ struct TaskOutputUsage {
     count: u64,
 }
 
-fn output_key(
+fn output_key(run: &str, invocation: &InvocationId) -> String {
+    format!("{}:{run}{invocation}", run.len())
+}
+
+// A late publication still counts against its invocation ceiling, but cannot draw
+// on output promised to another task. An abort must check this again at release.
+fn output_owner(
+    write: &redb::WriteTransaction,
     owner: &ArtifactOwner,
-    metadata: &milkdrift_workspace::ArtifactMetadata,
-) -> Result<String, PersistenceError> {
+    metadata: &ArtifactMetadata,
+    limit: u64,
+) -> Result<(String, u64), PersistenceError> {
     let Some(run) = owner.run() else {
         return Err(bounds("task output has no workflow owner"));
     };
-    let milkdrift_workspace::CausalReference::Invocation { invocation } =
-        metadata.provenance().producer()
-    else {
+    let CausalReference::Invocation { invocation } = metadata.provenance().producer() else {
         return Err(bounds("task output has no invocation producer"));
     };
-    Ok(format!("{}:{run}{invocation}", run.as_str().len()))
+    let workflows = write.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
+    let bytes = workflows
+        .get(run.as_str())
+        .map_err(error::redb)?
+        .ok_or_else(|| bounds("task output workflow is absent"))?;
+    let snapshot: WorkflowSnapshot = json::decode(bytes.value(), "task workflow")?;
+    if snapshot.workflow.as_str() != run.as_str()
+        || !snapshot.entered_invocations.contains(invocation)
+    {
+        return Err(bounds("task output has no entry proof"));
+    }
+    let credit = match snapshot.open_outputs.get(invocation) {
+        Some(ceiling) if *ceiling != limit => {
+            return Err(bounds("task output ceiling differs from its reservation"));
+        }
+        Some(_) => metadata.reference().size_bytes(),
+        None => 0,
+    };
+    Ok((output_key(run.as_str(), invocation), credit))
 }
 
-pub(crate) fn reserve_task_output(
+fn reserve_task_output(
     write: &redb::WriteTransaction,
     owner: &ArtifactOwner,
-    metadata: &milkdrift_workspace::ArtifactMetadata,
+    metadata: &ArtifactMetadata,
     limit: Option<u64>,
-) -> Result<(), PersistenceError> {
+) -> Result<u64, PersistenceError> {
     let Some(limit) = limit else {
-        return Ok(());
+        return Ok(0);
     };
-    let key = output_key(owner, metadata)?;
+    let (key, credit) = output_owner(write, owner, metadata, limit)?;
     let mut table = write
         .open_table(crate::schema::TASK_OUTPUT_USAGE)
         .map_err(error::redb)?;
@@ -70,19 +94,19 @@ pub(crate) fn reserve_task_output(
     table
         .insert(key.as_str(), bytes.as_slice())
         .map_err(error::redb)?;
-    Ok(())
+    Ok(credit)
 }
 
-pub(crate) fn release_task_output(
+fn release_task_output(
     write: &redb::WriteTransaction,
     owner: &ArtifactOwner,
-    metadata: &milkdrift_workspace::ArtifactMetadata,
+    metadata: &ArtifactMetadata,
     limit: Option<u64>,
-) -> Result<(), PersistenceError> {
-    if limit.is_none() {
-        return Ok(());
-    }
-    let key = output_key(owner, metadata)?;
+) -> Result<u64, PersistenceError> {
+    let Some(limit) = limit else {
+        return Ok(0);
+    };
+    let (key, credit) = output_owner(write, owner, metadata, limit)?;
     let mut table = write
         .open_table(crate::schema::TASK_OUTPUT_USAGE)
         .map_err(error::redb)?;
@@ -92,55 +116,48 @@ pub(crate) fn release_task_output(
         .map(|value| json::decode(value.value(), "task output usage"))
         .transpose()?
         .ok_or_else(|| error::corruption("task output reservation disappeared"))?;
+    if usage.limit != limit {
+        return Err(error::corruption("task output release ceiling mismatch"));
+    }
     usage.bytes = replace(usage.bytes, metadata.reference().size_bytes(), 0)?;
     usage.count = replace(usage.count, 1, 0)?;
     let bytes = json::encode(&usage, "task output usage")?;
     table
         .insert(key.as_str(), bytes.as_slice())
         .map_err(error::redb)?;
-    Ok(())
+    Ok(credit)
 }
 
-pub(super) fn workflow_output_bytes(
+pub(super) fn remaining_output(
     write: &redb::WriteTransaction,
-    workflow: &WorkflowId,
+    snapshot: &WorkflowSnapshot,
 ) -> Result<u64, PersistenceError> {
-    let run = RunId::new(workflow.as_str())
-        .map_err(|error| PersistenceError::InvalidDocument(error.to_string()))?;
-    let owner = ArtifactOwner::from(&run);
-    add(
-        committed_owner_bytes(write, &owner)?,
-        crate::artifact::pending_owner_bytes(write, &owner)?,
-    )
-}
-
-fn committed_owner_bytes(
-    write: &redb::WriteTransaction,
-    owner: &ArtifactOwner,
-) -> Result<u64, PersistenceError> {
-    Ok(
-        crate::artifact::domain::workspace_domain_in_transaction(write, owner)?
-            .map_or(0, |(_, usage)| usage.artifact_bytes()),
-    )
-}
-
-fn owner_capacity(
-    write: &redb::WriteTransaction,
-    owner: &ArtifactOwner,
-) -> Result<u64, PersistenceError> {
-    let Some(run) = owner.run() else {
-        return Ok(0);
-    };
-    let table = write.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
-    table
-        .get(run.as_str())
-        .map_err(error::redb)?
-        .map(|value| {
-            json::decode::<WorkflowSnapshot>(value.value(), "task workflow")
-                .map(|snapshot| snapshot.artifact_capacity)
-        })
-        .transpose()
-        .map(|capacity| capacity.unwrap_or(0))
+    let usage = write
+        .open_table(crate::schema::TASK_OUTPUT_USAGE)
+        .map_err(error::redb)?;
+    let mut remaining = snapshot.unentered_output_bytes;
+    for (invocation, limit) in &snapshot.open_outputs {
+        if *limit == 0 || !snapshot.entered_invocations.contains(invocation) {
+            return Err(bounds(
+                "open task output requires a ceiling and entry evidence",
+            ));
+        }
+        let key = output_key(snapshot.workflow.as_str(), invocation);
+        let used = match usage.get(key.as_str()).map_err(error::redb)? {
+            Some(row) => {
+                let item: TaskOutputUsage = json::decode(row.value(), "task output usage")?;
+                if item.limit != *limit || item.count > 64 {
+                    return Err(error::corruption(
+                        "task output contradicts its frozen allowance",
+                    ));
+                }
+                item.bytes
+            }
+            None => 0,
+        };
+        remaining = add(remaining, replace(*limit, used, 0)?)?;
+    }
+    Ok(remaining)
 }
 
 pub(super) fn require_history_capacity(
@@ -193,17 +210,18 @@ fn update(
 pub(crate) fn begin_artifact(
     write: &redb::WriteTransaction,
     owner: &ArtifactOwner,
-    bytes: u64,
+    metadata: &ArtifactMetadata,
+    ceiling: Option<u64>,
     limit: u64,
 ) -> Result<(), PersistenceError> {
-    let remaining =
-        owner_capacity(write, owner)?.saturating_sub(committed_owner_bytes(write, owner)?);
+    let bytes = metadata.reference().size_bytes();
+    let credit = reserve_task_output(write, owner, metadata, ceiling)?;
     update(
         write,
         |accounting| {
             accounting.pending_artifact_bytes = add(accounting.pending_artifact_bytes, bytes)?;
             accounting.artifact_reserved_bytes =
-                replace(accounting.artifact_reserved_bytes, remaining.min(bytes), 0)?;
+                replace(accounting.artifact_reserved_bytes, credit, 0)?;
             Ok(())
         },
         Some(limit),
@@ -230,11 +248,11 @@ pub(crate) fn commit_artifact(
 pub(crate) fn release_artifact(
     write: &redb::WriteTransaction,
     owner: &ArtifactOwner,
-    bytes: u64,
+    metadata: &ArtifactMetadata,
+    ceiling: Option<u64>,
 ) -> Result<(), PersistenceError> {
-    let restored = owner_capacity(write, owner)?
-        .saturating_sub(committed_owner_bytes(write, owner)?)
-        .min(bytes);
+    let bytes = metadata.reference().size_bytes();
+    let restored = release_task_output(write, owner, metadata, ceiling)?;
     update(
         write,
         |accounting| {

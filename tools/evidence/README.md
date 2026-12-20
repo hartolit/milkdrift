@@ -34,7 +34,8 @@ For a snapshot-store baseline, build the daemon and `connected-tasks` with `--re
 Run `target/release/connected-tasks baseline --root target/snapshot-probe --daemon target/release/milkdrift-daemon`
 with a fresh directory. It holds one queued task, adds and removes batches of 32 and measures
 public reads, input edits and process restart at fixed admission counts. The private
-`baseline.json` retains all repetitions and the first rejected batch. Recovery time includes
+`baseline.json` retains all repetitions through 513 admissions. Each checkpoint verifies one
+remaining output reservation and replays the last edit after restart. Recovery time includes
 the session readiness poll. Snapshot sizes are logical bytes, distinct from disk traffic.
 
 For the delay example, the controlled model returns scripted replies keyed to the redacted

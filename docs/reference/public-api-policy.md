@@ -61,7 +61,12 @@ making a frozen start eligible again. The persistence error `NativePathContentio
 busy directory from a failed claim or uncertain cleanup. Only proven non-entry allows a retry.
 
 `WorkflowStore` commits a snapshot and exact receipt atomically with generation and capacity checks.
-Its artifact, entered-invocation and managed-use facts allow the durable owners to enforce holds
+Unentered tasks reserve their future output together. Each entered, unsettled invocation
+carries its own ceiling so that another producer's retained bytes never reduce its allowance.
+`LegacyCopy::stage` holds the source database lock while preparing an inspection-only copy.
+Dropping the handle releases that lock without selecting an execution owner.
+
+Artifact, entered-invocation and managed-use facts allow the durable owners to enforce holds
 and publication without decoding a second copy of runtime semantics. Native-path claim ports
 coordinate physical path identity and preserve uncertain writers. They are adapter contracts,
 not alternate schedulers.

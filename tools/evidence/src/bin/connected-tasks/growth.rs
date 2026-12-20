@@ -2,7 +2,7 @@
 //! Timing includes client encoding, loopback HTTP, daemon work and response decoding.
 use super::{Daemon, check::client, ready, start};
 use milkdrift_blueprint::{MAX_TASK_BATCH_ACTIONS, MAX_TASK_OUTPUT_BYTES, WorkflowId};
-use milkdrift_control_client::{ClientError, ControlClient};
+use milkdrift_control_client::ControlClient;
 use milkdrift_control_protocol::tasks::{
     ChangeWorkflowRequest, CreateWorkflowRequest, InputValue, TaskChangeDto, WorkflowReceipt,
 };
@@ -70,7 +70,7 @@ pub(super) async fn run(
     let batch = u32::try_from(MAX_TASK_BATCH_ACTIONS)?;
     let capacity = WorkflowStorageLimits::default().history_bytes;
     loop {
-        if matches!(admissions, 1 | 33 | 257 | 481) {
+        if matches!(admissions, 1 | 33 | 257 | 481 | 513) {
             let observation = checkpoint(root, binary, instance, &mut receipt, admissions).await?;
             write_private(
                 &root.join(format!("checkpoint-{admissions}.json")),
@@ -78,11 +78,17 @@ pub(super) async fn run(
             )?;
             samples.push(observation);
         }
+        if admissions == 513 {
+            ensure(
+                api.create_workflow(&create).await? == original,
+                "first receipt changed after growth",
+            )?;
+            return Ok(json!({
+                "history_limit_bytes":capacity,"admission_limit":limits.tasks,"batch":batch,
+                "observations":samples,"exact_create_replay":true
+            }));
+        }
         let target = admissions.checked_add(batch).ok_or("admission overflow")?;
-        ensure(
-            target <= 4096,
-            "default capacity did not refuse before the configured admission ceiling",
-        )?;
         let adds = (0..batch)
             .map(|i| TaskChangeDto::Add {
                 alias: format!("pending_{i}"),
@@ -90,54 +96,22 @@ pub(super) async fn run(
             })
             .collect();
         let request = change(&receipt, adds);
-        match api.change_workflow(&receipt.workflow_id, &request).await {
-            Ok(added) => {
-                ensure(
-                    added.aliases.len() == MAX_TASK_BATCH_ACTIONS,
-                    "incomplete batch acceptance",
-                )?;
-                let remove = added
-                    .aliases
-                    .values()
-                    .map(|task| TaskChangeDto::Remove {
-                        task: task.clone(),
-                        expected_version: 1,
-                    })
-                    .collect();
-                receipt = added;
-                edit(&api, &mut receipt, remove).await?;
-                admissions = target;
-            }
-            Err(ClientError::Api(error)) => {
-                let retained = api.workflow(&receipt.workflow_id).await?;
-                ensure(
-                    retained.generation == receipt.generation
-                        && retained.admitted_tasks == admissions
-                        && retained.task_count == admissions
-                        && retained.pause.is_some(),
-                    "refused batch changed the retained workflow",
-                )?;
-                ensure(
-                    api.create_workflow(&create).await? == original,
-                    "first receipt changed at exhaustion",
-                )?;
-                let required = u64::from(target)
-                    .checked_mul(MAX_TASK_OUTPUT_BYTES)
-                    .ok_or("output reservation overflow")?;
-                ensure(
-                    required > capacity && error.message.contains("fill the storage allowance"),
-                    &format!(
-                        "unexpected refusal at {target}: {:?} {}",
-                        error.code, error.message
-                    ),
-                )?;
-                return Ok(json!({
-                    "history_limit_bytes":capacity,"admission_limit":limits.tasks,"batch":batch,"observations":samples,
-                    "refusal":{"attempted":target,"retained":admissions,"output_reservation_alone":required,"code":error.code,"message":error.message,"exact_create_replay":true}
-                }));
-            }
-            Err(error) => return Err(error.into()),
-        }
+        let added = api.change_workflow(&receipt.workflow_id, &request).await?;
+        ensure(
+            added.aliases.len() == MAX_TASK_BATCH_ACTIONS,
+            "incomplete batch acceptance",
+        )?;
+        let remove = added
+            .aliases
+            .values()
+            .map(|task| TaskChangeDto::Remove {
+                task: task.clone(),
+                expected_version: 1,
+            })
+            .collect();
+        receipt = added;
+        edit(&api, &mut receipt, remove).await?;
+        admissions = target;
     }
 }
 
@@ -188,7 +162,8 @@ async fn checkpoint(
             .ok_or("missing persisted workflow")?;
         ensure(
             snapshot.generation == receipt.generation
-                && snapshot.artifact_capacity == u64::from(admissions) * MAX_TASK_OUTPUT_BYTES,
+                && snapshot.unentered_output_bytes == MAX_TASK_OUTPUT_BYTES
+                && snapshot.open_outputs.is_empty(),
             "reservation or generation mismatch",
         )?;
         // The public task count includes withdrawn obligations. Verify the one live
@@ -209,7 +184,12 @@ async fn checkpoint(
                 }),
             "expected one pending obligation and only withdrawn history",
         )?;
-        (store.workflow_storage_usage()?, bytes)
+        let usage = store.workflow_storage_usage()?;
+        ensure(
+            usage.artifact_reserved_bytes == MAX_TASK_OUTPUT_BYTES,
+            "withdrawn history consumed future output",
+        )?;
+        (usage, bytes)
     };
     let started = Instant::now();
     instance.child = start(binary, &instance.config, &instance.log)?;

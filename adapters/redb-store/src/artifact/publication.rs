@@ -209,16 +209,11 @@ impl ArtifactStore for RedbStore {
         }
 
         let created_at = self.clock.now()?;
-        crate::task::reserve_task_output(
+        crate::task::begin_artifact(
             &write,
             request.owner(),
             request.metadata(),
             request.task_output_limit(),
-        )?;
-        crate::task::begin_artifact(
-            &write,
-            request.owner(),
-            request.metadata().reference().size_bytes(),
             self.workflow_limits.history_bytes,
         )?;
         require_clock_in_transaction(&write, created_at)?;

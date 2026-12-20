@@ -21,8 +21,8 @@ const MAX_RECEIPT_RESULT_BYTES: usize = 64 * 1024;
 const MAX_WORKFLOW_PAGE_BYTES: usize = 4 * 1024 * 1024;
 
 mod capacity;
+pub(crate) use capacity::validate_output_usage;
 pub(crate) use capacity::{begin_artifact, commit_artifact, release_artifact};
-pub(crate) use capacity::{release_task_output, reserve_task_output, validate_output_usage};
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -238,14 +238,12 @@ impl WorkflowStore for RedbStore {
             .as_ref()
             .map(|receipt| json::encode(receipt, "task receipt"))
             .transpose()?;
-        let output_usage = capacity::workflow_output_bytes(&write, &commit.snapshot.workflow)?;
         let old_artifact_reserve = old
             .as_ref()
-            .map_or(0, |old| old.artifact_capacity.saturating_sub(output_usage));
-        let next_artifact_reserve = commit
-            .snapshot
-            .artifact_capacity
-            .saturating_sub(output_usage);
+            .map(|snapshot| capacity::remaining_output(&write, snapshot))
+            .transpose()?
+            .unwrap_or(0);
+        let next_artifact_reserve = capacity::remaining_output(&write, &commit.snapshot)?;
         let mut accounting_table = write.open_table(TASK_ACCOUNTING).map_err(error::redb)?;
         let mut accounting: Accounting = accounting_table
             .get("global")

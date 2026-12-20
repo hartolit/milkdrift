@@ -50,10 +50,10 @@ impl BackupProducer {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct FileEntry {
-    path: String,
-    bytes: u64,
-    blake3: String,
+pub(super) struct FileEntry {
+    pub(super) path: String,
+    pub(super) bytes: u64,
+    pub(super) blake3: String,
 }
 
 /// A completed physical copy, verified by compatible readers without runtime recovery.
@@ -104,40 +104,13 @@ impl OfflineStore {
         producer: BackupProducer,
     ) -> Result<BackupManifest, PersistenceError> {
         producer.validate()?;
-        let (directories, mut files) = inventory(&self.root)?;
-        prepare_destination(destination, &self.root)?;
-        write_guard(destination, &self.database_digest)?;
-        for directory in &directories {
-            paths::create_directory(&destination.join(directory))?;
-        }
-        for entry in &mut files {
-            let target = destination.join(&entry.path);
-            if entry.path == DATABASE_FILENAME {
-                entry.blake3 = copy_database(&self.source, &target, self.database_bytes)?;
-            } else {
-                let mut source = paths::read_file(&self.root.join(&entry.path))?;
-                let mut output = paths::new_file(&target)?;
-                let copied = std::io::copy(
-                    &mut Read::by_ref(&mut source).take(entry.bytes.saturating_add(1)),
-                    &mut output,
-                )
-                .map_err(error::io)?;
-                if copied != entry.bytes {
-                    return Err(error::corruption("source file changed during backup"));
-                }
-                output.sync_all().map_err(error::io)?;
-                let original = paths::hash_file(&self.root.join(&entry.path))?;
-                let copied = paths::hash_file(&target)?;
-                if original != copied {
-                    return Err(error::corruption("backup file digest mismatch"));
-                }
-                entry.blake3 = copied.1;
-            }
-            #[cfg(test)]
-            if COPY_INTERRUPT.with(|hook| hook.get()) {
-                return Err(error::corruption("injected interrupted copy"));
-            }
-        }
+        let (directories, files) = copy_generation(
+            &self.root,
+            &self.source,
+            self.database_bytes,
+            destination,
+            &self.database_digest,
+        )?;
         let verified = OfflineStore::open(destination, scratch_parent)?;
         let overview = verified.overview()?;
         let (documents_checked, artifacts_checked, integrity_failures) = verify_readers(&verified)?;
@@ -190,6 +163,52 @@ impl OfflineStore {
         let manifest = verify_manifest(&store)?;
         store.backup(destination, scratch_parent, manifest.producer)
     }
+}
+
+pub(super) fn copy_generation(
+    root: &Path,
+    source: &redb::backends::FileBackend,
+    database_bytes: u64,
+    destination: &Path,
+    guard: &str,
+) -> Result<(Vec<String>, Vec<FileEntry>), PersistenceError> {
+    let (directories, mut files) = inventory(root)?;
+    prepare_destination(destination, root)?;
+    write_guard(destination, guard)?;
+    for directory in &directories {
+        paths::create_directory(&destination.join(directory))?;
+    }
+    for entry in &mut files {
+        let target = destination.join(&entry.path);
+        if entry.path == DATABASE_FILENAME {
+            entry.blake3 = copy_database(source, &target, database_bytes)?;
+        } else {
+            let mut source = paths::read_file(&root.join(&entry.path))?;
+            let mut output = paths::new_file(&target)?;
+            let copied = std::io::copy(
+                &mut Read::by_ref(&mut source).take(entry.bytes.saturating_add(1)),
+                &mut output,
+            )
+            .map_err(error::io)?;
+            if copied != entry.bytes {
+                return Err(error::corruption("source file changed during backup"));
+            }
+            output.sync_all().map_err(error::io)?;
+            let original = paths::hash_file(&root.join(&entry.path))?;
+            let copied = paths::hash_file(&target)?;
+            if original != copied {
+                return Err(error::corruption("backup file digest mismatch"));
+            }
+            entry.blake3 = copied.1;
+        }
+        #[cfg(test)]
+        if COPY_INTERRUPT.with(|hook| hook.get()) {
+            return Err(error::corruption("injected interrupted copy"));
+        }
+    }
+
+    crate::store::sync_owned_directory(destination)?;
+    Ok((directories, files))
 }
 
 fn prepare_destination(destination: &Path, source: &Path) -> Result<(), PersistenceError> {

@@ -227,16 +227,11 @@ pub(crate) fn release_writable_publication(
 ) -> Result<(), PersistenceError> {
     validate_artifact_state(write)?;
     validate_writable_publication_indexes(write, record)?;
-    crate::task::release_task_output(
+    crate::task::release_artifact(
         write,
         &record.owner,
         &record.metadata,
         record.task_output_limit,
-    )?;
-    crate::task::release_artifact(
-        write,
-        &record.owner,
-        record.metadata.reference().size_bytes(),
     )?;
     {
         let publications = write

@@ -36,16 +36,11 @@ Startup validates the compiled plan, acquires the store lock, checks the exact
 execution state and registers configured adapters. An interrupted task with durable entry intent
 and no terminal evidence becomes uncertain; it is not blindly sent again. Claims and reservations
 remain owned until durable settlement or an authorized prospective decision resolves them.
-Physical schema 20 atomically adopts the exact preceding schema 19/internal format 22 by adding
-daemon metadata tables. Existing workflow and receipt encodings remain unchanged; interruption
-leaves either format ready for retry. Older document formats, graph stores and recognized legacy
-directories are refused before writes. Inspect or back up an older store with its matching executable.
-
-The runtime reads version 3 task documents separately from physical store adoption.
-An unattributed wait becomes a pause. Read the current pause generation before resuming.
-The next accepted write saves version 4. Keep a backup and the matching executable before
-upgrading because earlier readers cannot reopen the new task document. See the
-[version rules](../reference/versions.md) for what carries forward.
+Use a fresh private directory for this development build. It refuses earlier storage formats,
+including the separate project branch. Keep each existing generation with its matching binary
+and configuration for use, inspection and backup. Do not copy data over a live store or remove
+a clone's inspection guard. [Offline staging](../reference/versions.md) does not produce an
+executable replacement. Upgrade clients and daemon together.
 
 The optional top-level `name` seeds shared metadata only when absent; existing schema-14
 configurations without it seed `Milkdrift`. Restart never overwrites an accepted rename. Names

@@ -111,6 +111,21 @@ executables, hashes and compiler version. A separate run during other checks rea
 same refusal. Snapshot size measures serialized data. These timings do not measure disk
 traffic, scheduling delay, idle cost or growth beyond exhaustion.
 
+### Output reservations and guarded staging
+
+On Windows the same release exercise with per-task reservations accepted the batch to 513.
+At 1, 33, 257, 481 and 513 admissions the one waiting task reserved 2,097,152 bytes.
+Each restart recovered the pause and last input edit. The original create replayed exactly.
+The last document still held 490,187 bytes. The raw repetitions in
+`target/revival-02/growth1/baseline.json` overlapped other builds, so they establish
+capacity and replay behavior only.
+
+The redb unit suite and six focused integration targets passed 72 cases. A pending upload
+survived settlement and restart without debiting another producer. A private copy acquired
+the two daemon metadata tables in one transaction. Failures before and after that commit
+left source bytes unchanged and ordinary open refused the copy. These checks cover staging,
+with task conversion and activation still outstanding.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.
