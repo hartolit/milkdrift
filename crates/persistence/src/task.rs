@@ -11,6 +11,38 @@ pub const MAX_WORKFLOW_DOCUMENT_BYTES: usize = 256 * 1024 * 1024;
 /// Largest canonical client request retained for exact conflict detection.
 pub const MAX_WORKFLOW_REQUEST_BYTES: usize = 1024 * 1024;
 
+/// Frozen physical 19/20, internal 22 envelope. Only offline conversion may
+/// consume this type. Its field order is part of the checked historical bytes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LegacyWorkflowSnapshot {
+    /// Daemon-issued workflow identity.
+    pub workflow: WorkflowId,
+    /// Storage compare-and-swap generation; starts at one.
+    pub generation: u64,
+    /// Searchable workflow title.
+    pub title: String,
+    /// Searchable brief or description.
+    pub description: String,
+    /// Authenticated owner used by the public read authorization boundary.
+    pub owner_actor: String,
+    /// Last accepted runtime transition time.
+    pub updated_at: TimestampMillis,
+    /// Canonical runtime-owned document, including frozen starts and immutable results.
+    pub document: serde_json::Value,
+    /// Runtime-certified external entries, retained monotonically for artifact provenance.
+    pub entered_invocations: Vec<InvocationId>,
+    /// Frozen managed selections and monotonic entry/settlement facts certified by runtime.
+    pub managed_executions: Vec<WorkflowManagedExecution>,
+    /// Aggregate accepted output ceiling while obligations remain unfinished.
+    /// Storage credits already retained and pending outputs against this reservation.
+    pub artifact_capacity: u64,
+    /// Remaining bytes protected for accepted tasks' entry, result and settlement records.
+    pub reserved_bytes: u64,
+    /// Remaining mandatory control receipt slots, inaccessible to ordinary admission.
+    pub reserved_receipts: u32,
+}
+
 /// Saved runtime document plus the fields needed for authorized discovery and accounting.
 /// Runtime owns the document's state machine; storage never interprets or schedules tasks.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -67,6 +67,9 @@ Unentered tasks reserve their future output together. Each entered, unsettled in
 carries its own ceiling so that another producer's retained bytes never reduce its allowance.
 `LegacyCopy::stage` holds the source database lock while preparing an inspection-only copy.
 Dropping the handle releases that lock without selecting an execution owner.
+`LegacyWorkflowSnapshot` keeps the historical envelope field order for
+`LegacyCopy::inspect_tasks`. The runtime reader `WorkflowRecord::inspect_legacy` checks
+the old reservation rules and frozen evidence without accepting a command.
 
 Artifact, entered-invocation and managed-use facts allow the durable owners to enforce holds
 and publication without decoding a second copy of runtime semantics. Native-path claim ports

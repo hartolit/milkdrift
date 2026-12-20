@@ -12,11 +12,18 @@ const TERMINAL_BYTES: u64 = 262_144;
 const MAX_TASK_REPORTS: usize = 256;
 
 pub(super) fn remaining(workflow: &WorkflowRecord) -> Result<u64, RuntimeError> {
+    remaining_for_format(workflow, true)
+}
+
+pub(super) fn remaining_for_format(
+    workflow: &WorkflowRecord,
+    step_accounts: bool,
+) -> Result<u64, RuntimeError> {
     workflow.tasks.values().try_fold(0_u64, |sum, task| {
         let additional = if task.state.is_settled() {
             0
         } else {
-            let steps = if task.definition.tools.is_empty() {
+            let steps = if !step_accounts || task.definition.tools.is_empty() {
                 0
             } else {
                 let used = task

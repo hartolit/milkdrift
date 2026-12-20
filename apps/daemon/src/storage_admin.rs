@@ -26,6 +26,8 @@ pub(super) struct Arguments {
 
 #[derive(Subcommand)]
 enum Operation {
+    /// Check task and receipt evidence on a temporary copy of a physical 19/20 store.
+    CheckLegacyTasks,
     /// Schema, durable clock and table counts; no whole-history logical scan.
     Overview,
     /// Bounded redacted lease/account/receipt/peer/artifact records.
@@ -91,6 +93,23 @@ pub(super) fn run(arguments: Arguments) -> Result<()> {
         operation,
     } = arguments;
     let report = match operation {
+        Operation::CheckLegacyTasks => {
+            let (digest, workflows, receipts) =
+                milkdrift_redb_store::offline::LegacyCopy::inspect_tasks(
+                    &root,
+                    &scratch,
+                    |snapshot| {
+                        milkdrift_runtime::WorkflowRecord::inspect_legacy(snapshot)
+                            .map(drop)
+                            .map_err(|error| {
+                                milkdrift_persistence::PersistenceError::InvalidDocument(
+                                    error.to_string(),
+                                )
+                            })
+                    },
+                )?;
+            json!({"source_database_blake3": digest, "workflows_checked": workflows, "receipts_checked": receipts})
+        }
         Operation::VerifyBackup => backup_report(OfflineStore::verify_backup(&root, &scratch)?),
         Operation::Restore { destination } => {
             backup_report(OfflineStore::restore(&root, &destination, &scratch)?)
@@ -118,7 +137,9 @@ pub(super) fn run(arguments: Arguments) -> Result<()> {
                 Operation::Backup { destination } => {
                     backup_report(store.backup(&destination, &scratch, producer()?)?)
                 }
-                Operation::VerifyBackup | Operation::Restore { .. } => {
+                Operation::CheckLegacyTasks
+                | Operation::VerifyBackup
+                | Operation::Restore { .. } => {
                     return Err("invalid maintenance dispatch".into());
                 }
             };

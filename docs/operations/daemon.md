@@ -113,6 +113,14 @@ integrity checks and manifest-backed backup read the current storage owner. They
 work or reconstruct removed graph projections. Use `storage-admin --help` for exact subcommands;
 record families include workflows, receipts, peers, peer tombstones, artifacts and managed state.
 
+For a stopped physical 19 or 20 task store, use a private scratch directory outside the
+data root with space for a complete copy. Run
+`milkdrift-daemon storage-admin --root DATA --scratch PRIVATE check-legacy-tasks`.
+It verifies the historical task envelopes, frozen entries, reservations, receipt bytes
+and counts on a disposable copy. The redacted report includes the source database digest.
+A successful check leaves the existing owner in place. It cannot authorize execution,
+prove host quiescence or turn the copy into a replacement store.
+
 Keep database files, immutable artifact blobs, native claim records and their identity/accounting
 metadata together. Copying only a database file can lose retained output. A successful backup check
 means the declared files and digests matched; it does not prove a stopped process, network service

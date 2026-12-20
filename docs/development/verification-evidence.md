@@ -134,6 +134,18 @@ output space. The second producer could still publish. An older document mislabe
 initially escaped the scheduler's version check. Requiring a checked read for an unfamiliar
 version restored the refusal in the durable runtime suite.
 
+The header build at `955ebd8b` also reached 513, charged one 2 MiB output promise and
+replayed the create (`target/revival-02/growth2/baseline.json`). At 513, the store reported
+491,399 history bytes. The workflow document remained 490,187 bytes.
+
+The [offline historical check](../operations/daemon.md) ran on three stopped physical 20
+fixture stores from the prior checkpoint. The growth store contained one workflow and
+76 receipts, the browser store 35 and 71, and the connected exercise three and six.
+Source database SHA-256 and modification time matched before and after each run.
+Each disposable copy was gone when inspection returned. The legacy runtime test rejected
+a false entry proof, missing settlement capacity and a changed output reservation.
+The storage test rejected a missing receipt. These checks do not establish cutover safety.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.

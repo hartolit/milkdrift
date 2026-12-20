@@ -22,6 +22,7 @@ const MAX_WORKFLOW_PAGE_BYTES: usize = 4 * 1024 * 1024;
 
 mod capacity;
 mod headers;
+pub(crate) mod legacy;
 mod proofs;
 pub(crate) use capacity::validate_output_usage;
 pub(crate) use capacity::{begin_artifact, commit_artifact, release_artifact};
@@ -499,6 +500,13 @@ pub(crate) fn validate_snapshot_row(
 }
 
 pub(crate) fn validate_receipt_row(key: &str, bytes: &[u8]) -> Result<(), PersistenceError> {
+    read_receipt(key, bytes).map(drop)
+}
+
+pub(crate) fn read_receipt(
+    key: &str,
+    bytes: &[u8],
+) -> Result<WorkflowCommandReceipt, PersistenceError> {
     let receipt: WorkflowCommandReceipt = json::decode(bytes, "task receipt")?;
     if receipt_key(&receipt.acceptance.actor, &receipt.acceptance.key)? != key
         || receipt.generation == 0
@@ -509,7 +517,7 @@ pub(crate) fn validate_receipt_row(key: &str, bytes: &[u8]) -> Result<(), Persis
     if serde_json::to_vec(&request)? != receipt.acceptance.canonical_request {
         return Err(error::corruption("task receipt request is not canonical"));
     }
-    Ok(())
+    Ok(receipt)
 }
 
 pub(crate) fn validate_accounting_row(key: &str, bytes: &[u8]) -> Result<(), PersistenceError> {

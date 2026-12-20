@@ -335,9 +335,7 @@ impl OfflineStore {
                 })
             }
             InspectionFamily::Receipts => {
-                crate::task::validate_receipt_row(text_key()?, bytes)?;
-                let receipt: milkdrift_persistence::WorkflowCommandReceipt =
-                    json::decode(bytes, "task receipt")?;
+                let receipt = crate::task::read_receipt(text_key()?, bytes)?;
                 Ok(InspectionRecord::Receipt {
                     command: receipt.acceptance.key,
                     actor: receipt.acceptance.actor,

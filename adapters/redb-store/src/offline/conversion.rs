@@ -9,7 +9,7 @@ use std::{fs, path::Path};
 /// An isolated conversion input. The original owner stays locked until this
 /// handle drops. Staging alone never grants the destination permission to serve.
 pub struct LegacyCopy {
-    _database: Database,
+    database: Database,
     _source: FileBackend,
     digest: String,
 }
@@ -46,10 +46,53 @@ impl LegacyCopy {
             Database::open(destination.join(DATABASE_FILENAME)).map_err(error::database)?;
         crate::store::schema::adopt_daemon_metadata(&database, config.faults.as_ref())?;
         Ok(Self {
-            _database: database,
+            database,
             _source: source,
             digest: entry.blake3,
         })
+    }
+
+    /// Walk a temporary copy under file-owner authority. Each workflow is checked
+    /// by the runtime callback before the next one is decoded. Return the original
+    /// database fingerprint and verified workflow and receipt counts.
+    ///
+    /// # Errors
+    /// Refuses unsafe scratch, unsupported generations, damaged envelopes, counter
+    /// disagreements and any task refused by the supplied historical reader.
+    pub fn inspect_tasks(
+        root: &Path,
+        scratch: &Path,
+        verify: impl FnMut(
+            milkdrift_persistence::LegacyWorkflowSnapshot,
+        ) -> Result<(), PersistenceError>,
+    ) -> Result<(String, u64, u64), PersistenceError> {
+        paths::private_directory(scratch)?;
+        paths::directory(root)?;
+        if fs::canonicalize(scratch)
+            .map_err(error::io)?
+            .starts_with(fs::canonicalize(root).map_err(error::io)?)
+        {
+            return Err(error::corruption(
+                "conversion scratch must be outside the source",
+            ));
+        }
+        let temporary = tempfile::Builder::new()
+            .prefix("milkdrift-legacy-")
+            .tempdir_in(scratch)
+            .map_err(error::io)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700))
+                .map_err(error::io)?;
+        }
+        let copy = Self::stage(
+            &RedbStoreConfig::new(root),
+            &temporary.path().join("generation"),
+        )?;
+        let read = copy.database.begin_read().map_err(error::redb)?;
+        let (workflows, receipts) = crate::task::legacy::inspect(&read, verify)?;
+        Ok((copy.digest, workflows, receipts))
     }
 
     /// Fingerprint of the source database before opening the private copy.

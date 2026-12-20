@@ -29,7 +29,8 @@ copies a bounded inventory to a new private destination and checks file digests.
 the guarded copy of physical 19 does one transaction add both daemon metadata tables and
 advance the marker to 20. Interruption on either side of that transaction leaves the
 source intact. The copy still requires conversion and verification before it can serve.
-Staging does not activate a new owner.
+Staging does not activate a new owner. The [offline task check](../operations/daemon.md)
+understands task documents 3 and 4 and verifies their different step reservations.
 
 Control 3.2 adds required session name fields, naming routes and the explicit daemon-identity
 mismatch code; daemon and clients upgrade together. Grant schema 5 is unchanged, but adding

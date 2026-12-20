@@ -6,6 +6,7 @@ mod capacity;
 mod duration;
 mod effects;
 mod inputs;
+mod legacy;
 mod model_actions;
 mod policy;
 mod recovery;
@@ -229,22 +230,17 @@ impl WorkflowRecord {
         self.pause.is_some() || self.wait_question.is_some()
     }
 
-    /// Check the persisted envelope and interpret supported versions without changing storage.
-    ///
-    /// # Errors
-    /// Refuses inconsistent envelopes, unsupported versions and malformed timing or pause facts.
-    pub fn from_snapshot(snapshot: WorkflowSnapshot) -> Result<Self, RuntimeError> {
-        let legacy = snapshot
-            .document
+    fn read_document(document: serde_json::Value) -> Result<Self, RuntimeError> {
+        let legacy = document
             .get("schema_version")
             .and_then(serde_json::Value::as_u64)
             == Some(3);
-        if snapshot.document.get("pause").is_some() == legacy {
+        if document.get("pause").is_some() == legacy {
             return Err(RuntimeError::InvalidHistory(
                 "pause field contradicts workflow version".into(),
             ));
         }
-        let mut record: Self = serde_json::from_value(snapshot.document)?;
+        let mut record: Self = serde_json::from_value(document)?;
         if legacy {
             // Version 3 stored user questions and policy diagnostics together. An unowned
             // question must survive as a hold even if a later input or repair becomes ready.
@@ -271,13 +267,27 @@ impl WorkflowRecord {
                 steps.check(&start.dispatch)?;
             }
         }
-        let (unentered, outputs) = output_reservations(&record)?;
         if record.pause.as_ref().is_some_and(|pause| {
             pause.generation == 0
                 || pause.generation > record.generation
                 || pause.question.trim().is_empty()
                 || pause.question.len() > 4096
-        }) || record.id != snapshot.workflow
+        }) {
+            return Err(RuntimeError::InvalidHistory(
+                "invalid workflow pause".into(),
+            ));
+        }
+        Ok(record)
+    }
+
+    /// Check the persisted envelope and interpret supported versions without changing storage.
+    ///
+    /// # Errors
+    /// Refuses inconsistent envelopes, unsupported versions and malformed timing or pause facts.
+    pub fn from_snapshot(snapshot: WorkflowSnapshot) -> Result<Self, RuntimeError> {
+        let record = Self::read_document(snapshot.document)?;
+        let (unentered, outputs) = output_reservations(&record)?;
+        if record.id != snapshot.workflow
             || record.generation != snapshot.generation
             || record.owner_actor != snapshot.owner_actor
             || record.title != snapshot.title

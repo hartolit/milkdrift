@@ -674,6 +674,38 @@ fn legacy_wait_upgrades_only_on_write_and_keeps_start_and_receipt() -> TestResul
     doc.insert("generation".into(), snapshot.generation.into());
     doc.insert("decision_generation".into(), snapshot.generation.into());
     doc.insert("wait_question".into(), "Review old request".into());
+    let mut historical = milkdrift_persistence::LegacyWorkflowSnapshot {
+        workflow: snapshot.workflow.clone(),
+        generation: snapshot.generation,
+        title: snapshot.title.clone(),
+        description: snapshot.description.clone(),
+        owner_actor: snapshot.owner_actor.clone(),
+        updated_at: snapshot.updated_at,
+        document: snapshot.document.clone(),
+        entered_invocations: snapshot.entered_invocations.clone(),
+        managed_executions: snapshot.managed_executions.clone(),
+        artifact_capacity: milkdrift_blueprint::MAX_TASK_OUTPUT_BYTES,
+        reserved_bytes: snapshot.reserved_bytes,
+        reserved_receipts: snapshot.reserved_receipts,
+    };
+    let inspected = milkdrift_runtime::WorkflowRecord::inspect_legacy(historical.clone())?;
+    assert_eq!(
+        inspected
+            .pause
+            .as_ref()
+            .map(|pause| pause.question.as_str()),
+        Some("Review old request")
+    );
+    let mut wrong_proof = historical.clone();
+    wrong_proof
+        .entered_invocations
+        .push(dispatch.request().invocation().clone());
+    assert!(milkdrift_runtime::WorkflowRecord::inspect_legacy(wrong_proof).is_err());
+    let mut wrong_allowance = historical.clone();
+    wrong_allowance.reserved_bytes = 0;
+    assert!(milkdrift_runtime::WorkflowRecord::inspect_legacy(wrong_allowance).is_err());
+    historical.artifact_capacity = 0;
+    assert!(milkdrift_runtime::WorkflowRecord::inspect_legacy(historical).is_err());
     fixture
         .store
         .commit_workflow(milkdrift_persistence::WorkflowCommit {
