@@ -1130,6 +1130,44 @@ through 37, including both 8,192-admission exercises. The reports covered
 write times matched after inspection. These checks used private scratch
 destinations. No installation was activated.
 
+### Raising shared storage limits
+
+Windows checks at `da87196f` on December 21 covered physical 39 and
+Control 3.13.
+Sixteen paused workflows provided enough pressure to reach the shared
+history limit before any one workflow exhausted its own document space.
+A refused batch left no receipt. Increasing storage let the same batch
+through without resuming work or renewing the allowance. Another test
+lost the approval reply, renamed the daemon, restarted and recovered the
+same result. Storage tests also moved an old lookup key without changing
+the row count. The missing key could not be reused.
+
+A full window can promise 8 GiB of output before reserving any space
+for task records. The full-width release test caught an initial maximum
+that left no room for those records. It passed under a 16 GiB maximum
+with the ordinary 1 GiB default unchanged. The CLI refused positional
+amounts instead of rewriting them as a named approval. Direct Chrome
+testing on the earlier maximum rejected an extra byte above the offered
+limit and disabled review without a reason. The manager saw settings
+without workflow navigation. A 1 MiB increase survived restart. Refresh
+reported a new history ceiling of 1,074,790,400 bytes.
+
+The connected suite found that a refresh collapsed the open section
+for an observer. The repaired build passed 45 Chromium cases on a new
+fixture, including recovery of a lost approval without resubmission or
+workflow discovery. Type and lint checks, 139 web unit cases and the
+production build passed. The ten focused Rust packages passed 657 tests
+and doctests. The daemon passed 120 cases with manual peer longevity
+excluded. The connected CLI, 12 fixture tests, format, workspace check,
+focused Clippy, strict rustdoc, 30 repository contracts and patch checks
+passed. API review covered the storage port and receipt, scoped operation,
+configuration, client methods and session fields in both feature sets.
+
+The rebuilt daemon inspected 17 stopped stores from physical 28 through
+38. All 325 workflows and 1,849 command receipts passed. The source
+database hashes and modification times were unchanged. Inspection used
+private scratch and did not activate an installation.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.

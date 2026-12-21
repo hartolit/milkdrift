@@ -1,6 +1,6 @@
 # 03 · Continuation and spending
 
-**In progress through `f3c35f54` on Windows.** The
+**In progress through `da87196f` on Windows.** The
 [renewal checks](../../verification-evidence.md#independent-workflow-renewal)
 cover a separate reviewer, exact replay, retained spending and a pause
 across restart. Physical 34 adds the initial account at offline conversion.
@@ -30,6 +30,9 @@ shows overlapping waits and protected capacity. Direct Chrome and 44
 connected browser cases passed.
 Physical 38 moves [closed corrective roots](../../verification-evidence.md#closed-corrective-roots)
 out of scheduling reads. Reopening a chain restores its spent allowance.
-[03](03-continuation.md) still needs rolling collection, capacity management and the
-remaining production growth and interruption cases.
+Physical 39 and Control 3.13 [protect storage approvals](../../verification-evidence.md#raising-shared-storage-limits).
+Direct Chrome, 45 connected cases and lost-response recovery passed.
+[03](03-continuation.md) still needs rolling collection, including
+artifact pins and preview for adopted stores, and the remaining production
+growth and interruption cases.
 Finish those checks before 04. [10](10-acceptance.md) owns the full gate.
