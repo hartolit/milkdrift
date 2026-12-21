@@ -1,6 +1,6 @@
 //! A workflow page and a fresh daemon session have different scopes and lifetimes.
 use crate::{error::CliError, output::line, session::CliSession};
-use milkdrift_control_protocol::tasks::{TaskSessionDto, WorkflowReadDto};
+use milkdrift_control_protocol::tasks::{StorageIncreaseReceipt, TaskSessionDto, WorkflowReadDto};
 
 fn status(exhausted: &[String], limit: &str) -> &'static str {
     if exhausted.iter().any(|code| code == limit) {
@@ -23,6 +23,20 @@ pub(super) fn host(session: &CliSession, observed: &TaskSessionDto) -> Result<()
         "Current capacity across all workflows on {}",
         observed.daemon_name.escape_debug()
     ))?;
+    line(format_args!(
+        "Daemon ID  {}  Storage generation  {}",
+        observed.daemon_id.escape_debug(),
+        host.generation
+    ))?;
+    if host.can_increase {
+        line(format_args!(
+            "Maximum history bytes  {}  Receipt bytes  {}  Receipt slots  {}",
+            host.maximums.history_bytes, host.maximums.receipt_bytes, host.maximums.receipt_entries
+        ))?;
+        line(format_args!(
+            "To approve more storage, use milkdrift workflow increase-capacity REQUEST.json."
+        ))?;
+    }
     let used = &host.active;
     let limit = &host.active_limits;
     for (code, name, charged, ceiling) in [
@@ -57,6 +71,42 @@ pub(super) fn host(session: &CliSession, observed: &TaskSessionDto) -> Result<()
     }
     line(format_args!(
         "Receipts can retain submitted text. Renewing a workflow leaves these limits unchanged."
+    ))
+}
+
+pub(super) fn approval(
+    session: &CliSession,
+    receipt: &StorageIncreaseReceipt,
+) -> Result<(), CliError> {
+    if session.cli().json {
+        return session.output("workflow.capacity-receipt", receipt);
+    }
+    line(format_args!(
+        "Storage approval {} on {} at generation {}",
+        receipt.request_id.escape_debug(),
+        receipt.daemon_id.escape_debug(),
+        receipt.generation
+    ))?;
+    line(format_args!(
+        "Approved by {}  {}",
+        receipt.actor.escape_debug(),
+        receipt.reason.escape_debug()
+    ))?;
+    let (old, delta, new) = (&receipt.previous, &receipt.delta, &receipt.limits);
+    line(format_args!(
+        "History bytes  {} + {} = {}",
+        old.history_bytes, delta.history_bytes, new.history_bytes
+    ))?;
+    line(format_args!(
+        "Receipt bytes  {} + {} = {}",
+        old.receipt_bytes, delta.receipt_bytes, new.receipt_bytes
+    ))?;
+    line(format_args!(
+        "Receipt slots  {} + {} = {}",
+        old.receipt_entries, delta.receipt_entries, new.receipt_entries
+    ))?;
+    line(format_args!(
+        "These limits applied at acceptance. Use milkdrift workflow capacity for current totals."
     ))
 }
 

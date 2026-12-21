@@ -66,6 +66,14 @@ and choose **Refresh capacity** for current totals across workflows.
 Each total includes the amount protected for accepted work. Receipts
 can keep submitted text even after the command finishes.
 
+A [storage manager](../../docs/operations/authority.md#storage-management)
+opens directly in settings. Choose **Increase storage**, enter the extra
+amounts and a reason, then **Review increase**. Check the daemon and totals
+before **Approve increase**. If the reply is lost, use **Find storage receipt**
+or **Replay exact increase**. Before disconnecting save the request ID and
+daemon ID for [recovery](../cli/README.md). The browser keeps an unconfirmed
+request only in memory while connected and authorized.
+
 ## Review the allowance
 
 In an existing workflow choose **Workflow** and read **Current limits & spending**.

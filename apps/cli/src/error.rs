@@ -87,6 +87,18 @@ fn active_limit(error: &CliError) -> Option<&'static str> {
         return None;
     }
     match api.details.get("limit")?.as_str() {
+        "workflow.storage.history_bytes" => {
+            Some("retained history is full. Inspect workflow capacity before submitting more work")
+        }
+        "workflow.storage.receipt_bytes" => Some(
+            "receipt storage is full. Ask a storage manager to increase the receipt byte limit",
+        ),
+        "workflow.storage.receipt_entries" => Some(
+            "receipt slots are full. Ask a storage manager to increase the receipt entry limit",
+        ),
+        "workflow.storage.successor" => Some(
+            "the increase must leave space for the next storage approval. Include enough receipt bytes and slots",
+        ),
         "workflow.active.rows" => {
             Some("active task or wait limit reached. Finish outstanding work or submit fewer tasks")
         }
@@ -183,6 +195,22 @@ fn emit_error(
                 "daemon could not establish a reliable result; inspect retained evidence before recovery",
             ),
         },
+    };
+    let detail = if operation == "workflow.increase-capacity"
+        && limit.is_none()
+        && !matches!(error, CliError::Client(ClientError::Api(api)) if matches!(api.code, ErrorCode::InvalidInput | ErrorCode::UnsupportedVersion))
+        && matches!(
+            classification,
+            "timeout"
+                | "cancelled"
+                | "internal_client"
+                | "unavailable"
+                | "uncertain"
+                | "daemon_api"
+        ) {
+        "If the approval is unconfirmed, use workflow capacity-receipt DAEMON_ID REQUEST_ID with the original actor and values from the request file. Replay only the exact file."
+    } else {
+        detail
     };
     if !json {
         let mut stderr = std::io::stderr().lock();

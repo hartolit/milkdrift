@@ -304,6 +304,14 @@ When full, preserve reads, exact replay and reserved controls. Refuse new work u
 capacity increase reserves its own successor slot or eligible bytes are reclaimed. Never rotate
 a store automatically to forget keys.
 
+The storage manager must already be authorized to inspect the shared
+balances and change daemon configuration. A separate increase operation
+binds the actor, installation, observed storage generation, extra amounts
+and reason. Reserve one entry and 8,192 bytes for its successor. At the
+[administrative maximums](../operations/daemon.md#increase-retained-storage),
+continued writes can depend on releasing eligible detail. If the exact
+receipt account reaches its maximum, new work can remain blocked.
+
 ## Adoption and removal
 
 Follow the [unreleased API policy](../reference/public-api-policy.md). Choose a coordinated

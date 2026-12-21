@@ -20,6 +20,10 @@ peer administration and independent workspace access retain separate scopes.
 independent of workflow editing and does not require a workflow identity. The added operation does
 not change existing schema-5 grant bytes or their digests; granting it requires a new grant revision.
 
+`IncreaseWorkflowStorage` requires both daemon configuration and detailed
+health facts and matching scopes. The host checks `InspectDaemonHealth`
+separately before disclosing balances or the original approval.
+
 At external entry, runtime re-evaluates the accepted actor/grant lineage against current authority.
 Revocation or expiry can stop entry even after local preparation. An accepted command receipt retains
 a past result; reads and replay responses still require current permission to disclose it.

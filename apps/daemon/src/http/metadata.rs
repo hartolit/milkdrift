@@ -56,3 +56,30 @@ pub(super) async fn receipt(
 ) -> Result<Response, ApiError> {
     execute(&state, &headers, DaemonMetadataRequest::Receipt(key)).await
 }
+
+pub(super) async fn increase_storage(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let request = milkdrift_control_protocol::decode_json(&body)
+        .map_err(|error| protocol_error(error, "workflow-capacity".into()))?;
+    let canonical_request = super::tasks::canonical_request(&body, "workflow-capacity")?;
+    execute(
+        &state,
+        &headers,
+        DaemonMetadataRequest::IncreaseStorage {
+            request,
+            canonical_request,
+        },
+    )
+    .await
+}
+
+pub(super) async fn storage_receipt(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(key): Path<String>,
+) -> Result<Response, ApiError> {
+    execute(&state, &headers, DaemonMetadataRequest::StorageReceipt(key)).await
+}

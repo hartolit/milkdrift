@@ -509,6 +509,10 @@ fn control_reference_json_uses_current_wire_readers_and_versions() -> TestResult
             } else {
                 decode_json::<VersionRequest>(bytes)?;
             }
+        } else if value.get("delta").is_some() {
+            let request: milkdrift_control_protocol::tasks::IncreaseStorageRequest =
+                decode_json(bytes)?;
+            assert_eq!(serde_json::to_value(request)?, value);
         } else if value.get("tasks").is_some() {
             decode_json::<milkdrift_control_protocol::tasks::CreateWorkflowRequest>(bytes)?;
         } else if value.get("changes").is_some() {

@@ -5,6 +5,33 @@ use milkdrift_control_protocol::{
 };
 
 #[test]
+fn a_storage_increase_requires_exact_and_complete_amounts() -> Result<(), Box<dyn std::error::Error>>
+{
+    use milkdrift_control_protocol::tasks::IncreaseStorageRequest;
+
+    let body = r#"{"daemon_id":"studio","request_id":"new","reason":" more space ","expected_generation":1,"delta":{"history_bytes":0,"receipt_bytes":0,"receipt_entries":1}}"#;
+    let request: IncreaseStorageRequest = decode_json(body.as_bytes())?;
+    assert_eq!(request.reason, " more space ");
+    for invalid in [
+        body.replace(r#""receipt_bytes":0,"#, ""),
+        body.replace(
+            r#""history_bytes":0"#,
+            r#""history_bytes":0,"history_bytes":1"#,
+        ),
+        body.replace(r#""receipt_entries":1"#, r#""receipt_entries":4294967296"#),
+        body.replace(
+            r#""receipt_bytes":0"#,
+            r#""receipt_bytes":18446744073709551616"#,
+        ),
+        body.replace(r#""reason":"#, r#""actor":"manager","reason":"#),
+        body.replace("receipt_bytes", "receipt_limit"),
+    ] {
+        assert!(decode_json::<IncreaseStorageRequest>(invalid.as_bytes()).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn browser_session_fixture_decodes_and_reencodes_exactly() -> Result<(), Box<dyn std::error::Error>>
 {
     let bytes = include_bytes!("fixtures/task-session.json");
@@ -13,6 +40,7 @@ fn browser_session_fixture_decodes_and_reencodes_exactly() -> Result<(), Box<dyn
     assert_eq!(envelope.value.daemon_id, "fixture-daemon-a");
     assert_eq!(envelope.value.daemon_name, "Studio A");
     assert_eq!(envelope.value.daemon_name_generation, 1);
+    assert!(envelope.value.can_inspect_workflows);
     assert!(envelope.value.can_rename_daemon);
     assert!(envelope.value.host_capacity.is_none());
     assert_eq!(envelope.value.limits.concurrent_tasks, 4);
@@ -28,13 +56,20 @@ fn older_workflow_snapshots_cannot_negotiate_a_capacity_read() {
 
     let previous = ProtocolVersion {
         major: 3,
-        minor: 11,
+        minor: 12,
     };
     assert!(matches!(
         previous.negotiate(),
         Err(ProtocolError::UnsupportedMinor { .. })
     ));
-    for (minor, accepted) in [(6, false), (7, true), (11, true), (12, true), (13, false)] {
+    for (minor, accepted) in [
+        (6, false),
+        (7, true),
+        (11, true),
+        (12, true),
+        (13, true),
+        (14, false),
+    ] {
         let query = WorkflowReceiptQuery {
             major: 3,
             minor,

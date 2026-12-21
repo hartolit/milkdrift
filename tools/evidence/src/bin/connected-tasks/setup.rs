@@ -22,6 +22,7 @@ pub(super) struct Configured {
     pub token: String,
     pub limited_token: Option<String>,
     pub renewer_token: Option<String>,
+    pub manager_token: Option<String>,
     pub grant_review: Option<GrantReview>,
 }
 
@@ -215,6 +216,9 @@ pub(super) fn configure(
     let renewer_token = (canvas_cases || matches!(mode, Mode::Baseline { .. }))
         .then(|| renewal_actor(&mut validated, &credentials, name))
         .transpose()?;
+    let manager_token = canvas_cases
+        .then(|| storage_manager(&mut validated, &credentials, name))
+        .transpose()?;
     // B stays empty for the browser's first-use discovery checks.
     let grant_review = (canvas_cases && name == "a")
         .then(|| grant_owner(&mut validated, &credentials, &directory))
@@ -226,6 +230,7 @@ pub(super) fn configure(
         token,
         limited_token,
         renewer_token,
+        manager_token,
         grant_review,
     })
 }
@@ -350,6 +355,44 @@ fn renewal_actor(
     };
     configuration.actors.push(renewer);
     credential(configuration, directory, "renewer")
+}
+
+fn storage_manager(
+    configuration: &mut DaemonConfig,
+    directory: &Path,
+    name: &str,
+) -> EvidenceResult<String> {
+    let mut manager = configuration
+        .actors
+        .first()
+        .cloned()
+        .ok_or("fixture actor missing")?;
+    manager.actor = format!("human:browser-{name}-storage");
+    manager.grant_id = format!("grant:browser-{name}-storage");
+    manager.credential_ref = "credential:storage".into();
+    manager.preset = AuthorityPresetConfig::StorageManager;
+    manager.authority.budget = AuthorityBudget::default();
+    manager.authority.resources = ResourceScope {
+        workflow_run: WorkflowRunScope::Workflow {
+            workflow: milkdrift_blueprint::WorkflowId::new("storage-only")?,
+        },
+        capability: CapabilityAuthorityScope::deny_all(),
+        filesystem: Vec::new(),
+        network: NetworkScope::empty(),
+        secrets: Default::default(),
+        artifacts: ArtifactAuthorityScope::none(),
+        peers: Default::default(),
+        workspace: Default::default(),
+        daemon: DaemonAuthorityScope {
+            own_authority: true,
+            configuration: true,
+            detailed_health: true,
+            readiness: true,
+            ..Default::default()
+        },
+    };
+    configuration.actors.push(manager);
+    credential(configuration, directory, "storage")
 }
 
 fn process_profile(directory: &Path, executable: &Path) -> EvidenceResult<PathBuf> {
@@ -484,7 +527,7 @@ mod tests {
         let seed = configured.grant_review.ok_or("grant review missing")?;
         let mut original: DaemonConfig = toml::from_str(&fs::read_to_string(seed.initial_config)?)?;
         let current: DaemonConfig = toml::from_str(&fs::read_to_string(configured.config)?)?;
-        assert_eq!(original.actors.len(), 4);
+        assert_eq!(original.actors.len(), 5);
         assert_eq!(original.secret_sources, current.secret_sources);
         let Some(SecretSourceConfig::File { path }) =
             original.secret_sources.get("credential:grant-owner")
@@ -519,7 +562,7 @@ mod tests {
                 1,
                 false,
             ),
-            (Mode::Serve { canvas_cases: true }, 3, true),
+            (Mode::Serve { canvas_cases: true }, 4, true),
             (Mode::Baseline { active: false }, 2, true),
             (Mode::Baseline { active: true }, 2, true),
         ] {
@@ -539,10 +582,21 @@ mod tests {
             assert!(configured.grant_review.is_none());
             assert_eq!(configured.limited_token.is_some(), mode.canvas_cases());
             assert_eq!(configured.renewer_token.is_some(), renewal);
+            assert_eq!(configured.manager_token.is_some(), mode.canvas_cases());
             let document: DaemonConfig = toml::from_str(&fs::read_to_string(&configured.config)?)?;
             assert_eq!(document.actors.len(), actors);
             assert_eq!(document.secret_sources.len(), actors);
             if mode.canvas_cases() {
+                let manager = document
+                    .actors
+                    .iter()
+                    .find(|actor| actor.credential_ref == "credential:storage")
+                    .ok_or("manager missing")?;
+                assert_eq!(manager.preset, AuthorityPresetConfig::StorageManager);
+                assert!(manager.authority.resources.daemon.configuration);
+                assert!(manager.authority.resources.daemon.detailed_health);
+                assert!(manager.authority.resources.filesystem.is_empty());
+                assert_ne!(configured.manager_token, configured.renewer_token);
                 let actor = document
                     .actors
                     .iter()

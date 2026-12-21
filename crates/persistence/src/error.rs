@@ -51,6 +51,22 @@ pub enum PersistenceError {
         /// Conflicting actor-local request key.
         key: String,
     },
+    /// Another operator already changed the retained storage limits.
+    #[error("storage limits changed: expected {expected}, actual {actual}")]
+    StorageGenerationConflict {
+        /// Generation supplied in the request.
+        expected: u64,
+        /// Generation in effect.
+        actual: u64,
+    },
+    /// A storage increase used an existing key for a different request.
+    #[error("storage request {key} idempotency conflict for actor {actor}")]
+    StorageIdempotencyConflict {
+        /// Authenticated manager.
+        actor: milkdrift_authority::ActorRef,
+        /// Conflicting actor-local key.
+        key: String,
+    },
     /// A task workflow changed after its transition was planned.
     #[error("workflow {workflow} generation conflict: expected {expected:?}, actual {actual:?}")]
     WorkflowGenerationConflict {

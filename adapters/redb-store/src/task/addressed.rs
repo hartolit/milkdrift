@@ -5,7 +5,9 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 use super::conversion::progress::{Phase, Progress};
-use super::{Accounting, add, capacity, conversion, headers, import_inputs, replace, rows};
+use super::{
+    Accounting, add, capacity, conversion, headers, import_inputs, management, replace, rows,
+};
 use crate::store::schema::ConversionSource;
 use crate::{
     RedbStoreConfig, error,
@@ -151,7 +153,11 @@ fn convert_rows(
             original.value().len() as u64,
             bytes.len() as u64,
         )?;
-        super::require_capacity(&write, &totals, config.workflow_limits)?;
+        super::require_capacity(
+            &write,
+            &totals,
+            management::Account::initial(config.workflow_limits),
+        )?;
         write
             .open_table(TASK_WORKFLOWS)
             .map_err(error::redb)?
@@ -279,8 +285,14 @@ pub(crate) fn check_current(
             "pending artifact bytes differ from writable publications",
         ));
     }
+    let account = management::read(&read, config.workflow_limits)?;
+    if account.generation != 1 {
+        return Err(error::corruption(
+            "conversion cannot issue a storage approval",
+        ));
+    }
     let write = db.begin_write().map_err(error::redb)?;
-    super::require_capacity(&write, &totals, config.workflow_limits)?;
+    super::require_capacity(&write, &totals, account)?;
     write.abort().map_err(error::redb)
 }
 
@@ -302,6 +314,7 @@ fn check_accounts(
     let releases = decisions || source == Some(ConversionSource::WithSettlements);
     let indexed = releases || source == Some(ConversionSource::WithWorkIndex);
     let active_load = source.is_none_or(|format| format >= ConversionSource::WithActiveLoad);
+    let closed = source.is_none_or(|format| format >= ConversionSource::WithClosedLineages);
     if decisions {
         super::decisions::check_owners(read)?;
     }
@@ -311,11 +324,8 @@ fn check_accounts(
             crate::schema::TASK_INPUT_PINS,
         ]
         .into_iter()
-        .chain(
-            source
-                .is_none()
-                .then_some(crate::schema::TASK_CLOSED_LINEAGES),
-        ) {
+        .chain(closed.then_some(crate::schema::TASK_CLOSED_LINEAGES))
+        {
             for item in read
                 .open_table(definition)
                 .map_err(error::redb)?
@@ -382,7 +392,7 @@ fn check_accounts(
             history = add(history, super::inputs::pins::check(read, &saved.workflow)?)?;
             reserved = add(reserved, rows::reserve::inventory(read, &saved)?)?;
         }
-        if source.is_none() {
+        if closed {
             history = add(history, super::references::lineages::check(read, &saved)?)?;
         }
         outputs = add(outputs, capacity::remaining_output_in(&usage, &saved)?)?;

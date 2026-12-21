@@ -384,7 +384,8 @@ pub struct StoredTaskPage {
 }
 
 /// Independent bounds for retained task facts and exact command recovery content.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WorkflowStorageLimits {
     /// Retained snapshots, promised state/output growth, pending writes and committed content.
     pub history_bytes: u64,
@@ -417,7 +418,7 @@ pub struct WorkflowStorageUsage {
     pub receipt_entries: u64,
     /// Bytes protected for remaining runtime records.
     pub reserved_bytes: u64,
-    /// Receipt slots protected for mandatory controls.
+    /// Slots protected for required controls and one storage increase.
     pub reserved_receipts: u64,
     /// Remaining accepted output space not already written.
     pub artifact_reserved_bytes: u64,
@@ -431,6 +432,8 @@ pub struct WorkflowStorageUsage {
 /// Each charged amount already includes its protected portion.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WorkflowStorageCapacity {
+    /// Accepted limits generation. Storage approval is independent of task writes.
+    pub generation: u64,
     /// Observed balances from one read transaction.
     pub usage: WorkflowStorageUsage,
     /// Current limits checked at admission.

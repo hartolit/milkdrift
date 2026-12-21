@@ -3,6 +3,7 @@ use crate::config::{
     AdapterConfig, DaemonConfig, PeerHostConfig, RuntimeHostConfig, SecretSourceConfig,
     ShutdownConfig,
 };
+use milkdrift_control_protocol::tasks::TaskSessionDto;
 use std::{collections::BTreeMap, fs, net::SocketAddr};
 
 fn config(root: &std::path::Path, token: &std::path::Path) -> DaemonConfig {
@@ -65,27 +66,40 @@ fn invalid_token_rotation_and_redaction() -> Result<(), Box<dyn std::error::Erro
     Ok(())
 }
 
-#[tokio::test]
-async fn configured_workflow_renewer_can_connect_without_catalog_or_admin_access()
--> Result<(), Box<dyn std::error::Error>> {
+async fn scoped_session(
+    preset: AuthorityPresetConfig,
+    spelling: &str,
+    operation: &str,
+) -> Result<TaskSessionDto, Box<dyn std::error::Error>> {
     use crate::{DaemonHost, host::TaskRequest};
-    use milkdrift_authority::WorkflowRunScope;
+    use milkdrift_authority::{
+        ArtifactAuthorityScope, CapabilityAuthorityScope, PeerAuthorityScope, WorkflowRunScope,
+        WorkspaceAuthorityScope,
+    };
     use milkdrift_blueprint::WorkflowId;
-    use milkdrift_control_protocol::{ErrorCode, tasks::TaskSessionDto};
+    use milkdrift_control_protocol::ErrorCode;
 
     let root = tempfile::tempdir()?;
     let token = root.path().join("token");
     write_token(&token)?;
     let mut document = config(root.path(), &token);
     let binding = document.actors.first_mut().ok_or("missing binding")?;
-    binding.preset = AuthorityPresetConfig::WorkflowRenewer;
-    binding.authority.resources.workflow_run = WorkflowRunScope::Workflow {
+    binding.preset = preset;
+    binding.authority.dangerous_allow_broad_authority = false;
+    let resources = &mut binding.authority.resources;
+    resources.workflow_run = WorkflowRunScope::Workflow {
         workflow: WorkflowId::new("workflow:one")?,
     };
+    resources.capability = CapabilityAuthorityScope::deny_all();
+    resources.filesystem.clear();
+    resources.artifacts = ArtifactAuthorityScope::none();
+    resources.peers = PeerAuthorityScope::none();
+    resources.workspace = WorkspaceAuthorityScope::none();
+    resources.daemon.audit = false;
     let source = toml::to_string(&document)?;
-    assert!(source.contains(r#"preset = "workflow_renewer""#));
+    assert!(source.contains(&format!(r#"preset = "{spelling}""#)));
     let path = root.path().join("daemon.toml");
-    fs::write(&path, source.replace("workflow_renewer", "renew_workflow"))?;
+    fs::write(&path, source.replace(spelling, operation))?;
     assert!(matches!(
         DaemonConfig::load(&path),
         Err(ConfigError::Toml(_))
@@ -95,7 +109,9 @@ async fn configured_workflow_renewer_can_connect_without_catalog_or_admin_access
     let host = DaemonHost::start(DaemonConfig::load(&path)?)?;
     let session = host
         .authenticate_header(Some("Bearer first-token"))
-        .ok_or("renewer could not authenticate")?;
+        .ok_or("actor could not authenticate")?;
+    let readiness = host.authorize_readiness(session.clone()).await;
+    let health = host.authorize_health(session.clone()).await;
     let authority = host.own_authority(session.clone()).await;
     let bootstrap = host
         .task_request(session.clone(), None, TaskRequest::Session)
@@ -103,8 +119,10 @@ async fn configured_workflow_renewer_can_connect_without_catalog_or_admin_access
     let catalog = host.capabilities(session).await;
     host.shutdown().await?;
 
+    readiness.map_err(|error| error.message)?;
+    health.map_err(|error| error.message)?;
     let authority = authority.map_err(|error| error.message)?;
-    assert!(authority.operations.iter().any(|op| op == "renew_workflow"));
+    assert!(authority.operations.iter().any(|op| op == operation));
     let session: TaskSessionDto =
         serde_json::from_value(bootstrap.map_err(|error| error.message)?)?;
     assert_eq!(session.actor_id, "human:operator");
@@ -114,5 +132,33 @@ async fn configured_workflow_renewer_can_connect_without_catalog_or_admin_access
     assert!(session.authoring.is_empty());
     assert!(session.project_roots.is_empty());
     assert!(matches!(catalog, Err(error) if error.code == ErrorCode::Unauthorized));
+    Ok(session)
+}
+
+#[tokio::test]
+async fn configured_workflow_renewer_can_connect_without_catalog_or_admin_access()
+-> Result<(), Box<dyn std::error::Error>> {
+    let session = scoped_session(
+        AuthorityPresetConfig::WorkflowRenewer,
+        "workflow_renewer",
+        "renew_workflow",
+    )
+    .await?;
+    assert!(session.can_inspect_workflows);
+    assert!(!session.host_capacity.ok_or("capacity absent")?.can_increase);
+    Ok(())
+}
+
+#[tokio::test]
+async fn configured_storage_manager_can_connect_without_workflow_access()
+-> Result<(), Box<dyn std::error::Error>> {
+    let session = scoped_session(
+        AuthorityPresetConfig::StorageManager,
+        "storage_manager",
+        "increase_workflow_storage",
+    )
+    .await?;
+    assert!(!session.can_inspect_workflows);
+    assert!(session.host_capacity.ok_or("capacity absent")?.can_increase);
     Ok(())
 }

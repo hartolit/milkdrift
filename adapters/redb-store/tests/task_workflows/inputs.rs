@@ -188,7 +188,13 @@ fn refused_input_batches_preserve_each_prior_head_and_receipt() -> TestResult {
                 .commit_workflow(change(1, "create", invalid)?)
                 .is_err()
         );
-        assert_eq!(store.workflow_storage_usage()?, Default::default());
+        assert_eq!(
+            store.workflow_storage_usage()?,
+            milkdrift_persistence::WorkflowStorageUsage {
+                reserved_receipts: 1,
+                ..Default::default()
+            }
+        );
         assert!(store.input_binding(&id, position(1, 0))?.is_none());
     }
     let initial = (0..MAX_WORKFLOW_INPUTS)

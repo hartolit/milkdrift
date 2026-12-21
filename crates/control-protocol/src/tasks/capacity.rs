@@ -112,6 +112,14 @@ pub struct StorageCapacityDto {
 #[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct HostCapacityDto {
+    /// Storage account generation, independent of lifecycle and task changes.
+    #[cfg_attr(feature = "web-codegen", ts(type = "number"))]
+    pub generation: u64,
+    /// This sample permits offering an increase. Every write and recovery
+    /// rechecks the current manager grant.
+    pub can_increase: bool,
+    /// Largest possible retained storage account.
+    pub maximums: super::StorageAmountsDto,
     /// Across workflows, including unsettled executor releases.
     pub active: WorkflowLoadDto,
     /// Configured ceilings. An existing charge can exceed a reduced ceiling.

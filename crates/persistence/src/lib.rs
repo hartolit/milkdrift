@@ -10,8 +10,10 @@ mod identity;
 mod native_paths;
 mod peer;
 mod security;
+mod storage;
 mod task;
 pub use native_paths::{NativePathClaim, NativePathClaimStore, NativePathRoot};
+pub use storage::{WorkflowStorageIncrease, WorkflowStorageManagement, WorkflowStorageReceipt};
 
 pub use task::{
     LegacyWorkflowSnapshot, MAX_RETAINED_TASK_ROWS, MAX_WORKFLOW_DOCUMENT_BYTES,

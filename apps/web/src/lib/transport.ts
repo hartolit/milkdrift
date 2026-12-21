@@ -1,13 +1,17 @@
 import { endpointUrl } from './connections';
 import { decodeResponse } from './protocol.generated';
 
-function activeLimitMessage(limit: unknown): string | undefined {
+function limitMessage(limit: unknown): string | undefined {
   switch (limit) {
     case 'workflow.active.rows': return 'This change needs more active task or wait slots than the daemon has available. Submit fewer tasks or wait for work to settle.';
     case 'workflow.active.edges': return 'This change would exceed the daemon’s dependency limit. Reduce the number of links or wait for work to settle.';
     case 'workflow.active.checks': return 'This change would exceed the daemon’s active check limit. Resolve outstanding checks or narrow the change.';
     case 'workflow.active.reservations': return 'This change would exceed the daemon’s execution reservation limit. Wait for tasks and executor cleanup to finish.';
     case 'workflow.active.bytes': return 'This change would exceed the daemon’s active byte limit. Submit a smaller change or wait for work to settle.';
+    case 'workflow.storage.history_bytes': return 'This change needs more history bytes than are available. Reduce the change or ask a storage manager to increase history space.';
+    case 'workflow.storage.receipt_bytes': return 'The daemon has too few receipt bytes for this change. Ask a storage manager to increase receipt space.';
+    case 'workflow.storage.receipt_entries': return 'The daemon has too few receipt slots for this change. Ask a storage manager to increase the receipt count.';
+    case 'workflow.storage.successor': return 'Leave room for the next increase. Cover retained work and this receipt, then reserve one more receipt slot and 8,192 bytes.';
   }
 }
 
@@ -17,6 +21,7 @@ export class DaemonError extends Error {
     message: string,
     public readonly status: number,
     public readonly requestId?: string,
+    public readonly limit?: string,
   ) {
     super(message);
     this.name = 'DaemonError';
@@ -125,13 +130,14 @@ export class DaemonClient {
       const error = await response.json().catch(() => null) as {
         code?: string; message?: string; request_id?: string; details?: { limit?: string };
       } | null;
-      const capacity = response.status === 429 && error?.code === 'overload'
-        ? activeLimitMessage(error.details?.limit) : undefined;
+      const limit = response.status === 429 && error?.code === 'overload'
+        ? error.details?.limit : undefined;
       throw new DaemonError(
         error?.code ?? 'transport_error',
-        capacity ?? error?.message ?? `The daemon refused this request (HTTP ${response.status}).`,
+        limitMessage(limit) ?? error?.message ?? `The daemon refused this request (HTTP ${response.status}).`,
         response.status,
         error?.request_id,
+        limit,
       );
     }
     return response;

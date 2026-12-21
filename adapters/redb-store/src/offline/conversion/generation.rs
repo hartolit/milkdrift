@@ -91,6 +91,7 @@ impl LegacyCopy {
         ) -> Result<(), PersistenceError>,
     ) -> Result<ConversionReport, PersistenceError> {
         config.active_limits.validate_limits()?;
+        crate::task::management::validate_limits(config.workflow_limits)?;
         let destination = match operation {
             ConversionOperation::Prepare { destination } => {
                 refuse_inspection_clone(&config.root)?;
@@ -170,7 +171,8 @@ impl LegacyCopy {
                     | ConversionSource::WithRenewals
                     | ConversionSource::WithWakes
                     | ConversionSource::WithFanout
-                    | ConversionSource::WithActiveLoad => {
+                    | ConversionSource::WithActiveLoad
+                    | ConversionSource::WithClosedLineages => {
                         addressed::with_facts(source, original.format)?
                     }
                 };

@@ -17,6 +17,14 @@ Each charge includes the protected amount printed beside it. Without
 detailed daemon health access, the CLI explains why the sample is
 unavailable and the JSON command returns a null value.
 
+For a [storage manager](../../docs/operations/authority.md#storage-management),
+`workflow capacity` shows the daemon ID, storage generation and maximums.
+Save the [increase request](../../docs/reference/control-api.md#increase-storage)
+and run `milkdrift workflow increase-capacity FILE`. To recover a lost
+response use `milkdrift workflow capacity-receipt DAEMON_ID REQUEST_ID`
+with the original actor. Both commands return `workflow.capacity-receipt`
+in JSON mode. Read capacity again to see the latest totals.
+
 ## Review an allowance or replace the execution grant
 
 `workflow show ID` reports spending, active limits and approved totals.

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import type { TaskSessionDto, WorkflowGrantDto, WorkflowPauseDto, WorkflowReadDto, WorkflowReceipt } from '../../src/lib/protocol.generated';
+import type { StorageIncreaseReceipt, TaskSessionDto, WorkflowGrantDto, WorkflowPauseDto, WorkflowReadDto, WorkflowReceipt } from '../../src/lib/protocol.generated';
 import { findWorkflow } from './discovery';
 
 interface DaemonFixture { url: string; identity: string; token: string }
@@ -10,6 +10,7 @@ interface BrowserFixture {
   b: DaemonFixture;
   a_renewer?: DaemonFixture;
   b_renewer?: DaemonFixture;
+  a_storage?: DaemonFixture;
   grant_review?: {
     workflow: string;
     title: string;
@@ -43,13 +44,13 @@ async function openSavedConnections(page: Page) {
   if (await saved.getAttribute('open') === null) await saved.getByText('Saved connections', { exact: true }).click();
 }
 
-async function connect(page: Page, daemon: DaemonFixture) {
+async function connect(page: Page, daemon: DaemonFixture, heading = 'Your workflows') {
   await openDaemonNavigation(page);
   await page.getByRole('button', { name: 'Add daemon connection' }).click();
   await page.getByLabel('Daemon URL').fill(daemon.url);
   await page.getByLabel('Bearer credential').fill(daemon.token);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Your workflows', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible();
 }
 
 const esc = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -576,6 +577,8 @@ test('daemon capacity refreshes from an authorized session and stays hidden from
   expect(refreshed.ok()).toBe(true);
   const session: TaskSessionDto = (await refreshed.json()).value;
   expect(session.host_capacity).toBeDefined();
+  expect(session.host_capacity?.can_increase).toBe(false);
+  await expect(page.getByRole('button', { name: 'Increase storage' })).toHaveCount(0);
   const { active_limits, receipt_entries } = session.host_capacity!;
   await expect(capacity.getByText('Capacity refreshed.')).toBeVisible();
   // The runner and the browser can use different digit grouping.
@@ -598,6 +601,72 @@ test('daemon capacity refreshes from an authorized session and stays hidden from
     await expect(limited.getByText(/^Daemon capacity/)).toHaveCount(0);
     await expect(limited.getByText('History bytes', { exact: true })).toHaveCount(0);
   } finally { await other.close(); }
+});
+
+test('a storage manager recovers a lost approval without discovering workflows or resending the increase', async ({ page }) => {
+  const manager = config.a_storage;
+  if (!manager) throw new Error('Start a fresh --canvas-cases fixture with separate storage managers.');
+  const workflows: string[] = [];
+  const path = '/v1/daemon/workflow-capacity';
+  let submissions = 0;
+  let approved!: StorageIncreaseReceipt;
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (url.pathname.startsWith('/v1/workflows') && url.pathname !== '/v1/workflows/stream') workflows.push(url.pathname);
+  });
+  await page.route('**' + path, async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    submissions++;
+    expect(await route.request().headerValue('x-milkdrift-daemon')).toBe(manager.identity);
+    const response = await route.fetch();
+    expect(response.ok()).toBe(true);
+    approved = (await response.json()).value;
+    await route.abort('failed');
+  });
+  await page.goto('/');
+  const sessionRead = page.waitForResponse(response => response.url() === manager.url + '/v1/session' && response.request().method() === 'GET');
+  await connect(page, manager, 'Daemon settings');
+  const session: TaskSessionDto = (await (await sessionRead).json()).value;
+  expect(session.can_inspect_workflows).toBe(false);
+  expect(session.host_capacity?.can_increase).toBe(true);
+  for (const name of ['New workflow', 'All workflows', 'Back to work', 'Save daemon name']) {
+    await expect(page.getByRole('button', { name, exact: true })).toHaveCount(0);
+  }
+  await page.getByRole('button', { name: 'Increase storage' }).click();
+  const history = page.getByLabel('Additional history bytes', { exact: true });
+  const review = page.getByRole('button', { name: 'Review increase', exact: true });
+  const reason = 'Keep additional history for the investigation.';
+  await page.getByLabel('Reason for increase', { exact: true }).fill(reason);
+  await history.fill('-1');
+  await expect(review).toBeDisabled();
+  await history.fill('1024');
+  await review.click();
+  await expect(page.getByText(/Workflow allowances, active limits and pauses stay unchanged/)).toBeVisible();
+  expect(submissions).toBe(0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.getByRole('button', { name: 'Approve increase' }).click();
+  const lookup = page.getByRole('button', { name: 'Find storage receipt' });
+  await expect(lookup).toBeVisible();
+  const initial = session.host_capacity!;
+  expect(approved).toMatchObject({
+    actor: session.actor_id, daemon_id: manager.identity, reason, generation: initial.generation + 1,
+    previous: { history_bytes: initial.history_bytes.limit },
+    delta: { history_bytes: 1024, receipt_bytes: 0, receipt_entries: 0 },
+    limits: { history_bytes: initial.history_bytes.limit + 1024 },
+  });
+  const recovered = page.waitForResponse(response => response.request().method() === 'GET'
+    && new URL(response.url()).pathname === path + '/requests/' + approved.request_id);
+  await lookup.click();
+  const receipt = await recovered;
+  expect(await receipt.request().headerValue('x-milkdrift-daemon')).toBe(manager.identity);
+  expect((await receipt.json()).value).toEqual(approved);
+  await expect(page.getByRole('heading', { name: 'Storage receipt' })).toBeVisible();
+  await expect(page.getByText(approved.request_id, { exact: true })).toBeVisible();
+  const latest = await page.evaluate(limit => limit.toLocaleString(), approved.limits.history_bytes);
+  await expect(page.locator('dt:text-is("History bytes") + dd').first()).toContainText('of ' + latest);
+  expect(submissions).toBe(1);
+  expect(workflows).toEqual([]);
 });
 
 test('an independent renewal preserves a tighter task limit, past spending and the workflow pause', async ({ page, browser }) => {

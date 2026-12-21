@@ -163,6 +163,22 @@ pub(in crate::task) fn check(
     read: &ReadTransaction,
     snapshot: &WorkflowSnapshot,
 ) -> Result<u64, PersistenceError> {
+    inventory(read, snapshot, None)
+}
+
+pub(in crate::task) fn compare(
+    read: &ReadTransaction,
+    snapshot: &WorkflowSnapshot,
+    projected: &std::collections::BTreeMap<TaskId, u32>,
+) -> Result<(), PersistenceError> {
+    inventory(read, snapshot, Some(projected)).map(drop)
+}
+
+fn inventory(
+    read: &ReadTransaction,
+    snapshot: &WorkflowSnapshot,
+    projected: Option<&std::collections::BTreeMap<TaskId, u32>>,
+) -> Result<u64, PersistenceError> {
     rows::require_count(snapshot)?;
     let base = rows::prefix(&snapshot.workflow);
     let table = read.open_table(TASK_CLOSED_LINEAGES).map_err(error::redb)?;
@@ -171,6 +187,9 @@ pub(in crate::task) fn check(
     links::require(&table, &base, &base, &generation)?;
     let mut charge = links::charge(&base, &generation)?;
     let expected = Totals::from_index(snapshot)?;
+    if projected.is_some_and(|roots| u32::try_from(roots.len()).ok() != Some(expected.roots)) {
+        return Err(invalid());
+    }
     let mut actual = Totals::default();
     for item in table.range(base.as_str()..).map_err(error::redb)? {
         let (key, _) = item.map_err(error::redb)?;
@@ -197,7 +216,11 @@ pub(in crate::task) fn check(
         {
             return Err(invalid());
         }
-        actual.include(count(&table, &base, &address)?.ok_or_else(invalid)?)?;
+        let failures = count(&table, &base, &address)?.ok_or_else(invalid)?;
+        if projected.is_some_and(|roots| roots.get(&root) != Some(&failures)) {
+            return Err(invalid());
+        }
+        actual.include(failures)?;
         charge = add(charge, links::charge(key.value(), "")?)?;
     }
     if actual != expected {

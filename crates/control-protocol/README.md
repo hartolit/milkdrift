@@ -17,6 +17,12 @@ Only a caller with detailed health access receives this separate sample.
 [Capacity and waits](../../docs/reference/control-api.md#capacity-and-waits)
 explains how to interpret the counts.
 
+Use `can_inspect_workflows` to decide whether to offer discovery. A
+storage manager can instead submit an `IncreaseStorageRequest` against
+the observed daemon and storage generation. A `StorageIncreaseReceipt`
+records the resulting totals at the time of approval. See
+[request and recovery](../../docs/reference/control-api.md#increase-storage).
+
 Session authoring metadata distinguishes manual follow-up from automatic proposals, process
 calls and native file tools. Unsupported or missing flags leave the corresponding controls
 unavailable. Current authority still applies when the task runs.

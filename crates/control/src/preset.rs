@@ -28,6 +28,8 @@ pub enum AuthorityPreset {
     Autonomous,
     /// Inspect a workflow and renew its allowance independently of task editing and execution.
     WorkflowRenewer,
+    /// Inspect daemon health and increase shared storage without access to individual workflows.
+    StorageManager,
 }
 
 impl AuthorityPreset {
@@ -60,10 +62,11 @@ impl AuthorityPreset {
     fn operations(self) -> BTreeSet<AuthorityOperation> {
         use AuthorityOperation::{
             AdministerCapabilities, AdministerPeer, Apply, Cancel, CancelCapability, CreateRun,
-            Inspect, InspectCapabilityHealth, InspectDaemonHealth, InspectOwnAuthority,
-            InspectPeer, InspectProviderProfile, InspectRun, InvokeCapability, ListCapabilities,
-            NegotiateControlProtocol, PublishArtifact, ReadArtifactContent, ReadArtifactMetadata,
-            ReadCapabilityOutput, ReadReadiness, RenameDaemon, RenewWorkflow, StartRun,
+            IncreaseWorkflowStorage, Inspect, InspectCapabilityHealth, InspectDaemonHealth,
+            InspectOwnAuthority, InspectPeer, InspectProviderProfile, InspectRun, InvokeCapability,
+            ListCapabilities, NegotiateControlProtocol, PublishArtifact, ReadArtifactContent,
+            ReadArtifactMetadata, ReadCapabilityOutput, ReadReadiness, RenameDaemon, RenewWorkflow,
+            StartRun,
         };
         let reads = [
             Inspect,
@@ -134,6 +137,13 @@ impl AuthorityPreset {
                 InspectDaemonHealth,
                 InspectOwnAuthority,
                 RenewWorkflow,
+            ]),
+            Self::StorageManager => BTreeSet::from([
+                NegotiateControlProtocol,
+                ReadReadiness,
+                InspectDaemonHealth,
+                InspectOwnAuthority,
+                IncreaseWorkflowStorage,
             ]),
         }
     }

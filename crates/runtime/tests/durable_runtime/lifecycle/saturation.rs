@@ -14,7 +14,7 @@ use std::sync::{Arc, atomic::Ordering};
 fn exact_limits(usage: WorkflowStorageUsage) -> TestResult<WorkflowStorageLimits> {
     assert_eq!(usage.pending_artifact_bytes, 0);
     assert_eq!(usage.artifact_content_bytes, 0);
-    assert!(usage.reserved_receipts > 0);
+    assert!(usage.reserved_receipts > 1);
     Ok(WorkflowStorageLimits {
         history_bytes: usage.history_bytes + usage.reserved_bytes + usage.artifact_reserved_bytes,
         receipt_entries: u32::try_from(usage.receipt_entries + usage.reserved_receipts)?,
@@ -291,7 +291,7 @@ fn frozen_retry_can_enter_or_expire_during_preparation_at_full_capacity() -> Tes
                     .edit(&context()?, "approve", id, approval.clone()),
                 Err(ControlError::Runtime(RuntimeError::Persistence(
                     PersistenceError::Bounds {
-                        location: "task_storage",
+                        location: "workflow.storage.history_bytes",
                         ..
                     }
                 )))
@@ -325,7 +325,7 @@ fn frozen_retry_can_enter_or_expire_during_preparation_at_full_capacity() -> Tes
             assert_eq!(settled.committed_allowance.invocations, Some(1));
             let settled_usage = fixture.store.workflow_storage_usage()?;
             assert_eq!(settled_usage.active, Default::default());
-            assert_eq!(settled_usage.reserved_receipts, 0);
+            assert_eq!(settled_usage.reserved_receipts, 1);
             assert_eq!(settled_usage.reserved_bytes, 0);
             assert_eq!(settled_usage.artifact_reserved_bytes, 0);
         }

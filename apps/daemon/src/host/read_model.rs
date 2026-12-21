@@ -143,9 +143,45 @@ pub(super) fn public_persistence(error: PersistenceError) -> PublicFailure {
             failure.details.insert("limit".into(), location.into());
             failure
         }
+        PersistenceError::Bounds { location, .. } => {
+            // A workflow editor may lack permission to read installation totals.
+            let message = match location {
+                "workflow.storage.history_bytes" => {
+                    "Workflow history would exceed the storage limit. Reduce the change or ask a storage manager to increase history space."
+                }
+                "workflow.storage.receipt_bytes" => {
+                    "The request would exceed the receipt byte limit. Ask a storage manager to increase receipt space."
+                }
+                "workflow.storage.receipt_entries" => {
+                    "There are too few receipt slots for this change. Ask a storage manager to increase the receipt count."
+                }
+                "workflow.storage.successor" => {
+                    "This increase would leave no room for the next approval. Cover the new receipt and reserve another receipt slot and 8192 bytes."
+                }
+                _ => return invalid(&error.to_string()),
+            };
+            let mut failure = PublicFailure::new(ErrorCode::Overload, message, false);
+            failure.details.insert("limit".into(), location.into());
+            failure
+        }
         PersistenceError::NativePathContention => {
             PublicFailure::new(ErrorCode::Unavailable, "Project is in use", true)
         }
+        PersistenceError::StorageGenerationConflict { expected, actual } => {
+            let mut failure = conflict(
+                "Storage limits changed. Review the current limits before approving an increase.",
+            );
+            failure
+                .details
+                .insert("expected_generation".into(), expected.to_string());
+            failure
+                .details
+                .insert("actual_generation".into(), actual.to_string());
+            failure
+        }
+        PersistenceError::StorageIdempotencyConflict { .. } => conflict(
+            "This request ID already names a different storage increase. Check its original receipt.",
+        ),
         PersistenceError::WorkflowGenerationConflict {
             expected, actual, ..
         } => {
@@ -200,5 +236,38 @@ pub(super) fn public_persistence(error: PersistenceError) -> PublicFailure {
             )
         }
         _ => invalid(&bounded(&error.to_string())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ErrorCode, PersistenceError, public_persistence};
+
+    #[test]
+    fn storage_refusals_name_only_the_relevant_limit_and_withhold_totals() {
+        let refusal = |location| {
+            public_persistence(PersistenceError::Bounds {
+                location,
+                reason: "private account totals".to_owned(),
+            })
+        };
+        for location in [
+            "workflow.storage.history_bytes",
+            "workflow.storage.receipt_bytes",
+            "workflow.storage.receipt_entries",
+            "workflow.storage.successor",
+        ] {
+            let error = refusal(location);
+            assert_eq!(error.code, ErrorCode::Overload);
+            assert!(!error.retryable);
+            assert_eq!(
+                error.details.get("limit").map(String::as_str),
+                Some(location)
+            );
+            assert!(!error.message.contains("private account totals"));
+        }
+        let unrelated = refusal("workflow.storage.document");
+        assert_eq!(unrelated.code, ErrorCode::InvalidInput);
+        assert!(unrelated.details.is_empty());
     }
 }

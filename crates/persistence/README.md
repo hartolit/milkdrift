@@ -36,6 +36,12 @@ growth against the current limits. This lets a stop or cleanup proceed
 after an operator lowers a limit. Keep retained history and command
 receipts in their separate accounts.
 
+`WorkflowStorageManagement` changes shared storage independently of any
+workflow. Retain the exact canonical request and approval for that actor,
+installation and key. Check replay before the generation or proposed limits.
+Publish the increased limits only if the next approval can still fit. Count
+its protected slot in `WorkflowStorageUsage::reserved_receipts`.
+
 The workflow keeps the address of the latest supplied value for each name. Use
 `workflow_inputs` with the selected generation to get those values. If an edit wins
 the race, discard the partial read and select the workflow again. The address identifies

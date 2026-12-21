@@ -1,7 +1,7 @@
-//! A checksummed row by itself cannot reveal that a consumer disappeared.
-//! Each key also commits to the next physical key in the workflow. A page
-//! starts with the preceding key and looks one key past its last item. The
-//! bare workflow prefix witnesses the first key, even for an empty set.
+//! A checksummed row alone cannot reveal a missing consumer or receipt key.
+//! Each key also commits to the next physical key under the same prefix.
+//! A page checks the preceding key and looks one key past its last item.
+//! The bare prefix witnesses the first key, even for an empty set.
 
 use super::{Delta, Table, add, invalid};
 use crate::{error, schema::frame};
@@ -31,7 +31,7 @@ fn address(row: Option<&Link>) -> &str {
     row.map_or("", |row| row.key.as_str())
 }
 
-pub(super) fn charge(key: &str, identity: &str) -> Result<u64, PersistenceError> {
+pub(in crate::task) fn charge(key: &str, identity: &str) -> Result<u64, PersistenceError> {
     add(add(key.len() as u64, identity.len() as u64)?, 32)
 }
 
@@ -91,7 +91,7 @@ fn preceding(
     Ok(previous)
 }
 
-pub(super) fn require(
+pub(in crate::task) fn require(
     table: &impl ReadableTable<&'static str, &'static [u8]>,
     base: &str,
     key: &str,
@@ -105,7 +105,7 @@ pub(super) fn require(
     current.check(next(&mut range, base)?.as_ref())
 }
 
-pub(super) fn page(
+pub(in crate::task) fn page(
     table: &impl ReadableTable<&'static str, &'static [u8]>,
     base: &str,
     prefix: &str,
@@ -158,7 +158,7 @@ fn put(
 
 // Even a workflow with no references has a generation witness. Replacing
 // the whole range with an earlier empty set must not erase a later edge.
-pub(super) fn begin(
+pub(in crate::task) fn begin(
     table: &mut Table<'_>,
     base: &str,
     old: Option<u64>,
@@ -191,7 +191,7 @@ pub(super) fn begin(
     Ok(delta)
 }
 
-pub(super) fn insert(
+pub(in crate::task) fn insert(
     table: &mut Table<'_>,
     base: &str,
     key: &str,

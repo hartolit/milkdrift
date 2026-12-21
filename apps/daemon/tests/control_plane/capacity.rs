@@ -104,8 +104,9 @@ async fn overlapping_waits_and_reservations_cover_every_page_during_a_pause() ->
     assert_eq!(host.active.reservations, 51);
     assert!(host.active.bytes > view.promised_output_bytes);
     assert_eq!(host.exhausted, ["rows", "edges", "checks"]);
-    assert_eq!(host.receipt_entries.protected, 51);
-    assert_eq!(host.receipt_entries.charged, 54);
+    // The host also reserves one receipt for the next storage approval.
+    assert_eq!(host.receipt_entries.protected, 52);
+    assert_eq!(host.receipt_entries.charged, 55);
     assert_eq!(host.receipt_entries.limit, 100_000);
     assert_eq!(host.receipt_bytes.limit, 256 * 1024 * 1024);
     assert!(host.receipt_bytes.charged > host.receipt_bytes.protected);

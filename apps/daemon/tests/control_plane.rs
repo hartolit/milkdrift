@@ -34,6 +34,8 @@ mod required_inputs;
 mod resources;
 #[path = "control_plane/roles.rs"]
 mod roles;
+#[path = "control_plane/storage.rs"]
+mod storage;
 #[path = "control_plane/streams.rs"]
 mod streams;
 #[path = "control_plane/support.rs"]

@@ -156,6 +156,7 @@ fn seed(root: &Path) -> TestResult {
     assert!(write.delete_table(crate::schema::TASK_WAKES)?);
     let closed = crate::task::references::lineages::check(&db.begin_read()?, &saved)?;
     assert!(write.delete_table(crate::schema::TASK_CLOSED_LINEAGES)?);
+    assert!(write.delete_table(crate::schema::TASK_STORAGE_APPROVALS)?);
     let reference_bytes = crate::task::references::check(&db.begin_read()?, &saved)?;
     let decision_bytes = crate::task::decisions::check(&db.begin_read()?, &saved)?;
     assert!(write.delete_table(crate::schema::TASK_REFERENCES)?);
@@ -229,8 +230,8 @@ fn index(
     snapshot: WorkflowSnapshot,
     physical: u32,
 ) -> Result<milkdrift_persistence::WorkflowIndexUpgrade, PersistenceError> {
-    assert!((26..=37).contains(&physical));
-    assert_eq!(snapshot.load, (physical == 37).then_some(ENTERED));
+    assert!((26..=38).contains(&physical));
+    assert_eq!(snapshot.load, (physical >= 37).then_some(ENTERED));
     if let Some(index) = &snapshot.work_index {
         assert_eq!(index, &json!({"open":["draft"]}));
     }
@@ -348,7 +349,7 @@ fn physical_27_indexes_only_the_workflow_and_preserves_every_original_fact() -> 
         RedbStore::open(root.path()),
         Err(PersistenceError::UnsupportedVersion {
             found: 27,
-            supported: 38,
+            supported: 39,
             ..
         })
     ));
@@ -390,7 +391,7 @@ fn physical_27_indexes_only_the_workflow_and_preserves_every_original_fact() -> 
                     .get(key)?
                     .ok_or("missing marker")?
                     .value(),
-                38
+                39
             );
         }
         let encoded = json::encode(&expected, "task workflow")?;

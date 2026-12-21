@@ -1,12 +1,15 @@
-//! Shared installation names are durable daemon facts, independent of workflow ownership.
+//! Installation metadata uses the owner queue and the actor's current grant.
+pub(super) mod storage;
 use super::{DaemonHost, Owner, PublicFailure, read_model};
 use crate::auth::ActorSession;
 use milkdrift_authority::{AuthorityOperation, RequestedResourceFacts};
 use milkdrift_control_protocol::{
     DaemonMetadataDto, ErrorCode, RenameDaemonReceipt, RenameDaemonRequest,
+    tasks::IncreaseStorageRequest,
 };
 use milkdrift_persistence::{
     DaemonDisplayName, DaemonMetadataStore, DaemonRename, DaemonRenameOutcome,
+    WorkflowStorageIncrease,
 };
 
 pub(crate) enum DaemonMetadataRequest {
@@ -16,6 +19,11 @@ pub(crate) enum DaemonMetadataRequest {
         canonical_request: Vec<u8>,
     },
     Receipt(String),
+    IncreaseStorage {
+        request: IncreaseStorageRequest,
+        canonical_request: Vec<u8>,
+    },
+    StorageReceipt(String),
 }
 
 impl DaemonHost {
@@ -25,12 +33,33 @@ impl DaemonHost {
         expected_host: Option<String>,
         request: DaemonMetadataRequest,
     ) -> Result<serde_json::Value, PublicFailure> {
-        if matches!(&request, DaemonMetadataRequest::Rename { .. }) && !self.accepting_mutations() {
+        if matches!(
+            &request,
+            DaemonMetadataRequest::Rename { .. } | DaemonMetadataRequest::IncreaseStorage { .. }
+        ) && !self.accepting_mutations()
+        {
             return Err(PublicFailure::new(
                 ErrorCode::Unavailable,
                 "daemon is draining",
                 true,
             ));
+        }
+        match &request {
+            DaemonMetadataRequest::StorageReceipt(_) if expected_host.is_none() => {
+                return Err(read_model::invalid(
+                    "Supply the original installation ID in x-milkdrift-daemon to recover a storage approval.",
+                ));
+            }
+            DaemonMetadataRequest::StorageReceipt(key)
+            | DaemonMetadataRequest::IncreaseStorage {
+                request:
+                    IncreaseStorageRequest {
+                        request_id: key, ..
+                    },
+                ..
+            } => WorkflowStorageIncrease::validate_key(key)
+                .map_err(read_model::public_persistence)?,
+            _ => {}
         }
         self.dispatch(false, move |owner| {
             owner.check_daemon_identity(expected_host.as_deref())?;
@@ -48,6 +77,17 @@ impl DaemonHost {
                 )?),
                 DaemonMetadataRequest::Receipt(key) => {
                     serde_json::to_value(owner.daemon_rename_receipt(&session, &key)?)
+                }
+                DaemonMetadataRequest::IncreaseStorage {
+                    request,
+                    canonical_request,
+                } => serde_json::to_value(owner.increase_workflow_storage(
+                    &session,
+                    request,
+                    canonical_request,
+                )?),
+                DaemonMetadataRequest::StorageReceipt(key) => {
+                    serde_json::to_value(owner.workflow_storage_receipt(&session, &key)?)
                 }
             }
             .map_err(|_| read_model::internal())

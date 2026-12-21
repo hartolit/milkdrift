@@ -108,15 +108,7 @@ impl RedbStore {
 
 pub(crate) fn validate_config(config: &RedbStoreConfig) -> Result<(), PersistenceError> {
     config.active_limits.validate_limits()?;
-    if config.workflow_limits.history_bytes == 0
-        || config.workflow_limits.receipt_bytes == 0
-        || config.workflow_limits.receipt_entries == 0
-    {
-        return Err(PersistenceError::Bounds {
-            location: "workflow_storage_limits",
-            reason: "task history and receipt capacities must be nonzero".to_owned(),
-        });
-    }
+    crate::task::management::validate_limits(config.workflow_limits)?;
     if config.max_active_installations == 0 || config.max_pending_evaluations == 0 {
         return Err(PersistenceError::Bounds {
             location: "redb_store_config",

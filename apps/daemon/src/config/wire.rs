@@ -46,6 +46,9 @@ pub enum AuthorityPresetConfig {
     Controller,
     /// Inspect and renew a workflow's allowance without permission to edit or execute tasks.
     WorkflowRenewer,
+    /// Increase shared history and receipt limits with detailed health and configuration scope.
+    /// This grants no permission to inspect, edit or renew a workflow.
+    StorageManager,
 }
 
 /// One credential-reference to immutable actor/grant mapping.

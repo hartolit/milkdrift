@@ -255,7 +255,8 @@ fn full_ordinary_receipt_capacity_preserves_active_stop_and_terminal_settlement(
         WorkflowStorageLimits {
             history_bytes: 64 * 1024 * 1024,
             receipt_bytes: 1024 * 1024,
-            receipt_entries: 2,
+            // One each for creation, mandatory stop and storage management.
+            receipt_entries: 3,
         },
     )?;
     let id = fixture.create(1)?;
@@ -330,7 +331,7 @@ fn full_ordinary_receipt_capacity_preserves_active_stop_and_terminal_settlement(
             .is_none()
     );
     let usage = fixture.store.workflow_storage_usage()?;
-    assert_eq!(usage.reserved_receipts, 0);
+    assert_eq!(usage.reserved_receipts, 1);
     assert_eq!(usage.reserved_bytes, 0);
     Ok(())
 }
@@ -388,7 +389,7 @@ fn fill_around_worker(
         ),
         Err(ControlError::Runtime(RuntimeError::Persistence(
             PersistenceError::Bounds {
-                location: "task_storage",
+                location: "workflow.storage.history_bytes",
                 ..
             }
         )))

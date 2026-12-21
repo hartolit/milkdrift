@@ -118,6 +118,14 @@ pub(super) fn scan(context: &mut ScanContext<'_, '_>) -> Result<(), PersistenceE
             .map_err(error::redb)?,
         "task_closed_lineages",
         |key, _| crate::task::validate_index_owner(read, key),
+    )?;
+    context.string_bytes(
+        super::phase::TASK_STORAGE_APPROVALS,
+        &read
+            .open_table(crate::schema::TASK_STORAGE_APPROVALS)
+            .map_err(error::redb)?,
+        "task_storage_approvals",
+        |key, _| crate::task::management::check_position(read, key),
     )
 }
 

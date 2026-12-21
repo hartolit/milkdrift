@@ -167,7 +167,7 @@ impl DaemonMetadataStore for RedbStore {
     }
 }
 
-fn current_metadata(
+pub(crate) fn current_metadata(
     table: &impl ReadableTable<&'static str, &'static [u8]>,
 ) -> Result<Option<DaemonMetadata>, PersistenceError> {
     let bytes = table.get(METADATA_KEY).map_err(error::redb)?;
@@ -194,7 +194,10 @@ fn current_metadata(
         .transpose()
 }
 
-fn require_installation(actual: &PeerId, expected: &PeerId) -> Result<(), PersistenceError> {
+pub(crate) fn require_installation(
+    actual: &PeerId,
+    expected: &PeerId,
+) -> Result<(), PersistenceError> {
     if actual != expected {
         return Err(PersistenceError::InvalidDocument(
             "configured host_id differs from this store's daemon installation; use its original identity".to_owned(),

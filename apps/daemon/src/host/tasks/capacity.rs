@@ -1,13 +1,14 @@
 //! Workflow commitments belong to an authorized generation. The shared
 //! ceilings and other workflows' charges require a separate health decision.
 use super::{ActorSession, Owner, PublicFailure};
-use crate::host::{authorization::detailed_health_resources, read_model};
-use milkdrift_authority::AuthorityOperation;
+use crate::host::{metadata::storage::amounts, read_model};
 use milkdrift_blueprint::MAX_LIVE_WORKFLOW_TASKS;
 use milkdrift_control_protocol::tasks::{
     HostCapacityDto, StorageCapacityDto, WorkflowCapacityDto, WorkflowLoadDto, WorkflowWaitsDto,
 };
-use milkdrift_persistence::{MAX_RETAINED_TASK_ROWS, WorkflowLoad, WorkflowStorageCapacity};
+use milkdrift_persistence::{
+    MAX_RETAINED_TASK_ROWS, WorkflowLoad, WorkflowStorageCapacity, WorkflowStorageLimits,
+};
 use milkdrift_runtime::TaskWindow;
 
 // Both clients must see the same exact number, even after an operator
@@ -104,28 +105,19 @@ impl Owner {
         &self,
         session: &ActorSession,
     ) -> Result<Option<HostCapacityDto>, PublicFailure> {
-        if self.workflow.is_none()
-            || !session
-                .grant
-                .operations()
-                .contains(&AuthorityOperation::InspectDaemonHealth)
-            || !session.grant.resources().daemon.detailed_health
-            || !self
-                .evaluate_authority(
-                    session,
-                    AuthorityOperation::InspectDaemonHealth,
-                    detailed_health_resources(),
-                    "task:host-capacity",
-                )?
-                .is_allowed()
-        {
+        let Some(management) = self.storage_management_decision(session)? else {
             return Ok(None);
-        }
+        };
         let capacity = self
             .store
             .workflow_capacity()
             .map_err(read_model::public_persistence)?;
-        host(capacity, self.store.active_limits()).map(Some)
+        host(
+            capacity,
+            self.store.active_limits(),
+            management.is_allowed(),
+        )
+        .map(Some)
     }
 }
 
@@ -143,6 +135,7 @@ fn storage(charged: u64, protected: u64, limit: u64) -> Result<StorageCapacityDt
 fn host(
     capacity: WorkflowStorageCapacity,
     limits: WorkflowLoad,
+    can_increase: bool,
 ) -> Result<HostCapacityDto, PublicFailure> {
     let active = capacity.usage.active;
     let history_bytes = storage(
@@ -161,6 +154,9 @@ fn host(
         u64::from(capacity.limits.receipt_entries),
     )?;
     Ok(HostCapacityDto {
+        generation: exact(capacity.generation)?,
+        can_increase,
+        maximums: amounts(WorkflowStorageLimits::MAXIMUM),
         active: load(active)?,
         active_limits: load(limits)?,
         exhausted: exhausted([
@@ -197,6 +193,7 @@ mod tests {
     fn shared_ceilings_include_reserved_space_and_existing_excess() -> Result<(), PublicFailure> {
         let limits = WorkflowLoad::DEFAULT_LIMITS;
         let sample = WorkflowStorageCapacity {
+            generation: 1,
             usage: WorkflowStorageUsage {
                 active: WorkflowLoad {
                     bytes: limits.bytes + 1,
@@ -216,7 +213,9 @@ mod tests {
             protected_receipt_bytes: 64,
             charged_receipt_entries: 2,
         };
-        let result = host(sample, limits)?;
+        let result = host(sample, limits, false)?;
+        assert_eq!(result.generation, 1);
+        assert!(!result.can_increase);
         assert_eq!(
             result.exhausted,
             [

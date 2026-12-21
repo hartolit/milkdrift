@@ -258,6 +258,7 @@ async fn run_fixture(
             for (role, token) in [
                 ("limited", configured.limited_token.as_deref()),
                 ("renewer", instance.renewer_token.as_deref()),
+                ("storage", configured.manager_token.as_deref()),
             ] {
                 connections.insert(
                     format!("{name}_{role}"),

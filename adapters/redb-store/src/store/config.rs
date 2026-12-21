@@ -91,7 +91,9 @@ impl RedbStoreConfig {
         }
     }
 
-    /// Bounds task history and exact command recovery, including reserved settlement capacity.
+    /// Sets the initial task history and receipt ceilings. Reserve at least
+    /// one entry and 8192 receipt bytes for storage management. Once the first
+    /// increase commits, its durable totals replace these configured values.
     #[must_use]
     pub fn with_workflow_limits(
         mut self,

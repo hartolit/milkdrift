@@ -3,7 +3,7 @@ use super::support::*;
 use serde_json::{Value, json};
 
 fn protocol() -> Value {
-    json!({"major":3,"minor":12})
+    json!({"major":3,"minor":13})
 }
 
 async fn raw(
@@ -34,7 +34,7 @@ async fn independent_client_negotiates_capacity_and_observes_scoped_disclosure()
     let old = client
         .post(daemon.endpoint.join("v1/version")?)
         .bearer_auth(CONTROLLER_TOKEN)
-        .json(&json!({"protocol":{"major":3,"minor":11}}))
+        .json(&json!({"protocol":{"major":3,"minor":12}}))
         .send()
         .await?;
     assert_eq!(old.status(), reqwest::StatusCode::UPGRADE_REQUIRED);
@@ -51,6 +51,17 @@ async fn independent_client_negotiates_capacity_and_observes_scoped_disclosure()
     assert_eq!(negotiated.get("protocol"), Some(&protocol()));
     let session = raw(&daemon, reqwest::Method::GET, "v1/session", None).await?;
     let host = session.get("host_capacity").ok_or("missing host sample")?;
+    assert_eq!(session.get("can_inspect_workflows"), Some(&json!(true)));
+    assert_eq!(host.get("can_increase"), Some(&json!(false)));
+    assert_eq!(host.get("generation"), Some(&json!(1)));
+    assert_eq!(
+        host.get("maximums"),
+        Some(&json!({
+            "history_bytes":17_179_869_184_u64, "receipt_bytes":2_147_483_648_u64, "receipt_entries":1_000_000
+        }))
+    );
+    assert_eq!(host.pointer("/receipt_entries/protected"), Some(&json!(1)));
+    assert_eq!(host.pointer("/receipt_bytes/protected"), Some(&json!(8192)));
     assert_eq!(host.pointer("/active/reservations"), Some(&json!(0)));
     let observer: Value = client
         .get(daemon.endpoint.join("v1/session")?)
@@ -219,6 +230,7 @@ async fn independent_json_client_submits_edits_discovers_and_downloads_captured_
         verify_path,
         "v1/workflow-requests/raw-create/verify?major=3&minor=11",
         "v1/workflow-requests/raw-create/verify?major=3&minor=12",
+        "v1/workflow-requests/raw-create/verify?major=3&minor=13",
     ] {
         assert_eq!(
             raw(&restarted, reqwest::Method::POST, path, Some(body.clone())).await?,

@@ -1,4 +1,4 @@
-# Local control API 3.12
+# Local control API 3.13
 
 Use this API to submit ordinary tasks, discover permitted workflows and inspect retained results.
 All clients use the daemon's owner queue. The standalone [Svelte client](../../apps/web/README.md),
@@ -13,11 +13,11 @@ maps that credential to an immutable actor/grant revision. JSON cannot choose an
 negotiates the exact version before use; older graph clients are refused:
 
 ```json
-{"protocol":{"major":3,"minor":12}}
+{"protocol":{"major":3,"minor":13}}
 ```
 
 Send this to `POST /v1/version`. `GET /v1/session` returns `daemon_id`, `daemon_name`,
-`daemon_name_generation`, `can_create` and `can_rename_daemon`, together with the authenticated actor, available
+`daemon_name_generation`, `can_create`, `can_inspect_workflows` and `can_rename_daemon`, together with the authenticated actor, available
 task capabilities and effective defaults. First connection needs only the endpoint and credential.
 The session also projects `authoring` contracts from the configured adapter generation: readable
 executor labels, exact input slots, real output keys, conditional publication, byte bounds and an
@@ -35,9 +35,10 @@ transport policy; discovering an identity does not independently verify the endp
 
 The browser saves the endpoint and learned identity together and compares the identity before
 loading work on reconnect. A supplied mismatched pin returns `daemon_identity_mismatch` with HTTP
-409. The client clears active state and requires the user to forget the saved connection and
-connect afresh; it never transfers old drafts or results to the replacement. The server header is
-optional for independent native/JSON callers, and supplying it enables the same mismatch check on
+409. On mismatch the browser clears active state. Forget the saved connection and
+connect afresh. Drafts and results stay with the original daemon. Repeated or malformed
+pins return HTTP 400. A pin is required to look up a storage approval. Elsewhere
+supplying it enables the same mismatch check on
 task and metadata routes. Rust callers can use `ControlClient::with_daemon_identity` to bind their
 requests. Keep credentials in memory and out of URLs, logs and browser storage. All closed requests
 reject unknown fields and duplicate keys. The bounded JSON reader limits bytes, nesting and
@@ -46,13 +47,13 @@ collection sizes before dispatch.
 Success bodies use the common envelope:
 
 ```json
-{"protocol":{"major":3,"minor":12},"request_id":"req-1","value":{}}
+{"protocol":{"major":3,"minor":13},"request_id":"req-1","value":{}}
 ```
 
 Errors use a stable code and redacted explanation. They never include credentials or task content:
 
 ```json
-{"protocol":{"major":3,"minor":12},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
+{"protocol":{"major":3,"minor":13},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
 ```
 
 `unauthenticated` means the credential failed, `unauthorized` means the current grant does not
@@ -172,7 +173,7 @@ For example, send the original JSON body to
 `POST /v1/workflow-requests/supply-manifest-1/verify?major=3&minor=3&workflow=WORKFLOW_ID`.
 Supply the original destination for edits and omit `workflow` for creates. Use the current
 daemon protocol for transport. The query selects a supported public request format
-(3.1–3.3 or 3.7–3.12). Earlier receipts did not record the sender's version, so a match
+(3.1–3.3 or 3.7–3.13). Earlier receipts did not record the sender's version, so a match
 establishes the destination and canonical request only.
 
 The daemon checks the actor's current inspection permission on the recorded workflow before
@@ -207,6 +208,41 @@ reserves let accepted work finish or receive a required control even at
 a limit. Exact receipts can contain the submitted text. Read the session
 again for fresh totals. Another workflow may consume shared space before
 the next write.
+
+## Increase storage
+
+A workflow daemon reports `generation`, `maximums` and `can_increase` in
+`host_capacity`. Check `can_inspect_workflows` separately before requesting
+workflow discovery. A storage manager can have no workflow access.
+
+Send `POST /v1/daemon/workflow-capacity` with the original `daemon_id`,
+the storage generation from the session and increments for all three
+categories. Use zero for unchanged amounts. At least one must increase.
+
+```json
+{"request_id":"storage-7","daemon_id":"studio-a","expected_generation":1,"delta":{"history_bytes":1048576,"receipt_bytes":8192,"receipt_entries":1},"reason":"Keep the current project history"}
+```
+
+The request ID and reason must be nonblank and fit in 128 and 512 UTF-8
+bytes respectively. Avoid control characters and standalone `.` or `..`
+in IDs. The complete canonical object must fit in 2,048 bytes. Preserve
+all fields including whitespace in the reason.
+
+On an interrupted reply, use `GET /v1/daemon/workflow-capacity/requests/{request}`
+with the original `x-milkdrift-daemon` header and the ID encoded as one path
+segment. Both routes require [current management access](../operations/authority.md#storage-management).
+Only the original actor can recover an approval. Replaying the same request
+returns the same actor, daemon, key, reason, previous limits, delta, resulting
+limits and generation. Changed key reuse or a new request with a stale
+generation returns 409. Read the session again for current usage.
+
+An `overload` response with HTTP 429 and `retryable` false can name
+`workflow.storage.history_bytes`, `workflow.storage.receipt_bytes` or
+`workflow.storage.receipt_entries` in `details.limit`. An approval that
+would leave too little room for its successor reports `workflow.storage.successor`.
+Review the [protected space](../operations/daemon.md#increase-retained-storage)
+before requesting more. An increase leaves active limits, workflow
+allowances, execution grants, pauses and outstanding effects unchanged.
 
 ## Future changes and completion
 

@@ -61,7 +61,7 @@ fn settlement_keeps_its_slot_until_cleanup_even_when_admission_races_the_termina
     let open = || {
         RedbStore::open_with_config(config(root.path()).with_workflow_limits(
             WorkflowStorageLimits {
-                history_bytes: 16 * 1024 * 1024 * 1024,
+                history_bytes: WorkflowStorageLimits::MAXIMUM.history_bytes,
                 ..Default::default()
             },
         ))

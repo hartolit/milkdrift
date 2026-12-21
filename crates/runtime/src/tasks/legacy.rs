@@ -56,11 +56,10 @@ impl WorkflowRecord {
     /// from the same task evidence. The offline converter compares the old
     /// bytes before charging the new reservations. Queue positions and
     /// pending retries survive wherever the source actually recorded them.
-    /// Pass the stopped source's physical version. Physical 36 and 37
-    /// already hold the scheduling and proposal reservations, even if an
-    /// earlier conversion left no exact wake times. Physical 37 also owns
-    /// the active charge. Only the destination reserves separate proofs
-    /// for the failure counts of roots that leave the active index.
+    /// Pass the stopped source's physical version. From physical 36 the
+    /// source already reserves scheduling and proposal space. Physical 37
+    /// adds the active charge. From physical 38 each closed corrective
+    /// root has a stored failure count that must agree with the tasks.
     ///
     /// # Errors
     /// Refuses inconsistent historical reservations, old evidence or queue metadata.
@@ -69,8 +68,8 @@ impl WorkflowRecord {
         mut snapshot: WorkflowSnapshot,
         physical: u32,
     ) -> Result<WorkflowIndexUpgrade, RuntimeError> {
-        if !matches!(physical, 19 | 20 | 25..=37)
-            || snapshot.load.is_some() != (physical == 37)
+        if !matches!(physical, 19 | 20 | 25..=38)
+            || snapshot.load.is_some() != (physical >= 37)
             || physical >= 28 && snapshot.work_index.is_none()
         {
             return Err(RuntimeError::InvalidHistory(
@@ -80,7 +79,7 @@ impl WorkflowRecord {
         let record = Self::projection_record(store, &mut snapshot)?;
         let reservations = if physical >= 36 {
             (
-                index::remaining_for_check(&record, &snapshot, false)?,
+                index::remaining_for_check(&record, &snapshot, physical >= 38)?,
                 capacity::controls(&record)?,
             )
         } else {
@@ -94,7 +93,18 @@ impl WorkflowRecord {
                 "historical reservations differ from outstanding work".into(),
             ));
         }
-        let previous = if snapshot.work_index.is_none() {
+        let rebuilt = index::reconstruct(&record, &snapshot)?;
+        let previous = if physical == 38 {
+            // These sources already have exact closed counts. A missing row
+            // cannot be silently repaired from the retained task inventory.
+            if snapshot.load != Some(rebuilt.load) {
+                return Err(RuntimeError::InvalidHistory(
+                    "prior active charge differs from the accepted tasks".into(),
+                ));
+            }
+            record.check_closed_lineages(store, &rebuilt.closed_lineages)?;
+            Some(rebuilt.work_index.clone())
+        } else if snapshot.work_index.is_none() {
             None
         } else if record.schema_version == 6 {
             Some(index::derive_historical(&record)?)
@@ -106,7 +116,6 @@ impl WorkflowRecord {
                 "historical work index differs from the accepted task evidence".into(),
             ));
         }
-        let rebuilt = index::reconstruct(&record, &snapshot)?;
         snapshot.work_index = Some(rebuilt.work_index);
         snapshot.load = Some(rebuilt.load);
         Ok(WorkflowIndexUpgrade {

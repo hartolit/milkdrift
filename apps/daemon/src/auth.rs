@@ -216,6 +216,7 @@ fn grant(config: &ActorBindingConfig, actor: &ActorRef) -> Result<AuthorityGrant
         AuthorityPresetConfig::Supervisor => AuthorityPreset::Supervisor,
         AuthorityPresetConfig::Controller => AuthorityPreset::Controller,
         AuthorityPresetConfig::WorkflowRenewer => AuthorityPreset::WorkflowRenewer,
+        AuthorityPresetConfig::StorageManager => AuthorityPreset::StorageManager,
     };
     preset
         .template(

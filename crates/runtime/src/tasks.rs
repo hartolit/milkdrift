@@ -434,8 +434,16 @@ impl WorkflowRecord {
                 "work index differs from the accepted task evidence".into(),
             ));
         }
-        for (root, failures) in rebuilt.closed_lineages {
-            if store.workflow_closed_lineage(&self.id, self.generation, &root)? != failures {
+        self.check_closed_lineages(store, &rebuilt.closed_lineages)
+    }
+
+    fn check_closed_lineages(
+        &self,
+        store: &dyn WorkflowReader,
+        counts: &BTreeMap<TaskId, u32>,
+    ) -> Result<(), RuntimeError> {
+        for (root, failures) in counts {
+            if store.workflow_closed_lineage(&self.id, self.generation, root)? != *failures {
                 return Err(RuntimeError::InvalidHistory(
                     "closed lineage differs from its settled tasks".into(),
                 ));

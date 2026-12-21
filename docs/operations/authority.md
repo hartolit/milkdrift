@@ -11,6 +11,16 @@ reads, stop, capability entry and artifact reads each check their own operation/
 The owner rechecks current authority at final external entry, so an accepted queued task cannot
 use a grant revoked before it starts. Frozen authority is provenance, not a perpetual permission.
 
+## Storage management
+
+Issue a separate actor `preset = "storage_manager"` with `configuration = true`
+and `detailed_health = true` under `[actors.authority.resources.daemon]`.
+Keep the required workflow selector narrow. This preset permits detailed
+health inspection and [increasing shared storage](daemon.md#increase-retained-storage).
+It grants no workflow discovery, editing, renewal or daemon rename. Existing
+presets cannot raise storage limits. The daemon checks both permissions
+and both scopes again when returning an approval to its original actor.
+
 ## Workflow and capability scope
 
 Workflow scope can select an exact workflow, a finite set or explicit `any`. A legacy mechanical

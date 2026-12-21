@@ -77,7 +77,7 @@ impl Owner {
             RequestedResourceFacts::empty(),
             "task:session",
         )?;
-        // A renewer needs the daemon identity to reconnect, even without catalog access.
+        // Reviewers and storage managers can reconnect without catalog access.
         // Keep the full catalog checks for callers entitled to request authoring options.
         let (capabilities, authoring, project_roots) = if session
             .grant
@@ -112,6 +112,7 @@ impl Owner {
         let operations = session.grant.operations();
         Ok(TaskSessionDto {
             host_capacity: self.host_capacity(session)?,
+            can_inspect_workflows: operations.contains(&AuthorityOperation::InspectRun),
             can_create: operations.contains(&AuthorityOperation::CreateRun)
                 && operations.contains(&AuthorityOperation::StartRun),
             authoring,

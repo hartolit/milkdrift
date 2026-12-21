@@ -349,6 +349,11 @@ fn physical_33_resumes_account_adoption_and_replays_both_original_acceptances() 
 }
 
 #[test]
+fn physical_38_resumes_with_an_empty_approval_history_and_replays_both_acceptances() -> TestResult {
+    resume_after_each_commit(38)
+}
+
+#[test]
 fn physical_37_resumes_without_recharging_active_work_and_replays_both_acceptances() -> TestResult {
     resume_after_each_commit(37)
 }

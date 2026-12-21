@@ -10,6 +10,10 @@ scope. Read authorization is checked again against the current grant and clock, 
 recovery. A retained receipt is evidence of past acceptance, not permanent permission to disclose its
 contents.
 
+`storage_manager` permits health inspection and a storage increase on an
+installation that grants both [required scopes](../../docs/operations/authority.md#storage-management).
+It cannot discover or renew workflows.
+
 Use the separate `workflow_renewer` preset for a second actor who reviews
 the allowance of a particular workflow. This adds `RenewWorkflow` to
 the inspection and connection operations needed for that review. It grants

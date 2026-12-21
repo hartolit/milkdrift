@@ -204,7 +204,13 @@ fn interruption_cannot_publish_the_receipt_separately_from_the_closed_root() -> 
             assert!(receipt.is_none());
             assert!(store.workflow(&id)?.is_none());
             assert!(store.workflow_closed_lineage(&id, 1, &task).is_err());
-            assert_eq!(store.workflow_storage_usage()?, Default::default());
+            assert_eq!(
+                store.workflow_storage_usage()?,
+                milkdrift_persistence::WorkflowStorageUsage {
+                    reserved_receipts: 1,
+                    ..Default::default()
+                }
+            );
         } else {
             let usage = store.workflow_storage_usage()?;
             assert_eq!(store.workflow_closed_lineage(&id, 1, &task)?, 1);

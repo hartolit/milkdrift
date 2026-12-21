@@ -361,7 +361,12 @@ pub(crate) fn finish(
         }
     }
     drop(after);
-    super::require_capacity(&write, &totals, config.workflow_limits)?;
+    super::management::initialize(&write)?;
+    super::require_capacity(
+        &write,
+        &totals,
+        super::management::Account::initial(config.workflow_limits),
+    )?;
     totals.write_load_check(&write)?;
     let bytes = json::encode(&totals, "task accounting")?;
     write
@@ -490,22 +495,28 @@ fn index_workflows(
         )?;
         snapshot.reserved_bytes = upgrade.reserved_bytes;
         snapshot.reserved_receipts = upgrade.reserved_receipts;
-        if version == 37 && prior.load != Some(upgrade.load) {
+        if version >= 37 && prior.load != Some(upgrade.load) {
             return Err(error::corruption(
                 "historical active workflow load differs from staged tasks",
             ));
         }
         let write = db.begin_write().map_err(error::redb)?;
-        totals.history_bytes = super::references::lineages::apply(
-            &write,
-            None,
-            &snapshot,
-            upgrade
-                .closed_lineages
-                .into_iter()
-                .map(|(root, spent)| (root, Some(spent))),
-        )?
-        .charge(totals.history_bytes)?;
+        if version >= 38 {
+            // These rows already contributed to the source balance. Check
+            // their assignments without replacing them or charging them twice.
+            super::references::lineages::compare(&reader.0, &snapshot, &upgrade.closed_lineages)?;
+        } else {
+            totals.history_bytes = super::references::lineages::apply(
+                &write,
+                None,
+                &snapshot,
+                upgrade
+                    .closed_lineages
+                    .into_iter()
+                    .map(|(root, spent)| (root, Some(spent))),
+            )?
+            .charge(totals.history_bytes)?;
+        }
         if version >= 27 {
             totals.history_bytes =
                 headers::replace(&write, Some(&prior), &snapshot, totals.history_bytes)?;
@@ -518,6 +529,11 @@ fn index_workflows(
         super::proofs::compact(&mut snapshot)?;
         rows::require_size(&snapshot)?;
         let bytes = json::encode(&snapshot, "task workflow")?;
+        if version >= 38 && bytes != original.value() {
+            return Err(error::corruption(
+                "storage adoption changed the original workflow",
+            ));
+        }
         totals.history_bytes = replace(
             totals.history_bytes,
             original.value().len() as u64,
@@ -578,7 +594,11 @@ fn index_workflows(
             // source. Never replace its time with an immediate wake.
             super::wakes::check(&reader.0, &snapshot)?;
         }
-        super::require_capacity(&write, totals, config.workflow_limits)?;
+        super::require_capacity(
+            &write,
+            totals,
+            super::management::Account::initial(config.workflow_limits),
+        )?;
         write
             .open_table(TASK_WORKFLOWS)
             .map_err(error::redb)?
@@ -707,6 +727,7 @@ fn digest_tables(
         schema::TASK_SETTLEMENTS,
         schema::TASK_WAKES,
         schema::TASK_CLOSED_LINEAGES,
+        schema::TASK_STORAGE_APPROVALS,
         schema::TASK_ADMISSIONS,
         schema::TASK_DECISIONS,
         schema::TASK_REFERENCES,

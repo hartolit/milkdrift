@@ -4,9 +4,11 @@
 //! browser types are projections of these Rust declarations, never another semantic validator.
 
 mod capacity;
+mod storage;
 pub use capacity::{
     HostCapacityDto, StorageCapacityDto, WorkflowCapacityDto, WorkflowLoadDto, WorkflowWaitsDto,
 };
+pub use storage::{IncreaseStorageRequest, StorageAmountsDto, StorageIncreaseReceipt};
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -522,7 +524,7 @@ impl WorkflowReceiptQuery {
     /// the sending client's version, which was absent from historical request bytes.
     #[must_use]
     pub fn supported(&self) -> bool {
-        self.major == 3 && matches!(self.minor, 1..=3 | 7..=12)
+        self.major == 3 && matches!(self.minor, 1..=3 | 7..=13)
     }
 }
 
@@ -885,6 +887,9 @@ pub struct WorkflowPageDto {
 #[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct TaskSessionDto {
+    /// Whether this actor can request workflow discovery. Each workflow
+    /// still requires its own access check.
+    pub can_inspect_workflows: bool,
     /// Shared capacity at the time of this session read. Omitted without
     /// detailed health access or on an execution-only host.
     #[serde(default, skip_serializing_if = "Option::is_none")]

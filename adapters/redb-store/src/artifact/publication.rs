@@ -214,7 +214,7 @@ impl ArtifactStore for RedbStore {
             request.owner(),
             request.metadata(),
             request.task_output_limit(),
-            self.workflow_limits.history_bytes,
+            self.workflow_limits,
         )?;
         crate::task::check_published_usage(
             &write,

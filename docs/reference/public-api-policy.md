@@ -173,6 +173,13 @@ at the requested generation. Refuse missing evidence rather than granting
 a fresh allowance. Offline `WorkflowIndexUpgrade::closed_lineages` contains
 the complete destination inventory.
 
+Use `WorkflowStorageManagement` for installation-wide approvals. Bind each
+request to the authenticated actor and installation. Protect the next
+approval before publishing its predecessor. `WorkflowStorageCapacity::generation`
+tracks approved totals, independent of workflow generations. Check current
+authority before resolving an earlier receipt. In Control 3.13 honor
+`TaskSessionDto::can_inspect_workflows` before attempting discovery.
+
 Implement `WorkflowStore::workflow_pending_releases` with the same
 generation guard as settlement paging. An acknowledgement can change
 this count within one generation. Runtime now returns `WorkflowCapacity`
@@ -227,7 +234,7 @@ starts a worker or grants a workflow permission.
 `WorkflowRecord::project_legacy` for inline tasks and `WorkflowRecord::project_addressed`
 for physical 25. Both receive the complete inventory of one workflow
 so they can identify planners whose replies require individual review, even before a
-reply exists. Physical 26 through 37 keep their previously recorded bindings and review
+reply exists. Physical 26 through 38 keep their previously recorded bindings and review
 flags without calling either historical projector. Supply
 `WorkflowRecord::upgrade_work_index` and then `WorkflowRecord::verify_import`
 for every source format. Pass the source physical version to the upgrade

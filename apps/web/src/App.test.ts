@@ -4,7 +4,7 @@ import App from './App.svelte';
 import { workflow as workflowFixture } from './lib/canvas.test-fixtures';
 import { DaemonClient, DaemonError } from './lib/transport';
 import type { StreamEvent } from './lib/transport';
-import type { WorkflowReadDto, WorkflowSummaryDto } from './lib/protocol.generated';
+import type { HostCapacityDto, IncreaseStorageRequest, StorageIncreaseReceipt, TaskSessionDto, WorkflowReadDto, WorkflowSummaryDto } from './lib/protocol.generated';
 import sessionFixture from '../../../crates/control-protocol/tests/fixtures/task-session.json';
 
 const fixture = { ...sessionFixture, value: { ...sessionFixture.value, authoring: [{
@@ -332,16 +332,19 @@ it('keeps a loaded empty discovery result and refreshes the name while live read
   await screen.findByRole('heading', { name: 'No matching workflows' });
 });
 
+const capacity: HostCapacityDto = {
+  generation: 7, can_increase: false,
+  maximums: { history_bytes: 17179869184, receipt_bytes: 2147483648, receipt_entries: 1000000 },
+  active: { rows: 35, edges: 65, checks: 102, reservations: 33, bytes: 5368709123 },
+  active_limits: { rows: 200, edges: 400, checks: 500, reservations: 32, bytes: 1099511627776 },
+  history_bytes: { charged: 9304567, protected: 8736543, limit: 9340102 },
+  receipt_bytes: { charged: 123000, protected: 62000, limit: 123000 },
+  receipt_entries: { charged: 71, protected: 25, limit: 500 },
+  exhausted: ['reservations', 'receipt_bytes'],
+};
+
 it('refreshes independent daemon totals and removes them when the next authorized session omits them', async () => {
   idleStream();
-  const capacity = {
-    active: { rows: 35, edges: 65, checks: 102, reservations: 33, bytes: 5368709123 },
-    active_limits: { rows: 200, edges: 400, checks: 500, reservations: 32, bytes: 1099511627776 },
-    history_bytes: { charged: 9304567, protected: 8736543, limit: 9340102 },
-    receipt_bytes: { charged: 123000, protected: 62000, limit: 123000 },
-    receipt_entries: { charged: 71, protected: 25, limit: 500 },
-    exhausted: ['reservations', 'receipt_bytes'],
-  };
   const observed = { ...fixture.value, host_capacity: capacity, can_rename_daemon: false };
   let reads = 0;
   const request = vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string): Promise<T> => {
@@ -371,8 +374,10 @@ it('refreshes independent daemon totals and removes them when the next authorize
   expect(fact('Execution reservations').textContent).toContain('Limit reached');
   expect(fact('Receipt bytes').textContent).toContain('Limit reached');
   expect(screen.queryByRole('button', { name: 'Save daemon name' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Increase storage' })).toBeNull();
   await fireEvent.click(view.getByRole('button', { name: 'Refresh capacity' }));
   await view.findByText('Capacity refreshed.');
+  expect(details.open).toBe(true);
   expect(fact('Execution reservations').textContent?.trim()).toBe('30 of 32');
   expect(fact('Receipt bytes').textContent).toContain('Limit reached');
   await fireEvent.click(view.getByRole('button', { name: 'Refresh capacity' }));
@@ -382,6 +387,210 @@ it('refreshes independent daemon totals and removes them when the next authorize
   expect(request.mock.calls.filter(([path]) => path === '/v1/session')).toHaveLength(3);
   expect(request.mock.calls.every(([, body]) => body === undefined)).toBe(true);
   expect(window.localStorage.getItem('milkdrift.connections.v1')).not.toContain('host_capacity');
+});
+
+const storagePath = '/v1/daemon/workflow-capacity';
+const manager: TaskSessionDto = {
+  ...sessionFixture.value, actor_id: 'storage-manager', authoring: [], capabilities: [],
+  can_inspect_workflows: false, can_create: false, can_rename_daemon: false,
+  host_capacity: { ...capacity, can_increase: true },
+};
+
+async function connectManager() {
+  const stream = idleStream();
+  const observed = { session: manager };
+  const operation = vi.fn<(path: string, body?: unknown) => Promise<StorageIncreaseReceipt>>();
+  const requests = vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string, body?: unknown) => {
+    if (path === '/v1/session') return observed.session as T;
+    return await operation(path, body) as T;
+  });
+  render(App);
+  await fireEvent.click(screen.getByRole('button', { name: 'Connect a daemon' }));
+  await authenticate();
+  await screen.findByRole('heading', { name: 'Daemon settings' });
+  const update = () => stream.mock.calls[0][1]({ event: 'workflow_changed', data: '{}' });
+  return { observed, operation, requests, update };
+}
+
+function storageReceipt(request: IncreaseStorageRequest): StorageIncreaseReceipt {
+  return {
+    actor: manager.actor_id, request_id: request.request_id, daemon_id: manager.daemon_id, reason: request.reason,
+    previous: { history_bytes: 9340102, receipt_bytes: 123000, receipt_entries: 500 },
+    delta: { history_bytes: 16, receipt_bytes: 65536, receipt_entries: 3 },
+    limits: { history_bytes: 9340118, receipt_bytes: 188536, receipt_entries: 503 },
+    generation: 8,
+  };
+}
+
+const storageReason = '  Allow more reports.  ';
+const storageButton = (name: string) => screen.getByRole('button', { name });
+async function setAmount(label: string, value: string) {
+  await fireEvent.input(screen.getByLabelText(label), { target: { value } });
+}
+
+async function reviewStorage() {
+  await fireEvent.click(storageButton('Increase storage'));
+  await setAmount('Additional history bytes', '16');
+  await setAmount('Additional receipt bytes', '65536');
+  await setAmount('Additional receipt slots', '3');
+  await setAmount('Reason for increase', storageReason);
+  await fireEvent.click(storageButton('Review increase'));
+  expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Review increase' }));
+}
+
+it('ignores remembered workflow locations and discovery on invalidation or reconnect without inspection access', async () => {
+  const { requests, observed, update } = await connectManager();
+  const location = { ...window.history.state.milkdrift, workflow: 'earlier-selection', view: 'work' };
+  window.dispatchEvent(new PopStateEvent('popstate', { state: { milkdrift: location } }));
+  observed.session = { ...manager, daemon_name: 'Current shared name', daemon_name_generation: 2 };
+  await update();
+  expect(screen.getByRole('main').textContent).toContain('Current shared name');
+  await fireEvent.click(storageButton('Disconnect'));
+  window.history.replaceState({ milkdrift: location }, '');
+  await fireEvent.change(screen.getByLabelText('Daemon'), { target: { value: location.connection } });
+  await authenticate();
+  await screen.findByRole('heading', { name: 'Daemon settings' });
+  expect(storageButton('Increase storage')).toBeTruthy();
+  for (const name of ['New workflow', 'All workflows', 'Back to work', 'Models & agents', 'Save daemon name']) {
+    expect(screen.queryByRole('button', { name })).toBeNull();
+  }
+  expect(screen.queryByRole('navigation', { name: 'Recent workflows' })).toBeNull();
+  expect(requests.mock.calls.map(([path]) => path)).toEqual(['/v1/session', '/v1/session', '/v1/session']);
+});
+
+it('drops drafts and search when inspection is revoked before the next invalidation read', async () => {
+  const stream = idleStream();
+  let allowed = true;
+  const requests = vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string) => {
+    if (path === '/v1/session') return { ...fixture.value, can_inspect_workflows: allowed } as T;
+    return { items: [], next_cursor: null, truncated: false } as T;
+  });
+  await connectApp();
+  await fireEvent.input(screen.getByRole('searchbox'), { target: { value: 'Former search' } });
+  await openNewWorkflow('Private draft');
+  allowed = false;
+  requests.mockClear();
+  await stream.mock.calls[0][1]({ event: 'workflow_changed', data: '{}' });
+  await screen.findByRole('heading', { name: 'Daemon settings' });
+  expect(requests.mock.calls.map(([path]) => path)).toEqual(['/v1/session']);
+  expect(screen.queryByText(/Drafts \(/)).toBeNull();
+  expect(screen.queryByLabelText('What should this task do?')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'New workflow' })).toBeNull();
+  allowed = true;
+  await stream.mock.calls[0][1]({ event: 'workflow_changed', data: '{}' });
+  await fireEvent.click(screen.getByRole('button', { name: 'Back to work' }));
+  expect(screen.getByRole('searchbox')).toHaveProperty('value', '');
+  await fireEvent.click(screen.getByRole('button', { name: 'New workflow' }));
+  expect(await screen.findByLabelText('What should this task do?')).toHaveProperty('value', '');
+});
+
+it('requires a whole finite addition within the advertised maximum and an unmodified nonblank reason', async () => {
+  const { operation } = await connectManager();
+  await fireEvent.click(storageButton('Increase storage'));
+  const review = storageButton('Review increase');
+  await setAmount('Reason for increase', storageReason);
+  expect(review).toHaveProperty('disabled', true);
+  const available = capacity.maximums.history_bytes - capacity.history_bytes.limit;
+  for (const input of ['', '-1', '1.00000000000000001', '1e3', '00000000000000001', String(available + 1)]) {
+    await setAmount('Additional history bytes', input);
+    expect(review).toHaveProperty('disabled', true);
+  }
+  await setAmount('Additional history bytes', String(available));
+  await setAmount('Reason for increase', '   ');
+  expect(review).toHaveProperty('disabled', true);
+  await setAmount('Reason for increase', 'é'.repeat(257));
+  expect(review).toHaveProperty('disabled', true);
+  expect(screen.getByRole('alert').textContent).toContain('512 UTF-8 bytes');
+  await setAmount('Reason for increase', 'é'.repeat(256));
+  await fireEvent.click(review);
+  expect(screen.getByText(new RegExp('= ' + capacity.maximums.history_bytes.toLocaleString()))).toBeTruthy();
+  expect(operation).not.toHaveBeenCalled();
+});
+
+it('keeps the original approval through navigation, an absent lookup, queue overload and a later generation', async () => {
+  const { operation, observed, update } = await connectManager();
+  operation.mockRejectedValueOnce(new Error('Lost approval'))
+    .mockRejectedValueOnce(new DaemonError('not_found', 'No receipt yet', 404))
+    .mockRejectedValueOnce(new DaemonError('overload', 'Queue full', 429));
+  await reviewStorage();
+  expect(operation).not.toHaveBeenCalled();
+  await fireEvent.click(storageButton('Approve increase'));
+  await screen.findByText('Lost approval');
+  const original = operation.mock.calls[0][1] as IncreaseStorageRequest;
+  expect(original).toEqual({
+    daemon_id: manager.daemon_id, request_id: expect.any(String), expected_generation: 7, reason: storageReason,
+    delta: { history_bytes: 16, receipt_bytes: 65536, receipt_entries: 3 },
+  });
+  await fireEvent.click(storageButton('Add daemon connection'));
+  await fireEvent.click(storageButton('Cancel'));
+  observed.session = { ...manager, host_capacity: { ...capacity, can_increase: true, generation: 9, receipt_entries: { ...capacity.receipt_entries, limit: 600 } } };
+  await update();
+  await fireEvent.click(storageButton('Find storage receipt'));
+  await screen.findByText('No receipt yet');
+  expect(operation.mock.calls[1]).toEqual([storagePath + '/requests/' + original.request_id, undefined]);
+  await fireEvent.click(storageButton('Replay exact increase'));
+  await screen.findByText('Queue full');
+  operation.mockResolvedValueOnce(storageReceipt(original));
+  await fireEvent.click(storageButton('Replay exact increase'));
+  await screen.findByText(/Storage increased by storage-manager · generation 8/);
+  expect(operation.mock.calls.slice(2)).toEqual([[storagePath, original], [storagePath, original]]);
+  expect(screen.getByText('500 + 3 = 503')).toBeTruthy();
+  expect(screen.getByText(/71 of 600/)).toBeTruthy();
+  expect(window.localStorage.getItem('milkdrift.connections.v1')).not.toContain('Allow more reports');
+});
+
+it('requires a new review after a stale generation or successor refusal without losing entered amounts', async () => {
+  const { operation, observed } = await connectManager();
+  await reviewStorage();
+  observed.session = { ...manager, host_capacity: { ...capacity, can_increase: true, generation: 8 } };
+  await fireEvent.click(storageButton('Approve increase'));
+  await screen.findByText(/Storage limits changed/);
+  expect(operation).not.toHaveBeenCalled();
+  expect(storageButton('Approve increase')).toHaveProperty('disabled', true);
+  await fireEvent.click(storageButton('Edit increase'));
+  expect(screen.getByLabelText('Reason for increase')).toHaveProperty('value', storageReason);
+  operation.mockRejectedValueOnce(new DaemonError('overload', 'Leave room for another approval.', 429, undefined, 'workflow.storage.successor'))
+    .mockRejectedValueOnce(new DaemonError('conflict', 'Another manager increased storage.', 409));
+  for (const error of ['Leave room for another approval.', 'Another manager increased storage.']) {
+    await fireEvent.click(storageButton('Review increase'));
+    await fireEvent.click(storageButton('Approve increase'));
+    await screen.findByText(error);
+    expect(screen.getByLabelText('Additional receipt slots')).toHaveProperty('value', '3');
+  }
+  const first = operation.mock.calls[0][1] as IncreaseStorageRequest;
+  expect(first.expected_generation).toBe(8);
+  expect((operation.mock.calls[1][1] as IncreaseStorageRequest).request_id).not.toBe(first.request_id);
+});
+
+it('keeps a mismatched receipt unconfirmed and drops the private request when storage authority disappears', async () => {
+  const { operation, observed, update } = await connectManager();
+  operation.mockImplementationOnce(async (_path, request) => ({ ...storageReceipt(request as IncreaseStorageRequest), actor: 'someone-else' }));
+  await reviewStorage();
+  await fireEvent.click(storageButton('Approve increase'));
+  await screen.findByText(/The receipt does not match/);
+  expect(storageButton('Find storage receipt')).toBeTruthy();
+  observed.session = { ...manager, host_capacity: capacity };
+  await update();
+  expect(screen.queryByRole('button', { name: 'Increase storage' })).toBeNull();
+  observed.session = manager;
+  await update();
+  expect(screen.queryByText(/Allow more reports/)).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Find storage receipt' })).toBeNull();
+  expect(storageButton('Increase storage')).toBeTruthy();
+  expect(operation).toHaveBeenCalledTimes(1);
+});
+
+it('never replays a pending approval as a different actor on the same daemon', async () => {
+  const { operation, observed } = await connectManager();
+  operation.mockRejectedValueOnce(new Error('Lost approval'));
+  await reviewStorage();
+  await fireEvent.click(storageButton('Approve increase'));
+  await screen.findByText('Lost approval');
+  observed.session = { ...manager, actor_id: 'other-manager' };
+  await fireEvent.click(storageButton('Replay exact increase'));
+  await screen.findByText(/The signed-in actor changed/);
+  expect(screen.queryByText(/Allow more reports/)).toBeNull();
+  expect(operation).toHaveBeenCalledTimes(1);
 });
 
 it('does not let an earlier session snapshot roll back an accepted rename', async () => {

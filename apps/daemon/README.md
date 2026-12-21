@@ -66,6 +66,11 @@ covers all workflows. The host checks both the health operation and
 detailed health scope before reading those balances. A workflow reader
 can still see what holds up its own tasks without that access.
 
+A [storage manager](../../docs/operations/authority.md#storage-management)
+can increase shared history or receipt limits on a workflow daemon. The
+owner checks current health and configuration access for both the command
+and receipt lookup. An increase never changes a workflow allowance.
+
 ## Change the host
 
 `DaemonConfig::load` validates and compiles configuration before `DaemonHost::start` opens the store,

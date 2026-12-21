@@ -42,6 +42,7 @@ impl LegacyCopy {
     /// An interrupted destination is guarded and must not be used for execution.
     pub fn stage(config: &RedbStoreConfig, destination: &Path) -> Result<Self, PersistenceError> {
         config.active_limits.validate_limits()?;
+        crate::task::management::validate_limits(config.workflow_limits)?;
         paths::directory(&config.root)?;
         let root = fs::canonicalize(&config.root).map_err(error::io)?;
         refuse_inspection_clone(&root)?;
@@ -96,9 +97,10 @@ impl LegacyCopy {
     /// Conversion counts open starts and indexes wake and release obligations
     /// without granting a renewal or changing spending. The index reader
     /// receives the source format so it can also verify physical 36's
-    /// pending fan-out and physical 37's active charges. Rebuilding the
-    /// closed roots includes those with no failures. Missing evidence on
-    /// a later correction must never be treated as an unused allowance.
+    /// pending fan-out and physical 37's active charges. Physical 38
+    /// already has closed roots, including those with no failures. Compare
+    /// each count with the original and retain the exact rows. All sources
+    /// must fit the reserve for a future storage increase before activation.
     /// An index returned by either earlier projection must also match the rows.
     /// Once the copy reopens, `verify_workflow` must check each snapshot against
     /// the task rows, inputs and receipts the current runtime will read.
@@ -175,7 +177,8 @@ impl LegacyCopy {
             | ConversionSource::WithRenewals
             | ConversionSource::WithWakes
             | ConversionSource::WithFanout
-            | ConversionSource::WithActiveLoad => {
+            | ConversionSource::WithActiveLoad
+            | ConversionSource::WithClosedLineages => {
                 crate::task::addressed::with_facts(source, copy.format)?
             }
         };

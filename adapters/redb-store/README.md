@@ -79,7 +79,7 @@ Admission and publication check both the logical bytes and the number
 of output records still promised, including a pending upload. A partial
 upload uses one slot and reserves its entire declared size.
 
-Physical 32 through 37 already have the compact proof list. For historical work
+Physical 32 through 38 already have the compact proof list. For historical work
 indexes, the converter compares the earlier projection with the saved
 one before asking runtime to derive current failure and obligation counts.
 An interruption after this step must preserve the new index byte for byte.
@@ -118,6 +118,14 @@ at the same generation as the edited tasks. A missing record refuses
 the edit. The write charges the changed records and checks their totals
 against the new workflow state. Offline conversion rebuilds the counts
 from the original tasks, including roots without failures.
+
+Physical 39 stores [capacity approvals](src/task/management.rs) by
+generation and indexes them by installation, actor and request ID. The
+store checks ordered links even when a key appears unused. Approval
+publishes both records and the new limits together. Reopening uses the
+approved limits. Without an approval, the configured limits apply. The
+receipt account protects an additional entry and 8,192 bytes, including
+on an empty or converted store.
 
 During [scheduling](src/task/scheduling.rs) the adapter charges encoded
 values before decoding them, including the header used to guard a task

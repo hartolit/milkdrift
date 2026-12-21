@@ -111,6 +111,8 @@ pub(crate) fn router(host: DaemonHost) -> Result<Router, HostError> {
         "/v1/daemon/metadata" => get(metadata::read), RouteAuthorityMapping::Exact(AuthorityOperation::NegotiateControlProtocol), RouteResourceMapping::Daemon;
         "/v1/daemon/rename" => post(metadata::rename), RouteAuthorityMapping::Exact(AuthorityOperation::RenameDaemon), RouteResourceMapping::Daemon;
         "/v1/daemon/rename-requests/{request}" => get(metadata::receipt), RouteAuthorityMapping::Exact(AuthorityOperation::NegotiateControlProtocol), RouteResourceMapping::Daemon;
+        "/v1/daemon/workflow-capacity" => post(metadata::increase_storage), RouteAuthorityMapping::Exact(AuthorityOperation::IncreaseWorkflowStorage), RouteResourceMapping::Daemon;
+        "/v1/daemon/workflow-capacity/requests/{request}" => get(metadata::storage_receipt), RouteAuthorityMapping::Exact(AuthorityOperation::IncreaseWorkflowStorage), RouteResourceMapping::Daemon;
         "/v1/workflows" => get(tasks::list).post(tasks::create), RouteAuthorityMapping::CommandDerived, RouteResourceMapping::Run;
         "/v1/workflows/stream" => get(tasks::stream), RouteAuthorityMapping::StreamDerived, RouteResourceMapping::Run;
         "/v1/workflows/{workflow}" => get(tasks::workflow), RouteAuthorityMapping::QueryDerived, RouteResourceMapping::Run;

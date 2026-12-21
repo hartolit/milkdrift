@@ -5,7 +5,7 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 pub(super) mod lineages;
-mod links;
+pub(super) mod links;
 mod projection;
 #[cfg(test)]
 mod tests;

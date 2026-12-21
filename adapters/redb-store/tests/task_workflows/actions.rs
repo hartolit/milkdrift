@@ -29,14 +29,18 @@ fn action(id: &str, generation: u64, key: &str, target: &str) -> TestResult<Work
 }
 
 fn refused(store: &RedbStore, request: WorkflowCommit) -> TestResult {
+    refused_at(store, request, "task_storage")
+}
+
+fn refused_at(store: &RedbStore, request: WorkflowCommit, expected: &str) -> TestResult {
     let before = store.workflow_storage_usage()?;
     let command = request.command.clone().ok_or("missing command")?;
     assert!(matches!(
         store.commit_workflow(request),
         Err(PersistenceError::Bounds {
-            location: "task_storage",
+            location,
             ..
-        })
+        }) if location == expected
     ));
     assert_eq!(store.workflow_storage_usage()?, before);
     assert!(
@@ -53,7 +57,7 @@ fn a_stop_stays_spent_across_retry_keys_actors_and_restart() -> TestResult {
     let open = || {
         RedbStore::open_with_config(config(root.path()).with_workflow_limits(
             WorkflowStorageLimits {
-                receipt_entries: 2,
+                receipt_entries: 3,
                 ..Default::default()
             },
         ))
@@ -81,7 +85,7 @@ fn a_stop_stays_spent_across_retry_keys_actors_and_restart() -> TestResult {
     assert_eq!(store.workflow_storage_usage()?, before);
     store.commit_workflow(action("job", 3, "next", "stop:job:second")?)?;
     let full = store.workflow_storage_usage()?;
-    assert_eq!((full.receipt_entries, full.reserved_receipts), (2, 0));
+    assert_eq!((full.receipt_entries, full.reserved_receipts), (2, 1));
     command(&mut first)?.result = json!({"generation":3});
     assert_eq!(
         store.commit_workflow(first.clone())?,
@@ -145,7 +149,7 @@ fn dismissal_spends_a_reserved_slot_only_for_its_open_proposal() -> TestResult {
     let root = tempfile::tempdir()?;
     let store = RedbStore::open_with_config(config(root.path()).with_workflow_limits(
         WorkflowStorageLimits {
-            receipt_entries: 1,
+            receipt_entries: 2,
             ..Default::default()
         },
     ))?;
@@ -166,13 +170,13 @@ fn dismissal_spends_a_reserved_slot_only_for_its_open_proposal() -> TestResult {
     request.snapshot.document = proposal("dismissed");
     let mut ordinary = request.clone();
     command(&mut ordinary)?.reserved_action = None;
-    refused(&store, ordinary)?;
+    refused_at(&store, ordinary, "workflow.storage.receipt_entries")?;
     let mut wrong = request.clone();
     command(&mut wrong)?.reserved_action = Some("dismiss:job:other".into());
     refused(&store, wrong)?;
     store.commit_workflow(request)?;
     let usage = store.workflow_storage_usage()?;
-    assert_eq!((usage.receipt_entries, usage.reserved_receipts), (1, 0));
+    assert_eq!((usage.receipt_entries, usage.reserved_receipts), (1, 1));
     assert!(failures(&store)?.is_empty());
     drop(store);
     check_charges(root.path(), usage)

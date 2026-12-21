@@ -179,6 +179,7 @@ mod tests {
         assert!(write.delete_table(schema::TASK_SETTLEMENTS)?);
         assert!(write.delete_table(schema::TASK_WAKES)?);
         assert!(write.delete_table(schema::TASK_CLOSED_LINEAGES)?);
+        assert!(write.delete_table(schema::TASK_STORAGE_APPROVALS)?);
         assert!(write.delete_table(schema::TASK_DECISIONS)?);
         assert!(write.delete_table(schema::TASK_REFERENCES)?);
         assert!(write.delete_table(schema::TASK_INPUT_PINS)?);

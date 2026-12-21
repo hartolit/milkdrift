@@ -63,6 +63,39 @@ pub(crate) async fn execute(session: &CliSession, args: &WorkflowArgs) -> Result
         WorkflowCommand::Capacity => {
             capacity::host(session, &session.client().task_session().await?)
         }
+        WorkflowCommand::IncreaseCapacity { file } => {
+            let document = session
+                .read_json(
+                    file,
+                    milkdrift_control_protocol::MAX_DOCUMENT_BYTES,
+                    "storage increase",
+                )
+                .await?;
+            // Serde also accepts positional arrays for structs. Converting
+            // those to named fields would approve a different request.
+            let request = serde_json::from_value(document.clone()).map_err(|_| {
+                CliError::Invalid("check the storage increase fields and amounts".into())
+            })?;
+            if serde_json::to_value(&request).map_err(|e| CliError::Internal(e.to_string()))?
+                != document
+            {
+                return Err(CliError::Invalid(
+                    "use named fields for the request and its delta".into(),
+                ));
+            }
+            let receipt = session.client().increase_workflow_storage(&request).await?;
+            capacity::approval(session, &receipt)
+        }
+        WorkflowCommand::CapacityReceipt {
+            daemon_id,
+            request_id,
+        } => {
+            let receipt = session
+                .client()
+                .workflow_storage_receipt(daemon_id, request_id)
+                .await?;
+            capacity::approval(session, &receipt)
+        }
         WorkflowCommand::Create { file } => {
             let request: CreateWorkflowRequest = serde_json::from_value(
                 session

@@ -66,6 +66,13 @@ pub(crate) enum WorkflowCommand {
     },
     /// Read current daemon-wide workflow usage and limits with detailed health access.
     Capacity,
+    /// Approve additional storage from an exact, generation-guarded JSON request.
+    IncreaseCapacity { file: PathBuf },
+    /// Recover this actor's storage approval from the original daemon.
+    CapacityReceipt {
+        daemon_id: String,
+        request_id: String,
+    },
     /// Submit a typed JSON task request; the daemon allocates all identities.
     Create { file: PathBuf },
     /// Apply a complete typed, generation-guarded future-work batch.

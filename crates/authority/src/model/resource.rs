@@ -112,6 +112,9 @@ pub enum AuthorityOperation {
     ShutdownDaemon,
     /// Add a finite allowance to a workflow without resuming it or replacing its execution grant.
     RenewWorkflow,
+    /// Raise the daemon's shared workflow history or receipt limits.
+    /// Requires both detailed health and configuration scope.
+    IncreaseWorkflowStorage,
 }
 
 /// Workflow/run portion of an immutable grant.
@@ -831,7 +834,7 @@ pub struct DaemonAuthorityScope {
     pub detailed_health: bool,
     /// The caller's own grant identity and operation vocabulary.
     pub own_authority: bool,
-    /// Redacted effective configuration.
+    /// Redacted configuration and separately authorized changes to daemon settings.
     pub configuration: bool,
     /// Bounded security audit/diagnostic records.
     pub audit: bool,

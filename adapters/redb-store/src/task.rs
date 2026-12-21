@@ -35,6 +35,7 @@ mod decisions;
 mod headers;
 mod inputs;
 pub(crate) mod legacy;
+pub(crate) mod management;
 mod proofs;
 mod references;
 mod rows;
@@ -691,12 +692,13 @@ impl WorkflowStore for RedbStore {
             )?,
         )?;
         accounting.receipt_entries = add(accounting.receipt_entries, u64::from(receipt.is_some()))?;
+        let account = management::for_write(&write, self.workflow_limits)?;
         // A combined edit may release outstanding slots. It must still be
         // admitted as an ordinary request before spending the released space.
         if owner_bytes == 0 && receipt.is_some() && prior_slots > accounting.reserved_receipts {
-            require_receipts(&accounting, prior_slots, self.workflow_limits)?;
+            require_receipts(&accounting, prior_slots, account)?;
         }
-        require_capacity(&write, &accounting, self.workflow_limits)?;
+        require_capacity(&write, &accounting, account)?;
         workflows
             .insert(commit.snapshot.workflow.as_str(), bytes.as_slice())
             .map_err(error::redb)?;
@@ -727,22 +729,30 @@ impl WorkflowStore for RedbStore {
 fn require_capacity(
     write: &redb::WriteTransaction,
     accounting: &Accounting,
-    limits: milkdrift_persistence::WorkflowStorageLimits,
+    account: management::Account,
 ) -> Result<(), PersistenceError> {
-    capacity::require_history_capacity(write, accounting, limits.history_bytes)?;
-    require_receipts(accounting, accounting.reserved_receipts, limits)
+    capacity::require_history_capacity(write, accounting, account.limits.history_bytes)?;
+    require_receipts(accounting, accounting.reserved_receipts, account)
 }
 
 fn require_receipts(
     accounting: &Accounting,
     reserved: u64,
-    limits: milkdrift_persistence::WorkflowStorageLimits,
+    account: management::Account,
 ) -> Result<(), PersistenceError> {
-    let (bytes, _, entries) = accounting.receipt_charges(reserved)?;
-    if bytes > limits.receipt_bytes || entries > u64::from(limits.receipt_entries) {
-        return Err(bounds(
-            "task storage is full; accepted work and its settlement/control reserve remain protected",
-        ));
+    let charges = accounting.receipt_charges(reserved, account)?;
+    if charges.charged_bytes > account.limits.receipt_bytes {
+        return Err(PersistenceError::Bounds {
+            location: "workflow.storage.receipt_bytes",
+            reason: "retained requests and protected control receipts fill the byte allowance"
+                .into(),
+        });
+    }
+    if charges.charged_entries > u64::from(account.limits.receipt_entries) {
+        return Err(PersistenceError::Bounds {
+            location: "workflow.storage.receipt_entries",
+            reason: "retained requests and protected controls fill the receipt slots".into(),
+        });
     }
     Ok(())
 }
@@ -1010,12 +1020,19 @@ pub(crate) fn validate_accounting(
     if physical >= 26 {
         inputs::validate_input_count(read, totals.input_count)?;
     }
+    if physical >= 39 {
+        management::read(
+            read,
+            milkdrift_persistence::WorkflowStorageLimits::default(),
+        )?;
+    }
     Ok(())
 }
 
 pub(crate) fn initialize_accounting(
     write: &redb::WriteTransaction,
 ) -> Result<(), PersistenceError> {
+    management::initialize(write)?;
     let totals = Accounting {
         active: Some(WorkflowLoad::default()),
         ..Accounting::default()

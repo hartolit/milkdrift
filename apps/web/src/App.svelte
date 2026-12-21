@@ -3,6 +3,7 @@
   import { SvelteURLSearchParams } from 'svelte/reactivity';
   import ConnectionForm from './components/ConnectionForm.svelte';
   import DaemonSettings, { type RenameDraft } from './components/DaemonSettings.svelte';
+  import type { StorageAction } from './components/DaemonCapacity.svelte';
   import CanvasWorkspace from './components/CanvasWorkspace.svelte';
   import ModelsAgents from './components/ModelsAgents.svelte';
   import { endpointUrl, loadProfiles, maxConnections, saveProfiles } from './lib/connections';
@@ -17,6 +18,7 @@
     client: DaemonClient;
     session: TaskSessionDto;
     rename: RenameDraft;
+    storage: StorageAction;
     workflows: WorkflowSummaryDto[];
     nextCursor: string | null;
     pageCursor: string | undefined;
@@ -90,6 +92,12 @@
       return;
     }
     activeId = connection.profile.id;
+    if (!connection.session.can_inspect_workflows) {
+      connection.view = 'settings';
+      rememberLocation(true);
+      closeNavigation();
+      return;
+    }
     connection.view = location.view === 'settings' || location.view === 'models' ? location.view : 'work';
     connection.visibleDraftId = connection.drafts.some((draft) => draft.id === location.draft) ? location.draft : '';
     void selectWorkflow(connection, location.workflow || '', undefined, false, false);
@@ -140,24 +148,17 @@
   }
 
   function disconnect(connection: Connection) {
-    connection.refreshGeneration++;
     connection.stream.abort();
     connection.client.disconnect();
+    connection.storage = null;
     disposeWork(connection);
-    connection.workflows = [];
-    connection.discoveryKey = undefined;
-    connection.selected = null;
-    connection.search = '';
-    connection.appliedSearch = '';
-    connection.nextCursor = null;
-    connection.pageCursor = undefined;
     connection.cursor = undefined;
-    connection.taskCursor = undefined;
     connections = connections.filter((item) => item.profile.id !== connection.profile.id);
     if (activeId === connection.profile.id) activeId = '';
   }
 
   function disposeWork(connection: Connection) {
+    connection.refreshGeneration++;
     connection.selectionGeneration++;
     for (const draft of connection.drafts) draft.disposed = true;
     connection.drafts = [];
@@ -168,6 +169,13 @@
     connection.discoveryKey = undefined;
     connection.selected = null;
     connection.selectedId = '';
+    connection.search = '';
+    connection.appliedSearch = '';
+    connection.nextCursor = null;
+    connection.pageCursor = undefined;
+    connection.taskCursor = undefined;
+    connection.truncated = false;
+    connection.loading = false;
     connection.busy = false;
   }
 
@@ -196,9 +204,15 @@
         return false;
       }
       if (session.actor_id !== connection.session.actor_id) {
-        connection.refreshGeneration++;
-        connection.loading = false;
+        fail(connection, new DaemonError('unauthorized', 'The signed-in actor changed.', 401));
+        return false;
+      }
+      if (!session.host_capacity?.can_increase) connection.storage = null;
+      if (!session.can_inspect_workflows) connection.error = '';
+      if (!session.can_inspect_workflows && connection.session.can_inspect_workflows) {
         disposeWork(connection);
+        connection.view = 'settings';
+        if (connection === active) rememberLocation(true);
       }
       const name = session.daemon_name_generation >= connection.session.daemon_name_generation
         ? session : connection.session;
@@ -209,11 +223,12 @@
   }
 
   async function refreshObserved(connection: Connection) {
-    // Metadata remains observable even when workflow discovery is slow or unavailable.
-    await Promise.all([refreshSession(connection), refresh(connection)]);
+    // An invalidation also reaches managers who can read only daemon metadata.
+    if (await refreshSession(connection)) await refresh(connection);
   }
 
   async function refresh(connection: Connection, nextPage = false) {
+    if (!connection.session.can_inspect_workflows || connection.stream.signal.aborted) return;
     const generation = ++connection.refreshGeneration;
     if (connection.selectedId) {
       // Repeating a hidden content search on every event can delay the visible
@@ -354,8 +369,8 @@
       profiles = [...profiles.filter((item) => item.id !== profile.id), profile];
       try { saveProfiles(profiles); } catch { globalError = 'This browser could not save the connection cache. The authenticated connection and current daemon name still work for this session.'; }
       const connection: Connection = {
-        profile, client, session, rename: { name: session.daemon_name, dirty: false, pending: null }, workflows: [], nextCursor: null, pageCursor: undefined, truncated: false, search: '', appliedSearch: '', selected: null, taskCursor: undefined,
-        selectedId: '', selectionGeneration: 0, sessionGeneration: 0, recent: [], drafts: [], visibleDraftId: '', view: 'work', loading: true, discoveryKey: undefined,
+        profile, client, session, rename: { name: session.daemon_name, dirty: false, pending: null }, storage: null, workflows: [], nextCursor: null, pageCursor: undefined, truncated: false, search: '', appliedSearch: '', selected: null, taskCursor: undefined,
+        selectedId: '', selectionGeneration: 0, sessionGeneration: 0, recent: [], drafts: [], visibleDraftId: '', view: session.can_inspect_workflows ? 'work' : 'settings', loading: session.can_inspect_workflows, discoveryKey: undefined,
         error: '', observation: 'Connecting live updates', stream: new AbortController(), cursor: undefined, refreshGeneration: 0, busy: false,
       };
       connections = [...connections, connection];
@@ -366,7 +381,7 @@
       // Read and update through the reactive connection proxy after insertion.
       const installed = connections.find((item) => item.profile.id === profile.id)!;
       const restored = window.history.state?.milkdrift as Location | undefined;
-      if (restored?.connection === profile.id && restored.daemon === session.daemon_id) {
+      if (session.can_inspect_workflows && restored?.connection === profile.id && restored.daemon === session.daemon_id) {
         installed.view = restored.view;
         void selectWorkflow(installed, restored.workflow, undefined, false);
       }
@@ -422,6 +437,7 @@
   }
 
   async function selectWorkflow(connection: Connection, id: string, cursor?: string, history = true, resumeDraft = true) {
+    if (!connection.session.can_inspect_workflows) return;
     if (connection === active && connection.selectedId !== id && !mayLeaveWork()) return;
     closeConnectionForm();
     if (connection.selectedId !== id) {
@@ -551,18 +567,22 @@
     <details class="saved-connections" bind:open={savedConnectionsOpen}><summary>Saved connections</summary><ul class="connection-list">{#each profiles as profile (profile.id)}{@const connected = connections.some((item) => item.profile.id === profile.id)}<li><button class:active={activeId === profile.id} onclick={() => choose(profile)} aria-pressed={activeId === profile.id}><span class="status-dot" class:connected aria-hidden="true"></span><span>{profile.cachedName}<small>{profile.endpoint}</small><small>{connected ? 'Connected' : 'Cached name · Authenticate to reconnect'}</small></span></button><button class="quiet forget-connection" onclick={() => forget(profile)} aria-label={`Forget ${profile.cachedName} connection`}>Forget</button></li>{/each}</ul></details>
     {#if !profiles.length}<p class="sidebar-footer">Add your first daemon to start a task.</p>{/if}
     {#if active}
-      {#if active.session.can_create}
-        <button class="primary new-workflow" aria-label="New workflow" onclick={() => openNewWorkflow(active!)}>+ New workflow</button>
+      {#if active.session.can_inspect_workflows}
+        {#if active.session.can_create}
+          <button class="primary new-workflow" aria-label="New workflow" onclick={() => openNewWorkflow(active!)}>+ New workflow</button>
+        {/if}
+        <nav class="recent-workflows" aria-label="Recent workflows">
+          <p class="eyebrow">Current & recent</p>
+          {#if active.selected && !active.recent.some((item) => item.id === active!.selectedId)}<button class="active" aria-current="page" aria-label={active.selected.title} onclick={() => selectWorkflow(active!, active!.selectedId)}>{active.selected.title}<small>Current workflow</small></button>{/if}
+          {#each active.recent as workflow (workflow.id)}<button aria-label={workflow.title} class:active={active.selectedId === workflow.id && active.view === 'work'} aria-current={active.selectedId === workflow.id && active.view === 'work' ? 'page' : undefined} onclick={() => selectWorkflow(active!, workflow.id)}>{workflow.title}<small>{workflow.task_count} {workflow.task_count === 1 ? 'task' : 'tasks'} · {workflow.state}</small></button>{/each}
+          {#if active.loading && !active.recent.length}<p class="field-hint">Loading workflows…</p>{/if}
+        </nav>
       {/if}
-      <nav class="recent-workflows" aria-label="Recent workflows">
-        <p class="eyebrow">Current & recent</p>
-        {#if active.selected && !active.recent.some((item) => item.id === active!.selectedId)}<button class="active" aria-current="page" aria-label={active.selected.title} onclick={() => selectWorkflow(active!, active!.selectedId)}>{active.selected.title}<small>Current workflow</small></button>{/if}
-        {#each active.recent as workflow (workflow.id)}<button aria-label={workflow.title} class:active={active.selectedId === workflow.id && active.view === 'work'} aria-current={active.selectedId === workflow.id && active.view === 'work' ? 'page' : undefined} onclick={() => selectWorkflow(active!, workflow.id)}>{workflow.title}<small>{workflow.task_count} {workflow.task_count === 1 ? 'task' : 'tasks'} · {workflow.state}</small></button>{/each}
-        {#if active.loading && !active.recent.length}<p class="field-hint">Loading workflows…</p>{/if}
-      </nav>
       <nav class="workspace-navigation" aria-label="Workspace">
-        <button class:active={active.view === 'work' && !active.selectedId} onclick={showWorkflows}><span aria-hidden="true">▦</span> All workflows</button>
-        <button class:active={active.view === 'models'} onclick={showModels}><span aria-hidden="true">✦</span> Models & agents</button>
+        {#if active.session.can_inspect_workflows}
+          <button class:active={active.view === 'work' && !active.selectedId} onclick={showWorkflows}><span aria-hidden="true">▦</span> All workflows</button>
+          <button class:active={active.view === 'models'} onclick={showModels}><span aria-hidden="true">✦</span> Models & agents</button>
+        {/if}
         <button class:active={active.view === 'settings'} onclick={showSettings}><span aria-hidden="true">⚙</span> Daemon settings</button>
       </nav>
       {#if active.drafts.some(hasDraft)}<details class="workspace-drafts"><summary>Drafts ({active.drafts.filter(hasDraft).length}/{maxDrafts})</summary><p class="field-hint">Drafts stay in this authenticated browser session.</p>{#each active.drafts.filter(hasDraft) as draft (draft.id)}<button onclick={() => resumeDraft(active!, draft)}>{draft.title || draft.tasks[0]?.definition.title || (draft.renewal ? 'Renew allowance' : 'Unsaved changes')}<small>{draft.target.kind === 'new' ? 'New workflow' : draft.target.title}{draft.pending ? ' · Reply unconfirmed' : draft.busy ? ' · Sending' : ''}</small></button>{/each}</details>{/if}
@@ -578,7 +598,7 @@
       {#if active.error}<p class="notice error" role="alert">{active.error}</p>{/if}
       {#key active.profile.id}
         {#if active.view === 'settings'}
-          <DaemonSettings client={active.client} session={active.session} bind:draft={active.rename} onrenamed={renamed.bind(null, active)} onrefresh={refreshSession.bind(null, active)} onerror={fail.bind(null, active)} onback={() => { active!.view = 'work'; rememberLocation(); }} />
+          <DaemonSettings client={active.client} session={active.session} bind:draft={active.rename} bind:storage={active.storage} onrenamed={renamed.bind(null, active)} onrefresh={refreshSession.bind(null, active)} onerror={fail.bind(null, active)} onback={() => { active!.view = 'work'; rememberLocation(); }} />
         {:else if active.view === 'models'}
           <ModelsAgents client={active.client} session={active.session} onrefresh={refreshSession.bind(null, active)} onerror={fail.bind(null, active)} onback={() => { active!.view = 'work'; rememberLocation(); }} />
         {:else}

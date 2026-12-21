@@ -12,7 +12,7 @@ use std::{collections::BTreeMap, sync::Arc};
 fn physical_37_rebuilds_explicit_zero_and_checks_the_old_load_and_failure_count() -> TestResult {
     let root = tempfile::tempdir()?;
     let authority = Arc::new(RevocableAuthority(AtomicBool::new(false)));
-    let ((runtime, _, control, store), _) = fixture(
+    let ((runtime, _, control, store), faults) = fixture(
         root.path(),
         authority.clone(),
         Arc::new(ManualClock::new(1_000)),
@@ -76,6 +76,12 @@ fn physical_37_rebuilds_explicit_zero_and_checks_the_old_load_and_failure_count(
         result.closed_lineages,
         BTreeMap::from([(original.clone(), 1), (stopped, 0)])
     );
+    let projected = WorkflowRecord::upgrade_work_index(faults.as_ref(), current.clone(), 38)?;
+    assert_eq!(projected.closed_lineages, result.closed_lineages);
+    assert_eq!(projected.previous, current.work_index);
+    assert_eq!(projected.reserved_bytes, current.reserved_bytes);
+    faults.hide_lineage(&original)?;
+    assert!(WorkflowRecord::upgrade_work_index(faults.as_ref(), current.clone(), 38).is_err());
     let mut excess = load;
     excess.rows = 1;
     assert!(WorkflowRecord::upgrade_work_index(store.as_ref(), source(1, excess)?, 37).is_err());

@@ -22,6 +22,8 @@ mod dispatch;
 mod facts;
 #[path = "task_workflows/lineages.rs"]
 mod lineages;
+#[path = "task_workflows/management.rs"]
+mod management;
 #[path = "task_workflows/proofs.rs"]
 mod proofs;
 use proofs::{producer, settle};
@@ -390,8 +392,8 @@ fn receipt_exhaustion_still_allows_reserved_stop_and_settlement()
     let store = RedbStore::open_with_config(config(root.path()).with_workflow_limits(
         WorkflowStorageLimits {
             history_bytes: 8192,
-            receipt_bytes: 16384,
-            receipt_entries: 2,
+            receipt_bytes: 24576,
+            receipt_entries: 3,
         },
     ))?;
     store.commit_workflow(commit("workflow-a", 1, Some("request-a"))?)?;
@@ -442,7 +444,7 @@ fn old_schema_refusal_preserves_database_bytes_and_modification_time()
         Err(PersistenceError::UnsupportedVersion {
             document: "storage",
             found: 17,
-            supported: 38
+            supported: 39
         })
     ));
     assert_eq!(std::fs::read(&path)?, before);
@@ -827,7 +829,7 @@ fn mandatory_stop_reservation_has_one_durable_actor_owner() -> Result<(), Box<dy
         .ok_or("receipt missing")?
         .reserved_action = None;
     store.commit_workflow(duplicate)?;
-    assert_eq!(store.workflow_storage_usage()?.reserved_receipts, 1);
+    assert_eq!(store.workflow_storage_usage()?.reserved_receipts, 2);
     assert!(
         store
             .workflow_receipt("bob", "stop:workflow-stops:first")?

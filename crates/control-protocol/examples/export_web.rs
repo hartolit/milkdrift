@@ -1,15 +1,16 @@
 //! Regenerate the standalone client's transport types from their Rust owner.
 use milkdrift_control_protocol::tasks::{
     ChangeWorkflowRequest, CreateWorkflowRequest, FrozenInputDto, FrozenTaskDto, HostCapacityDto,
-    InputBinding, InputValue, ModelAdmissionDto, NewTaskDto, PathAccess, StorageCapacityDto,
-    TaskActionPolicyDto, TaskBindingRedirectDto, TaskCapability, TaskCapabilityAuthoringDto,
-    TaskChangeDto, TaskDefinitionDto, TaskInputSlotDto, TaskOutputDeclarationDto,
-    TaskOutputPortDto, TaskProjectRootDto, TaskPublishedOutputDto, TaskReadDto, TaskResultDto,
-    TaskSessionDto, TaskStateDto, TaskSummaryDto, TaskSuppliedInputDto, TaskToolDto,
-    TaskUploadReceipt, TaskUploadRequest, WorkflowAccountDto, WorkflowCapacityDto,
-    WorkflowGrantDto, WorkflowLimitsDto, WorkflowLoadDto, WorkflowPageDto, WorkflowPauseDto,
-    WorkflowReadDto, WorkflowReceipt, WorkflowReceiptQuery, WorkflowRenewalDto,
-    WorkflowRenewalReceiptDto, WorkflowSummaryDto, WorkflowWaitsDto,
+    IncreaseStorageRequest, InputBinding, InputValue, ModelAdmissionDto, NewTaskDto, PathAccess,
+    StorageAmountsDto, StorageCapacityDto, StorageIncreaseReceipt, TaskActionPolicyDto,
+    TaskBindingRedirectDto, TaskCapability, TaskCapabilityAuthoringDto, TaskChangeDto,
+    TaskDefinitionDto, TaskInputSlotDto, TaskOutputDeclarationDto, TaskOutputPortDto,
+    TaskProjectRootDto, TaskPublishedOutputDto, TaskReadDto, TaskResultDto, TaskSessionDto,
+    TaskStateDto, TaskSummaryDto, TaskSuppliedInputDto, TaskToolDto, TaskUploadReceipt,
+    TaskUploadRequest, WorkflowAccountDto, WorkflowCapacityDto, WorkflowGrantDto,
+    WorkflowLimitsDto, WorkflowLoadDto, WorkflowPageDto, WorkflowPauseDto, WorkflowReadDto,
+    WorkflowReceipt, WorkflowReceiptQuery, WorkflowRenewalDto, WorkflowRenewalReceiptDto,
+    WorkflowSummaryDto, WorkflowWaitsDto,
 };
 use milkdrift_control_protocol::{DaemonMetadataDto, RenameDaemonReceipt, RenameDaemonRequest};
 use ts_rs::TS;
@@ -56,6 +57,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         WorkflowWaitsDto::decl(&config),
         WorkflowCapacityDto::decl(&config),
         StorageCapacityDto::decl(&config),
+        StorageAmountsDto::decl(&config),
+        IncreaseStorageRequest::decl(&config),
+        StorageIncreaseReceipt::decl(&config),
         HostCapacityDto::decl(&config),
         WorkflowReadDto::decl(&config),
         WorkflowPageDto::decl(&config),

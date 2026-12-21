@@ -28,19 +28,23 @@ pub(super) fn expected_daemon(
     headers: &HeaderMap,
     request_id: &str,
 ) -> Result<Option<String>, ApiError> {
-    headers
-        .get("x-milkdrift-daemon")
-        .map(|value| value.to_str().map(str::to_owned))
-        .transpose()
-        .map_err(|_| {
-            ApiError::new(
-                StatusCode::BAD_REQUEST,
-                ErrorCode::InvalidInput,
-                "invalid daemon identity header",
-                false,
-                Some(request_id.to_owned()),
-            )
-        })
+    let pins = headers.get_all("x-milkdrift-daemon");
+    let mut values = pins.iter();
+    let Some(value) = values.next() else {
+        return Ok(None);
+    };
+    if let Ok(identity) = value.to_str()
+        && values.next().is_none()
+    {
+        return Ok(Some(identity.to_owned()));
+    }
+    Err(ApiError::new(
+        StatusCode::BAD_REQUEST,
+        ErrorCode::InvalidInput,
+        "Supply a single valid x-milkdrift-daemon header.",
+        false,
+        Some(request_id.to_owned()),
+    ))
 }
 
 async fn execute(

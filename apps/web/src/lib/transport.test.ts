@@ -29,6 +29,8 @@ describe('authenticated observation transport', () => {
     client.bindIdentity('learned-daemon');
     await client.request('/v1/workflows');
     await client.request('/v1/daemon/rename', { request_id: 'exact-request', expected_generation: 1, name: 'Studio' });
+    await client.request('/v1/daemon/workflow-capacity', { request_id: 'storage-request' });
+    await client.request('/v1/daemon/workflow-capacity/requests/storage-request');
     expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).has('x-milkdrift-daemon')).toBe(false);
     for (const [, init] of fetchMock.mock.calls.slice(1)) {
       expect(new Headers(init?.headers).get('x-milkdrift-daemon')).toBe('learned-daemon');
@@ -65,20 +67,24 @@ describe('authenticated observation transport', () => {
   });
 
   it.each([
-    ['rows', 'active task or wait slots'],
-    ['edges', 'dependency limit'],
-    ['checks', 'active check limit'],
-    ['reservations', 'execution reservation limit'],
-    ['bytes', 'active byte limit'],
+    ['active.rows', 'active task or wait slots'],
+    ['active.edges', 'dependency limit'],
+    ['active.checks', 'active check limit'],
+    ['active.reservations', 'execution reservation limit'],
+    ['active.bytes', 'active byte limit'],
+    ['storage.history_bytes', 'history bytes'],
+    ['storage.receipt_bytes', 'receipt bytes'],
+    ['storage.receipt_entries', 'receipt slots'],
+    ['storage.successor', 'one more receipt slot and 8,192 bytes'],
   ])('explains a named %s refusal without reclassifying an unrelated failure', async (dimension, explanation) => {
-    const body = { code: 'overload', message: 'Original error', request_id: 'r1', details: { limit: 'workflow.active.' + dimension } };
+    const body = { code: 'overload', message: 'Original error', request_id: 'r1', details: { limit: 'workflow.' + dimension } };
     vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(Response.json(body, { status: 429 }))
       .mockResolvedValueOnce(Response.json({ ...body, code: 'uncertain' }, { status: 409 }))
       .mockResolvedValueOnce(Response.json({ ...body, details: {} }, { status: 429 }));
     const client = new DaemonClient('http://127.0.0.1:10001', 'private-value');
     await expect(client.request('/v1/workflows', {})).rejects.toMatchObject({
-      message: expect.stringContaining(explanation), requestId: 'r1', code: 'overload', status: 429,
+      message: expect.stringContaining(explanation), requestId: 'r1', code: 'overload', status: 429, limit: body.details.limit,
     });
     await expect(client.request('/v1/workflows', {})).rejects.toMatchObject({ message: 'Original error', code: 'uncertain' });
     await expect(client.request('/v1/workflows', {})).rejects.toMatchObject({ message: 'Original error', code: 'overload' });

@@ -50,6 +50,11 @@ For usage across workflows, request a fresh session. An omitted
 `host_capacity` leaves those totals unknown. A client with workflow
 access alone cannot infer them.
 
+`increase_workflow_storage` submits one pinned request. Keep the request
+until confirmed. After a lost response use `workflow_storage_receipt` with
+the original daemon and request ID, or replay the unchanged increase.
+Only the same actor with current management access can recover it.
+
 ## Independent host operations
 
 `execution_discovery` and `prepare_invocation` expose configured independent capabilities in either
