@@ -355,6 +355,16 @@ impl WorkflowStore for RedbStore {
         Ok(WorkflowPage { items, next })
     }
 
+    fn preview_workflow_retention(
+        &self,
+        period_seconds: Option<u32>,
+        project: fn(
+            WorkflowExpiryCandidate,
+        ) -> Result<Option<WorkflowExpiryProjection>, PersistenceError>,
+    ) -> Result<milkdrift_persistence::WorkflowRetentionPreview, PersistenceError> {
+        collection::preview::sample(self, period_seconds, project)
+    }
+
     fn next_workflow_expiry(&self) -> Result<Option<TimestampMillis>, PersistenceError> {
         let read = self.database().begin_read().map_err(error::redb)?;
         collection::next(&read)

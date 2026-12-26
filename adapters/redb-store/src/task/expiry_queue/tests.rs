@@ -92,6 +92,37 @@ fn park(store: &RedbStore, selected: &Selection) -> TestResult {
 }
 
 #[test]
+fn unstoreable_evidence_parks_one_task_and_leaves_the_next_workflow_due() -> TestResult {
+    use milkdrift_persistence::{MAX_EXPIRED_TASK_BYTES, WorkflowExpiryProjection};
+
+    let root = tempfile::tempdir()?;
+    let store = RedbStore::open(root.path())?;
+    let full = seed(&store, "full", &[("oversize", 1)])?;
+    let other = seed(&store, "other", &[("ordinary", 2)])?;
+    let project = |candidate: milkdrift_persistence::WorkflowExpiryCandidate| {
+        let payload = if candidate.task.as_str() == "oversize" {
+            "x".repeat(MAX_EXPIRED_TASK_BYTES)
+        } else {
+            String::new()
+        };
+        Ok(Some(WorkflowExpiryProjection {
+            snapshot: candidate.snapshot,
+            compact: json!({"generation":2, "payload":payload}),
+        }))
+    };
+    let sample = store.preview_workflow_retention(Some(1), project)?;
+    assert_eq!((sample.eligible_tasks, sample.protected_tasks), (1, 1));
+    assert_eq!(next(&store)?.workflow, full.workflow);
+    assert!(store.collect_due_workflow_task(&[], project)?);
+    drop(store);
+    let store = RedbStore::open(root.path())?;
+    assert_eq!(next(&store)?.workflow, other.workflow);
+    assert_eq!(store.workflow(&full.workflow)?.as_ref(), Some(&full));
+    inspect(&store, &[&full, &other])?;
+    Ok(())
+}
+
+#[test]
 fn rotation_survives_reopen_in_front_of_a_continually_rearmed_neighbor() -> TestResult {
     let root = tempfile::tempdir()?;
     let store = RedbStore::open(root.path())?;

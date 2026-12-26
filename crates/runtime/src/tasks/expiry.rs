@@ -69,6 +69,19 @@ fn project(
 }
 
 impl TaskRuntime {
+    /// Inspect a proposed retention period without changing the policy.
+    /// The caller must have installation-wide retention management authority.
+    ///
+    /// # Errors
+    /// Refuses an invalid period, clock rollback or inconsistent evidence.
+    pub fn preview_workflow_retention(
+        &self,
+        period_seconds: Option<u32>,
+    ) -> Result<milkdrift_persistence::WorkflowRetentionPreview, PersistenceError> {
+        self.store
+            .preview_workflow_retention(period_seconds, project)
+    }
+
     /// Visit at most one due settlement. Return true after removing detail
     /// or parking protected work. A partially read scheduler page keeps
     /// its generation until the scheduler can finish that selection.
@@ -216,7 +229,8 @@ impl WorkflowRecord {
         compact.check(&record)?;
         let compact = serde_json::to_value(compact)?;
         if serde_json::to_vec(&compact)?.len() > MAX_EXPIRED_TASK_BYTES {
-            return Err(invalid());
+            // Preserve the full proof when it cannot fit a compact row.
+            return Ok(None);
         }
         index.expire(&record, &mut snapshot)?;
         snapshot.generation = record.generation;

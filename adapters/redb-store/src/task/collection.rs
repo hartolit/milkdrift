@@ -1,6 +1,9 @@
 //! Retention is disabled on adoption until an operator reviews the old
 //! evidence. Hold the writer across selection and publication so a reader
 //! cannot add a reference in the gap between the last check and removal.
+pub(crate) mod approvals;
+pub(super) mod preview;
+
 use super::{RedbStore, current_snapshot, expiry_queue, retention};
 use crate::{
     error, json,
@@ -17,13 +20,14 @@ use serde_json::Value;
 
 const POLICY: &str = "policy";
 const FAMILY: &str = "workflow retention policy";
-const INITIAL_PERIOD_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+const INITIAL_SECONDS: u32 = 30 * 24 * 60 * 60;
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Period {
     AwaitingReview,
     InitialThirtyDays,
+    Seconds(u32),
 }
 
 // Neither append-only table has a row for a task with no pins. Protect
@@ -34,10 +38,27 @@ struct Policy {
     period: Period,
     admissions: u64,
     outputs: u64,
+    #[serde(default, skip_serializing_if = "approvals::Ledger::initial")]
+    ledger: approvals::Ledger,
+}
+
+impl Policy {
+    fn seconds(&self) -> Option<u32> {
+        match self.period {
+            Period::AwaitingReview => None,
+            Period::InitialThirtyDays => Some(INITIAL_SECONDS),
+            Period::Seconds(seconds) => Some(seconds),
+        }
+    }
+
+    fn set_seconds(&mut self, period: Option<u32>) {
+        self.period = period.map_or(Period::AwaitingReview, Period::Seconds);
+    }
 }
 
 pub(crate) fn initialize(write: &WriteTransaction, fresh: bool) -> Result<(), PersistenceError> {
     let policy = Policy {
+        ledger: approvals::Ledger::default(),
         period: if fresh {
             Period::InitialThirtyDays
         } else {
@@ -73,10 +94,26 @@ fn policy(
         .get(POLICY)
         .map_err(error::redb)?
         .ok_or_else(|| error::corruption("retention policy missing"))?;
-    if table.len().map_err(error::redb)? != 1 {
+    let saved: Policy = json::decode(row.value(), FAMILY)?;
+    if matches!(saved.period, Period::Seconds(_)) && saved.ledger.initial() {
         return Err(error::corruption("invalid retention policy"));
     }
-    json::decode(row.value(), FAMILY)
+    saved.ledger.check(table, saved.seconds())?;
+    Ok(saved)
+}
+
+pub(super) fn charge(
+    table: &impl ReadableTable<&'static str, &'static [u8]>,
+) -> Result<(u64, u64), PersistenceError> {
+    Ok(policy(table)?.ledger.charge())
+}
+
+fn require_room(
+    write: &WriteTransaction,
+    configured: milkdrift_persistence::WorkflowStorageLimits,
+) -> Result<(), PersistenceError> {
+    let account = super::management::for_write(write, configured)?;
+    super::management::require_successor(write, account)
 }
 
 pub(super) enum Pins {
@@ -111,7 +148,7 @@ pub(super) fn record_growth(
     Ok(())
 }
 
-pub(crate) fn period_ms(read: &ReadTransaction) -> Result<Option<u64>, PersistenceError> {
+fn checked_policy(read: &ReadTransaction) -> Result<Policy, PersistenceError> {
     let saved = policy(&read.open_table(TASK_RETENTION).map_err(error::redb)?)?;
     if saved.admissions
         != read
@@ -130,14 +167,31 @@ pub(crate) fn period_ms(read: &ReadTransaction) -> Result<Option<u64>, Persisten
             "task retention links differ from their saved counts",
         ));
     }
-    Ok(match saved.period {
-        Period::AwaitingReview => None,
-        Period::InitialThirtyDays => Some(INITIAL_PERIOD_MS),
-    })
+    Ok(saved)
+}
+
+pub(crate) fn period_ms(read: &ReadTransaction) -> Result<Option<u64>, PersistenceError> {
+    Ok(checked_policy(read)?.seconds().map(|s| u64::from(s) * 1000))
+}
+
+pub(super) fn check_adopted(read: &ReadTransaction) -> Result<(), PersistenceError> {
+    let saved = checked_policy(read)?;
+    if saved.seconds().is_some() || !saved.ledger.initial() {
+        return Err(error::corruption("conversion cannot approve task expiry"));
+    }
+    Ok(())
 }
 
 pub(crate) fn validate(read: &ReadTransaction) -> Result<(), PersistenceError> {
-    period_ms(read).map(|_| ())
+    let saved = checked_policy(read)?;
+    let metadata = crate::daemon::current_metadata(
+        &read
+            .open_table(crate::schema::DAEMON_METADATA)
+            .map_err(error::redb)?,
+    )?;
+    saved
+        .ledger
+        .require_target(metadata.as_ref().map(|m| &m.installation))
 }
 
 // Physical 40 allowed guarded individual replacements only. Its initial
@@ -165,6 +219,11 @@ pub(crate) fn adopt(
         ));
     }
     let mut saved = policy(&table)?;
+    if !saved.ledger.initial() {
+        return Err(error::corruption(
+            "unexpected retention approval before physical 41",
+        ));
+    }
     saved.period = Period::AwaitingReview;
     table
         .insert(POLICY, json::encode(&saved, FAMILY)?.as_slice())
@@ -273,11 +332,16 @@ pub(super) fn collect(
         });
     };
     let candidate = retention::candidate(&read, &prior, task, cutoff, observed)?;
-    drop(read);
-    let result = candidate.map(project).transpose()?.flatten();
+    let mut result = candidate.map(project).transpose()?.flatten();
     if let Some(selected) = &selection {
+        if let Some(change) = &result
+            && !retention::fits(&read, &prior, task, &change.compact)?
+        {
+            result = None;
+        }
         expiry_queue::advance(&write, selected, result.is_none())?;
     }
+    drop(read);
     let Some(WorkflowExpiryProjection { snapshot, compact }) = result else {
         if selection.is_none() {
             return Ok(false);

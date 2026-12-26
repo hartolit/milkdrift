@@ -248,6 +248,42 @@ pub(super) fn append(
     )
 }
 
+fn entry_bytes(
+    workflow: &WorkflowId,
+    task: &TaskId,
+    compact: &Value,
+    encoded: &[u8],
+) -> Result<u64, PersistenceError> {
+    let base = base(workflow);
+    let generation = field(compact, "generation")?;
+    let address = record(workflow, generation);
+    let link = format!("{generation:020}{}", blake3::hash(encoded));
+    let mut charge = add(address.len() as u64, encoded.len() as u64)?;
+    charge = add(charge, links::charge(&format!("{base}t{task}"), &link)?)?;
+    if let Some(keys) = start_keys(&base, compact)? {
+        for key in keys {
+            charge = add(charge, links::charge(&key, task.as_str())?)?;
+        }
+    }
+    Ok(charge)
+}
+
+// Compact evidence is permanent. A full account cannot free space on a
+// later retry. Park just this task so other due workflows can still run.
+pub(in crate::task) fn fits(
+    read: &ReadTransaction,
+    old: &WorkflowSnapshot,
+    task: &TaskId,
+    compact: &Value,
+) -> Result<bool, PersistenceError> {
+    let table = read.open_table(TASK_EXPIRED).map_err(error::redb)?;
+    let prior = balance(&table, &base(&old.workflow), old.activity.expired_tasks)?;
+    let bytes = serde_json::to_vec(compact)?;
+    let added = entry_bytes(&old.workflow, task, compact, &bytes)?;
+    Ok(bytes.len() <= MAX_EXPIRED_TASK_BYTES
+        && add(prior, added)? <= MAX_WORKFLOW_DOCUMENT_BYTES as u64)
+}
+
 fn resolve(
     table: &impl ReadableTable<&'static str, &'static [u8]>,
     workflow: &WorkflowId,
@@ -272,12 +308,10 @@ fn resolve(
     let document: Value = serde_json::from_slice(bytes).map_err(|_| invalid())?;
     validate(task, &document, at)?;
     let base = base(workflow);
-    let mut charge = add(address.len() as u64, bytes.len() as u64)?;
-    charge = add(charge, links::charge(&format!("{base}t{task}"), link)?)?;
+    let charge = entry_bytes(workflow, task, &document, bytes)?;
     if let Some(keys) = start_keys(&base, &document)? {
         for key in keys {
             links::require(table, &base, &key, task.as_str())?;
-            charge = add(charge, links::charge(&key, task.as_str())?)?;
         }
     }
     Ok((document, charge))

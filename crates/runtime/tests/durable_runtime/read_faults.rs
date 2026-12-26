@@ -404,6 +404,17 @@ impl WorkflowReader for ReadFaults {
 }
 
 impl WorkflowStore for ReadFaults {
+    fn preview_workflow_retention(
+        &self,
+        period_seconds: Option<u32>,
+        project: fn(
+            WorkflowExpiryCandidate,
+        ) -> Result<Option<WorkflowExpiryProjection>, PersistenceError>,
+    ) -> Result<milkdrift_persistence::WorkflowRetentionPreview, PersistenceError> {
+        self.store
+            .preview_workflow_retention(period_seconds, project)
+    }
+
     fn next_workflow_expiry(&self) -> Result<Option<TimestampMillis>, PersistenceError> {
         self.store.next_workflow_expiry()
     }

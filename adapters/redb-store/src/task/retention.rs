@@ -17,7 +17,7 @@ use redb::{ReadTransaction, WriteTransaction};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-pub(super) use index::{expired_invocation, get, page, require_available};
+pub(super) use index::{expired_invocation, fits, get, page, require_available};
 
 fn invalid() -> PersistenceError {
     error::corruption("expired task evidence differs from its guarded workflow")

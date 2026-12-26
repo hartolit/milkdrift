@@ -161,6 +161,22 @@ pub(super) fn prior_document(
         .transpose()
 }
 
+// A policy preview needs the current charge even for protected tasks.
+// Check the address before using its counters or selecting a projection.
+pub(super) fn preview_charge(
+    key: &str,
+    bytes: &[u8],
+) -> Result<(WorkflowId, TaskId, u64), PersistenceError> {
+    let saved: Row = json::decode(bytes, "workflow task row")?;
+    if key != format!("{}{}", prefix(&saved.workflow), saved.task)
+        || saved.document.get("id").and_then(serde_json::Value::as_str) != Some(saved.task.as_str())
+    {
+        return Err(error::corruption("retention preview task address mismatch"));
+    }
+    let charge = saved.charge(bytes.len())?;
+    Ok((saved.workflow, saved.task, charge))
+}
+
 pub(super) fn remove(
     write: &redb::WriteTransaction,
     old: &WorkflowSnapshot,

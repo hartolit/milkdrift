@@ -273,9 +273,7 @@ pub(crate) fn check_current(
     format: ConversionSource,
 ) -> Result<(), PersistenceError> {
     let read = db.begin_read().map_err(error::redb)?;
-    if super::collection::period_ms(&read)?.is_some() {
-        return Err(error::corruption("conversion cannot enable task expiry"));
-    }
+    super::collection::check_adopted(&read)?;
     let totals = check_accounts(&read, None)?;
     totals
         .verified_load(

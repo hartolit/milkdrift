@@ -220,6 +220,30 @@ fn no_expired_tasks(count: &u64) -> bool {
     *count == 0
 }
 
+/// One bounded sample of task detail under a proposed policy. A later
+/// change to a task, a pin or the clock can change the eventual result.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WorkflowRetentionPreview {
+    /// Policy generation, independent of workflow updates.
+    pub generation: u64,
+    /// Existing period, absent when collection is disabled.
+    pub current_seconds: Option<u32>,
+    /// Accepted clock observation for this sample.
+    pub observed_at: TimestampMillis,
+    /// Last eligible settlement, absent when disabled or before the epoch.
+    pub cutoff: Option<TimestampMillis>,
+    /// Tasks that currently pass the age and reference checks.
+    pub eligible_tasks: u32,
+    /// Their retained detail charge before replacing it with compact evidence.
+    pub eligible_bytes: u64,
+    /// Recent, unfinished and otherwise protected tasks.
+    pub protected_tasks: u32,
+    /// Current charge for those tasks and their facts.
+    pub protected_bytes: u64,
+    /// Further task rows exist outside the sample.
+    pub more: bool,
+}
+
 /// A single retained task selected for a guarded expiry check.
 /// Selection does not grant permission to remove content.
 #[derive(Clone, Debug)]
@@ -626,6 +650,19 @@ pub enum WorkflowDeadline {
 /// Atomic task state/receipt port. Its implementation preserves exact requests, reserves
 /// settlement capacity, and refuses conflicting reuse before considering the supplied state.
 pub trait WorkflowStore: WorkflowReader {
+    /// Sample retained detail under a proposed period using the same age,
+    /// pin and runtime checks as collection. No detail is removed.
+    ///
+    /// # Errors
+    /// Refuses invalid periods, clock rollback and inconsistent evidence.
+    fn preview_workflow_retention(
+        &self,
+        period_seconds: Option<u32>,
+        project: fn(
+            WorkflowExpiryCandidate,
+        ) -> Result<Option<WorkflowExpiryProjection>, PersistenceError>,
+    ) -> Result<WorkflowRetentionPreview, PersistenceError>;
+
     /// Earliest time to revisit a settled task under the current policy.
     /// Disabled collection and an empty queue have no deadline.
     ///

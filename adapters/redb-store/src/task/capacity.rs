@@ -255,7 +255,11 @@ impl crate::RedbStore {
     ) -> Result<milkdrift_persistence::WorkflowStorageCapacity, PersistenceError> {
         let read = self.database().begin_read().map_err(error::redb)?;
         let a = super::read_accounting(&read)?;
-        let account = management::read(&read, self.workflow_limits)?;
+        let account = management::read(&read, self.workflow_limits)?.with_retention(
+            &read
+                .open_table(crate::schema::TASK_RETENTION)
+                .map_err(error::redb)?,
+        )?;
         let receipts = a.receipt_charges(a.reserved_receipts, account)?;
         let artifacts = read
             .open_table(crate::schema::ARTIFACT_ACCOUNTING)

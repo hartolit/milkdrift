@@ -360,6 +360,12 @@ pub(crate) fn index_integrity_cursor_exists(
             .get(string_key()?)
             .map_err(error::redb)
             .map(|row| row.is_some()),
+        super::integrity::phase::TASK_RETENTION => read
+            .open_table(crate::schema::TASK_RETENTION)
+            .map_err(error::redb)?
+            .get(string_key()?)
+            .map_err(error::redb)
+            .map(|row| row.is_some()),
         super::integrity::phase::TASK_EXPIRY_QUEUE => read
             .open_table(crate::schema::TASK_EXPIRY_QUEUE)
             .map_err(error::redb)?

@@ -39,6 +39,7 @@ pub(super) mod phase {
     pub(super) const ARTIFACT_DELETE_GUARDS: u8 = 34;
     pub(super) const ARTIFACT_DIGEST_RESERVATIONS: u8 = 35;
     pub(in crate::admin) const TASK_EXPIRY_QUEUE: u8 = 36;
+    pub(in crate::admin) const TASK_RETENTION: u8 = 37;
     pub(super) const MANAGED_INSTALLATIONS: u8 = 47;
     pub(super) const MANAGED_USES: u8 = 48;
     pub(super) const MANAGED_RECEIPTS: u8 = 49;
@@ -260,6 +261,14 @@ pub(crate) fn scan_index_integrity(
             .map_err(crate::error::redb)?,
         "task_expiry_queue",
         |key, _| crate::task::expiry_queue::check_owner(read, key),
+    )?;
+    context.string_bytes(
+        phase::TASK_RETENTION,
+        &read
+            .open_table(crate::schema::TASK_RETENTION)
+            .map_err(crate::error::redb)?,
+        "task_retention",
+        |key, _| crate::task::collection::approvals::check_position(read, key),
     )?;
     context.u64_bytes(
         41,

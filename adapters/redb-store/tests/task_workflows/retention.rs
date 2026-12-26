@@ -5,7 +5,7 @@ use milkdrift_blueprint::{TaskId, WorkflowId};
 use milkdrift_persistence::{
     ArtifactStore, PersistenceError, StorageFailureClass, TimestampMillis, WorkflowCommit,
     WorkflowCommitOutcome, WorkflowDeadline, WorkflowDependency, WorkflowExpiryCandidate,
-    WorkflowExpiryProjection, WorkflowReader, WorkflowSettlement, WorkflowStore,
+    WorkflowExpiryProjection, WorkflowReader, WorkflowSettlement, WorkflowSnapshot, WorkflowStore,
 };
 use milkdrift_redb_store::{RedbStore, RedbStoreConfig, StoreClock};
 use redb::{Database, ReadableTableMetadata, TableDefinition};
@@ -217,6 +217,143 @@ fn leaf_collection_preserves_replay_failure_charges_and_identity_across_restart(
     Ok(())
 }
 
+fn append_second_task(
+    mut snapshot: WorkflowSnapshot,
+    name: &str,
+    dependencies: &[&str],
+) -> TestResult<WorkflowCommit> {
+    snapshot.generation += 1;
+    snapshot.activity.task_count += 1;
+    snapshot.document = json!({"generation":snapshot.generation,"admitted_tasks":2});
+    snapshot.work_index = Some(json!([{"settled":{
+        "count":snapshot.activity.task_count,"expired":snapshot.activity.expired_tasks,"closed_roots":2
+    }}]));
+    let mut edit = commit(
+        snapshot.workflow.as_str(),
+        snapshot.generation,
+        Some("append"),
+    )?;
+    edit.snapshot = snapshot;
+    edit.lineage_changes.insert(TaskId::new(name)?, Some(0));
+    edit.task_rows
+        .insert(TaskId::new(name)?, stopped(name, dependencies));
+    Ok(edit)
+}
+
+#[cfg(feature = "test-admin")]
+#[test]
+fn rolling_collection_gives_a_racing_reader_complete_detail_then_a_generation_conflict()
+-> TestResult {
+    use milkdrift_redb_store::{FaultInjector, FaultPoint, injected_failure};
+    use std::{sync::mpsc, time::Duration};
+
+    const TIMEOUT: Duration = Duration::from_secs(10);
+    struct PauseBeforeCommit(mpsc::SyncSender<mpsc::SyncSender<()>>);
+
+    impl FaultInjector for PauseBeforeCommit {
+        fn check(&self, point: FaultPoint) -> Result<(), PersistenceError> {
+            if point == FaultPoint::BeforeCommandCommit {
+                let (resume, wait) = mpsc::sync_channel(1);
+                self.0
+                    .try_send(resume)
+                    .map_err(|_| injected_failure(point))?;
+                wait.recv_timeout(TIMEOUT)
+                    .map_err(|_| injected_failure(point))?;
+            }
+            Ok(())
+        }
+    }
+
+    let root = tempfile::tempdir()?;
+    let store = RedbStore::open_with_config(aged(root.path()))?;
+    let request = create([stopped("old", &[])])?;
+    let id = &request.snapshot.workflow;
+    let task = TaskId::new("old")?;
+    let WorkflowCommitOutcome::Applied(Some(original)) = store.commit_workflow(request.clone())?
+    else {
+        return Err("missing original receipt".into());
+    };
+    drop(store);
+
+    let (notify, staged) = mpsc::sync_channel(1);
+    let store = RedbStore::open_with_config(
+        aged(root.path()).with_fault_injector(Arc::new(PauseBeforeCommit(notify))),
+    )?;
+    let (detail, stale) = std::thread::scope(|scope| -> TestResult<_> {
+        let collector = scope.spawn(|| store.collect_due_workflow_task(&[], project));
+        let resume = staged.recv_timeout(TIMEOUT)?;
+        // The writer has staged the deletion of both the task and its definition history.
+        let snapshot = store.workflow(id)?.ok_or("workflow")?;
+        assert_eq!(snapshot.generation, 1);
+        let detail = store
+            .workflow_task(id, 1, &task)?
+            .ok_or("missing old detail")?;
+        assert_eq!(Some(&detail), request.task_rows.get(&task));
+        assert!(store.workflow_expired_task(id, 1, &task)?.is_none());
+        let stale = append_second_task(snapshot, "consumer", &[task.as_str()])?;
+        resume.send(())?;
+        assert!(collector.join().map_err(|_| "collector panicked")??);
+        Ok((detail, stale))
+    })?;
+
+    let usage = store.workflow_storage_usage()?;
+    for result in [
+        store.workflow_task(id, 1, &task),
+        store.workflow_expired_task(id, 1, &task),
+    ] {
+        assert!(matches!(
+            result,
+            Err(PersistenceError::WorkflowGenerationConflict {
+                expected: Some(1),
+                actual: Some(2),
+                ..
+            })
+        ));
+    }
+    assert!(matches!(
+        store.commit_workflow(stale),
+        Err(PersistenceError::WorkflowGenerationConflict {
+            expected: Some(1),
+            actual: Some(2),
+            ..
+        })
+    ));
+    assert!(store.workflow_receipt("alice", "append")?.is_none());
+    let fresh = store.workflow_header(id)?.ok_or("missing header")?;
+    assert_eq!(fresh.generation, 2);
+    assert_eq!(fresh.activity.expired_tasks, 1);
+    assert!(
+        store
+            .workflow_dependents(
+                id,
+                fresh.generation,
+                WorkflowDependency::Task(&task),
+                None,
+                1
+            )?
+            .is_empty()
+    );
+    assert!(
+        store
+            .workflow_tasks(id, fresh.generation, None, 1)?
+            .items
+            .is_empty()
+    );
+    let proof = store
+        .workflow_expired_task(id, fresh.generation, &task)?
+        .ok_or("missing proof")?;
+    let digest = blake3::hash(&serde_json::to_vec(&detail)?).to_string();
+    assert_eq!(proof.get("digest"), Some(&json!(digest)));
+    assert_eq!(proof.get("cutoff"), Some(&json!(10)));
+    assert_eq!(store.next_workflow_expiry()?, None);
+    assert_eq!(
+        store.commit_workflow(request)?,
+        WorkflowCommitOutcome::Replay(original)
+    );
+    assert_eq!(store.workflow_storage_usage()?, usage);
+    Ok(())
+}
+
 #[test]
 fn expired_id_cannot_be_reintroduced_as_a_task_or_a_dependency() -> TestResult {
     let root = tempfile::tempdir()?;
@@ -229,16 +366,8 @@ fn expired_id_cannot_be_reintroduced_as_a_task_or_a_dependency() -> TestResult {
     let store = RedbStore::open_with_config(aged(root.path()))?;
     let usage = store.workflow_storage_usage()?;
     for (name, dependencies) in [("old", vec![]), ("old:2", vec!["old"]), ("old:2", vec![])] {
-        let mut edit = commit("brief", 3, Some("append"))?;
-        edit.snapshot = store.workflow(&id)?.ok_or("workflow")?;
-        edit.snapshot.generation = 3;
-        edit.snapshot.activity.task_count = 1;
-        edit.snapshot.document = json!({"generation":3,"admitted_tasks":2});
-        edit.snapshot.work_index =
-            Some(json!([{"settled":{"count":1,"expired":1,"closed_roots":2}}]));
-        edit.lineage_changes.insert(TaskId::new(name)?, Some(0));
-        edit.task_rows
-            .insert(TaskId::new(name)?, stopped(name, &dependencies));
+        let edit =
+            append_second_task(store.workflow(&id)?.ok_or("workflow")?, name, &dependencies)?;
         if name == "old" || !dependencies.is_empty() {
             assert!(
                 matches!(store.commit_workflow(edit), Err(PersistenceError::Bounds { reason, .. }) if reason.contains("retained history"))

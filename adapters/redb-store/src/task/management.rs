@@ -31,6 +31,7 @@ pub(super) struct Account {
     pub(super) generation: u64,
     pub(super) limits: WorkflowStorageLimits,
     pub(super) receipt_bytes: u64,
+    retention_entries: u64,
 }
 
 impl Account {
@@ -39,11 +40,27 @@ impl Account {
             generation: 1,
             limits,
             receipt_bytes: 0,
+            retention_entries: 0,
         }
     }
 
     pub(super) fn entries(self) -> Result<u64, PersistenceError> {
-        self.generation.checked_sub(1).ok_or_else(damaged)
+        add(
+            self.generation.checked_sub(1).ok_or_else(damaged)?,
+            self.retention_entries,
+        )
+    }
+
+    // Include the other approval ledger only at capacity checks. Each
+    // storage increase still chains to the previous storage decision alone.
+    pub(super) fn with_retention(
+        mut self,
+        table: &impl ReadableTable<&'static str, &'static [u8]>,
+    ) -> Result<Self, PersistenceError> {
+        let (entries, bytes) = super::collection::charge(table)?;
+        self.receipt_bytes = add(self.receipt_bytes, bytes)?;
+        self.retention_entries = entries;
+        Ok(self)
     }
 }
 
@@ -155,6 +172,7 @@ impl Approval {
             generation,
             limits: self.receipt.limits,
             receipt_bytes: add(self.previous_bytes, bytes)?,
+            retention_entries: 0,
         })
     }
 
@@ -262,6 +280,11 @@ pub(super) fn for_write(
             .map_err(error::redb)?,
         metadata.as_ref().map(|m| &m.installation),
         configured,
+    )?
+    .with_retention(
+        &write
+            .open_table(crate::schema::TASK_RETENTION)
+            .map_err(error::redb)?,
     )
 }
 
@@ -403,7 +426,21 @@ impl WorkflowStorageManagement for RedbStore {
         };
         let bytes = json::encode(&approval, FAMILY)?;
         let digest = blake3::hash(&bytes).to_string();
-        require_successor(&write, approval.account(bytes.len(), &digest)?)?;
+        let next = approval.account(bytes.len(), &digest)?.with_retention(
+            &write
+                .open_table(crate::schema::TASK_RETENTION)
+                .map_err(error::redb)?,
+        )?;
+        match require_successor(&write, next) {
+            Err(PersistenceError::Bounds {
+                location: "workflow.storage.receipt_entries" | "workflow.storage.receipt_bytes" | "workflow.storage.history_bytes",
+                ..
+            }) => return Err(PersistenceError::Bounds {
+                location: "workflow.storage.successor",
+                reason: "cover retained work and this receipt, then leave one slot and 8192 bytes for the next increase".into(),
+            }),
+            result => result?,
+        }
         let mut delta = links::begin(&mut table, HEAD, Some(previous.generation), generation)?;
         links::insert(&mut table, HEAD, &approval.key(), &digest, &mut delta)?;
         if table
@@ -421,7 +458,10 @@ impl WorkflowStorageManagement for RedbStore {
     }
 }
 
-fn require_successor(write: &WriteTransaction, next: Account) -> Result<(), PersistenceError> {
+pub(super) fn require_successor(
+    write: &WriteTransaction,
+    next: Account,
+) -> Result<(), PersistenceError> {
     let table = write.open_table(TASK_ACCOUNTING).map_err(error::redb)?;
     let bytes = table
         .get("global")
@@ -438,14 +478,5 @@ fn require_successor(write: &WriteTransaction, next: Account) -> Result<(), Pers
     {
         return Err(damaged());
     }
-    match super::require_capacity(write, &totals, next) {
-        Err(PersistenceError::Bounds {
-            location: "workflow.storage.receipt_entries" | "workflow.storage.receipt_bytes" | "workflow.storage.history_bytes",
-            ..
-        }) => Err(PersistenceError::Bounds {
-            location: "workflow.storage.successor",
-            reason: "cover retained work and this receipt, then leave one slot and 8192 bytes for the next increase".into(),
-        }),
-        result => result,
-    }
+    super::require_capacity(write, &totals, next)
 }
