@@ -12,8 +12,9 @@ use milkdrift_evidence::{
     EvidenceResult,
     application::{ensure, required_text, write_private},
 };
-use publication::{CALIBRATE, CHALLENGE, MEASURE, Measurement, PRODUCE, VERIFY};
-pub(super) use publication::{Publication, capabilities, profiles, publish};
+pub(super) use observation::run as observe;
+pub(super) use publication::{CALIBRATE, Publication, capabilities, profiles, publish};
+use publication::{CHALLENGE, MEASURE, Measurement, PRODUCE, VERIFY};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -29,7 +30,7 @@ fn save(root: &Path, file: &str, document: &impl Serialize) -> EvidenceResult {
     Ok(())
 }
 
-fn client(browser: &Value, name: &str) -> EvidenceResult<ControlClient> {
+pub(super) fn client(browser: &Value, name: &str) -> EvidenceResult<ControlClient> {
     let url = required_text(browser, &[name, "url"])?;
     let mut config = ClientConfig::new(url.parse()?);
     config.request_timeout = Duration::from_secs(10);
@@ -206,7 +207,7 @@ pub(super) async fn seed(root: &Path, instance: &super::Daemon) -> EvidenceResul
         "calibration must remain paused",
     )?;
     let mut operations = Vec::new();
-    for &id in capabilities("a") {
+    for &id in capabilities(true) {
         operations.push(json!({"capability":id,"operation":"process.execute","generation":generation(&session,id)?,
             "allow_tools":false,"allow_writes":false}));
     }

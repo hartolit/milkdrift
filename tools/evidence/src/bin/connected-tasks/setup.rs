@@ -93,7 +93,7 @@ pub(super) fn configure(
     )?;
     let serving_default = serde_json::to_value(milkdrift_daemon::ServingHostConfig::default())?;
     let mut browser_origins = vec!["http://127.0.0.1:5173", "http://127.0.0.1:4173"];
-    if canvas_cases || matches!(mode, Mode::Comparison(_)) {
+    if canvas_cases || matches!(mode, Mode::Comparison(_) | Mode::Assessment) {
         browser_origins.push("http://127.0.0.1:6173");
     }
     configuration
@@ -124,10 +124,15 @@ pub(super) fn configure(
         "/actors/0/authority/resources/daemon/configuration",
         json!(true),
     )?;
-    let mut identities = if matches!(mode, Mode::Comparison(_)) {
-        super::comparison::capabilities(name).to_vec()
-    } else {
-        vec!["cargo-report", "controlled-model", "controlled-planner"]
+    let verifier = match mode {
+        Mode::Comparison(path) if name == "a" => Some(path),
+        _ => None,
+    };
+    let assessment = matches!(mode, Mode::Assessment);
+    let mut identities = match mode {
+        Mode::Comparison(_) => super::comparison::capabilities(verifier.is_some()).to_vec(),
+        Mode::Assessment => vec![super::comparison::CALIBRATE, super::assessment::REVIEWER],
+        _ => vec!["cargo-report", "controlled-model", "controlled-planner"],
     };
     if canvas_cases {
         identities.extend([
@@ -157,10 +162,14 @@ pub(super) fn configure(
         "/actors/0/authority/resources/capability/trust_zones",
         json!({"type":"only","values":["local-process","operator-configured-local-model"]}),
     )?;
+    let mut profiles = vec!["controlled-planning-profile"];
+    if !assessment {
+        profiles.push("controlled-model-profile");
+    }
     set(
         &mut configuration,
         "/actors/0/authority/resources/network",
-        json!({"profiles":["controlled-model-profile","controlled-planning-profile"],"destinations":[model.server.address().to_string()]}),
+        json!({"profiles":profiles,"destinations":[model.server.address().to_string()]}),
     )?;
     set(
         &mut configuration,
@@ -199,20 +208,33 @@ pub(super) fn configure(
         json!(64_000_000),
     )?;
     let mut process_profiles = vec![profile.clone()];
-    if let Mode::Comparison(verifier) = mode {
-        process_profiles.extend(super::comparison::profiles(
-            &directory, &profile, name, verifier,
-        )?);
+    if matches!(mode, Mode::Comparison(_) | Mode::Assessment) {
+        process_profiles.extend(super::comparison::profiles(&directory, &profile, verifier)?);
     }
     if canvas_cases {
         process_profiles.extend(canvas_profiles(&directory, &profile)?);
     }
+    let planning_profile = model.planning_profile(&directory, name, assessment)?;
+    let model_profiles = if assessment {
+        json!([{"capability_id":super::assessment::REVIEWER,"profile":planning_profile}])
+    } else {
+        json!([{"capability_id":"controlled-model","profile":model.profile(&directory)?},
+            {"capability_id":"controlled-planner","profile":planning_profile}])
+    };
     set(
         &mut configuration,
         "/adapters",
-        json!({"process_profiles":process_profiles,"model_profiles":[{"capability_id":"controlled-model","profile":model.profile(&directory)?},{"capability_id":"controlled-planner","profile":model.planning_profile(&directory,name)?}]}),
+        json!({"process_profiles":process_profiles,"model_profiles":model_profiles}),
     )?;
     let mut validated: DaemonConfig = serde_json::from_value(configuration)?;
+    if assessment {
+        let actor = validated
+            .actors
+            .first_mut()
+            .ok_or("missing assessment owner")?;
+        actor.preset = AuthorityPresetConfig::WorkflowAssessor;
+        actor.authority.resources.daemon.configuration = false;
+    }
     if matches!(mode, Mode::Comparison(_)) {
         let actor = validated
             .actors
@@ -653,6 +675,7 @@ mod tests {
                 false,
             ),
             (Mode::Serve { canvas_cases: true }, 5, true),
+            (Mode::Assessment, 1, false),
             (Mode::Baseline { active: false }, 2, true),
             (Mode::Baseline { active: true }, 2, true),
         ] {
@@ -677,6 +700,13 @@ mod tests {
             let document: DaemonConfig = toml::from_str(&fs::read_to_string(&configured.config)?)?;
             assert_eq!(document.actors.len(), actors);
             assert_eq!(document.secret_sources.len(), actors);
+            assert_eq!(
+                document
+                    .actors
+                    .iter()
+                    .any(|actor| actor.preset == AuthorityPresetConfig::WorkflowAssessor),
+                matches!(mode, Mode::Assessment)
+            );
             if mode.canvas_cases() {
                 let manager = document
                     .actors

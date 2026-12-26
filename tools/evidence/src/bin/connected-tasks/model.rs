@@ -22,6 +22,10 @@ pub(super) struct Model {
 }
 
 impl Model {
+    pub(super) fn call_count(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+
     pub(super) fn start(root: &Path) -> EvidenceResult<Self> {
         let requests = root.join("controlled-model");
         fs::create_dir(&requests)?;
@@ -55,7 +59,13 @@ impl Model {
                     "model request omitted supplied instructions and inputs",
                 ));
             }
-            let ordinary = delay_review(messages).unwrap_or_else(||json!({
+            write_private(
+                &requests.join(format!("request-{index}.json")),
+                &serde_json::to_vec_pretty(&body)?,
+            )
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+            let ordinary = super::assessment::respond(&fixture_root, &body, &user_text)?
+                .or_else(|| delay_review(messages)).unwrap_or_else(||json!({
                 "summary":"Controlled analysis of the supplied task brief and captured text file",
                 "input_bytes":user_text.len(),"input_digest":format!("b3_{}",blake3::hash(user_text.as_bytes())),
                 "brief_excerpt":milkdrift_contracts::truncate_utf8(&user_text,512),
@@ -68,11 +78,6 @@ impl Model {
                 Some(reply) => (reply.status, reply.message, reply.finish_reason),
                 None => (200, json!({"role":"assistant","content":ordinary}), "stop"),
             };
-            write_private(
-                &requests.join(format!("request-{index}.json")),
-                &serde_json::to_vec_pretty(&body)?,
-            )
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
             write_private(
                 &requests.join(format!("response-{index}.txt")),
                 message.to_string().as_bytes(),
@@ -119,20 +124,24 @@ impl Model {
         write_private(&directory.join("controlled-model-profile.json"), &bytes)
     }
 
-    pub(super) fn planning_profile(&self, directory: &Path, name: &str) -> EvidenceResult<PathBuf> {
+    pub(super) fn planning_profile(
+        &self,
+        directory: &Path,
+        name: &str,
+        assessment: bool,
+    ) -> EvidenceResult<PathBuf> {
         let mut profile = self.profile_document()?;
         let object = profile
             .as_object_mut()
             .ok_or("model profile object missing")?;
         object.insert("identity".into(), json!("controlled-planning-profile"));
-        object.insert(
-            "model".into(),
-            json!(format!("controlled-animation-{name}")),
-        );
-        object.insert(
-            "features".into(),
-            json!(["system_role", "structured_output", "tools"]),
-        );
+        let family = if assessment { "review" } else { "animation" };
+        object.insert("model".into(), json!(format!("controlled-{family}-{name}")));
+        let mut features = vec!["system_role", "structured_output"];
+        if !assessment {
+            features.push("tools");
+        }
+        object.insert("features".into(), json!(features));
         object.insert("max_concurrent".into(), json!(4));
         let limits = object
             .get_mut("limits")
@@ -147,7 +156,7 @@ impl Model {
 
     pub(super) fn finish(&mut self) -> EvidenceResult {
         self.server.finish()?;
-        if self.calls.load(Ordering::SeqCst) > 96 {
+        if self.call_count() > 96 {
             return Err("controlled model exceeded its call allowance".into());
         }
         Ok(())

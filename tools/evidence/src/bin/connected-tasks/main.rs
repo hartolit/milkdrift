@@ -1,6 +1,7 @@
 //! Shared production-daemon fixture for finite task evidence and browser journeys.
 mod animation;
 mod animation_check;
+mod assessment;
 mod canvas_seeds;
 mod check;
 mod comparison;
@@ -70,6 +71,9 @@ enum Action {
         /// Configure a manual investigation and two independent stores. Supply the verifier executable.
         #[arg(long, conflicts_with = "canvas_cases")]
         comparison: Option<PathBuf>,
+        /// Exercise absent-owner review and a late proposal across a redirect before serving.
+        #[arg(long, conflicts_with_all = ["canvas_cases", "comparison"])]
+        assessment: bool,
     },
     /// Exercise the actual CLI and public client against isolated production task daemons.
     Check {
@@ -131,10 +135,15 @@ async fn main() -> EvidenceResult {
             lifetime_secs,
             canvas_cases,
             comparison,
+            assessment,
         } => {
-            let mode = comparison
-                .as_deref()
-                .map_or(Mode::Serve { canvas_cases }, Mode::Comparison);
+            let mode = if assessment {
+                Mode::Assessment
+            } else {
+                comparison
+                    .as_deref()
+                    .map_or(Mode::Serve { canvas_cases }, Mode::Comparison)
+            };
             run_fixture(&root, &daemon, lifetime_secs, mode).await
         }
         Action::Check { root, daemon, cli } => {
@@ -244,6 +253,7 @@ async fn ready(daemon: &mut Daemon) -> EvidenceResult {
 enum Mode<'a> {
     Serve { canvas_cases: bool },
     Comparison(&'a Path),
+    Assessment,
     Check(&'a Path),
     Baseline { active: bool },
 }
@@ -354,58 +364,73 @@ async fn run_fixture(
         }
         instances.push(instance);
     }
-    let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()?;
-    connections.insert("capability".into(), json!("cargo-report"));
-    connections.insert("model_capability".into(), json!("controlled-model"));
-    connections.insert("planning_capability".into(), json!("controlled-planner"));
-    connections.insert("canvas_cases".into(), json!(mode.canvas_cases()));
-    connections.insert(
-        "planning_expect".into(),
-        json!([
-            "Animation composition",
-            "Corrected render research",
-            "Adopt corrected research",
-            "Final animation report"
-        ]),
-    );
-    connections.insert(
-        "planning_research_titles".into(),
-        json!([
-            "Research motion representation",
-            "Research training data",
-            "Research render validation"
-        ]),
-    );
-    connections.insert(
-        "planning_project_root".into(),
-        json!(root.join("daemon-a/animation-project")),
-    );
-    connections.insert(
-        "model_expect".into(),
-        json!(["Controlled analysis", "detected_sections", "input_digest"]),
-    );
-    connections.insert("input_a".into(), json!(repository.join("Cargo.toml")));
-    connections.insert(
-        "input_b".into(),
-        json!(repository.join("crates/runtime/Cargo.toml")),
-    );
-    connections.insert(
-        "expect_a".into(),
-        json!([
-            "Workspace members:",
-            "Workspace dependency: milkdrift-runtime"
-        ]),
-    );
-    connections.insert(
-        "expect_b".into(),
-        json!([
-            "Package: milkdrift-runtime",
-            "Dependency: milkdrift-blueprint"
-        ]),
-    );
-    connections.insert("report_delay_ms".into(), json!(5000));
+    if matches!(mode, Mode::Assessment) {
+        connections.insert(
+            "assessment".into(),
+            json!({"reviewer":assessment::REVIEWER}),
+        );
+    } else {
+        let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()?;
+        connections.insert("capability".into(), json!("cargo-report"));
+        connections.insert("model_capability".into(), json!("controlled-model"));
+        connections.insert("planning_capability".into(), json!("controlled-planner"));
+        connections.insert("canvas_cases".into(), json!(mode.canvas_cases()));
+        connections.insert(
+            "planning_expect".into(),
+            json!([
+                "Animation composition",
+                "Corrected render research",
+                "Adopt corrected research",
+                "Final animation report"
+            ]),
+        );
+        connections.insert(
+            "planning_research_titles".into(),
+            json!([
+                "Research motion representation",
+                "Research training data",
+                "Research render validation"
+            ]),
+        );
+        connections.insert(
+            "planning_project_root".into(),
+            json!(root.join("daemon-a/animation-project")),
+        );
+        connections.insert(
+            "model_expect".into(),
+            json!(["Controlled analysis", "detected_sections", "input_digest"]),
+        );
+        connections.insert("input_a".into(), json!(repository.join("Cargo.toml")));
+        connections.insert(
+            "input_b".into(),
+            json!(repository.join("crates/runtime/Cargo.toml")),
+        );
+        connections.insert(
+            "expect_a".into(),
+            json!([
+                "Workspace members:",
+                "Workspace dependency: milkdrift-runtime"
+            ]),
+        );
+        connections.insert(
+            "expect_b".into(),
+            json!([
+                "Package: milkdrift-runtime",
+                "Dependency: milkdrift-blueprint"
+            ]),
+        );
+        connections.insert("report_delay_ms".into(), json!(5000));
+    }
+    let connections = serde_json::Value::Object(connections);
+    if matches!(mode, Mode::Assessment) {
+        tokio::time::timeout(
+            Duration::from_secs(120),
+            assessment::run(&root, &connections, &model),
+        )
+        .await??;
+    }
     write_private(
         &root.join("browser.json"),
         &serde_json::to_vec_pretty(&connections)?,
@@ -484,7 +509,7 @@ async fn run_fixture(
         Mode::Check(_) => "check.json",
         Mode::Baseline { active: true } => "active.json",
         Mode::Baseline { active: false } => "baseline.json",
-        Mode::Serve { .. } | Mode::Comparison(_) => return Ok(()),
+        Mode::Serve { .. } | Mode::Comparison(_) | Mode::Assessment => return Ok(()),
     };
     write_private(
         &root.join(report_name),

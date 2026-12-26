@@ -122,6 +122,34 @@ The [external guide](../../docs/guides/external-evidence.md) owns real profile p
 qualification and report handling. Passing a local fixture says that the harness worked, not that
 a real provider or installed process qualified.
 
+## Leave an assessment unattended
+
+Use the [connected fixture](src/bin/connected-tasks/assessment.rs) with a
+fresh private root. Build the daemon and `connected-tasks` as above. On
+Windows, copy both executables into an ignored directory before running
+them. With those copies on your path, run
+
+```sh
+connected-tasks serve --root target/assessment --daemon BIN/milkdrift-daemon --assessment
+```
+
+Wait for the ready message. The fixture records two terminal clients'
+observations and closes the control connections before releasing a challenge.
+On A the reviewer asks for a direct read. On B a separate client redirects
+the investigation while the controlled provider holds the old proposal.
+The fixture checks the conflict, fresh trace, charges and recovered receipts.
+Both runs end with a question about missing browser paint timing. These are
+controlled responses and terminal observations. Neither measures a browser
+frame or establishes why the original delay occurred.
+
+In `apps/web`, set `MILKDRIFT_ASSESSMENT_CONFIG` to the absolute path of
+`target/assessment/browser.json` and run `npm run test:browser -- assessment.spec.ts`.
+For a direct return, connect to B with its private token file. Open **What
+delayed the second client?** and **Review direction**. Read the challenge,
+the earlier decisions and the one admitted trace. Stop both daemons with
+`connected-tasks control --root target/assessment stop` from the repository root.
+Keep credentials, requests and captured results in the private directory.
+
 ## Guide a delivery investigation
 
 Build the daemon, CLI, `connected-tasks` and `compare-delivery`. On Windows run

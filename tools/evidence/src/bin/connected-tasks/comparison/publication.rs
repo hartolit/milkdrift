@@ -16,12 +16,12 @@ use std::{
 
 pub(super) const MEASURE: &str = "delivery-read";
 pub(super) const CHALLENGE: &str = "delivery-challenge";
-pub(super) const CALIBRATE: &str = "delivery-calibration";
+pub(crate) const CALIBRATE: &str = "delivery-calibration";
 pub(super) const PRODUCE: &str = "delivery-trace";
 pub(super) const VERIFY: &str = "compare-delivery";
 
-pub(crate) fn capabilities(name: &str) -> &'static [&'static str] {
-    if name == "a" {
+pub(crate) fn capabilities(include_verifier: bool) -> &'static [&'static str] {
+    if include_verifier {
         &[MEASURE, CHALLENGE, CALIBRATE, PRODUCE, VERIFY]
     } else {
         &[CALIBRATE]
@@ -31,12 +31,11 @@ pub(crate) fn capabilities(name: &str) -> &'static [&'static str] {
 pub(crate) fn profiles(
     directory: &Path,
     base: &Path,
-    name: &str,
-    verifier: &Path,
+    verifier: Option<&Path>,
 ) -> EvidenceResult<Vec<PathBuf>> {
     let original: Value = serde_json::from_slice(&fs::read(base)?)?;
     let mut files = Vec::new();
-    for &capability in capabilities(name) {
+    for &capability in capabilities(verifier.is_some()) {
         let mut document = original.clone();
         let profile = document
             .get_mut("profile")
@@ -76,6 +75,7 @@ pub(crate) fn profiles(
             json!(format!("urn:milkdrift:connected-tasks:{capability}")),
         );
         if capability == VERIFY {
+            let verifier = verifier.ok_or("comparison requires an explicit verifier")?;
             let (digest, size) = hash_file(verifier)?;
             implementation.insert("content_digest".into(), json!(digest));
             implementation.insert("size_bytes".into(), json!(size));

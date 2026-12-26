@@ -272,7 +272,7 @@ impl Edit {
     }
 }
 
-async fn run(
+pub(crate) async fn run(
     browser: &Value,
     name: &str,
     condition: &str,
