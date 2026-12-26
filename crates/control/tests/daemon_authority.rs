@@ -1,4 +1,4 @@
-//! Naming a daemon and raising its storage limits have separate grants.
+//! Renaming a daemon, raising storage limits and managing expiry have separate grants.
 use milkdrift_authority::{
     ActorRef, AuthorityBudget, AuthorityEvaluator, AuthorityExecutionProvenance, AuthorityGrant,
     AuthorityOperation, AuthorityRequest, BoundaryTimeMillis, CapabilityAuthorityScope,
@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-const PRESETS: [AuthorityPreset; 8] = [
+const PRESETS: [AuthorityPreset; 9] = [
     AuthorityPreset::Invoker,
     AuthorityPreset::Observer,
     AuthorityPreset::Advisor,
@@ -20,6 +20,7 @@ const PRESETS: [AuthorityPreset; 8] = [
     AuthorityPreset::Autonomous,
     AuthorityPreset::WorkflowRenewer,
     AuthorityPreset::StorageManager,
+    AuthorityPreset::RetentionManager,
 ];
 
 fn grant(preset: AuthorityPreset, daemon: DaemonAuthorityScope) -> TestResult<AuthorityGrant> {
@@ -106,7 +107,7 @@ fn only_controller_preset_offers_rename_and_configuration_scope_is_still_require
     Ok(())
 }
 
-fn storage_facts() -> RequestedResourceFacts {
+fn management_facts() -> RequestedResourceFacts {
     RequestedResourceFacts {
         daemon_configuration: true,
         daemon_detailed_health: true,
@@ -116,6 +117,21 @@ fn storage_facts() -> RequestedResourceFacts {
 
 #[test]
 fn only_storage_manager_can_increase_limits_and_both_scopes_are_required() -> TestResult {
+    check_manager_scopes(
+        AuthorityPreset::StorageManager,
+        AuthorityOperation::IncreaseWorkflowStorage,
+    )
+}
+
+#[test]
+fn only_retention_manager_can_manage_expiry_and_both_scopes_are_required() -> TestResult {
+    check_manager_scopes(
+        AuthorityPreset::RetentionManager,
+        AuthorityOperation::ManageWorkflowRetention,
+    )
+}
+
+fn check_manager_scopes(required: AuthorityPreset, operation: AuthorityOperation) -> TestResult {
     for preset in PRESETS {
         for (configuration, detailed_health) in
             [(false, false), (true, false), (false, true), (true, true)]
@@ -128,19 +144,15 @@ fn only_storage_manager_can_increase_limits_and_both_scopes_are_required() -> Te
                     ..DaemonAuthorityScope::default()
                 },
             )?;
-            let request = request(
-                &grant,
-                AuthorityOperation::IncreaseWorkflowStorage,
-                storage_facts(),
-            )?;
+            let request = request(&grant, operation, management_facts())?;
             let evaluator = GrantSetEvaluator::new(
-                PolicyId::new("policy:storage")?,
+                PolicyId::new("policy:management")?,
                 1,
                 [grant],
                 BTreeMap::new(),
             )?;
             let decision = evaluator.evaluate(&request)?;
-            let manager = preset == AuthorityPreset::StorageManager;
+            let manager = preset == required;
             assert_eq!(
                 decision.is_allowed(),
                 manager && configuration && detailed_health,
@@ -165,10 +177,22 @@ fn only_storage_manager_can_increase_limits_and_both_scopes_are_required() -> Te
 
 #[test]
 fn storage_management_requires_a_current_grant_and_complete_daemon_facts() -> TestResult {
-    let manager = grant(
+    check_manager_grant(
         AuthorityPreset::StorageManager,
-        DaemonAuthorityScope::dangerous_all(),
-    )?;
+        AuthorityOperation::IncreaseWorkflowStorage,
+    )
+}
+
+#[test]
+fn retention_management_requires_a_current_grant_and_complete_daemon_facts() -> TestResult {
+    check_manager_grant(
+        AuthorityPreset::RetentionManager,
+        AuthorityOperation::ManageWorkflowRetention,
+    )
+}
+
+fn check_manager_grant(preset: AuthorityPreset, operation: AuthorityOperation) -> TestResult {
+    let manager = grant(preset, DaemonAuthorityScope::dangerous_all())?;
     let reopened = AuthorityGrant::from_json(&manager.to_canonical_json()?)?;
     assert_eq!(
         reopened.operations(),
@@ -177,15 +201,11 @@ fn storage_management_requires_a_current_grant_and_complete_daemon_facts() -> Te
             AuthorityOperation::ReadReadiness,
             AuthorityOperation::InspectDaemonHealth,
             AuthorityOperation::InspectOwnAuthority,
-            AuthorityOperation::IncreaseWorkflowStorage,
+            operation,
         ])
     );
-    let request = request(
-        &manager,
-        AuthorityOperation::IncreaseWorkflowStorage,
-        storage_facts(),
-    )?;
-    let policy = PolicyId::new("policy:storage")?;
+    let request = request(&manager, operation, management_facts())?;
+    let policy = PolicyId::new("policy:management")?;
     let evaluator = GrantSetEvaluator::new(policy.clone(), 1, [reopened], BTreeMap::new())?;
     assert!(evaluator.evaluate(&request)?.is_allowed());
     for (configuration, health) in [(false, false), (false, true), (true, false)] {

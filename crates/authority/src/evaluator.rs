@@ -258,13 +258,15 @@ impl AuthorityEvaluator for GrantSetEvaluator {
             reasons.push(DecisionReasonCode::PeerScopeMismatch);
         }
         let daemon = grant.resources().daemon;
-        // A storage approval discloses the old limits as well as changing them.
-        // Refuse an incomplete request even if the caller omitted a scope check.
-        let incomplete_storage_request = request.operation
-            == crate::AuthorityOperation::IncreaseWorkflowStorage
-            && !(request.resources.daemon_configuration
-                && request.resources.daemon_detailed_health);
-        if incomplete_storage_request
+        // These decisions disclose shared state and can change daemon policy.
+        // Omitting either fact must not bypass the corresponding scope check.
+        let incomplete_management_request = matches!(
+            request.operation,
+            crate::AuthorityOperation::IncreaseWorkflowStorage
+                | crate::AuthorityOperation::ManageWorkflowRetention
+        ) && !(request.resources.daemon_configuration
+            && request.resources.daemon_detailed_health);
+        if incomplete_management_request
             || (request.resources.daemon_readiness && !daemon.readiness)
             || (request.resources.daemon_detailed_health && !daemon.detailed_health)
             || (request.resources.daemon_own_authority && !daemon.own_authority)
@@ -329,6 +331,7 @@ fn operation_uses_workflow_scope(operation: crate::AuthorityOperation) -> bool {
             | crate::AuthorityOperation::ReloadConfiguration
             | crate::AuthorityOperation::RenameDaemon
             | crate::AuthorityOperation::IncreaseWorkflowStorage
+            | crate::AuthorityOperation::ManageWorkflowRetention
             | crate::AuthorityOperation::DrainDaemon
             | crate::AuthorityOperation::ShutdownDaemon
     )

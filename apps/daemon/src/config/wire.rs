@@ -49,6 +49,9 @@ pub enum AuthorityPresetConfig {
     /// Increase shared history and receipt limits with detailed health and configuration scope.
     /// This grants no permission to inspect, edit or renew a workflow.
     StorageManager,
+    /// Preview and change workflow retention with detailed health and configuration scope.
+    /// This grants no access to individual workflows or permission to raise storage limits.
+    RetentionManager,
 }
 
 /// One credential-reference to immutable actor/grant mapping.

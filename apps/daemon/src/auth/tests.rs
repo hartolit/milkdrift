@@ -162,3 +162,17 @@ async fn configured_storage_manager_can_connect_without_workflow_access()
     assert!(session.host_capacity.ok_or("capacity absent")?.can_increase);
     Ok(())
 }
+
+#[tokio::test]
+async fn configured_retention_manager_has_no_workflow_or_storage_increase_access()
+-> Result<(), Box<dyn std::error::Error>> {
+    let session = scoped_session(
+        AuthorityPresetConfig::RetentionManager,
+        "retention_manager",
+        "manage_workflow_retention",
+    )
+    .await?;
+    assert!(!session.can_inspect_workflows);
+    assert!(!session.host_capacity.ok_or("capacity absent")?.can_increase);
+    Ok(())
+}

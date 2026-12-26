@@ -30,6 +30,8 @@ pub enum AuthorityPreset {
     WorkflowRenewer,
     /// Inspect daemon health and increase shared storage without access to individual workflows.
     StorageManager,
+    /// Inspect daemon health and manage expiry without access to individual workflows.
+    RetentionManager,
 }
 
 impl AuthorityPreset {
@@ -64,9 +66,9 @@ impl AuthorityPreset {
             AdministerCapabilities, AdministerPeer, Apply, Cancel, CancelCapability, CreateRun,
             IncreaseWorkflowStorage, Inspect, InspectCapabilityHealth, InspectDaemonHealth,
             InspectOwnAuthority, InspectPeer, InspectProviderProfile, InspectRun, InvokeCapability,
-            ListCapabilities, NegotiateControlProtocol, PublishArtifact, ReadArtifactContent,
-            ReadArtifactMetadata, ReadCapabilityOutput, ReadReadiness, RenameDaemon, RenewWorkflow,
-            StartRun,
+            ListCapabilities, ManageWorkflowRetention, NegotiateControlProtocol, PublishArtifact,
+            ReadArtifactContent, ReadArtifactMetadata, ReadCapabilityOutput, ReadReadiness,
+            RenameDaemon, RenewWorkflow, StartRun,
         };
         let reads = [
             Inspect,
@@ -83,6 +85,15 @@ impl AuthorityPreset {
             InspectOwnAuthority,
             InspectPeer,
         ];
+        let daemon_manager = |operation| {
+            BTreeSet::from([
+                NegotiateControlProtocol,
+                ReadReadiness,
+                InspectDaemonHealth,
+                InspectOwnAuthority,
+                operation,
+            ])
+        };
         match self {
             Self::Invoker => [
                 Inspect,
@@ -138,13 +149,8 @@ impl AuthorityPreset {
                 InspectOwnAuthority,
                 RenewWorkflow,
             ]),
-            Self::StorageManager => BTreeSet::from([
-                NegotiateControlProtocol,
-                ReadReadiness,
-                InspectDaemonHealth,
-                InspectOwnAuthority,
-                IncreaseWorkflowStorage,
-            ]),
+            Self::StorageManager => daemon_manager(IncreaseWorkflowStorage),
+            Self::RetentionManager => daemon_manager(ManageWorkflowRetention),
         }
     }
 }

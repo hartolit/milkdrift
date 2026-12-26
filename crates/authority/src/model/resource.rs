@@ -115,6 +115,9 @@ pub enum AuthorityOperation {
     /// Raise the daemon's shared workflow history or receipt limits.
     /// Requires both detailed health and configuration scope.
     IncreaseWorkflowStorage,
+    /// Preview or change how long the daemon keeps settled workflow detail.
+    /// Requires both detailed health and configuration scope.
+    ManageWorkflowRetention,
 }
 
 /// Workflow/run portion of an immutable grant.
