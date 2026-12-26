@@ -1400,6 +1400,56 @@ and TypeScript export warnings about serde attributes. Wire refusal tests
 used the Rust readers. Raw logs are under `target/revival-04/`. The full
 gate and combined return journey remain assigned to 10.
 
+### Late peer measurement
+
+On Windows, `a070883a` passed the focused runtime, persistence, redb, host,
+peer protocol and HTTP suites. In `durable_runtime` a redirect invalidated
+a pending operator decision. The old task spent its full 100 ms allowance
+and retained the writer claim through three inconclusive observations.
+Another writer hit contention using the same synthetic native identity.
+After proof, the original uncertainty remained readable, the claim was
+available and the new direction had no inherited success. Foreign and
+contradictory proofs could neither replace the result nor release a
+disputed operation. A late successful planner terminal without an earlier
+local response still produced a review hold with automatic repair disabled.
+
+In `two_daemon_peer` the origin stopped after the receiver accepted a
+measurement but before the reply arrived. Tests recovered hot and archived
+success, preserved a changed digest as a dispute, and closed the account
+without a usable result when content was missing. Independent calibration
+ran while the measurement was outstanding. The concurrent real-directory
+writer case is Unix-only. The HTTP tests also kept archived uncertainty,
+a racing miss and a cancellation acknowledgement distinct from proof.
+The small stopped format 42 comparison store passed offline inspection
+of one workflow and nine receipts with its source digest unchanged.
+
+An agent used the production web build in a fresh in-app browser against the
+disposable loopback reviewer. After opening the workflow and task, the agent
+expanded **Original operation**. It showed all 19 generation digits,
+the expired deadline and three automatic attempts. **Check original
+peer request** showed a waiting message, then success beside the earlier
+uncertainty. **Read result** offered the named binary output. All 35
+downloaded bytes matched the independent append. The Rust fixture checked
+one submission, four observations including that manual check, one external
+entry, and the same result after another restart. This was an agent check
+on one Windows machine.
+
+The workspace check, repository contracts, daemon control plane, authority,
+control, protocol, Rust client and CLI suites passed. Web checks,
+lint, 188 unit tests, the production build and 47 connected Chromium
+cases passed. The browser check preceded a change to planner review
+bookkeeping and private Rust representation. The shared lookup path was
+retested in the two-daemon suite.
+
+Reviewed both feature inventories and warning-denying rustdoc for
+authority, persistence, runtime, control, control protocol and client,
+capability host, peer HTTP, redb and daemon. The reporting traits convey
+the binding, runtime issues the lookup, and only the daemon accepts a
+client observation request. The product daemon and CLI trees excluded
+test helpers. Clippy passed for the affected targets. A broader Windows
+probe still found unused receivers in the process adapter and warnings
+in managed Linux. This does not establish the full gate.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.
