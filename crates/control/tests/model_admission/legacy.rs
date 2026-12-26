@@ -36,6 +36,32 @@ enum Source {
 struct Staged<'a>(&'a WorkflowImport);
 
 impl WorkflowReader for Staged<'_> {
+    fn workflow_expired_task(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        _task: &TaskId,
+    ) -> Result<Option<serde_json::Value>, PersistenceError> {
+        assert_eq!(workflow, &self.0.snapshot.workflow);
+        assert_eq!(generation, self.0.snapshot.generation);
+        Ok(None)
+    }
+
+    fn workflow_expired_tasks(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        _after: Option<&TaskId>,
+        _limit: u16,
+    ) -> Result<StoredTaskPage, PersistenceError> {
+        assert_eq!(workflow, &self.0.snapshot.workflow);
+        assert_eq!(generation, self.0.snapshot.generation);
+        Ok(StoredTaskPage {
+            items: Vec::new(),
+            next: None,
+        })
+    }
+
     fn workflow_tasks(
         &self,
         workflow: &WorkflowId,

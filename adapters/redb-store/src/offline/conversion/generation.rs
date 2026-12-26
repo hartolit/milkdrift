@@ -1,7 +1,7 @@
 //! The stopped owner stays locked throughout verification and release. A
 //! separate reference copy keeps the original read transaction available
 //! even after an interrupted destination has replaced some workflow rows.
-use super::{LegacyCopy, activation, backup, paths, seal::Seal, verify_readers};
+use super::{LegacyCopy, activation, backup, paths, project_tasks, seal::Seal, verify_readers};
 use crate::{
     RedbStoreConfig, error,
     offline::{self, MAX_OFFLINE_DATABASE_BYTES, OfflineStore, refuse_inspection_clone},
@@ -54,7 +54,8 @@ pub struct ConversionReport {
     pub destination_database_blake3: String,
     /// Number of workflows checked through current readers.
     pub workflows_checked: u64,
-    /// Number of receipts checked against the original.
+    /// Number of workflow command receipts checked against the original.
+    /// Storage approvals are checked separately.
     pub receipts_checked: u64,
     /// The source fence is in place and the destination guard has been lifted.
     pub activated: bool,
@@ -151,31 +152,14 @@ impl LegacyCopy {
             let database =
                 Database::open(destination.join(DATABASE_FILENAME)).map_err(error::database)?;
             if original.needs_projection(&database, config)? {
-                let projected = match original.format {
-                    ConversionSource::InlineTasks => {
-                        conversion::convert(&database, source, config, project)?
-                    }
-                    ConversionSource::AddressedTasks => {
-                        addressed::convert(&database, source, config, project_addressed)?
-                    }
-                    ConversionSource::WithInputs => {
-                        addressed::convert_with_inputs(&database, source, config)?
-                    }
-                    ConversionSource::WithFacts
-                    | ConversionSource::WithWorkIndex
-                    | ConversionSource::WithSettlements
-                    | ConversionSource::WithDecisions
-                    | ConversionSource::WithReferences
-                    | ConversionSource::WithOpenProofs
-                    | ConversionSource::WithLineageAccounts
-                    | ConversionSource::WithRenewals
-                    | ConversionSource::WithWakes
-                    | ConversionSource::WithFanout
-                    | ConversionSource::WithActiveLoad
-                    | ConversionSource::WithClosedLineages => {
-                        addressed::with_facts(source, original.format)?
-                    }
-                };
+                let projected = project_tasks(
+                    original.format,
+                    &database,
+                    source,
+                    config,
+                    project,
+                    project_addressed,
+                )?;
                 conversion::finish(&database, config, projected, index, |digest| {
                     seal.bind(digest)
                 })?;
@@ -188,7 +172,7 @@ impl LegacyCopy {
         if schema::preserved_digest(&selected, original.format)? != preserved {
             return Err(error::corruption("conversion changed retained evidence"));
         }
-        addressed::check_current(&inspected.store.database, config)?;
+        addressed::check_current(&inspected.store.database, config, original.format)?;
         backup::verify_conversion_files(destination, &directories, &files)?;
         verify_readers(&inspected, workflows, verify_workflow)?;
         if let ConversionOperation::Activate {

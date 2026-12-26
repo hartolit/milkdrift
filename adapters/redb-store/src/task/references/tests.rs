@@ -1,4 +1,4 @@
-use super::{Delta, Table, links, update};
+use super::{Delta, Table, Targets, links, update};
 use crate::{RedbStore, schema::TASK_REFERENCES};
 use milkdrift_blueprint::TaskId;
 use redb::ReadableTable;
@@ -39,7 +39,13 @@ fn supplied() -> Value {
 fn seed(table: &mut Table<'_>) -> TestResult<u64> {
     let mut delta = links::begin(table, BASE, None, 1)?;
     for id in ["middle", "first", "z"] {
-        update(table, BASE, &TaskId::new(id)?, &supplied(), &mut delta)?;
+        update(
+            table,
+            BASE,
+            &TaskId::new(id)?,
+            Targets::project(&supplied())?,
+            &mut delta,
+        )?;
     }
     let charged = delta.charge(0)?;
     assert_eq!(charged, physical(table)?);
@@ -67,7 +73,7 @@ fn isolated_gaps_and_damaged_consumers_cannot_shorten_a_page() -> TestResult {
                         table,
                         BASE,
                         &TaskId::new(id)?,
-                        &supplied(),
+                        Targets::project(&supplied())?,
                         &mut Delta::default()
                     )
                     .is_err()
@@ -89,7 +95,13 @@ fn empty_ranges_keep_their_generation_and_rewiring_has_no_extra_charge() -> Test
         assert_eq!(delta.removed, 0);
         for id in ["middle", "z", "first"] {
             let before = physical(table)?;
-            update(table, BASE, &TaskId::new(id)?, &json!({}), &mut delta)?;
+            update(
+                table,
+                BASE,
+                &TaskId::new(id)?,
+                Targets::default(),
+                &mut delta,
+            )?;
             let after = physical(table)?;
             assert_eq!(delta.added, 0);
             assert_eq!(before.checked_sub(after), Some(delta.removed));
@@ -119,7 +131,7 @@ fn retained_inline_sources_have_separate_pins_and_fit_the_future_allowance() -> 
             table,
             &base,
             &task,
-            &json!({"definition":inline}),
+            Targets::project(&json!({"definition":inline}))?,
             &mut delta,
         )?;
         let history = delta.charge(0)?;
@@ -130,7 +142,7 @@ fn retained_inline_sources_have_separate_pins_and_fit_the_future_allowance() -> 
             table,
             &base,
             &task,
-            &json!({"previous_definitions":[inline],"definition":{}}),
+            Targets::project(&json!({"previous_definitions":[inline],"definition":{}}))?,
             &mut delta,
         )?;
         let digest = blake3::hash(identity.as_bytes());

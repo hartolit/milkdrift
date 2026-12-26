@@ -90,12 +90,17 @@ impl TaskRuntime {
         if record.tasks.contains_key(id) {
             return Ok(true);
         }
-        if record.tasks.baseline.is_none() {
+        let Some(prior) = record.tasks.baseline.as_ref() else {
             return Ok(false);
-        }
+        };
         Ok(self
             .store
             .workflow_task(&record.id, record.generation, id)?
-            .is_some())
+            .is_some()
+            || prior.has_expired()
+                && self
+                    .store
+                    .workflow_expired_task(&record.id, record.generation, id)?
+                    .is_some())
     }
 }

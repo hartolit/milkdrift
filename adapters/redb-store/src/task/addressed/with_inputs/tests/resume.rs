@@ -4,7 +4,12 @@ use crate::{
     offline::{ConversionOperation, ConversionReport, INSPECTION_MARKER},
     store::{ARTIFACT_DIRECTORY, TEMP_DIRECTORY},
 };
-use milkdrift_persistence::WorkflowCommitOutcome;
+use milkdrift_authority::ActorRef;
+use milkdrift_capability::PeerId;
+use milkdrift_persistence::{
+    DaemonMetadataStore, WorkflowCommitOutcome, WorkflowStorageIncrease, WorkflowStorageLimits,
+    WorkflowStorageManagement,
+};
 use redb::backends::FileBackend;
 use std::fs;
 
@@ -129,6 +134,7 @@ fn edit_after_activation(destination: &Path) -> TestResult {
     assert_eq!(store.workflow_storage_usage()?.active, ENTERED);
     check_replay(&store)?;
     let id = WorkflowId::new("waiting")?;
+    conversion::tests::check_adopted_history(&store, &id, 2)?;
     let mut snapshot = store.workflow(&id)?.ok_or("lost workflow")?;
     snapshot.generation = 3;
     snapshot.updated_at = TimestampMillis::new(3);
@@ -156,6 +162,7 @@ fn edit_after_activation(destination: &Path) -> TestResult {
     let usage = store.workflow_storage_usage()?;
     drop(store);
     let reopened = RedbStore::open(destination)?;
+    conversion::tests::check_adopted_history(&reopened, &id, 3)?;
     let saved = reopened
         .workflow_receipt("actor", "review")?
         .ok_or("lost review")?;
@@ -351,6 +358,267 @@ fn physical_33_resumes_account_adoption_and_replays_both_original_acceptances() 
 #[test]
 fn physical_38_resumes_with_an_empty_approval_history_and_replays_both_acceptances() -> TestResult {
     resume_after_each_commit(38)
+}
+
+#[test]
+fn physical_39_resumes_with_configured_limits_until_the_first_approval() -> TestResult {
+    resume_after_each_commit(39)
+}
+
+#[test]
+fn physical_39_cannot_claim_a_prior_expiry_even_with_a_matching_header_and_balance() -> TestResult {
+    let root = private_test_directory()?;
+    let scratch = private_test_directory()?;
+    let path = root.path().join(DATABASE_FILENAME);
+    let saved = create_with_document(
+        &RedbStore::open(root.path())?,
+        &task(),
+        &current_document()?,
+    )?;
+    let db = Database::open(&path)?;
+    previous_format(&db, 39)?;
+    let write = db.begin_write()?;
+    let mut snapshot = saved.clone();
+    snapshot.activity.expired_tasks = 1;
+    let bytes = json::encode(&snapshot, "task workflow")?;
+    let prior = write
+        .open_table(TASK_WORKFLOWS)?
+        .insert(snapshot.workflow.as_str(), bytes.as_slice())?
+        .ok_or("missing source")?
+        .value()
+        .len();
+    let mut accounts = write.open_table(TASK_ACCOUNTING)?;
+    let mut totals: Accounting = json::decode(
+        accounts.get("global")?.ok_or("missing account")?.value(),
+        "task accounting",
+    )?;
+    totals.history_bytes = replace(totals.history_bytes, prior as u64, bytes.len() as u64)?;
+    totals.history_bytes = headers::replace(&write, Some(&saved), &snapshot, totals.history_bytes)?;
+    accounts.insert(
+        "global",
+        json::encode(&totals, "task accounting")?.as_slice(),
+    )?;
+    drop(accounts);
+    write.commit()?;
+    drop(db);
+    let original = fs::read(&path)?;
+    let config = RedbStoreConfig::new(root.path());
+    assert!(matches!(inspect(&config, scratch.path(), |_, _| Ok(())),
+        Err(PersistenceError::Storage { class: StorageFailureClass::Corruption, message })
+            if message == "unexpected expiry at conversion"));
+    assert_eq!(fs::read(path)?, original);
+    Ok(())
+}
+
+#[test]
+fn physical_39_empty_store_keeps_expiry_disabled_after_a_lost_format_commit_reply() -> TestResult {
+    let root = private_test_directory()?;
+    let scratch = private_test_directory()?;
+    let destination = &scratch.path().join("converted");
+    let path = root.path().join(DATABASE_FILENAME);
+    drop(RedbStore::open(root.path())?);
+    previous_format(&Database::open(&path)?, 39)?;
+    let original = fs::read(&path)?;
+    let mut config = RedbStoreConfig::new(root.path());
+    config.faults = Arc::new(Interrupt(FaultPoint::AfterTaskFormatCommit));
+    let convert = |operation: ConversionOperation<'_>| {
+        LegacyCopy::convert_tasks(
+            &config,
+            scratch.path(),
+            operation,
+            |_| Err(error::corruption("unexpected inline projection")),
+            |_, _| Err(error::corruption("unexpected input projection")),
+            |_, _, _| Err(error::corruption("unexpected work index")),
+            |_, _| Err(error::corruption("unexpected workflow")),
+        )
+    };
+    let prepare = ConversionOperation::Prepare { destination };
+    assert!(
+        matches!(convert(prepare), Err(PersistenceError::Corruption(message))
+        if message == "injected conversion interruption")
+    );
+
+    // Both policies have valid checksums. The seal must still distinguish
+    // a converted empty store from a newly initialized one.
+    let replace_policy = |fresh| -> TestResult {
+        let db = Database::open(destination.join(DATABASE_FILENAME))?;
+        let write = db.begin_write()?;
+        assert!(write.delete_table(crate::schema::TASK_RETENTION)?);
+        crate::task::collection::initialize(&write, fresh)?;
+        write.commit()?;
+        Ok(())
+    };
+    replace_policy(true)?;
+    assert!(matches!(convert(prepare),
+        Err(PersistenceError::Storage { class: StorageFailureClass::Corruption, message })
+            if message.contains("sealed generation")));
+    assert!(RedbStore::open(destination).is_err());
+    assert!(!root.path().join(INSPECTION_MARKER).try_exists()?);
+    replace_policy(false)?;
+    let report = convert(prepare)?;
+    assert_eq!((report.workflows_checked, report.receipts_checked), (0, 0));
+    let activated = convert(ConversionOperation::Activate {
+        destination,
+        source_digest: &report.source_database_blake3,
+        destination_digest: &report.destination_database_blake3,
+    })?;
+    assert!(activated.activated);
+    let store = RedbStore::open(destination)?;
+    assert_eq!(
+        crate::task::collection::period_ms(&store.database().begin_read()?)?,
+        None
+    );
+    assert_eq!(fs::read(path)?, original);
+    Ok(())
+}
+
+fn increase(generation: u64, reason: &str) -> TestResult<WorkflowStorageIncrease> {
+    let delta = WorkflowStorageLimits {
+        history_bytes: 2 << 20,
+        receipt_bytes: 32 << 10,
+        receipt_entries: if generation == 1 { 3 } else { 2 },
+    };
+    let key = format!("increase-{generation}");
+    Ok(WorkflowStorageIncrease {
+        installation: PeerId::new("installation")?,
+        actor: ActorRef::new("manager")?,
+        expected_generation: generation,
+        canonical_request: serde_json::to_vec(&json!({
+            "daemon_id": "installation", "request_id": key,
+            "delta": delta, "expected_generation": generation, "reason": reason,
+        }))?,
+        key,
+        reason: reason.into(),
+        delta,
+    })
+}
+
+#[test]
+fn physical_39_keeps_approved_limits_exact_receipts_and_the_successor_slot() -> TestResult {
+    let root = private_test_directory()?;
+    let scratch = private_test_directory()?;
+    let destination = &scratch.path().join("converted");
+    let path = root.path().join(DATABASE_FILENAME);
+    // The configuration alone cannot admit this workflow. The approvals
+    // fund two ordinary receipts, a stop, themselves and their successor.
+    let initial = WorkflowStorageLimits {
+        history_bytes: 1,
+        receipt_bytes: 8192,
+        receipt_entries: 1,
+    };
+    let mut config = RedbStoreConfig::new(root.path()).with_workflow_limits(initial);
+    let store = RedbStore::open_with_config(
+        RedbStoreConfig::new(root.path()).with_workflow_limits(initial),
+    )?;
+    let first = increase(1, "more execution history")?;
+    let second = increase(2, "reserve the stop")?;
+    store.initialize_daemon_metadata(&first.installation, &Default::default())?;
+    let saved = store.increase_workflow_storage(first.clone())?;
+    let latest = store.increase_workflow_storage(second.clone())?;
+    create_with_document(&store, &task(), &current_document()?)?;
+    let before = store.workflow_capacity()?;
+    assert_eq!(before.usage.reserved_receipts, 2);
+    assert_eq!(
+        before.charged_receipt_entries,
+        u64::from(latest.limits.receipt_entries)
+    );
+    assert_eq!(before.protected_receipt_bytes, 2 * 8192);
+    assert_eq!(
+        crate::task::collection::period_ms(&store.database().begin_read()?)?,
+        Some(2_592_000_000)
+    );
+    drop(store);
+    previous_format(&Database::open(&path)?, 39)?;
+    let original = fs::read(&path)?;
+    assert!(matches!(
+        RedbStore::open(root.path()),
+        Err(PersistenceError::UnsupportedVersion {
+            found: 39,
+            supported: 40,
+            ..
+        })
+    ));
+    let (_, workflows, receipts) = inspect(&config, scratch.path(), |_, _| Ok(()))?;
+    assert_eq!((workflows, receipts), (1, 2));
+    let prepare = ConversionOperation::Prepare { destination };
+    config.faults = Arc::new(Interrupt(FaultPoint::AfterWorkIndexCommit));
+    assert!(
+        matches!(convert(&config, scratch.path(), prepare, Some(39)),
+        Err(PersistenceError::Corruption(message)) if message == "injected conversion interruption")
+    );
+
+    // Lose one record on the interrupted copy. Neither the old approval
+    // nor the new pin witness may be silently recreated during resume.
+    for definition in [
+        crate::schema::TASK_STORAGE_APPROVALS,
+        crate::schema::TASK_EXPIRED,
+    ] {
+        let target = destination.join(DATABASE_FILENAME);
+        let (key, bytes) = {
+            let db = Database::open(&target)?;
+            let write = db.begin_write()?;
+            let mut table = write.open_table(definition)?;
+            let (key, bytes) = table.pop_first()?.ok_or("missing conversion record")?;
+            let row = (key.value().to_owned(), bytes.value().to_vec());
+            drop(key);
+            drop(bytes);
+            drop(table);
+            write.commit()?;
+            row
+        };
+        assert!(matches!(
+            convert(&config, scratch.path(), prepare, None),
+            Err(PersistenceError::Storage {
+                class: StorageFailureClass::Corruption,
+                ..
+            })
+        ));
+        assert!(RedbStore::open(destination).is_err());
+        let db = Database::open(&target)?;
+        let write = db.begin_write()?;
+        write
+            .open_table(definition)?
+            .insert(key.as_str(), bytes.as_slice())?;
+        write.commit()?;
+    }
+
+    let report = convert(&config, scratch.path(), prepare, None)?;
+    let activated = convert(
+        &config,
+        scratch.path(),
+        ConversionOperation::Activate {
+            destination,
+            source_digest: &report.source_database_blake3,
+            destination_digest: &report.destination_database_blake3,
+        },
+        None,
+    )?;
+    assert!(activated.activated);
+    assert_eq!(fs::read(path)?, original);
+    let store = RedbStore::open(destination)?;
+    conversion::tests::check_adopted_history(&store, &WorkflowId::new("waiting")?, 2)?;
+    assert_eq!(store.workflow_capacity()?, before);
+    check_replay(&store)?;
+    assert_eq!(store.increase_workflow_storage(first.clone())?, saved);
+    assert_eq!(
+        store.workflow_storage_receipt(&first.installation, &first.actor, &first.key)?,
+        Some(saved)
+    );
+    assert!(matches!(
+        store.increase_workflow_storage(increase(1, "changed reason")?),
+        Err(PersistenceError::StorageIdempotencyConflict { .. })
+    ));
+    assert_eq!(store.increase_workflow_storage(second)?, latest);
+    assert_eq!(store.workflow_capacity()?, before);
+    drop(store);
+    let reopened = RedbStore::open_with_config(
+        RedbStoreConfig::new(destination).with_workflow_limits(initial),
+    )?;
+    assert_eq!(reopened.workflow_capacity()?, before);
+    let next = reopened.increase_workflow_storage(increase(3, "new work")?)?;
+    assert_eq!(next.previous, latest.limits);
+    assert_eq!(next.generation, 4);
+    Ok(())
 }
 
 #[test]

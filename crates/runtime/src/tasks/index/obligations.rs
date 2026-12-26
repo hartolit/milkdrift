@@ -9,18 +9,22 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Settled {
+    // Retained terminal rows plus live rows bound ordinary task pages.
     pub(super) count: u32,
     pub(super) non_stopped: bool,
     // Omit empty totals to reproduce the stopped owner's original bytes
     // before extracting the individual proofs during offline conversion.
     #[serde(default, skip_serializing_if = "zero")]
-    pub(super) closed_roots: u32,
+    pub(super) closed_roots: u64,
     #[serde(default, skip_serializing_if = "zero")]
-    pub(super) closed_failures: u32,
+    pub(super) closed_failures: u64,
+    // Compact roots remain in both closed totals, outside detail pages.
+    #[serde(default, skip_serializing_if = "zero")]
+    pub(super) expired: u64,
     pub(super) lineages: BTreeMap<TaskId, Lineage>,
 }
 
-fn zero(value: &u32) -> bool {
+fn zero(value: &u64) -> bool {
     *value == 0
 }
 
@@ -121,12 +125,18 @@ fn active_lineages(record: &WorkflowRecord) -> Result<BTreeSet<TaskId>, RuntimeE
 
 impl Settled {
     pub(super) fn from_record(record: &WorkflowRecord) -> Result<Self, RuntimeError> {
-        let mut settled = record
-            .tasks
-            .baseline
-            .as_ref()
-            .map(|prior| prior.index.settled.clone())
-            .unwrap_or_default();
+        let mut settled = if let Some(prior) = record.tasks.baseline.as_ref() {
+            prior.index.settled.clone()
+        } else {
+            let expired = &record.tasks.expired;
+            Self {
+                non_stopped: expired.non_stopped,
+                closed_roots: expired.count,
+                closed_failures: expired.failures,
+                expired: expired.count,
+                ..Self::default()
+            }
+        };
         for task in contributions(record).filter(|task| task.state.is_settled()) {
             settled.include(record, task)?;
         }
@@ -176,7 +186,7 @@ impl Settled {
                 self.lineages.remove(&root);
             }
         }
-        if self.count == 0 {
+        if self.count == 0 && self.expired == 0 {
             if self.non_stopped != previous.non_stopped {
                 return Err(inconsistent());
             }
@@ -186,7 +196,8 @@ impl Settled {
     }
 
     pub(super) fn check_counts(&self) -> Result<(), RuntimeError> {
-        if self.count == 0 && self.non_stopped
+        if self.count == 0 && self.expired == 0 && self.non_stopped
+            || self.closed_roots < self.expired
             || self.closed_roots == 0 && self.closed_failures != 0
             || !self.non_stopped && self.closed_failures != 0
         {
@@ -194,8 +205,9 @@ impl Settled {
         }
         // A closed root can account for more than one failed task. A
         // zero-failure root still represents at least one settled task.
-        let mut remaining = self
-            .count
+        let mut remaining = u64::from(self.count)
+            .checked_add(self.expired)
+            .ok_or_else(inconsistent)?
             .checked_sub(self.closed_roots.max(self.closed_failures))
             .ok_or_else(inconsistent)?;
         // A required failure may count in both columns, but a task can
@@ -205,7 +217,9 @@ impl Settled {
             if minimum == 0 || !self.non_stopped && account.failures != 0 {
                 return Err(inconsistent());
             }
-            remaining = remaining.checked_sub(minimum).ok_or_else(inconsistent)?;
+            remaining = remaining
+                .checked_sub(u64::from(minimum))
+                .ok_or_else(inconsistent)?;
         }
         Ok(())
     }
@@ -246,8 +260,9 @@ pub(in crate::tasks) fn outstanding_failures(
 pub(in crate::tasks) fn workflow_state(record: &WorkflowRecord) -> WorkflowState {
     let baseline = record.tasks.baseline.as_deref();
     let settled = baseline.map(|prior| &prior.index.settled);
-    let mut non_stopped = settled.is_some_and(|s| s.non_stopped);
-    let mut failed = settled.is_some_and(Settled::failed);
+    let mut non_stopped =
+        record.tasks.expired.non_stopped || settled.is_some_and(|s| s.non_stopped);
+    let mut failed = record.tasks.expired.failures != 0 || settled.is_some_and(Settled::failed);
     let mut unmet = settled.is_some_and(Settled::unmet);
     let mut unsettled = baseline.is_some_and(|prior| prior.omitted != 0);
     let mut uncertain = false;

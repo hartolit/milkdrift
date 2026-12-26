@@ -43,6 +43,11 @@ impl WorkflowRecord {
         store: &dyn WorkflowReader,
         snapshot: &mut WorkflowSnapshot,
     ) -> Result<Self, RuntimeError> {
+        if snapshot.activity.expired_tasks != 0 {
+            return Err(RuntimeError::InvalidHistory(
+                "historical task layouts cannot contain expired rows".into(),
+            ));
+        }
         // The source generation can still have embedded decisions. No
         // addressed decision or origin is available until the copy commits.
         let tasks = WorkflowTasks::read(store, snapshot)?;
@@ -68,7 +73,7 @@ impl WorkflowRecord {
         mut snapshot: WorkflowSnapshot,
         physical: u32,
     ) -> Result<WorkflowIndexUpgrade, RuntimeError> {
-        if !matches!(physical, 19 | 20 | 25..=38)
+        if !matches!(physical, 19 | 20 | 25..=39)
             || snapshot.load.is_some() != (physical >= 37)
             || physical >= 28 && snapshot.work_index.is_none()
         {
@@ -94,7 +99,7 @@ impl WorkflowRecord {
             ));
         }
         let rebuilt = index::reconstruct(&record, &snapshot)?;
-        let previous = if physical == 38 {
+        let previous = if physical >= 38 {
             // These sources already have exact closed counts. A missing row
             // cannot be silently repaired from the retained task inventory.
             if snapshot.load != Some(rebuilt.load) {
@@ -187,15 +192,7 @@ impl WorkflowRecord {
         let mut producers = std::collections::BTreeSet::new();
         let mut starts = std::collections::BTreeSet::new();
         for (id, task) in &self.tasks {
-            if id != &task.id
-                || usize::try_from(task.version).ok()
-                    != task.previous_definitions.len().checked_add(1)
-                || task.previous_definitions.len() > super::admission::MAX_PREVIOUS_DEFINITIONS
-            {
-                return Err(RuntimeError::InvalidHistory(
-                    "task identity or definition history is inconsistent".into(),
-                ));
-            }
+            task.check_history(id)?;
             if let Some(start) = &task.frozen
                 && (start.accepted_generation == 0
                     || start.accepted_generation > self.generation
@@ -236,6 +233,7 @@ impl WorkflowRecord {
         if !snapshot.input_heads.is_empty()
             || snapshot.work_index.is_some()
             || snapshot.load.is_some()
+            || snapshot.activity.expired_tasks != 0
         {
             return Err(RuntimeError::InvalidHistory(
                 "version 5 cannot already have input history, a work index or active charges"

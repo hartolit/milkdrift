@@ -19,6 +19,8 @@ pub const MAX_WORKFLOW_DOCUMENT_BYTES: usize = 256 * 1024 * 1024;
 /// and withdrawn tasks occupy rows without consuming live slots. Storage
 /// may refuse an addition earlier when the byte budget runs out.
 pub const MAX_RETAINED_TASK_ROWS: u32 = 16_384;
+/// Maximum encoded size of the compact evidence for one expired task.
+pub const MAX_EXPIRED_TASK_BYTES: usize = 4096;
 /// Largest canonical client request retained for exact conflict detection.
 pub const MAX_WORKFLOW_REQUEST_BYTES: usize = 1024 * 1024;
 
@@ -196,6 +198,9 @@ pub struct WorkflowActivity {
     pub created_at: u64,
     /// Includes withdrawn tasks visible to public reads.
     pub task_count: u32,
+    /// Settled identities whose details expired. These still count as admissions.
+    #[serde(default, skip_serializing_if = "no_expired_tasks")]
+    pub expired_tasks: u64,
     /// Frozen running and unresolved starts occupying execution slots.
     pub active_starts: u32,
     /// Waiting facts that invalidate older planning decisions when changed.
@@ -208,6 +213,36 @@ pub struct WorkflowActivity {
     pub cancel: bool,
     /// At least one response or repair needs an admission check.
     pub assess: bool,
+}
+
+fn no_expired_tasks(count: &u64) -> bool {
+    *count == 0
+}
+
+/// A single retained task selected for a guarded expiry check.
+/// Selection does not grant permission to remove content.
+#[derive(Clone, Debug)]
+pub struct WorkflowExpiryCandidate {
+    /// The complete envelope before expiration.
+    pub snapshot: WorkflowSnapshot,
+    /// Stable task identity in the selected workflow.
+    pub task: TaskId,
+    /// Full task including immutable facts.
+    pub document: serde_json::Value,
+    /// Latest settlement eligible under the current retention policy.
+    pub cutoff: TimestampMillis,
+    /// Durable clock observation for the selection.
+    pub expired_at: TimestampMillis,
+}
+
+/// Runtime's proposed replacement of a settled task with compact evidence.
+/// The store must recheck the generation and all pins before committing it.
+#[derive(Clone, Debug)]
+pub struct WorkflowExpiryProjection {
+    /// Next envelope, with spending and active obligations preserved.
+    pub snapshot: WorkflowSnapshot,
+    /// Permanent evidence for the original task ID.
+    pub compact: serde_json::Value,
 }
 
 /// Runtime-owned earliest useful times. A parked reason has no time.
@@ -517,6 +552,29 @@ pub trait WorkflowReader: Send + Sync {
         limit: u16,
     ) -> Result<StoredTaskPage, PersistenceError>;
 
+    /// Read one expired identity. A retained task has no compact record.
+    ///
+    /// # Errors
+    /// Refuses a stale generation or broken evidence.
+    fn workflow_expired_task(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        task: &TaskId,
+    ) -> Result<Option<serde_json::Value>, PersistenceError>;
+
+    /// Read up to 200 compact records in task order for verification.
+    ///
+    /// # Errors
+    /// Refuses a stale generation, an invalid bound or broken evidence.
+    fn workflow_expired_tasks(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        after: Option<&TaskId>,
+        limit: u16,
+    ) -> Result<StoredTaskPage, PersistenceError>;
+
     /// Recover an actor-scoped request result without knowing its workflow identity.
     ///
     /// # Errors
@@ -567,6 +625,23 @@ pub enum WorkflowDeadline {
 /// Atomic task state/receipt port. Its implementation preserves exact requests, reserves
 /// settlement capacity, and refuses conflicting reuse before considering the supplied state.
 pub trait WorkflowStore: WorkflowReader {
+    /// Inspect a settled task under the accepted clock and retention policy.
+    /// Run the projection only after checking storage pins. Return true
+    /// only when the compact record and next generation commit together.
+    ///
+    /// # Errors
+    /// Refuses a stale generation, clock rollback, damaged history, an
+    /// inconsistent projection or a failed write.
+    fn collect_workflow_task(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        task: &TaskId,
+        project: fn(
+            WorkflowExpiryCandidate,
+        ) -> Result<Option<WorkflowExpiryProjection>, PersistenceError>,
+    ) -> Result<bool, PersistenceError>;
+
     /// Read one workflow for a scheduling turn. Charge the envelope before
     /// decoding it, sharing the budget with all subsequent selections.
     ///

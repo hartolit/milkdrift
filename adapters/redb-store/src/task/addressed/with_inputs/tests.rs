@@ -157,6 +157,9 @@ fn seed(root: &Path) -> TestResult {
     let closed = crate::task::references::lineages::check(&db.begin_read()?, &saved)?;
     assert!(write.delete_table(crate::schema::TASK_CLOSED_LINEAGES)?);
     assert!(write.delete_table(crate::schema::TASK_STORAGE_APPROVALS)?);
+    let pins = crate::task::retention::check(&db.begin_read()?, &saved)?;
+    assert!(write.delete_table(crate::schema::TASK_EXPIRED)?);
+    assert!(write.delete_table(crate::schema::TASK_RETENTION)?);
     let reference_bytes = crate::task::references::check(&db.begin_read()?, &saved)?;
     let decision_bytes = crate::task::decisions::check(&db.begin_read()?, &saved)?;
     assert!(write.delete_table(crate::schema::TASK_REFERENCES)?);
@@ -213,6 +216,7 @@ fn seed(root: &Path) -> TestResult {
     totals.active = None;
     totals.history_bytes = replace(totals.history_bytes, wakes, 0)?;
     totals.history_bytes = replace(totals.history_bytes, closed, 0)?;
+    totals.history_bytes = replace(totals.history_bytes, pins, 0)?;
     totals.reserved_bytes = saved.reserved_bytes;
     totals.history_bytes = replace(totals.history_bytes, decision_bytes, 0)?;
     totals.history_bytes = headers::replace(&write, Some(&saved), &snapshot, totals.history_bytes)?;
@@ -230,7 +234,7 @@ fn index(
     snapshot: WorkflowSnapshot,
     physical: u32,
 ) -> Result<milkdrift_persistence::WorkflowIndexUpgrade, PersistenceError> {
-    assert!((26..=38).contains(&physical));
+    assert!((26..=39).contains(&physical));
     assert_eq!(snapshot.load, (physical >= 37).then_some(ENTERED));
     if let Some(index) = &snapshot.work_index {
         assert_eq!(index, &json!({"open":["draft"]}));
@@ -288,6 +292,7 @@ fn preserved_history(
         crate::schema::TASK_REFERENCES,
         crate::schema::TASK_WAKES,
         crate::schema::TASK_CLOSED_LINEAGES,
+        crate::schema::TASK_EXPIRED,
         crate::schema::TASK_DECISIONS,
     ] {
         for link in after.open_table(table)?.iter()? {
@@ -349,7 +354,7 @@ fn physical_27_indexes_only_the_workflow_and_preserves_every_original_fact() -> 
         RedbStore::open(root.path()),
         Err(PersistenceError::UnsupportedVersion {
             found: 27,
-            supported: 39,
+            supported: 40,
             ..
         })
     ));
@@ -391,7 +396,7 @@ fn physical_27_indexes_only_the_workflow_and_preserves_every_original_fact() -> 
                     .get(key)?
                     .ok_or("missing marker")?
                     .value(),
-                39
+                40
             );
         }
         let encoded = json::encode(&expected, "task workflow")?;

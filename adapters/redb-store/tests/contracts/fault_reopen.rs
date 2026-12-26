@@ -3,7 +3,7 @@ use super::*;
 fn reopen_and_single_owner_are_enforced() -> Result<(), Box<dyn std::error::Error>> {
     let directory = TempDir::new()?;
     let store = RedbStore::open(directory.path())?;
-    assert_eq!(store.schema_info()?.stored_version, 39);
+    assert_eq!(store.schema_info()?.stored_version, 40);
     assert!(matches!(
         RedbStore::open(directory.path()),
         Err(PersistenceError::Storage {
@@ -13,7 +13,7 @@ fn reopen_and_single_owner_are_enforced() -> Result<(), Box<dyn std::error::Erro
     ));
     drop(store);
     let reopened = RedbStore::open(directory.path())?;
-    assert_eq!(reopened.schema_info()?.stored_version, 39);
+    assert_eq!(reopened.schema_info()?.stored_version, 40);
     Ok(())
 }
 
@@ -21,7 +21,7 @@ fn reopen_and_single_owner_are_enforced() -> Result<(), Box<dyn std::error::Erro
 fn older_and_future_storage_schemas_are_refused() -> Result<(), Box<dyn std::error::Error>> {
     const METADATA: TableDefinition<'static, &'static str, u64> =
         TableDefinition::new("milkdrift.v1.metadata");
-    const CURRENT: u32 = 39;
+    const CURRENT: u32 = 40;
     for found in (12..CURRENT).chain([CURRENT + 1]).map(u64::from) {
         let directory = TempDir::new()?;
         drop(RedbStore::open(directory.path())?);

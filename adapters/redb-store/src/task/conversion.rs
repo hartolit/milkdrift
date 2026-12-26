@@ -10,7 +10,9 @@ pub(crate) fn has_progress(read: &redb::ReadTransaction) -> Result<bool, Persist
     progress::has_progress(read)
 }
 
-use super::{Accounting, TaskRead, add, capacity, headers, legacy, proofs, replace, rows};
+use super::{
+    Accounting, TaskRead, add, capacity, headers, legacy, management, proofs, replace, rows,
+};
 use crate::{
     RedbStoreConfig, error,
     fault::FaultPoint,
@@ -235,6 +237,7 @@ fn checked_projection(
         || next.managed_executions != old.managed_executions
         || next.reserved_receipts != old.reserved_receipts
         || next.activity.assess
+        || next.activity.expired_tasks != 0
     {
         return Err(error::corruption(
             "conversion changed original workflow evidence",
@@ -265,7 +268,7 @@ fn checked_projection(
 pub(crate) fn finish(
     db: &Database,
     config: &RedbStoreConfig,
-    projected: Projected,
+    mut projected: Projected,
     index: impl FnMut(
         &dyn WorkflowReader,
         WorkflowSnapshot,
@@ -273,13 +276,29 @@ pub(crate) fn finish(
     ) -> Result<milkdrift_persistence::WorkflowIndexUpgrade, PersistenceError>,
     bind: impl FnOnce(blake3::Hash) -> Result<(), PersistenceError>,
 ) -> Result<(u64, u64), PersistenceError> {
+    let version = projected
+        .source
+        .open_table(METADATA)
+        .map_err(error::redb)?
+        .get(SCHEMA_VERSION_KEY)
+        .map_err(error::redb)?
+        .ok_or_else(|| error::corruption("missing conversion version"))?
+        .value();
+    // Reconstruct the account from the stopped owner on every retry. A
+    // changed configuration applies only until the first durable approval.
+    let has_approvals = version >= 39;
+    let account = if has_approvals {
+        management::read(&projected.source, config.workflow_limits)?
+    } else {
+        management::Account::initial(config.workflow_limits)
+    };
+    index_workflows(db, config, &mut projected, version, account, index)?;
     let Projected {
         source,
-        mut totals,
+        totals,
         workflows,
         receipts,
     } = projected;
-    index_workflows(db, config, &mut totals, workflows, &source, index)?;
     // On resume every workflow may already have a durable checkpoint.
     // Recheck the combined load under today's limits before publication.
     totals
@@ -287,34 +306,20 @@ pub(crate) fn finish(
         .require_room(WorkflowLoad::default(), config.active_limits)?;
     let write = db.begin_write().map_err(error::redb)?;
     // Empty stores also need the destination tables.
-    drop(write.open_table(schema::TASK_WAKES).map_err(error::redb)?);
-    drop(
-        write
-            .open_table(schema::TASK_CLOSED_LINEAGES)
-            .map_err(error::redb)?,
-    );
-    drop(
-        write
-            .open_table(schema::TASK_REFERENCES)
-            .map_err(error::redb)?,
-    );
-    drop(
-        write
-            .open_table(schema::TASK_INPUT_PINS)
-            .map_err(error::redb)?,
-    );
-    drop(write.open_table(TASK_ROWS).map_err(error::redb)?);
-    drop(write.open_table(schema::TASK_FACTS).map_err(error::redb)?);
-    drop(
-        write
-            .open_table(schema::TASK_DECISIONS)
-            .map_err(error::redb)?,
-    );
-    drop(
-        write
-            .open_table(schema::TASK_ADMISSIONS)
-            .map_err(error::redb)?,
-    );
+    for table in [
+        TASK_ROWS,
+        TASK_PROOFS,
+        schema::TASK_FACTS,
+        schema::TASK_DECISIONS,
+        schema::TASK_ADMISSIONS,
+        schema::TASK_REFERENCES,
+        schema::TASK_INPUT_PINS,
+        schema::TASK_WAKES,
+        schema::TASK_CLOSED_LINEAGES,
+        schema::TASK_EXPIRED,
+    ] {
+        drop(write.open_table(table).map_err(error::redb)?);
+    }
     if write
         .open_table(schema::TASK_SETTLEMENTS)
         .map_err(error::redb)?
@@ -324,7 +329,6 @@ pub(crate) fn finish(
     {
         return Err(error::corruption("converted settlement inventory differs"));
     }
-    drop(write.open_table(TASK_PROOFS).map_err(error::redb)?);
     if write
         .open_table(TASK_INPUTS)
         .map_err(error::redb)?
@@ -343,30 +347,18 @@ pub(crate) fn finish(
     {
         return Err(error::corruption("converted workflow inventory differs"));
     }
-    let before = source.open_table(TASK_RECEIPTS).map_err(error::redb)?;
-    let after = write.open_table(TASK_RECEIPTS).map_err(error::redb)?;
-    if after.len().map_err(error::redb)? != receipts {
+    if check_receipts(&source, &write, TASK_RECEIPTS)? != receipts {
         return Err(error::corruption("converted receipt count differs"));
     }
-    for row in before.iter().map_err(error::redb)? {
-        let (key, value) = row.map_err(error::redb)?;
-        if after
-            .get(key.value())
-            .map_err(error::redb)?
-            .as_ref()
-            .map(redb::AccessGuard::value)
-            != Some(value.value())
-        {
-            return Err(error::corruption("converted receipt bytes differ"));
-        }
+    if has_approvals {
+        check_receipts(&source, &write, schema::TASK_STORAGE_APPROVALS)?;
+    } else {
+        management::initialize(&write)?;
     }
-    drop(after);
-    super::management::initialize(&write)?;
-    super::require_capacity(
-        &write,
-        &totals,
-        super::management::Account::initial(config.workflow_limits),
-    )?;
+    // The disabled policy records the final admission and output counts,
+    // including decisions reconstructed by earlier workflow transactions.
+    super::collection::initialize(&write, false)?;
+    super::require_capacity(&write, &totals, account)?;
     totals.write_load_check(&write)?;
     let bytes = json::encode(&totals, "task accounting")?;
     write
@@ -398,15 +390,43 @@ pub(crate) fn finish(
     Ok((workflows, receipts))
 }
 
+// Check the exact request, result and lookup bytes before sealing a resumed
+// copy. The management account covers its own receipts separately.
+fn check_receipts(
+    source: &redb::ReadTransaction,
+    write: &redb::WriteTransaction,
+    definition: TaskTable,
+) -> Result<u64, PersistenceError> {
+    let before = source.open_table(definition).map_err(error::redb)?;
+    let after = write.open_table(definition).map_err(error::redb)?;
+    let count = before.len().map_err(error::redb)?;
+    if after.len().map_err(error::redb)? != count {
+        return Err(error::corruption("converted receipt count differs"));
+    }
+    for row in before.iter().map_err(error::redb)? {
+        let (key, value) = row.map_err(error::redb)?;
+        if after
+            .get(key.value())
+            .map_err(error::redb)?
+            .as_ref()
+            .map(redb::AccessGuard::value)
+            != Some(value.value())
+        {
+            return Err(error::corruption("converted receipt bytes differ"));
+        }
+    }
+    Ok(count)
+}
+
 // Runtime may have supplied an index while projecting inline tasks or inputs.
 // Check it independently against the rows a worker will actually read. For
 // later historical layouts the same operation builds the missing index.
 fn index_workflows(
     db: &Database,
     config: &RedbStoreConfig,
-    totals: &mut Accounting,
-    workflows: u64,
-    source: &redb::ReadTransaction,
+    projected: &mut Projected,
+    version: u64,
+    account: management::Account,
     mut index: impl FnMut(
         &dyn WorkflowReader,
         WorkflowSnapshot,
@@ -414,20 +434,17 @@ fn index_workflows(
     ) -> Result<milkdrift_persistence::WorkflowIndexUpgrade, PersistenceError>,
 ) -> Result<(), PersistenceError> {
     let mut progress = Progress::load(db, Phase::Index)?;
+    let totals = &mut projected.totals;
     totals.active = Some(WorkflowLoad::default());
-    let source_workflows = source.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
-    let version = source
-        .open_table(METADATA)
-        .map_err(error::redb)?
-        .get(SCHEMA_VERSION_KEY)
-        .map_err(error::redb)?
-        .ok_or_else(|| error::corruption("missing conversion version"))?
-        .value();
+    let source_workflows = projected
+        .source
+        .open_table(TASK_WORKFLOWS)
+        .map_err(error::redb)?;
     let physical =
         u32::try_from(version).map_err(|_| error::corruption("source format exceeds u32"))?;
     let reader = TaskRead::new(db)?;
     let records = reader.0.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
-    if records.len().map_err(error::redb)? != workflows {
+    if records.len().map_err(error::redb)? != projected.workflows {
         return Err(error::corruption(
             "work index workflow count differs from source",
         ));
@@ -594,11 +611,11 @@ fn index_workflows(
             // source. Never replace its time with an immediate wake.
             super::wakes::check(&reader.0, &snapshot)?;
         }
-        super::require_capacity(
-            &write,
-            totals,
-            super::management::Account::initial(config.workflow_limits),
+        totals.history_bytes = add(
+            totals.history_bytes,
+            super::retention::backfill(&write, &reader.0, &snapshot)?,
         )?;
+        super::require_capacity(&write, totals, account)?;
         write
             .open_table(TASK_WORKFLOWS)
             .map_err(error::redb)?
@@ -728,6 +745,8 @@ fn digest_tables(
         schema::TASK_WAKES,
         schema::TASK_CLOSED_LINEAGES,
         schema::TASK_STORAGE_APPROVALS,
+        schema::TASK_EXPIRED,
+        schema::TASK_RETENTION,
         schema::TASK_ADMISSIONS,
         schema::TASK_DECISIONS,
         schema::TASK_REFERENCES,

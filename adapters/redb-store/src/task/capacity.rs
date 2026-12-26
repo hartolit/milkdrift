@@ -5,7 +5,7 @@ use super::{management, proofs};
 use crate::{error, json, schema::TASK_ACCOUNTING};
 use milkdrift_persistence::PersistenceError;
 use milkdrift_workspace::{ArtifactMetadata, ArtifactOwner, CausalReference};
-use redb::ReadableTable;
+use redb::{ReadableTable, ReadableTableMetadata};
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -66,9 +66,21 @@ fn reserve_task_output(
         return Err(bounds("task output ceiling exceeds the per-task maximum"));
     }
     let (key, credit) = output_owner(write, owner, metadata, limit)?;
+    if let (Some(run), CausalReference::Invocation { invocation }) =
+        (owner.run(), metadata.provenance().producer())
+    {
+        let workflow = milkdrift_blueprint::WorkflowId::new(run.as_str())
+            .map_err(|_| bounds("task output workflow identity is invalid"))?;
+        if super::retention::expired_invocation(write, &workflow, invocation)? {
+            return Err(bounds(
+                "the task detail needed for a new publication has expired",
+            ));
+        }
+    }
     let mut table = write
         .open_table(crate::schema::TASK_OUTPUT_USAGE)
         .map_err(error::redb)?;
+    let producers_before = table.len().map_err(error::redb)?;
     let mut usage: TaskOutputUsage = table
         .get(key.as_str())
         .map_err(error::redb)?
@@ -93,6 +105,12 @@ fn reserve_task_output(
     table
         .insert(key.as_str(), bytes.as_slice())
         .map_err(error::redb)?;
+    super::collection::record_growth(
+        write,
+        super::collection::Pins::Outputs,
+        producers_before,
+        table.len().map_err(error::redb)?,
+    )?;
     Ok(credit)
 }
 

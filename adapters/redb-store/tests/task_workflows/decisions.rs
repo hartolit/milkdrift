@@ -434,8 +434,31 @@ fn integrity_pages_find_decisions_and_links_outside_every_workflow() -> TestResu
     }
     write.commit()?;
     drop(db);
+    // The global count catches an extra link before the first task read.
+    assert!(matches!(
+        RedbStore::open_with_config(config(root.path())),
+        Err(PersistenceError::Storage {
+            class: milkdrift_persistence::StorageFailureClass::Corruption,
+            ..
+        })
+    ));
+    // Move the link to an unknown owner while preserving the original count.
+    // The paged scan must still identify both records with unknown owners.
+    let db = Database::open(root.path().join("milkdrift.redb"))?;
+    let write = db.begin_write()?;
+    assert!(
+        write
+            .open_table(ADMISSIONS)?
+            .remove("5:briefssource")?
+            .is_some()
+    );
+    write.commit()?;
+    drop(db);
     let store = RedbStore::open_with_config(config(root.path()))?;
-    assert_eq!(failures(&store)?, ["task_decisions", "task_admissions"]);
+    assert_eq!(
+        failures(&store)?,
+        ["task_workflow", "task_decisions", "task_admissions"]
+    );
     Ok(())
 }
 

@@ -5,7 +5,7 @@ use super::{WorkflowSnapshot, decode, dispatch::Dispatch};
 use crate::{
     error,
     schema::TASK_PROOFS,
-    task::{references, rows, workspace},
+    task::{references, retention, rows, workspace},
 };
 use milkdrift_blueprint::MAX_LIVE_WORKFLOW_TASKS;
 use milkdrift_capability::{InvocationId, managed::MANAGED_BINDING_EXTENSION};
@@ -94,6 +94,10 @@ pub(in crate::task) fn expand(
         }
         Ok(())
     })?;
+    // Only administrative checks expand a compact inventory. A task that
+    // entered before collection still owns its exact invocation proof.
+    let expired = compact_entries(read, snapshot, &expected)?;
+    let mut remaining_expired = expired.len();
     let prefix = rows::prefix(&snapshot.workflow);
     let table = read.open_table(TASK_PROOFS).map_err(error::redb)?;
     let mut full = snapshot.clone();
@@ -110,7 +114,12 @@ pub(in crate::task) fn expand(
             .ok_or_else(invalid)?;
         let invocation = InvocationId::new(id).map_err(|_| invalid())?;
         let proof = decode(bytes.value(), key.value(), &invocation)?;
-        if !expected.remove(&invocation)
+        if expired.contains(&invocation) {
+            if !proof.entered || proof.output_limit.is_some() || proof.managed.is_some() {
+                return Err(invalid());
+            }
+            remaining_expired = remaining_expired.checked_sub(1).ok_or_else(invalid)?;
+        } else if !expected.remove(&invocation)
             || proof.output_limit != snapshot.open_outputs.get(&invocation).copied()
         {
             return Err(invalid());
@@ -125,7 +134,13 @@ pub(in crate::task) fn expand(
     full.managed_executions
         .sort_by(|left, right| left.task.cmp(&right.task));
     if !expected.is_empty()
-        || !ordered(&full, rows::MAX_RETAINED_TASK_ROWS)
+        || remaining_expired != 0
+        || !ordered(
+            &full,
+            rows::MAX_RETAINED_TASK_ROWS
+                .checked_add(u32::try_from(expired.len()).map_err(|_| invalid())?)
+                .ok_or_else(invalid)?,
+        )
         || full
             .managed_executions
             .iter()
@@ -135,4 +150,60 @@ pub(in crate::task) fn expand(
         return Err(invalid());
     }
     Ok(full)
+}
+
+fn compact_entries(
+    read: &ReadTransaction,
+    snapshot: &WorkflowSnapshot,
+    retained: &BTreeSet<InvocationId>,
+) -> Result<BTreeSet<InvocationId>, PersistenceError> {
+    let mut count = snapshot.activity.expired_tasks;
+    let mut entries = BTreeSet::new();
+    if count == 0 {
+        return Ok(entries);
+    }
+    let mut remaining = MAX_WORKFLOW_DOCUMENT_BYTES;
+    let mut after = None;
+    loop {
+        let page = retention::page(
+            read,
+            &snapshot.workflow,
+            snapshot.generation,
+            after.as_ref(),
+            200,
+        )?;
+        for (_, compact) in page.items {
+            remaining = remaining
+                .checked_sub(serde_json::to_vec(&compact)?.len())
+                .ok_or_else(invalid)?;
+            count = count.checked_sub(1).ok_or_else(invalid)?;
+            let Some(start) = compact.get("start").filter(|v| !v.is_null()) else {
+                continue;
+            };
+            let invocation = InvocationId::new(
+                start
+                    .get("invocation")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(invalid)?,
+            )
+            .map_err(|_| invalid())?;
+            if retained.contains(&invocation)
+                || start
+                    .get("entered")
+                    .and_then(serde_json::Value::as_bool)
+                    .ok_or_else(invalid)?
+                    && !entries.insert(invocation)
+            {
+                return Err(invalid());
+            }
+        }
+        after = page.next;
+        if after.is_none() {
+            break;
+        }
+    }
+    if count != 0 {
+        return Err(invalid());
+    }
+    Ok(entries)
 }

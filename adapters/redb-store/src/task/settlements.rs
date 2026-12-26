@@ -149,7 +149,11 @@ impl Pending {
         Ok(pending)
     }
 
-    fn read(
+    pub(super) fn contains(&self, task: &TaskId) -> bool {
+        self.tasks.contains_key(task)
+    }
+
+    pub(super) fn read(
         read: &ReadTransaction,
         workflow: &WorkflowId,
         generation: u64,
@@ -243,8 +247,26 @@ impl Pending {
         read: &ReadTransaction,
         task: &TaskId,
     ) -> Result<Dispatch, PersistenceError> {
-        let document =
-            rows::get(read, &self.workflow, self.generation, task)?.ok_or_else(invalid)?;
+        let Some(document) = rows::get(read, &self.workflow, self.generation, task)? else {
+            // A lost acknowledgement can be retried after collection. A
+            // pending release, however, must still have its full dispatch.
+            if self.contains(task) {
+                return Err(invalid());
+            }
+            let compact = super::retention::get(read, &self.workflow, self.generation, task)?
+                .ok_or_else(invalid)?;
+            let field = |key| {
+                compact
+                    .pointer(key)
+                    .and_then(Value::as_str)
+                    .ok_or_else(invalid)
+            };
+            return Ok(Dispatch {
+                attempt: AttemptId::new(field("/start/attempt")?).map_err(|_| invalid())?,
+                invocation: InvocationId::new(field("/start/invocation")?)
+                    .map_err(|_| invalid())?,
+            });
+        };
         let actual = settled(&self.workflow, task, &document)?.ok_or_else(invalid)?;
         if self.tasks.get(task).is_some_and(|saved| *saved != actual) {
             return Err(invalid());

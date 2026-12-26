@@ -43,6 +43,16 @@ and committed spending for review. Runtime uses `AuthorityBudget::fits_within`
 for the same ceiling check as the evaluator. Control obtains a model
 response's original authority only when it still matches the workflow.
 
+For one settled root, `TaskRuntime::collect_workflow_task` supplies the
+runtime projection to `WorkflowStore::collect_workflow_task`. Storage
+selects a `WorkflowExpiryCandidate` under its writer and checks the
+returned `WorkflowExpiryProjection` against the original before publication.
+`WorkflowReader` exposes one expired identity for collision checks and
+bounded pages for full verification. `MAX_EXPIRED_TASK_BYTES` bounds one
+record in both packages. `WorkflowActivity::expired_tasks` keeps the
+lifetime count separate from the retained page count. These are internal
+workspace contracts. No client can request collection.
+
 The blueprint's `WorkflowAccount` validates the accepted totals in runtime
 and when redb adopts an older generation. `WorkflowRenewal` is the typed
 increment in a standalone command. `TaskWindow` exposes the account and
@@ -234,7 +244,7 @@ starts a worker or grants a workflow permission.
 `WorkflowRecord::project_legacy` for inline tasks and `WorkflowRecord::project_addressed`
 for physical 25. Both receive the complete inventory of one workflow
 so they can identify planners whose replies require individual review, even before a
-reply exists. Physical 26 through 38 keep their previously recorded bindings and review
+reply exists. Physical 26 through 39 keep their previously recorded bindings and review
 flags without calling either historical projector. Supply
 `WorkflowRecord::upgrade_work_index` and then `WorkflowRecord::verify_import`
 for every source format. Pass the source physical version to the upgrade

@@ -79,7 +79,7 @@ Admission and publication check both the logical bytes and the number
 of output records still promised, including a pending upload. A partial
 upload uses one slot and reserves its entire declared size.
 
-Physical 32 through 38 already have the compact proof list. For historical work
+Physical 32 through 39 already have the compact proof list. For historical work
 indexes, the converter compares the earlier projection with the saved
 one before asking runtime to derive current failure and obligation counts.
 An interruption after this step must preserve the new index byte for byte.
@@ -126,6 +126,16 @@ publishes both records and the new limits together. Reopening uses the
 approved limits. Without an approval, the configured limits apply. The
 receipt account protects an additional entry and 8,192 bytes, including
 on an empty or converted store.
+
+Physical 40 checks the [retention period](src/task/collection.rs) and
+the saved counts of model admission links and task output producers
+before replacing detail. The writer holds the generation while runtime
+checks one settled task and storage checks the remaining references.
+The [compact record](src/task/retention.rs) and its identity links share
+the history charge. Each workflow has a separate 256 MiB ceiling for
+these records and links. Exhaustion leaves the original detail in place.
+New input or dependency links cannot revive an expired task. A repeated
+executor release must still match its original attempt and invocation.
 
 During [scheduling](src/task/scheduling.rs) the adapter charges encoded
 values before decoding them, including the header used to guard a task

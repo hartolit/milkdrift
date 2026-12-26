@@ -85,7 +85,7 @@ impl WorkIndex {
                 .ok_or_else(inconsistent)?;
             settled.closed_failures = settled
                 .closed_failures
-                .checked_add(failures)
+                .checked_add(u64::from(failures))
                 .ok_or_else(inconsistent)?;
             closed.insert(id, failures);
         }
@@ -132,7 +132,7 @@ pub(in crate::tasks) fn select_origins(
             .ok_or_else(inconsistent)?;
         settled.closed_failures = settled
             .closed_failures
-            .checked_sub(failures)
+            .checked_sub(u64::from(failures))
             .ok_or_else(inconsistent)?;
         if failures != 0 {
             settled

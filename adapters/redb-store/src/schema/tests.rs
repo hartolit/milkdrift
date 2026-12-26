@@ -43,7 +43,7 @@ fn every_initialized_table_is_required_and_type_checked_on_reopen()
         .map(|table| table.name().to_owned())
         .collect();
     // Independent physical-format expectation, never generated from the declaration macro.
-    assert_eq!(names.len(), 59);
+    assert_eq!(names.len(), 61);
     drop(database);
     for name in names {
         for malformed in [false, true] {
@@ -88,7 +88,7 @@ fn extra_physical_tables_are_refused_without_repair() -> Result<(), Box<dyn std:
         assert_corruption(validate(directory.path()));
         let database = Database::open(directory.path().join(DATABASE_FILENAME))?;
         let read = database.begin_read()?;
-        assert_eq!(read.list_tables()?.count(), 59 + usize::from(!multimap));
+        assert_eq!(read.list_tables()?.count(), 61 + usize::from(!multimap));
         assert_eq!(read.list_multimap_tables()?.count(), usize::from(multimap));
     }
     Ok(())
@@ -102,24 +102,57 @@ fn digest(db: &Database) -> Result<blake3::Hash, Box<dyn std::error::Error>> {
 }
 
 #[test]
-fn retention_digest_includes_separate_task_facts_only_when_present_at_cutover()
+fn retention_digest_includes_task_facts_and_storage_approvals_only_when_present_at_cutover()
 -> Result<(), Box<dyn std::error::Error>> {
+    use super::ConversionSource::{
+        WithClosedLineages, WithFacts, WithInputs, WithStorageApprovals,
+    };
     let directory = TempDir::new()?;
     let db = initialize(directory.path())?;
     let digest = |format| -> Result<_, Box<dyn std::error::Error>> {
         Ok(super::preserved_digest(&db.begin_read()?, format)?)
     };
-    for table in [super::TASK_ROWS, super::TASK_FACTS] {
-        let unsplit = digest(super::ConversionSource::WithInputs)?;
-        let split = digest(super::ConversionSource::WithFacts)?;
+    for (table, earlier, introduced) in [
+        (super::TASK_ROWS, WithInputs, WithFacts),
+        (super::TASK_FACTS, WithInputs, WithFacts),
+        (
+            super::TASK_STORAGE_APPROVALS,
+            WithClosedLineages,
+            WithStorageApprovals,
+        ),
+    ] {
+        let projected = digest(earlier)?;
+        let preserved = digest(introduced)?;
         let write = db.begin_write()?;
         write
             .open_table(table)?
             .insert("task", b"evidence".as_slice())?;
         write.commit()?;
-        assert_eq!(digest(super::ConversionSource::WithInputs)?, unsplit);
-        assert_ne!(digest(super::ConversionSource::WithFacts)?, split);
+        assert_eq!(digest(earlier)?, projected);
+        assert_ne!(digest(introduced)?, preserved);
     }
+    Ok(())
+}
+
+#[test]
+fn physical_39_excludes_both_retention_tables() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = TempDir::new()?;
+    let db = initialize(directory.path())?;
+    let write = db.begin_write()?;
+    assert!(write.delete_table(super::TASK_EXPIRED)?);
+    assert!(write.delete_table(super::TASK_RETENTION)?);
+    write.commit()?;
+    super::validate_approval_tables(&db.begin_read()?)?;
+    for definition in [super::TASK_EXPIRED, super::TASK_RETENTION] {
+        let write = db.begin_write()?;
+        drop(write.open_table(definition)?);
+        write.commit()?;
+        assert_corruption(super::validate_approval_tables(&db.begin_read()?));
+        let write = db.begin_write()?;
+        assert!(write.delete_table(definition)?);
+        write.commit()?;
+    }
+
     Ok(())
 }
 
@@ -138,6 +171,8 @@ fn conversion_digest_allows_rewritten_workflow_rows_account_and_format()
         super::TASK_WAKES,
         super::TASK_CLOSED_LINEAGES,
         super::TASK_STORAGE_APPROVALS,
+        super::TASK_EXPIRED,
+        super::TASK_RETENTION,
         super::TASK_ADMISSIONS,
         super::TASK_DECISIONS,
         super::TASK_REFERENCES,

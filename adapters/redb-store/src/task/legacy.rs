@@ -180,6 +180,8 @@ mod tests {
         assert!(write.delete_table(schema::TASK_WAKES)?);
         assert!(write.delete_table(schema::TASK_CLOSED_LINEAGES)?);
         assert!(write.delete_table(schema::TASK_STORAGE_APPROVALS)?);
+        assert!(write.delete_table(schema::TASK_EXPIRED)?);
+        assert!(write.delete_table(schema::TASK_RETENTION)?);
         assert!(write.delete_table(schema::TASK_DECISIONS)?);
         assert!(write.delete_table(schema::TASK_REFERENCES)?);
         assert!(write.delete_table(schema::TASK_INPUT_PINS)?);
@@ -474,6 +476,7 @@ mod tests {
         refuse(workflow, &|p| p.snapshot.generation = 8);
         refuse(workflow, &|p| p.snapshot.reserved_receipts = 1);
         refuse(workflow, &|p| p.snapshot.activity.assess = true);
+        refuse(workflow, &|p| p.snapshot.activity.expired_tasks = 1);
         refuse("converted account differs from the accepted limits", &|p| {
             if let Some(fields) = p.snapshot.document.as_object_mut() {
                 fields.remove("account");

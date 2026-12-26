@@ -79,6 +79,27 @@ pub(super) fn restore(
 ) -> Result<(), PersistenceError> {
     let base = address(&saved.workflow, &saved.task);
     let records = retained(table, &base, saved.facts.as_ref())?;
+    join(saved, records)
+}
+
+// Remove exactly the inventory checked under this writer, including a
+// preparation decision that a later entry replaced in the live projection.
+pub(super) fn remove(
+    table: &mut redb::Table<'_, &'static str, &'static [u8]>,
+    saved: &mut Row,
+) -> Result<(), PersistenceError> {
+    let base = address(&saved.workflow, &saved.task);
+    let records = retained(table, &base, saved.facts.as_ref())?;
+    for suffix in records.keys() {
+        let key = format!("{base}{suffix}");
+        if table.remove(key.as_str()).map_err(error::redb)?.is_none() {
+            return Err(error::corruption("task fact disappeared during collection"));
+        }
+    }
+    join(saved, records)
+}
+
+fn join(saved: &mut Row, records: Records) -> Result<(), PersistenceError> {
     let values = records
         .into_iter()
         .map(|(suffix, bytes)| {

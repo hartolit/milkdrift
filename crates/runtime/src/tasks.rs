@@ -8,6 +8,7 @@ mod decisions;
 mod dispatch;
 mod duration;
 mod effects;
+mod expiry;
 mod grant;
 mod index;
 mod inputs;
@@ -87,7 +88,7 @@ pub enum WorkflowState {
     Completed,
     /// Failure or unresolved entry prevents the required work from completing.
     Blocked,
-    /// Every retained task has proven stopped.
+    /// Every admitted task has proven stopped.
     Stopped,
 }
 
@@ -236,7 +237,7 @@ pub struct WorkflowRecord {
     pub wait_question: Option<String>,
     /// Rejected model source that owns this diagnostic wait; explicit and policy waits have none.
     pub model_admission_wait: Option<TaskId>,
-    /// Task facts, including removed obligations and failed attempts.
+    /// Retained task detail, including removed obligations and failed attempts.
     #[serde(default, skip_serializing)]
     pub tasks: WorkflowTasks,
     /// Currently approved basis for new starts. Each start keeps its original basis.
@@ -358,8 +359,8 @@ impl WorkflowRecord {
             || self.title != snapshot.title
             || self.description != snapshot.description
             || self.updated_at != snapshot.updated_at
-            // These formats retain one row for every admission, including withdrawn tasks.
-            || self.admitted_tasks != u64::from(snapshot.activity.task_count)
+            || u64::from(snapshot.activity.task_count).checked_add(snapshot.activity.expired_tasks)
+                != Some(self.admitted_tasks)
             || self.created_at.get() != snapshot.activity.created_at
             || self.wait_question != snapshot.activity.wait_question
             || self.model_admission_wait != snapshot.activity.model_admission_wait
@@ -397,8 +398,9 @@ impl WorkflowRecord {
         Ok(())
     }
 
-    /// Reassemble all tasks and model decisions at the snapshot's generation.
-    /// This complete read also checks each closed root's stored failure count.
+    /// Reassemble retained tasks and model decisions at the snapshot's generation.
+    /// This complete read checks compact settlements and each closed root's
+    /// stored failure count. Use a task window to avoid walking history.
     ///
     /// # Errors
     /// Refuses stale generations, unsupported versions and inconsistent task or decision evidence.
@@ -457,7 +459,8 @@ impl WorkflowRecord {
         snapshot: &mut WorkflowSnapshot,
     ) -> Result<Self, RuntimeError> {
         let tasks = WorkflowTasks::read(store, snapshot)?;
-        let record = Self::read_envelope(store, snapshot, WorkflowLayout::Current(tasks))?;
+        let mut record = Self::read_envelope(store, snapshot, WorkflowLayout::Current(tasks))?;
+        record.read_expired(store, snapshot.activity.expired_tasks)?;
         record.check_graph(snapshot, ProofScope::Open)?;
         Ok(record)
     }
@@ -744,6 +747,7 @@ fn activity(
             .to_owned(),
         created_at: record.created_at.get(),
         task_count: u32::try_from(record.tasks.len()).map_err(|_| overflow())?,
+        expired_tasks: record.tasks.expired.count,
         active_starts: active,
         wait_question: record.wait_question.clone(),
         model_admission_wait: record.model_admission_wait.clone(),

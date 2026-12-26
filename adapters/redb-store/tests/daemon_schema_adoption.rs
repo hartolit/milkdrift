@@ -102,6 +102,12 @@ fn create_previous(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     assert!(write.delete_table(TableDefinition::<&str, &[u8]>::new(
         "milkdrift.v2.tasks.storage_approvals"
     ))?);
+    assert!(write.delete_table(TableDefinition::<&str, &[u8]>::new(
+        "milkdrift.v2.tasks.expired"
+    ))?);
+    assert!(write.delete_table(TableDefinition::<&str, &[u8]>::new(
+        "milkdrift.v2.tasks.retention"
+    ))?);
     assert!(write.delete_table(DAEMON_METADATA)?);
     assert!(write.delete_table(DAEMON_RECEIPTS)?);
     write

@@ -25,7 +25,10 @@ pub(super) fn scan(context: &mut ScanContext<'_, '_>) -> Result<(), PersistenceE
         1,
         &read.open_table(TASK_ACCOUNTING).map_err(error::redb)?,
         "task_accounting",
-        |key, bytes| crate::task::validate_accounting_row(read, key, bytes),
+        |key, bytes| {
+            crate::task::collection::validate(read)?;
+            crate::task::validate_accounting_row(read, key, bytes)
+        },
     )?;
     context.string_string(
         2,
@@ -126,6 +129,14 @@ pub(super) fn scan(context: &mut ScanContext<'_, '_>) -> Result<(), PersistenceE
             .map_err(error::redb)?,
         "task_storage_approvals",
         |key, _| crate::task::management::check_position(read, key),
+    )?;
+    context.string_bytes(
+        super::phase::TASK_EXPIRED,
+        &read
+            .open_table(crate::schema::TASK_EXPIRED)
+            .map_err(error::redb)?,
+        "task_expired",
+        |key, _| crate::task::validate_index_owner(read, key),
     )
 }
 

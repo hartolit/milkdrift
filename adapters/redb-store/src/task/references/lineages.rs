@@ -54,10 +54,29 @@ pub(in crate::task) fn read(
     count(&table, &base, &prefix(&base, root))?.ok_or_else(invalid)
 }
 
+// A collected root cannot have another retained correction. Check its
+// exact original contribution before its last detailed evidence goes.
+pub(in crate::task) fn require_closed(
+    write: &WriteTransaction,
+    old: &WorkflowSnapshot,
+    root: &TaskId,
+    failed: bool,
+) -> Result<(), PersistenceError> {
+    let base = rows::prefix(&old.workflow);
+    let table = write
+        .open_table(TASK_CLOSED_LINEAGES)
+        .map_err(error::redb)?;
+    links::require(&table, &base, &base, &format!("{:020}", old.generation))?;
+    if count(&table, &base, &prefix(&base, root))? != Some(u32::from(failed)) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 #[derive(Default, PartialEq, Eq)]
 struct Totals {
-    roots: u32,
-    failures: u32,
+    roots: u64,
+    failures: u64,
 }
 
 impl Totals {
@@ -66,17 +85,23 @@ impl Totals {
             .work_index
             .as_ref()
             .and_then(|v| v.pointer("/0/settled"));
+        let lifetime = add(
+            u64::from(snapshot.activity.task_count),
+            snapshot.activity.expired_tasks,
+        )?;
         let field = |name: &str| match settled.and_then(|v| v.get(name)) {
             None => Ok(0),
             Some(value) => value
                 .as_u64()
-                .and_then(|n| u32::try_from(n).ok())
-                .filter(|&n| n <= snapshot.activity.task_count)
+                .filter(|&n| n <= lifetime)
                 .ok_or_else(invalid),
         };
         let roots = field("closed_roots")?;
         let failures = field("closed_failures")?;
-        if roots == 0 && failures != 0 {
+        if roots == 0 && failures != 0
+            || field("expired")? != snapshot.activity.expired_tasks
+            || roots < snapshot.activity.expired_tasks
+        {
             return Err(invalid());
         }
         Ok(Self { roots, failures })
@@ -84,7 +109,10 @@ impl Totals {
 
     fn include(&mut self, failures: u32) -> Result<(), PersistenceError> {
         self.roots = self.roots.checked_add(1).ok_or_else(invalid)?;
-        self.failures = self.failures.checked_add(failures).ok_or_else(invalid)?;
+        self.failures = self
+            .failures
+            .checked_add(u64::from(failures))
+            .ok_or_else(invalid)?;
         Ok(())
     }
 }
@@ -126,7 +154,10 @@ pub(in crate::task) fn apply(
                 continue;
             }
             retained.roots = retained.roots.checked_sub(1).ok_or_else(invalid)?;
-            retained.failures = retained.failures.checked_sub(prior).ok_or_else(invalid)?;
+            retained.failures = retained
+                .failures
+                .checked_sub(u64::from(prior))
+                .ok_or_else(invalid)?;
             links::delete(
                 &mut table,
                 &base,
@@ -187,7 +218,7 @@ fn inventory(
     links::require(&table, &base, &base, &generation)?;
     let mut charge = links::charge(&base, &generation)?;
     let expected = Totals::from_index(snapshot)?;
-    if projected.is_some_and(|roots| u32::try_from(roots.len()).ok() != Some(expected.roots)) {
+    if projected.is_some_and(|roots| u64::try_from(roots.len()).ok() != Some(expected.roots)) {
         return Err(invalid());
     }
     let mut actual = Totals::default();
@@ -213,6 +244,14 @@ fn inventory(
                 .get(format!("{base}{root}").as_str())
                 .map_err(error::redb)?
                 .is_none()
+                && (snapshot.activity.expired_tasks == 0
+                    || crate::task::retention::get(
+                        read,
+                        &snapshot.workflow,
+                        snapshot.generation,
+                        &root,
+                    )?
+                    .is_none())
         {
             return Err(invalid());
         }

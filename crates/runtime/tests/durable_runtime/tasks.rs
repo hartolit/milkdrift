@@ -32,6 +32,9 @@ mod task_reads;
 #[path = "read_faults.rs"]
 mod read_faults;
 
+#[path = "expiry.rs"]
+mod expiry;
+
 #[path = "recovery_reads.rs"]
 mod recovery_reads;
 

@@ -7,9 +7,9 @@ use milkdrift_authority::AuthorityBudget;
 
 pub(super) fn check(record: &WorkflowRecord) -> Result<(), RuntimeError> {
     let overflow = || invalid("converted execution account overflow");
-    let mut elapsed = 0u64;
-    let mut reserved = 0u64;
-    let mut entered = 0u64;
+    let mut elapsed = record.tasks.expired.elapsed_ms;
+    let mut reserved = record.tasks.expired.charged_ms;
+    let mut entered = record.tasks.expired.entered;
     let mut open = 0u32;
     for task in record.tasks.values() {
         reports::check_task(record, task)?;

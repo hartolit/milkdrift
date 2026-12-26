@@ -8,15 +8,35 @@ use super::{
     create_with_document, current_document, error, json, previous_format, private_test_directory,
     projected, task,
 };
-use crate::{offline::ConversionOperation, schema::TASK_WORKFLOWS, task::references::lineages};
+use crate::{
+    StoreClock, offline::ConversionOperation, schema::TASK_WORKFLOWS, task::references::lineages,
+};
 use milkdrift_persistence::{
-    StorageFailureClass, WorkflowStorageCapacity, WorkflowStorageLimits, WorkflowWakeReason,
+    StorageFailureClass, WorkflowExpiryCandidate, WorkflowExpiryProjection,
+    WorkflowStorageCapacity, WorkflowStorageLimits, WorkflowWakeReason,
 };
 use redb::ReadableTable;
 use std::path::Path;
 
+struct AtExpiry;
+
+impl StoreClock for AtExpiry {
+    fn now(&self) -> Result<TimestampMillis, PersistenceError> {
+        Ok(TimestampMillis::new(3 + 30 * 24 * 60 * 60 * 1000))
+    }
+}
+
+fn reached_projection(
+    _: WorkflowExpiryCandidate,
+) -> Result<Option<WorkflowExpiryProjection>, PersistenceError> {
+    Err(PersistenceError::InvalidDocument(
+        "selected for expiry".into(),
+    ))
+}
+
 fn seed(root: &Path, physical: u64) -> TestResult<(WorkflowSnapshot, WorkflowStorageCapacity)> {
-    let store = RedbStore::open(root)?;
+    let store =
+        RedbStore::open_with_config(RedbStoreConfig::new(root).with_clock(Arc::new(AtExpiry)))?;
     let mut snapshot = create_with_document(&store, &task(), &current_document()?)?;
     snapshot.generation = 3;
     snapshot.updated_at = TimestampMillis::new(3);
@@ -42,7 +62,14 @@ fn seed(root: &Path, physical: u64) -> TestResult<(WorkflowSnapshot, WorkflowSto
         lineage_changes,
         task_rows: BTreeMap::from([
             (TaskId::new("left")?, json!({"id":"left"})),
-            (TaskId::new("right")?, json!({"id":"right"})),
+            (
+                TaskId::new("right")?,
+                json!({
+                    "id":"right","version":1,"definition":{"required":false},
+                    "previous_definitions":[],"created_at":1,"ended_at":3,
+                    "state":"stopped","removed":true,"frozen":null,"result":null
+                }),
+            ),
         ]),
         input_bindings: vec![],
         command: None,
@@ -51,6 +78,14 @@ fn seed(root: &Path, physical: u64) -> TestResult<(WorkflowSnapshot, WorkflowSto
     let page = store.workflow_wakes(WorkflowWakeReason::Schedule, due, None, 1)?;
     store.reschedule_workflow_wake(page.items.first().ok_or("lost wake")?, Some(due))?;
     let saved = store.workflow(&snapshot.workflow)?.ok_or("lost source")?;
+    // At the same age the fresh policy reaches projection. Decline the
+    // write so the old format retains every task for the adoption check.
+    if physical == 38 {
+        assert!(matches!(
+            store.collect_workflow_task(&saved.workflow, 3, &TaskId::new("right")?, reached_projection),
+            Err(PersistenceError::InvalidDocument(message)) if message == "selected for expiry"
+        ));
+    }
     let capacity = store.workflow_capacity()?;
     drop(store);
     previous_format(&Database::open(root.join(DATABASE_FILENAME))?, physical)?;
@@ -292,7 +327,11 @@ fn physical_38_preserves_both_roots_and_refuses_a_resume_without_successor_room(
     )?;
     assert!(activated.activated);
     assert_eq!(std::fs::read(&file)?, original);
-    let store = RedbStore::open(destination)?;
+    let store = RedbStore::open_with_config(
+        RedbStoreConfig::new(destination).with_clock(Arc::new(AtExpiry)),
+    )?;
+    assert!(!store.collect_workflow_task(&prior.workflow, 3, &right, reached_projection)?);
+    assert_eq!(store.workflow(&prior.workflow)?.as_ref(), Some(&prior));
     assert_eq!(store.workflow_capacity()?, before);
     assert_eq!(store.workflow_closed_lineage(&prior.workflow, 3, &left)?, 1);
     assert_eq!(

@@ -51,6 +51,10 @@ pub(super) struct Baseline {
 }
 
 impl Baseline {
+    pub(super) fn has_expired(&self) -> bool {
+        self.index.settled.expired != 0
+    }
+
     pub(super) fn assessable(&self, id: &TaskId) -> bool {
         self.index.pending.contains(id)
     }
@@ -198,6 +202,7 @@ impl WorkIndex {
                 .any(|work| work.charge.is_some() != snapshot.load.is_some())
             || digest != index_digest(&index, &snapshot.workflow, decision, snapshot.load)?
             || index.task_count()? != snapshot.activity.task_count
+            || index.settled.expired != snapshot.activity.expired_tasks
             || index.pending.is_empty() && snapshot.activity.assess
             || snapshot.activity.cancel && index.requested_stops(None).next().is_none()
         {
@@ -524,7 +529,9 @@ fn build(record: &WorkflowRecord) -> Result<WorkIndex, RuntimeError> {
     // This includes omitted queued tasks and sees any acceptance, repair or
     // dismissal in the batch that also adds replacement tasks.
     index.check_capacity(&record.admissions)?;
-    if u64::from(index.task_count()?) != record.admitted_tasks {
+    if u64::from(index.task_count()?).checked_add(index.settled.expired)
+        != Some(record.admitted_tasks)
+    {
         return Err(inconsistent());
     }
     Ok(index)
@@ -537,30 +544,73 @@ pub(super) fn rebind(
 ) -> Result<(), RuntimeError> {
     let mut index = WorkIndex::at_decision(snapshot, previous_decision)?;
     index.check_outstanding()?;
-    // Input replacement changes readiness but not the declared slots or
-    // capture allowances. Verify even the tasks outside this edit.
-    if snapshot.load != Some(index.load(record)?) {
-        return Err(inconsistent());
-    }
-    let prior = scheduling_credit(snapshot)?
-        .checked_add(index.cursor_credit()?)
-        .ok_or_else(inconsistent)?;
+    let prior = index.schedule_reservation(snapshot)?;
     index.rebind_inputs(&record.inputs, record.generation);
-    index.guard_pages(record.generation);
     if let Some(wakes) = &mut snapshot.activity.wakes {
         // No clock changed. The previous projection still owns the deadline.
         wakes.schedule = index.schedule(record, snapshot.activity.active_starts);
     }
-    snapshot.work_index = Some(encode(
-        &index,
-        &snapshot.workflow,
-        record.decision_generation,
-        snapshot.load,
-    )?);
-    let current = scheduling_credit(snapshot)?
-        .checked_add(index.cursor_credit()?)
-        .ok_or_else(inconsistent)?;
-    adjust_credit(snapshot, prior, current)
+    index.write_selection(record, snapshot, prior)
+}
+
+impl WorkIndex {
+    pub(super) fn protects(&self, id: &TaskId) -> bool {
+        self.live.contains_key(id)
+            || self.pending.contains(id)
+            || self.settled.lineages.contains_key(id)
+            || self
+                .live
+                .values()
+                .any(|work| work.root.as_ref() == Some(id))
+            || self.fanout_references(id)
+    }
+
+    pub(super) fn expire(
+        mut self,
+        record: &WorkflowRecord,
+        snapshot: &mut WorkflowSnapshot,
+    ) -> Result<(), RuntimeError> {
+        let prior = self.schedule_reservation(snapshot)?;
+        // The root stays closed and retains its exact failure count.
+        self.settled.count = self.settled.count.checked_sub(1).ok_or_else(inconsistent)?;
+        self.settled.expired = self
+            .settled
+            .expired
+            .checked_add(1)
+            .ok_or_else(inconsistent)?;
+        self.settled.check_counts()?;
+        snapshot.activity.task_count = self.task_count()?;
+        snapshot.activity.expired_tasks = self.settled.expired;
+        self.write_selection(record, snapshot, prior)
+    }
+
+    fn schedule_reservation(&self, snapshot: &WorkflowSnapshot) -> Result<u64, RuntimeError> {
+        scheduling_credit(snapshot)?
+            .checked_add(self.cursor_credit()?)
+            .ok_or_else(inconsistent)
+    }
+
+    // Neither a binding replacement nor the collection of a settled root
+    // changes the active load. Both advance the guarded cursor generation.
+    fn write_selection(
+        mut self,
+        record: &WorkflowRecord,
+        snapshot: &mut WorkflowSnapshot,
+        prior: u64,
+    ) -> Result<(), RuntimeError> {
+        if snapshot.load != Some(self.load(record)?) {
+            return Err(inconsistent());
+        }
+        self.guard_pages(record.generation);
+        snapshot.work_index = Some(encode(
+            &self,
+            &snapshot.workflow,
+            record.decision_generation,
+            snapshot.load,
+        )?);
+        let current = self.schedule_reservation(snapshot)?;
+        adjust_credit(snapshot, prior, current)
+    }
 }
 
 fn scheduling_credit(snapshot: &WorkflowSnapshot) -> Result<u64, RuntimeError> {
@@ -631,6 +681,7 @@ pub(super) fn project(
             .checked_add(prior.omitted)
             .ok_or_else(inconsistent)?;
         activity.task_count = index.task_count()?;
+        activity.expired_tasks = index.settled.expired;
         activity.schedule |= prior.omitted != 0 && !record.held();
     }
     let (load, closed) = if historical {

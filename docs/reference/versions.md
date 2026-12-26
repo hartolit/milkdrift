@@ -14,7 +14,7 @@ version and redb format below.
 | Authority grant / authorization decision | 5 / 3 | Exact owning reader; incompatible input refused. |
 | Administrative integrity cursor | 10 | Checks ownership of task records, invocation proofs, workflow decisions, dependencies, timestamps, supplied artifact links and storage approvals. A position can occupy 1,062 bytes to accommodate the longest stored receipt key. Restart older scans from the beginning. |
 | Peer hot record / compact tombstone | 5 / 3 | Exact owning reader; incompatible input refused. |
-| Redb internal document format / physical schema | 39 / 39 | Storage approvals retain the manager, exact request and original totals. |
+| Redb internal document format / physical schema | 40 / 40 | Settled task detail can leave compact evidence. Adoption keeps collection disabled. |
 | Runtime task workflow document | 7 | Every workflow has an approved account. Only offline conversion reads versions 3 through 6. |
 | Local-process profile / host materialization | 2 / 1 | Exact owning reader; incompatible input refused. |
 | Daemon configuration | 14 | Existing version-14 files remain valid; optional `name` seeds absent metadata and defaults to `Milkdrift`. |
@@ -24,7 +24,7 @@ version and redb format below.
 | Peer protocol and catalog messages | 1.6 | Exact owning reader; incompatible input refused. |
 
 The daemon refuses earlier formats, including project branch stores. The offline staging
-reader accepts physical 19 or 20 with internal format 22, physical 25 through 38 with
+reader accepts physical 19 or 20 with internal format 22, physical 25 through 39 with
 the matching internal format.
 It locks the stopped source,
 copies a bounded inventory to a new private destination and checks file digests. Only on
@@ -65,9 +65,9 @@ Physical 31 already records the links and their reservations. The check keeps
 both. It compares all entered invocations and managed selections with the
 frozen dispatches before removing closed entries from the workflow. Each
 proof keeps its key and bytes. A closed proof confers no output credit.
-Physical 32 through 38 already keep closed proofs outside the workflow. The check
+Physical 32 through 39 already keep closed proofs outside the workflow. The check
 reconstructs the earlier entry list from those proofs on the private copy.
-For physical 28 through 38 it reproduces the original work index before
+For physical 28 through 39 it reproduces the original work index before
 building the new correction counts from all tasks. Reopening the converted
 copy checks those counts against the same evidence.
 The check writes current rows and markers on a disposable copy under an execution guard.
@@ -76,7 +76,7 @@ except the converted workflows, their headers, the global balance,
 its active charge check and the two format keys.
 Across physical 26 through 33 only the document version changes in each header.
 These and earlier sources start account revision 1 with the saved task, batch and
-elapsed time limits. Physical 34 through 38 already have a workflow account. Its revision,
+elapsed time limits. Physical 34 through 39 already have a workflow account. Its revision,
 approved totals and binding to the owner's grant carry forward unchanged.
 Missing or invalid limits refuse conversion. Older decisions and receipts
 retain their exact bytes.
@@ -118,6 +118,15 @@ the stored counts for every closed root in physical 38 and reserves one
 additional management receipt. It cannot grant an increase on behalf of
 the operator.
 
+Physical 40 separates expired task identities from retained detail.
+A guarded write can replace an eligible settled root with its outcome,
+digest, cutoff, time and original start evidence. It leaves the workflow
+document at version 7 and advances the generation seen by readers. The
+store checks the number of admission links and output producers before
+relying on a missing link. Conversion creates the new index with no
+expired identities. It preserves physical 39 storage approvals and their
+successor slot. Earlier stores still need space for that slot.
+
 [Resumable preparation](../operations/daemon.md#convert-a-stopped-task-store)
 uses the same readers. A private copy journal binds the ordered source files.
 The start marker binds the source digest, destination and required format.
@@ -126,7 +135,7 @@ covers the work index, pending releases and observed decisions. Restart checks
 the records against the staged task rows and restores closed proposals for the
 comparison with the earlier projection. It also checks the task and input
 indexes and each workflow's proof digest before reusing a completed step.
-Publishing physical 39 removes both tables. An external seal retains the expected digest of the converted records
+Publishing physical 40 removes both tables. An external seal retains the expected digest of the converted records
 and their balance for reopen and activation. These files belong only to the
 named conversion. They cannot authorize a different generation or a backup.
 

@@ -122,6 +122,7 @@ fn resume_inline(format: u64) -> TestResult {
     assert!(convert(&config, prepare).is_err());
     assert_eq!(fs::read(&source_file)?, bytes);
     let store = RedbStore::open(destination)?;
+    conversion::tests::check_adopted_history(&store, &source.workflow, source.generation)?;
     check_format(
         store.database(),
         schema::STORAGE_SCHEMA_VERSION,

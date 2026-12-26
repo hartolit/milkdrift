@@ -312,6 +312,13 @@ and reason. Reserve one entry and 8,192 bytes for its successor. At the
 continued writes can depend on releasing eligible detail. If the exact
 receipt account reaches its maximum, new work can remain blocked.
 
+Replacing task detail advances the storage generation so a stale reader
+must select again. It cannot change the last authoring decision, last
+work time or charges. Preserve the task ID, outcome and original entry
+evidence. A delayed cleanup acknowledgement must still name that exact
+attempt and invocation. Keep the detail if any remaining owner needs it
+or if the compact evidence cannot fit.
+
 ## Adoption and removal
 
 Follow the [unreleased API policy](../reference/public-api-policy.md). Choose a coordinated

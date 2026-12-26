@@ -1,6 +1,7 @@
 use super::{WorkflowAccount, WorkflowLimits, adopt_account, check_initial_account};
-use crate::error;
-use milkdrift_persistence::{PersistenceError, WorkflowLoad};
+use crate::{RedbStore, error};
+use milkdrift_blueprint::WorkflowId;
+use milkdrift_persistence::{PersistenceError, WorkflowLoad, WorkflowReader};
 use serde_json::{Value, json};
 
 // The stopped fixtures with output commitments have one entered producer.
@@ -11,6 +12,20 @@ pub(in crate::task) const ENTERED: WorkflowLoad = WorkflowLoad {
     reservations: 1,
     bytes: 4 * 1024 * 1024,
 };
+
+pub(in crate::task) fn check_adopted_history(
+    store: &RedbStore,
+    workflow: &WorkflowId,
+    generation: u64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    assert_eq!(
+        crate::task::collection::period_ms(&store.database().begin_read()?)?,
+        None
+    );
+    let page = store.workflow_expired_tasks(workflow, generation, None, 1)?;
+    assert!(page.items.is_empty() && page.next.is_none());
+    Ok(())
+}
 
 pub(in crate::task) fn projected(
     snapshot: &milkdrift_persistence::WorkflowSnapshot,

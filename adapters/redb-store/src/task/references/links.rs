@@ -105,6 +105,24 @@ pub(in crate::task) fn require(
     current.check(next(&mut range, base)?.as_ref())
 }
 
+// An absent exact key is useful evidence only when its neighbors still
+// agree. A prefix page would also include longer identities starting with
+// this task or invocation, which cannot answer the point lookup.
+pub(in crate::task) fn lookup(
+    table: &impl ReadableTable<&'static str, &'static [u8]>,
+    base: &str,
+    key: &str,
+) -> Result<Option<String>, PersistenceError> {
+    let mut range = table.range(key..).map_err(error::redb)?;
+    let row = next(&mut range, base)?;
+    preceding(table, base, key, row.as_ref())?;
+    let Some(row) = row.filter(|item| item.key == key) else {
+        return Ok(None);
+    };
+    row.check(next(&mut range, base)?.as_ref())?;
+    Ok(Some(row.identity))
+}
+
 pub(in crate::task) fn page(
     table: &impl ReadableTable<&'static str, &'static [u8]>,
     base: &str,
@@ -214,7 +232,7 @@ pub(in crate::task) fn insert(
     put(table, &previous.key, &previous.identity, key, false, delta)
 }
 
-pub(super) fn delete(
+pub(in crate::task) fn delete(
     table: &mut Table<'_>,
     base: &str,
     key: &str,

@@ -61,19 +61,24 @@ impl ProofScope {
     }
 }
 
-impl Proofs {
-    fn observe_managed(&mut self, task: &TaskRecord, start: &FrozenTaskStart) {
-        let selection = start.dispatch.resolution();
-        if selection
+impl FrozenTaskStart {
+    pub(super) fn is_managed(&self) -> bool {
+        self.dispatch
+            .resolution()
             .descriptor_extensions()
             .keys()
             .any(|key| key.as_str() == MANAGED_BINDING_EXTENSION)
-        {
+    }
+}
+
+impl Proofs {
+    fn observe_managed(&mut self, task: &TaskRecord, start: &FrozenTaskStart) {
+        if start.is_managed() {
             self.managed.push(WorkflowManagedExecution {
                 task: task.id.clone(),
                 invocation: start.dispatch.request().invocation().clone(),
                 accepted_generation: start.accepted_generation,
-                selection: selection.clone(),
+                selection: start.dispatch.resolution().clone(),
                 entered: start.entered,
                 settled: task.state.is_settled(),
             });

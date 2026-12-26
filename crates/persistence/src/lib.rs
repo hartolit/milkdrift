@@ -16,14 +16,16 @@ pub use native_paths::{NativePathClaim, NativePathClaimStore, NativePathRoot};
 pub use storage::{WorkflowStorageIncrease, WorkflowStorageManagement, WorkflowStorageReceipt};
 
 pub use task::{
-    LegacyWorkflowSnapshot, MAX_RETAINED_TASK_ROWS, MAX_WORKFLOW_DOCUMENT_BYTES,
-    MAX_WORKFLOW_REQUEST_BYTES, SchedulingBudget, SchedulingRead, StoredTaskPage, WorkflowActivity,
-    WorkflowAdmissionSelection, WorkflowCommandAcceptance, WorkflowCommandReceipt, WorkflowCommit,
-    WorkflowCommitOutcome, WorkflowDeadline, WorkflowDependency, WorkflowHeader, WorkflowHeaders,
-    WorkflowImport, WorkflowIndexUpgrade, WorkflowInputBinding, WorkflowInputPosition,
-    WorkflowLoad, WorkflowManagedExecution, WorkflowPage, WorkflowReader, WorkflowSettlement,
-    WorkflowSnapshot, WorkflowStorageCapacity, WorkflowStorageLimits, WorkflowStorageUsage,
-    WorkflowStore, WorkflowWake, WorkflowWakeReason, WorkflowWakeTimes, WorkflowWakes,
+    LegacyWorkflowSnapshot, MAX_EXPIRED_TASK_BYTES, MAX_RETAINED_TASK_ROWS,
+    MAX_WORKFLOW_DOCUMENT_BYTES, MAX_WORKFLOW_REQUEST_BYTES, SchedulingBudget, SchedulingRead,
+    StoredTaskPage, WorkflowActivity, WorkflowAdmissionSelection, WorkflowCommandAcceptance,
+    WorkflowCommandReceipt, WorkflowCommit, WorkflowCommitOutcome, WorkflowDeadline,
+    WorkflowDependency, WorkflowExpiryCandidate, WorkflowExpiryProjection, WorkflowHeader,
+    WorkflowHeaders, WorkflowImport, WorkflowIndexUpgrade, WorkflowInputBinding,
+    WorkflowInputPosition, WorkflowLoad, WorkflowManagedExecution, WorkflowPage, WorkflowReader,
+    WorkflowSettlement, WorkflowSnapshot, WorkflowStorageCapacity, WorkflowStorageLimits,
+    WorkflowStorageUsage, WorkflowStore, WorkflowWake, WorkflowWakeReason, WorkflowWakeTimes,
+    WorkflowWakes,
 };
 
 pub use admin::{

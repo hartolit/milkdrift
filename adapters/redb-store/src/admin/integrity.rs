@@ -24,6 +24,7 @@ pub(super) mod phase {
     pub(in crate::admin) const TASK_PROOFS: u8 = 11;
     pub(in crate::admin) const TASK_CLOSED_LINEAGES: u8 = 14;
     pub(in crate::admin) const TASK_STORAGE_APPROVALS: u8 = 15;
+    pub(in crate::admin) const TASK_EXPIRED: u8 = 16;
     pub(super) const ARTIFACT_MANIFEST: u8 = 17;
     pub(super) const ARTIFACT_DIGESTS: u8 = 18;
     pub(super) const ARTIFACT_REFERENCES: u8 = 19;

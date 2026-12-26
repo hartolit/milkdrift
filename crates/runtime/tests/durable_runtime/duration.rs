@@ -361,6 +361,74 @@ fn definition() -> TestResult<TaskDefinition> {
 }
 
 #[test]
+fn expired_execution_keeps_its_elapsed_time_and_entry_maximum_across_restart() -> TestResult {
+    use milkdrift_persistence::WorkflowReader;
+    use serde_json::Value;
+    let root = tempfile::tempdir()?;
+    let clock = Arc::new(ManualClock::new(1_000));
+    let fixture = Fixture::open(root.path(), clock.clone(), 10_000)?;
+    let id = fixture.create(1)?;
+    let dispatch = fixture.runtime.tick(1)?.pop().ok_or("dispatch absent")?;
+    let task = TaskId::new(dispatch.node().as_str())?;
+    let invocation = dispatch.request().invocation().clone();
+    let active = fixture.start(dispatch)?;
+    clock.advance(9_000)?;
+    active.finish(TerminalStatus::Success)?;
+    let before = fixture.record(&id)?;
+    clock.advance(30 * 24 * 60 * 60 * 1_000)?;
+    assert!(
+        fixture
+            .runtime
+            .collect_workflow_task(&id, before.generation, &task)?
+    );
+    let saved = fixture.store.workflow(&id)?.ok_or("missing workflow")?;
+    let compact = fixture
+        .store
+        .workflow_expired_task(&id, saved.generation, &task)?
+        .ok_or("missing compact start")?;
+    let start = compact.get("start").ok_or("missing start")?;
+    assert_eq!(
+        start.get("invocation").and_then(Value::as_str),
+        Some(invocation.as_str())
+    );
+    assert_eq!(start.get("entered").and_then(Value::as_bool), Some(true));
+    assert_eq!(
+        start.get("charged_ms").and_then(Value::as_u64),
+        Some(10_000)
+    );
+    WorkflowRecord::verify_import(fixture.store.as_ref(), saved.clone())?;
+    for path in ["/active_execution_ms", "/committed_allowance/duration_ms"] {
+        let mut damaged = saved.clone();
+        *damaged.document.pointer_mut(path).ok_or("missing charge")? = 0.into();
+        assert!(WorkflowRecord::verify_import(fixture.store.as_ref(), damaged).is_err());
+    }
+    drop(fixture);
+    let fixture = Fixture::open(root.path(), clock, 10_000)?;
+    fixture.runtime.recover()?;
+    let after = fixture.record(&id)?;
+    assert!(after.tasks.is_empty());
+    assert_eq!(after.committed_allowance, before.committed_allowance);
+    assert_eq!(after.spending_currency, before.spending_currency);
+    assert_eq!(after.active_execution_ms, 9_000);
+    fixture.add(&id, "next")?;
+    let next = fixture
+        .runtime
+        .tick(1)?
+        .pop()
+        .ok_or("second dispatch absent")?;
+    fixture.runtime.execute(next)?;
+    assert_eq!(fixture.executor.entries.load(Ordering::SeqCst), 0);
+    let held = fixture.record(&id)?;
+    assert!(
+        held.wait_question
+            .is_some_and(|text| text.contains("cannot reserve"))
+    );
+    assert_eq!(held.active_execution_ms, 9_000);
+    assert_eq!(held.committed_allowance, before.committed_allowance);
+    Ok(())
+}
+
+#[test]
 fn serial_near_exhaustion_reserves_only_the_shared_remainder() -> TestResult {
     let root = tempfile::tempdir()?;
     let fixture = Fixture::open(root.path(), Arc::new(ManualClock::new(1_000)), 10_000)?;

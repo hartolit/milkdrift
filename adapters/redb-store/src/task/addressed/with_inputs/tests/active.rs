@@ -7,7 +7,10 @@ use super::{
     create_with_document, current_document, error, previous_format, private_test_directory,
     projected, task,
 };
-use crate::{json, offline::ConversionOperation, task::addressed::check_current};
+use crate::{
+    json, offline::ConversionOperation, store::schema::ConversionSource,
+    task::addressed::check_current,
+};
 use milkdrift_persistence::{TimestampMillis, WorkflowCommit, WorkflowLoad, WorkflowStore};
 use redb::ReadableTable;
 
@@ -90,7 +93,7 @@ fn lowering_the_limit_after_indexing_blocks_publication_without_repeating_the_ch
     assert_eq!(report.receipts_checked, 2);
     assert_eq!(std::fs::read(&path)?, original);
     let database = Database::open(destination.join(DATABASE_FILENAME))?;
-    check_current(&database, &config)?;
+    check_current(&database, &config, ConversionSource::WithFanout)?;
     let write = database.begin_write()?;
     let mut accounts = write.open_table(TASK_ACCOUNTING)?;
     let mut totals: Accounting = json::decode(
@@ -109,6 +112,6 @@ fn lowering_the_limit_after_indexing_blocks_publication_without_repeating_the_ch
     )?;
     drop(accounts);
     write.commit()?;
-    assert!(check_current(&database, &config).is_err());
+    assert!(check_current(&database, &config, ConversionSource::WithFanout).is_err());
     Ok(())
 }

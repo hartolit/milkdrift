@@ -11,7 +11,7 @@ use crate::{
 };
 use milkdrift_blueprint::{TaskId, WorkflowId};
 use milkdrift_persistence::{PersistenceError, WorkflowCommandAcceptance, WorkflowSnapshot};
-use redb::{ReadableTable, WriteTransaction};
+use redb::{ReadableTable, ReadableTableMetadata, WriteTransaction};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -329,6 +329,7 @@ fn save(
     if changes.is_empty() {
         return Ok(0);
     }
+    let links_before = index.len().map_err(error::redb)?;
     let mut previous = saved.map(|h| h.last);
     let mut bytes = 0;
     for change in changes {
@@ -352,6 +353,14 @@ fn save(
             )?;
         }
         previous = Some(hash);
+    }
+    if !observed {
+        super::collection::record_growth(
+            write,
+            super::collection::Pins::Admissions,
+            links_before,
+            index.len().map_err(error::redb)?,
+        )?;
     }
     let head = Head {
         workflow: workflow.clone(),

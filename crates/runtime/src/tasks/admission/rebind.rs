@@ -1,15 +1,37 @@
-//! Only new or larger values can invalidate a previously checked input budget.
-//! Keep the accepted dependency graph and recheck each affected definition.
+//! Apply supplied inputs in command order, including repeated bindings.
+//! For input-only edits, keep the accepted graph and check the definitions
+//! whose input budgets a new or larger value could invalidate.
 mod consumers;
 
 use super::super::{ProofScope, WorkflowLayout, WorkflowTasks, checked_document, index};
 use super::{
-    MAX_TASK_BATCH_ACTIONS, TaskBatch, TaskChange, TaskInputValue, TaskRuntime, WorkflowId,
-    WorkflowRecord, bind_input, invalid, stale_generation,
+    MAX_TASK_BATCH_ACTIONS, TaskBatch, TaskChange, TaskRuntime, WorkflowId, WorkflowRecord,
+    invalid, stale_generation,
 };
 use crate::RuntimeError;
-use milkdrift_persistence::{WorkflowCommit, WorkflowInputPosition};
+use milkdrift_blueprint::{MAX_WORKFLOW_INPUTS, TaskInputValue};
+use milkdrift_persistence::{WorkflowCommit, WorkflowInputBinding, WorkflowInputPosition};
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+
+pub(super) fn bind_input(
+    inputs: &mut BTreeMap<String, TaskInputValue>,
+    bindings: &mut Vec<WorkflowInputBinding>,
+    name: String,
+    value: TaskInputValue,
+) -> Result<(), RuntimeError> {
+    let binding = WorkflowInputBinding { name, value };
+    binding.validate().map_err(invalid)?;
+    if inputs.len() >= MAX_WORKFLOW_INPUTS && !inputs.contains_key(&binding.name) {
+        return Err(invalid(format!(
+            "a workflow can have at most {MAX_WORKFLOW_INPUTS} supplied input names"
+        )));
+    }
+    // Future tasks see the final value. A diff of that map would lose
+    // intermediate and repeated bindings in this same accepted command.
+    inputs.insert(binding.name.clone(), binding.value.clone());
+    bindings.push(binding);
+    Ok(())
+}
 
 impl TaskRuntime {
     // Called under the admission gate, after authorization, replay and shutdown

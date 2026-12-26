@@ -27,6 +27,26 @@ impl WorkflowReader for Admission<'_> {
             .workflow_closed_lineage(workflow, generation, root)
     }
 
+    fn workflow_expired_task(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        task: &TaskId,
+    ) -> Result<Option<serde_json::Value>, PersistenceError> {
+        self.store.workflow_expired_task(workflow, generation, task)
+    }
+
+    fn workflow_expired_tasks(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        after: Option<&TaskId>,
+        limit: u16,
+    ) -> Result<StoredTaskPage, PersistenceError> {
+        self.store
+            .workflow_expired_tasks(workflow, generation, after, limit)
+    }
+
     fn workflow_admissions(
         &self,
         workflow: &WorkflowId,

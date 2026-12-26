@@ -161,6 +161,24 @@ pub(super) fn prior_document(
         .transpose()
 }
 
+pub(super) fn remove(
+    write: &redb::WriteTransaction,
+    old: &WorkflowSnapshot,
+    task: &TaskId,
+) -> Result<(serde_json::Value, u64), PersistenceError> {
+    let mut table = write.open_table(TASK_ROWS).map_err(error::redb)?;
+    let key = format!("{}{task}", prefix(&old.workflow));
+    let bytes = table
+        .remove(key.as_str())
+        .map_err(error::redb)?
+        .ok_or_else(|| error::corruption("collected task lost its detail row"))?;
+    let mut saved = row(bytes.value(), &old.workflow, old.generation, task.as_str())?;
+    let charge = saved.charge(bytes.value().len())?;
+    let mut facts = write.open_table(TASK_FACTS).map_err(error::redb)?;
+    history::remove(&mut facts, &mut saved)?;
+    Ok((saved.document, charge))
+}
+
 pub(super) fn get(
     read: &redb::ReadTransaction,
     workflow: &WorkflowId,
@@ -424,6 +442,17 @@ fn write_rows(
         let old_len = if let (Some(value), Some(previous)) = (&prior, previous.as_ref()) {
             if previous.document == next.document && previous.facts == next.facts {
                 continue;
+            }
+            if matches!(kind, WriteKind::Online(_))
+                && previous
+                    .document
+                    .get("removed")
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true)
+            {
+                return Err(bounds(
+                    "a withdrawn task cannot change its final definition or evidence",
+                ));
             }
             previous.charge(value.value().len())?
         } else {

@@ -45,6 +45,18 @@ fn counter_credit(value: u64) -> Result<u64, RuntimeError> {
 }
 
 impl WorkIndex {
+    // After an intervening stop even a terminal consumer can be the
+    // inclusive endpoint needed to resume a pending page.
+    pub(super) fn fanout_references(&self, task: &TaskId) -> bool {
+        self.fanout.as_ref().is_some_and(|fanout| {
+            fanout.pages.contains_key(task)
+                || fanout
+                    .pages
+                    .values()
+                    .any(|page| &page.next == task || &page.through == task)
+        })
+    }
+
     // A changed definition always sees current evidence, even if it
     // reattaches to the same producer within an older page's range.
     pub(super) fn deferred(&self, task: &TaskRecord, source: &TaskId) -> bool {

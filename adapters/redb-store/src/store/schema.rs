@@ -22,6 +22,7 @@ pub(crate) fn validate_format(database: &Database) -> Result<(), PersistenceErro
     )?;
     crate::schema::validate_tables(&read)?;
     crate::task::validate_accounting(&read, STORAGE_SCHEMA_VERSION)?;
+    crate::task::collection::validate(&read)?;
     check_headers(&read)?;
     crate::task::validate_wake_count(&read)?;
     check_settlement_count(&read)
@@ -113,6 +114,7 @@ pub(crate) enum ConversionSource {
     WithFanout = 36,
     WithActiveLoad = 37,
     WithClosedLineages = 38,
+    WithStorageApprovals = 39,
 }
 
 /// Only a private offline copy enters this reader. Physical 19 first gains the
@@ -157,7 +159,7 @@ pub(crate) fn prepare_conversion(
                 ConversionSource::WithWorkIndex
             }
         }
-        29..=38 => {
+        29..=39 => {
             require_format(&read, physical, physical)?;
             let source = match physical {
                 29 => {
@@ -177,6 +179,11 @@ pub(crate) fn prepare_conversion(
                     crate::schema::validate_lineage_tables(&read)?;
                     crate::task::validate_wake_count(&read)?;
                     ConversionSource::WithClosedLineages
+                }
+                39 => {
+                    crate::schema::validate_approval_tables(&read)?;
+                    crate::task::validate_wake_count(&read)?;
+                    ConversionSource::WithStorageApprovals
                 }
                 30 => {
                     crate::schema::validate_decision_tables(&read)?;
@@ -198,7 +205,7 @@ pub(crate) fn prepare_conversion(
         }
         _ => {
             return Err(PersistenceError::InvalidDocument(
-                "offline conversion requires physical 19, 20 or 25 through 38".into(),
+                "offline conversion requires physical 19, 20 or 25 through 39".into(),
             ));
         }
     };
@@ -246,6 +253,7 @@ pub(crate) fn initialize_schema(
             table.insert(key, value).map_err(error::redb)?;
         }
     }
+    crate::task::collection::initialize(&write, true)?;
     let bytes = crate::json::encode(
         &crate::artifact::ArtifactAccountingRecord::EMPTY,
         "artifact accounting",

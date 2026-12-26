@@ -6,9 +6,10 @@ use milkdrift_blueprint::{TaskId, TaskInputValue, WorkflowId};
 use milkdrift_persistence::{
     PersistenceError, SchedulingBudget, SchedulingRead, StoredTaskPage, TimestampMillis,
     WorkflowAdmissionSelection, WorkflowCommandReceipt, WorkflowCommit, WorkflowCommitOutcome,
-    WorkflowDeadline, WorkflowDependency, WorkflowHeader, WorkflowHeaders, WorkflowPage,
-    WorkflowReader, WorkflowSettlement, WorkflowSnapshot, WorkflowStorageUsage, WorkflowStore,
-    WorkflowWake, WorkflowWakeReason, WorkflowWakes,
+    WorkflowDeadline, WorkflowDependency, WorkflowExpiryCandidate, WorkflowExpiryProjection,
+    WorkflowHeader, WorkflowHeaders, WorkflowPage, WorkflowReader, WorkflowSettlement,
+    WorkflowSnapshot, WorkflowStorageUsage, WorkflowStore, WorkflowWake, WorkflowWakeReason,
+    WorkflowWakes,
 };
 use milkdrift_redb_store::RedbStore;
 use milkdrift_runtime::ManualClock;
@@ -52,6 +53,8 @@ pub(super) struct ReadFaults {
     artifact_budget: Mutex<Option<WorkspaceBudget>>,
     reads: Mutex<BTreeMap<TaskId, usize>>,
     input_reads: AtomicUsize,
+    expired_pages: AtomicUsize,
+    expiry_candidate: Mutex<Option<WorkflowExpiryCandidate>>,
     scheduling: Mutex<(usize, u64)>,
     after_page: Option<ReadHook>,
     after_task: Option<ReadHook>,
@@ -73,6 +76,8 @@ impl ReadFaults {
             artifact_budget: Mutex::default(),
             reads: Mutex::default(),
             input_reads: AtomicUsize::default(),
+            expired_pages: AtomicUsize::default(),
+            expiry_candidate: Mutex::default(),
             scheduling: Mutex::default(),
             after_page: None,
             after_task: None,
@@ -180,6 +185,18 @@ impl ReadFaults {
         self.input_reads.load(Ordering::Relaxed)
     }
 
+    pub(super) fn expired_pages(&self) -> usize {
+        self.expired_pages.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn next_expiry_candidate(&self, candidate: WorkflowExpiryCandidate) -> TestResult {
+        *self
+            .expiry_candidate
+            .lock()
+            .map_err(|_| "expiry fault poisoned")? = Some(candidate);
+        Ok(())
+    }
+
     pub(super) fn take_scheduling_charge(&self) -> TestResult<(usize, u64)> {
         let mut charged = self
             .scheduling
@@ -285,6 +302,27 @@ impl ReadFaults {
 }
 
 impl WorkflowReader for ReadFaults {
+    fn workflow_expired_task(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        task: &TaskId,
+    ) -> Result<Option<Value>, PersistenceError> {
+        self.store.workflow_expired_task(workflow, generation, task)
+    }
+
+    fn workflow_expired_tasks(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        after: Option<&TaskId>,
+        limit: u16,
+    ) -> Result<StoredTaskPage, PersistenceError> {
+        self.expired_pages.fetch_add(1, Ordering::Relaxed);
+        self.store
+            .workflow_expired_tasks(workflow, generation, after, limit)
+    }
+
     fn workflow_closed_lineage(
         &self,
         workflow: &WorkflowId,
@@ -366,6 +404,37 @@ impl WorkflowReader for ReadFaults {
 }
 
 impl WorkflowStore for ReadFaults {
+    fn collect_workflow_task(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        task: &TaskId,
+        project: fn(
+            WorkflowExpiryCandidate,
+        ) -> Result<Option<WorkflowExpiryProjection>, PersistenceError>,
+    ) -> Result<bool, PersistenceError> {
+        let candidate = self
+            .expiry_candidate
+            .lock()
+            .map_err(|_| PersistenceError::Corruption("expiry fault poisoned".into()))?
+            .take();
+        if let Some(candidate) = candidate {
+            // Challenge the real projection with damaged evidence without
+            // handing that evidence to the writer.
+            if &candidate.snapshot.workflow != workflow
+                || candidate.snapshot.generation != generation
+                || &candidate.task != task
+            {
+                return Err(PersistenceError::Corruption(
+                    "unexpected expiry selection".into(),
+                ));
+            }
+            return project(candidate).map(|_| false);
+        }
+        self.store
+            .collect_workflow_task(workflow, generation, task, project)
+    }
+
     fn scheduling_snapshot(
         &self,
         id: &WorkflowId,

@@ -124,7 +124,11 @@ fn seed(root: &Path, count: u8, tasks: BTreeMap<TaskId, Value>) -> TestResult {
 pub(super) fn previous_format(db: &Database, format: u64) -> TestResult {
     let read = db.begin_read()?;
     let write = db.begin_write()?;
-    assert!(write.delete_table(crate::schema::TASK_STORAGE_APPROVALS)?);
+    assert!(write.delete_table(crate::schema::TASK_EXPIRED)?);
+    assert!(write.delete_table(crate::schema::TASK_RETENTION)?);
+    if format < 39 {
+        assert!(write.delete_table(crate::schema::TASK_STORAGE_APPROVALS)?);
+    }
     if format < 38 {
         assert!(write.delete_table(crate::schema::TASK_CLOSED_LINEAGES)?);
     }
@@ -161,6 +165,13 @@ pub(super) fn previous_format(db: &Database, format: u64) -> TestResult {
     )?;
     if format < 37 {
         totals.active = None;
+    }
+    // Measure the discarded index directly. Reading the tasks here would
+    // reject a deliberately missing native claim before conversion runs.
+    for row in read.open_table(crate::schema::TASK_EXPIRED)?.iter()? {
+        let (key, value) = row?;
+        let charge = add(key.value().len() as u64, value.value().len() as u64)?;
+        totals.history_bytes = replace(totals.history_bytes, charge, 0)?;
     }
     for row in read.open_table(TASK_WORKFLOWS)?.iter()? {
         let (key, original) = row?;
@@ -412,6 +423,7 @@ fn projection_cannot_rewrite_an_accepted_fact_or_leave_automatic_admission_enabl
         p.inputs.remove("brief");
     });
     refuse(workflow, &|p| p.snapshot.activity.assess = true);
+    refuse(workflow, &|p| p.snapshot.activity.expired_tasks = 1);
     refuse(workflow, &|p| p.snapshot.activity.schedule = true);
     refuse(workflow, &|p| {
         if let Some(fields) = p.snapshot.document.as_object_mut() {
@@ -528,6 +540,7 @@ fn only_the_newly_held_row_changes_and_its_bytes_are_charged_once() -> TestResul
             crate::schema::TASK_INPUT_PINS,
             crate::schema::TASK_WAKES,
             crate::schema::TASK_CLOSED_LINEAGES,
+            crate::schema::TASK_EXPIRED,
         ] {
             for row in read.open_table(definition)?.iter()? {
                 let (key, bytes) = row?;

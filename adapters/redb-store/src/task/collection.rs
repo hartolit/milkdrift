@@ -1,0 +1,233 @@
+//! Retention is disabled on adoption until an operator reviews the old
+//! evidence. Hold the writer across selection and publication so a reader
+//! cannot add a reference in the gap between the last check and removal.
+use super::{RedbStore, current_snapshot, retention};
+use crate::{
+    error, json,
+    schema::{TASK_ADMISSIONS, TASK_OUTPUT_USAGE, TASK_RETENTION, TASK_WORKFLOWS},
+};
+use milkdrift_blueprint::{TaskId, WorkflowId};
+use milkdrift_persistence::{
+    PersistenceError, TimestampMillis, WorkflowCommit, WorkflowExpiryCandidate,
+    WorkflowExpiryProjection, WorkflowSnapshot,
+};
+use redb::{ReadTransaction, ReadableTable, ReadableTableMetadata, WriteTransaction};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+const POLICY: &str = "policy";
+const FAMILY: &str = "workflow retention policy";
+const INITIAL_PERIOD_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Period {
+    AwaitingReview,
+    InitialThirtyDays,
+}
+
+// Neither append-only table has a row for a task with no pins. Protect
+// negative lookups against a lost link without copying the link inventory.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Policy {
+    period: Period,
+    admissions: u64,
+    outputs: u64,
+}
+
+pub(crate) fn initialize(write: &WriteTransaction, fresh: bool) -> Result<(), PersistenceError> {
+    let policy = Policy {
+        period: if fresh {
+            Period::InitialThirtyDays
+        } else {
+            Period::AwaitingReview
+        },
+        admissions: write
+            .open_table(TASK_ADMISSIONS)
+            .map_err(error::redb)?
+            .len()
+            .map_err(error::redb)?,
+        outputs: write
+            .open_table(TASK_OUTPUT_USAGE)
+            .map_err(error::redb)?
+            .len()
+            .map_err(error::redb)?,
+    };
+    let bytes = json::encode(&policy, FAMILY)?;
+    let mut table = write.open_table(TASK_RETENTION).map_err(error::redb)?;
+    if table
+        .insert(POLICY, bytes.as_slice())
+        .map_err(error::redb)?
+        .is_some()
+    {
+        return Err(error::corruption("retention policy already initialized"));
+    }
+    Ok(())
+}
+
+fn policy(
+    table: &impl ReadableTable<&'static str, &'static [u8]>,
+) -> Result<Policy, PersistenceError> {
+    let row = table
+        .get(POLICY)
+        .map_err(error::redb)?
+        .ok_or_else(|| error::corruption("retention policy missing"))?;
+    if table.len().map_err(error::redb)? != 1 {
+        return Err(error::corruption("invalid retention policy"));
+    }
+    json::decode(row.value(), FAMILY)
+}
+
+pub(super) enum Pins {
+    Admissions,
+    Outputs,
+}
+
+pub(super) fn record_growth(
+    write: &WriteTransaction,
+    pins: Pins,
+    before: u64,
+    after: u64,
+) -> Result<(), PersistenceError> {
+    if after == before {
+        return Ok(());
+    }
+    let mut table = write.open_table(TASK_RETENTION).map_err(error::redb)?;
+    let mut saved = policy(&table)?;
+    let count = match pins {
+        Pins::Admissions => &mut saved.admissions,
+        Pins::Outputs => &mut saved.outputs,
+    };
+    if after < before || *count != before {
+        return Err(error::corruption(
+            "task retention links changed outside publication",
+        ));
+    }
+    *count = after;
+    table
+        .insert(POLICY, json::encode(&saved, FAMILY)?.as_slice())
+        .map_err(error::redb)?;
+    Ok(())
+}
+
+pub(crate) fn period_ms(read: &ReadTransaction) -> Result<Option<u64>, PersistenceError> {
+    let saved = policy(&read.open_table(TASK_RETENTION).map_err(error::redb)?)?;
+    if saved.admissions
+        != read
+            .open_table(TASK_ADMISSIONS)
+            .map_err(error::redb)?
+            .len()
+            .map_err(error::redb)?
+        || saved.outputs
+            != read
+                .open_table(TASK_OUTPUT_USAGE)
+                .map_err(error::redb)?
+                .len()
+                .map_err(error::redb)?
+    {
+        return Err(error::corruption(
+            "task retention links differ from their saved counts",
+        ));
+    }
+    Ok(match saved.period {
+        Period::AwaitingReview => None,
+        Period::InitialThirtyDays => Some(INITIAL_PERIOD_MS),
+    })
+}
+
+pub(crate) fn validate(read: &ReadTransaction) -> Result<(), PersistenceError> {
+    period_ms(read).map(|_| ())
+}
+
+pub(super) fn collect(
+    store: &RedbStore,
+    workflow: &WorkflowId,
+    generation: u64,
+    task: &TaskId,
+    project: fn(
+        WorkflowExpiryCandidate,
+    ) -> Result<Option<WorkflowExpiryProjection>, PersistenceError>,
+) -> Result<bool, PersistenceError> {
+    let write = store.database().begin_write().map_err(error::redb)?;
+    let observed = store.clock.now()?;
+    crate::clock::require_clock_in_transaction(&write, observed)?;
+    let read = store.database().begin_read().map_err(error::redb)?;
+    let Some(cutoff) = period_ms(&read)?
+        .and_then(|period| observed.get().checked_sub(period))
+        .map(TimestampMillis::new)
+    else {
+        return Ok(false);
+    };
+    let prior = read
+        .open_table(TASK_WORKFLOWS)
+        .map_err(error::redb)?
+        .get(workflow.as_str())
+        .map_err(error::redb)?
+        .map(|row| current_snapshot(row.value()))
+        .transpose()?;
+    let actual = prior.as_ref().map(|old| old.generation);
+    let Some(prior) = prior.filter(|old| old.generation == generation && old.workflow == *workflow)
+    else {
+        return Err(PersistenceError::WorkflowGenerationConflict {
+            workflow: workflow.clone(),
+            expected: Some(generation),
+            actual,
+        });
+    };
+    let Some(candidate) = retention::candidate(&read, &prior, task, cutoff, observed)? else {
+        return Ok(false);
+    };
+    drop(read);
+    let Some(WorkflowExpiryProjection { snapshot, compact }) = project(candidate)? else {
+        return Ok(false);
+    };
+    validate_projection(prior, &snapshot, &compact, cutoff, observed)?;
+    store.publish_workflow(
+        write,
+        WorkflowCommit {
+            snapshot,
+            expected_generation: Some(generation),
+            command: None,
+            input_bindings: Vec::new(),
+            task_rows: Default::default(),
+            lineage_changes: Default::default(),
+        },
+        Some((task, &compact)),
+    )?;
+    Ok(true)
+}
+
+// Only the work index, its scheduling credits, physical count and
+// generation may change. In particular a projection cannot replace any
+// command, allowance, time, open proof or outcome in the workflow document.
+fn validate_projection(
+    mut old: WorkflowSnapshot,
+    next: &WorkflowSnapshot,
+    compact: &Value,
+    cutoff: TimestampMillis,
+    observed: TimestampMillis,
+) -> Result<(), PersistenceError> {
+    let invalid = || {
+        PersistenceError::InvalidDocument(
+            "task expiry changed unrelated workflow state or the selected cutoff".into(),
+        )
+    };
+    old.generation = old.generation.checked_add(1).ok_or_else(invalid)?;
+    *old.document.get_mut("generation").ok_or_else(invalid)? = Value::from(old.generation);
+    old.activity.task_count = old.activity.task_count.checked_sub(1).ok_or_else(invalid)?;
+    old.activity.expired_tasks = old
+        .activity
+        .expired_tasks
+        .checked_add(1)
+        .ok_or_else(invalid)?;
+    old.work_index.clone_from(&next.work_index);
+    old.reserved_bytes = next.reserved_bytes;
+    if &old != next
+        || compact.get("expired_at").and_then(Value::as_u64) != Some(observed.get())
+        || compact.get("cutoff").and_then(Value::as_u64) != Some(cutoff.get())
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}

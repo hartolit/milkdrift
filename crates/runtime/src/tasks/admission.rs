@@ -2,13 +2,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use milkdrift_authority::{AuthorityDecisionSnapshot, ExecutionAuthorityBasis};
 use milkdrift_blueprint::{
-    MAX_TASK_BATCH_ACTIONS, MAX_WORKFLOW_INPUTS, TaskBatch, TaskChange, TaskDefinition, TaskId,
-    TaskInputBinding, TaskInputValue, WorkflowAccount, WorkflowCreate, WorkflowId,
-    validate_task_set,
+    MAX_TASK_BATCH_ACTIONS, TaskBatch, TaskChange, TaskDefinition, TaskId, TaskInputBinding,
+    WorkflowAccount, WorkflowCreate, WorkflowId, validate_task_set,
 };
 use milkdrift_persistence::{
     MAX_RETAINED_TASK_ROWS, WorkflowCommandAcceptance, WorkflowCommandReceipt,
-    WorkflowCommitOutcome, WorkflowInputBinding,
+    WorkflowCommitOutcome,
 };
 use milkdrift_workspace::RunId;
 
@@ -175,7 +174,7 @@ impl TaskRuntime {
                 .get(&task.alias)
                 .ok_or_else(|| invalid("task alias missing"))?
                 .clone();
-            let definition = remap_definition(task.definition, &aliases)?;
+            let definition = remap_definition(task.definition, &aliases, &tasks)?;
             tasks.insert(
                 id.clone(),
                 TaskRecord {
@@ -202,7 +201,7 @@ impl TaskRuntime {
         let mut inputs = BTreeMap::new();
         let mut input_bindings = Vec::new();
         for (name, value) in request.inputs {
-            bind_input(&mut inputs, &mut input_bindings, name, value)?;
+            rebind::bind_input(&mut inputs, &mut input_bindings, name, value)?;
         }
         for task in tasks.values() {
             task.definition
@@ -485,6 +484,7 @@ impl TaskRuntime {
                 }
                 TaskChange::Add { alias, definition } => {
                     self.validate_future_definition(&record, &definition)?;
+                    let definition = remap_definition(definition, &aliases, &record.tasks)?;
                     let id = aliases
                         .get(&alias)
                         .ok_or_else(|| invalid("missing allocated alias"))?
@@ -502,7 +502,7 @@ impl TaskRuntime {
                             legacy_planner: false,
                             id,
                             version: 1,
-                            definition: remap_definition(definition, &aliases)?,
+                            definition,
                             previous_definitions: Vec::new(),
                             removed: false,
                             state: TaskState::Queued,
@@ -524,6 +524,7 @@ impl TaskRuntime {
                     definition,
                 } => {
                     self.validate_future_definition(&record, &definition)?;
+                    let definition = remap_definition(definition, &aliases, &record.tasks)?;
                     let value = future_task(&mut record, &task, expected_version)?;
                     if value.previous_definitions.len() >= MAX_PREVIOUS_DEFINITIONS {
                         return Err(invalid(
@@ -531,7 +532,7 @@ impl TaskRuntime {
                         ));
                     }
                     value.previous_definitions.push(value.definition.clone());
-                    value.definition = remap_definition(definition, &aliases)?;
+                    value.definition = definition;
                     value.version = value
                         .version
                         .checked_add(1)
@@ -549,7 +550,7 @@ impl TaskRuntime {
                     task.reason = Some("unstarted obligation removed by an authorized edit".into());
                 }
                 TaskChange::BindInput { name, value } => {
-                    bind_input(&mut record.inputs, &mut input_bindings, name, value)?;
+                    rebind::bind_input(&mut record.inputs, &mut input_bindings, name, value)?;
                 }
                 TaskChange::Stop { task } => {
                     let task = record
@@ -735,26 +736,6 @@ fn stale_generation(expected: u64, actual: u64) -> RuntimeError {
     RuntimeError::InvalidTransition(format!(
         "stale workflow generation: expected {expected}, actual {actual}"
     ))
-}
-
-fn bind_input(
-    inputs: &mut BTreeMap<String, TaskInputValue>,
-    bindings: &mut Vec<WorkflowInputBinding>,
-    name: String,
-    value: TaskInputValue,
-) -> Result<(), RuntimeError> {
-    let binding = WorkflowInputBinding { name, value };
-    binding.validate().map_err(invalid)?;
-    if inputs.len() >= MAX_WORKFLOW_INPUTS && !inputs.contains_key(&binding.name) {
-        return Err(invalid(format!(
-            "a workflow can have at most {MAX_WORKFLOW_INPUTS} supplied input names"
-        )));
-    }
-    // Future tasks see the final value. A diff of that map would lose
-    // intermediate and repeated bindings in this same accepted command.
-    inputs.insert(binding.name.clone(), binding.value.clone());
-    bindings.push(binding);
-    Ok(())
 }
 
 pub(super) fn correction_result<'a>(
@@ -976,15 +957,22 @@ fn definitions(tasks: &BTreeMap<TaskId, TaskRecord>) -> BTreeMap<TaskId, TaskDef
 fn remap_definition(
     mut definition: TaskDefinition,
     aliases: &BTreeMap<TaskId, TaskId>,
+    retained: &BTreeMap<TaskId, TaskRecord>,
 ) -> Result<TaskDefinition, RuntimeError> {
-    // A reference names an alias in this command or an earlier task. A
-    // missing predecessor cannot become valid by guessing the next ID.
+    // Selection reads every named source. Check each definition now, since
+    // a later revision or withdrawal can hide an expired source from the
+    // final graph while keeping that intermediate definition in history.
     let resolve = |id: &TaskId| {
         if let Some(task) = aliases.get(id) {
             return Ok(task.clone());
         }
         if aliases.values().any(|allocated| allocated == id) {
             return Err(invalid("new task references must use their declared alias"));
+        }
+        if !retained.contains_key(id) {
+            return Err(invalid(format!(
+                "task {id} is absent or outside retained history"
+            )));
         }
         Ok(id.clone())
     };

@@ -270,8 +270,12 @@ fn check_projection(
 pub(crate) fn check_current(
     db: &Database,
     config: &RedbStoreConfig,
+    format: ConversionSource,
 ) -> Result<(), PersistenceError> {
     let read = db.begin_read().map_err(error::redb)?;
+    if super::collection::period_ms(&read)?.is_some() {
+        return Err(error::corruption("conversion cannot enable task expiry"));
+    }
     let totals = check_accounts(&read, None)?;
     totals
         .verified_load(
@@ -286,7 +290,7 @@ pub(crate) fn check_current(
         ));
     }
     let account = management::read(&read, config.workflow_limits)?;
-    if account.generation != 1 {
+    if format < ConversionSource::WithStorageApprovals && account.generation != 1 {
         return Err(error::corruption(
             "conversion cannot issue a storage approval",
         ));
@@ -325,6 +329,7 @@ fn check_accounts(
         ]
         .into_iter()
         .chain(closed.then_some(crate::schema::TASK_CLOSED_LINEAGES))
+        .chain(source.is_none().then_some(crate::schema::TASK_EXPIRED))
         {
             for item in read
                 .open_table(definition)
@@ -357,6 +362,14 @@ fn check_accounts(
         let (key, value) = row.map_err(error::redb)?;
         let saved: WorkflowSnapshot = json::decode(value.value(), "task workflow")?;
         headers::check(&header, key.value(), Some(&saved))?;
+        // No supported source has ever collected a task. Adoption only
+        // reconstructs pins, even on a retry after the format commit.
+        if saved.activity.expired_tasks != 0 {
+            return Err(error::corruption("unexpected expiry at conversion"));
+        }
+        if source.is_none() {
+            history = add(history, super::retention::check(read, &saved)?)?;
+        }
         if !active_load && saved.load.is_some() {
             return Err(error::corruption(
                 "unexpected historical active workflow load",

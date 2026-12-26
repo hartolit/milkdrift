@@ -7,6 +7,20 @@ use milkdrift_persistence::{StoredTaskPage, TimestampMillis, WorkflowReader, Wor
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
+impl TaskRecord {
+    pub(super) fn check_history(&self, id: &TaskId) -> Result<(), RuntimeError> {
+        if id != &self.id
+            || usize::try_from(self.version).ok() != self.previous_definitions.len().checked_add(1)
+            || self.previous_definitions.len() > super::admission::MAX_PREVIOUS_DEFINITIONS
+        {
+            return Err(RuntimeError::InvalidHistory(
+                "task identity or definition history is inconsistent".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Identity-ordered task records loaded at one accepted workflow generation.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(transparent)]
@@ -16,11 +30,15 @@ pub struct WorkflowTasks {
     changed: BTreeSet<TaskId>,
     #[serde(skip)]
     pub(super) baseline: Option<Box<super::index::Baseline>>,
+    // Only a complete read rechecks the compact inventory. Guarded
+    // transitions take these totals from their index baseline.
+    #[serde(skip)]
+    pub(super) expired: super::expiry::Expired,
 }
 
 impl PartialEq for WorkflowTasks {
     fn eq(&self, other: &Self) -> bool {
-        self.rows == other.rows
+        self.rows == other.rows && self.expired == other.expired
     }
 }
 
@@ -64,6 +82,7 @@ impl WorkflowTasks {
             changed: rows.keys().cloned().collect(),
             rows,
             baseline: None,
+            expired: super::expiry::Expired::default(),
         }
     }
 

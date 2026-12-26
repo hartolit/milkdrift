@@ -78,7 +78,8 @@ impl LegacyCopy {
     /// Check row digests and compare exact receipt bytes. After reopening, check
     /// the records outside the task projection and every copied file outside redb
     /// against their staged contents, including unfinished execution work.
-    /// Return the original database fingerprint and verified workflow and receipt counts.
+    /// Return the original database fingerprint and verified workflow and workflow command
+    /// receipt counts. Storage approvals are verified separately.
     /// Old inline and addressed planners require individual review. From physical
     /// 26 onward preserve those holds and the binding history. Keep the individual
     /// execution records from 27 onward and check the work index from 28.
@@ -99,8 +100,10 @@ impl LegacyCopy {
     /// receives the source format so it can also verify physical 36's
     /// pending fan-out and physical 37's active charges. Physical 38
     /// already has closed roots, including those with no failures. Compare
-    /// each count with the original and retain the exact rows. All sources
-    /// must fit the reserve for a future storage increase before activation.
+    /// each count with the original and retain the exact rows. Preserve
+    /// physical 39's approved limits and every original approval. All sources
+    /// must fit the new retention links and the reserve for the next storage
+    /// increase. Keep expiry disabled pending an authorized review.
     /// An index returned by either earlier projection must also match the rows.
     /// Once the copy reopens, `verify_workflow` must check each snapshot against
     /// the task rows, inputs and receipts the current runtime will read.
@@ -157,31 +160,14 @@ impl LegacyCopy {
             copy.format,
         )?;
         let source = copy.database.begin_read().map_err(error::redb)?;
-        let projected = match copy.format {
-            ConversionSource::InlineTasks => {
-                crate::task::conversion::convert(&copy.database, source, config, project)?
-            }
-            ConversionSource::AddressedTasks => {
-                crate::task::addressed::convert(&copy.database, source, config, project_addressed)?
-            }
-            ConversionSource::WithInputs => {
-                crate::task::addressed::convert_with_inputs(&copy.database, source, config)?
-            }
-            ConversionSource::WithFacts
-            | ConversionSource::WithWorkIndex
-            | ConversionSource::WithSettlements
-            | ConversionSource::WithDecisions
-            | ConversionSource::WithReferences
-            | ConversionSource::WithOpenProofs
-            | ConversionSource::WithLineageAccounts
-            | ConversionSource::WithRenewals
-            | ConversionSource::WithWakes
-            | ConversionSource::WithFanout
-            | ConversionSource::WithActiveLoad
-            | ConversionSource::WithClosedLineages => {
-                crate::task::addressed::with_facts(source, copy.format)?
-            }
-        };
+        let projected = project_tasks(
+            copy.format,
+            &copy.database,
+            source,
+            config,
+            project,
+            project_addressed,
+        )?;
         let (workflows, receipts) =
             crate::task::conversion::finish(&copy.database, config, projected, index, |_| Ok(()))?;
         // Close redb, retaining the original file lock. Reopen through the
@@ -198,7 +184,7 @@ impl LegacyCopy {
             ));
         }
         backup::verify_conversion_files(&destination, &copy.directories, &copy.files)?;
-        crate::task::addressed::check_current(&converted.store.database, config)?;
+        crate::task::addressed::check_current(&converted.store.database, config, copy.format)?;
         verify_readers(&converted, workflows, verify_workflow)?;
         Ok((copy.digest, workflows, receipts))
     }
@@ -207,6 +193,42 @@ impl LegacyCopy {
     #[must_use]
     pub fn source_digest(&self) -> &str {
         &self.digest
+    }
+}
+
+// A disposable inspection and a resumable activation must agree on which
+// evidence is already addressed and which records need a runtime projection.
+fn project_tasks(
+    format: ConversionSource,
+    database: &Database,
+    source: redb::ReadTransaction,
+    config: &RedbStoreConfig,
+    project: impl FnMut(LegacyWorkflowSnapshot) -> Result<WorkflowImport, PersistenceError>,
+    project_addressed: impl FnMut(
+        WorkflowSnapshot,
+        BTreeMap<TaskId, serde_json::Value>,
+    ) -> Result<WorkflowImport, PersistenceError>,
+) -> Result<crate::task::conversion::Projected, PersistenceError> {
+    use crate::task::{addressed, conversion};
+    match format {
+        ConversionSource::InlineTasks => conversion::convert(database, source, config, project),
+        ConversionSource::AddressedTasks => {
+            addressed::convert(database, source, config, project_addressed)
+        }
+        ConversionSource::WithInputs => addressed::convert_with_inputs(database, source, config),
+        ConversionSource::WithFacts
+        | ConversionSource::WithWorkIndex
+        | ConversionSource::WithSettlements
+        | ConversionSource::WithDecisions
+        | ConversionSource::WithReferences
+        | ConversionSource::WithOpenProofs
+        | ConversionSource::WithLineageAccounts
+        | ConversionSource::WithRenewals
+        | ConversionSource::WithWakes
+        | ConversionSource::WithFanout
+        | ConversionSource::WithActiveLoad
+        | ConversionSource::WithClosedLineages
+        | ConversionSource::WithStorageApprovals => addressed::with_facts(source, format),
     }
 }
 

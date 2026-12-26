@@ -118,6 +118,13 @@ Peer tombstones retain acceptance and final disposition while eligible detailed 
 Audit may evict its oldest rows. Artifact cleanup follows independent ownership and retention checks.
 These mechanisms do not remove accepted ordinary task history or request identities.
 
+For settled task detail, [the workflow port](src/task.rs) keeps the
+selected task, cutoff and proposed replacement in one guarded operation.
+A stale generation requires a new read. A deferred candidate keeps its
+original detail. A successful write keeps the task identity occupied and
+the exact receipt available. Only full verification needs to read all
+compact pages.
+
 ## Verify a change
 
 Run `cargo test -p milkdrift-persistence --all-features` for contract checks and the

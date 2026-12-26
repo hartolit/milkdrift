@@ -10,14 +10,17 @@ mod projection;
 #[cfg(test)]
 mod tests;
 
-use super::{add, bounds, replace, rows};
-use crate::{error, schema::TASK_REFERENCES};
+use super::{add, bounds, replace, retention, rows};
+use crate::{
+    error,
+    schema::{TASK_EXPIRED, TASK_REFERENCES},
+};
 use milkdrift_blueprint::{MAX_TASK_INPUTS, MAX_WORKFLOW_INPUT_NAME_BYTES, TaskId, WorkflowId};
 use milkdrift_capability::{InvocationRequest, MAX_DURABLE_REFERENCE_BYTES};
 use milkdrift_persistence::{
     PersistenceError, TimestampMillis, WorkflowDeadline, WorkflowDependency, WorkflowSnapshot,
 };
-use redb::{ReadTransaction, WriteTransaction};
+use redb::{ReadTransaction, ReadableTable, WriteTransaction};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -76,6 +79,11 @@ pub(super) struct Delta {
 }
 
 impl Delta {
+    pub(super) fn include(&mut self, bytes: u64) -> Result<(), PersistenceError> {
+        self.added = add(self.added, bytes)?;
+        Ok(())
+    }
+
     pub(super) fn charge(self, history: u64) -> Result<u64, PersistenceError> {
         replace(history, self.removed, self.added)
     }
@@ -91,11 +99,10 @@ fn update(
     table: &mut Table<'_>,
     base: &str,
     task: &TaskId,
-    document: &Value,
+    Targets(mut next): Targets,
     delta: &mut Delta,
 ) -> Result<(), PersistenceError> {
     let prefix = forward(base, task);
-    let mut next = Targets::project(document)?.0;
     let prior = links::page(table, base, &prefix, None, MAX_TARGETS + 1)?;
     if prior.len() > MAX_TARGETS {
         return Err(invalid());
@@ -119,6 +126,21 @@ fn update(
     Ok(())
 }
 
+// Never attach a new consumer to an expired identity. Reuse the projection
+// that drives the actual index update, including adopted corrections and
+// optional output bindings, so the two checks cannot disagree.
+fn require_sources(
+    expired: &impl ReadableTable<&'static str, &'static [u8]>,
+    workflow: &WorkflowId,
+    targets: &Targets,
+) -> Result<(), PersistenceError> {
+    for token in targets.0.keys().filter(|key| key.starts_with('t')) {
+        let (_, source) = token.split_once(':').ok_or_else(invalid)?;
+        retention::require_available(expired, workflow, source)?;
+    }
+    Ok(())
+}
+
 pub(super) fn apply(
     write: &WriteTransaction,
     old: Option<&WorkflowSnapshot>,
@@ -137,10 +159,85 @@ pub(super) fn apply(
         old.map(|s| s.generation),
         next.generation,
     )?;
+    let expired = (next.activity.expired_tasks != 0 && !changes.is_empty())
+        .then(|| write.open_table(TASK_EXPIRED).map_err(error::redb))
+        .transpose()?;
     for (task, document) in changes {
-        update(&mut table, &base, task, document, &mut delta)?;
+        let targets = Targets::project(document)?;
+        if let Some(expired) = &expired {
+            require_sources(expired, &next.workflow, &targets)?;
+        }
+        update(&mut table, &base, task, targets, &mut delta)?;
     }
     Ok(delta)
+}
+
+// Every retained consumer holds its producers, even after settlement.
+// Releasing only a leaf therefore also protects a transitive chain.
+fn releasable(
+    table: &impl ReadableTable<&'static str, &'static [u8]>,
+    base: &str,
+    task: &TaskId,
+    document: &Value,
+) -> Result<Option<Targets>, PersistenceError> {
+    let (token, _) = dependency(WorkflowDependency::Task(task))?;
+    let consumers = format!("{base}r{token}");
+    if !links::page(table, base, &consumers, None, 1)?.is_empty() {
+        return Ok(None);
+    }
+    let targets = Targets::project(document)?;
+    if targets.0.keys().any(|key| key.starts_with(['a', 'h', 'l'])) {
+        return Ok(None);
+    }
+    let prefix = forward(base, task);
+    let stored = links::page(table, base, &prefix, None, MAX_TARGETS + 1)?;
+    if !targets.0.keys().any(|key| key.starts_with('s'))
+        || stored
+            .iter()
+            .map(|(key, value)| (key, value))
+            .ne(targets.0.iter())
+    {
+        return Err(invalid());
+    }
+    Ok(Some(targets))
+}
+
+pub(super) fn protected(
+    read: &ReadTransaction,
+    snapshot: &WorkflowSnapshot,
+    task: &TaskId,
+    document: &Value,
+) -> Result<bool, PersistenceError> {
+    let base = guard(read, &snapshot.workflow, snapshot.generation, 1)?;
+    let table = read.open_table(TASK_REFERENCES).map_err(error::redb)?;
+    Ok(releasable(&table, &base, task, document)?.is_none())
+}
+
+pub(super) fn release(
+    write: &WriteTransaction,
+    old: &WorkflowSnapshot,
+    task: &TaskId,
+    document: &Value,
+    delta: &mut Delta,
+) -> Result<(), PersistenceError> {
+    let base = rows::prefix(&old.workflow);
+    let mut table = write.open_table(TASK_REFERENCES).map_err(error::redb)?;
+    let generation = add(old.generation, 1)?;
+    // Both generations use the same fixed-width head and keep its charge.
+    links::begin(&mut table, &base, Some(old.generation), generation)?;
+    let targets = releasable(&table, &base, task, document)?.ok_or_else(invalid)?;
+    let prefix = forward(&base, task);
+    for (token, value) in targets.0 {
+        links::delete(&mut table, &base, &reverse(&base, &token, task), "", delta)?;
+        links::delete(
+            &mut table,
+            &base,
+            &format!("{prefix}{token}"),
+            &value,
+            delta,
+        )?;
+    }
+    Ok(())
 }
 
 fn guard(
@@ -263,7 +360,13 @@ pub(super) fn backfill(
     let mut table = write.open_table(TASK_REFERENCES).map_err(error::redb)?;
     let mut delta = links::begin(&mut table, &base, None, snapshot.generation)?;
     visit(read, snapshot, |task, document| {
-        update(&mut table, &base, task, document, &mut delta)
+        update(
+            &mut table,
+            &base,
+            task,
+            Targets::project(document)?,
+            &mut delta,
+        )
     })?;
     delta.charge(0)
 }
@@ -277,9 +380,16 @@ pub(super) fn check(
     let generation = format!("{:020}", snapshot.generation);
     links::require(&table, &base, &base, &generation)?;
     let mut expected = links::charge(&base, &generation)?;
+    let expired = (snapshot.activity.expired_tasks != 0)
+        .then(|| read.open_table(TASK_EXPIRED).map_err(error::redb))
+        .transpose()?;
     visit(read, snapshot, |task, document| {
         let prefix = forward(&base, task);
-        for (token, identity) in Targets::project(document).map_err(|_| invalid())?.0 {
+        let targets = Targets::project(document).map_err(|_| invalid())?;
+        if let Some(expired) = &expired {
+            require_sources(expired, &snapshot.workflow, &targets).map_err(|_| invalid())?;
+        }
+        for (token, identity) in targets.0 {
             let key = format!("{prefix}{token}");
             let opposite = reverse(&base, &token, task);
             links::require(&table, &base, &key, &identity)?;

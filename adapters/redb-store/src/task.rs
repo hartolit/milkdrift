@@ -3,10 +3,10 @@
 use milkdrift_blueprint::{TaskId, TaskInputValue, WorkflowId};
 use milkdrift_persistence::{
     MAX_WORKFLOW_DOCUMENT_BYTES, MAX_WORKFLOW_REQUEST_BYTES, PersistenceError, SchedulingBudget,
-    SchedulingRead, StoredTaskPage, TimestampMillis, WorkflowAdmissionSelection,
-    WorkflowCommandReceipt, WorkflowCommit, WorkflowCommitOutcome, WorkflowDeadline,
-    WorkflowDependency, WorkflowLoad, WorkflowPage, WorkflowReader, WorkflowSettlement,
-    WorkflowSnapshot, WorkflowStore, WorkflowWake, WorkflowWakeReason, WorkflowWakes,
+    SchedulingRead, StoredTaskPage, TimestampMillis, WorkflowCommandReceipt, WorkflowCommit,
+    WorkflowCommitOutcome, WorkflowDeadline, WorkflowDependency, WorkflowExpiryCandidate,
+    WorkflowExpiryProjection, WorkflowLoad, WorkflowPage, WorkflowSettlement, WorkflowSnapshot,
+    WorkflowStore, WorkflowWake, WorkflowWakeReason, WorkflowWakes,
 };
 use redb::{ReadableTable, ReadableTableMetadata};
 use serde::{Deserialize, Serialize};
@@ -30,6 +30,7 @@ pub(crate) mod actions;
 mod active;
 pub(crate) mod addressed;
 mod capacity;
+pub(crate) mod collection;
 pub(crate) mod conversion;
 mod decisions;
 mod headers;
@@ -37,7 +38,10 @@ mod inputs;
 pub(crate) mod legacy;
 pub(crate) mod management;
 mod proofs;
+mod reader;
+use reader::TaskRead;
 mod references;
+mod retention;
 mod rows;
 mod scheduling;
 mod settlements;
@@ -81,124 +85,6 @@ pub(crate) fn validate_index_owner(
 
 fn is_zero(value: &u64) -> bool {
     *value == 0
-}
-
-impl WorkflowReader for RedbStore {
-    fn workflow_closed_lineage(
-        &self,
-        workflow: &WorkflowId,
-        generation: u64,
-        root: &TaskId,
-    ) -> Result<u32, PersistenceError> {
-        TaskRead::new(self.database())?.workflow_closed_lineage(workflow, generation, root)
-    }
-
-    fn workflow_admissions(
-        &self,
-        workflow: &WorkflowId,
-        generation: u64,
-        selection: WorkflowAdmissionSelection<'_>,
-    ) -> Result<std::collections::BTreeMap<TaskId, serde_json::Value>, PersistenceError> {
-        TaskRead::new(self.database())?.workflow_admissions(workflow, generation, selection)
-    }
-
-    fn workflow_inputs(
-        &self,
-        workflow: &WorkflowId,
-        generation: u64,
-    ) -> Result<std::collections::BTreeMap<String, TaskInputValue>, PersistenceError> {
-        TaskRead::new(self.database())?.workflow_inputs(workflow, generation)
-    }
-
-    fn workflow_tasks(
-        &self,
-        workflow: &WorkflowId,
-        generation: u64,
-        after: Option<&TaskId>,
-        limit: u16,
-    ) -> Result<StoredTaskPage, PersistenceError> {
-        TaskRead::new(self.database())?.workflow_tasks(workflow, generation, after, limit)
-    }
-
-    fn workflow_receipt(
-        &self,
-        actor: &str,
-        key: &str,
-    ) -> Result<Option<WorkflowCommandReceipt>, PersistenceError> {
-        TaskRead::new(self.database())?.workflow_receipt(actor, key)
-    }
-}
-
-// Offline indexing pins the staged rows for the entire projection. Use the same
-// guarded reads as online operations without giving the projector a write handle.
-struct TaskRead(redb::ReadTransaction);
-
-impl TaskRead {
-    fn new(db: &redb::Database) -> Result<Self, PersistenceError> {
-        Ok(Self(db.begin_read().map_err(error::redb)?))
-    }
-}
-
-impl WorkflowReader for TaskRead {
-    fn workflow_closed_lineage(
-        &self,
-        workflow: &WorkflowId,
-        generation: u64,
-        root: &TaskId,
-    ) -> Result<u32, PersistenceError> {
-        references::lineages::read(&self.0, workflow, generation, root)
-    }
-
-    fn workflow_admissions(
-        &self,
-        workflow: &WorkflowId,
-        generation: u64,
-        selection: WorkflowAdmissionSelection<'_>,
-    ) -> Result<std::collections::BTreeMap<TaskId, serde_json::Value>, PersistenceError> {
-        decisions::read(&self.0, workflow, generation, selection)
-    }
-
-    fn workflow_inputs(
-        &self,
-        workflow: &WorkflowId,
-        generation: u64,
-    ) -> Result<std::collections::BTreeMap<String, TaskInputValue>, PersistenceError> {
-        rows::guard(&self.0, workflow, generation)?;
-        let snapshot = inputs::snapshot(&self.0, workflow)?;
-        if snapshot.generation != generation {
-            return Err(error::corruption(
-                "workflow input generation differs from header",
-            ));
-        }
-        read_inputs(&self.0, &snapshot)
-    }
-
-    fn workflow_tasks(
-        &self,
-        workflow: &WorkflowId,
-        generation: u64,
-        after: Option<&TaskId>,
-        limit: u16,
-    ) -> Result<StoredTaskPage, PersistenceError> {
-        rows::page(&self.0, workflow, generation, after, limit)
-    }
-
-    fn workflow_receipt(
-        &self,
-        actor: &str,
-        key: &str,
-    ) -> Result<Option<WorkflowCommandReceipt>, PersistenceError> {
-        let key = receipt_key(actor, key)?;
-        let table = self.0.open_table(TASK_RECEIPTS).map_err(error::redb)?;
-        table
-            .get(key.as_str())
-            .map_err(error::redb)?
-            .map(|bytes| {
-                let headers = self.0.open_table(TASK_HEADERS).map_err(error::redb)?;
-                checked_receipt(&headers, &key, bytes.value())
-            })
-            .transpose()
-    }
 }
 
 impl WorkflowStore for RedbStore {
@@ -468,11 +354,34 @@ impl WorkflowStore for RedbStore {
         Ok(WorkflowPage { items, next })
     }
 
+    fn collect_workflow_task(
+        &self,
+        workflow: &WorkflowId,
+        generation: u64,
+        task: &TaskId,
+        project: fn(
+            WorkflowExpiryCandidate,
+        ) -> Result<Option<WorkflowExpiryProjection>, PersistenceError>,
+    ) -> Result<bool, PersistenceError> {
+        collection::collect(self, workflow, generation, task, project)
+    }
+
     fn commit_workflow(
         &self,
-        mut commit: WorkflowCommit,
+        commit: WorkflowCommit,
     ) -> Result<WorkflowCommitOutcome, PersistenceError> {
         let write = self.database().begin_write().map_err(error::redb)?;
+        self.publish_workflow(write, commit, None)
+    }
+}
+
+impl RedbStore {
+    fn publish_workflow(
+        &self,
+        write: redb::WriteTransaction,
+        mut commit: WorkflowCommit,
+        expiry: Option<(&TaskId, &serde_json::Value)>,
+    ) -> Result<WorkflowCommitOutcome, PersistenceError> {
         let receipt_key = commit
             .command
             .as_ref()
@@ -559,8 +468,20 @@ impl WorkflowStore for RedbStore {
         )?;
         let mut pending = settlements::Pending::begin(&write, old.as_ref(), &commit.snapshot)?;
         let previous_releases = pending.len();
-        let references =
-            references::apply(&write, old.as_ref(), &commit.snapshot, &commit.task_rows)?;
+        let (references, expired) = if let Some((task, compact)) = expiry {
+            let prior = old
+                .as_ref()
+                .ok_or_else(|| bounds("expiry requires an existing workflow"))?;
+            (
+                retention::expire(&write, prior, &mut commit.snapshot, task, compact)?,
+                references::Delta::default(),
+            )
+        } else {
+            (
+                references::apply(&write, old.as_ref(), &commit.snapshot, &commit.task_rows)?,
+                retention::apply(&write, old.as_ref(), &commit.snapshot, &commit.task_rows)?,
+            )
+        };
         let proof_changes =
             proofs::commit(&write, old.as_ref(), &commit.snapshot, &commit.task_rows)?;
         if old.as_ref().is_some_and(|prior| {
@@ -569,13 +490,17 @@ impl WorkflowStore for RedbStore {
             workspace::admit(&write, &commit.snapshot)?;
         }
         workspace::reserve(&write, &commit.snapshot, &commit.task_rows)?;
-        let slots = rows::commit(
-            &write,
-            old.as_ref(),
-            &mut commit.snapshot,
-            commit.task_rows,
-            &mut pending,
-        )?;
+        let slots = if expiry.is_none() {
+            rows::commit(
+                &write,
+                old.as_ref(),
+                &mut commit.snapshot,
+                commit.task_rows,
+                &mut pending,
+            )?
+        } else {
+            rows::reserve::Change::default()
+        };
         let decision_bytes = decisions::apply(
             &write,
             old.as_ref(),
@@ -623,6 +548,7 @@ impl WorkflowStore for RedbStore {
             commit.snapshot.task_bytes,
         )?;
         accounting.history_bytes = references.charge(accounting.history_bytes)?;
+        accounting.history_bytes = expired.charge(accounting.history_bytes)?;
         accounting.history_bytes = references::lineages::apply(
             &write,
             old.as_ref(),
@@ -783,9 +709,12 @@ fn current_snapshot(bytes: &[u8]) -> Result<WorkflowSnapshot, PersistenceError> 
 
 fn validate(commit: &WorkflowCommit) -> Result<(), PersistenceError> {
     let invocations = &commit.snapshot.entered_invocations;
+    let proof_limit = u64::from(rows::MAX_RETAINED_TASK_ROWS)
+        .checked_add(commit.snapshot.activity.expired_tasks)
+        .ok_or_else(|| bounds("workflow invocation count overflow"))?;
     if u32::try_from(invocations.len())
         .ok()
-        .is_none_or(|count| count > rows::MAX_RETAINED_TASK_ROWS)
+        .is_none_or(|count| u64::from(count) > proof_limit)
         || invocations
             .iter()
             .collect::<std::collections::BTreeSet<_>>()
@@ -901,6 +830,7 @@ pub(crate) fn validate_snapshot_row(
     decisions::check(read, &snapshot)?;
     references::check(read, &snapshot)?;
     references::lineages::check(read, &snapshot)?;
+    retention::check(read, &snapshot)?;
     inputs::pins::check(read, &snapshot.workflow)?;
     validate_snapshot(read, key, proofs::expand(read, &snapshot)?)
 }

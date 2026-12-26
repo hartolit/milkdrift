@@ -222,6 +222,13 @@ An explicit wait or undecided response prevents completion even when all task re
 The workflow records which model rejection owns a diagnostic wait. Repair or dismissal clears only
 that source's wait; it cannot replace or release an explicit pause accepted during model execution.
 
+[Task collection](src/tasks/expiry.rs) can retire detail for one settled
+root with no remaining obligations or references. Runtime retains the
+outcome and the original charge. A new generation invalidates stale
+selections without changing the last work time or the authoring decision.
+Tasks with corrections, model decisions, protected execution or artifacts
+keep their detail. The daemon does not schedule collection yet.
+
 The [durable runtime tests](tests/durable_runtime/tasks.rs) use production redb storage and controlled
 external boundaries. They cover exact request recovery, edit/start races, input freezing, cumulative
 allowances, revocation, correction, uncertainty and shutdown. Follow the repository's

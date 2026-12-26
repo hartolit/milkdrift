@@ -123,12 +123,9 @@ fn physical_25_reuses_the_committed_planner_hold_when_resuming_projection() -> T
         false,
     )?;
     for key in ["waiting-00", "waiting-01"] {
-        check(
-            &store,
-            store
-                .workflow(&WorkflowId::new(key)?)?
-                .ok_or("lost workflow")?,
-        )?;
+        let id = WorkflowId::new(key)?;
+        conversion::tests::check_adopted_history(&store, &id, 2)?;
+        check(&store, store.workflow(&id)?.ok_or("lost workflow")?)?;
     }
     Ok(())
 }

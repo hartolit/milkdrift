@@ -287,6 +287,7 @@ impl Checkpoint<Accounting> {
             crate::task::proofs::expand(read, &snapshot)?;
 
             crate::task::references::check(read, &snapshot)?;
+            crate::task::retention::check(read, &snapshot)?;
             crate::task::references::lineages::check(read, &snapshot)?;
             let lineages = read
                 .open_table(crate::schema::TASK_CLOSED_LINEAGES)
