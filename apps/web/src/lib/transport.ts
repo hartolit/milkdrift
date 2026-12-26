@@ -156,11 +156,11 @@ export class DaemonClient {
     return (await this.#fetch(path, { signal: AbortSignal.timeout(30_000) })).blob();
   }
 
-  async stream(path: string, onEvent: (event: StreamEvent) => Promise<void>, signal: AbortSignal, cursor?: string): Promise<void> {
+  async stream(path: string, onEvent: (event: StreamEvent) => void, signal: AbortSignal, cursor?: string): Promise<void> {
     const headers = new Headers({ Accept: 'text/event-stream' });
     if (cursor) headers.set('Last-Event-ID', cursor);
     const response = await this.#fetch(path, { signal, headers });
     if (!response.body) throw new Error('The daemon did not provide an observation stream.');
-    for await (const event of streamEvents(response.body)) await onEvent(event);
+    for await (const event of streamEvents(response.body)) onEvent(event);
   }
 }

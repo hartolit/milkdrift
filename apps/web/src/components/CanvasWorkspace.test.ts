@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import CanvasWorkspaceTestHarness from './CanvasWorkspaceTestHarness.svelte';
-import { acceptedTask, session, workflow } from '../lib/canvas.test-fixtures';
+import { acceptedTask, delayedRead, session, workflow } from '../lib/canvas.test-fixtures';
 import { addCanvasTask, cacheTask, copy, createCanvas, freezeCanvas, updateInstructions, type CanvasState } from '../lib/canvas';
 import { PROTOCOL, type ChangeWorkflowRequest, type TaskReadDto } from '../lib/protocol.generated';
 import { DaemonClient, DaemonError } from '../lib/transport';
@@ -377,7 +377,7 @@ it('drops cached results when the last detail expires and keeps the spending and
   expect(within(inspector()).getByText(/prior spending and receipts/)).toBeTruthy();
 });
 
-it('ignores late page and selection reads after expiry without losing an unfinished draft', async () => {
+it('reuses the in-flight task read on selection and ignores its late result after expiry without losing a draft', async () => {
   const task = acceptedTask();
   task.state = 'completed';
   const snapshot = workflow([task]);
@@ -392,12 +392,61 @@ it('ignores late page and selection reads after expiry without losing an unfinis
   const { rerender } = render(CanvasWorkspaceTestHarness, { session: session(), client: connection,
     workflow: snapshot, initial, onstate: canvas => state = canvas });
   await fireEvent.click(screen.getByRole('button', { name: 'Accepted task · completed' }));
-  expect(request).toHaveBeenCalledTimes(2);
+  expect(request).toHaveBeenCalledOnce();
   await rerender({ workflow: { ...workflow(), generation: 6, admitted_tasks: 1, expired_tasks: 1 } });
   release();
   await Promise.all(request.mock.results.map(result => result.value));
   expect(state.details).toHaveLength(0);
   expect(state.tasks[0].definition.instructions).toBe('Unsubmitted instructions');
+});
+
+it('keeps unchanged reads in flight and fetches only the changed task when another detail arrives late', async () => {
+  const first = acceptedTask('first'), next = acceptedTask('second');
+  next.definition.title = 'Later review';
+  const snapshot = workflow([first, next]);
+  const { connection, request } = client(session());
+  const slow = delayedRead<TaskReadDto>();
+  const finished: TaskReadDto = { ...next, state: 'completed', started_at: 52, ended_at: 103 };
+  request.mockImplementation(async <T>(path: string) => {
+    if (path.endsWith('/first')) return first as T;
+    return (request.mock.calls.length === 2 ? await slow.promise : finished) as T;
+  });
+  let state!: CanvasState;
+  const { rerender } = render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: snapshot, onstate: canvas => state = canvas });
+  await waitFor(() => expect(state.details).toHaveLength(1));
+  for (let generation = 6; generation <= 12; generation++) {
+    await rerender({ workflow: { ...workflow([first, finished]), generation } });
+  }
+  expect(request).toHaveBeenCalledTimes(2);
+  slow.resolve(next);
+  await waitFor(() => expect(state.details.find(detail => detail.id === next.id)?.state).toBe('completed'));
+  expect(request.mock.calls.map(([path]) => path.split('/').at(-1))).toEqual(['first', 'second', 'second']);
+  await rerender({ workflow: { ...workflow([first, finished]), generation: 13 } });
+  expect(request).toHaveBeenCalledTimes(3);
+});
+
+it('invalidates cached and outstanding detail when workflow access changes at the same task version', async () => {
+  const task = acceptedTask();
+  task.state = 'completed';
+  task.result = { text: 'Original answer', text_unavailable: false, text_truncated: false, digest: 'digest',
+    follow_up_output: 'answer', outputs: {}, artifacts: [], input_digests: {} };
+  const snapshot = workflow([task]), { connection, request } = client(session(), [task]);
+  const { rerender } = render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: snapshot });
+  await fireEvent.click(screen.getByRole('button', { name: 'Read result' }));
+  await screen.findByText('Original answer', { selector: 'pre' });
+  const late = delayedRead<TaskReadDto>();
+  request.mockImplementationOnce(async () => late.promise)
+    .mockResolvedValueOnce({ ...task, result: null, result_restricted: true });
+  await rerender({ workflow: { ...snapshot, can_edit: false } });
+  expect(screen.queryByText('Original answer')).toBeNull();
+  expect(request).toHaveBeenCalledTimes(2);
+  await rerender({ workflow: { ...snapshot, can_edit: false, can_stop: false } });
+  await screen.findByText('This connection cannot read the retained result.');
+  expect(request.mock.calls[1][2]?.aborted).toBe(true);
+  late.resolve(task);
+  await Promise.all(request.mock.results.map(result => result.value));
+  expect(screen.queryByText('Original answer')).toBeNull();
+  expect(screen.queryByText(/Follow up/)).toBeNull();
 });
 
 it('keeps the canvas camera while selection changes only the left inspector', async () => {

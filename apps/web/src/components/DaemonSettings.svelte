@@ -49,7 +49,7 @@
         lookup ? undefined : request,
         lifetime.signal,
       );
-      if (lifetime.signal.aborted) return;
+      if (lifetime.signal.aborted || draft.pending !== request) return;
       if (receipt.daemon_id !== session.daemon_id || receipt.request_id !== request.request_id) {
         throw new DaemonError('daemon_identity_mismatch', 'The rename reply belongs to a different daemon or request. Reconnect before continuing.', 409);
       }
@@ -59,7 +59,7 @@
       // A replay can describe an earlier accepted rename. Read the current name as well.
       await onrefresh();
     } catch (failure) {
-      if (lifetime.signal.aborted) return;
+      if (lifetime.signal.aborted || draft.pending !== request) return;
       error = failure instanceof Error ? failure.message : 'The rename could not be confirmed.';
       if (failure instanceof DaemonError) {
         if (failure.status === 401 || failure.code === 'daemon_identity_mismatch') onerror(failure);

@@ -29,7 +29,9 @@
     appliedSearch: string;
     selected: WorkflowReadDto | null;
     selectedId: string;
-    selectionGeneration: number;
+    snapshot: AbortController;
+    reading: boolean;
+    pending: 'observed' | 'page' | null;
     sessionGeneration: number;
     recent: WorkflowSummaryDto[];
     drafts: TaskDraft[];
@@ -43,8 +45,6 @@
     observation: string;
     stream: AbortController;
     cursor: string | undefined;
-    refreshGeneration: number;
-    busy: boolean;
   }
 
   let profiles = $state(loadProfiles());
@@ -74,6 +74,29 @@
   function mayLeaveWork() {
     return active?.view !== 'work' || connectionForm || !active?.selected || !workflowView || workflowView.canNavigate();
   }
+
+  function hasUnsentWork(connection: Connection) {
+    const { drafts, rename, storage, retention } = connection;
+    return drafts.some(hasDraft) || rename.dirty || !!rename.pending
+      || (storage && storage.step !== 'accepted')
+      || (retention && retention.step !== 'accepted' && (retention.step !== 'edit' || retention.dirty));
+  }
+
+  function confirmDeparture(connection: Connection, action = 'Disconnect from') {
+    return !hasUnsentWork(connection) || window.confirm(
+      `${action} ${connection.session.daemon_name}? This clears unsent drafts and unconfirmed requests from this browser. Work already accepted by the daemon continues.`,
+    );
+  }
+
+  $effect(() => {
+    if (!connections.some(hasUnsentWork)) return;
+    function warn(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  });
 
   interface Location { connection: string; daemon: string; workflow: string; view: 'work' | 'settings' | 'models'; draft: string }
   function rememberLocation(replace = false) {
@@ -161,8 +184,7 @@
   }
 
   function disposeWork(connection: Connection) {
-    connection.refreshGeneration++;
-    connection.selectionGeneration++;
+    cancelSnapshot(connection);
     for (const draft of connection.drafts) draft.disposed = true;
     connection.drafts = [];
     connection.visibleDraftId = '';
@@ -179,7 +201,6 @@
     connection.taskCursor = undefined;
     connection.truncated = false;
     connection.loading = false;
-    connection.busy = false;
   }
 
   function cacheName(connection: Connection, name: string) {
@@ -197,11 +218,11 @@
     cacheName(connection, receipt.name);
   }
 
-  async function refreshSession(connection: Connection) {
+  async function refreshSession(connection: Connection, signal?: AbortSignal) {
     const generation = ++connection.sessionGeneration;
     try {
-      const session = await connection.client.request<TaskSessionDto>('/v1/session');
-      if (connection.stream.signal.aborted || generation !== connection.sessionGeneration) return false;
+      const session = await connection.client.request<TaskSessionDto>('/v1/session', undefined, signal);
+      if (signal?.aborted || connection.stream.signal.aborted || generation !== connection.sessionGeneration) return false;
       if (session.daemon_id !== connection.profile.daemonId) {
         fail(connection, new DaemonError('daemon_identity_mismatch', 'This address now connects to a different daemon.', 409));
         return false;
@@ -212,6 +233,8 @@
       }
       if (!session.host_capacity?.can_increase) connection.storage = null;
       if (!session.host_capacity?.can_manage_retention) connection.retention = null;
+      if (!session.can_rename_daemon) connection.rename = { name: session.daemon_name, pending: null, dirty: false };
+      const scopeChanged = session.can_inspect_workflows && sessionScope(session) !== sessionScope(connection.session);
       if (!session.can_inspect_workflows) connection.error = '';
       if (!session.can_inspect_workflows && connection.session.can_inspect_workflows) {
         disposeWork(connection);
@@ -222,31 +245,83 @@
         ? session : connection.session;
       connection.session = { ...session, daemon_name: name.daemon_name, daemon_name_generation: name.daemon_name_generation };
       cacheName(connection, connection.session.daemon_name);
+      if (scopeChanged) resync(connection, 'page');
       return true;
-    } catch (failure) { fail(connection, failure); return false; }
+    } catch (failure) {
+      if (!signal?.aborted && generation === connection.sessionGeneration) fail(connection, failure);
+      return false;
+    }
   }
 
-  async function refreshObserved(connection: Connection) {
-    // An invalidation also reaches managers who can read only daemon metadata.
-    if (await refreshSession(connection)) await refresh(connection);
+  function sessionScope(session: TaskSessionDto) {
+    return JSON.stringify([session.can_inspect_workflows, session.can_create, session.capabilities, session.authoring, session.project_roots]);
   }
 
-  async function refresh(connection: Connection, nextPage = false) {
-    if (!connection.session.can_inspect_workflows || connection.stream.signal.aborted) return;
-    const generation = ++connection.refreshGeneration;
+  function cancelSnapshot(connection: Connection) {
+    connection.snapshot.abort();
+    connection.snapshot = new AbortController();
+    connection.reading = false;
+    connection.pending = null;
+    connection.loading = false;
+  }
+
+  function resync(connection: Connection, mode: 'observed' | 'page' = 'observed') {
+    cancelSnapshot(connection);
+    connection.cursor = undefined;
+    connection.pageCursor = undefined;
+    connection.taskCursor = undefined;
+    connection.nextCursor = null;
+    connection.discoveryKey = undefined;
+    connection.recent = [];
+    connection.workflows = [];
+    connection.selected = null;
+    for (const draft of connection.drafts) draft.details = [];
+    void refresh(connection, mode);
+  }
+
+  // Finish the visible read even under a burst of hints. Keep just one rerun,
+  // including a session check if any of the hints came from the live stream.
+  async function refresh(connection: Connection, mode: 'observed' | 'page' = 'page') {
+    if (connection.stream.signal.aborted) return;
+    if (connection.reading) {
+      if (connection.pending !== 'observed') connection.pending = mode;
+      return;
+    }
+    const { signal } = connection.snapshot;
+    connection.reading = true;
+    try {
+      if (mode === 'observed' && !await refreshSession(connection, signal)) return;
+      if (!signal.aborted && connection.session.can_inspect_workflows) await readPage(connection, signal);
+    } finally {
+      if (!signal.aborted) {
+        connection.reading = false;
+        const pending = connection.pending;
+        connection.pending = null;
+        if (pending) void refresh(connection, pending);
+      }
+    }
+  }
+
+  function expiredCursor(failure: unknown) {
+    return failure instanceof DaemonError && (failure.status === 410 || failure.code === 'expired_cursor');
+  }
+
+  function discoveryFailure(connection: Connection, failure: unknown) {
+    if (failure instanceof DaemonError && failure.status === 403) {
+      disposeWork(connection);
+      connection.error = failure.message;
+    } else fail(connection, failure);
+  }
+
+  async function readPage(connection: Connection, signal: AbortSignal) {
     if (connection.selectedId) {
       // Repeating a hidden content search on every event can delay the visible
       // task until after it has already finished. Keep the query for return.
       connection.loading = false;
       connection.error = '';
-      const selected = readSelection(connection);
-      void refreshRecent(connection, generation);
-      await selected;
+      await Promise.all([readSelection(connection, signal), refreshRecent(connection, signal)]);
       return;
     }
-    // Live updates may start another read before this one returns. They must
-    // refresh the selected page, even while its first response is in flight.
-    if (nextPage) connection.pageCursor = connection.nextCursor ?? undefined;
     const pageCursor = connection.pageCursor;
     const query = new SvelteURLSearchParams({ limit: '50', search: connection.appliedSearch });
     if (pageCursor) query.set('cursor', pageCursor);
@@ -260,82 +335,65 @@
       connection.truncated = false;
     }
     try {
-      const page = await connection.client.request<WorkflowPageDto>(`/v1/workflows?${query}`);
-      if (generation !== connection.refreshGeneration || connection.stream.signal.aborted) return;
+      const page = await connection.client.request<WorkflowPageDto>(`/v1/workflows?${query}`, undefined, signal);
+      if (signal.aborted) return;
       connection.workflows = page.items;
       connection.nextCursor = page.next_cursor;
       connection.truncated = page.truncated;
       connection.discoveryKey = discoveryKey;
       connection.loading = false;
-      if (!pageCursor && !connection.appliedSearch) updateRecent(connection, page.items);
-      else void refreshRecent(connection, generation);
       connection.error = '';
+      if (!pageCursor && !connection.appliedSearch) updateRecent(connection, page.items);
+      else await refreshRecent(connection, signal);
     } catch (failure) {
-      if (generation !== connection.refreshGeneration || connection.stream.signal.aborted) return;
-      if (failure instanceof DaemonError && failure.status === 403) {
-        disposeWork(connection);
-        connection.error = failure.message;
-        return;
-      }
-      if (failure instanceof DaemonError && (failure.status === 410 || failure.code === 'expired_cursor')) {
-        connection.nextCursor = null;
-        connection.pageCursor = undefined;
-        connection.cursor = undefined;
-        connection.taskCursor = undefined;
-        if (pageCursor) await refresh(connection);
-        else fail(connection, failure);
-      } else fail(connection, failure);
-    } finally { if (generation === connection.refreshGeneration) connection.loading = false; }
+      if (signal.aborted) return;
+      if (pageCursor && expiredCursor(failure)) resync(connection);
+      else discoveryFailure(connection, failure);
+    } finally { if (!signal.aborted) connection.loading = false; }
   }
 
-  async function refreshRecent(connection: Connection, generation: number) {
+  async function refreshRecent(connection: Connection, signal: AbortSignal) {
     try {
-      const page = await connection.client.request<WorkflowPageDto>('/v1/workflows?limit=8&search=');
-      if (generation === connection.refreshGeneration && !connection.stream.signal.aborted) updateRecent(connection, page.items);
-    } catch (failure) { if (generation === connection.refreshGeneration) fail(connection, failure); }
+      const page = await connection.client.request<WorkflowPageDto>('/v1/workflows?limit=8&search=', undefined, signal);
+      if (!signal.aborted) updateRecent(connection, page.items);
+    } catch (failure) { if (!signal.aborted) discoveryFailure(connection, failure); }
   }
 
   function updateRecent(connection: Connection, items: WorkflowSummaryDto[]) {
     // Discovery has its own stable page order. Keep recently visited work ahead of page suggestions.
-    const updated = connection.recent.map((item) => items.find((candidate) => candidate.id === item.id) ?? item);
+    const updated = connection.recent.map((item) => items.find((candidate) => candidate.id === item.id
+      && candidate.generation >= item.generation && candidate.updated_at >= item.updated_at) ?? item);
     connection.recent = [...updated, ...items.filter((item) => !updated.some((known) => known.id === item.id))].slice(0, 8);
   }
 
   async function observe(connection: Connection) {
     const signal = connection.stream.signal;
     while (!signal.aborted) {
-      let resync = false;
+      let gap = false;
       try {
         connection.observation = 'Connecting live updates';
-        await connection.client.stream('/v1/workflows/stream', async (event) => {
+        await connection.client.stream('/v1/workflows/stream', (event) => {
           if (signal.aborted) return;
           connection.observation = 'Live updates';
           if (event.event === 'resync_required') {
-            connection.cursor = undefined;
-            connection.taskCursor = undefined;
-            connection.nextCursor = null;
-            connection.pageCursor = undefined;
-            resync = true;
-            await refreshObserved(connection);
+            gap = true;
+            resync(connection);
           } else if (event.event === 'workflow_changed') {
             if (event.id) connection.cursor = event.id;
-            await refreshObserved(connection);
+            void refresh(connection, 'observed');
           } else if (event.event === 'forbidden') {
             fail(connection, new DaemonError('unauthorized', 'Observation authority changed.', 403));
           }
         }, signal, connection.cursor);
       } catch (failure) {
         if (signal.aborted) return;
-        if (failure instanceof DaemonError && (failure.status === 410 || failure.code === 'expired_cursor')) {
-          connection.cursor = undefined;
-          connection.pageCursor = undefined;
-          connection.taskCursor = undefined;
-          resync = true;
-          await refreshObserved(connection);
+        if (expiredCursor(failure)) {
+          gap = true;
+          resync(connection);
         } else fail(connection, failure);
       }
       if (signal.aborted) return;
-      connection.observation = resync ? 'Refreshing snapshot' : 'Reconnecting live updates';
+      connection.observation = gap ? 'Refreshing snapshot' : 'Reconnecting live updates';
       await new Promise<void>((resolve) => {
         const timer = window.setTimeout(finish, 1500);
         function finish() { window.clearTimeout(timer); signal.removeEventListener('abort', finish); resolve(); }
@@ -362,6 +420,7 @@
     bootstrap = client;
     if (previous) {
       const live = connections.find((item) => item.profile.id === previous.id);
+      if (live && !confirmDeparture(live)) { cancelBootstrap(); return; }
       if (live) disconnect(live);
     }
     try {
@@ -375,8 +434,9 @@
       const connection: Connection = {
         profile, client, session, rename: { name: session.daemon_name, dirty: false, pending: null }, storage: null, retention: null,
         workflows: [], nextCursor: null, pageCursor: undefined, truncated: false, search: '', appliedSearch: '', selected: null, taskCursor: undefined,
-        selectedId: '', selectionGeneration: 0, sessionGeneration: 0, recent: [], drafts: [], visibleDraftId: '', view: session.can_inspect_workflows ? 'work' : 'settings', loading: session.can_inspect_workflows, discoveryKey: undefined,
-        error: '', observation: 'Connecting live updates', stream: new AbortController(), cursor: undefined, refreshGeneration: 0, busy: false,
+        selectedId: '', sessionGeneration: 0, recent: [], drafts: [], visibleDraftId: '', view: session.can_inspect_workflows ? 'work' : 'settings', loading: session.can_inspect_workflows, discoveryKey: undefined,
+        error: '', observation: 'Connecting live updates', stream: new AbortController(), cursor: undefined,
+        snapshot: new AbortController(), reading: false, pending: null,
       };
       connections = [...connections, connection];
       activeId = profile.id;
@@ -388,7 +448,7 @@
       const restored = window.history.state?.milkdrift as Location | undefined;
       if (session.can_inspect_workflows && restored?.connection === profile.id && restored.daemon === session.daemon_id) {
         installed.view = restored.view;
-        void selectWorkflow(installed, restored.workflow, undefined, false);
+        installed.selectedId = restored.workflow;
       }
       rememberLocation();
       void observe(installed);
@@ -409,23 +469,22 @@
   function addConnection() { if (!mayLeaveWork()) return; cancelBootstrap(); reconnectProfile = undefined; connectionForm = true; globalError = ''; closeNavigation(); }
 
   function forget(profile: ConnectionProfile) {
-    if (reconnectProfile?.id === profile.id) cancelBootstrap();
     const live = connections.find((connection) => connection.profile.id === profile.id);
+    if (live && !confirmDeparture(live, 'Forget')) return;
+    if (reconnectProfile?.id === profile.id) cancelBootstrap();
     if (live) disconnect(live);
     profiles = profiles.filter((item) => item.id !== profile.id);
     if (reconnectProfile?.id === profile.id) { reconnectProfile = undefined; connectionForm = false; }
     try { saveProfiles(profiles); } catch { globalError = 'This browser could not remove the saved connection. It may reappear after reloading; clear this site’s saved data to forget it permanently.'; }
   }
 
-  async function readSelection(connection: Connection) {
+  async function readSelection(connection: Connection, signal: AbortSignal) {
     const id = connection.selectedId;
-    const generation = ++connection.selectionGeneration;
-    if (!id) { connection.selected = null; connection.busy = false; return; }
-    connection.busy = true;
     try {
       const suffix = connection.taskCursor ? `?cursor=${encodeURIComponent(connection.taskCursor)}` : '';
-      const selected = await connection.client.request<WorkflowReadDto>(`/v1/workflows/${encodeURIComponent(id)}${suffix}`);
-      if (connection.stream.signal.aborted || generation !== connection.selectionGeneration || connection.selectedId !== id) return;
+      const selected = await connection.client.request<WorkflowReadDto>(`/v1/workflows/${encodeURIComponent(id)}${suffix}`, undefined, signal);
+      if (signal.aborted || selected.id !== id || connection.selectedId !== id) return;
+      if (connection.selected && (selected.generation < connection.selected.generation || selected.updated_at < connection.selected.updated_at)) return;
       const visiting = connection.selected?.id !== id;
       connection.selected = selected;
       if (connection.view === 'work' && !connection.visibleDraftId) {
@@ -438,32 +497,47 @@
         ? [summary, ...connection.recent.filter((item) => item.id !== id)].slice(0, 8)
         : connection.recent.map((item) => item.id === id ? summary : item);
     }
-    catch (failure) { if (generation === connection.selectionGeneration) fail(connection, failure); }
-    finally { if (generation === connection.selectionGeneration) connection.busy = false; }
+    catch (failure) {
+      if (signal.aborted) return;
+      if (connection.taskCursor && expiredCursor(failure)) resync(connection);
+      else if (failure instanceof DaemonError && (failure.status === 403 || failure.status === 404)) {
+        cancelSnapshot(connection);
+        connection.drafts = connection.drafts.filter((draft) => {
+          if (draft.target.kind !== 'existing' || draft.target.workflowId !== id) return true;
+          draft.disposed = true;
+          return false;
+        });
+        connection.visibleDraftId = '';
+        connection.selected = null;
+        connection.selectedId = '';
+        connection.taskCursor = undefined;
+        connection.recent = connection.recent.filter(item => item.id !== id);
+        connection.workflows = connection.workflows.filter(item => item.id !== id);
+        connection.error = failure.message;
+        if (connection === active) rememberLocation(true);
+      } else fail(connection, failure);
+    }
   }
 
   async function selectWorkflow(connection: Connection, id: string, cursor?: string, history = true, resumeDraft = true) {
     if (!connection.session.can_inspect_workflows) return;
     if (connection === active && connection.selectedId !== id && !mayLeaveWork()) return;
     closeConnectionForm();
-    if (connection.selectedId !== id) {
-      connection.selected = null;
-      connection.refreshGeneration++;
-      connection.loading = false;
-    }
+    if (connection.selectedId !== id || connection.taskCursor !== cursor) cancelSnapshot(connection);
+    if (connection.selectedId !== id) connection.selected = null;
     connection.selectedId = id;
     connection.taskCursor = cursor;
     if (history) connection.view = 'work';
     if (resumeDraft) connection.visibleDraftId = connection.drafts.find((draft) => draft.target.kind === 'existing' && draft.target.workflowId === id)?.id ?? '';
     if (history) rememberLocation();
     closeNavigation();
-    await readSelection(connection);
-    if (!id && !connection.selectedId && !connection.visibleDraftId) await refresh(connection);
+    if (id || !connection.visibleDraftId) await refresh(connection);
   }
 
-  function search(connection: Connection) {
-    connection.pageCursor = undefined;
-    connection.appliedSearch = connection.search;
+  function discover(connection: Connection, search: string, cursor?: string) {
+    if (connection.pageCursor !== cursor || connection.appliedSearch !== search) cancelSnapshot(connection);
+    connection.pageCursor = cursor;
+    connection.appliedSearch = search;
     void refresh(connection);
   }
 
@@ -487,7 +561,7 @@
     if (!draft) return;
     connection.selectedId = '';
     connection.selected = null;
-    connection.selectionGeneration++;
+    cancelSnapshot(connection);
     connection.visibleDraftId = draft.id;
     connection.view = 'work';
     connection.error = '';
@@ -529,13 +603,14 @@
   function reviewed(connection: Connection, draft: TaskDraft, workflow: WorkflowReadDto) {
     if (draft.disposed || connection.stream.signal.aborted || connection.selectedId !== workflow.id) return;
     if (connection.selected && connection.selected.generation > workflow.generation) return;
-    connection.selectionGeneration++;
-    connection.busy = false;
+    cancelSnapshot(connection);
+    connection.taskCursor = undefined;
     connection.selected = workflow;
   }
 
   async function accepted(connection: Connection, draft: TaskDraft, receipt: WorkflowReceipt) {
     if (connection.stream.signal.aborted || draft.disposed) return;
+    if (connection.selectedId === receipt.workflow_id && connection.reading) cancelSnapshot(connection);
     const stillHere = activeId === connection.profile.id && connection.visibleDraftId === draft.id && connection.view === 'work' && !connectionForm;
     // The operator can open Workflow while a drawing is in flight. Its inspector belongs
     // to the existing workflow and survives the removal of the submitted draft cards.
@@ -550,11 +625,10 @@
       await selectWorkflow(connection, receipt.workflow_id);
       await tick();
       if (!draft.inspector && active === connection && connection.selected?.id === receipt.workflow_id && connection.view === 'work' && !connectionForm) document.querySelector<HTMLButtonElement>('[data-add-task]')?.focus();
-    }
-    await refresh(connection);
+    } else await refresh(connection);
   }
 
-  onDestroy(() => { cancelBootstrap(); for (const connection of connections) { connection.stream.abort(); connection.client.disconnect(); } });
+  onDestroy(() => { cancelBootstrap(); for (const connection of connections) { connection.stream.abort(); connection.snapshot.abort(); connection.client.disconnect(); } });
 </script>
 
 <svelte:head><meta name="description" content="Submit work to your Milkdrift daemon, follow its progress, and return to retained results." /></svelte:head>
@@ -592,7 +666,7 @@
         <button class:active={active.view === 'settings'} onclick={showSettings}><span aria-hidden="true">⚙</span> Daemon settings</button>
       </nav>
       {#if active.drafts.some(hasDraft)}<details class="workspace-drafts"><summary>Drafts ({active.drafts.filter(hasDraft).length}/{maxDrafts})</summary><p class="field-hint">Drafts stay in this authenticated browser session.</p>{#each active.drafts.filter(hasDraft) as draft (draft.id)}<button onclick={() => resumeDraft(active!, draft)}>{draft.title || draft.tasks[0]?.definition.title || (draft.renewal ? 'Renew allowance' : 'Unsaved changes')}<small>{draft.target.kind === 'new' ? 'New workflow' : draft.target.title}{draft.pending ? ' · Reply unconfirmed' : draft.busy ? ' · Sending' : ''}</small></button>{/each}</details>{/if}
-      <div class="connection-detail"><p class="eyebrow">Connected daemon</p><strong>{active.session.daemon_name}</strong><p class="connection-address">{active.profile.endpoint}</p><p aria-live="polite"><span class="status-dot connected" aria-hidden="true"></span> {active.observation}</p><button class="quiet" onclick={() => { disconnect(active!); closeNavigation(); }}>Disconnect</button></div>
+      <div class="connection-detail"><p class="eyebrow">Connected daemon</p><strong>{active.session.daemon_name}</strong><p class="connection-address">{active.profile.endpoint}</p><p aria-live="polite"><span class="status-dot connected" aria-hidden="true"></span> {active.observation}</p><button class="quiet" onclick={() => { if (confirmDeparture(active!)) { disconnect(active!); closeNavigation(); } }}>Disconnect</button></div>
     {/if}
     <p class="sidebar-footer">Closing this client leaves your daemon running.</p>
   </aside>
@@ -608,14 +682,14 @@
         {:else if active.view === 'models'}
           <ModelsAgents client={active.client} session={active.session} onrefresh={refreshSession.bind(null, active)} onerror={fail.bind(null, active)} onback={() => { active!.view = 'work'; rememberLocation(); }} />
         {:else}
-          {#if visibleDraft}
+          {#if visibleDraft && (visibleDraft.target.kind === 'new' || active.selected?.id === visibleDraft.target.workflowId)}
             {@const connection = active}{@const draft = visibleDraft}
-            {#key draft.id}<CanvasWorkspace bind:this={workflowView} canvas={draft} workflow={draft.target.kind === 'existing' && connection.selected?.id === draft.target.workflowId ? connection.selected : null} client={connection.client} session={connection.session} preferredCapability={connection.preferredCapability} onaccepted={accepted.bind(null, connection, draft)} onreviewed={reviewed.bind(null, connection, draft)} onrefresh={refresh.bind(null, connection)} onpage={(cursor) => selectWorkflow(connection, connection.selectedId, cursor, false, false)} onerror={composerError.bind(null, connection)} oncapabilitychoice={(capability) => connection.preferredCapability = capability} onmodels={showModels} ondiscard={() => discardDrawing(connection, draft)} />{/key}
+            {#key draft.id}<CanvasWorkspace bind:this={workflowView} canvas={draft} workflow={draft.target.kind === 'existing' && connection.selected?.id === draft.target.workflowId ? connection.selected : null} client={connection.client} session={connection.session} preferredCapability={connection.preferredCapability} onaccepted={accepted.bind(null, connection, draft)} onreviewed={reviewed.bind(null, connection, draft)} onrefresh={() => refresh(connection)} onpage={(cursor) => selectWorkflow(connection, connection.selectedId, cursor, false, false)} onerror={composerError.bind(null, connection)} oncapabilitychoice={(capability) => connection.preferredCapability = capability} onmodels={showModels} ondiscard={() => discardDrawing(connection, draft)} />{/key}
           {:else if active.selectedId}
-            <div class="panel" role="status">{active.busy ? 'Loading workflow…' : 'This workflow could not be loaded.'}<button onclick={() => readSelection(active!)}>Retry workflow</button></div>
+            <div class="panel" role="status">{active.reading ? 'Loading workflow…' : 'This workflow could not be loaded.'}<button onclick={() => refresh(active!)}>Retry workflow</button></div>
           {:else}
           <div class="page-heading"><div><p class="eyebrow">Workspace</p><h1>Your workflows</h1><p>Work in progress and retained results on {active.session.daemon_name}.</p></div></div>
-          <form class="toolbar" onsubmit={(event) => { event.preventDefault(); search(active!); }}><label><span class="visually-hidden">Search workflows and retained results</span><input type="search" bind:value={active.search} placeholder="Search workflows and retained results" /></label><button>Search</button><button type="button" onclick={() => refresh(active!)}>Refresh</button></form>
+          <form class="toolbar" onsubmit={(event) => { event.preventDefault(); discover(active!, active!.search); }}><label><span class="visually-hidden">Search workflows and retained results</span><input type="search" bind:value={active.search} placeholder="Search workflows and retained results" /></label><button>Search</button><button type="button" onclick={() => refresh(active!)}>Refresh</button></form>
           {#if active.appliedSearch}<p class="field-hint">Search covers accessible workflows and retained results. Expired task details are outside the search.</p>{/if}
           {#if active.workflows.length}
             <ul class="workflow-list">{#each active.workflows as workflow (workflow.id)}<li><button class="workflow-card" onclick={() => selectWorkflow(active!, workflow.id)}><span><h3>{workflow.title}</h3><p>{workflow.description}</p><small>{taskCountLabel(workflow)} · Updated {timeLabel(workflow.updated_at)}</small></span><span><span class="badge {workflow.state}">{workflow.state}</span></span></button></li>{/each}</ul>
@@ -639,7 +713,7 @@
             </div>
           {/if}
           {#if active.truncated && !active.nextCursor}<p class="notice warning">The search stopped early. Try a more specific title or result phrase.</p>{/if}
-          {#if active.pageCursor || active.nextCursor}<div class="form-actions">{#if active.pageCursor}<button disabled={active.loading} onclick={() => { active!.pageCursor = undefined; void refresh(active!); }}>First page</button>{/if}{#if active.nextCursor}<button disabled={active.loading} onclick={() => refresh(active!, true)}>Next page</button>{/if}</div>{/if}
+          {#if active.pageCursor || active.nextCursor}<div class="form-actions">{#if active.pageCursor}<button disabled={active.loading} onclick={() => discover(active!, active!.appliedSearch)}>First page</button>{/if}{#if active.nextCursor}<button disabled={active.loading} onclick={() => discover(active!, active!.appliedSearch, active!.nextCursor!)}>Next page</button>{/if}</div>{/if}
           {/if}
         {/if}
       {/key}

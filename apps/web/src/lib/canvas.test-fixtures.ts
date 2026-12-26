@@ -1,6 +1,12 @@
 import type { TaskReadDto, TaskSessionDto, WorkflowReadDto } from './protocol.generated';
 import { addCanvasTask, createCanvas, updateInstructions } from './canvas';
 
+export function delayedRead<T>() {
+  let resolve!: (value: T) => void, reject!: (error: Error) => void;
+  const promise = new Promise<T>((success, failure) => { resolve = success; reject = failure; });
+  return { promise, resolve, reject };
+}
+
 export function session(): TaskSessionDto {
   const capability = { id: 'model-a', operation: 'model.generate' };
   return { daemon_id: 'daemon-a', daemon_name: 'Studio A', daemon_name_generation: 1, can_rename_daemon: true, can_inspect_workflows: true, can_create: true, actor_id: 'actor-a', input_limit_bytes: 16384, task_output_limit_bytes: 2097152, capabilities: [capability], project_roots: [], limits: { tasks: 128, concurrent_tasks: 8, model_batches: 16, rejected_responses: 4, corrective_failures: 4, active_execution_ms: 600000, tool_calls_per_task: 16 }, authoring: [{ capability, category: 'model', generation: 3, label: 'Research model', inputs: [], supports_actions: true, supports_tools: true, supports_file_tools: true, allows_additional_inputs: true, outputs: [{ name: 'model_response', label: 'Complete response', required: true, media_type: 'application/json', max_bytes: 1048576 }, { name: 'final_text', label: 'Answer text', required: false, media_type: 'text/plain', max_bytes: 1048576 }], default_output: 'model_response' }] };

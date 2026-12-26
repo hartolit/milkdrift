@@ -146,12 +146,16 @@ discovery. Browser Back/Forward restores location without submitting work. Each 
 connection retains up to eight canvas drafts in memory. A canvas bounds its staged changes to 32,
 loaded tasks to 200, sources to 400, edges to 1,024, draft data to 2 MiB and selected-task cache to
 8 MiB. Capacity refusal preserves existing work and offers explicit discard. No automatic splitting
-of a large batch occurs. Disconnect, identity replacement and authority loss dispose of inaccessible
-state. Browser reload loses unsent work; draft content and credentials never enter browser storage
-or URLs. The supplied Milkdrift logo remains unchanged.
+of a large batch occurs.
 At the eight-draft limit, other workflows remain available as a clean view. **Clear cached details**
 releases loaded detail without discarding drafts or accepted connections; select a task to load it
 again.
+
+Before you disconnect or forget a daemon, the client warns if that connection still has drafts
+or unconfirmed requests. Choose **Cancel** to keep them. The client also requests a browser
+warning before you close or reload a tab with drafts. Browsers can suppress that warning.
+Reloading loses unsent work. Identity replacement and loss of access clear inaccessible state
+immediately. Draft content and credentials never enter browser storage or URLs.
 
 Pan, zoom, fit and the accessible list operate on the same graph. A closable left inspector stays
 compact at narrow widths. The timeline shows the interval from freezing inputs to settlement.
@@ -246,8 +250,11 @@ cargo run -p milkdrift-control-protocol --example export_web --features web-code
 
 Do not edit `src/lib/protocol.generated.ts` by hand or add a second task semantic validator in
 TypeScript. The client handles presentation, drafts and HTTP/SSE transport; daemon responses decide
-readiness and outcomes. Fetch-based SSE sends bearer headers, and an expired cursor discards that
-connection's continuation and refreshes its authorized snapshot.
+readiness and outcomes. Fetch-based SSE sends bearer headers. While a selected workflow or
+discovery page is loading, further invalidations request one more refresh. Changing pages
+cancels the earlier read. A stream gap or expired cursor clears cached task details and
+restarts at the first page with current permissions. The client keeps permitted drafts
+and rechecks task details when workflow access changes, even at the same task version.
 
 Run the frontend checks from this directory:
 

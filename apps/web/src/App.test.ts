@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, expect, it, vi } from 'vitest';
 import App from './App.svelte';
-import { workflow as workflowFixture } from './lib/canvas.test-fixtures';
+import { acceptedTask, delayedRead, workflow as workflowFixture } from './lib/canvas.test-fixtures';
 import { DaemonClient, DaemonError } from './lib/transport';
 import type { StreamEvent } from './lib/transport';
 import type { HostCapacityDto, IncreaseStorageRequest, RetentionPreviewDto, RetentionReceipt, SetRetentionRequest, StorageIncreaseReceipt, TaskSessionDto, WorkflowReadDto, WorkflowSummaryDto } from './lib/protocol.generated';
@@ -17,11 +17,7 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); window.localStorage.clear(); 
 it('keeps the selected discovery page during observations and resets its cursor for a submitted search', async () => {
   let release!: () => void;
   let holdNext = true;
-  let emit: (event: StreamEvent) => Promise<void> = async () => { throw new Error('stream not connected'); };
-  vi.spyOn(DaemonClient.prototype, 'stream').mockImplementation(async (_path, onEvent, signal) => {
-    emit = onEvent;
-    await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
-  });
+  const emit = observedStream();
   const request = vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string): Promise<T> => {
     if (path === '/v1/session') return fixture.value as T;
     const url = new URL(path, 'http://127.0.0.1');
@@ -42,11 +38,11 @@ it('keeps the selected discovery page during observations and resets its cursor 
   await fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
   await waitFor(() => expect(screen.getByRole('heading', { name: 'First page task' })).toBeTruthy());
   await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
-  // An invalidation arrives before the navigation request completes. Its
-  // replacement read must use the page the person just selected.
-  await emit({ event: 'workflow_changed', id: 'during-navigation', data: '{}' });
+  for (let i = 0; i < 10; i++) await emit({ event: 'workflow_changed', id: 'during-navigation', data: '{}' });
+  const secondPage = () => request.mock.calls.filter(([path]) => path === '/v1/workflows?limit=50&search=&cursor=page-two');
+  expect(secondPage()).toHaveLength(1);
   release();
-  expect(request.mock.calls.filter(([path]) => path === '/v1/workflows?limit=50&search=&cursor=page-two')).toHaveLength(2);
+  await waitFor(() => expect(secondPage()).toHaveLength(2));
   await waitFor(() => expect(screen.getByRole('heading', { name: 'Second page task' })).toBeTruthy());
   await fireEvent.input(screen.getByRole('searchbox'), { target: { value: 'new search' } });
   await emit({ event: 'workflow_changed', id: 'stream-cursor', data: '{}' });
@@ -67,11 +63,7 @@ it('keeps the selected discovery page during observations and resets its cursor 
 });
 
 it('refreshes an open task without rerunning its hidden result search until return', async () => {
-  let emit!: (event: StreamEvent) => Promise<void>;
-  vi.spyOn(DaemonClient.prototype, 'stream').mockImplementation(async (_path, onEvent, signal) => {
-    emit = onEvent;
-    await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
-  });
+  const emit = observedStream();
   const task = workflow('chosen', 'Matching result');
   const request = vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string): Promise<T> => {
     if (path === '/v1/session') return fixture.value as T;
@@ -92,6 +84,155 @@ it('refreshes an open task without rerunning its hidden result search until retu
   await screen.findByRole('searchbox');
   expect(queries()).toHaveLength(2);
   expect(screen.getByRole('searchbox')).toHaveProperty('value', 'needle');
+});
+
+it('publishes the slow workflow read before its single trailing refresh and ignores a regressed generation', async () => {
+  const stream = idleStream();
+  const invalidate = () => stream.mock.calls[0][1]({ event: 'workflow_changed', data: '{}' });
+  const initial = workflow('chosen', 'Initial review');
+  const slow = delayedRead<WorkflowReadDto>(), trailing = delayedRead<WorkflowReadDto>();
+  let views = 0;
+  const requests = vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string) => {
+    if (path === '/v1/session') return fixture.value as T;
+    if (path !== '/v1/workflows/chosen') return { items: [workflowSummary(initial)], next_cursor: null, truncated: false } as T;
+    views++;
+    if (views === 2) return await slow.promise as T;
+    if (views === 3) return await trailing.promise as T;
+    return initial as T;
+  });
+  await connectApp();
+  await fireEvent.click(discoveryButton(initial.title));
+  await screen.findByRole('heading', { name: initial.title, level: 1 });
+  invalidate();
+  await waitFor(() => expect(views).toBe(2));
+  for (let i = 0; i < 50; i++) invalidate();
+  await settleReplies();
+  expect(views).toBe(2);
+  expect(requests.mock.calls.filter(([path]) => path === '/v1/session')).toHaveLength(2);
+  slow.resolve({ ...initial, title: 'Review complete', generation: 2 });
+  await screen.findByRole('heading', { name: 'Review complete', level: 1 });
+  await waitFor(() => expect(views).toBe(3));
+  trailing.resolve({ ...initial, title: 'New evidence', generation: 3 });
+  await screen.findByRole('heading', { name: 'New evidence', level: 1 });
+  expect(views).toBe(3);
+  invalidate();
+  await settleReplies();
+  expect(views).toBe(4);
+  expect(screen.getByRole('heading', { name: 'New evidence', level: 1 })).toBeTruthy();
+  expect(requests.mock.calls.every(([, body]) => !body)).toBe(true);
+});
+
+it.each(['resync_required', 'expired_cursor'])('resumes from fresh task detail after %s without losing a permitted draft', async kind => {
+  const emit = observedStream();
+  const task = acceptedTask();
+  task.state = 'completed';
+  task.result = { text: 'Previous private result', text_unavailable: false, text_truncated: false, digest: 'digest',
+    follow_up_output: null, outputs: {}, artifacts: [], input_digests: {} };
+  const first = { ...workflowFixture([task]), task_count: 2, next_task_cursor: 'second' };
+  const old = delayedRead<WorkflowReadDto>();
+  let permitted = true;
+  const requests = vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string) => {
+    if (path === '/v1/session') return fixture.value as T;
+    if (path === '/v1/workflows/workflow-a') return first as T;
+    if (path === '/v1/workflows/workflow-a?cursor=second') return await old.promise as T;
+    if (path.endsWith('/tasks/accepted-task')) return (permitted ? task : { ...task, result: null, result_restricted: true }) as T;
+    return { items: [workflowSummary(first)], next_cursor: null, truncated: false } as T;
+  });
+  await connectApp();
+  await fireEvent.click(discoveryButton(first.title));
+  await fireEvent.click(await screen.findByRole('button', { name: 'Accepted task · completed' }));
+  await screen.findByText('Previous private result', { selector: '.result-preview' });
+  await fireEvent.click(screen.getByRole('button', { name: '+ Add task' }));
+  await fireEvent.input(screen.getByLabelText('What should this task do?'), { target: { value: 'Keep this proposal' } });
+  await fireEvent.click(screen.getByRole('button', { name: 'Next task page' }));
+  permitted = false;
+  if (kind === 'resync_required') {
+    await emit({ event: kind, data: '{}' });
+    old.reject(new DaemonError('forbidden', 'Stale denial', 403));
+  } else old.reject(new DaemonError(kind, 'Start from the first page', 410));
+  await waitFor(() => expect(requests.mock.calls.filter(([path]) => path.endsWith('/tasks/accepted-task'))).toHaveLength(2));
+  expect(screen.getByLabelText('What should this task do?')).toHaveProperty('value', 'Keep this proposal');
+  await fireEvent.click(screen.getByRole('button', { name: 'Accepted task · completed' }));
+  expect(screen.getByText('This connection cannot read the retained result.')).toBeTruthy();
+  expect(screen.queryByText(/Previous private result|Stale denial/)).toBeNull();
+  expect(requests.mock.calls.filter(([path]) => path.includes('cursor=second'))).toHaveLength(1);
+  expect(requests.mock.calls.filter(([path]) => path === '/v1/workflows/workflow-a')).toHaveLength(2);
+});
+
+it('immediately clears a revoked connection while a snapshot is outstanding and rejects its late reply', async () => {
+  const emit = observedStream(), pending = delayedRead<unknown>();
+  let delayed = false;
+  const requests = vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string) => {
+    if (path === '/v1/session') return fixture.value as T;
+    return (delayed ? await pending.promise : { items: [], next_cursor: null, truncated: false }) as T;
+  });
+  await connectApp();
+  await openNewWorkflow('Restricted draft');
+  delayed = true;
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  await emit({ event: 'workflow_changed', data: '{}' });
+  const signal = requests.mock.calls.at(-1)?.[2];
+  await emit({ event: 'forbidden', data: '{}' });
+  expect(signal?.aborted).toBe(true);
+  expect(screen.queryByLabelText('What should this task do?')).toBeNull();
+  expect(confirm).not.toHaveBeenCalled();
+  pending.resolve({ items: [workflow('hidden', 'Restricted workflow')], next_cursor: null, truncated: false });
+  await settleReplies();
+  expect(screen.getByRole('alert').textContent).toContain('Observation authority changed');
+  expect(screen.queryByText(/Restricted/)).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Disconnect' })).toBeNull();
+});
+
+it('removes a refused workflow and its draft without losing permitted work on the same connection', async () => {
+  const emit = observedStream(), a = workflow('a', 'First workflow'), b = workflow('b', 'Other workflow');
+  let allowed = true;
+  vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string) => {
+    if (path === '/v1/session') return fixture.value as T;
+    if (path === '/v1/workflows/b') return b as T;
+    if (path === '/v1/workflows/a') {
+      if (!allowed) throw new DaemonError('forbidden', 'Access removed for this workflow.', 403);
+      return a as T;
+    }
+    return { items: (allowed ? [a, b] : [b]).map(workflowSummary), next_cursor: null, truncated: false } as T;
+  });
+  await connectApp();
+  for (const entry of [b, a]) {
+    await fireEvent.click(recentButton(entry.title));
+    await fireEvent.click(await screen.findByRole('button', { name: '+ Add task' }));
+    await fireEvent.input(screen.getByLabelText('What should this task do?'), { target: { value: 'Draft for ' + entry.title } });
+  }
+  allowed = false;
+  await emit({ event: 'workflow_changed', data: '{}' });
+  expect(screen.getByRole('alert').textContent).toContain('Access removed');
+  expect(screen.queryByText(/First workflow/)).toBeNull();
+  expect(screen.getByText('Drafts (1/8)')).toBeTruthy();
+  await fireEvent.click(recentButton(b.title));
+  expect(await screen.findByLabelText('What should this task do?')).toHaveProperty('value', 'Draft for Other workflow');
+});
+
+it('warns before losing a draft on disconnect, forget or unload and keeps it when canceled', async () => {
+  idleStream();
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string) =>
+    (path === '/v1/session' ? fixture.value : { items: [], next_cursor: null, truncated: false }) as T);
+  const mayUnload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+  await connectApp();
+  expect(mayUnload()).toBe(true);
+  await openNewWorkflow('Keep my draft');
+  await fireEvent.click(screen.getByRole('button', { name: 'All workflows' }));
+  expect(mayUnload()).toBe(false);
+  await fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
+  await savedConnections();
+  await fireEvent.click(screen.getByRole('button', { name: /Forget .* connection/ }));
+  expect(confirm).toHaveBeenCalledTimes(2);
+  expect(confirm.mock.calls[0][0]).toContain('unsent drafts');
+  expect(confirm.mock.calls[1][0]).toContain('Forget');
+  await fireEvent.click(screen.getByRole('button', { name: 'New workflow' }));
+  expect(screen.getByLabelText('What should this task do?')).toHaveProperty('value', 'Keep my draft');
+  await fireEvent.click(screen.getByRole('button', { name: 'Discard draft' }));
+  expect(mayUnload()).toBe(true);
+  await fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
+  expect(confirm).toHaveBeenCalledTimes(2);
 });
 
 it('keeps another daemon draft open when an earlier connection confirms a submission', async () => {
@@ -161,6 +302,14 @@ function idleStream() {
   return vi.spyOn(DaemonClient.prototype, 'stream').mockImplementation(async (_path, _onEvent, signal) => {
     await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
   });
+}
+
+function observedStream() {
+  const stream = idleStream();
+  return (event: StreamEvent) => {
+    stream.mock.calls[0][1](event);
+    return settleReplies();
+  };
 }
 
 function workflow(id: string, title = id): WorkflowReadDto {
@@ -263,11 +412,7 @@ it('discards an interrupted bootstrap even if its transport resolves after cance
 });
 
 it('refreshes the shared name when workflow discovery is forbidden, then ignores a late name after disconnect', async () => {
-  let emit!: (event: StreamEvent) => Promise<void>;
-  vi.spyOn(DaemonClient.prototype, 'stream').mockImplementation(async (_path, onEvent, signal) => {
-    emit = onEvent;
-    await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
-  });
+  const emit = observedStream();
   let name = 'Studio A';
   let resolve!: (session: unknown) => void;
   let delay = false;
@@ -296,11 +441,7 @@ it('refreshes the shared name when workflow discovery is forbidden, then ignores
 });
 
 it('keeps a loaded empty discovery result and refreshes the name while live reads are pending', async () => {
-  let emit!: (event: StreamEvent) => Promise<void>;
-  vi.spyOn(DaemonClient.prototype, 'stream').mockImplementation(async (_path, onEvent, signal) => {
-    emit = onEvent;
-    await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
-  });
+  const emit = observedStream();
   let name = 'Original';
   let finish!: (value: unknown) => void;
   let holdDiscovery = false;
@@ -400,7 +541,7 @@ const manager: TaskSessionDto = {
 };
 
 async function connectManager(initial = manager) {
-  const stream = idleStream();
+  const emit = observedStream();
   const observed = { session: initial };
   const operation = vi.fn<(path: string, body?: unknown) => Promise<StorageIncreaseReceipt | RetentionPreviewDto | RetentionReceipt>>();
   const requests = vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string, body?: unknown) => {
@@ -411,7 +552,7 @@ async function connectManager(initial = manager) {
   await fireEvent.click(screen.getByRole('button', { name: 'Connect a daemon' }));
   await authenticate();
   await screen.findByRole('heading', { name: 'Daemon settings' });
-  const update = () => stream.mock.calls[0][1]({ event: 'workflow_changed', data: '{}' });
+  const update = () => emit({ event: 'workflow_changed', data: '{}' });
   return { observed, operation, requests, update };
 }
 
@@ -474,15 +615,15 @@ it('drops drafts and search when inspection is revoked before the next invalidat
   await openNewWorkflow('Private draft');
   allowed = false;
   requests.mockClear();
-  await stream.mock.calls[0][1]({ event: 'workflow_changed', data: '{}' });
+  stream.mock.calls[0][1]({ event: 'workflow_changed', data: '{}' });
   await screen.findByRole('heading', { name: 'Daemon settings' });
   expect(requests.mock.calls.map(([path]) => path)).toEqual(['/v1/session']);
   expect(screen.queryByText(/Drafts \(/)).toBeNull();
   expect(screen.queryByLabelText('What should this task do?')).toBeNull();
   expect(screen.queryByRole('button', { name: 'New workflow' })).toBeNull();
   allowed = true;
-  await stream.mock.calls[0][1]({ event: 'workflow_changed', data: '{}' });
-  await fireEvent.click(screen.getByRole('button', { name: 'Back to work' }));
+  stream.mock.calls[0][1]({ event: 'workflow_changed', data: '{}' });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Back to work' }));
   expect(screen.getByRole('searchbox')).toHaveProperty('value', '');
   await fireEvent.click(screen.getByRole('button', { name: 'New workflow' }));
   expect(await screen.findByLabelText('What should this task do?')).toHaveProperty('value', '');
@@ -764,11 +905,7 @@ it('refuses mismatched receipt details and disposes the pending change on loss o
 });
 
 it('does not let an earlier session snapshot roll back an accepted rename', async () => {
-  let emit!: (event: StreamEvent) => Promise<void>;
-  vi.spyOn(DaemonClient.prototype, 'stream').mockImplementation(async (_path, onEvent, signal) => {
-    emit = onEvent;
-    await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
-  });
+  const emit = observedStream();
   let sessionReads = 0;
   let stale!: (value: unknown) => void;
   vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string, body?: unknown): Promise<T> => {
@@ -824,11 +961,7 @@ it('retains an uncertain rename across navigation and replays its original reque
 });
 
 it('clears an active draft when the connected endpoint reports a different daemon', async () => {
-  let emit!: (event: StreamEvent) => Promise<void>;
-  vi.spyOn(DaemonClient.prototype, 'stream').mockImplementation(async (_path, onEvent, signal) => {
-    emit = onEvent;
-    await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
-  });
+  const emit = observedStream();
   let replaced = false;
   vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string): Promise<T> => {
     if (path === '/v1/session') return { ...fixture.value, daemon_name: replaced ? 'Replacement daemon' : 'Original daemon', daemon_id: replaced ? 'replacement-pin' : fixture.value.daemon_id } as T;
@@ -870,11 +1003,7 @@ it('keeps the latest workflow selection when an earlier read arrives late', asyn
 });
 
 it('ignores a late observation snapshot after the user selects another workflow', async () => {
-  let emit!: (event: StreamEvent) => Promise<void>;
-  vi.spyOn(DaemonClient.prototype, 'stream').mockImplementation(async (_path, onEvent, signal) => {
-    emit = onEvent;
-    await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
-  });
+  const emit = observedStream();
   const a = workflow('a', 'Workflow A');
   const b = workflow('b', 'Workflow B');
   let aReads = 0;
@@ -1067,11 +1196,7 @@ it('does not navigate away from B when an in-flight addition to A is accepted', 
 });
 
 it('disposes workflow drafts after discovery authority is lost while keeping permitted settings', async () => {
-  let emit!: (event: StreamEvent) => Promise<void>;
-  vi.spyOn(DaemonClient.prototype, 'stream').mockImplementation(async (_path, onEvent, signal) => {
-    emit = onEvent;
-    await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
-  });
+  const emit = observedStream();
   let allowed = true;
   vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string): Promise<T> => {
     if (path === '/v1/session') return fixture.value as T;
@@ -1106,7 +1231,9 @@ it('discards a disconnected session pending draft and ignores its late reply aft
   await openNewWorkflow('Old authentication session content');
   await submitCanvas();
   const profileId = JSON.parse(window.localStorage.getItem('milkdrift.connections.v1')!)[0].id;
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
   await fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining('unconfirmed requests'));
   await fireEvent.change(screen.getByLabelText('Daemon'), { target: { value: profileId } });
   await authenticate();
   await screen.findByRole('heading', { name: 'Your workflows' });

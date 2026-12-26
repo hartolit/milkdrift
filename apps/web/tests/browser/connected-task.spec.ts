@@ -372,6 +372,29 @@ test('a lost accepted reply is recovered by the public receipt without resubmiss
   await result(page, title); expect(submitted).toBe(1);
 });
 
+test('canceling a disconnect preserves an unsent task without submitting it', async ({ page }) => {
+  await page.goto('/');
+  await connect(page, config.a);
+  const title = 'Keep these instructions in this tab';
+  const submissions: string[] = [];
+  page.on('request', request => {
+    if (request.method() === 'POST') submissions.push(new URL(request.url()).pathname);
+  });
+  await newTask(page, title);
+  let warning = '';
+  page.once('dialog', async dialog => {
+    warning = dialog.message();
+    await dialog.dismiss();
+  });
+  await page.getByRole('button', { name: 'Disconnect', exact: true }).click();
+  expect(warning).toContain('unsent drafts');
+  await expect(instructions(page)).toHaveValue(title);
+  await page.getByRole('button', { name: 'Discard draft', exact: true }).click();
+  await page.getByRole('button', { name: 'Disconnect', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Work continues here.' })).toBeVisible();
+  expect(submissions).toEqual([]);
+});
+
 test('one task leads directly to its answer and a deliberate follow-up without tools', async ({ page }, testInfo) => {
   const title = `First answer ${Date.now()}`, next = 'Compare the alternatives in this answer';
   await page.goto('/'); await connect(page, config.a); await newTask(page, title);

@@ -3,7 +3,7 @@
   import { SvelteURLSearchParams } from 'svelte/reactivity';
   import { PROTOCOL, type WorkflowReceiptQuery } from '../lib/protocol.generated';
   import type { InputBinding, TaskCapability, TaskChangeDto, TaskReadDto, TaskSessionDto, TaskUploadReceipt, WorkflowLimitsDto, WorkflowReadDto, WorkflowReceipt } from '../lib/protocol.generated';
-  import { addCanvasTask, addSource, assertCapacity, assertEditable, authoring, cacheTask, capabilityKey, changeCount, chooseCapability, connectBinding, copy, freezeCanvas, hasChanges, inputSlots, projectGraph, removeConnection, reviseTask, sourceBinding, stageChange, synchronizeDependencies, updateDefinition, updateInstructions, updateSource, type CanvasState, type CanvasTask, type GraphEdge } from '../lib/canvas';
+  import { addCanvasTask, addSource, assertCapacity, assertEditable, authoring, cacheTask, capabilityKey, changeCount, chooseCapability, connectBinding, copy, detailScope, freezeCanvas, hasChanges, inputSlots, matchesSummary, projectGraph, removeConnection, reviseTask, sourceBinding, stageChange, synchronizeDependencies, updateDefinition, updateInstructions, updateSource, type CanvasState, type CanvasTask, type GraphEdge } from '../lib/canvas';
   import { DaemonClient, DaemonError } from '../lib/transport';
   import { captureTextRequest } from '../lib/task-input';
   import { contextSource, executionLanes, readableReason, resultPreview, saveBlob, stateLabel, taskCountLabel, timeLabel } from '../lib/presentation';
@@ -63,44 +63,80 @@
   let inspector: HTMLElement | undefined = $state();
   let view: HTMLDivElement;
   let mounted = true;
-  let loadGeneration = 0;
+  let detailReads = new AbortController();
+  let pendingPage = false;
   const pendingControl = $derived(canvas.pending?.control && 'changes' in canvas.pending.request ? canvas.pending.request.changes[0] : null);
   function canSend(change: TaskChangeDto | null) {
     if (change?.kind === 'renew') return workflow?.can_renew;
     if (change?.kind === 'stop') return workflow?.can_stop;
     return canAuthor;
   }
-  onDestroy(() => { mounted = false; loadGeneration++; });
+  onDestroy(() => { mounted = false; detailReads.abort(); });
 
   $effect(() => {
     const snapshot = workflow;
-    if (snapshot) untrack(() => void loadPage(snapshot));
+    untrack(() => {
+      if (snapshot) void loadPage(snapshot);
+      else cancelDetails();
+    });
   });
   $effect(() => {
     const initial = graph.nodes.filter((node) => !canvas.positions[node.id]).map((node) => ({ id: node.id, position: node.position }));
     untrack(() => { for (const node of initial) if (Object.keys(canvas.positions).length < 600) canvas.positions[node.id] = node.position; });
   });
 
+  function cancelDetails() {
+    detailReads.abort();
+    detailReads = new AbortController();
+    pendingPage = false;
+    loading = false;
+  }
+
   async function loadPage(snapshot: WorkflowReadDto) {
-    const generation = ++loadGeneration;
-    loading = true;
-    // A changed total cannot identify which off-page results are still retained.
-    // Drop those cached reads, even when the new page is empty. Keep drafts intact.
-    if (canvas.observedExpiryCount !== snapshot.expired_tasks) {
-      canvas.observedExpiryCount = snapshot.expired_tasks;
-      canvas.details = canvas.details.filter(detail => snapshot.tasks.some(task => task.id === detail.id));
+    const scope = detailScope(snapshot);
+    if (canvas.detailScope !== undefined && canvas.detailScope !== scope) {
+      cancelDetails();
+      canvas.details = [];
+      connection = null;
+      edge = null;
     }
-    const queue = snapshot.tasks.filter((task) => !canvas.details.some((known) => known.id === task.id && known.version === task.version && known.state === task.state && (known.frozen?.entered === true) === task.entered && Boolean(known.result || known.result_restricted) === task.has_result && known.stop_requested === task.stop_requested && known.reason === task.reason && known.started_at === task.started_at && known.ended_at === task.ended_at));
+    canvas.detailScope = scope;
+    // A changed total cannot identify which off-page results are still retained.
+    const expired = canvas.observedExpiryCount !== snapshot.expired_tasks;
+    canvas.observedExpiryCount = snapshot.expired_tasks;
+    const valid = canvas.details.filter(detail => {
+      const current = snapshot.tasks.find(task => task.id === detail.id);
+      return current ? matchesSummary(detail, current) : !expired;
+    });
+    if (valid.length !== canvas.details.length) canvas.details = valid;
+    const queue = snapshot.tasks.filter(task => !valid.some(known => known.id === task.id));
+    if (!queue.length) return;
+    if (loading) { pendingPage = true; return; }
+    const { signal } = detailReads;
+    loading = true;
     try {
       await Promise.all(Array.from({ length: Math.min(4, queue.length) }, async () => {
-        while (queue.length && mounted && !canvas.disposed && generation === loadGeneration) {
-          const task = queue.shift()!;
-          const detail = await client.request<TaskReadDto>(`/v1/workflows/${encodeURIComponent(snapshot.id)}/tasks/${encodeURIComponent(task.id)}`);
-          if (mounted && !canvas.disposed && generation === loadGeneration) cacheTask(canvas, detail);
+        while (queue.length && !signal.aborted && !canvas.disposed) {
+          const index = queue.findIndex(task => task.id === canvas.selected);
+          const [task] = queue.splice(Math.max(0, index), 1);
+          if (!workflow?.tasks.some(current => current.id === task.id)) continue;
+          const detail = await client.request<TaskReadDto>(`/v1/workflows/${encodeURIComponent(snapshot.id)}/tasks/${encodeURIComponent(task.id)}`, undefined, signal);
+          if (signal.aborted || canvas.disposed) return;
+          const current = workflow?.tasks.find(item => item.id === task.id);
+          if (current && matchesSummary(detail, current)) cacheTask(canvas, detail);
         }
       }));
-    } catch (failure) { if (mounted && !canvas.disposed && generation === loadGeneration) report(failure); }
-    finally { if (generation === loadGeneration) loading = false; }
+    } catch (failure) {
+      if (!signal.aborted && !canvas.disposed) { cancelDetails(); report(failure); }
+    } finally {
+      if (!signal.aborted) {
+        loading = false;
+        if (pendingPage && workflow && !canvas.disposed) {
+          pendingPage = false;
+          void loadPage(workflow);
+        }
+      }
+    }
   }
 
   function report(failure: unknown) { canvas.error = failure instanceof Error ? failure.message : String(failure); onerror(failure); }
@@ -151,12 +187,8 @@
 
   function select(id: string) {
     canvas.selected = id; canvas.inspector = true; connection = null; edge = null; correctionOpen = false; resultOpen = false; supplyText = '';
-    if (workflow?.tasks.some((task) => task.id === id) && !canvas.details.some((task) => task.id === id)) {
-      const snapshot = workflow;
-      const generation = loadGeneration;
-      void client.request<TaskReadDto>(`/v1/workflows/${encodeURIComponent(snapshot.id)}/tasks/${encodeURIComponent(id)}`)
-        .then((task) => { if (mounted && !canvas.disposed && generation === loadGeneration) cacheTask(canvas, task); })
-        .catch((failure) => { if (mounted && !canvas.disposed && generation === loadGeneration) report(failure); });
+    if (workflow?.tasks.some((task) => task.id === id) && !canvas.details.some((task) => task.id === id) && !loading) {
+      void loadPage(workflow);
     }
   }
   async function closeInspector() {
@@ -324,6 +356,8 @@
         const freshSession = await connectionClient.request<TaskSessionDto>('/v1/session');
         if (current.disposed) return;
         if (freshSession.daemon_id !== current.daemonId || freshSession.actor_id !== current.actorId) throw new DaemonError('unauthorized', 'The authenticated daemon or actor changed. Reconnect before authoring work.', 401);
+        if (!freshSession.can_inspect_workflows) throw new DaemonError('unauthorized', 'Workflow access was removed.', 403);
+        if (!canSend(control)) throw new Error('You no longer have permission to submit this drawing. Your draft is retained.');
         if (current.target.kind === 'new' && !freshSession.can_create) throw new Error('You no longer have permission to create a workflow. Your draft is retained.');
         current.pending = freezeCanvas(current, freshSession);
       }
@@ -390,19 +424,23 @@
   async function refreshConflict() {
     const current = canvas;
     if (current.target.kind !== 'existing' || current.busy) return;
+    const { signal } = detailReads;
     current.busy = true;
     try {
-      const snapshot = await client.request<WorkflowReadDto>(`/v1/workflows/${encodeURIComponent(current.target.workflowId)}`);
-      if (current.disposed || current.target.kind !== 'existing') return;
+      const snapshot = await client.request<WorkflowReadDto>(`/v1/workflows/${encodeURIComponent(current.target.workflowId)}`, undefined, signal);
+      if (signal.aborted || current.disposed || current.target.kind !== 'existing') return;
+      if (!workflow || snapshot.id !== workflow.id || snapshot.generation < workflow.generation || !snapshot.can_edit) {
+        await onrefresh();
+        return;
+      }
       for (const draft of current.tasks.filter((task) => task.version !== null)) {
-        const actual = await client.request<TaskReadDto>(`/v1/workflows/${encodeURIComponent(snapshot.id)}/tasks/${encodeURIComponent(draft.id)}`);
-        if (current.disposed) return;
-        cacheTask(current, actual);
+        const actual = await client.request<TaskReadDto>(`/v1/workflows/${encodeURIComponent(snapshot.id)}/tasks/${encodeURIComponent(draft.id)}`, undefined, signal);
+        if (signal.aborted || current.disposed || snapshot.generation < workflow.generation) return;
         if (actual.started_at !== null || actual.state !== 'queued') throw new Error(`${actual.definition.title} has started. Discard its proposed edit or create a correction; the drawing is retained.`);
         if (actual.version !== draft.version) throw new Error(`${actual.definition.title} was edited elsewhere. Discard this task’s proposed edit and review its latest connections before editing again.`);
       }
       current.target.generation = snapshot.generation; current.conflict = false; current.error = ''; onreviewed(snapshot);
-    } catch (failure) { if (!current.disposed) report(failure); }
+    } catch (failure) { if (!signal.aborted && !current.disposed) report(failure); }
     finally { if (!current.disposed) current.busy = false; }
   }
 
@@ -471,13 +509,21 @@
   }
 
   function clearCache() {
-    loadGeneration++; loading = false; canvas.details = []; canvas.error = '';
+    cancelDetails(); canvas.details = []; canvas.error = '';
     const keep = [...canvas.tasks.map((task) => task.id), ...canvas.sources.map((source) => source.id)];
     canvas.positions = Object.fromEntries(Object.entries(canvas.positions).filter(([id]) => keep.includes(id)));
     canvas.notice = 'Cached details and their layout cleared. Select a task to reload it. Drafts and accepted connections are unchanged.';
   }
 
-  async function downloadResult(task: TaskReadDto) { try { saveBlob(`${task.definition.title}-result.txt`, await client.download(`/v1/workflows/${encodeURIComponent(workflow!.id)}/tasks/${encodeURIComponent(task.id)}/result/content`)); } catch (failure) { report(failure); } }
+  async function downloadResult(task: TaskReadDto) {
+    const { signal } = detailReads;
+    try {
+      const data = await client.download(`/v1/workflows/${encodeURIComponent(workflow!.id)}/tasks/${encodeURIComponent(task.id)}/result/content`);
+      if (!signal.aborted && !canvas.disposed && canvas.details.includes(task)) saveBlob(`${task.definition.title}-result.txt`, data);
+    } catch (failure) {
+      if (!signal.aborted && !canvas.disposed) report(failure);
+    }
+  }
   const submitLabel = $derived(canvas.target.kind === 'new' ? 'Start workflow' : canvas.tasks.length === 1 && canvas.tasks[0].version === null && !canvas.changes.length ? 'Add task' : 'Apply changes');
   const lanes = $derived(executionLanes(workflow?.tasks ?? [], workflow?.updated_at ?? Date.now()));
   function taskLabel(id: string) { const index = graph.nodes.filter((node) => node.kind === 'task').findIndex((node) => node.id === id); const title = graph.nodes.find((node) => node.id === id)?.label ?? canvas.details.find((task) => task.id === id)?.definition.title ?? 'Task outside this page'; return `${title}${graph.nodes.filter((node) => node.label === title).length > 1 ? ` · Task ${index + 1}` : ''}`; }

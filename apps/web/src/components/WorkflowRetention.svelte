@@ -5,7 +5,7 @@
   const day = 86_400;
   const maximumSeconds = 315_360_000;
 
-  type Draft = { step: 'edit'; enabled: boolean; amount: string; unit: 'days' | 'seconds'; reason: string };
+  type Draft = { step: 'edit'; enabled: boolean; amount: string; unit: 'days' | 'seconds'; reason: string; dirty: boolean };
   type Decision = { step: 'review' | 'pending'; actor: string; sample: RetentionPreviewDto; request: SetRetentionRequest };
   export type RetentionAction = Draft | Decision | { step: 'accepted'; receipt: RetentionReceipt } | null;
 
@@ -64,7 +64,7 @@
     const seconds = request ? request.period_seconds : current;
     const days = seconds === null || seconds % day === 0;
     retention = {
-      step: 'edit', enabled: seconds !== null, reason: request?.reason ?? '',
+      step: 'edit', enabled: seconds !== null, reason: request?.reason ?? '', dirty: !!request,
       amount: seconds === null ? '' : String(days ? seconds / day : seconds), unit: days ? 'days' : 'seconds',
     };
   }
@@ -152,7 +152,7 @@
   <p>Current setting on <strong>{session.daemon_name}</strong> · {duration(current)} <small>at last refresh</small></p>
   {#if error}<p class="notice error" role="alert">{error}</p>{/if}
   {#if draft}
-    <form onsubmit={preview} autocomplete="off">
+    <form onsubmit={preview} oninput={() => { if (draft) draft.dirty = true; }} autocomplete="off">
       <label class="checkbox-label"><input type="checkbox" disabled={busy} bind:checked={draft.enabled} /> Expire settled task details</label>
       {#if draft.enabled}
         <div class="storage-amounts">

@@ -1,5 +1,5 @@
 import { readableReason, stateLabel } from './presentation';
-import type { ChangeWorkflowRequest, CreateWorkflowRequest, InputBinding, InputValue, TaskCapability, TaskChangeDto, TaskDefinitionDto, TaskReadDto, TaskSessionDto, TaskUploadRequest, WorkflowLimitsDto, WorkflowReadDto, WorkflowRenewalDto, WorkflowRenewalReceiptDto } from './protocol.generated';
+import type { ChangeWorkflowRequest, CreateWorkflowRequest, InputBinding, InputValue, TaskCapability, TaskChangeDto, TaskDefinitionDto, TaskReadDto, TaskSessionDto, TaskSummaryDto, TaskUploadRequest, WorkflowLimitsDto, WorkflowReadDto, WorkflowRenewalDto, WorkflowRenewalReceiptDto } from './protocol.generated';
 
 export const canvasBounds = { changes: 32, tasks: 200, sources: 400, edges: 1024, draftBytes: 2 * 1024 * 1024, cacheBytes: 8 * 1024 * 1024 } as const;
 export const capabilityKey = (capability: TaskCapability): string => JSON.stringify([capability.id, capability.operation]);
@@ -25,7 +25,7 @@ export interface CanvasState {
   id: string; daemonId: string; actorId: string; target: CanvasTarget; disposed: boolean; capacityBlocked: boolean;
   title: string; tasks: CanvasTask[]; sources: CanvasSource[]; changes: DrawingChange[];
   renewal: RenewalDraft | null; renewalReceipt: WorkflowRenewalReceiptDto | null;
-  details: TaskReadDto[]; observedExpiryCount: number;
+  details: TaskReadDto[]; observedExpiryCount: number; detailScope?: string;
   positions: Record<string, Point>; bindings: Record<string, string>; camera: Point & { zoom: number; automatic?: boolean };
   selected: string; inspector: boolean; presentation: 'canvas' | 'list' | 'timeline';
   finishWhenSettled: boolean; limits: WorkflowLimitsDto | null;
@@ -223,6 +223,18 @@ export function cacheTask(canvas: CanvasState, task: TaskReadDto): void {
   const details = [...canvas.details.filter((entry) => entry.id !== task.id), task];
   if (details.length > canvasBounds.tasks || byteLength(JSON.stringify(details)) > canvasBounds.cacheBytes) throw new Error('This canvas has reached its bounded detail cache. Switch task pages or discard cached detail before loading more.');
   canvas.details = details;
+}
+
+// A task version guards its definition. Execution and disclosure can change independently.
+export function matchesSummary(detail: TaskReadDto, task: TaskSummaryDto): boolean {
+  return detail.id === task.id && detail.version === task.version && detail.state === task.state
+    && (detail.frozen?.entered === true) === task.entered && !!(detail.result || detail.result_restricted) === task.has_result
+    && detail.stop_requested === task.stop_requested && detail.stop_request_id === task.stop_request_id
+    && detail.reason === task.reason && detail.started_at === task.started_at && detail.ended_at === task.ended_at;
+}
+
+export function detailScope(workflow: WorkflowReadDto) {
+  return JSON.stringify([workflow.id, workflow.can_edit, workflow.can_renew, workflow.can_stop, workflow.execution_grant, workflow.offered_grant]);
 }
 
 function position(canvas: CanvasState, id: string, proposed: Point): Point { return canvas.positions[id] ?? proposed; }
