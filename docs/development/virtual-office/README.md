@@ -11,13 +11,12 @@ The [first-workflow handoff](handoff.md) preserves earlier observations.
 
 ## Current sprints
 
-None. The [roadmap](../../product/roadmap.md) owns current scope.
+[Sprint 3 · Keep a workflow usable as it grows](workflow-repair/README.md) is in progress under the
+[parallel execution plan](workflow-repair/orchestrator.md). The [roadmap](../../product/roadmap.md) owns scope.
 
 ## Prepared assignments
 
-[Sprint 3 · Keep a workflow usable as it grows](workflow-repair/README.md)
-has a [parallel execution plan](workflow-repair/orchestrator.md) and a named
-[final acceptance prompt](workflow-repair/06-acceptance.md). Implementation is unassigned.
+None.
 
 ## Preserved history
 

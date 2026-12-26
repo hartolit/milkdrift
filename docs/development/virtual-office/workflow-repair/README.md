@@ -1,8 +1,21 @@
 # Sprint 3 · Keep a workflow usable as it grows
 
-**Prepared for execution.** No implementation has started. The [roadmap](../../../product/roadmap.md)
-owns scope. When instructed to run this sprint, use the [orchestrator brief](orchestrator.md)
-and start with the first unfinished phase. The coordinator owns integration and acceptance.
+**Phase A in progress.** The [roadmap](../../../product/roadmap.md) owns scope. The
+[orchestrator](orchestrator.md) owns integration and acceptance. The scan starts at
+`008bc523`. The review and preparation checkpoint is `d6d1bd12`.
+
+## Adoption and handoffs
+
+Use one physical and internal format 48. Only the stopped-copy reader admits physical
+19 and 20 with internal 22 or matching 25 through 47. Preserve manual document 7 and
+document 8, including exact decisions, approvals, receipts and claims. Refuse unknown
+formats unchanged. Follow [04](04-removal.md#support-boundary) for the adoption decision.
+
+| Work | Last checked state and next check |
+| --- | --- |
+| 01 | At `008bc523` the renewed direction refused admission 4,097. Automatic expiry missed the released carry. Verify both repairs and growth with real starts. |
+| 02 | At `008bc523` withdrawal failed at 4,096 receipts. Preserve saturated stores and check count and byte limits after adoption. |
+| 03 | At `008bc523` two distinct outcomes collided. Check effective outcome comparisons and historical decisions. |
 
 A person should be able to leave an investigation running, return to the same objective,
 renew it, cancel unwanted work and compare different results. A history of earlier decisions
