@@ -121,6 +121,12 @@ changes obligations and an `evidence_approver` reviews publications.
 Reserve approval to the original owner when the investigation needs it.
 All reviewers still need access to the relevant resources and evidence.
 
+To keep a process on another host, select its current authenticated peer
+generation. The reviewer must be able to inspect that peer. Leave tools
+off for the remote operation and check its declared effects. A local
+project attachment supplies no files to that host. Give the remote work
+its own fixture or bind an explicit input.
+
 Use **Workflow** in the browser or
 [`workflow preview-direction`](../../apps/cli/README.md) to review a
 decision. Pause first if the work might change while you compare it.

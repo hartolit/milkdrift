@@ -8,6 +8,7 @@ mod comparison;
 mod grant_review;
 mod growth;
 mod model;
+mod peer_read;
 mod report;
 mod setup;
 
@@ -32,6 +33,24 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Time one read of the peer's separately populated loopback fixture.
+    PeerRead {
+        #[arg(long)]
+        root: PathBuf,
+        #[arg(long)]
+        port: u16,
+        #[arg(long)]
+        workflow: String,
+    },
+    /// Exercise a public client action in the isolated paired comparison.
+    Visit {
+        #[arg(long)]
+        root: PathBuf,
+        #[arg(long)]
+        cli: PathBuf,
+        #[arg(value_enum)]
+        step: comparison::Visit,
+    },
     /// Create bounded canvas review cases through the running fixture's public command API.
     Seed {
         #[arg(long)]
@@ -71,6 +90,9 @@ enum Action {
         /// Configure a manual investigation and two independent stores. Supply the verifier executable.
         #[arg(long, conflicts_with = "canvas_cases")]
         comparison: Option<PathBuf>,
+        /// Include the controlled model and a revocable client in the comparison.
+        #[arg(long, requires = "comparison")]
+        return_visits: bool,
         /// Exercise absent-owner review and a late proposal across a redirect before serving.
         #[arg(long, conflicts_with_all = ["canvas_cases", "comparison"])]
         assessment: bool,
@@ -112,6 +134,7 @@ enum Action {
 
 #[derive(Clone, Copy, ValueEnum)]
 enum Control {
+    RevokeVisitor,
     RestartA,
     RestartB,
     CrashA,
@@ -122,6 +145,24 @@ enum Control {
 #[tokio::main]
 async fn main() -> EvidenceResult {
     match Arguments::parse().action {
+        Action::PeerRead {
+            root,
+            port,
+            workflow,
+        } => {
+            tokio::time::timeout(
+                Duration::from_secs(3),
+                peer_read::measure(&root, port, &workflow),
+            )
+            .await?
+        }
+        Action::Visit { root, cli, step } => {
+            tokio::time::timeout(
+                Duration::from_secs(120),
+                comparison::visit(&root, &cli, step),
+            )
+            .await?
+        }
         Action::Seed { root } => canvas_seeds::seed(&root).await,
         Action::CanvasReport { kind } => canvas_seeds::report(&kind),
         Action::DeliveryReport { kind } => comparison::publish(kind),
@@ -135,10 +176,13 @@ async fn main() -> EvidenceResult {
             lifetime_secs,
             canvas_cases,
             comparison,
+            return_visits,
             assessment,
         } => {
             let mode = if assessment {
                 Mode::Assessment
+            } else if return_visits {
+                Mode::ReturnVisits(comparison.as_deref().ok_or("missing comparison verifier")?)
             } else {
                 comparison
                     .as_deref()
@@ -157,6 +201,7 @@ async fn main() -> EvidenceResult {
         Action::CargoReport { file, delay_ms } => report::run(&file, delay_ms),
         Action::Control { root, operation } => {
             let operation = match operation {
+                Control::RevokeVisitor => "revoke-visitor",
                 Control::RestartA => "restart-a",
                 Control::RestartB => "restart-b",
                 Control::CrashA => "crash-a",
@@ -253,6 +298,7 @@ async fn ready(daemon: &mut Daemon) -> EvidenceResult {
 enum Mode<'a> {
     Serve { canvas_cases: bool },
     Comparison(&'a Path),
+    ReturnVisits(&'a Path),
     Assessment,
     Check(&'a Path),
     Baseline { active: bool },
@@ -305,10 +351,19 @@ async fn run_fixture(
     let mut model = model::Model::start(&root)?;
     let mut connections = serde_json::Map::new();
     let verifier = tool_root.join(format!("compare-delivery{}", std::env::consts::EXE_SUFFIX));
-    let (mode, hosts) = if let Mode::Comparison(source) = mode {
+    let (mode, hosts) = if let Mode::Comparison(source) | Mode::ReturnVisits(source) = mode {
         fs::copy(source, &verifier)?;
+        ensure(
+            milkdrift_evidence::application::hash_file(source)?
+                == milkdrift_evidence::application::hash_file(&verifier)?,
+            "copied comparison verifier differs from the selected binary",
+        )?;
         (
-            Mode::Comparison(verifier.as_path()),
+            if matches!(mode, Mode::ReturnVisits(_)) {
+                Mode::ReturnVisits(&verifier)
+            } else {
+                Mode::Comparison(&verifier)
+            },
             ["a", "b", "c"].as_slice(),
         )
     } else {
@@ -349,6 +404,16 @@ async fn run_fixture(
         }
         let connection = |token: &str| json!({"url":instance.endpoint,"identity":format!("host:browser-{name}"),"token":token});
         connections.insert(name.to_owned(), connection(&instance.token));
+        if let Some(token) = configured.visitor {
+            let seed = tokio::time::timeout(
+                Duration::from_secs(60),
+                comparison::visit_seed(&root, &instance),
+            )
+            .await??;
+            connections.insert("comparison".into(), seed);
+            connections.insert("return_visits".into(), json!(true));
+            connections.insert("a_visitor".into(), connection(&token));
+        }
         if let Some(token) = configured.method {
             connections.insert(format!("{name}_method"), connection(&token));
         }
@@ -520,7 +585,9 @@ async fn run_fixture(
         Mode::Check(_) => "check.json",
         Mode::Baseline { active: true } => "active.json",
         Mode::Baseline { active: false } => "baseline.json",
-        Mode::Serve { .. } | Mode::Comparison(_) | Mode::Assessment => return Ok(()),
+        Mode::Serve { .. } | Mode::Comparison(_) | Mode::ReturnVisits(_) | Mode::Assessment => {
+            return Ok(());
+        }
     };
     write_private(
         &root.join(report_name),
@@ -545,7 +612,7 @@ async fn serve_loop(
                 break;
             }
             let (index, abrupt) = match request.as_str() {
-                "restart-a" => (0, false),
+                "revoke-visitor" | "restart-a" => (0, false),
                 "restart-b" => (1, false),
                 "crash-a" => (0, true),
                 "crash-b" => (1, true),
@@ -554,6 +621,14 @@ async fn serve_loop(
             let instance = instances
                 .get_mut(index)
                 .ok_or("fixture daemon index absent")?;
+            if request == "revoke-visitor" {
+                let revoked = instance.config.with_file_name("revoked.toml");
+                ensure(
+                    revoked.is_file() && revoked != instance.config,
+                    "no active disposable visitor",
+                )?;
+                instance.config = revoked;
+            }
             if abrupt {
                 instance.child.terminate()?;
             } else {
@@ -561,6 +636,9 @@ async fn serve_loop(
             }
             instance.child = start(daemon, &instance.config, &instance.log)?;
             ready(instance).await?;
+            if request == "revoke-visitor" {
+                write_private(&root.join("visitor-revoked"), b"ready")?;
+            }
         }
         for instance in instances.iter_mut() {
             ensure(

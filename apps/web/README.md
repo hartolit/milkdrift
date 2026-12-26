@@ -474,6 +474,20 @@ reviews the paused investigation, confirms enrollment and redirects work from th
 canvas. It leaves calibration paused for the next evidence step. Clear the variable before
 running the ordinary suite.
 
+For the [two return visits](../../tools/evidence/README.md#return-from-another-client),
+use a new comparison with `--return-visits` and supply the CLI and fixture
+binary paths. This extends the same case through approval, finish and
+reopening. Keep all test tokens and timing data private.
+
+For a lost peer reply, create an empty private directory directly under
+`target/revival-05`. Set `MILKDRIFT_PEER_REVIEW_ROOT` to its absolute path
+in both terminals. From the repository root run
+`cargo test -p milkdrift-daemon --test two_daemon_peer --all-features recovery::browser_reconciles_lost_measurement_after_restart -- --ignored --exact`.
+When `ready.json` appears, run `npm run test:browser -- peer-return.spec.ts`
+here. After the reviewer disconnects, create an empty `stop` file in that
+directory. Wait for the Rust case to verify the retained result, replay
+and restart. Clear the variable before using the ordinary suite.
+
 Install the matching browser once with `npx playwright install chromium`. Browser tests produce
 desktop and phone result screenshots under ignored `test-results/`; traces are disabled because
 they can capture bearer headers and credential form values. Unit/component tests cover connection

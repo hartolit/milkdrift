@@ -1,0 +1,465 @@
+//! Browser clocks have independent origins. Each observer brackets the whole
+//! sender process on its own clock. Only the sender knows its HTTP interval.
+use super::{client, load, save};
+use crate::comparison::{observation, prepare_traces, reviewed};
+use milkdrift_control_client::ControlClient;
+use milkdrift_control_protocol::tasks::{ChangeWorkflowRequest, TaskChangeDto, WorkflowReceipt};
+use milkdrift_evidence::{
+    EvidenceResult,
+    application::{ensure, run_command},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::Path,
+    process::Command,
+    time::{Duration, Instant},
+};
+
+const REPETITIONS: u64 = 5;
+
+#[derive(Serialize, Deserialize)]
+struct Probe {
+    name: String,
+    fixture: String,
+    installation: String,
+    workflow: String,
+    title: String,
+    actor: String,
+    generation: u64,
+    repetitions: u64,
+}
+
+pub(super) async fn prepare(root: &Path, browser: &Value) -> EvidenceResult {
+    for (name, condition, count) in [
+        ("b", "fresh", 0),
+        ("c", "populated", observation::POPULATION),
+    ] {
+        let (owner, fixture, target) =
+            observation::prepare(browser, name, condition, count).await?;
+        let session = owner.task_session().await?;
+        let probe = Probe {
+            name: name.into(),
+            fixture,
+            installation: session.daemon_id,
+            workflow: target.id,
+            title: target.title,
+            actor: session.actor_id,
+            generation: target.generation,
+            repetitions: REPETITIONS,
+        };
+        save(root, &format!("{condition}.json"), &probe)?;
+    }
+    Ok(())
+}
+
+#[derive(Serialize, Deserialize)]
+struct Acceptance {
+    receipt: WorkflowReceipt,
+    submission_us: u64,
+    direct_read_us: u64,
+}
+
+pub(super) async fn edit(root: &Path, browser: &Value, condition: &str) -> EvidenceResult {
+    let probe: Probe = load(root, &format!("{condition}.json"))?;
+    let owner = client(browser, &probe.name)?;
+    let target = owner.workflow(&probe.workflow).await?;
+    let delta = target
+        .generation
+        .checked_sub(probe.generation)
+        .ok_or("obsolete probe")?;
+    ensure(
+        delta < REPETITIONS * 2 - 1,
+        "all scheduled pauses already observed",
+    )?;
+    let index = delta / 2;
+    let key = format!("{}-{index}", probe.fixture);
+    if let Some(pause) = target.pause {
+        ensure(
+            delta % 2 == 1 && pause.question.ends_with(&key),
+            "unexpected pause between observations",
+        )?;
+        owner
+            .change_workflow(
+                &probe.workflow,
+                &ChangeWorkflowRequest {
+                    request_id: format!("{key}-resume"),
+                    expected_generation: target.generation,
+                    changes: vec![TaskChangeDto::Resume {
+                        pause_generation: pause.generation,
+                    }],
+                },
+            )
+            .await?;
+        return Ok(());
+    }
+    ensure(delta % 2 == 0, "a measured pause is missing")?;
+    let edit = observation::pause(&owner, &target, &key, Instant::now()).await?;
+    let submission_us = edit.elapsed()?;
+    let acceptance = Acceptance {
+        receipt: edit.receipt,
+        submission_us,
+        direct_read_us: edit.direct_read,
+    };
+    save(
+        root,
+        &format!("{condition}-{index}-receipt.json"),
+        &acceptance,
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Display {
+    client_id: String,
+    installation: String,
+    actor: String,
+    workflow: String,
+    request_id: String,
+    observed_generation: u64,
+    setup_us: u64,
+    before_us: u64,
+    after_us: u64,
+    invalidation_us: u64,
+    session_us: u64,
+    session_finished_us: u64,
+    read_started_us: u64,
+    read_finished_us: u64,
+    selected_us: u64,
+    rendered_us: u64,
+    resyncs: u64,
+    timeouts: u64,
+}
+
+impl Display {
+    fn observation(
+        &self,
+        probe: &Probe,
+        acceptance: &Acceptance,
+        id: &str,
+    ) -> EvidenceResult<Value> {
+        let receipt = &acceptance.receipt;
+        ensure(
+            self.client_id == id
+                && self.installation == probe.installation
+                && self.actor == probe.actor
+                && self.workflow == probe.workflow
+                && self.workflow == receipt.workflow_id
+                && self.request_id == receipt.request_id
+                && self.observed_generation == receipt.generation,
+            "browser selected a different actor, installation, workflow or edit",
+        )?;
+        ensure(
+            self.resyncs == 0 && self.timeouts == 0,
+            "browser timed out or required resynchronization",
+        )?;
+        ensure(
+            [
+                self.setup_us,
+                self.before_us,
+                self.after_us,
+                self.invalidation_us,
+                self.session_us,
+                self.session_finished_us,
+                self.read_started_us,
+                self.read_finished_us,
+                self.selected_us,
+                self.rendered_us,
+            ]
+            .is_sorted(),
+            "a refresh was already underway or the browser clock moved backwards",
+        )?;
+        let span = self.after_us - self.before_us;
+        ensure(
+            span >= acceptance.submission_us && self.rendered_us > self.selected_us,
+            "submission lies outside the browser bracket or no visible frame followed selection",
+        )?;
+        let half = span / 2;
+        // The extra millisecond covers timer quantization on the fixture's
+        // Chromium build. This is intentionally wider than the HTTP midpoint.
+        let error = half.checked_add(1_000).ok_or("clock alignment overflow")?;
+        Ok(json!({
+            "installation":self.installation,"fixture":probe.fixture,"workflow":self.workflow,"actor":self.actor,
+            "request_id":self.request_id,"generation":receipt.generation,"observed_generation":self.observed_generation,
+            "clock":"monotonic_us","setup_us":self.setup_us,"submit_to_acceptance_us":acceptance.submission_us/2,
+            "accepted_us":self.before_us+half,"alignment_error_us":error,"direct_read_us":acceptance.direct_read_us,
+            "invalidation_us":self.invalidation_us,"refresh_started_us":self.session_us,
+            "queue_us":self.read_started_us-self.session_finished_us,"read_us":self.read_finished_us-self.read_started_us,
+            "refresh_finished_us":self.read_finished_us,"selected_us":self.selected_us,"rendered_us":self.rendered_us,
+        }))
+    }
+}
+
+async fn capture(
+    root: &Path,
+    browser: &Value,
+    condition: &str,
+    index: u64,
+) -> EvidenceResult<[Value; 2]> {
+    let probe: Probe = load(root, &format!("{condition}.json"))?;
+    let acceptance: Acceptance = load(root, &format!("{condition}-{index}-receipt.json"))?;
+    let key = format!("{}-{index}", probe.fixture);
+    let owner = client(browser, &probe.name)?;
+    ensure(
+        owner.workflow_receipt(&key).await? == acceptance.receipt
+            && probe.generation.checked_add(index * 2 + 1) == Some(acceptance.receipt.generation),
+        "recorded submission does not identify this trial's accepted edit",
+    )?;
+    let observation = |id: &str| -> EvidenceResult<Value> {
+        let display: Display = load(root, &format!("{condition}-{index}-{id}.json"))?;
+        display.observation(&probe, &acceptance, id)
+    };
+    Ok([observation("first")?, observation("second")?])
+}
+
+fn verify(root: &Path, name: &str, traces: &[Value; 2], pass: bool) -> EvidenceResult {
+    let trial = root.join(name);
+    fs::create_dir(&trial)?;
+    let [first, second] = traces;
+    save(&trial, "first.json", first)?;
+    save(&trial, "second.json", second)?;
+    let executable = root
+        .join("tools")
+        .join(format!("compare-delivery{}", std::env::consts::EXE_SUFFIX))
+        .canonicalize()?;
+    let output = run_command(
+        Command::new(executable).arg("verify").current_dir(&trial),
+        None,
+        Duration::from_secs(5),
+    )?;
+    let expected = if pass { b"pass" } else { b"fail" };
+    ensure(
+        output.status.success() == pass && fs::read(trial.join("verdict.txt"))? == expected,
+        "comparison verdict disagrees with the observed pair",
+    )
+}
+
+fn distributions(trials: &[[Value; 2]]) -> EvidenceResult<Value> {
+    let mut result = serde_json::Map::new();
+    for (client, id) in ["first", "second"].into_iter().enumerate() {
+        let mut stores = serde_json::Map::new();
+        for condition in ["fresh", "populated"] {
+            let mut timings = serde_json::Map::new();
+            for (metric, end, start) in [
+                ("setup", "setup_us", None),
+                ("submission_estimate", "submit_to_acceptance_us", None),
+                ("alignment_error", "alignment_error_us", None),
+                ("direct", "direct_read_us", None),
+                ("invalidation", "invalidation_us", Some("accepted_us")),
+                ("dispatch", "refresh_started_us", Some("invalidation_us")),
+                ("queue", "queue_us", None),
+                ("read", "read_us", None),
+                ("refresh", "refresh_finished_us", Some("refresh_started_us")),
+                ("selection", "selected_us", Some("refresh_finished_us")),
+                ("frame", "rendered_us", Some("selected_us")),
+                ("total", "rendered_us", Some("accepted_us")),
+            ] {
+                let mut samples = Vec::new();
+                for pair in trials {
+                    let row = pair
+                        .get(client)
+                        .and_then(|trace| trace.get(condition))
+                        .ok_or("missing client")?;
+                    let field = |key: &str| {
+                        row.get(key)
+                            .and_then(Value::as_u64)
+                            .ok_or("missing duration")
+                    };
+                    let duration = field(end)?
+                        .checked_sub(start.map(field).transpose()?.unwrap_or(0))
+                        .ok_or("negative duration")?;
+                    samples.push(duration);
+                }
+                samples.sort_unstable();
+                timings.insert(
+                    metric.into(),
+                    json!({
+                        "median_us":samples.get(samples.len()/2).ok_or("empty distribution")?,
+                        "max_us":samples.last().ok_or("missing maximum")?
+                    }),
+                );
+            }
+            stores.insert(condition.into(), Value::Object(timings));
+        }
+        result.insert(id.into(), Value::Object(stores));
+    }
+    Ok(Value::Object(result))
+}
+
+pub(super) async fn publish(root: &Path, browser: &Value, owner: &ControlClient) -> EvidenceResult {
+    let investigation = load(root, "investigation.json")?;
+    let view = reviewed(owner, &investigation).await?;
+    let mut trials = Vec::new();
+    for index in 0..REPETITIONS {
+        let [a, b] = capture(root, browser, "fresh", index).await?;
+        let [c, d] = capture(root, browser, "populated", index).await?;
+        let pair = [
+            json!({"client_id":"first","fresh":a,"populated":c}),
+            json!({"client_id":"second","fresh":b,"populated":d}),
+        ];
+        verify(root, &format!("pair-{index}"), &pair, true)?;
+        trials.push(pair);
+    }
+    let [first, second, ..] = trials.as_slice() else {
+        return Err("multiple pairs required".into());
+    };
+    let [left, _] = first;
+    let [_, right] = second;
+    verify(root, "mixed", &[left.clone(), right.clone()], false)?;
+    let mut missing = first.clone();
+    missing
+        .first_mut()
+        .and_then(|row| row.get_mut("fresh"))
+        .and_then(Value::as_object_mut)
+        .ok_or("missing first observation")?
+        .remove("rendered_us");
+    verify(root, "incomplete", &missing, false)?;
+    // Select before measuring. A slow or inconsistent first pair cannot be
+    // replaced with a later one to get a positive workflow verdict.
+    save(
+        root,
+        "distribution.json",
+        &json!({"trials":trials.len(),"protected_trial":0,"timeouts":0,"resyncs":0,
+        "distributions":distributions(&trials)?}),
+    )?;
+    prepare_traces(root, owner, &view, first.clone()).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_clock_origins_need_a_complete_refresh_after_the_sender_returns() -> EvidenceResult {
+        let probe = Probe {
+            name: "b".into(),
+            fixture: "fresh-sample".into(),
+            installation: "daemon".into(),
+            workflow: "probe".into(),
+            title: "probe".into(),
+            actor: "reader".into(),
+            generation: 1,
+            repetitions: REPETITIONS,
+        };
+        let acceptance = Acceptance {
+            receipt: WorkflowReceipt {
+                renewal: None,
+                request_id: "edit".into(),
+                workflow_id: "probe".into(),
+                generation: 2,
+                aliases: Default::default(),
+            },
+            submission_us: 201,
+            direct_read_us: 40,
+        };
+        let reading = |origin: u64| Display {
+            client_id: "first".into(),
+            installation: "daemon".into(),
+            actor: "reader".into(),
+            workflow: "probe".into(),
+            request_id: "edit".into(),
+            observed_generation: 2,
+            setup_us: 2_000,
+            before_us: origin,
+            after_us: origin + 501,
+            invalidation_us: origin + 600,
+            session_us: origin + 610,
+            session_finished_us: origin + 640,
+            read_started_us: origin + 650,
+            read_finished_us: origin + 680,
+            selected_us: origin + 700,
+            rendered_us: origin + 750,
+            resyncs: 0,
+            timeouts: 0,
+        };
+        let row = |display: Display| display.observation(&probe, &acceptance, "first");
+        for origin in [2_000, 20_000] {
+            let measured = row(reading(origin))?;
+            assert_eq!(measured.get("accepted_us"), Some(&json!(origin + 250)));
+            assert_eq!(measured.get("alignment_error_us"), Some(&json!(1_250)));
+            assert_eq!(measured.get("queue_us"), Some(&json!(10)));
+            assert_eq!(measured.get("read_us"), Some(&json!(30)));
+            assert_eq!(measured.get("submit_to_acceptance_us"), Some(&json!(100)));
+            for invalid in [
+                Display {
+                    request_id: "other".into(),
+                    ..reading(origin)
+                },
+                Display {
+                    observed_generation: 1,
+                    ..reading(origin)
+                },
+                Display {
+                    installation: "elsewhere".into(),
+                    ..reading(origin)
+                },
+                Display {
+                    actor: "other".into(),
+                    ..reading(origin)
+                },
+                Display {
+                    after_us: origin + 601,
+                    ..reading(origin)
+                },
+                Display {
+                    after_us: origin + 199,
+                    ..reading(origin)
+                },
+                Display {
+                    read_started_us: origin + 599,
+                    ..reading(origin)
+                },
+                Display {
+                    rendered_us: origin + 700,
+                    ..reading(origin)
+                },
+                Display {
+                    resyncs: 1,
+                    ..reading(origin)
+                },
+                Display {
+                    timeouts: 1,
+                    ..reading(origin)
+                },
+            ] {
+                assert!(row(invalid).is_err());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn distributions_keep_each_client_and_condition_separate() -> EvidenceResult {
+        let sample = |delay: u64| {
+            json!({
+                "setup_us":20,"submit_to_acceptance_us":2,"alignment_error_us":1,"direct_read_us":5,
+                "accepted_us":100,"invalidation_us":100+delay,"queue_us":1,"read_us":2,
+                "refresh_started_us":100+delay,"refresh_finished_us":110+delay,
+                "selected_us":111+delay,"rendered_us":120+delay,
+            })
+        };
+        let trials = [91, 1, 7, 9, 20].map(|delay| {
+            [
+                json!({"fresh":sample(delay),"populated":sample(delay+10)}),
+                json!({"fresh":sample(delay+20),"populated":sample(delay+30)}),
+            ]
+        });
+        let summary = distributions(&trials)?;
+        assert_eq!(
+            summary.pointer("/first/fresh/invalidation/median_us"),
+            Some(&json!(9))
+        );
+        assert_eq!(
+            summary.pointer("/second/populated/total/max_us"),
+            Some(&json!(141))
+        );
+        assert_eq!(
+            summary.pointer("/first/populated/frame/max_us"),
+            Some(&json!(9))
+        );
+        assert!(distributions(&[]).is_err());
+        assert!(distributions(&[[json!({}), json!({})]]).is_err());
+        Ok(())
+    }
+}

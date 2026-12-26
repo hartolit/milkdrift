@@ -21,6 +21,12 @@ work while clients are away. Both clients show the gap, the last decisions,
 charges and the reason a check is waiting. The owner still chooses whether
 to adopt a correction or finish.
 
+A direction can include an authenticated peer process visible to the
+reviewer. That choice uses the selected peer generation and does not
+grant tools or access to a local project. If a local process sees a stop
+while reporting progress, it can still prove cleanup. A missing terminal
+report keeps the outcome uncertain.
+
 The daemon waits for changes and deadlines. A slow safety check looks up
 the first pending work of each kind. It can deliver stops and account for
 elapsed execution time even when every execution slot is occupied. A busy

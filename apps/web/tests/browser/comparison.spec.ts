@@ -1,11 +1,14 @@
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname } from 'node:path';
 import { expect, test } from '@playwright/test';
-import { decodeResponse, type DirectionPreviewDto, type TaskSessionDto, type WorkflowDecisionDto, type WorkflowOperationDto, type WorkflowReadDto, type WorkflowReceipt } from '../../src/lib/protocol.generated';
+import { decodeResponse, type DirectionPreviewDto, type WorkflowDecisionDto, type WorkflowOperationDto, type WorkflowReadDto, type WorkflowReceipt } from '../../src/lib/protocol.generated';
 import { findWorkflow } from './discovery';
+import { connect, exchange, read } from './return-visits';
+import { compare } from './browser-delivery';
+import { reviewDelivery } from './review-delivery';
 
 interface ComparisonFixture {
   a: { url: string; identity: string };
+  return_visits?: boolean;
   comparison: {
     workflow: string; title: string; generation: number; measurement: string;
     challenge: string; calibration: string; operations: WorkflowOperationDto[];
@@ -15,8 +18,14 @@ interface ComparisonFixture {
 // This case consumes the initial, paused investigation. Ordinary canvas
 // fixtures have no comparison owner and must remain independent.
 const path = process.env.MILKDRIFT_COMPARISON_CONFIG;
-if (path) test('a returning owner reviews a challenge and redirects a paused investigation while carrying calibration', async ({ page }) => {
-  const { a, comparison: seed } = JSON.parse(readFileSync(path, 'utf8')) as ComparisonFixture;
+if (path) test('a returning owner reviews a challenge and redirects a paused investigation while carrying calibration', async ({ page, browser }) => {
+  const root = dirname(path);
+  const { a, return_visits } = read<ComparisonFixture>(root, 'browser.json');
+  if (return_visits) {
+    test.setTimeout(240_000);
+    await exchange(browser, root);
+  }
+  const seed = read<ComparisonFixture['comparison']>(root, 'investigation.json');
   const origin = new URL(a.url).origin;
   const base = `${origin}/v1/workflows/${encodeURIComponent(seed.workflow)}`;
   const review = page.getByRole('region', { name: 'Workflow decisions' });
@@ -26,18 +35,7 @@ if (path) test('a returning owner reviews a challenge and redirects a paused inv
   page.on('request', (request) => {
     if (request.method() === 'POST' && request.url().startsWith(origin + '/')) mutations.push(request.url());
   });
-  await page.goto('/');
-  await button('Add daemon connection').click();
-  await page.getByLabel('Daemon URL').fill(a.url);
-  const chooser = page.waitForEvent('filechooser');
-  await button('Use a local token file').click();
-  await (await chooser).setFiles(join(dirname(path), 'credentials-a', 'operator.token'));
-  await expect(page.getByText(/Token file selected/)).toBeVisible();
-  const sessionRead = page.waitForResponse((response) => response.url() === origin + '/v1/session' && response.request().method() === 'GET');
-  await button('Connect').click();
-  const session = decodeResponse<TaskSessionDto>(await (await sessionRead).json());
-  expect(session.daemon_id).toBe(a.identity);
-  await expect(page.getByRole('heading', { name: 'Your workflows' })).toBeVisible();
+  await connect(page, root, 'a');
   const workflow = await findWorkflow(page, seed.title);
   const initialRead = page.waitForResponse((response) => response.url() === base && response.request().method() === 'GET');
   await workflow.match.click();
@@ -113,4 +111,8 @@ if (path) test('a returning owner reviews a challenge and redirects a paused inv
   await expect(review.getByText(/Receipt confirmed/)).toContainText(redirect.request_id);
   await expect(paused).toBeVisible();
   expect(mutations).toEqual([base + '/direction-preview', base + '/changes', base + '/direction-preview', base + '/changes']);
+  if (return_visits) {
+    await compare(browser, root);
+    await reviewDelivery(page, root, base);
+  }
 });

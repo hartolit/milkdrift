@@ -1,6 +1,13 @@
 //! A non-idempotent process can outlive the daemon that requested it.
 //! The external append counts entries independently of both daemon stores.
 
+#[cfg(target_os = "linux")]
+#[path = "recovery/investigation.rs"]
+mod investigation;
+#[cfg(target_os = "linux")]
+#[path = "recovery/redirect.rs"]
+mod redirect;
+
 use super::{
     OPERATOR_TOKEN, RUN_OBSERVATION_TIMEOUT, TestResult,
     binary::BinaryDaemon,
@@ -14,7 +21,10 @@ use milkdrift_capability::PeerId;
 use milkdrift_control_client::{ClientError, ControlClient};
 use milkdrift_control_protocol::{
     ErrorCode,
-    tasks::{ChangeWorkflowRequest, TaskChangeDto, TaskReadDto, TaskStateDto, WorkflowReceipt},
+    tasks::{
+        ChangeWorkflowRequest, PeerRecoveryDto, TaskChangeDto, TaskReadDto, TaskStateDto,
+        WorkflowReceipt,
+    },
 };
 use milkdrift_daemon::{AuthorityPresetConfig, DaemonConfig, PeerHostConfig, SecretSourceConfig};
 use std::{
@@ -495,13 +505,11 @@ async fn independent_work(
     }
 }
 
-async fn verify_outcome(
-    owner: &ControlClient,
-    workflow: &str,
-    task: &TaskReadDto,
+fn verify_proof<'a>(
+    task: &'a TaskReadDto,
     accepted: &Accepted,
-    scenario: Recovery,
-) -> TestResult {
+    attempts: u8,
+) -> TestResult<&'a PeerRecoveryDto> {
     let proof = task.peer_recovery.as_ref().ok_or("peer outcome absent")?;
     assert_eq!(proof.peer, "peer-a");
     assert_eq!(
@@ -520,14 +528,23 @@ async fn verify_outcome(
             .as_ref()
             .map(|start| start.capability_generation.to_string())
     );
-    assert_eq!(
-        proof.attempts,
-        if scenario == Recovery::Interrupted {
-            3
-        } else {
-            1
-        }
-    );
+    assert_eq!(proof.attempts, attempts);
+    Ok(proof)
+}
+
+async fn verify_outcome(
+    owner: &ControlClient,
+    workflow: &str,
+    task: &TaskReadDto,
+    accepted: &Accepted,
+    scenario: Recovery,
+) -> TestResult {
+    let attempts = if scenario == Recovery::Interrupted {
+        3
+    } else {
+        1
+    };
+    let proof = verify_proof(task, accepted, attempts)?;
     let read = owner.workflow(workflow).await?;
     assert_eq!(read.admitted_tasks, 1);
     if scenario == Recovery::ChangedDigest {
@@ -557,18 +574,23 @@ async fn verify_outcome(
         assert!(owner.task_result(workflow, &task.id).await.is_err());
     } else {
         assert!(!proof.missing_content);
-        assert_eq!(task.state, TaskStateDto::Completed);
-        let result = task.result.as_ref().ok_or("late result absent")?;
-        let artifact = result
-            .outputs
-            .get("host_result")
-            .and_then(|output| output.artifact_id.as_deref())
-            .ok_or("late measurement artifact absent")?;
-        let metadata = owner.artifact_metadata(artifact).await?;
-        assert_eq!(metadata.size, u64::try_from(MEASUREMENT.len())?);
-        let recovered = owner.artifact_range(artifact, 0, metadata.size - 1).await?;
-        assert_eq!(recovered.bytes, MEASUREMENT.as_bytes());
+        verify_measurement(owner, task).await?;
     }
+    Ok(())
+}
+
+async fn verify_measurement(owner: &ControlClient, task: &TaskReadDto) -> TestResult {
+    assert_eq!(task.state, TaskStateDto::Completed);
+    let result = task.result.as_ref().ok_or("late result absent")?;
+    let artifact = result
+        .outputs
+        .get("host_result")
+        .and_then(|output| output.artifact_id.as_deref())
+        .ok_or("late measurement artifact absent")?;
+    let metadata = owner.artifact_metadata(artifact).await?;
+    assert_eq!(metadata.size, u64::try_from(MEASUREMENT.len())?);
+    let recovered = owner.artifact_range(artifact, 0, metadata.size - 1).await?;
+    assert_eq!(recovered.bytes, MEASUREMENT.as_bytes());
     Ok(())
 }
 

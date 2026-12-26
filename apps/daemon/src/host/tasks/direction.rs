@@ -56,29 +56,43 @@ impl Owner {
     ) -> Result<(), PublicFailure> {
         let choices = self.capability_generations(session)?;
         for selection in operations {
-            if !choices.iter().any(|entry| {
+            let Some(entry) = choices.iter().find(|entry| {
                 entry.current
                     && !entry.draining
                     && entry.capability.as_str() == selection.capability
                     && entry.descriptor_revision == selection.generation
-                    && entry.task_authoring.iter().any(|(operation, contract)| {
+                    && entry.operation_contracts.iter().any(|(operation, contract)| {
                         operation.as_str() == selection.operation
-                            && (!selection.allow_tools || contract.supports_tools)
-                            && entry.operation_contracts.get(operation).is_some_and(|op| {
-                                selection.allow_writes
-                                    || matches!(
-                                        op.side_effect(),
-                                        milkdrift_capability::SideEffectClass::None
-                                            | milkdrift_capability::SideEffectClass::ReadOnly
-                                    )
-                            })
+                            && (selection.allow_writes
+                                || matches!(
+                                    contract.side_effect(),
+                                    milkdrift_capability::SideEffectClass::None
+                                        | milkdrift_capability::SideEffectClass::ReadOnly
+                                ))
+                            // Peer processes have a scoped remote contract but no local
+                            // authoring profile. They cannot inherit local tool grants.
+                            && match entry.locality {
+                                milkdrift_capability::Locality::Peer => entry.peer.is_some()
+                                    && entry.category == milkdrift_capability::CapabilityCategory::Process
+                                    && !selection.allow_tools,
+                                _ => entry.task_authoring.get(operation).is_some_and(|authoring|
+                                    !selection.allow_tools || authoring.supports_tools),
+                            }
                     })
-            }) {
+            }) else {
                 return Err(PublicFailure::new(
                     ErrorCode::Conflict,
                     "An executor, its allowed tools or its generation has changed. Review the current choices.",
                     false,
                 ));
+            };
+            if let Some(peer) = &entry.peer {
+                self.authorize_peer(
+                    session,
+                    peer.as_str(),
+                    AuthorityOperation::InspectPeer,
+                    "review:workflow-executor",
+                )?;
             }
         }
         Ok(())

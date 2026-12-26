@@ -32,6 +32,8 @@ use url::Url;
 pub(super) enum Recovery {
     Hot,
     Interrupted,
+    #[cfg(target_os = "linux")]
+    Redirect,
     ChangedDigest,
     MissingArtifact,
 }
@@ -149,6 +151,12 @@ async fn forward(
             3 => return Err(StatusCode::SERVICE_UNAVAILABLE),
             _ => {}
         }
+    }
+    // Keep the old result unavailable through the automatic recovery window.
+    // A reviewer can then request the actual serving evidence on the same link.
+    #[cfg(target_os = "linux")]
+    if link.scenario == Recovery::Redirect && (1..=3).contains(&attempt) {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
     if link.scenario == Recovery::MissingArtifact && uri.path().ends_with("/artifact") {
         return Err(StatusCode::NOT_FOUND);

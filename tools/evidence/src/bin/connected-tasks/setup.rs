@@ -20,6 +20,7 @@ pub(super) struct Configured {
     pub config: PathBuf,
     pub endpoint: String,
     pub token: String,
+    pub visitor: Option<String>,
     pub limited_token: Option<String>,
     pub project: Option<(String, PathBuf)>,
     pub method: Option<String>,
@@ -95,7 +96,12 @@ pub(super) fn configure(
     )?;
     let serving_default = serde_json::to_value(milkdrift_daemon::ServingHostConfig::default())?;
     let mut browser_origins = vec!["http://127.0.0.1:5173", "http://127.0.0.1:4173"];
-    if canvas_cases || matches!(mode, Mode::Comparison(_) | Mode::Assessment) {
+    if canvas_cases
+        || matches!(
+            mode,
+            Mode::Comparison(_) | Mode::ReturnVisits(_) | Mode::Assessment
+        )
+    {
         browser_origins.push("http://127.0.0.1:6173");
     }
     configuration
@@ -127,15 +133,21 @@ pub(super) fn configure(
         json!(true),
     )?;
     let verifier = match mode {
-        Mode::Comparison(path) if name == "a" => Some(path),
+        Mode::Comparison(path) | Mode::ReturnVisits(path) if name == "a" => Some(path),
         _ => None,
     };
     let assessment = matches!(mode, Mode::Assessment);
     let mut identities = match mode {
-        Mode::Comparison(_) => super::comparison::capabilities(verifier.is_some()).to_vec(),
+        Mode::Comparison(_) | Mode::ReturnVisits(_) => {
+            super::comparison::capabilities(verifier.is_some()).to_vec()
+        }
         Mode::Assessment => vec![super::comparison::CALIBRATE, super::assessment::REVIEWER],
         _ => vec!["cargo-report", "controlled-model", "controlled-planner"],
     };
+    let visits = matches!(mode, Mode::ReturnVisits(_)) && name == "a";
+    if visits {
+        identities.push("controlled-model");
+    }
     if canvas_cases {
         identities.extend([
             "canvas-source",
@@ -210,7 +222,10 @@ pub(super) fn configure(
         json!(64_000_000),
     )?;
     let mut process_profiles = vec![profile.clone()];
-    if matches!(mode, Mode::Comparison(_) | Mode::Assessment) {
+    if matches!(
+        mode,
+        Mode::Comparison(_) | Mode::ReturnVisits(_) | Mode::Assessment
+    ) {
         process_profiles.extend(super::comparison::profiles(&directory, &profile, verifier)?);
     }
     if canvas_cases {
@@ -237,7 +252,7 @@ pub(super) fn configure(
         actor.preset = AuthorityPresetConfig::WorkflowAssessor;
         actor.authority.resources.daemon.configuration = false;
     }
-    if matches!(mode, Mode::Comparison(_)) {
+    if matches!(mode, Mode::Comparison(_) | Mode::ReturnVisits(_)) {
         let actor = validated
             .actors
             .first_mut()
@@ -245,7 +260,17 @@ pub(super) fn configure(
         if name == "a" {
             actor.preset = AuthorityPresetConfig::WorkflowOwner;
         }
-        actor.authority.resources.network = NetworkScope::empty();
+        actor.authority.resources.network = if visits {
+            NetworkScope::new(
+                [milkdrift_authority::NetworkProfileRef::new(
+                    "controlled-model-profile",
+                )?]
+                .into(),
+                [model.server.address().to_string()].into(),
+            )?
+        } else {
+            NetworkScope::empty()
+        };
         actor.authority.resources.daemon.configuration = false;
     }
     validated.secret_sources.clear();
@@ -255,6 +280,23 @@ pub(super) fn configure(
     fs::create_dir(&credentials)?;
     private_directory(&credentials)?;
     let token = credential(&mut validated, &credentials, "operator")?;
+    // Keep an independently validated configuration for the same daemon
+    // without the visitor. A restart changes no other actor or grant.
+    let visitor = if visits {
+        write_config(&validated, &directory, "revoked.toml")?;
+        let mut actor = validated
+            .actors
+            .first()
+            .cloned()
+            .ok_or("missing visitor template")?;
+        actor.grant_id = "grant:comparison-visitor".into();
+        actor.actor = "human:comparison-visitor".into();
+        actor.credential_ref = "credential:visitor".into();
+        validated.actors.push(actor);
+        Some(credential(&mut validated, &credentials, "visitor")?)
+    } else {
+        None
+    };
     let method = if canvas_cases {
         let mut actor = validated
             .actors
@@ -336,6 +378,7 @@ pub(super) fn configure(
         .transpose()?;
     let config = write_config(&validated, &directory, "daemon.toml")?;
     Ok(Configured {
+        visitor,
         config,
         endpoint: format!("http://{endpoint}"),
         token,
@@ -629,6 +672,37 @@ mod tests {
     }
 
     #[test]
+    fn return_visit_revocation_removes_only_the_disposable_visitor() -> EvidenceResult {
+        let root = tempfile::tempdir()?;
+        let executable = std::env::current_exe()?.canonicalize()?;
+        let mut model = super::super::model::Model::start(root.path())?;
+        let configured = configure(
+            root.path(),
+            &executable,
+            "a",
+            &model,
+            Mode::ReturnVisits(&executable),
+        )?;
+        model.finish()?;
+        assert!(configured.visitor.is_some());
+        let mut issued: DaemonConfig = toml::from_str(&fs::read_to_string(&configured.config)?)?;
+        let revoked: DaemonConfig = toml::from_str(&fs::read_to_string(
+            configured.config.with_file_name("revoked.toml"),
+        )?)?;
+        let visitor = issued.actors.pop().ok_or("missing visitor")?;
+        assert_eq!(visitor.actor, "human:comparison-visitor");
+        assert!(
+            issued
+                .secret_sources
+                .remove(&visitor.credential_ref)
+                .is_some()
+        );
+        assert_eq!(issued.actors.len(), 1);
+        assert_eq!(toml::to_string(&issued)?, toml::to_string(&revoked)?);
+        Ok(())
+    }
+
+    #[test]
     fn comparison_adds_one_owner_and_pins_the_verifier_inputs_and_output() -> EvidenceResult {
         let root = tempfile::tempdir()?;
         let executable = std::env::current_exe()?.canonicalize()?;
@@ -689,7 +763,32 @@ mod tests {
         let seed = configured.grant_review.ok_or("grant review missing")?;
         let mut original: DaemonConfig = toml::from_str(&fs::read_to_string(seed.initial_config)?)?;
         let current: DaemonConfig = toml::from_str(&fs::read_to_string(configured.config)?)?;
-        assert_eq!(original.actors.len(), 6);
+        assert_eq!(
+            original.actors.len(),
+            7 + usize::from(cfg!(target_os = "linux"))
+        );
+        for (credential, preset, expected) in [
+            (
+                "credential:method",
+                AuthorityPresetConfig::MethodOwner,
+                true,
+            ),
+            (
+                "credential:project",
+                AuthorityPresetConfig::ProjectOwner,
+                cfg!(target_os = "linux"),
+            ),
+        ] {
+            let actor = original
+                .actors
+                .iter()
+                .find(|actor| actor.credential_ref == credential);
+            assert_eq!(actor.is_some(), expected);
+            if let Some(actor) = actor {
+                assert_eq!(actor.preset, preset);
+                assert!(!actor.authority.resources.daemon.configuration);
+            }
+        }
         assert_eq!(original.secret_sources, current.secret_sources);
         let Some(SecretSourceConfig::File { path }) =
             original.secret_sources.get("credential:grant-owner")
@@ -724,7 +823,11 @@ mod tests {
                 1,
                 false,
             ),
-            (Mode::Serve { canvas_cases: true }, 5, true),
+            (
+                Mode::Serve { canvas_cases: true },
+                6 + usize::from(cfg!(target_os = "linux")),
+                true,
+            ),
             (Mode::Assessment, 1, false),
             (Mode::Baseline { active: false }, 2, true),
             (Mode::Baseline { active: true }, 2, true),
@@ -744,6 +847,11 @@ mod tests {
             assert!(!configured.token.is_empty());
             assert!(configured.grant_review.is_none());
             assert_eq!(configured.limited_token.is_some(), mode.canvas_cases());
+            assert_eq!(configured.method.is_some(), mode.canvas_cases());
+            assert_eq!(
+                configured.project.is_some(),
+                mode.canvas_cases() && cfg!(target_os = "linux")
+            );
             assert_eq!(configured.renewer_token.is_some(), renewal);
             assert_eq!(configured.manager_token.is_some(), mode.canvas_cases());
             assert_eq!(configured.retention_token.is_some(), mode.canvas_cases());

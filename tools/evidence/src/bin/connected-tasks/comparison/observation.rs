@@ -20,7 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const POPULATION: usize = 16;
+pub(super) const POPULATION: usize = 16;
 const MAX_STREAM_BYTES: usize = 16_384;
 
 struct Observer {
@@ -194,14 +194,14 @@ struct Display {
     rendered: u64,
 }
 
-struct Edit {
-    receipt: WorkflowReceipt,
+pub(super) struct Edit {
+    pub(super) receipt: WorkflowReceipt,
     sent: u64,
     returned: u64,
-    direct_read: u64,
+    pub(super) direct_read: u64,
 }
 
-async fn pause(
+pub(super) async fn pause(
     owner: &ControlClient,
     target: &WorkflowReadDto,
     key: &str,
@@ -211,7 +211,7 @@ async fn pause(
         request_id: key.into(),
         expected_generation: target.generation,
         changes: vec![TaskChangeDto::Wait {
-            question: "Was this edit visible on both clients?".into(),
+            question: format!("Was this edit visible on both clients? {key}"),
         }],
     };
     let sent = micros(origin)?;
@@ -221,7 +221,11 @@ async fn pause(
     let direct = owner.workflow(&target.id).await?;
     let direct_read = micros(begin)?;
     ensure(
-        direct.id == target.id && direct.generation == receipt.generation,
+        direct.id == target.id
+            && direct.generation == receipt.generation
+            && direct.pause.is_some_and(|pause| {
+                pause.generation == receipt.generation && pause.question.ends_with(key)
+            }),
         "control read lost the accepted generation",
     )?;
     Ok(Edit {
@@ -233,6 +237,12 @@ async fn pause(
 }
 
 impl Edit {
+    pub(super) fn elapsed(&self) -> EvidenceResult<u64> {
+        self.returned
+            .checked_sub(self.sent)
+            .ok_or_else(|| "reply precedes submission".into())
+    }
+
     fn observation(
         &self,
         installation: &str,
@@ -246,11 +256,7 @@ impl Edit {
         )?;
         // Only the request and its reply bracket acceptance. Both clients
         // record the midpoint and round the uncertainty outwards by 1 µs.
-        let half = self
-            .returned
-            .checked_sub(self.sent)
-            .ok_or("reply precedes submission")?
-            / 2;
+        let half = self.elapsed()? / 2;
         let midpoint = self
             .sent
             .checked_add(half)
@@ -272,12 +278,12 @@ impl Edit {
     }
 }
 
-pub(crate) async fn run(
+pub(super) async fn prepare(
     browser: &Value,
     name: &str,
     condition: &str,
     count: usize,
-) -> EvidenceResult<[Value; 2]> {
+) -> EvidenceResult<(ControlClient, String, WorkflowReadDto)> {
     let owner = client(browser, name)?;
     let session = owner.task_session().await?;
     ensure(
@@ -298,7 +304,7 @@ pub(crate) async fn run(
     };
     for index in 0..count {
         let receipt = owner.create_workflow(&create(index)?).await?;
-        completed(&owner, &receipt).await?;
+        completed(&owner, &receipt, 1).await?;
     }
     let page = owner.workflows("", None, 100).await?;
     ensure(
@@ -306,7 +312,18 @@ pub(crate) async fn run(
         "unexpected comparison population",
     )?;
     let receipt = owner.create_workflow(&create(count)?).await?;
-    let target = completed(&owner, &receipt).await?;
+    let target = completed(&owner, &receipt, 1).await?;
+    Ok((owner, fixture, target))
+}
+
+pub(crate) async fn run(
+    browser: &Value,
+    name: &str,
+    condition: &str,
+    count: usize,
+) -> EvidenceResult<[Value; 2]> {
+    let (owner, fixture, target) = prepare(browser, name, condition, count).await?;
+    let session = owner.task_session().await?;
     let key = format!("{fixture}-pause");
     let origin = Instant::now();
     let actor = &session.actor_id;

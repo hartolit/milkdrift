@@ -230,6 +230,75 @@ device's clock. A missed event, refusal, resync or timeout aborts capture.
 Keep that outcome and repeat on a new root. One pair per condition cannot
 establish a distribution.
 
+## Return from another client
+
+Start a fresh comparison as above with the additional flag
+`--return-visits`. This mode starts a controlled loopback model on A and
+issues a disposable second credential. It also prepares a configuration
+for restarting A with that credential revoked. Never point it at a live
+installation. In `apps/web` run the browser test with the matching tools.
+
+```sh
+export MILKDRIFT_COMPARISON_CONFIG="$PWD/../../target/delivery/browser.json"
+export MILKDRIFT_CLI="$PWD/../../target/debug/milkdrift"
+export MILKDRIFT_CONNECTED="$PWD/../../target/debug/connected-tasks"
+npm run test:browser -- comparison.spec.ts
+```
+
+The CLI and browser each lose one accepted response. The other client
+must find the original answer and ask a follow-up exactly once. The
+owner then reviews the paused investigation, redirects it and keeps
+calibration. Two independent browser sessions observe five accepted edits
+on each of B and C. Each edit pauses the probe. The intervening resumes
+name the exact pause. The comparison tool checks every pair. The first
+pair is selected in advance for the protected check and the disposable
+owner's separate approval and finish decisions. Reopening requires a new
+decision. Stop the fixture from the repository root as above.
+
+Inspect `distribution.json` and the individual observation and receipt
+files in the private root. Setup ends when the pause action becomes
+visible. Each observer brackets the sender on its own monotonic clock.
+The estimated acceptance time can be off by half that bracket plus a
+millisecond. The sender also times its HTTP submission and a direct read.
+Neither interval isolates daemon queueing. After the stream hint, the
+browser records dispatch, session refresh, the wait before the workflow
+read, decoding, selection of the matching notice and two animation frames
+with that notice visible. Refresh includes the workflow read. Do not add
+them together or compare absolute timestamps across clients. A refresh
+already underway, missing observation, timeout or resync invalidates the
+run. Keep failed observations separate and start again on fresh stores.
+
+## Check an interrupted measurement
+
+The [two-daemon test](../../apps/daemon/tests/two_daemon_peer/recovery/redirect.rs)
+holds the original acceptance while another client redirects the investigation.
+Run the ordinary cases with the built daemon and shared process helper.
+
+```sh
+cargo test -p milkdrift-daemon --test two_daemon_peer --all-features recovery::redirect::
+```
+
+For the physical case, use the [qualified project worker](../../docs/development/verification-evidence.md#podman-project-attachment)
+in a disposable rootless Linux session. Set the recipe, private evidence
+parent, Quadlet parent and user systemd directory as for that case. Build
+`connected-tasks`, `compare-delivery`, the daemon and the process helper
+together in release mode. Keep the executables in the same directory.
+
+```sh
+cargo test --release -p milkdrift-daemon --test two_daemon_peer --all-features \
+  recovery::redirect::project_method_redirect_and_late_peer_proof -- --ignored --exact
+```
+
+The peer runs a pinned process with an observer credential for a separate
+loopback daemon. It times a read of the first of 16 completed workflows.
+Only the observation returns to the investigator as a named output. The
+test compares its bytes to the peer's own record, checks the single entry
+and reopens the origin to check which model steps ran. The private
+`redirect-` directory retains the method origin, worker result, late read,
+review and installation removal report. If interrupted, inspect the
+installation through its owner before any cleanup. The measurements and
+approvals are disposable and have no authority over a real investigation.
+
 ## Compare delivery traces
 
 Build with `cargo build -p milkdrift-evidence --bin compare-delivery`. Pin a copy of the binary

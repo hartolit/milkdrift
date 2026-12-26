@@ -2,6 +2,7 @@
 //! direction, protected check and approval to the operator.
 mod observation;
 mod publication;
+mod visits;
 
 use milkdrift_control_client::{BearerCredential, ClientConfig, ControlClient};
 use milkdrift_control_protocol::tasks::{
@@ -22,6 +23,7 @@ use std::{
     path::Path,
     time::{Duration, Instant},
 };
+pub(super) use visits::{Visit, visit};
 
 const ADD_TRACES: &str = "delivery-add-traces";
 
@@ -31,6 +33,10 @@ fn save(root: &Path, file: &str, document: &impl Serialize) -> EvidenceResult {
 }
 
 pub(super) fn client(browser: &Value, name: &str) -> EvidenceResult<ControlClient> {
+    pinned_client(browser, name, &required_text(browser, &[name, "identity"])?)
+}
+
+fn pinned_client(browser: &Value, name: &str, expected: &str) -> EvidenceResult<ControlClient> {
     let url = required_text(browser, &[name, "url"])?;
     let mut config = ClientConfig::new(url.parse()?);
     config.request_timeout = Duration::from_secs(10);
@@ -39,7 +45,7 @@ pub(super) fn client(browser: &Value, name: &str) -> EvidenceResult<ControlClien
         config,
         BearerCredential::new(required_text(browser, &[name, "token"])?)?,
     )?
-    .with_daemon_identity(&required_text(browser, &[name, "identity"])?)?)
+    .with_daemon_identity(expected)?)
 }
 
 fn generation(session: &TaskSessionDto, capability: &str) -> EvidenceResult<u64> {
@@ -91,12 +97,17 @@ fn alias<'a>(receipt: &'a WorkflowReceipt, name: &str) -> EvidenceResult<&'a str
 async fn completed(
     client: &ControlClient,
     receipt: &WorkflowReceipt,
+    count: usize,
 ) -> EvidenceResult<WorkflowReadDto> {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let view = client.workflow(&receipt.workflow_id).await?;
         ensure(
-            view.tasks.len() == receipt.aliases.len(),
+            view.tasks.len() == count
+                && receipt
+                    .aliases
+                    .values()
+                    .all(|id| view.tasks.iter().any(|task| task.id == *id)),
             "unexpected tasks before observation",
         )?;
         for task in &view.tasks {
@@ -127,6 +138,19 @@ fn micros(start: Instant) -> EvidenceResult<u64> {
 }
 
 pub(super) async fn seed(root: &Path, instance: &super::Daemon) -> EvidenceResult<Value> {
+    let (client, session, sample) = measure(instance).await?;
+    investigate(root, &client, &session, &sample, None).await
+}
+
+pub(super) async fn visit_seed(root: &Path, instance: &super::Daemon) -> EvidenceResult<Value> {
+    let (_, _, sample) = measure(instance).await?;
+    save(root, "measurement.json", &sample)?;
+    visits::brief(root)
+}
+
+async fn measure(
+    instance: &super::Daemon,
+) -> EvidenceResult<(ControlClient, TaskSessionDto, Measurement)> {
     let start = Instant::now();
     let client = super::check::client(instance)?.with_daemon_identity("host:browser-a")?;
     let session = client.task_session().await?;
@@ -144,8 +168,18 @@ pub(super) async fn seed(root: &Path, instance: &super::Daemon) -> EvidenceResul
             "the measurement requires a clean investigation store",
         )?;
     }
+    Ok((client, session, sample))
+}
+
+async fn investigate(
+    root: &Path,
+    client: &ControlClient,
+    session: &TaskSessionDto,
+    sample: &Measurement,
+    goal: Option<&WorkflowReadDto>,
+) -> EvidenceResult<Value> {
     let measurement = definition(
-        &session,
+        session,
         MEASURE,
         "M · Local daemon reads",
         json!({
@@ -154,7 +188,7 @@ pub(super) async fn seed(root: &Path, instance: &super::Daemon) -> EvidenceResul
         &[],
     )?;
     let challenge = definition(
-        &session,
+        session,
         CHALLENGE,
         "R · Challenge the daemon explanation",
         json!({
@@ -162,15 +196,29 @@ pub(super) async fn seed(root: &Path, instance: &super::Daemon) -> EvidenceResul
         }),
         &["measure"],
     )?;
-    let request: CreateWorkflowRequest = serde_json::from_value(json!({
-        "request_id":"delivery-open","title":"Why does another client show an old edit?",
-        "description":"Compare the same edit on both clients. Separate setup, direct reads and visible refresh before assigning cause.",
-        "tasks":[{"alias":"measure","definition":measurement},{"alias":"review","definition":challenge}],
-        "inputs":{},"finish_when_settled":false,"limits":null
-    }))?;
-    let created = client.create_workflow(&request).await?;
+    let created = if let Some(goal) = goal {
+        let request: ChangeWorkflowRequest = serde_json::from_value(json!({
+            "request_id":"continue-delivery","expected_generation":goal.generation,
+            "changes":[{"kind":"add","alias":"measure","definition":measurement},
+                       {"kind":"add","alias":"review","definition":challenge}]
+        }))?;
+        client.change_workflow(&goal.id, &request).await?
+    } else {
+        let request: CreateWorkflowRequest = serde_json::from_value(json!({
+            "request_id":"delivery-open","title":"Why does another client show an old edit?",
+            "description":"Compare the same edit on both clients. Separate setup, direct reads and visible refresh before assigning cause.",
+            "tasks":[{"alias":"measure","definition":measurement},{"alias":"review","definition":challenge}],
+            "inputs":{},"finish_when_settled":false,"limits":null
+        }))?;
+        client.create_workflow(&request).await?
+    };
     let workflow = &created.workflow_id;
-    let before = completed(&client, &created).await?;
+    let before = completed(
+        client,
+        &created,
+        goal.map_or(2, |view| view.tasks.len() + 2),
+    )
+    .await?;
     let measurement = alias(&created, "measure")?;
     let review = alias(&created, "review")?;
     for id in [measurement, review] {
@@ -184,7 +232,7 @@ pub(super) async fn seed(root: &Path, instance: &super::Daemon) -> EvidenceResul
         )?;
     }
     let calibration = definition(
-        &session,
+        session,
         CALIBRATE,
         "K · Calibrate the local monotonic clock",
         json!({}),
@@ -208,7 +256,7 @@ pub(super) async fn seed(root: &Path, instance: &super::Daemon) -> EvidenceResul
     )?;
     let mut operations = Vec::new();
     for &id in capabilities(true) {
-        operations.push(json!({"capability":id,"operation":"process.execute","generation":generation(&session,id)?,
+        operations.push(json!({"capability":id,"operation":"process.execute","generation":generation(session,id)?,
             "allow_tools":false,"allow_writes":false}));
     }
     let enroll: WorkflowDecisionDto = serde_json::from_value(json!({
@@ -231,10 +279,20 @@ pub(super) async fn seed(root: &Path, instance: &super::Daemon) -> EvidenceResul
 
 pub(super) async fn trace(root: &Path) -> EvidenceResult {
     let browser: Value = serde_json::from_slice(&fs::read(root.join("browser.json"))?)?;
-    let workflow = required_text(&browser, &["comparison", "workflow"])?;
-    let clock = required_text(&browser, &["comparison", "calibration"])?;
-    let dissent = required_text(&browser, &["comparison", "challenge"])?;
     let owner = client(&browser, "a")?;
+    let view = reviewed(
+        &owner,
+        browser.get("comparison").ok_or("missing investigation")?,
+    )
+    .await?;
+    let traces = observation::capture(&browser).await?;
+    prepare_traces(root, &owner, &view, traces).await
+}
+
+async fn reviewed(owner: &ControlClient, investigation: &Value) -> EvidenceResult<WorkflowReadDto> {
+    let workflow = required_text(investigation, &["workflow"])?;
+    let clock = required_text(investigation, &["calibration"])?;
+    let dissent = required_text(investigation, &["challenge"])?;
     let view = owner.workflow(&workflow).await?;
     let reviewed = view.review.as_ref().ok_or("missing investigation review")?;
     ensure(
@@ -245,8 +303,16 @@ pub(super) async fn trace(root: &Path) -> EvidenceResult {
             }),
         "redirect with the recorded challenge and carry calibration while paused before capturing traces",
     )?;
+    Ok(view)
+}
+
+async fn prepare_traces(
+    root: &Path,
+    owner: &ControlClient,
+    view: &WorkflowReadDto,
+    [first, second]: [Value; 2],
+) -> EvidenceResult {
     let session = owner.task_session().await?;
-    let [first, second] = observation::capture(&browser).await?;
     let mut changes = vec![];
     for (name, trace) in [("first", first), ("second", second)] {
         let file = format!("{name}.json");
@@ -299,8 +365,12 @@ pub(super) async fn criterion(root: &Path) -> EvidenceResult {
     let browser: Value = serde_json::from_slice(&fs::read(root.join("browser.json"))?)?;
     let workflow = required_text(&browser, &["comparison", "workflow"])?;
     let owner = client(&browser, "a")?;
+    prepare_criterion(root, &owner, &workflow).await
+}
+
+async fn prepare_criterion(root: &Path, owner: &ControlClient, workflow: &str) -> EvidenceResult {
     let receipt = owner.workflow_receipt(ADD_TRACES).await?;
-    let view = owner.workflow(&workflow).await?;
+    let view = owner.workflow(workflow).await?;
     ensure(
         receipt.workflow_id == workflow
             && view.generation == receipt.generation
