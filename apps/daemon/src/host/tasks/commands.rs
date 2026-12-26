@@ -1,5 +1,4 @@
 use super::{ActorSession, Owner, PublicFailure, failure, mapping};
-use milkdrift_authority::AuthorityOperation;
 use milkdrift_blueprint::{NewTask, TaskBatch, TaskChange, TaskId, WorkflowCreate, WorkflowId};
 use milkdrift_control_protocol::{
     InputUploadRequest,
@@ -8,7 +7,8 @@ use milkdrift_control_protocol::{
         TaskUploadRequest, WorkflowReceipt,
     },
 };
-use milkdrift_persistence::WorkflowReader;
+use milkdrift_persistence::WorkflowCommandReceipt;
+use milkdrift_runtime::TaskRuntime;
 use std::collections::BTreeMap;
 
 impl Owner {
@@ -207,13 +207,19 @@ impl Owner {
         session: &ActorSession,
         request: &str,
     ) -> Result<WorkflowReceipt, PublicFailure> {
-        let receipt = self
-            .store
-            .workflow_receipt(session.actor.as_str(), request)
-            .map_err(failure)?
-            .ok_or_else(super::super::read_model::not_found)?;
-        self.authorize_task_workflow(session, &receipt.workflow, AuthorityOperation::InspectRun)?;
-        public_receipt(receipt)
+        public_receipt(self.saved_task_receipt(session, request)?)
+    }
+
+    fn saved_task_receipt(
+        &self,
+        session: &ActorSession,
+        request: &str,
+    ) -> Result<WorkflowCommandReceipt, PublicFailure> {
+        self.workflow()?
+            .task_control
+            .workflow_receipt(&session.context, request)
+            .map_err(super::super::read_model::public_control)?
+            .ok_or_else(super::super::read_model::not_found)
     }
 
     pub(super) fn verify_task_receipt(
@@ -223,21 +229,11 @@ impl Owner {
         workflow: Option<&str>,
         canonical_request: &[u8],
     ) -> Result<WorkflowReceipt, PublicFailure> {
-        // Check the actual receipt's disclosure scope before exposing any conflict
-        // about the supplied destination. A miss cannot reach a command handler.
-        let saved = self.task_request_receipt(session, request)?;
+        let receipt = self.saved_task_receipt(session, request)?;
         let destination = workflow.map(WorkflowId::new).transpose().map_err(failure)?;
-        self.workflow()?
-            .tasks
-            .replay_exact(
-                session.actor.as_str(),
-                request,
-                destination.as_ref(),
-                canonical_request,
-            )
-            .map_err(super::runtime_failure)?
-            .ok_or_else(super::super::read_model::not_found)?;
-        Ok(saved)
+        TaskRuntime::verify_exact(Some(&receipt), destination.as_ref(), canonical_request)
+            .map_err(super::runtime_failure)?;
+        public_receipt(receipt)
     }
 
     pub(in crate::host) fn upload_task_input(
@@ -279,7 +275,7 @@ impl Owner {
 }
 
 pub(super) fn public_receipt(
-    receipt: milkdrift_persistence::WorkflowCommandReceipt,
+    receipt: WorkflowCommandReceipt,
 ) -> Result<WorkflowReceipt, PublicFailure> {
     let aliases: BTreeMap<String, String> = serde_json::from_value(
         receipt

@@ -159,6 +159,60 @@ fn editor_grant() -> TestResult<AuthorityGrant> {
         .build()?)
 }
 
+#[test]
+fn a_readable_destination_cannot_expose_another_workflows_receipt() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let first = editor_grant()?;
+    let editor = context(&first)?;
+    let id = TaskRuntime::workflow_identity(editor.actor().as_str(), "replace")?;
+    let mut resources = first.resources().clone();
+    resources.workflow_run = WorkflowRunScope::Workflow {
+        workflow: id.clone(),
+    };
+    let second =
+        AuthorityGrantBuilder::new(GrantId::new("grant:elsewhere")?, 1, editor.actor().clone())
+            .resources(resources)
+            .budget(first.budget())
+            .operations(first.operations().clone())
+            .build()?;
+    let elsewhere = context(&second)?;
+    let (control, store) = open(root.path(), [first, second], BTreeMap::new())?;
+    let created = control.create(&editor, "create", request()?)?;
+    let (batch, bytes) = replacement("accepted")?;
+    let saved = control.edit_exact(&editor, "replace", &created.workflow, batch.clone(), &bytes)?;
+    let charged = store.workflow_storage_usage()?;
+    assert!(control.workflow(&elsewhere, &id)?.is_none());
+    for result in [
+        control.replay_exact(&elsewhere, "replace", Some(&id), &bytes),
+        control.replay_exact(&elsewhere, "replace", None, &bytes),
+        control.replay_exact(&editor, "replace", Some(&id), &bytes),
+        control
+            .edit_exact(&elsewhere, "replace", &id, batch.clone(), &bytes)
+            .map(Some),
+        control.edit(&elsewhere, "replace", &id, batch).map(Some),
+        control
+            .create_exact(
+                &elsewhere,
+                "replace",
+                request()?,
+                br#"{"request_id":"replace"}"#,
+            )
+            .map(Some),
+        control.create(&elsewhere, "replace", request()?).map(Some),
+    ] {
+        assert!(matches!(
+            result, Err(ControlError::AuthorizationDenied { reasons, .. })
+                if reasons.contains(&DecisionReasonCode::WorkflowRunMismatch)
+        ));
+    }
+    assert_eq!(
+        control.replay_exact(&editor, "replace", Some(&created.workflow), &bytes)?,
+        Some(saved)
+    );
+    assert_eq!(store.workflow_storage_usage()?, charged);
+    Ok(())
+}
+
 fn text(value: &str) -> TaskInputValue {
     TaskInputValue::Text { text: value.into() }
 }

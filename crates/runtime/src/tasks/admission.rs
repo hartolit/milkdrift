@@ -42,54 +42,61 @@ pub(super) fn command_result(
 }
 
 impl TaskRuntime {
-    /// Looks up the exact actor-scoped public request before resolving current authoring metadata.
-    /// The control owner authorizes this read; an absent receipt grants no admission or execution.
+    /// Fetch the original acceptance so control can authorize the recorded workflow
+    /// before exposing either a result or a conflict.
     ///
     /// # Errors
-    /// Refuses noncanonical envelopes, conflicting request reuse, or unavailable receipt storage.
-    pub fn replay_exact(
+    /// Returns malformed identity and receipt storage failures.
+    pub fn workflow_receipt(
         &self,
         actor: &str,
         key: &str,
-        workflow: Option<&WorkflowId>,
-        canonical_transport: &[u8],
     ) -> Result<Option<WorkflowCommandReceipt>, RuntimeError> {
-        let identity = canonical_transport_value(canonical_transport)?;
-        self.replay(actor, key, &canonical_request(workflow, identity)?)
+        Ok(self.store.workflow_receipt(actor, key)?)
     }
 
-    /// Recovers an exact typed edit without applying the public transport envelope's byte bound.
-    /// Control checks current command authority before using this preflight for retained sources.
+    /// Validate the original public request before applying defaults. If control
+    /// found a readable receipt, compare the exact envelope and destination.
     ///
     /// # Errors
-    /// Returns canonical encoding, conflicting request reuse, or receipt storage failures.
-    pub fn replay_edit(
-        &self,
-        actor: &str,
-        key: &str,
+    /// Refuses noncanonical envelopes and conflicting reuse.
+    pub fn verify_exact(
+        receipt: Option<&WorkflowCommandReceipt>,
+        workflow: Option<&WorkflowId>,
+        canonical_transport: &[u8],
+    ) -> Result<(), RuntimeError> {
+        let identity = canonical_transport_value(canonical_transport)?;
+        if let Some(saved) = receipt {
+            compare_receipt(saved, &canonical_request(workflow, identity)?)?;
+        }
+        Ok(())
+    }
+
+    /// Compare a typed edit without applying the public transport envelope's byte bound.
+    ///
+    /// # Errors
+    /// Returns canonical encoding or conflicting request reuse failures.
+    pub fn verify_edit(
+        receipt: &WorkflowCommandReceipt,
         workflow: &WorkflowId,
         batch: &TaskBatch,
-    ) -> Result<Option<WorkflowCommandReceipt>, RuntimeError> {
-        self.replay(
-            actor,
-            key,
+    ) -> Result<(), RuntimeError> {
+        compare_receipt(
+            receipt,
             &canonical_request(Some(workflow), serde_json::to_value(batch)?)?,
         )
     }
 
-    /// Recovers a typed creation before resolving its current project defaults.
+    /// Compare a typed creation before resolving its current project defaults.
     ///
     /// # Errors
-    /// Returns canonical encoding, conflicting request reuse, or receipt storage failures.
-    pub fn replay_create(
-        &self,
-        actor: &str,
-        key: &str,
+    /// Returns canonical encoding or conflicting request reuse failures.
+    pub fn verify_create(
+        receipt: &WorkflowCommandReceipt,
         request: &WorkflowCreate,
-    ) -> Result<Option<WorkflowCommandReceipt>, RuntimeError> {
-        self.replay(
-            actor,
-            key,
+    ) -> Result<(), RuntimeError> {
+        compare_receipt(
+            receipt,
             &canonical_request(None, serde_json::to_value(request)?)?,
         )
     }
@@ -867,19 +874,11 @@ impl TaskRuntime {
         key: &str,
         request: &[u8],
     ) -> Result<Option<WorkflowCommandReceipt>, RuntimeError> {
-        if let Some(receipt) = self.store.workflow_receipt(actor, key)? {
-            if receipt.acceptance.canonical_request != request {
-                return Err(
-                    milkdrift_persistence::PersistenceError::WorkflowIdempotencyConflict {
-                        actor: actor.to_owned(),
-                        key: key.to_owned(),
-                    }
-                    .into(),
-                );
-            }
-            return Ok(Some(receipt));
+        let receipt = self.workflow_receipt(actor, key)?;
+        if let Some(saved) = &receipt {
+            compare_receipt(saved, request)?;
         }
-        Ok(None)
+        Ok(receipt)
     }
 
     fn unused_task_id(
@@ -897,6 +896,19 @@ impl TaskRuntime {
             "task identity source cannot allocate an unused identity",
         ))
     }
+}
+
+fn compare_receipt(receipt: &WorkflowCommandReceipt, request: &[u8]) -> Result<(), RuntimeError> {
+    if receipt.acceptance.canonical_request != request {
+        return Err(
+            milkdrift_persistence::PersistenceError::WorkflowIdempotencyConflict {
+                actor: receipt.acceptance.actor.clone(),
+                key: receipt.acceptance.key.clone(),
+            }
+            .into(),
+        );
+    }
+    Ok(())
 }
 
 pub(super) fn validate_graph(

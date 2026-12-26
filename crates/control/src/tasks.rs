@@ -29,6 +29,50 @@ pub struct TaskControlService {
 }
 
 impl TaskControlService {
+    /// Recover this actor's acceptance under the current grant. Keys span workflows,
+    /// so the recorded destination decides which inspection permission is needed.
+    ///
+    /// # Errors
+    /// Refuses a denied read or inaccessible receipt storage.
+    pub fn workflow_receipt(
+        &self,
+        context: &ActorAuthorityContext,
+        key: &str,
+    ) -> Result<Option<WorkflowCommandReceipt>, ControlError> {
+        let receipt = self
+            .runtime
+            .workflow_receipt(context.actor().as_str(), key)?;
+        if let Some(saved) = &receipt {
+            self.authorize(
+                context,
+                &saved.workflow,
+                AuthorityOperation::InspectRun,
+                "read-receipt",
+            )?;
+        }
+        Ok(receipt)
+    }
+
+    fn submitted_receipt(
+        &self,
+        context: &ActorAuthorityContext,
+        key: &str,
+        requested: &WorkflowId,
+    ) -> Result<Option<WorkflowCommandReceipt>, ControlError> {
+        let receipt = self.workflow_receipt(context, key)?;
+        if let Some(saved) = &receipt
+            && &saved.workflow != requested
+        {
+            self.authorize(
+                context,
+                requested,
+                AuthorityOperation::InspectRun,
+                "read-receipt",
+            )?;
+        }
+        Ok(receipt)
+    }
+
     /// Recovers an already accepted exact public request without resolving today's authoring choices.
     /// This is an actor-scoped receipt read. Absence still requires the ordinary command admission.
     ///
@@ -41,25 +85,17 @@ impl TaskControlService {
         workflow: Option<&WorkflowId>,
         canonical_transport: &[u8],
     ) -> Result<Option<WorkflowCommandReceipt>, ControlError> {
-        let identity = match workflow {
-            Some(workflow) => workflow.clone(),
-            None => TaskRuntime::workflow_identity(context.actor().as_str(), key)?,
+        let identity;
+        let requested = match workflow {
+            Some(id) => id,
+            None => {
+                identity = TaskRuntime::workflow_identity(context.actor().as_str(), key)?;
+                &identity
+            }
         };
-        let receipt =
-            self.runtime
-                .replay_exact(context.actor().as_str(), key, workflow, canonical_transport);
-        if matches!(&receipt, Ok(None)) {
-            return Ok(None);
-        }
-        // A fresh command keeps its existing mutation permissions. Any recovered fact or
-        // conflict is exposed only after the current receipt-read permission is checked.
-        self.authorize(
-            context,
-            &identity,
-            AuthorityOperation::InspectRun,
-            "read-receipt",
-        )?;
-        Ok(receipt?)
+        let receipt = self.submitted_receipt(context, key, requested)?;
+        TaskRuntime::verify_exact(receipt.as_ref(), workflow, canonical_transport)?;
+        Ok(receipt)
     }
 
     /// Connects scoped command admission to the same runtime used by execution workers.
@@ -124,18 +160,16 @@ impl TaskControlService {
         let workflow = TaskRuntime::workflow_identity(context.actor().as_str(), key)?;
         self.authorize(context, &workflow, AuthorityOperation::CreateRun, key)?;
         let decision = self.authorize(context, &workflow, AuthorityOperation::StartRun, key)?;
-        let original = request.clone();
-        let replay = match transport {
-            Some(bytes) => self
-                .runtime
-                .replay_exact(context.actor().as_str(), key, None, bytes)?,
-            None => self
-                .runtime
-                .replay_create(context.actor().as_str(), key, &original)?,
-        };
-        if let Some(receipt) = replay {
+        let saved = self.submitted_receipt(context, key, &workflow)?;
+        if let Some(bytes) = transport {
+            TaskRuntime::verify_exact(saved.as_ref(), None, bytes)?;
+        } else if let Some(receipt) = &saved {
+            TaskRuntime::verify_create(receipt, &request)?;
+        }
+        if let Some(receipt) = saved {
             return Ok(receipt);
         }
+        let original = request.clone();
         let project = self.project(request.project_id.as_deref())?;
         for task in &mut request.tasks {
             self.resolve_new_task(context, project.as_ref(), &mut task.definition)?;
@@ -187,6 +221,23 @@ impl TaskControlService {
         self.edit_request(context, key, workflow, batch, Some(canonical_transport))
     }
 
+    fn replay_edit(
+        &self,
+        context: &ActorAuthorityContext,
+        key: &str,
+        workflow: &WorkflowId,
+        batch: &TaskBatch,
+        transport: Option<&[u8]>,
+    ) -> Result<Option<WorkflowCommandReceipt>, ControlError> {
+        let saved = self.submitted_receipt(context, key, workflow)?;
+        if let Some(bytes) = transport {
+            TaskRuntime::verify_exact(saved.as_ref(), Some(workflow), bytes)?;
+        } else if let Some(receipt) = &saved {
+            TaskRuntime::verify_edit(receipt, workflow, batch)?;
+        }
+        Ok(saved)
+    }
+
     fn edit_request(
         &self,
         context: &ActorAuthorityContext,
@@ -205,22 +256,10 @@ impl TaskControlService {
                     "review each steering decision separately".into(),
                 ));
             };
-            self.authorize(context, workflow, AuthorityOperation::InspectRun, key)?;
-            let replay = match transport {
-                Some(bytes) => self.runtime.replay_exact(
-                    context.actor().as_str(),
-                    key,
-                    Some(workflow),
-                    bytes,
-                )?,
-                None => {
-                    self.runtime
-                        .replay_edit(context.actor().as_str(), key, workflow, &batch)?
-                }
-            };
-            if let Some(receipt) = replay {
+            if let Some(receipt) = self.replay_edit(context, key, workflow, &batch, transport)? {
                 return Ok(receipt);
             }
+            self.authorize(context, workflow, AuthorityOperation::InspectRun, key)?;
             let reviewed =
                 self.preview_direction(context, workflow, batch.expected_generation, decision)?;
             if reviewed.proof != *preview {
@@ -264,16 +303,7 @@ impl TaskControlService {
         {
             self.authorize(context, workflow, AuthorityOperation::Apply, key)?;
         }
-        let replay = match transport {
-            Some(bytes) => {
-                self.runtime
-                    .replay_exact(context.actor().as_str(), key, Some(workflow), bytes)?
-            }
-            None => self
-                .runtime
-                .replay_edit(context.actor().as_str(), key, workflow, &batch)?,
-        };
-        if let Some(receipt) = replay {
+        if let Some(receipt) = self.replay_edit(context, key, workflow, &batch, transport)? {
             return Ok(receipt);
         }
         self.authorize_sources(

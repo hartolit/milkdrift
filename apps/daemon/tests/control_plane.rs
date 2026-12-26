@@ -31,6 +31,8 @@ mod process_cleanup;
 #[cfg(target_os = "linux")]
 #[path = "control_plane/projects.rs"]
 mod projects;
+#[path = "control_plane/receipts.rs"]
+mod receipts;
 #[path = "control_plane/renewal.rs"]
 mod renewal;
 #[path = "control_plane/required_inputs.rs"]

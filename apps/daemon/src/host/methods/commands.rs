@@ -7,7 +7,7 @@ use milkdrift_control_protocol::methods::{
     MethodCommandDto, MethodCommandRequest, MethodReceiptDto,
 };
 use milkdrift_persistence::{
-    WorkflowCommandReceipt, WorkflowReader, WorkflowStore,
+    WorkflowCommandReceipt, WorkflowStore,
     method::{MethodMutation, MethodOperation, MethodStore},
 };
 use std::collections::BTreeMap;
@@ -66,19 +66,20 @@ impl Owner {
     ) -> Result<Option<MethodReceiptDto>, PublicFailure> {
         if key.starts_with("use:") {
             let Some(saved) = self
-                .store
-                .workflow_receipt(session.actor.as_str(), key)
-                .map_err(read_model::public_persistence)?
+                .workflow()?
+                .task_control
+                .workflow_receipt(&session.context, key)
+                .map_err(read_model::public_control)?
             else {
                 return Ok(None);
             };
-            self.authorize_task_workflow(session, &saved.workflow, AuthorityOperation::InspectRun)?;
-            if let Some(request) = canonical {
-                self.workflow()?
-                    .task_control
-                    .replay_exact(&session.context, key, Some(&saved.workflow), request)
-                    .map_err(read_model::public_control)?
-                    .ok_or_else(read_model::not_found)?;
+            if let Some(bytes) = canonical {
+                milkdrift_runtime::TaskRuntime::verify_exact(
+                    Some(&saved),
+                    Some(&saved.workflow),
+                    bytes,
+                )
+                .map_err(|error| read_model::public_control(error.into()))?;
             }
             return activation(saved).map(Some);
         }
