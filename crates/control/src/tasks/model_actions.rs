@@ -215,7 +215,7 @@ impl TaskControlService {
             AuthorityBudget::default(),
             BoundaryTimeMillis::new(self.clock.now()?.get()),
             AuthorityExecutionProvenance::default(),
-        );
+        )?;
         let decision = self.authority.evaluate(&request)?;
         if !decision.is_allowed() {
             return Err(ControlError::AuthorizationDenied {

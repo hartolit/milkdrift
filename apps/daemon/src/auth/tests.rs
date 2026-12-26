@@ -126,13 +126,49 @@ async fn scoped_session(
     let session: TaskSessionDto =
         serde_json::from_value(bootstrap.map_err(|error| error.message)?)?;
     assert_eq!(session.actor_id, "human:operator");
-    assert!(!session.can_create);
+    assert_eq!(
+        session.can_create,
+        preset == AuthorityPresetConfig::WorkflowOwner
+    );
     assert!(!session.can_rename_daemon);
     assert!(session.capabilities.is_empty());
     assert!(session.authoring.is_empty());
     assert!(session.project_roots.is_empty());
-    assert!(matches!(catalog, Err(error) if error.code == ErrorCode::Unauthorized));
+    if matches!(
+        preset,
+        AuthorityPresetConfig::WorkflowOwner
+            | AuthorityPresetConfig::WorkflowSteward
+            | AuthorityPresetConfig::CriteriaEditor
+            | AuthorityPresetConfig::EvidenceApprover
+    ) {
+        assert!(catalog.map_err(|error| error.message)?.is_empty());
+    } else {
+        assert!(matches!(catalog, Err(error) if error.code == ErrorCode::Unauthorized));
+    }
     Ok(session)
+}
+
+#[tokio::test]
+async fn configured_workflow_decisions_are_separate_from_daemon_administration()
+-> Result<(), Box<dyn std::error::Error>> {
+    use AuthorityPresetConfig::{CriteriaEditor, EvidenceApprover, WorkflowOwner, WorkflowSteward};
+    for (preset, name, operation) in [
+        (WorkflowOwner, "workflow_owner", "approve_workflow_evidence"),
+        (WorkflowSteward, "workflow_steward", "steer_workflow"),
+        (CriteriaEditor, "criteria_editor", "amend_workflow_criteria"),
+        (
+            EvidenceApprover,
+            "evidence_approver",
+            "approve_workflow_evidence",
+        ),
+    ] {
+        let session = scoped_session(preset, name, operation).await?;
+        assert!(session.can_inspect_workflows);
+        let capacity = session.host_capacity.ok_or("capacity absent")?;
+        assert!(!capacity.can_increase);
+        assert!(!capacity.can_manage_retention);
+    }
+    Ok(())
 }
 
 #[tokio::test]

@@ -11,6 +11,31 @@ reads, stop, capability entry and artifact reads each check their own operation/
 The owner rechecks current authority at final external entry, so an accepted queued task cannot
 use a grant revoked before it starts. Frozen authority is provenance, not a perpetual permission.
 
+## Manual workflow decisions
+
+Choose a preset on the actor binding for the decisions the person should make.
+Ordinary task editing, including the `controller` preset, gives none of these
+permissions. Issuing another preset requires a new grant revision.
+
+| Preset | Permitted work within the selected workflows |
+| --- | --- |
+| `workflow_owner` | Create and execute tasks, edit and cancel work, set the direction, change protected checks and approve evidence. |
+| `workflow_steward` | Inspect, edit and cancel tasks and redirect work. Protected checks and approval remain separate. |
+| `criteria_editor` | Inspect work and change the protected checks. |
+| `evidence_approver` | Inspect work and approve evidence where the workflow permits that actor to attest. |
+
+Use `workflow_owner` when one person creates a workflow and needs to make all
+three decisions. The preset does not transfer ownership of existing work.
+For an owner-only attestation the original owner needs current approval
+permission and access to the evidence. A task running under that person's
+grant cannot make the decision. Submit it directly under the person's credential.
+
+Use `milkdrift daemon authority` to check for `steer_workflow`,
+`amend_workflow_criteria` and `approve_workflow_evidence`. Each command still
+needs the [workflow scope](#workflow-and-capability-scope) for its target.
+These presets grant no renewal, daemon administration or additional access
+to files, tools or artifacts.
+
 ## Storage management
 
 Issue a separate actor `preset = "storage_manager"` with `configuration = true`

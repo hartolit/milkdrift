@@ -52,6 +52,14 @@ pub enum AuthorityPresetConfig {
     /// Preview and change workflow retention with detailed health and configuration scope.
     /// This grants no access to individual workflows or permission to raise storage limits.
     RetentionManager,
+    /// Create, execute and steer workflows, amend protected checks and approve evidence.
+    WorkflowOwner,
+    /// Edit, cancel and steer tasks while keeping protected checks and approval separate.
+    WorkflowSteward,
+    /// Inspect work and amend protected checks without editing tasks.
+    CriteriaEditor,
+    /// Inspect work and approve evidence without editing tasks or checks.
+    EvidenceApprover,
 }
 
 /// One credential-reference to immutable actor/grant mapping.

@@ -32,6 +32,14 @@ pub enum AuthorityPreset {
     StorageManager,
     /// Inspect daemon health and manage expiry without access to individual workflows.
     RetentionManager,
+    /// Create and execute tasks, steer work, amend requirements and approve evidence.
+    WorkflowOwner,
+    /// Edit and steer future work without changing requirements or approving evidence.
+    WorkflowSteward,
+    /// Inspect work and amend protected requirements without editing tasks.
+    CriteriaEditor,
+    /// Inspect work and attest to evidence without changing requirements or tasks.
+    EvidenceApprover,
 }
 
 impl AuthorityPreset {
@@ -63,12 +71,13 @@ impl AuthorityPreset {
 
     fn operations(self) -> BTreeSet<AuthorityOperation> {
         use AuthorityOperation::{
-            AdministerCapabilities, AdministerPeer, Apply, Cancel, CancelCapability, CreateRun,
-            IncreaseWorkflowStorage, Inspect, InspectCapabilityHealth, InspectDaemonHealth,
-            InspectOwnAuthority, InspectPeer, InspectProviderProfile, InspectRun, InvokeCapability,
-            ListCapabilities, ManageWorkflowRetention, NegotiateControlProtocol, PublishArtifact,
+            AdministerCapabilities, AdministerPeer, AmendWorkflowCriteria, Apply,
+            ApproveWorkflowEvidence, Cancel, CancelCapability, CreateRun, IncreaseWorkflowStorage,
+            Inspect, InspectCapabilityHealth, InspectDaemonHealth, InspectOwnAuthority,
+            InspectPeer, InspectProviderProfile, InspectRun, InvokeCapability, ListCapabilities,
+            ManageWorkflowRetention, NegotiateControlProtocol, PublishArtifact,
             ReadArtifactContent, ReadArtifactMetadata, ReadCapabilityOutput, ReadReadiness,
-            RenameDaemon, RenewWorkflow, StartRun,
+            RenameDaemon, RenewWorkflow, StartRun, SteerWorkflow,
         };
         let reads = [
             Inspect,
@@ -151,6 +160,22 @@ impl AuthorityPreset {
             ]),
             Self::StorageManager => daemon_manager(IncreaseWorkflowStorage),
             Self::RetentionManager => daemon_manager(ManageWorkflowRetention),
+            Self::WorkflowOwner => {
+                let mut operations = Self::Autonomous.operations();
+                operations.extend([
+                    SteerWorkflow,
+                    AmendWorkflowCriteria,
+                    ApproveWorkflowEvidence,
+                ]);
+                operations
+            }
+            Self::WorkflowSteward => {
+                let mut operations = Self::Supervisor.operations();
+                operations.insert(SteerWorkflow);
+                operations
+            }
+            Self::CriteriaEditor => reads.into_iter().chain([AmendWorkflowCriteria]).collect(),
+            Self::EvidenceApprover => reads.into_iter().chain([ApproveWorkflowEvidence]).collect(),
         }
     }
 }

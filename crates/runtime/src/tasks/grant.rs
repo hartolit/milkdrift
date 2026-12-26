@@ -118,7 +118,7 @@ impl TaskRuntime {
             spent,
             BoundaryTimeMillis::new(now.get()),
             AuthorityExecutionProvenance::default(),
-        );
+        )?;
         request.grant = grant;
         request.grant_revision = revision;
         request.grant_digest = GrantDigest::new(offer.grant_digest.clone()).map_err(invalid)?;

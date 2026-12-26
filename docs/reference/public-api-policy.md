@@ -307,6 +307,14 @@ IDs and foreign provenance coordinates remain durable contracts; the unused loca
 unsupported invocation-input variant are removed under
 [ADR 0053](../decisions/0053-artifact-contracts-without-local-value-workspaces.md).
 
+The [manual workflow grants](../operations/authority.md) add separate
+`SteerWorkflow`, `AmendWorkflowCriteria` and `ApproveWorkflowEvidence`
+operations. Only a direct request with matching workflow and run coordinates
+can exercise them. Handle the error from `ExecutionAuthorityBasis::request`
+when deriving a request for a running task. A frozen start cannot authorize
+these decisions. The new presets are `WorkflowOwner`, `WorkflowSteward`,
+`CriteriaEditor` and `EvidenceApprover`.
+
 Public task DTOs in `control-protocol::tasks` are transport contracts for CLI, Svelte and independent
 JSON consumers. Rust generates the TypeScript declarations and envelope decoder. Summary/read/result
 DTOs deliberately have different payload sizes: a discovery page never embeds all captured files.

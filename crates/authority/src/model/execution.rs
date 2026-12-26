@@ -177,7 +177,10 @@ impl ExecutionAuthorityBasis {
     }
 
     /// Derives a new exact request without widening the frozen grant reference.
-    #[must_use]
+    ///
+    /// # Errors
+    /// A frozen execution cannot exercise its owner's authority to redirect work,
+    /// change protected requirements or approve evidence.
     pub fn request(
         &self,
         decision: DecisionId,
@@ -186,10 +189,15 @@ impl ExecutionAuthorityBasis {
         budget: AuthorityBudget,
         evaluated_at: BoundaryTimeMillis,
         provenance: AuthorityExecutionProvenance,
-    ) -> AuthorityRequest {
+    ) -> Result<AuthorityRequest, AuthorityError> {
+        if operation.requires_direct_workflow_command() {
+            return Err(AuthorityError::InvalidContract(
+                "this workflow decision requires a direct actor command".to_owned(),
+            ));
+        }
         resources.workflow = Some(self.workflow.clone());
         resources.run = Some(self.root_run.clone());
-        AuthorityRequest {
+        Ok(AuthorityRequest {
             decision,
             actor: self.actor.clone(),
             grant: self.grant.clone(),
@@ -201,7 +209,7 @@ impl ExecutionAuthorityBasis {
             budget,
             evaluated_at,
             provenance,
-        }
+        })
     }
 
     /// Actor whose grant is carried into execution.

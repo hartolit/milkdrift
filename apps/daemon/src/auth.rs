@@ -218,6 +218,10 @@ fn grant(config: &ActorBindingConfig, actor: &ActorRef) -> Result<AuthorityGrant
         AuthorityPresetConfig::WorkflowRenewer => AuthorityPreset::WorkflowRenewer,
         AuthorityPresetConfig::StorageManager => AuthorityPreset::StorageManager,
         AuthorityPresetConfig::RetentionManager => AuthorityPreset::RetentionManager,
+        AuthorityPresetConfig::WorkflowOwner => AuthorityPreset::WorkflowOwner,
+        AuthorityPresetConfig::WorkflowSteward => AuthorityPreset::WorkflowSteward,
+        AuthorityPresetConfig::CriteriaEditor => AuthorityPreset::CriteriaEditor,
+        AuthorityPresetConfig::EvidenceApprover => AuthorityPreset::EvidenceApprover,
     };
     preset
         .template(

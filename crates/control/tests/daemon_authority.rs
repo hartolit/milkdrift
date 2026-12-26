@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-const PRESETS: [AuthorityPreset; 9] = [
+const PRESETS: [AuthorityPreset; 13] = [
     AuthorityPreset::Invoker,
     AuthorityPreset::Observer,
     AuthorityPreset::Advisor,
@@ -21,6 +21,10 @@ const PRESETS: [AuthorityPreset; 9] = [
     AuthorityPreset::WorkflowRenewer,
     AuthorityPreset::StorageManager,
     AuthorityPreset::RetentionManager,
+    AuthorityPreset::WorkflowOwner,
+    AuthorityPreset::WorkflowSteward,
+    AuthorityPreset::CriteriaEditor,
+    AuthorityPreset::EvidenceApprover,
 ];
 
 fn grant(preset: AuthorityPreset, daemon: DaemonAuthorityScope) -> TestResult<AuthorityGrant> {

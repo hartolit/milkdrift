@@ -118,6 +118,22 @@ pub enum AuthorityOperation {
     /// Preview or change how long the daemon keeps settled workflow detail.
     /// Requires both detailed health and configuration scope.
     ManageWorkflowRetention,
+    /// Set or change the direction of an existing task workflow.
+    SteerWorkflow,
+    /// Change a protected requirement on an existing task workflow.
+    AmendWorkflowCriteria,
+    /// Attest to the evidence for a protected requirement in a direct request.
+    ApproveWorkflowEvidence,
+}
+
+impl AuthorityOperation {
+    /// These decisions require an actor's own command and a specific task workflow.
+    pub(crate) const fn requires_direct_workflow_command(self) -> bool {
+        matches!(
+            self,
+            Self::SteerWorkflow | Self::AmendWorkflowCriteria | Self::ApproveWorkflowEvidence
+        )
+    }
 }
 
 /// Workflow/run portion of an immutable grant.

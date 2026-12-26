@@ -190,7 +190,7 @@ fn check_authority(
         request.budget,
         BoundaryTimeMillis::new(started.get()),
         request.provenance.clone(),
-    );
+    )?;
     if request != &expected
         || request.provenance.revision.as_ref() != Some(dispatch.revision())
         || request.provenance.node.as_ref() != Some(dispatch.node())

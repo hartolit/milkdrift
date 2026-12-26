@@ -128,11 +128,23 @@ impl AuthorityEvaluator for GrantSetEvaluator {
         if request.evaluated_at > grant.valid_until() {
             reasons.push(DecisionReasonCode::Expired);
         }
-        if !grant.operations().contains(&request.operation) {
+        let direct_only = request.operation.requires_direct_workflow_command();
+        if !grant.operations().contains(&request.operation)
+            || (direct_only
+                && (request.provenance != crate::AuthorityExecutionProvenance::default()
+                    || request.resources.peer.is_some()))
+        {
             reasons.push(DecisionReasonCode::OperationMismatch);
         }
-        if operation_uses_workflow_scope(request.operation)
-            && !grant.resources().workflow_run.matches(&request.resources)
+        // A task workflow supplies its own ID as the mechanical run coordinate.
+        // Even a wildcard grant must not authorize an absent or mixed target.
+        if (direct_only
+            && !matches!(
+                (&request.resources.workflow, &request.resources.run),
+                (Some(workflow), Some(run)) if workflow.as_str() == run.as_str()
+            ))
+            || (operation_uses_workflow_scope(request.operation)
+                && !grant.resources().workflow_run.matches(&request.resources))
         {
             reasons.push(DecisionReasonCode::WorkflowRunMismatch);
         }

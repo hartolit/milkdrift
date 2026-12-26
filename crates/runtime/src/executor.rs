@@ -296,22 +296,24 @@ impl CapabilityResolutionContext {
         let digest = blake3::hash(identity.as_bytes());
         let decision = DecisionId::new(format!("decision:{digest}"))
             .map_err(|error| ExecutorError::BoundaryBeforeEntry(error.to_string()))?;
-        Ok(self.basis.request(
-            decision,
-            AuthorityOperation::InvokeCapability,
-            resources,
-            budget,
-            BoundaryTimeMillis::new(evaluated_at_unix_ms),
-            AuthorityExecutionProvenance {
-                revision: Some(self.revision.clone()),
-                node: Some(self.node.clone()),
-                execution: Some(self.execution.to_string()),
-                attempt: Some(self.attempt.to_string()),
-                descriptor_revision: Some(descriptor.descriptor_revision()),
-                peer: descriptor.peer().cloned(),
-                idempotency: Some(contract.idempotency()),
-            },
-        ))
+        self.basis
+            .request(
+                decision,
+                AuthorityOperation::InvokeCapability,
+                resources,
+                budget,
+                BoundaryTimeMillis::new(evaluated_at_unix_ms),
+                AuthorityExecutionProvenance {
+                    revision: Some(self.revision.clone()),
+                    node: Some(self.node.clone()),
+                    execution: Some(self.execution.to_string()),
+                    attempt: Some(self.attempt.to_string()),
+                    descriptor_revision: Some(descriptor.descriptor_revision()),
+                    peer: descriptor.peer().cloned(),
+                    idempotency: Some(contract.idempotency()),
+                },
+            )
+            .map_err(|error| ExecutorError::BoundaryBeforeEntry(error.to_string()))
     }
 }
 

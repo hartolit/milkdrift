@@ -263,7 +263,7 @@ impl TaskRuntime {
                     request.budget,
                     request.evaluated_at,
                     request.provenance.clone(),
-                )
+                )?
         {
             return Err(invalid("step authority differs from the frozen execution"));
         }
