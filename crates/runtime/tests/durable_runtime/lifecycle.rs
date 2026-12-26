@@ -863,6 +863,54 @@ fn wide_inputs() -> TestResult<WorkflowCreate> {
 }
 
 #[test]
+fn expiry_leaves_a_partial_read_at_its_original_generation_until_dispatch() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let clock = Arc::new(ManualClock::new(1_000));
+    let fixture = Fixture::open(
+        root.path(),
+        Arc::new(InvocationAllowance(Some(8))),
+        clock.clone(),
+    )?;
+    let actor = context()?;
+    let runtime = &fixture.runtime;
+    let mut create = wide_inputs()?;
+    let mut extra = create.tasks.first().ok_or("missing first task")?.clone();
+    extra.alias = TaskId::new("withdraw")?;
+    create.tasks.push(extra);
+    let receipt = fixture.control.create(&actor, "initial", create)?;
+    let id = &receipt.workflow;
+    let task = super::addition_reads::allocated(&receipt, "withdraw")?;
+    let removed = fixture.control.edit(
+        &actor,
+        "remove",
+        id,
+        TaskBatch {
+            expected_generation: receipt.generation,
+            changes: vec![TaskChange::Remove {
+                task: task.clone(),
+                expected_version: 1,
+            }],
+        },
+    )?;
+    clock.advance(30 * 24 * 60 * 60 * 1_000)?;
+    let due = fixture
+        .store
+        .next_workflow_expiry()?
+        .ok_or("no due settlement")?;
+    assert!(runtime.tick_due(1)?.is_empty());
+    assert!(!runtime.process_expiry()?);
+    assert_eq!(fixture.store.next_workflow_expiry()?, Some(due));
+    assert_eq!(fixture.record(id)?.generation, removed.generation);
+    let start = runtime.tick_due(1)?.pop().ok_or("lost the partial read")?;
+    assert!(runtime.process_expiry()?);
+    assert!(!fixture.record(id)?.tasks.contains_key(&task));
+    assert!(fixture.store.next_workflow_expiry()?.is_none());
+    runtime.execute(start)?;
+    assert_eq!(fixture.executor.inner.entry_count(), 1);
+    Ok(())
+}
+
+#[test]
 fn continuing_an_early_retry_cannot_authorize_another_page_of_busy_attempts() -> TestResult {
     let root = tempfile::tempdir()?;
     let fixture = Fixture::open_with_slots(

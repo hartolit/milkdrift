@@ -33,6 +33,7 @@ mod capacity;
 pub(crate) mod collection;
 pub(crate) mod conversion;
 mod decisions;
+pub(crate) mod expiry_queue;
 mod headers;
 mod inputs;
 pub(crate) mod legacy;
@@ -354,6 +355,21 @@ impl WorkflowStore for RedbStore {
         Ok(WorkflowPage { items, next })
     }
 
+    fn next_workflow_expiry(&self) -> Result<Option<TimestampMillis>, PersistenceError> {
+        let read = self.database().begin_read().map_err(error::redb)?;
+        collection::next(&read)
+    }
+
+    fn collect_due_workflow_task(
+        &self,
+        preserve: &[(&WorkflowId, u64)],
+        project: fn(
+            WorkflowExpiryCandidate,
+        ) -> Result<Option<WorkflowExpiryProjection>, PersistenceError>,
+    ) -> Result<bool, PersistenceError> {
+        collection::collect(self, collection::Target::Due(preserve), project)
+    }
+
     fn collect_workflow_task(
         &self,
         workflow: &WorkflowId,
@@ -363,7 +379,11 @@ impl WorkflowStore for RedbStore {
             WorkflowExpiryCandidate,
         ) -> Result<Option<WorkflowExpiryProjection>, PersistenceError>,
     ) -> Result<bool, PersistenceError> {
-        collection::collect(self, workflow, generation, task, project)
+        collection::collect(
+            self,
+            collection::Target::Named(workflow, generation, task),
+            project,
+        )
     }
 
     fn commit_workflow(
@@ -468,7 +488,7 @@ impl RedbStore {
         )?;
         let mut pending = settlements::Pending::begin(&write, old.as_ref(), &commit.snapshot)?;
         let previous_releases = pending.len();
-        let (references, expired) = if let Some((task, compact)) = expiry {
+        let (mut references, expired) = if let Some((task, compact)) = expiry {
             let prior = old
                 .as_ref()
                 .ok_or_else(|| bounds("expiry requires an existing workflow"))?;
@@ -482,6 +502,33 @@ impl RedbStore {
                 retention::apply(&write, old.as_ref(), &commit.snapshot, &commit.task_rows)?,
             )
         };
+        let mut rearm = references.released();
+        rearm.extend(
+            commit
+                .lineage_changes
+                .iter()
+                .filter_map(|(id, count)| count.map(|_| id.clone())),
+        );
+        if let Some(prior) = &old {
+            collection::released_pages(prior, &commit.snapshot, &mut rearm)?;
+        }
+        let removed = expiry
+            .map(|(task, compact)| {
+                let time = compact
+                    .get("ended_at")
+                    .and_then(serde_json::Value::as_u64)
+                    .ok_or_else(|| bounds("missing expired task settlement"))?;
+                Ok::<_, PersistenceError>((task, TimestampMillis::new(time)))
+            })
+            .transpose()?;
+        let queue = expiry_queue::apply(
+            &write,
+            old.as_ref(),
+            &commit.snapshot,
+            &commit.task_rows,
+            &rearm,
+            removed,
+        )?;
         let proof_changes =
             proofs::commit(&write, old.as_ref(), &commit.snapshot, &commit.task_rows)?;
         if old.as_ref().is_some_and(|prior| {
@@ -548,6 +595,7 @@ impl RedbStore {
             commit.snapshot.task_bytes,
         )?;
         accounting.history_bytes = references.charge(accounting.history_bytes)?;
+        accounting.history_bytes = queue.charge(accounting.history_bytes)?;
         accounting.history_bytes = expired.charge(accounting.history_bytes)?;
         accounting.history_bytes = references::lineages::apply(
             &write,
@@ -835,6 +883,7 @@ pub(crate) fn validate_snapshot_row(
     references::check(read, &snapshot)?;
     references::lineages::check(read, &snapshot)?;
     retention::check(read, &snapshot)?;
+    expiry_queue::check(read, &snapshot)?;
     inputs::pins::check(read, &snapshot.workflow)?;
     validate_snapshot(read, key, proofs::expand(read, &snapshot)?)
 }

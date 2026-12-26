@@ -94,6 +94,7 @@ struct ControlledExecutor {
     uncertain_preparation: AtomicBool,
     entries: AtomicU64,
     cancellations: AtomicU64,
+    delayed_cancel: std::sync::OnceLock<cancellation::DelayedCancel>,
     entered: SyncSender<SyncSender<Step>>,
 }
 
@@ -168,6 +169,11 @@ impl TaskExecutor for ControlledExecutor {
         request: &CancellationRequest,
     ) -> Result<CancellationAcknowledgement, ExecutorError> {
         self.cancellations.fetch_add(1, Ordering::SeqCst);
+        if let Some(wait) = self.delayed_cancel.get() {
+            let (send, reply) = mpsc::sync_channel(1);
+            wait.try_send(send).map_err(boundary)?;
+            return reply.recv_timeout(WAIT).map_err(boundary)?;
+        }
         CancellationAcknowledgement::new(
             request.invocation().clone(),
             request.request_sequence(),
@@ -208,6 +214,16 @@ impl Fixture {
         maximum: u64,
         limits: milkdrift_persistence::WorkflowStorageLimits,
     ) -> TestResult<Self> {
+        Self::open_with_ids(root, clock, maximum, limits, |ids| Arc::new(ids))
+    }
+
+    fn open_with_ids(
+        root: &std::path::Path,
+        clock: Arc<ManualClock>,
+        maximum: u64,
+        limits: milkdrift_persistence::WorkflowStorageLimits,
+        ids: impl FnOnce(SequentialIdGenerator) -> Arc<dyn milkdrift_runtime::IdGenerator>,
+    ) -> TestResult<Self> {
         let mut value: serde_json::Value = serde_json::from_slice(include_bytes!(
             "../../../capability/tests/fixtures/descriptor-v1.json"
         ))?;
@@ -224,6 +240,7 @@ impl Fixture {
             uncertain_preparation: AtomicBool::new(false),
             entries: AtomicU64::new(0),
             cancellations: AtomicU64::new(0),
+            delayed_cancel: std::sync::OnceLock::new(),
             entered,
         });
         let store = Arc::new(RedbStore::open_with_config(
@@ -237,7 +254,7 @@ impl Fixture {
             executor.clone(),
             authority.clone(),
             clock.clone(),
-            Arc::new(SequentialIdGenerator::new(
+            ids(SequentialIdGenerator::new(
                 format!("duration-{}", clock.now()?.get()),
                 1,
             )?),

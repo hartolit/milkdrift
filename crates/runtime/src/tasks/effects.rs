@@ -2,7 +2,7 @@ use milkdrift_authority::{BoundaryTimeMillis, DecisionId};
 use milkdrift_blueprint::{TaskDefinition, TaskId, WorkflowId};
 use milkdrift_capability::{InvocationEvent, TerminalStatus};
 
-use super::{TaskResult, TaskRuntime, TaskState};
+use super::{TaskResult, TaskRuntime, TaskState, WorkflowRecord};
 use crate::{
     ExecutionDispatch, ExecutionReporter, ExecutorError, ObservationDisposition, RuntimeError,
 };
@@ -491,7 +491,18 @@ impl TaskRuntime {
             .gate
             .lock()
             .map_err(|_| invalid("task uncertainty lock unavailable"))?;
-        let mut workflow = self.attempt_workflow(workflow_id, task_id)?;
+        let workflow = self.attempt_workflow(workflow_id, task_id)?;
+        self.record_uncertainty(workflow, task_id, reason)
+    }
+
+    // Keep the transition guard from selection through the write. A delayed
+    // cancellation reply may already have checked for a collected target.
+    pub(super) fn record_uncertainty(
+        &self,
+        mut workflow: WorkflowRecord,
+        task_id: &TaskId,
+        reason: &str,
+    ) -> Result<(), RuntimeError> {
         let task = workflow
             .tasks
             .get_mut(task_id)

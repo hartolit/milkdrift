@@ -13,7 +13,8 @@ use milkdrift_persistence::PersistenceError;
 use serde_json::Value;
 
 // Two length-prefixed keys, two digests and one full artifact identity
-// fit in 2 KiB. A separate pair covers the lease or settlement timestamp.
+// fit in 2 KiB. The time slot also fits the expiry key. With 128-byte
+// IDs, each of the three keys needs under 300 bytes plus its 32-byte digest.
 const PAIR: u64 = 2048;
 const NAMED_OUTPUTS: usize = 64;
 

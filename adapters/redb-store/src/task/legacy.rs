@@ -182,6 +182,7 @@ mod tests {
         assert!(write.delete_table(schema::TASK_STORAGE_APPROVALS)?);
         assert!(write.delete_table(schema::TASK_EXPIRED)?);
         assert!(write.delete_table(schema::TASK_RETENTION)?);
+        assert!(write.delete_table(schema::TASK_EXPIRY_QUEUE)?);
         assert!(write.delete_table(schema::TASK_DECISIONS)?);
         assert!(write.delete_table(schema::TASK_REFERENCES)?);
         assert!(write.delete_table(schema::TASK_INPUT_PINS)?);

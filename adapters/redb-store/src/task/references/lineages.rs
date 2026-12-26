@@ -218,7 +218,12 @@ fn inventory(
     links::require(&table, &base, &base, &generation)?;
     let mut charge = links::charge(&base, &generation)?;
     let expected = Totals::from_index(snapshot)?;
-    if projected.is_some_and(|roots| u64::try_from(roots.len()).ok() != Some(expected.roots)) {
+    // Runtime checks compact counts as it reads each expiry page. Only
+    // roots reconstructed from retained detail appear in its projection.
+    if projected.is_some_and(|roots| {
+        u64::try_from(roots.len()).ok()
+            != expected.roots.checked_sub(snapshot.activity.expired_tasks)
+    }) {
         return Err(invalid());
     }
     let mut actual = Totals::default();
@@ -239,25 +244,32 @@ fn inventory(
             .ok_or_else(invalid)?;
         let root = TaskId::new(task).map_err(|_| invalid())?;
         let address = prefix(&base, &root);
-        if !key.value().starts_with(&address)
-            || tasks
-                .get(format!("{base}{root}").as_str())
-                .map_err(error::redb)?
-                .is_none()
-                && (snapshot.activity.expired_tasks == 0
-                    || crate::task::retention::get(
-                        read,
-                        &snapshot.workflow,
-                        snapshot.generation,
-                        &root,
-                    )?
-                    .is_none())
-        {
+        if !key.value().starts_with(&address) {
             return Err(invalid());
         }
         let failures = count(&table, &base, &address)?.ok_or_else(invalid)?;
-        if projected.is_some_and(|roots| roots.get(&root) != Some(&failures)) {
-            return Err(invalid());
+        if tasks
+            .get(format!("{base}{root}").as_str())
+            .map_err(error::redb)?
+            .is_some()
+        {
+            if projected.is_some_and(|roots| roots.get(&root) != Some(&failures)) {
+                return Err(invalid());
+            }
+        } else {
+            if snapshot.activity.expired_tasks == 0 {
+                return Err(invalid());
+            }
+            let compact =
+                crate::task::retention::get(read, &snapshot.workflow, snapshot.generation, &root)?
+                    .ok_or_else(invalid)?;
+            if failures
+                != u32::from(
+                    compact.get("state").and_then(serde_json::Value::as_str) == Some("failed"),
+                )
+            {
+                return Err(invalid());
+            }
         }
         actual.include(failures)?;
         charge = add(charge, links::charge(key.value(), "")?)?;

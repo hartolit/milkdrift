@@ -101,9 +101,11 @@ impl LegacyCopy {
     /// pending fan-out and physical 37's active charges. Physical 38
     /// already has closed roots, including those with no failures. Compare
     /// each count with the original and retain the exact rows. Preserve
-    /// physical 39's approved limits and every original approval. All sources
-    /// must fit the new retention links and the reserve for the next storage
-    /// increase. Keep expiry disabled pending an authorized review.
+    /// physical 39's approved limits and every original approval. Physical
+    /// 40 already records compact settlements. Keep their evidence intact
+    /// and queue only the remaining settled detail for review. All sources
+    /// must fit the queue and the reserve for the next storage increase.
+    /// Keep expiry disabled pending an authorized review.
     /// An index returned by either earlier projection must also match the rows.
     /// Once the copy reopens, `verify_workflow` must check each snapshot against
     /// the task rows, inputs and receipts the current runtime will read.
@@ -228,7 +230,8 @@ fn project_tasks(
         | ConversionSource::WithFanout
         | ConversionSource::WithActiveLoad
         | ConversionSource::WithClosedLineages
-        | ConversionSource::WithStorageApprovals => addressed::with_facts(source, format),
+        | ConversionSource::WithStorageApprovals
+        | ConversionSource::WithRetention => addressed::with_facts(source, format),
     }
 }
 

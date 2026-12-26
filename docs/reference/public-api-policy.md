@@ -51,7 +51,9 @@ returned `WorkflowExpiryProjection` against the original before publication.
 bounded pages for full verification. `MAX_EXPIRED_TASK_BYTES` bounds one
 record in both packages. `WorkflowActivity::expired_tasks` keeps the
 lifetime count separate from the retained page count. These are internal
-workspace contracts. No client can request collection.
+workspace contracts. The daemon uses `WorkflowStore::next_workflow_expiry`
+and `TaskRuntime::process_expiry` to check one due item. The store
+skips incomplete scheduler reads and rechecks pins under its writer.
 
 The blueprint's `WorkflowAccount` validates the accepted totals in runtime
 and when redb adopts an older generation. `WorkflowRenewal` is the typed
@@ -244,7 +246,7 @@ starts a worker or grants a workflow permission.
 `WorkflowRecord::project_legacy` for inline tasks and `WorkflowRecord::project_addressed`
 for physical 25. Both receive the complete inventory of one workflow
 so they can identify planners whose replies require individual review, even before a
-reply exists. Physical 26 through 39 keep their previously recorded bindings and review
+reply exists. Physical 26 through 40 keep their previously recorded bindings and review
 flags without calling either historical projector. Supply
 `WorkflowRecord::upgrade_work_index` and then `WorkflowRecord::verify_import`
 for every source format. Pass the source physical version to the upgrade

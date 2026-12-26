@@ -8,10 +8,65 @@ use milkdrift_blueprint::WorkflowId;
 use milkdrift_control_protocol::tasks::{CreateWorkflowRequest, WorkflowReceipt};
 use milkdrift_persistence::{WorkflowStore, WorkflowWakeReason};
 use milkdrift_runtime::{TaskRecord, TaskRuntime, TaskState};
-use std::{collections::BTreeSet, fs, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, fs, net::SocketAddr, path::Path, sync::Arc, time::Duration};
 use tokio::time::timeout;
 
+mod expiry;
+
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn plan(root: &Path, address: SocketAddr) -> TestResult<crate::DaemonPlan> {
+    let profile = root.join("wake-model.json");
+    fs::write(
+        &profile,
+        unavailable_models::profile(address)?.to_canonical_json()?,
+    )?;
+    let mut config = owner_test_document(root, &root.join("operator.token"), 32, 60_000);
+    config.runtime.global_concurrency = 1;
+    config.runtime.effect_threads = 1;
+    config.runtime.effect_queue = 1;
+    config.runtime.maximum_effect_claim = 1;
+    let actor = config.actors.first_mut().ok_or("actor absent")?;
+    actor.authority.resources.network = milkdrift_authority::NetworkScope::new(
+        BTreeSet::from([milkdrift_authority::NetworkProfileRef::new(
+            "writing-profile",
+        )?]),
+        BTreeSet::from([address.to_string()]),
+    )?;
+    for capability in ["first-model", "second-model"] {
+        config
+            .adapters
+            .model_profiles
+            .push(crate::ModelProfileConfig {
+                capability_id: capability.into(),
+                profile: profile.clone(),
+            });
+    }
+    Ok(config.validate(root)?)
+}
+
+fn start_host(
+    plan: crate::DaemonPlan,
+    clock: &Arc<ControlledDaemonClock>,
+) -> TestResult<DaemonHost> {
+    let host = DaemonHost::start_with_clock(plan, clock.clone())?;
+    // Serving workers have independent reasons to sample the same clock.
+    let peers = host.peer_service().ok_or("serving owner absent")?;
+    assert!(peers.shutdown_workers(Duration::from_secs(5)).clean);
+    Ok(host)
+}
+
+async fn submit(host: &DaemonHost, request: TaskRequest) -> TestResult<WorkflowReceipt> {
+    let session = host
+        .auth
+        .authenticate(b"queue-test-token")
+        .ok_or("session absent")?;
+    Ok(serde_json::from_value(
+        host.task_request(session, None, request)
+            .await
+            .map_err(|error| error.message)?,
+    )?)
+}
 
 struct Pair {
     host: DaemonHost,
@@ -30,34 +85,6 @@ impl Pair {
         initial.shutdown().await?;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?;
-        let profile = root.path().join("wake-model.json");
-        fs::write(
-            &profile,
-            unavailable_models::profile(address)?.to_canonical_json()?,
-        )?;
-        let mut config =
-            owner_test_document(root.path(), &root.path().join("operator.token"), 32, 60_000);
-        config.runtime.global_concurrency = 1;
-        config.runtime.effect_threads = 1;
-        config.runtime.effect_queue = 1;
-        config.runtime.maximum_effect_claim = 1;
-        let actor = config.actors.first_mut().ok_or("actor absent")?;
-        actor.authority.resources.network = milkdrift_authority::NetworkScope::new(
-            BTreeSet::from([milkdrift_authority::NetworkProfileRef::new(
-                "writing-profile",
-            )?]),
-            BTreeSet::from([address.to_string()]),
-        )?;
-        for capability in ["first-model", "second-model"] {
-            config
-                .adapters
-                .model_profiles
-                .push(crate::ModelProfileConfig {
-                    capability_id: capability.into(),
-                    profile: profile.clone(),
-                });
-        }
-
         let (entered, mut calls) = tokio::sync::mpsc::channel(2);
         let release = Arc::new(tokio::sync::Semaphore::new(0));
         let gate = release.clone();
@@ -79,14 +106,7 @@ impl Pair {
         let model = axum::Router::new().route("/v1/chat/completions", generate);
         let serving = tokio::spawn(async move { axum::serve(listener, model).await });
         let clock = Arc::new(ControlledDaemonClock::new(1_000));
-        let host = DaemonHost::start_with_clock(config.validate(root.path())?, clock.clone())?;
-        // Serving workers have independent reasons to sample the same clock.
-        let peers = host.peer_service().ok_or("serving owner absent")?;
-        assert!(peers.shutdown_workers(Duration::from_secs(5)).clean);
-        let session = host
-            .auth
-            .authenticate(b"queue-test-token")
-            .ok_or("session absent")?;
+        let host = start_host(plan(root.path(), address)?, &clock)?;
         let runtime = host
             .dispatch(false, |owner| Ok(owner.workflow()?.tasks.clone()))
             .await
@@ -101,18 +121,14 @@ impl Pair {
                     "inputs":{},"dependencies":[],"required":true,"corrective_of":null,"paths":[]
                 }}],"inputs":{},"finish_when_settled":true,"limits":null
             }))?;
-            let receipt: WorkflowReceipt = serde_json::from_value(
-                host.task_request(
-                    session.clone(),
-                    None,
-                    TaskRequest::Create {
-                        canonical_request: serde_json::to_vec(&serde_json::to_value(&request)?)?,
-                        request,
-                    },
-                )
-                .await
-                .map_err(|error| error.message)?,
-            )?;
+            let receipt = submit(
+                &host,
+                TaskRequest::Create {
+                    canonical_request: serde_json::to_vec(&serde_json::to_value(&request)?)?,
+                    request,
+                },
+            )
+            .await?;
             assert_eq!(receipt.request_id, capability);
             workflows.push(WorkflowId::new(receipt.workflow_id)?);
             if capability == "first-model" {

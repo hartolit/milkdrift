@@ -179,23 +179,28 @@ impl TaskRuntime {
 
     /// Dispatches a pending stop for the exact task and invocation selected by
     /// [`Self::cancellation_actions`]. Settled and obsolete requests have no effect.
+    /// If task detail has expired, compact settlement evidence must still
+    /// identify this attempt and invocation.
     ///
     /// # Errors
     /// Returns storage, ownership or cleanup failures. An adapter failure leaves
-    /// the task uncertain and retains its execution allowance.
+    /// an unsettled task uncertain and retains its execution allowance.
     pub fn execute_cancellation(
         &self,
         dispatch: &CancellationDispatch,
     ) -> Result<(), RuntimeError> {
         let workflow = WorkflowId::new(dispatch.run().as_str()).map_err(invalid)?;
         let id = dispatch.task();
+        let guard = self
+            .gate
+            .lock()
+            .map_err(|_| invalid("task cancellation lock unavailable"))?;
         let rows = self
             .task_rows(&workflow, None, TaskSelection::One(id))?
             .ok_or_else(|| RuntimeError::InvalidCommand("workflow does not exist".into()))?;
-        let task = rows
-            .tasks
-            .get(id)
-            .ok_or_else(|| invalid("cancelled task disappeared"))?;
+        let Some(task) = rows.tasks.get(id) else {
+            return self.verify_expired_cancellation(&workflow, dispatch);
+        };
         let Some(frozen) =
             pending_cancellation(task).filter(|frozen| matches_dispatch(frozen, dispatch))
         else {
@@ -208,6 +213,7 @@ impl TaskRuntime {
             let Some(_execution) = self.try_claim_execution(request.invocation())? else {
                 return Ok(());
             };
+            drop(guard);
             return self.finish_without_entry(
                 &workflow,
                 id,
@@ -215,29 +221,34 @@ impl TaskRuntime {
                 "stop won before external entry",
             );
         }
-        match self.executor.cancel(request) {
+        drop(guard);
+        drop(rows);
+        let reply = self.executor.cancel(request);
+        let _guard = self
+            .gate
+            .lock()
+            .map_err(|_| invalid("task cancellation lock unavailable"))?;
+        // The adapter may return well after terminal proof and cleanup. Select
+        // all open clocks for a possible write, allowing just this row to be
+        // absent if we can verify its compact settlement.
+        let mut current = self.control_workflow(&workflow, Some(id))?;
+        let Some(task) = current.tasks.get_mut(id) else {
+            return self.verify_expired_cancellation(&workflow, dispatch);
+        };
+        if !task.stop_requested
+            || task.cancellation_sent
+            || task
+                .frozen
+                .as_ref()
+                .is_none_or(|start| !matches_dispatch(start, dispatch))
+        {
+            return Ok(());
+        }
+        match reply {
             Ok(acknowledgement)
                 if acknowledgement.invocation() == request.invocation()
                     && acknowledgement.request_sequence() == request.request_sequence() =>
             {
-                let _guard = self
-                    .gate
-                    .lock()
-                    .map_err(|_| invalid("task cancellation lock unavailable"))?;
-                let mut current = self.attempt_workflow(&workflow, id)?;
-                let task = current
-                    .tasks
-                    .get_mut(id)
-                    .ok_or_else(|| invalid("cancelled task disappeared"))?;
-                if !task.stop_requested
-                    || task.cancellation_sent
-                    || task
-                        .frozen
-                        .as_ref()
-                        .is_none_or(|start| !matches_dispatch(start, dispatch))
-                {
-                    return Ok(());
-                }
                 task.cancellation_sent = true;
                 if !task.state.is_settled() {
                     task.reason = Some("stop requested; awaiting terminal stop evidence".into());
@@ -246,13 +257,13 @@ impl TaskRuntime {
                 self.save(&current, Some(expected), None)?;
                 Ok(())
             }
-            Ok(_) => self.mark_uncertain(
-                &workflow,
+            Ok(_) => self.record_uncertainty(
+                current,
                 id,
                 "cancellation acknowledgement named a different invocation or request",
             ),
-            Err(error) => self.mark_uncertain(
-                &workflow,
+            Err(error) => self.record_uncertainty(
+                current,
                 id,
                 &format!("stop request outcome is unresolved: {error}"),
             ),

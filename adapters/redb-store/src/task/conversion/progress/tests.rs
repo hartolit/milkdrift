@@ -111,10 +111,13 @@ fn retry_checks_both_snapshots_and_restores_each_account_once() -> TestResult {
     crate::task::decisions::backfill(&write, &mut snapshot)?;
     crate::task::references::backfill(&write, &db.begin_read()?, &snapshot)?;
     let pins = crate::task::retention::backfill(&write, &db.begin_read()?, &snapshot)?;
+    crate::task::expiry_queue::initialize(&write)?;
+    let queue = crate::task::expiry_queue::backfill(&write, &db.begin_read()?, &snapshot)?;
     crate::task::references::lineages::apply(&write, None, &snapshot, std::iter::empty())?;
     crate::task::inputs::pins::backfill(&write, &db.begin_read()?, &snapshot.workflow)?;
     let pending = crate::task::settlements::backfill(&write, &db.begin_read()?, &snapshot)?;
     totals.history_bytes = crate::task::add(crate::task::add(731, pending)?, pins)?;
+    totals.history_bytes = crate::task::add(totals.history_bytes, queue)?;
     crate::task::wakes::backfill(&write, &snapshot, &mut totals)?;
     let history = totals.history_bytes;
     index.record(

@@ -306,6 +306,9 @@ pub(crate) fn finish(
         .require_room(WorkflowLoad::default(), config.active_limits)?;
     let write = db.begin_write().map_err(error::redb)?;
     // Empty stores also need the destination tables.
+    if workflows == 0 {
+        super::expiry_queue::initialize(&write)?;
+    }
     for table in [
         TASK_ROWS,
         TASK_PROOFS,
@@ -355,9 +358,13 @@ pub(crate) fn finish(
     } else {
         management::initialize(&write)?;
     }
-    // The disabled policy records the final admission and output counts,
-    // including decisions reconstructed by earlier workflow transactions.
-    super::collection::initialize(&write, false)?;
+    if version == 40 {
+        super::collection::adopt(&write, &source)?;
+    } else {
+        // Earlier copies may have gained decisions during projection.
+        // Their first policy must record the final admission count.
+        super::collection::initialize(&write, false)?;
+    }
     super::require_capacity(&write, &totals, account)?;
     totals.write_load_check(&write)?;
     let bytes = json::encode(&totals, "task accounting")?;
@@ -449,7 +456,7 @@ fn index_workflows(
             "work index workflow count differs from source",
         ));
     }
-    for row in records.iter().map_err(error::redb)? {
+    for (position, row) in records.iter().map_err(error::redb)?.enumerate() {
         let (key, original) = row.map_err(error::redb)?;
         if progress.restore(db, key.value(), totals, &mut 0)? {
             continue;
@@ -474,7 +481,10 @@ fn index_workflows(
         if version < 34 && prior.activity.task_count > 4096 {
             return Err(error::corruption("historical task count exceeds 4096"));
         }
-        let mut snapshot = if version >= 32 {
+        // Physical 40's runtime reader uses the open proof list. The
+        // source inventory already verified the full list, including
+        // entries whose detail is now a compact settlement.
+        let mut snapshot = if (32..40).contains(&version) {
             proofs::expand(&reader.0, &prior)?
         } else {
             prior.clone()
@@ -543,7 +553,9 @@ fn index_workflows(
         } else {
             0
         };
-        super::proofs::compact(&mut snapshot)?;
+        if version < 40 {
+            super::proofs::compact(&mut snapshot)?;
+        }
         rows::require_size(&snapshot)?;
         let bytes = json::encode(&snapshot, "task workflow")?;
         if version >= 38 && bytes != original.value() {
@@ -611,9 +623,20 @@ fn index_workflows(
             // source. Never replace its time with an immediate wake.
             super::wakes::check(&reader.0, &snapshot)?;
         }
+        if version < 40 {
+            totals.history_bytes = add(
+                totals.history_bytes,
+                super::retention::backfill(&write, &reader.0, &snapshot)?,
+            )?;
+        }
+        // The first checkpoint and queue must appear together. Without
+        // a checkpoint a retry requires exact source table membership.
+        if position == 0 {
+            super::expiry_queue::initialize(&write)?;
+        }
         totals.history_bytes = add(
             totals.history_bytes,
-            super::retention::backfill(&write, &reader.0, &snapshot)?,
+            super::expiry_queue::backfill(&write, &reader.0, &snapshot)?,
         )?;
         super::require_capacity(&write, totals, account)?;
         write
@@ -747,6 +770,7 @@ fn digest_tables(
         schema::TASK_STORAGE_APPROVALS,
         schema::TASK_EXPIRED,
         schema::TASK_RETENTION,
+        schema::TASK_EXPIRY_QUEUE,
         schema::TASK_ADMISSIONS,
         schema::TASK_DECISIONS,
         schema::TASK_REFERENCES,

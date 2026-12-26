@@ -81,7 +81,7 @@ fn convert(
     Ok(report)
 }
 
-fn check_replay(store: &RedbStore) -> TestResult {
+pub(super) fn check_replay(store: &RedbStore) -> TestResult {
     let workflow = WorkflowId::new("waiting")?;
     let snapshot = store.workflow(&workflow)?.ok_or("lost workflow")?;
     for (generation, key, bindings) in [
@@ -366,6 +366,11 @@ fn physical_39_resumes_with_configured_limits_until_the_first_approval() -> Test
 }
 
 #[test]
+fn physical_40_resumes_queue_adoption_and_replays_both_acceptances() -> TestResult {
+    resume_after_each_commit(40)
+}
+
+#[test]
 fn physical_39_cannot_claim_a_prior_expiry_even_with_a_matching_header_and_balance() -> TestResult {
     let root = private_test_directory()?;
     let scratch = private_test_directory()?;
@@ -534,7 +539,7 @@ fn physical_39_keeps_approved_limits_exact_receipts_and_the_successor_slot() -> 
         RedbStore::open(root.path()),
         Err(PersistenceError::UnsupportedVersion {
             found: 39,
-            supported: 40,
+            supported: 41,
             ..
         })
     ));
@@ -547,11 +552,12 @@ fn physical_39_keeps_approved_limits_exact_receipts_and_the_successor_slot() -> 
         Err(PersistenceError::Corruption(message)) if message == "injected conversion interruption")
     );
 
-    // Lose one record on the interrupted copy. Neither the old approval
-    // nor the new pin witness may be silently recreated during resume.
+    // Neither the old approval nor either new index may be silently
+    // recreated during resume.
     for definition in [
         crate::schema::TASK_STORAGE_APPROVALS,
         crate::schema::TASK_EXPIRED,
+        crate::schema::TASK_EXPIRY_QUEUE,
     ] {
         let target = destination.join(DATABASE_FILENAME);
         let (key, bytes) = {

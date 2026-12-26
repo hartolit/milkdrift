@@ -22,7 +22,7 @@ use milkdrift_persistence::{
 };
 use redb::{ReadTransaction, ReadableTable, WriteTransaction};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 type Table<'a> = redb::Table<'a, &'static str, &'static [u8]>;
 
@@ -76,9 +76,26 @@ struct Targets(BTreeMap<String, String>);
 pub(super) struct Delta {
     added: u64,
     removed: u64,
+    released: BTreeSet<TaskId>,
 }
 
 impl Delta {
+    fn release(&mut self, token: &str) -> Result<(), PersistenceError> {
+        if token.starts_with('t') {
+            let (_, id) = token.split_once(':').ok_or_else(invalid)?;
+            let id = TaskId::new(id).map_err(|_| invalid())?;
+            if dependency(WorkflowDependency::Task(&id))?.0 != token {
+                return Err(invalid());
+            }
+            self.released.insert(id);
+        }
+        Ok(())
+    }
+
+    pub(super) fn released(&mut self) -> BTreeSet<TaskId> {
+        std::mem::take(&mut self.released)
+    }
+
     pub(super) fn include(&mut self, bytes: u64) -> Result<(), PersistenceError> {
         self.added = add(self.added, bytes)?;
         Ok(())
@@ -115,6 +132,7 @@ fn update(
             }
             links::require(table, base, &opposite, "")?;
         } else {
+            delta.release(&token)?;
             links::delete(table, base, &opposite, "", delta)?;
             links::delete(table, base, &format!("{prefix}{token}"), &identity, delta)?;
         }
@@ -228,6 +246,7 @@ pub(super) fn release(
     let targets = releasable(&table, &base, task, document)?.ok_or_else(invalid)?;
     let prefix = forward(&base, task);
     for (token, value) in targets.0 {
+        delta.release(&token)?;
         links::delete(&mut table, &base, &reverse(&base, &token, task), "", delta)?;
         links::delete(
             &mut table,
@@ -238,6 +257,33 @@ pub(super) fn release(
         )?;
     }
     Ok(())
+}
+
+// A release can name an unsettled task. Only a settled task has a
+// queue entry. Check both directions before moving it back to pending.
+pub(super) fn settled_at(
+    write: &WriteTransaction,
+    workflow: &WorkflowId,
+    task: &TaskId,
+) -> Result<Option<TimestampMillis>, PersistenceError> {
+    let table = write.open_table(TASK_REFERENCES).map_err(error::redb)?;
+    let base = rows::prefix(workflow);
+    let prefix = format!("{}s", forward(&base, task));
+    let found = links::page(&table, &base, &prefix, None, 2)?;
+    let [(digits, identity)] = found.as_slice() else {
+        return if found.is_empty() {
+            Ok(None)
+        } else {
+            Err(invalid())
+        };
+    };
+    if !identity.is_empty() || digits.len() != 20 || !digits.bytes().all(|d| d.is_ascii_digit()) {
+        return Err(invalid());
+    }
+    let at = TimestampMillis::new(digits.parse().map_err(|_| invalid())?);
+    let token = deadline(WorkflowDeadline::Settled, at);
+    links::require(&table, &base, &reverse(&base, &token, task), "")?;
+    Ok(Some(at))
 }
 
 fn guard(

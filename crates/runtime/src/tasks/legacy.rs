@@ -65,6 +65,9 @@ impl WorkflowRecord {
     /// source already reserves scheduling and proposal space. Physical 37
     /// adds the active charge. From physical 38 each closed corrective
     /// root has a stored failure count that must agree with the tasks.
+    /// Physical 40 supplies just the open proofs in the workflow. Read
+    /// compact settlements separately to recover their original spending
+    /// and check their individual closed counts.
     ///
     /// # Errors
     /// Refuses inconsistent historical reservations, old evidence or queue metadata.
@@ -73,7 +76,7 @@ impl WorkflowRecord {
         mut snapshot: WorkflowSnapshot,
         physical: u32,
     ) -> Result<WorkflowIndexUpgrade, RuntimeError> {
-        if !matches!(physical, 19 | 20 | 25..=39)
+        if !matches!(physical, 19 | 20 | 25..=40)
             || snapshot.load.is_some() != (physical >= 37)
             || physical >= 28 && snapshot.work_index.is_none()
         {
@@ -81,7 +84,11 @@ impl WorkflowRecord {
                 "unsupported source format for work index conversion".into(),
             ));
         }
-        let record = Self::projection_record(store, &mut snapshot)?;
+        let record = if physical == 40 {
+            Self::read_graph(store, &mut snapshot)?
+        } else {
+            Self::projection_record(store, &mut snapshot)?
+        };
         let reservations = if physical >= 36 {
             (
                 index::remaining_for_check(&record, &snapshot, physical >= 38)?,

@@ -5,9 +5,10 @@ mod pins;
 mod proofs;
 mod releases;
 mod resume;
+mod retention;
 use super::super::{
     convert_with_inputs,
-    tests::{Interrupt, previous_format},
+    tests::{Interrupt, previous_format, queue_charge},
     with_facts,
 };
 use crate::task::conversion::tests::{ENTERED, current_document, prior_document, projected};
@@ -158,6 +159,8 @@ fn seed(root: &Path) -> TestResult {
     assert!(write.delete_table(crate::schema::TASK_CLOSED_LINEAGES)?);
     assert!(write.delete_table(crate::schema::TASK_STORAGE_APPROVALS)?);
     let pins = crate::task::retention::check(&db.begin_read()?, &saved)?;
+    let queue = queue_charge(&db.begin_read()?)?;
+    assert!(write.delete_table(crate::schema::TASK_EXPIRY_QUEUE)?);
     assert!(write.delete_table(crate::schema::TASK_EXPIRED)?);
     assert!(write.delete_table(crate::schema::TASK_RETENTION)?);
     let reference_bytes = crate::task::references::check(&db.begin_read()?, &saved)?;
@@ -217,6 +220,7 @@ fn seed(root: &Path) -> TestResult {
     totals.history_bytes = replace(totals.history_bytes, wakes, 0)?;
     totals.history_bytes = replace(totals.history_bytes, closed, 0)?;
     totals.history_bytes = replace(totals.history_bytes, pins, 0)?;
+    totals.history_bytes = replace(totals.history_bytes, queue, 0)?;
     totals.reserved_bytes = saved.reserved_bytes;
     totals.history_bytes = replace(totals.history_bytes, decision_bytes, 0)?;
     totals.history_bytes = headers::replace(&write, Some(&saved), &snapshot, totals.history_bytes)?;
@@ -234,7 +238,7 @@ fn index(
     snapshot: WorkflowSnapshot,
     physical: u32,
 ) -> Result<milkdrift_persistence::WorkflowIndexUpgrade, PersistenceError> {
-    assert!((26..=39).contains(&physical));
+    assert!((26..=40).contains(&physical));
     assert_eq!(snapshot.load, (physical >= 37).then_some(ENTERED));
     if let Some(index) = &snapshot.work_index {
         assert_eq!(index, &json!({"open":["draft"]}));
@@ -288,6 +292,7 @@ fn preserved_history(
         .ok_or("lost release index")?
         .value()
         .len() as u64;
+    history = add(history, queue_charge(after)?)?;
     for table in [
         crate::schema::TASK_REFERENCES,
         crate::schema::TASK_WAKES,
@@ -354,7 +359,7 @@ fn physical_27_indexes_only_the_workflow_and_preserves_every_original_fact() -> 
         RedbStore::open(root.path()),
         Err(PersistenceError::UnsupportedVersion {
             found: 27,
-            supported: 40,
+            supported: 41,
             ..
         })
     ));
@@ -396,7 +401,7 @@ fn physical_27_indexes_only_the_workflow_and_preserves_every_original_fact() -> 
                     .get(key)?
                     .ok_or("missing marker")?
                     .value(),
-                40
+                41
             );
         }
         let encoded = json::encode(&expected, "task workflow")?;

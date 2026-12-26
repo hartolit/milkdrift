@@ -124,8 +124,13 @@ fn seed(root: &Path, count: u8, tasks: BTreeMap<TaskId, Value>) -> TestResult {
 pub(super) fn previous_format(db: &Database, format: u64) -> TestResult {
     let read = db.begin_read()?;
     let write = db.begin_write()?;
-    assert!(write.delete_table(crate::schema::TASK_EXPIRED)?);
-    assert!(write.delete_table(crate::schema::TASK_RETENTION)?);
+    assert!(write.delete_table(crate::schema::TASK_EXPIRY_QUEUE)?);
+    if format < 40 {
+        assert!(write.delete_table(crate::schema::TASK_EXPIRED)?);
+        assert!(write.delete_table(crate::schema::TASK_RETENTION)?);
+    } else {
+        prior_policy(&write, "initial_thirty_days")?;
+    }
     if format < 39 {
         assert!(write.delete_table(crate::schema::TASK_STORAGE_APPROVALS)?);
     }
@@ -168,10 +173,13 @@ pub(super) fn previous_format(db: &Database, format: u64) -> TestResult {
     }
     // Measure the discarded index directly. Reading the tasks here would
     // reject a deliberately missing native claim before conversion runs.
-    for row in read.open_table(crate::schema::TASK_EXPIRED)?.iter()? {
-        let (key, value) = row?;
-        let charge = add(key.value().len() as u64, value.value().len() as u64)?;
-        totals.history_bytes = replace(totals.history_bytes, charge, 0)?;
+    totals.history_bytes = replace(totals.history_bytes, queue_charge(&read)?, 0)?;
+    if format < 40 {
+        for row in read.open_table(crate::schema::TASK_EXPIRED)?.iter()? {
+            let (key, value) = row?;
+            let charge = add(key.value().len() as u64, value.value().len() as u64)?;
+            totals.history_bytes = replace(totals.history_bytes, charge, 0)?;
+        }
     }
     for row in read.open_table(TASK_WORKFLOWS)?.iter()? {
         let (key, original) = row?;
@@ -241,6 +249,42 @@ pub(super) fn previous_format(db: &Database, format: u64) -> TestResult {
     drop(accounts);
     write.commit()?;
     Ok(())
+}
+
+// Physical 40 encoded these fields in declaration order. Use the original
+// envelope even if the current policy gains new choices.
+pub(super) fn prior_policy(write: &redb::WriteTransaction, period: &str) -> TestResult {
+    #[derive(serde::Serialize)]
+    struct Policy<'a> {
+        period: &'a str,
+        admissions: u64,
+        outputs: u64,
+    }
+    let policy = Policy {
+        period,
+        admissions: write.open_table(crate::schema::TASK_ADMISSIONS)?.len()?,
+        outputs: write.open_table(crate::schema::TASK_OUTPUT_USAGE)?.len()?,
+    };
+    let bytes = json::encode(&policy, "workflow retention policy")?;
+    write
+        .open_table(crate::schema::TASK_RETENTION)?
+        .insert("policy", bytes.as_slice())?;
+    Ok(())
+}
+
+pub(super) fn queue_charge(read: &redb::ReadTransaction) -> TestResult<u64> {
+    let mut total = 0;
+    for row in read.open_table(crate::schema::TASK_EXPIRY_QUEUE)?.iter()? {
+        let (key, value) = row?;
+        // Only the global head and rotation cursor are store metadata.
+        if !matches!(key.value(), "g" | "gc") {
+            total = add(
+                total,
+                add(key.value().len() as u64, value.value().len() as u64)?,
+            )?;
+        }
+    }
+    Ok(total)
 }
 
 fn project(
@@ -506,6 +550,7 @@ fn only_the_newly_held_row_changes_and_its_bytes_are_charged_once() -> TestResul
             (1, 1)
         );
         let read = db.begin_read()?;
+        used = add(used, queue_charge(&read)?)?;
         for row in read.open_table(TASK_ROWS)?.iter()? {
             let (key, bytes) = row?;
             if key.value().ends_with("planner") {

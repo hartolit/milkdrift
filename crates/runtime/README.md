@@ -187,7 +187,9 @@ checks up to 200 indexed stop candidates per poll. Each lookup, including
 a retry after a competing report, spends one position. Runtime continues
 from the first unread identity. It rechecks the frozen start and any
 acknowledgment before delivery. A poll can return no actions while later
-requests remain. The stop and its evidence survive restart.
+requests remain. Pending stops survive restart. After detail expires,
+the worker dismisses a queued stop or a delayed reply only if compact
+evidence confirms the same attempt and invocation.
 
 `begin_shutdown` closes new admission and scheduling while preserving exact receipt replay, stop
 requests and settlement. The host separately chooses whether accepted workers drain or remain for
@@ -227,7 +229,9 @@ root with no remaining obligations or references. Runtime retains the
 outcome and the original charge. A new generation invalidates stale
 selections without changing the last work time or the authoring decision.
 Tasks with corrections, model decisions, protected execution or artifacts
-keep their detail. The daemon does not schedule collection yet.
+keep their detail. The daemon calls `process_expiry` after checking
+active work. A partially read scheduler page retains its generation
+until the scheduler can use or discard it.
 
 The [durable runtime tests](tests/durable_runtime/tasks.rs) use production redb storage and controlled
 external boundaries. They cover exact request recovery, edit/start races, input freezing, cumulative

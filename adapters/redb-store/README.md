@@ -79,7 +79,7 @@ Admission and publication check both the logical bytes and the number
 of output records still promised, including a pending upload. A partial
 upload uses one slot and reserves its entire declared size.
 
-Physical 32 through 39 already have the compact proof list. For historical work
+Physical 32 through 40 already have the compact proof list. For historical work
 indexes, the converter compares the earlier projection with the saved
 one before asking runtime to derive current failure and obligation counts.
 An interruption after this step must preserve the new index byte for byte.
@@ -136,6 +136,13 @@ the history charge. Each workflow has a separate 256 MiB ceiling for
 these records and links. Exhaustion leaves the original detail in place.
 New input or dependency links cannot revive an expired task. A repeated
 executor release must still match its original attempt and invocation.
+
+Physical 41 [orders settlements](src/task/expiry_queue.rs) within each
+workflow. Only its first pending time participates in global selection.
+A protected task moves to an equally sized parked key. A change to a
+dependency, lineage, pending page or executor release can put it back.
+Each charge includes the workflow head, its position in global order and
+the individual task keys. The store owns one count and rotation cursor.
 
 During [scheduling](src/task/scheduling.rs) the adapter charges encoded
 values before decoding them, including the header used to guard a task

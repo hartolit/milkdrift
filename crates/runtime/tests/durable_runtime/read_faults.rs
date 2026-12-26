@@ -404,6 +404,20 @@ impl WorkflowReader for ReadFaults {
 }
 
 impl WorkflowStore for ReadFaults {
+    fn next_workflow_expiry(&self) -> Result<Option<TimestampMillis>, PersistenceError> {
+        self.store.next_workflow_expiry()
+    }
+
+    fn collect_due_workflow_task(
+        &self,
+        preserve: &[(&WorkflowId, u64)],
+        project: fn(
+            WorkflowExpiryCandidate,
+        ) -> Result<Option<WorkflowExpiryProjection>, PersistenceError>,
+    ) -> Result<bool, PersistenceError> {
+        self.store.collect_due_workflow_task(preserve, project)
+    }
+
     fn collect_workflow_task(
         &self,
         workflow: &WorkflowId,

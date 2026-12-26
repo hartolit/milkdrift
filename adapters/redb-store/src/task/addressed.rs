@@ -319,6 +319,7 @@ fn check_accounts(
     let indexed = releases || source == Some(ConversionSource::WithWorkIndex);
     let active_load = source.is_none_or(|format| format >= ConversionSource::WithActiveLoad);
     let closed = source.is_none_or(|format| format >= ConversionSource::WithClosedLineages);
+    let retention = source.is_none_or(|format| format >= ConversionSource::WithRetention);
     if decisions {
         super::decisions::check_owners(read)?;
     }
@@ -329,7 +330,7 @@ fn check_accounts(
         ]
         .into_iter()
         .chain(closed.then_some(crate::schema::TASK_CLOSED_LINEAGES))
-        .chain(source.is_none().then_some(crate::schema::TASK_EXPIRED))
+        .chain(retention.then_some(crate::schema::TASK_EXPIRED))
         {
             for item in read
                 .open_table(definition)
@@ -340,6 +341,15 @@ fn check_accounts(
                 let (key, _) = item.map_err(error::redb)?;
                 super::decisions::check_owner(read, key.value())?;
             }
+        }
+    }
+    if source.is_none() {
+        let queue = read
+            .open_table(crate::schema::TASK_EXPIRY_QUEUE)
+            .map_err(error::redb)?;
+        for item in queue.iter().map_err(error::redb)? {
+            let (key, _) = item.map_err(error::redb)?;
+            super::expiry_queue::check_owner(read, key.value())?;
         }
     }
     let (input_count, mut history) = if has_inputs {
@@ -362,13 +372,13 @@ fn check_accounts(
         let (key, value) = row.map_err(error::redb)?;
         let saved: WorkflowSnapshot = json::decode(value.value(), "task workflow")?;
         headers::check(&header, key.value(), Some(&saved))?;
-        // No supported source has ever collected a task. Adoption only
-        // reconstructs pins, even on a retry after the format commit.
-        if saved.activity.expired_tasks != 0 {
+        if retention {
+            history = add(history, super::retention::check(read, &saved)?)?;
+        } else if saved.activity.expired_tasks != 0 {
             return Err(error::corruption("unexpected expiry at conversion"));
         }
         if source.is_none() {
-            history = add(history, super::retention::check(read, &saved)?)?;
+            history = add(history, super::expiry_queue::check(read, &saved)?)?;
         }
         if !active_load && saved.load.is_some() {
             return Err(error::corruption(

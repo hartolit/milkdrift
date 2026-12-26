@@ -110,8 +110,10 @@ fn withdrawn_detail_expires_at_cutoff_and_restart_cannot_reuse_the_identity() ->
     assert!(!runtime.collect_workflow_task(id, after.generation, &original)?);
     assert!(WorkflowRecord::upgrade_work_index(faults.as_ref(), after.clone(), 39).is_err());
     assert_eq!(faults.expired_pages(), 0);
-    WorkflowRecord::verify_import(faults.as_ref(), after.clone())?;
+    WorkflowRecord::upgrade_work_index(faults.as_ref(), after.clone(), 40)?;
     assert_eq!(faults.expired_pages(), 1);
+    WorkflowRecord::verify_import(faults.as_ref(), after.clone())?;
+    assert_eq!(faults.expired_pages(), 2);
     drop((runtime, control, store, faults));
 
     let ((runtime, _, control, store), faults) = open()?;
@@ -442,17 +444,31 @@ fn pending_dependency_page_protects_both_withdrawn_endpoints_and_the_source() ->
     for task in [&source, &next, &through] {
         assert!(!runtime.collect_workflow_task(id, withdraw.generation, task)?);
     }
-    assert!(runtime.collect_workflow_task(id, withdraw.generation, &other)?);
+    // Visit all four. Only the unrelated withdrawal can leave the queue.
+    for _ in 0..4 {
+        assert!(runtime.process_expiry()?);
+    }
+    assert!(!runtime.process_expiry()?);
+    assert!(store.next_workflow_expiry()?.is_none());
     let after = store.workflow(id)?.ok_or("workflow absent")?;
+    assert_eq!(after.activity.expired_tasks, 1);
+    assert!(
+        store
+            .workflow_expired_task(id, after.generation, &other)?
+            .is_some()
+    );
     assert_eq!(after.activity.wakes, before.activity.wakes);
     assert_eq!(after.load, before.load);
     WorkflowRecord::verify_import(store.as_ref(), after)?;
     assert!(runtime.tick_due(1)?.is_empty());
-    for task in [&next, &through] {
-        let current = store.workflow(id)?.ok_or("workflow absent")?;
-        assert!(runtime.collect_workflow_task(id, current.generation, task)?);
+    // The dependency turn retired both endpoints. The source still has
+    // a live consumer and will park again, even if it is visited first.
+    for _ in 0..3 {
+        assert!(runtime.process_expiry()?);
     }
+    assert!(store.next_workflow_expiry()?.is_none());
     let current = store.workflow(id)?.ok_or("workflow absent")?;
+    assert_eq!(current.activity.expired_tasks, 3);
     assert!(!runtime.collect_workflow_task(id, current.generation, &source)?);
     let released = control.edit(
         &actor,
@@ -463,7 +479,12 @@ fn pending_dependency_page_protects_both_withdrawn_endpoints_and_the_source() ->
             changes: vec![remove(&middle)],
         },
     )?;
-    assert!(runtime.collect_workflow_task(id, released.generation, &source)?);
+    assert!(runtime.process_expiry()?);
+    assert!(
+        store
+            .workflow_expired_task(id, released.generation + 1, &source)?
+            .is_some()
+    );
     assert_eq!(faults.expired_pages(), 0);
     WorkflowRecord::verify_import(
         store.as_ref(),

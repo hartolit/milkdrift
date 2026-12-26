@@ -71,8 +71,9 @@ pub struct WorkflowImport {
 /// The converter compares the earlier index before replacing it and charges
 /// any additional reservations before publishing the new store.
 pub struct WorkflowIndexUpgrade {
-    /// Complete failure evidence for closed corrective roots, including zero.
-    /// The offline converter installs it alongside the replacement work index.
+    /// Failure counts for closed roots reconstructed from retained detail,
+    /// including zero. Physical 40 also checks each compact root against
+    /// the original count while reading expired tasks.
     pub closed_lineages: BTreeMap<TaskId, u32>,
     /// Active obligations at adoption, before adding storage-owned pending releases.
     pub load: WorkflowLoad,
@@ -625,6 +626,27 @@ pub enum WorkflowDeadline {
 /// Atomic task state/receipt port. Its implementation preserves exact requests, reserves
 /// settlement capacity, and refuses conflicting reuse before considering the supplied state.
 pub trait WorkflowStore: WorkflowReader {
+    /// Earliest time to revisit a settled task under the current policy.
+    /// Disabled collection and an empty queue have no deadline.
+    ///
+    /// # Errors
+    /// Refuses a damaged policy or an inconsistent queue.
+    fn next_workflow_expiry(&self) -> Result<Option<TimestampMillis>, PersistenceError>;
+
+    /// Recheck one due item under the writer. Return true after removing
+    /// detail or parking protected work until its owners release it.
+    /// Skip up to three unfinished scheduler reads at their exact generations.
+    ///
+    /// # Errors
+    /// Refuses inconsistent records, clock rollback and failed publication.
+    fn collect_due_workflow_task(
+        &self,
+        preserve: &[(&WorkflowId, u64)],
+        project: fn(
+            WorkflowExpiryCandidate,
+        ) -> Result<Option<WorkflowExpiryProjection>, PersistenceError>,
+    ) -> Result<bool, PersistenceError>;
+
     /// Inspect a settled task under the accepted clock and retention policy.
     /// Run the projection only after checking storage pins. Return true
     /// only when the compact record and next generation commit together.

@@ -43,7 +43,7 @@ fn every_initialized_table_is_required_and_type_checked_on_reopen()
         .map(|table| table.name().to_owned())
         .collect();
     // Independent physical-format expectation, never generated from the declaration macro.
-    assert_eq!(names.len(), 61);
+    assert_eq!(names.len(), 62);
     drop(database);
     for name in names {
         for malformed in [false, true] {
@@ -88,7 +88,7 @@ fn extra_physical_tables_are_refused_without_repair() -> Result<(), Box<dyn std:
         assert_corruption(validate(directory.path()));
         let database = Database::open(directory.path().join(DATABASE_FILENAME))?;
         let read = database.begin_read()?;
-        assert_eq!(read.list_tables()?.count(), 61 + usize::from(!multimap));
+        assert_eq!(read.list_tables()?.count(), 62 + usize::from(!multimap));
         assert_eq!(read.list_multimap_tables()?.count(), usize::from(multimap));
     }
     Ok(())
@@ -105,7 +105,7 @@ fn digest(db: &Database) -> Result<blake3::Hash, Box<dyn std::error::Error>> {
 fn retention_digest_includes_task_facts_and_storage_approvals_only_when_present_at_cutover()
 -> Result<(), Box<dyn std::error::Error>> {
     use super::ConversionSource::{
-        WithClosedLineages, WithFacts, WithInputs, WithStorageApprovals,
+        WithClosedLineages, WithFacts, WithInputs, WithRetention, WithStorageApprovals,
     };
     let directory = TempDir::new()?;
     let db = initialize(directory.path())?;
@@ -120,6 +120,7 @@ fn retention_digest_includes_task_facts_and_storage_approvals_only_when_present_
             WithClosedLineages,
             WithStorageApprovals,
         ),
+        (super::TASK_EXPIRED, WithStorageApprovals, WithRetention),
     ] {
         let projected = digest(earlier)?;
         let preserved = digest(introduced)?;
@@ -135,9 +136,16 @@ fn retention_digest_includes_task_facts_and_storage_approvals_only_when_present_
 }
 
 #[test]
-fn physical_39_excludes_both_retention_tables() -> Result<(), Box<dyn std::error::Error>> {
+fn physical_40_excludes_the_expiry_queue_and_39_both_retention_tables()
+-> Result<(), Box<dyn std::error::Error>> {
     let directory = TempDir::new()?;
     let db = initialize(directory.path())?;
+    assert_corruption(super::validate_retention_tables(&db.begin_read()?));
+    let write = db.begin_write()?;
+    assert!(write.delete_table(super::TASK_EXPIRY_QUEUE)?);
+    write.commit()?;
+    super::validate_retention_tables(&db.begin_read()?)?;
+    assert_corruption(super::validate_tables(&db.begin_read()?));
     let write = db.begin_write()?;
     assert!(write.delete_table(super::TASK_EXPIRED)?);
     assert!(write.delete_table(super::TASK_RETENTION)?);
@@ -173,6 +181,7 @@ fn conversion_digest_allows_rewritten_workflow_rows_account_and_format()
         super::TASK_STORAGE_APPROVALS,
         super::TASK_EXPIRED,
         super::TASK_RETENTION,
+        super::TASK_EXPIRY_QUEUE,
         super::TASK_ADMISSIONS,
         super::TASK_DECISIONS,
         super::TASK_REFERENCES,

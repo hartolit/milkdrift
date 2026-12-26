@@ -1,7 +1,7 @@
 //! Retention is disabled on adoption until an operator reviews the old
 //! evidence. Hold the writer across selection and publication so a reader
 //! cannot add a reference in the gap between the last check and removal.
-use super::{RedbStore, current_snapshot, retention};
+use super::{RedbStore, current_snapshot, expiry_queue, retention};
 use crate::{
     error, json,
     schema::{TASK_ADMISSIONS, TASK_OUTPUT_USAGE, TASK_RETENTION, TASK_WORKFLOWS},
@@ -140,11 +140,94 @@ pub(crate) fn validate(read: &ReadTransaction) -> Result<(), PersistenceError> {
     period_ms(read).map(|_| ())
 }
 
+// Physical 40 allowed guarded individual replacements only. Its initial
+// period did not authorize a background sweep through existing detail.
+pub(crate) fn adopt(
+    write: &WriteTransaction,
+    read: &ReadTransaction,
+) -> Result<(), PersistenceError> {
+    validate(read)?;
+    let mut table = write.open_table(TASK_RETENTION).map_err(error::redb)?;
+    let original = read.open_table(TASK_RETENTION).map_err(error::redb)?;
+    if original
+        .get(POLICY)
+        .map_err(error::redb)?
+        .as_ref()
+        .map(|row| row.value())
+        != table
+            .get(POLICY)
+            .map_err(error::redb)?
+            .as_ref()
+            .map(|row| row.value())
+    {
+        return Err(error::corruption(
+            "retention policy changed during conversion",
+        ));
+    }
+    let mut saved = policy(&table)?;
+    saved.period = Period::AwaitingReview;
+    table
+        .insert(POLICY, json::encode(&saved, FAMILY)?.as_slice())
+        .map_err(error::redb)?;
+    Ok(())
+}
+
+pub(super) fn next(read: &ReadTransaction) -> Result<Option<TimestampMillis>, PersistenceError> {
+    let Some(period) = period_ms(read)? else {
+        return Ok(None);
+    };
+    // A deadline beyond the last representable time cannot come due.
+    Ok(expiry_queue::oldest(read)?
+        .and_then(|at| at.get().checked_add(period))
+        .map(TimestampMillis::new))
+}
+
+pub(super) enum Target<'a> {
+    Named(&'a WorkflowId, u64, &'a TaskId),
+    Due(&'a [(&'a WorkflowId, u64)]),
+}
+
+// A pending fan-out page can still need its inclusive endpoints after
+// a task stops. Use the same stored coordinates to wake retired pins.
+// Runtime always decides again whether a task can actually be released.
+pub(super) fn released_pages(
+    prior: &WorkflowSnapshot,
+    next: &WorkflowSnapshot,
+    rearm: &mut std::collections::BTreeSet<TaskId>,
+) -> Result<(), PersistenceError> {
+    fn pages(snapshot: &WorkflowSnapshot) -> Option<&serde_json::Map<String, Value>> {
+        snapshot
+            .work_index
+            .as_ref()?
+            .pointer("/0/fanout/pages")?
+            .as_object()
+    }
+    let Some(previous) = pages(prior) else {
+        return Ok(());
+    };
+    let current = pages(next);
+    let invalid = || error::corruption("invalid task dependency page coordinate");
+    for (source, page) in previous {
+        let remaining = current.and_then(|map| map.get(source));
+        if remaining.is_none() {
+            rearm.insert(TaskId::new(source).map_err(|_| invalid())?);
+        }
+        for field in ["next", "through"] {
+            if page.get(field) != remaining.and_then(|v| v.get(field)) {
+                let id = page
+                    .get(field)
+                    .and_then(Value::as_str)
+                    .ok_or_else(invalid)?;
+                rearm.insert(TaskId::new(id).map_err(|_| invalid())?);
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn collect(
     store: &RedbStore,
-    workflow: &WorkflowId,
-    generation: u64,
-    task: &TaskId,
+    target: Target<'_>,
     project: fn(
         WorkflowExpiryCandidate,
     ) -> Result<Option<WorkflowExpiryProjection>, PersistenceError>,
@@ -158,6 +241,20 @@ pub(super) fn collect(
         .map(TimestampMillis::new)
     else {
         return Ok(false);
+    };
+    let selection;
+    let (workflow, generation, task) = match target {
+        Target::Named(id, generation, task) => {
+            selection = None;
+            (id, generation, task)
+        }
+        Target::Due(preserve) => {
+            selection = expiry_queue::select(&read, cutoff, preserve)?;
+            let Some(first) = &selection else {
+                return Ok(false);
+            };
+            (&first.workflow, first.generation, &first.task)
+        }
     };
     let prior = read
         .open_table(TASK_WORKFLOWS)
@@ -175,12 +272,18 @@ pub(super) fn collect(
             actual,
         });
     };
-    let Some(candidate) = retention::candidate(&read, &prior, task, cutoff, observed)? else {
-        return Ok(false);
-    };
+    let candidate = retention::candidate(&read, &prior, task, cutoff, observed)?;
     drop(read);
-    let Some(WorkflowExpiryProjection { snapshot, compact }) = project(candidate)? else {
-        return Ok(false);
+    let result = candidate.map(project).transpose()?.flatten();
+    if let Some(selected) = &selection {
+        expiry_queue::advance(&write, selected, result.is_none())?;
+    }
+    let Some(WorkflowExpiryProjection { snapshot, compact }) = result else {
+        if selection.is_none() {
+            return Ok(false);
+        }
+        write.commit().map_err(error::redb)?;
+        return Ok(true);
     };
     validate_projection(prior, &snapshot, &compact, cutoff, observed)?;
     store.publish_workflow(

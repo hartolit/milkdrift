@@ -2,9 +2,9 @@ use crate::store::schema::ConversionSource;
 use milkdrift_persistence::PersistenceError;
 use redb::{ReadTransaction, ReadableTable, TableDefinition, TableHandle as _};
 
-pub(crate) const STORAGE_SCHEMA_VERSION: u64 = 40;
+pub(crate) const STORAGE_SCHEMA_VERSION: u64 = 41;
 pub(crate) const SCHEMA_VERSION_KEY: &str = "storage_schema_version";
-pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION: u64 = 40;
+pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION: u64 = 41;
 pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION_KEY: &str = "internal_document_format_version";
 pub(crate) const CLOCK_WATERMARK_UNIX_MS_KEY: &str = "boundary_clock_high_water_unix_ms";
 pub(crate) const SECURITY_AUDIT_NEXT_SEQUENCE_KEY: &str = "security_audit_next_sequence";
@@ -26,6 +26,7 @@ enum TaskTables {
     WithClosedLineages,
     WithStorageApprovals,
     WithRetention,
+    WithExpiryQueue,
 }
 
 // One declaration owns physical names, types, initialization and exact membership.
@@ -48,6 +49,7 @@ macro_rules! physical_tables {
             drop(write.open_table(TASK_STORAGE_APPROVALS).map_err(crate::error::redb)?);
             drop(write.open_table(TASK_EXPIRED).map_err(crate::error::redb)?);
             drop(write.open_table(TASK_RETENTION).map_err(crate::error::redb)?);
+            drop(write.open_table(TASK_EXPIRY_QUEUE).map_err(crate::error::redb)?);
             drop(write.open_table(TASK_SETTLEMENTS).map_err(crate::error::redb)?);
             drop(write.open_table(TASK_DECISIONS).map_err(crate::error::redb)?);
             drop(write.open_table(TASK_ADMISSIONS).map_err(crate::error::redb)?);
@@ -57,6 +59,10 @@ macro_rules! physical_tables {
         }
 
         pub(crate) fn validate_tables(read: &redb::ReadTransaction) -> Result<(), milkdrift_persistence::PersistenceError> {
+            validate_table_membership(read, true, TaskTables::WithExpiryQueue)
+        }
+
+        pub(crate) fn validate_retention_tables(read: &ReadTransaction) -> Result<(), milkdrift_persistence::PersistenceError> {
             validate_table_membership(read, true, TaskTables::WithRetention)
         }
 
@@ -136,6 +142,11 @@ macro_rules! physical_tables {
             if source >= ConversionSource::WithStorageApprovals {
                 digest_preserved_table(read, &mut hash, TASK_STORAGE_APPROVALS)?;
             }
+            if source >= ConversionSource::WithRetention {
+                // Adoption disables expiry but must preserve every compact
+                // settlement, original pin and attempt identity.
+                digest_preserved_table(read, &mut hash, TASK_EXPIRED)?;
+            }
             if source >= ConversionSource::WithSettlements {
                 digest_preserved_table(read, &mut hash, TASK_SETTLEMENTS)?;
             }
@@ -144,7 +155,8 @@ macro_rules! physical_tables {
 
         fn validate_table_membership(read: &redb::ReadTransaction, daemon_metadata: bool, tasks: TaskTables) -> Result<(), milkdrift_persistence::PersistenceError> {
             let addressed = !matches!(tasks, TaskTables::Legacy);
-            let retention = matches!(tasks, TaskTables::WithRetention);
+            let expiry_queue = matches!(tasks, TaskTables::WithExpiryQueue);
+            let retention = expiry_queue || matches!(tasks, TaskTables::WithRetention);
             let approvals = retention || matches!(tasks, TaskTables::WithStorageApprovals);
             let lineages = approvals || matches!(tasks, TaskTables::WithClosedLineages);
             let wakes = lineages || matches!(tasks, TaskTables::WithWakes);
@@ -179,6 +191,9 @@ macro_rules! physical_tables {
                 drop(read.open_table(TASK_EXPIRED).map_err(crate::error::redb)?);
                 drop(read.open_table(TASK_RETENTION).map_err(crate::error::redb)?);
             }
+            if expiry_queue {
+                drop(read.open_table(TASK_EXPIRY_QUEUE).map_err(crate::error::redb)?);
+            }
             if settlements {
                 drop(read.open_table(TASK_SETTLEMENTS).map_err(crate::error::redb)?);
             }
@@ -203,6 +218,7 @@ macro_rules! physical_tables {
                     && !(lineages && table.name() == TASK_CLOSED_LINEAGES_NAME)
                     && !(approvals && table.name() == TASK_STORAGE_APPROVALS_NAME)
                     && !(retention && matches!(table.name(), TASK_EXPIRED_NAME | TASK_RETENTION_NAME))
+                    && !(expiry_queue && table.name() == TASK_EXPIRY_QUEUE_NAME)
                     && !(settlements && table.name() == TASK_SETTLEMENTS_NAME)
                     && !(references && matches!(table.name(), TASK_REFERENCES_NAME | TASK_INPUT_PINS_NAME))
                     && !(decisions && matches!(table.name(), TASK_DECISIONS_NAME | TASK_ADMISSIONS_NAME))
@@ -278,6 +294,9 @@ pub(crate) const TASK_EXPIRED: TableDefinition<'static, &'static str, &'static [
 const TASK_RETENTION_NAME: &str = "milkdrift.v2.tasks.retention";
 pub(crate) const TASK_RETENTION: TableDefinition<'static, &'static str, &'static [u8]> =
     TableDefinition::new(TASK_RETENTION_NAME);
+const TASK_EXPIRY_QUEUE_NAME: &str = "milkdrift.v2.tasks.expiry_queue";
+pub(crate) const TASK_EXPIRY_QUEUE: TableDefinition<'static, &'static str, &'static [u8]> =
+    TableDefinition::new(TASK_EXPIRY_QUEUE_NAME);
 const TASK_CLOSED_LINEAGES_NAME: &str = "milkdrift.v2.tasks.closed_lineages";
 pub(crate) const TASK_CLOSED_LINEAGES: TableDefinition<'static, &'static str, &'static [u8]> =
     TableDefinition::new(TASK_CLOSED_LINEAGES_NAME);

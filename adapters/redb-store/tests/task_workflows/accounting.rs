@@ -11,6 +11,16 @@ pub(super) const ACTION_OWNERS: TableDefinition<'static, &'static str, &'static 
 
 pub(super) fn reference_bytes(read: &redb::ReadTransaction) -> TestResult<u64> {
     let mut total = 0;
+    for row in read
+        .open_table(Table::new("milkdrift.v2.tasks.expiry_queue"))?
+        .iter()?
+    {
+        let (key, value) = row?;
+        // The global length and rotation position are store metadata.
+        if !matches!(key.value(), "g" | "gc") {
+            total += (key.value().len() + value.value().len()) as u64;
+        }
+    }
     for name in [
         "milkdrift.v2.tasks.wakes",
         "milkdrift.v2.tasks.closed_lineages",

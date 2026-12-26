@@ -343,6 +343,7 @@ pub(super) fn acknowledge(
     )?;
     let history = pending.persist(&write, totals.history_bytes)?;
     super::wakes::released(&write, workflow, generation, pending.tasks.len())?;
+    super::expiry_queue::rearm(&write, workflow, generation, &settlement.task)?;
     if history >= totals.history_bytes {
         return Err(invalid());
     }

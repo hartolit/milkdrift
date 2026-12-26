@@ -11,7 +11,7 @@ mod artifacts;
 mod managed;
 mod tasks;
 
-/// Stable physical diagnostic phases for integrity cursor schema v10.
+/// Stable physical diagnostic phases for integrity cursor schema v11.
 /// Gaps retain artifact and managed-resource phase identities; retired graph phases are absent.
 pub(super) mod phase {
     pub(super) const TASK_RECEIPTS: u8 = 0;
@@ -38,6 +38,7 @@ pub(super) mod phase {
     pub(super) const ARTIFACT_PATHS: u8 = 33;
     pub(super) const ARTIFACT_DELETE_GUARDS: u8 = 34;
     pub(super) const ARTIFACT_DIGEST_RESERVATIONS: u8 = 35;
+    pub(in crate::admin) const TASK_EXPIRY_QUEUE: u8 = 36;
     pub(super) const MANAGED_INSTALLATIONS: u8 = 47;
     pub(super) const MANAGED_USES: u8 = 48;
     pub(super) const MANAGED_RECEIPTS: u8 = 49;
@@ -252,6 +253,14 @@ pub(crate) fn scan_index_integrity(
     tasks::scan(&mut context)?;
     artifacts::scan_committed(&mut context)?;
     artifacts::scan_publications(&mut context)?;
+    context.string_bytes(
+        phase::TASK_EXPIRY_QUEUE,
+        &read
+            .open_table(crate::schema::TASK_EXPIRY_QUEUE)
+            .map_err(crate::error::redb)?,
+        "task_expiry_queue",
+        |key, _| crate::task::expiry_queue::check_owner(read, key),
+    )?;
     context.u64_bytes(
         41,
         &read

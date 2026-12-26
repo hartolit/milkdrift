@@ -197,6 +197,22 @@ pub(super) fn apply(
         None
     };
     let count = u32::try_from(releases).map_err(|_| invalid())?;
+    // Removing old detail advances a reader's generation without changing
+    // the work itself. Do not lose retries deferred since the last edit.
+    if let Some(saved) = &prior
+        && old.is_some_and(|s| s.activity.expired_tasks < snapshot.activity.expired_tasks)
+    {
+        if saved.pending != count {
+            return Err(invalid());
+        }
+        let next = Index {
+            generation: snapshot.generation,
+            ..*saved
+        };
+        next.check_source(snapshot.generation, &snapshot.activity, snapshot.updated_at)?;
+        next.save(&mut table, &snapshot.workflow, Some(saved))?;
+        return Ok(());
+    }
     publish(&mut table, prior, snapshot, count, totals)
 }
 

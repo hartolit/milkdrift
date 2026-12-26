@@ -1,7 +1,7 @@
 //! Keep periodic host maintenance independent of the next workflow deadline.
 use super::{Owner, WorkflowServices, health::SharedHealth, read_model::bounded};
 use milkdrift_capability_host::EffectWorkerHost;
-use milkdrift_persistence::{WorkflowStore, WorkflowWakeReason};
+use milkdrift_persistence::{TimestampMillis, WorkflowStore, WorkflowWakeReason};
 use std::{sync::Weak, time::Duration, time::Instant};
 use tracing::warn;
 
@@ -50,22 +50,29 @@ fn update_worker_health(workers: &EffectWorkerHost, health: &SharedHealth) {
     }
 }
 
-// Each reason gets one bounded page before yielding to the request queue.
+#[derive(Clone, Copy, Debug)]
+enum Turn {
+    Wake(WorkflowWakeReason),
+    Expiry,
+}
+
 // Check clocks and cancellations first so a full execution pool cannot delay
-// a stop. Recovery is a startup obligation, never an ordinary worker turn.
-const REASONS: [WorkflowWakeReason; 5] = [
-    WorkflowWakeReason::Deadline,
-    WorkflowWakeReason::Cancel,
-    WorkflowWakeReason::Release,
-    WorkflowWakeReason::Assess,
-    WorkflowWakeReason::Schedule,
+// a stop. Give each wake one page and expiry one settlement, then yield to
+// the request queue. Recovery runs at startup before these turns begin.
+const TURNS: [Turn; 6] = [
+    Turn::Wake(WorkflowWakeReason::Deadline),
+    Turn::Wake(WorkflowWakeReason::Cancel),
+    Turn::Wake(WorkflowWakeReason::Release),
+    Turn::Wake(WorkflowWakeReason::Assess),
+    Turn::Wake(WorkflowWakeReason::Schedule),
+    Turn::Expiry,
 ];
 const SAFETY_INTERVAL: Duration = Duration::from_secs(30);
 const RETRY_DELAY: Duration = Duration::from_millis(100);
 
 pub(super) struct WorkflowTurns {
     next: Instant,
-    retry: [Option<Instant>; REASONS.len()],
+    retry: [Option<Instant>; TURNS.len()],
 }
 
 enum Wait {
@@ -78,7 +85,7 @@ impl WorkflowTurns {
     pub(super) fn new() -> Self {
         Self {
             next: Instant::now(),
-            retry: [None; REASONS.len()],
+            retry: [None; TURNS.len()],
         }
     }
 
@@ -97,7 +104,20 @@ impl WorkflowTurns {
         tracing::debug!(target: "milkdrift::workflow_cost", kind = "turn");
         self.next = sampled + SAFETY_INTERVAL;
         let mut clock = None;
-        for (reason, retry) in REASONS.into_iter().zip(&mut self.retry) {
+        let mut wait = |due: Option<TimestampMillis>| -> Result<Option<Wait>, String> {
+            let Some(due) = due else {
+                return Ok(Some(Wait::Change));
+            };
+            // A monotonic timer only estimates when to try the indexed
+            // read again. Execution relies on the durable clock throughout.
+            let observed = *clock.get_or_insert_with(|| owner.clock.now());
+            let now = observed.map_err(|error| error.to_string())?;
+            Ok((due > now).then(|| {
+                let delay = Duration::from_millis(due.get().saturating_sub(now.get()));
+                Wait::Until(sampled + delay.min(SAFETY_INTERVAL))
+            }))
+        };
+        for (reason, retry) in TURNS.into_iter().zip(&mut self.retry) {
             if let Some(at) = *retry
                 && at > sampled
             {
@@ -105,22 +125,24 @@ impl WorkflowTurns {
                 continue;
             }
             *retry = None;
-            let result = workflow.check_due(owner, workers, reason, || {
-                // A monotonic timer only estimates when to try the indexed
-                // read again. Execution relies on the durable clock throughout.
-                let observed = *clock.get_or_insert_with(|| owner.clock.now());
-                observed
-                    .map(|now| (sampled, now.get()))
-                    .map_err(|error| error.to_string())
-            });
+            let result = match reason {
+                Turn::Wake(wake) => workflow.check_due(owner, workers, wake, &mut wait),
+                Turn::Expiry => workflow.check_expiry(owner, &mut wait),
+            };
             match result {
                 Ok(Wait::Change) => {}
                 Ok(Wait::Until(at)) => self.next = self.next.min(at),
                 Ok(Wait::Retry) | Err(_) => {
+                    let mut delay = RETRY_DELAY;
                     if let Err(error) = result {
                         warn!(code = "workflow_turn", ?reason, "{}", bounded(&error));
+                        // Storage pressure can persist across unrelated commits.
+                        // Leave the active work and stop retries independent.
+                        if matches!(reason, Turn::Expiry) {
+                            delay = SAFETY_INTERVAL;
+                        }
                     }
-                    let at = Instant::now() + RETRY_DELAY;
+                    let at = Instant::now() + delay;
                     *retry = Some(at);
                     self.next = self.next.min(at);
                 }
@@ -132,12 +154,37 @@ impl WorkflowTurns {
 }
 
 impl WorkflowServices {
+    fn check_expiry(
+        &self,
+        owner: &Owner,
+        wait: impl FnOnce(Option<TimestampMillis>) -> Result<Option<Wait>, String>,
+    ) -> Result<Wait, String> {
+        let due = owner
+            .store
+            .next_workflow_expiry()
+            .map_err(|error| error.to_string())?;
+        if let Some(wait) = wait(due)? {
+            return Ok(wait);
+        }
+        // Parking a protected head and collecting detail both wake the
+        // next turn. A guarded partial read can leave the same head due.
+        if self
+            .tasks
+            .process_expiry()
+            .map_err(|error| error.to_string())?
+        {
+            Ok(Wait::Change)
+        } else {
+            Ok(Wait::Retry)
+        }
+    }
+
     fn check_due(
         &self,
         owner: &Owner,
         workers: &EffectWorkerHost,
         reason: WorkflowWakeReason,
-        clock: impl FnOnce() -> Result<(Instant, u64), String>,
+        wait: impl FnOnce(Option<TimestampMillis>) -> Result<Option<Wait>, String>,
     ) -> Result<Wait, String> {
         // A lost commit reply can consume the last eligible key and occupy
         // the last slot. Its exact delivery still belongs to this runtime.
@@ -150,17 +197,12 @@ impl WorkflowServices {
         let released =
             reason == WorkflowWakeReason::Schedule && self.tasks.has_released_resources();
         if !pending && !released {
-            let Some(due) = owner
+            let due = owner
                 .store
                 .next_workflow_wake(reason)
-                .map_err(|error| error.to_string())?
-            else {
-                return Ok(Wait::Change);
-            };
-            let (sampled, now) = clock()?;
-            if due.get() > now {
-                let delay = Duration::from_millis(due.get().saturating_sub(now));
-                return Ok(Wait::Until(sampled + delay.min(SAFETY_INTERVAL)));
+                .map_err(|error| error.to_string())?;
+            if let Some(wait) = wait(due)? {
+                return Ok(wait);
             }
         }
         match reason {

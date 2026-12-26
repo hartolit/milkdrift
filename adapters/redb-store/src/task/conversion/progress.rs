@@ -6,7 +6,10 @@
 use super::{check_initial_account, stored_task_digest};
 use crate::{
     error, json,
-    schema::{TASK_HEADERS, TASK_ROWS, TASK_WORKFLOWS},
+    schema::{
+        TASK_CLOSED_LINEAGES, TASK_EXPIRED, TASK_EXPIRY_QUEUE, TASK_HEADERS, TASK_ROWS,
+        TASK_WORKFLOWS,
+    },
     task::{Accounting, headers, read_inputs, rows::prefix, validate_snapshot},
 };
 use milkdrift_blueprint::{TaskInputValue, WorkflowId};
@@ -66,7 +69,7 @@ struct Checkpoint<A> {
     snapshot: String,
     before_index: Option<String>,
     proofs: String,
-    lineages: Option<String>,
+    indexes: Option<[String; 3]>,
     rows: Option<String>,
     totals: A,
     original_output: u64,
@@ -165,13 +168,10 @@ impl Progress {
                     .map_err(error::redb)?,
                 key,
             )?,
-            lineages: if self.phase == Phase::Index {
-                Some(range_digest(
-                    &write
-                        .open_table(crate::schema::TASK_CLOSED_LINEAGES)
-                        .map_err(error::redb)?,
-                    key,
-                )?)
+            indexes: if self.phase == Phase::Index {
+                Some(index_digests(|table| {
+                    range_digest(&write.open_table(table).map_err(error::redb)?, key)
+                })?)
             } else {
                 None
             },
@@ -235,7 +235,7 @@ impl Checkpoint<Accounting> {
         if snapshot.workflow.as_str() != key
             || (phase == Phase::Projection) != self.rows.is_some()
             || (phase == Phase::Index) != self.before_index.is_some()
-            || (phase == Phase::Index) != self.lineages.is_some()
+            || (phase == Phase::Index) != self.indexes.is_some()
         {
             return Err(invalid());
         }
@@ -288,11 +288,12 @@ impl Checkpoint<Accounting> {
 
             crate::task::references::check(read, &snapshot)?;
             crate::task::retention::check(read, &snapshot)?;
+            crate::task::expiry_queue::check(read, &snapshot)?;
             crate::task::references::lineages::check(read, &snapshot)?;
-            let lineages = read
-                .open_table(crate::schema::TASK_CLOSED_LINEAGES)
-                .map_err(error::redb)?;
-            if self.lineages.as_ref() != Some(&range_digest(&lineages, key)?) {
+            let indexes = index_digests(|table| {
+                range_digest(&read.open_table(table).map_err(error::redb)?, key)
+            })?;
+            if self.indexes.as_ref() != Some(&indexes) {
                 return Err(invalid());
             }
             crate::task::inputs::pins::check(read, &snapshot.workflow)?;
@@ -334,6 +335,19 @@ impl Checkpoint<Accounting> {
         }
         Ok(())
     }
+}
+
+// A later workflow can change neighboring global links. The individual
+// workflow's counts, compact evidence and queue must stay byte-for-byte
+// identical, even if a different row set has the same total charge.
+fn index_digests(
+    mut digest: impl FnMut(Table) -> Result<String, PersistenceError>,
+) -> Result<[String; 3], PersistenceError> {
+    Ok([
+        digest(TASK_CLOSED_LINEAGES)?,
+        digest(TASK_EXPIRED)?,
+        digest(TASK_EXPIRY_QUEUE)?,
+    ])
 }
 
 fn range_digest(

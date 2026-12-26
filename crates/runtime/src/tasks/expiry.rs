@@ -3,6 +3,7 @@
 //! compact inventory. Scheduling continues to use the guarded totals.
 #![deny(clippy::arithmetic_side_effects)]
 
+mod cancellation;
 mod inventory;
 
 use super::{
@@ -58,7 +59,50 @@ struct Start {
     charged_ms: u64,
 }
 
+fn project(
+    candidate: WorkflowExpiryCandidate,
+) -> Result<Option<WorkflowExpiryProjection>, PersistenceError> {
+    WorkflowRecord::project_expiry(candidate).map_err(|error| match error {
+        RuntimeError::Persistence(source) => source,
+        other => PersistenceError::Corruption(other.to_string()),
+    })
+}
+
 impl TaskRuntime {
+    /// Visit at most one due settlement. Return true after removing detail
+    /// or parking protected work. A partially read scheduler page keeps
+    /// its generation until the scheduler can finish that selection.
+    ///
+    /// # Errors
+    /// Refuses inconsistent evidence, clock rollback and storage failures.
+    pub fn process_expiry(&self) -> Result<bool, RuntimeError> {
+        let _guard = self.gate.lock().map_err(|_| {
+            RuntimeError::InvalidTransition("task collection lock unavailable".into())
+        })?;
+        if self.is_closed() {
+            return Ok(false);
+        }
+        let cursor = self
+            .cursor
+            .lock()
+            .map_err(|_| RuntimeError::Scheduling("task cursor unavailable".into()))?;
+        let preserve = [
+            &cursor.partial,
+            &cursor.deadline_partial,
+            &cursor.recovery_partial,
+        ]
+        .into_iter()
+        .flatten()
+        .map(|part| (&part.wake.workflow, part.wake.generation))
+        .collect::<Vec<_>>();
+        let advanced = self.store.collect_due_workflow_task(&preserve, project)?;
+        drop(cursor);
+        if advanced {
+            self.notify_wake();
+        }
+        Ok(advanced)
+    }
+
     /// Ask storage to replace one task's detail while holding the same guard
     /// as a start or edit. A pinned or recent task stays visible and returns
     /// `false`. A successful replacement invalidates earlier selections.
@@ -77,14 +121,9 @@ impl TaskRuntime {
         if self.is_closed() {
             return Ok(false);
         }
-        let collected =
-            self.store
-                .collect_workflow_task(workflow, generation, task, |candidate| {
-                    WorkflowRecord::project_expiry(candidate).map_err(|error| match error {
-                        RuntimeError::Persistence(source) => source,
-                        other => PersistenceError::Corruption(other.to_string()),
-                    })
-                })?;
+        let collected = self
+            .store
+            .collect_workflow_task(workflow, generation, task, project)?;
         if collected {
             self.notify_wake();
         }
