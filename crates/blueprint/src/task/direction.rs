@@ -42,6 +42,28 @@ pub struct ProtectedCheck {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WorkflowDecision {
+    /// Authorize bounded, unattended review within the current workflow grant.
+    Assess {
+        /// Protected requirement, or objective for a workflow without checks.
+        check: String,
+        /// Reviewed model.generate capability.
+        reviewer: String,
+        /// Explicit sources of evidence. A selected pending review must settle first.
+        sources: Vec<TaskId>,
+        /// Cumulative assessment ceiling, including repairs.
+        round_limit: u16,
+        /// Consecutive rounds without evidence progress before asking the owner.
+        stall_limit: u8,
+        /// Why the owner authorized these reviews.
+        reason: String,
+    },
+    /// End permission for future automated reviews of a check.
+    DisableAssessment {
+        /// Check whose assessment should end.
+        check: String,
+        /// Owner explanation for withdrawing permission.
+        reason: String,
+    },
     /// Adopt manual steering without inferring consent from the original task.
     Enroll {
         /// Outcome the owner now wants to pursue.
@@ -98,6 +120,8 @@ impl WorkflowDecision {
     pub fn reason(&self) -> &str {
         match self {
             Self::Enroll { reason, .. }
+            | Self::Assess { reason, .. }
+            | Self::DisableAssessment { reason, .. }
             | Self::Redirect { reason, .. }
             | Self::Amend { reason, .. }
             | Self::Attest { reason, .. }
@@ -161,7 +185,27 @@ impl WorkflowDecision {
                 ));
             }
         }
-        if let Self::Attest { check, .. } = self
+        if let Self::Assess {
+            reviewer,
+            sources,
+            round_limit,
+            stall_limit,
+            ..
+        } = self
+            && (!text(reviewer, 256)
+                || sources.len() > 8
+                || sources.iter().collect::<BTreeSet<_>>().len() != sources.len()
+                || !(1..=32).contains(round_limit)
+                || !(1..=8).contains(stall_limit)
+                || u16::from(*stall_limit) > *round_limit)
+        {
+            return Err(invalid(
+                "select a reviewer, up to 8 distinct sources, 1–32 total rounds and 1–8 consecutive rounds within that total",
+            ));
+        }
+        if let Self::Attest { check, .. }
+        | Self::Assess { check, .. }
+        | Self::DisableAssessment { check, .. } = self
             && !text(check, 128)
         {
             return Err(invalid("identify the reviewed check"));

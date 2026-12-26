@@ -45,6 +45,28 @@ pub struct ProtectedCheckDto {
 #[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WorkflowDecisionDto {
+    /// Authorize bounded, unattended review within the current workflow grant.
+    Assess {
+        /// Protected requirement, or objective for a workflow without checks.
+        check: String,
+        /// Reviewed model.generate capability.
+        reviewer: String,
+        /// Explicit sources of evidence. A selected pending review must settle first.
+        sources: Vec<String>,
+        /// Cumulative assessment ceiling, including repairs.
+        round_limit: u16,
+        /// Consecutive rounds without evidence progress before asking the owner.
+        stall_limit: u8,
+        /// Why the owner authorized these reviews.
+        reason: String,
+    },
+    /// End permission for future automated reviews of a check.
+    DisableAssessment {
+        /// Check whose assessment should end.
+        check: String,
+        /// Owner explanation for withdrawing permission.
+        reason: String,
+    },
     /// Adopt manual steering without inferring consent from the original task.
     Enroll {
         /// Outcome the owner now wants to pursue.
@@ -270,11 +292,71 @@ pub struct RecentAcceptanceDto {
     pub generation: u64,
 }
 
+/// One assessment decision with links to the response and admitted work.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct AssessmentDecisionDto {
+    /// Review task supplying this recommendation.
+    pub source: String,
+    /// Outcome of revalidation.
+    pub disposition: String,
+    /// Why the daemon accepted or declined the response.
+    pub reason: String,
+    /// Generation recording this decision.
+    #[cfg_attr(feature = "web-codegen", ts(type = "number"))]
+    pub generation: u64,
+    /// Stable task identities assigned to admitted actions.
+    pub tasks: Vec<String>,
+}
+
+/// One independently bounded ongoing review.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct AssessmentDto {
+    /// Requirement being assessed.
+    pub check: String,
+    /// Model capability selected by the owner.
+    pub reviewer: String,
+    /// Owner-selected evidence.
+    pub sources: Vec<String>,
+    /// Rounds already admitted, including repairs.
+    pub rounds: u16,
+    /// Cumulative ceiling.
+    pub round_limit: u16,
+    /// Consecutive rounds without validated progress.
+    pub streak: u8,
+    /// Streak threshold.
+    pub stall_limit: u8,
+    /// Current action or wait state.
+    pub status: String,
+    /// Explanation of the current state.
+    pub reason: String,
+    /// Evidence still needed.
+    pub gap: String,
+    /// Outstanding assessment task.
+    pub source: Option<String>,
+    /// Current direction generation.
+    #[cfg_attr(feature = "web-codegen", ts(type = "number"))]
+    pub version: u64,
+    /// Most recent decisions first.
+    pub decisions: Vec<AssessmentDecisionDto>,
+}
+
 /// Return to the workflow with the current actor's authority.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowReviewDto {
+    /// Owner can grant ongoing assessments within the current execution authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "web-codegen", ts(optional))]
+    pub can_assess: Option<bool>,
+    /// Present after the first explicit grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "web-codegen", ts(optional))]
+    pub assessments: Option<Vec<AssessmentDto>>,
     /// Can review a direction change.
     pub can_steer: bool,
     /// Can replace protected criteria.

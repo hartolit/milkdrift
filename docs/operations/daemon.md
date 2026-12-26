@@ -137,6 +137,36 @@ change reopens the checks and keeps earlier approvals in the history.
 The [disposable comparison](../../tools/evidence/README.md) exercises the
 steps on two local fixtures.
 
+## Leave a review running
+
+For a workflow that may need another investigation while you are away, use
+`workflow_assessor` for the owner. It adds review delegation to
+`workflow_owner`. Existing grants keep their original limits. Start with an
+ordinary task and choose a direction. Include a configured external
+`model.generate` operation in its permissions. Review all effect flags first.
+An executor with unknown effects needs the write allowance even if the task
+requests no file tools. File access still requires its own grants and claims.
+
+In **Workflow**, choose **Allow ongoing assessment**. Select a requirement
+or the workflow objective when there are no protected checks. Select a reviewer,
+the tasks it may read, a total round limit and a limit on consecutive rounds
+without progress. The [same decision](../reference/control-api.md#ongoing-assessment)
+works with `workflow preview-direction`. Inspect the preview before accepting.
+Selected sources must settle before the reviewer can use them. You can now
+disconnect. The daemon checks the evidence and admits permitted work.
+
+When you return, read the current direction, evidence gap and latest decision.
+Open the cited challenge and any admitted tasks. A conflict means the old
+recommendation could not change work. Check the newer review. When a reviewer
+asks for help, supply the missing evidence or change direction. Continuing
+can request a fresh review under the original limits. It cannot restore spent
+rounds. For a failed task, inspect any linked correction and adopt it explicitly
+for the future consumers that should use it.
+
+Withdraw assessment for that check to end automatic reviews. This leaves
+already admitted work in place. Use pause or stop for broader control.
+Check other obligations before approving evidence or finishing.
+
 ## Grant changes and daemon roles
 
 The Controller preset now includes daemon renaming. Its expanded operation set changes the grant
@@ -251,7 +281,7 @@ choice. A receipt position includes the actor and command key. A truncated posit
 can lose the final distinguishing bytes. Use the same binary for the whole scan.
 
 For a stopped physical 19 or 20 task store with internal format 22, or physical
-25 through 42 with the matching internal format, use a private scratch directory outside the
+25 through 43 with the matching internal format, use a private scratch directory outside the
 data root with space for the complete store, the new task rows and an additional database
 copy for verification. Run
 `milkdrift-daemon storage-admin --root DATA --scratch PRIVATE check-legacy-tasks`.
@@ -274,16 +304,16 @@ this happens. The redacted report includes the source database digest.
 A successful check leaves the existing owner in place. It cannot authorize execution,
 prove host quiescence or turn the copy into a replacement store.
 
-For physical 19, 20 and 25 the check identifies planners that already exist
+For every supported older source the check identifies planners that already exist
 at cutover. Their saved replies require individual review. The same applies if a
 queued or frozen planner responds later. A reviewer can select changes and close
 that proposal in one authorized edit. Reviewing one proposal leaves the others held.
 The disposable check itself submits no decisions.
 
-Those generations retain only the supplied values still visible in the workflow.
-They receive a cutover marker. Physical 26 through 42 preserve accepted replacements
-and individual review flags. The check keeps both, including the distinction between
-held planners and new ones. Existing frozen starts keep their own captured values.
+Sources through physical 25 retain only the supplied values still visible in the workflow.
+They receive a cutover marker. Physical 26 through 43 preserve accepted replacements
+and earlier holds. The check also holds any open planner from those stores.
+Existing frozen starts keep their own captured values.
 Allow space for open attempts, queued work, control decisions and outstanding releases. The check
 compares any existing work index with the copied rows, counts the new records
 against destination limits and verifies them after reopening. Failure leaves
@@ -291,10 +321,10 @@ the previous owner and its data in place. Through physical 28 the first restart
 after activation can take longer as it retries releases for settled starts.
 From physical 29 onward, acknowledgments carry over. Unresolved work stays on hold.
 The copy retains each observed model decision and checks its saved acceptance.
-Physical 30 through 42 retain earlier changes to these decisions. The new copy
+Physical 30 through 43 retain earlier changes to these decisions. The new copy
 indexes the tasks that use each producer or supplied name and the artifacts
 referenced by stored inputs and task evidence. It reserves space for future
-links before activation. Physical 31 through 42 carry over their existing links and reserves.
+links before activation. Physical 31 through 43 carry over their existing links and reserves.
 Conversion verifies each invocation against its frozen dispatch. Completed
 entries leave the list of open work, but the proof still identifies the producer
 of a stored artifact. The copy also checks the previous work index before
@@ -302,16 +332,16 @@ rebuilding each correction account, including failures from work that has
 already ended. Conversion does not schedule any deletion.
 For physical 33 and earlier, review the policy before conversion. Its current
 cumulative limits become the initial approved account, even if an earlier
-policy allowed more. Physical 34 through 42 preserve the existing account and any
+policy allowed more. Physical 34 through 43 preserve the existing account and any
 renewals. Allow space for wake records, retries and pending decisions in
 the destination. A proposal can require its own dismissal receipt in
 addition to a task stop. When the check refuses for lack of space, keep
 the source stopped and repeat with sufficient destination capacity.
-Conversion preserves original retry times from physical 35 through 42.
+Conversion preserves original retry times from physical 35 through 43.
 The check needs an additional receipt slot and 8,192 receipt bytes for
-storage management through physical 38. Physical 39 through 42 already have that
+storage management through physical 38. Physical 39 through 43 already have that
 reservation. Their approved limits and original receipts carry forward.
-The check verifies previously closed roots in physical 38 through 42.
+The check verifies previously closed roots in physical 38 through 43.
 The check reconstructs closed corrective chains and reserves space for
 a failure count when each live chain closes. This can require additional
 history space even when a workflow is paused. The conversion preserves

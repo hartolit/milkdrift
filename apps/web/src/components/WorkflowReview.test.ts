@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/sv
 import CanvasWorkspaceTestHarness from './CanvasWorkspaceTestHarness.svelte';
 import { acceptedTask, delayedRead, session, workflow } from '../lib/canvas.test-fixtures';
 import { addCanvasTask, createCanvas, hasDraft } from '../lib/canvas';
-import type { ChangeWorkflowRequest, DirectionDto, DirectionPreviewDto, ProtectedCheckDto, WorkflowReviewDto } from '../lib/protocol.generated';
+import type { AssessmentDto, ChangeWorkflowRequest, DirectionDto, DirectionPreviewDto, ProtectedCheckDto, WorkflowReviewDto } from '../lib/protocol.generated';
 import { DaemonClient, DaemonError } from '../lib/transport';
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
@@ -16,6 +16,15 @@ const direction: DirectionDto = {
 const review: WorkflowReviewDto = {
   can_steer: true, can_attest: true, can_amend: true, is_owner: true, direction,
   recent: [], held: [], protected: [], carried: [], outstanding: [], next_decision: 'Review the next step',
+};
+const assessment: AssessmentDto = {
+  check: 'objective', reviewer: 'model-a', version: 3, sources: ['r'], source: null,
+  rounds: 3, round_limit: 6, streak: 2, stall_limit: 2, status: 'waiting',
+  reason: 'Two rounds without new evidence', gap: 'No browser trace for the comparison',
+  decisions: [
+    { source: 'r', generation: 5, disposition: 'investigate', reason: 'Separate client delay from setup time', tasks: ['k'] },
+    { source: 'old', generation: 4, disposition: 'superseded', reason: 'Direction changed before the reply', tasks: [] },
+  ],
 };
 const preview: DirectionPreviewDto = {
   proof: 'exact-proof', generation: 5, evidence: [], checks: [],
@@ -58,6 +67,187 @@ async function reasonAndPreview(reason = 'Review the evidence') {
   await click('Preview decision');
   await waitFor(() => expect(button(/^Confirm /).hasAttribute('disabled')).toBe(false));
 }
+async function setReviewer(requirement: string, rounds: string, stall: string) {
+  await choose(/Assess which requirement/, requirement);
+  await choose(/Reviewer/, 'model-a');
+  await enter('Maximum rounds', rounds);
+  await enter('Consecutive rounds without progress', stall);
+}
+
+it('offers assessment only to an enrolled owner with ongoing authority and a model in the direction', async () => {
+  const { snapshot, rerender, submissions } = setup();
+  await click('Workflow');
+  const action = () => screen.queryByRole('button', { name: 'Allow ongoing assessment' });
+  expect(action()).toBeNull();
+  const authorized = { ...snapshot.review, can_assess: true };
+  await rerender({ workflow: { ...snapshot, review: { ...authorized, is_owner: false } } });
+  expect(action()).toBeNull();
+  await rerender({ workflow: { ...snapshot, review: { ...authorized, direction: null } } });
+  expect(action()).toBeNull();
+  await rerender({ workflow: { ...snapshot, review: { ...authorized, direction: {
+    ...direction, operations: [{ ...operation, operation: 'process.run' }],
+  } } } });
+  expect(action()).toBeNull();
+  expect(screen.getByText(/needs a reviewer model/)).toBeTruthy();
+  await rerender({ workflow: { ...snapshot, review: authorized } });
+  expect(action()).toBeTruthy();
+  expect(submissions()).toEqual([]);
+});
+
+it('reviews the exact check, model, queued and completed evidence and finite limits before a recoverable grant', async () => {
+  const { canvas, request, submissions } = setup({ can_assess: true, held: ['v'], direction: {
+    ...direction, checks: [check], operations: [operation, { ...operation, capability: 'tool', operation: 'process.run' }],
+  } }, true);
+  await click('List');
+  await click('Workflow');
+  await click('Allow ongoing assessment');
+  expect((screen.getByLabelText(/Assess which requirement/) as HTMLSelectElement).value).toBe('');
+  expect((screen.getByLabelText(/Reviewer/) as HTMLSelectElement).value).toBe('');
+  expect((screen.getByLabelText('Maximum rounds') as HTMLInputElement).value).toBe('');
+  expect((screen.getByLabelText('Consecutive rounds without progress') as HTMLInputElement).value).toBe('');
+  expect(screen.queryByRole('option', { name: /tool|Workflow objective/ })).toBeNull();
+  expect(screen.queryByRole('checkbox', { name: /Trace verifier/ })).toBeNull();
+  await setReviewer(check.name, '4', '5');
+  await fireEvent.click(screen.getByRole('checkbox', { name: /Challenge · completed/ }));
+  await fireEvent.click(screen.getByRole('checkbox', { name: /Calibration · queued/ }));
+  await enter('Reason for this decision', 'Follow the challenge');
+  await click('Preview decision');
+  expect(request.mock.calls.some(([path]) => path === previewPath)).toBe(false);
+  await enter('Consecutive rounds without progress', '2');
+  await click('Close details');
+  await click('Workflow');
+  request.mockResolvedValueOnce({ ...preview, checks: [check] });
+  await click('Preview decision');
+  await waitFor(() => expect(button('Confirm assessment').hasAttribute('disabled')).toBe(false));
+  const decision = { kind: 'assess', check: check.name, reviewer: 'model-a', sources: ['r', 'k'],
+    round_limit: 4, stall_limit: 2, reason: 'Follow the challenge' };
+  expect(request).toHaveBeenCalledWith(previewPath, { expected_generation: 5, decision }, expect.any(AbortSignal));
+  expect(screen.getByText('Reviewer · model-a · generation 3')).toBeTruthy();
+  expect(screen.getByText(/Maximum rounds · 4/)).toBeTruthy();
+  expect(submissions()).toEqual([]);
+  request.mockRejectedValueOnce(new Error('Assessment reply lost'));
+  await click('Confirm assessment');
+  await screen.findByText('Assessment reply lost');
+  expect(submissions()).toEqual([{ request_id: expect.any(String), expected_generation: 5, changes: [{ kind: 'guide', decision, preview: preview.proof }] }]);
+  expect(button('Discard decision').hasAttribute('disabled')).toBe(true);
+  await click('Replay exact submission');
+  expect(submissions()[1]).toEqual(submissions()[0]);
+  expect(canvas.guide).toBeUndefined();
+  expect(canvas.tasks).toHaveLength(1);
+  expect(canvas.target).toMatchObject({ generation: 5 });
+});
+
+it('keeps eight selected sources across task pages and lets the owner replace an off-page choice', async () => {
+  const { canvas, snapshot, rerender } = setup({ can_assess: true });
+  const tasks = snapshot.tasks.map((task) => ({ ...task }));
+  const otherPage = Array.from({ length: 8 }, (_, index) => ({ ...tasks[0], id: 'id' + index, title: 'Source ' + index }));
+  await rerender({ workflow: { ...snapshot, tasks: otherPage, task_count: 11 } });
+  await click('Workflow');
+  await click('Allow ongoing assessment');
+  for (const box of screen.getAllByRole('checkbox', { name: /Source / })) await fireEvent.click(box);
+  await rerender({ workflow: { ...snapshot, task_count: 11 } });
+  const source = screen.getByRole('checkbox', { name: /Challenge · completed/ });
+  expect(source.hasAttribute('disabled')).toBe(true);
+  await fireEvent.click(screen.getByRole('checkbox', { name: /Outside this page · id2/ }));
+  expect(source.hasAttribute('disabled')).toBe(false);
+  await fireEvent.click(source);
+  expect(canvas.guide?.decision).toMatchObject({ sources: ['id0', 'id1', 'id3', 'id4', 'id5', 'id6', 'id7', 'r'] });
+});
+
+it('keeps the named challenge available across a redirect and paging and only offers open checks', async () => {
+  const closed = { ...check, name: 'Owner accepted' };
+  const { snapshot, rerender, canvas } = setup({ can_assess: true, held: ['r', 'v'], direction: {
+    ...direction, dissent: 'r', checks: [closed, check], approvals: {
+      [closed.name]: { actor: 'owner', reason: 'Reviewed', generation: 4, evidence: 'pair' },
+    },
+  } });
+  await click('Workflow');
+  await click('Allow ongoing assessment');
+  expect(screen.queryByRole('option', { name: closed.name })).toBeNull();
+  expect(screen.getByRole('option', { name: check.name })).toBeTruthy();
+  expect(screen.queryByRole('checkbox', { name: /Trace verifier/ })).toBeNull();
+  await fireEvent.click(screen.getByRole('checkbox', { name: /Challenge · completed/ }));
+  await rerender({ workflow: { ...snapshot, tasks: snapshot.tasks.slice(1) } });
+  const outside = screen.getByRole('checkbox', { name: 'Challenge outside this page · r' }) as HTMLInputElement;
+  expect(outside.checked).toBe(true);
+  await fireEvent.click(outside);
+  expect(canvas.guide?.decision).toMatchObject({ sources: [] });
+  await fireEvent.click(outside);
+  expect(canvas.guide?.decision).toMatchObject({ sources: ['r'] });
+});
+
+it('reconstructs the stalled review and decisions from a fresh read without launching another round', async () => {
+  const { snapshot, request, rerender } = setup({ can_assess: false, assessments: [assessment],
+    next_decision: 'Choose a different trace', direction: { ...direction, dissent: 'r' } });
+  const returned = { ...snapshot, tasks: snapshot.tasks.filter((task) => task.id !== 'r'),
+    execution_grant: { grant_id: 'owner-grant', grant_revision: '2', grant_digest: 'digest', revocation_generation: '1' } };
+  await rerender({ workflow: returned });
+  await click(/Review direction · Choose a different trace/);
+  expect(screen.getByText(/Owner’s execution grant · owner-grant · revision 2/)).toBeTruthy();
+  expect(screen.getByText('objective · waiting')).toBeTruthy();
+  expect(screen.getByText(assessment.reason)).toBeTruthy();
+  expect(screen.getByText('Evidence gap · ' + assessment.gap)).toBeTruthy();
+  expect(screen.getByText(/3 of 6 rounds used · 2 of 2 consecutive rounds without progress/)).toBeTruthy();
+  expect(screen.getByText(assessment.decisions[0].reason)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /Disable assessment/ })).toBeNull();
+  await fireEvent.click(screen.getByText('Earlier assessment decisions'));
+  expect(screen.getByText(assessment.decisions[1].reason)).toBeTruthy();
+  await click('View challenge · r');
+  expect(await screen.findByText('Measure the browser too')).toBeTruthy();
+  await waitFor(() => expect(button('View admitted task · Calibration · k').hasAttribute('disabled')).toBe(false));
+  await click('View admitted task · Calibration · k');
+  expect(await screen.findByText('Evidence · Calibration')).toBeTruthy();
+  await fireEvent.click(screen.getByText('Selected evidence sources (1)'));
+  await waitFor(() => expect(button('View evidence · r').hasAttribute('disabled')).toBe(false));
+  await click('View evidence · r');
+  expect(await screen.findByText('Measure the browser too')).toBeTruthy();
+  for (const status of ['pending', 'reviewing', 'watching']) {
+    const updated = { ...assessment, status, source: status === 'reviewing' ? 'v' : null, reason: 'Updated by daemon' };
+    await rerender({ workflow: { ...returned, review: { ...snapshot.review, assessments: [updated] } } });
+    expect(screen.getByText('objective · ' + status)).toBeTruthy();
+    if (status === 'reviewing') expect(button('View outstanding review · Trace verifier · v')).toBeTruthy();
+  }
+  expect(request.mock.calls.every(([, body]) => body === undefined)).toBe(true);
+});
+
+it('invalidates an assessment preview after revocation and preserves a lost withdrawal for receipt lookup', async () => {
+  const { snapshot, request, rerender, canvas, submissions } = setup({ can_assess: true, assessments: [assessment] });
+  const revoked = { ...snapshot, review: { ...snapshot.review, can_assess: false } };
+  await click('Workflow');
+  await click('Disable assessment for objective');
+  await reasonAndPreview('Pause future reviews');
+  await rerender({ workflow: revoked });
+  expect(screen.queryByText('Confirm disable')).toBeNull();
+  expect(canvas.guide?.decision.reason).toBe('Pause future reviews');
+  await rerender({ workflow: snapshot });
+  expect(screen.queryByText('Confirm disable')).toBeNull();
+  await click('Preview decision');
+  await waitFor(() => expect(button('Confirm disable').hasAttribute('disabled')).toBe(false));
+  request.mockRejectedValueOnce(new Error('Withdrawal reply lost'));
+  await click('Confirm disable');
+  await screen.findByText('Withdrawal reply lost');
+  expect(submissions()[0].changes).toEqual([{ kind: 'guide', preview: preview.proof,
+    decision: { kind: 'disable_assessment', check: 'objective', reason: 'Pause future reviews' } }]);
+  await rerender({ workflow: revoked });
+  expect(screen.queryByText('Replay exact submission')).toBeNull();
+  await click('Find submission receipt');
+  await waitFor(() => expect(canvas.pending).toBeNull());
+  expect(request.mock.calls.find(([path]) => path.includes('/verify?'))?.[1]).toEqual(submissions()[0]);
+  expect(submissions()).toHaveLength(1);
+  expect(hasDraft(canvas)).toBe(false);
+});
+
+it('reviews a new grant for an objective without assuming previous sources or resetting rounds', async () => {
+  const { submissions } = setup({ can_assess: true, assessments: [{ ...assessment, status: 'disabled' }] });
+  await click('Workflow');
+  expect(screen.queryByText(/Disable assessment for/)).toBeNull();
+  await click('Allow ongoing assessment');
+  await setReviewer('objective', '6', '2');
+  await reasonAndPreview('New evidence available');
+  expect(screen.getByText(/Rounds already used still count \(3\)/)).toBeTruthy();
+  await click('Confirm assessment');
+  expect(submissions()[0].changes[0]).toMatchObject({ decision: { kind: 'assess', check: 'objective', sources: [], round_limit: 6, stall_limit: 2 } });
+});
 
 it('enrolls from the list with explicit generations, selected work and no effects by default, leaving a drawing separate', async () => {
   const { request, submissions, canvas } = setup({ direction: null, can_amend: false }, true);

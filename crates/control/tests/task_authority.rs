@@ -26,6 +26,8 @@ use std::{
     sync::Arc,
 };
 
+#[path = "task_authority/assessment.rs"]
+mod assessment;
 #[path = "task_authority/closed_lineages.rs"]
 mod closed_lineages;
 #[path = "task_authority/renewal.rs"]

@@ -3,8 +3,8 @@
 //! also catches extra links that no fact claimed.
 
 use super::{
-    CONTROL_FIELDS, Change, Decision, Projection, add, admissions, charge, digest, head, invalid,
-    rows,
+    CONTROL_FIELDS, Change, Decision, Projection, add, admissions, assessment, charge, digest,
+    head, invalid, rows,
 };
 use crate::{
     error,
@@ -76,6 +76,7 @@ fn inspect(
     let decisions = read.open_table(TASK_DECISIONS).map_err(error::redb)?;
     let index = read.open_table(TASK_ADMISSIONS).map_err(error::redb)?;
     let tasks = read.open_table(TASK_ROWS).map_err(error::redb)?;
+    assessment::check_pins(&tasks, snapshot)?;
     let saved = head(&decisions, workflow, snapshot.generation)?;
     let mut projection = Projection::default();
     let mut closed = BTreeSet::new();
@@ -124,8 +125,17 @@ fn inspect(
                     decision.receipt.as_deref(),
                 )?;
                 for (field, value) in fields {
+                    if assessment::restore(&mut projection.controls, field, value)? {
+                        continue;
+                    }
                     if !(CONTROL_FIELDS.contains(&field.as_str())
-                        || matches!(field.as_str(), "execution_authority" | "allowance"))
+                        || matches!(
+                            field.as_str(),
+                            "execution_authority"
+                                | "allowance"
+                                | "assessment"
+                                | "assessment_policy"
+                        ))
                         || projection.controls.get(field) == Some(value)
                     {
                         return Err(invalid());

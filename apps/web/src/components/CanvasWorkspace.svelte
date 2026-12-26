@@ -16,7 +16,7 @@
   import TaskPermissions from './TaskPermissions.svelte';
   import '../canvas.css';
 
-  let { canvas, workflow, session, client, preferredCapability, onaccepted, onreviewed, onrefresh, onpage, onerror, oncapabilitychoice, onmodels, ondiscard }: {
+  let { canvas = $bindable(), workflow, session, client, preferredCapability, onaccepted, onreviewed, onrefresh, onpage, onerror, oncapabilitychoice, onmodels, ondiscard }: {
     canvas: CanvasState; workflow: WorkflowReadDto | null; session: TaskSessionDto; client: DaemonClient;
     preferredCapability?: TaskCapability; onaccepted: (receipt: WorkflowReceipt) => Promise<void>;
     onreviewed: (workflow: WorkflowReadDto) => void; onrefresh: () => Promise<void>;

@@ -364,16 +364,23 @@ fn composition(snapshot: &Value, project: &Path) -> io::Result<Value> {
         None,
         true,
     )?;
-    set(&mut reviewer, "dependencies", json!(["correction"]))?;
+    set(
+        &mut reviewer,
+        "dependencies",
+        json!([original_id, "correction"]),
+    )?;
     set(
         &mut reviewer,
         "dependency_predicates",
-        json!({"correction":"success"}),
+        json!({(original_id.as_str().ok_or_else(||invalid("missing render identity"))?):"settled","correction":"success"}),
     )?;
     set(
         &mut reviewer,
         "inputs",
-        json!({"corrected_render":{"kind":"task_output","task":"correction","output":"final_text","optional":false}}),
+        json!({
+            "failed_render":{"kind":"settled_outcome","task":original_id},
+            "corrected_render":{"kind":"task_output","task":"correction","output":"final_text","optional":false}
+        }),
     )?;
     batch(
         snapshot,
@@ -388,9 +395,16 @@ fn composition(snapshot: &Value, project: &Path) -> io::Result<Value> {
 fn review(snapshot: &Value) -> io::Result<Value> {
     let original = task(snapshot, "Research render validation")?;
     let correction = task(snapshot, "Corrected render research")?;
-    let consumer = task(snapshot, "Final animation report")?;
+    let Some([consumer]) = field(snapshot, "correction_targets")?
+        .as_array()
+        .map(Vec::as_slice)
+    else {
+        return Err(invalid("expected one blocked render consumer"));
+    };
     if correction.get("state").and_then(Value::as_str) != Some("completed")
-        || consumer.get("started").and_then(Value::as_bool) != Some(false)
+        || field(consumer, "producer")? != field(original, "id")?
+        || field(consumer, "output")? != "final_text"
+        || task(snapshot, "Final animation report").is_ok()
     {
         return Err(invalid(
             "reviewer did not observe successful correction and blocked future consumer",

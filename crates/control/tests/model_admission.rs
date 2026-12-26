@@ -1,4 +1,6 @@
 //! Immutable model bytes are consumed by production control, including refusal and replay.
+#[path = "model_admission/assessment.rs"]
+mod assessment;
 #[path = "model_admission/capacity.rs"]
 mod capacity;
 #[path = "model_admission/grant.rs"]
@@ -224,6 +226,15 @@ impl Fixture {
         clock: Arc<dyn milkdrift_runtime::BoundaryClock>,
         config: RedbStoreConfig,
     ) -> TestResult<Self> {
+        Self::with_instance(path, clock, config, "model-control")
+    }
+
+    fn with_instance(
+        path: &Path,
+        clock: Arc<dyn milkdrift_runtime::BoundaryClock>,
+        config: RedbStoreConfig,
+        instance: &str,
+    ) -> TestResult<Self> {
         let faults = Arc::new(Fault::default());
         let store = Arc::new(RedbStore::open_with_config(
             config.with_fault_injector(faults.clone()),
@@ -252,7 +263,7 @@ impl Fixture {
                 executor.clone(),
                 authority.clone(),
                 clock.clone(),
-                Arc::new(SequentialIdGenerator::new("model-control", 1)?),
+                Arc::new(SequentialIdGenerator::new(instance, 1)?),
             )
             .with_maximum_active_tasks(64)?,
         );
@@ -600,6 +611,73 @@ fn malicious_text_and_out_of_grant_tool_batches_never_create_partial_work() -> T
                 .rejected_responses,
             1
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn malformed_output_is_the_only_reason_to_try_format_feedback() -> TestResult {
+    for (malformed, change_before_refusal) in [(false, true), (true, true), (true, false)] {
+        let root = tempfile::tempdir()?;
+        let fixture = Fixture::open(root.path())?;
+        let (workflow, source, dispatch, _) = fixture.start(true)?;
+        let proposed = serde_json::to_value(TaskBatch {
+            expected_generation: fixture.generation(&workflow, &source)?,
+            changes: vec![TaskChange::BindInput {
+                name: "brief".into(),
+                value: TaskInputValue::Text {
+                    text: "Restore the original subject".into(),
+                },
+            }],
+        })?;
+        fixture.respond(dispatch, "old plan", (!malformed).then_some(proposed))?;
+        if !change_before_refusal {
+            fixture.process()?;
+            assert!(
+                fixture
+                    .runtime
+                    .next_model_response(&workflow, None)?
+                    .ok_or("missing feedback opportunity")?
+                    .admission
+                    .repair_allowed
+            );
+        }
+        let before = fixture
+            .runtime
+            .workflow(&workflow)?
+            .ok_or("missing workflow")?;
+        fixture.control.edit(
+            &actor()?,
+            "change-brief",
+            &workflow,
+            TaskBatch {
+                expected_generation: before.generation,
+                changes: vec![TaskChange::BindInput {
+                    name: "brief".into(),
+                    value: TaskInputValue::Text {
+                        text: "Review a different subject".into(),
+                    },
+                }],
+            },
+        )?;
+        fixture.process()?;
+        fixture.process()?;
+        let held = fixture
+            .runtime
+            .workflow(&workflow)?
+            .ok_or("missing workflow")?;
+        let proposal = held.admissions.get(&source).ok_or("missing refusal")?;
+        assert_eq!(proposal.status, ModelAdmissionStatus::Rejected);
+        assert!(!proposal.repair_allowed);
+        assert!(proposal.receipt_key.is_none());
+        assert_eq!(held.tasks.len(), 1);
+        assert_eq!(
+            held.inputs.get("brief"),
+            Some(&TaskInputValue::Text {
+                text: "Review a different subject".into()
+            })
+        );
+        assert!(fixture.runtime.tick(1)?.is_empty());
     }
     Ok(())
 }
@@ -1062,6 +1140,12 @@ fn feedback_preserves_colliding_frozen_inputs_and_refuses_full_input_capacity() 
                 .find(|task| task.id != source)
                 .ok_or("feedback absent")?;
             assert_eq!(feedback.definition.inputs.len(), 3);
+            assert!(
+                !feedback
+                    .definition
+                    .instructions
+                    .contains("Return the next structured batch")
+            );
             for (name, original) in inputs {
                 assert_eq!(feedback.definition.inputs.get(&name), Some(&original));
             }

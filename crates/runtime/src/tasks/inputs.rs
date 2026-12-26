@@ -99,6 +99,13 @@ impl Readiness {
         Ok(readiness)
     }
 
+    pub(super) fn required_outputs(&self) -> impl Iterator<Item = (&TaskId, &str)> {
+        self.0.iter().filter_map(|need| match need {
+            Need::Output(id, name, _) => Some((id, name.as_str())),
+            _ => None,
+        })
+    }
+
     pub(super) fn waiting_on(&self) -> impl Iterator<Item = &TaskId> {
         self.0.iter().filter_map(|need| match need {
             Need::Correction(id)

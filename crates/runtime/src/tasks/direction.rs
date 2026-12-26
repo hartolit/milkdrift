@@ -286,11 +286,14 @@ impl WorkflowRecord {
         &mut self,
         changes: &[TaskChange],
         aliases: &BTreeMap<TaskId, TaskId>,
+        review_launch: bool,
     ) -> Result<(), RuntimeError> {
         let Some(s) = &self.steering else {
             return Ok(());
         };
-        let fixed = |id: &TaskId| s.protects(id) || s.carried.contains(id);
+        let fixed = |id: &TaskId| {
+            s.protects(id) || s.carried.contains(id) || self.assessment_for(id).is_some()
+        };
         for change in changes {
             if matches!(
                 change,
@@ -333,8 +336,10 @@ impl WorkflowRecord {
                     ));
                 }
                 TaskChange::BindInput { name, .. } => self.guard_binding(name)?,
-                TaskChange::Add { definition, .. } | TaskChange::Revise { definition, .. } => {
-                    s.check_definition(definition)?
+                TaskChange::Add { definition, .. } | TaskChange::Revise { definition, .. }
+                    if !review_launch =>
+                {
+                    s.check_definition(definition)?;
                 }
                 _ => {}
             }

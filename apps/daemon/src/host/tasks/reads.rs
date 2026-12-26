@@ -399,6 +399,21 @@ impl Owner {
                 session.context.actor().as_str(),
                 &page,
                 permitted,
+                |artifact| match self.artifact_range(session, artifact, 0, 1, "review-explanation")
+                {
+                    Ok(_) => Ok(true),
+                    Err(error)
+                        if matches!(
+                            error.code,
+                            ErrorCode::Unauthorized
+                                | ErrorCode::Unauthenticated
+                                | ErrorCode::NotFound
+                        ) =>
+                    {
+                        Ok(false)
+                    }
+                    Err(error) => Err(error),
+                },
             )?),
             capacity: super::capacity::workflow(&record)?,
             execution_grant,

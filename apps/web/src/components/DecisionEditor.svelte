@@ -2,8 +2,9 @@
   import { capabilityKey } from '../lib/canvas';
   import type { TaskReadDto, TaskSessionDto, WorkflowDecisionDto, WorkflowOperationDto, WorkflowReadDto } from '../lib/protocol.generated';
 
-  let { decision = $bindable(), workflow, session, details }: {
+  let { decision = $bindable(), workflow, session, details, reviewers, requirements }: {
     decision: WorkflowDecisionDto; workflow: WorkflowReadDto; session: TaskSessionDto; details: TaskReadDto[];
+    reviewers: WorkflowOperationDto[]; requirements: string[];
   } = $props();
 
   const operations = $derived(session.authoring.map(({ capability, generation, label, supports_tools }) => ({
@@ -17,9 +18,20 @@
     if (decision.kind !== 'enroll') return;
     decision.operations = checked ? [...decision.operations, { ...item }] : decision.operations.filter((op) => !sameOperation(item, op));
   }
-  function toggleTask(id: string, checked: boolean) {
-    if ('carry' in decision) decision.carry = checked ? [...decision.carry, id] : decision.carry.filter((task) => task !== id);
+  function toggleTask(selection: string[], id: string, checked: boolean) {
+    const index = selection.indexOf(id);
+    if (checked && index === -1) selection.push(id);
+    else if (!checked && index >= 0) selection.splice(index, 1);
   }
+  const evidenceSources = $derived(workflow.tasks.filter((task) => {
+    if (workflow.review?.held.includes(task.id) && workflow.review.direction?.dissent !== task.id) return false;
+    const detail = details.find((entry) => entry.id === task.id && entry.version === task.version);
+    return !detail?.definition.actions && !detail?.result_restricted;
+  }));
+  const offPageChallenge = $derived.by(() => {
+    const id = workflow.review?.direction?.dissent;
+    return id && !workflow.tasks.some((task) => task.id === id) ? id : null;
+  });
   const challenges = $derived(workflow.tasks.filter((task) => task.state === 'completed' && task.has_result));
   const verifiers = $derived(workflow.tasks.flatMap((task) => {
     const detail = details.find((entry) => entry.id === task.id && entry.version === task.version);
@@ -43,6 +55,9 @@
   <fieldset>
     <legend>Allowed operations</legend>
     <p>Select up to 32. Choose every operation this investigation may need. Tasks still need their own grants.</p>
+    {#if workflow.review?.can_assess && workflow.review.is_owner}
+      <p>To allow ongoing assessment later, include a reviewer model here. Starting automatic reviews takes a separate decision.</p>
+    {/if}
     {#each selected.filter((op) => !operations.some((item) => sameOperation(op, item.operation))) as old (JSON.stringify(old))}
       <p class="notice warning">Selection unavailable · {old.capability} · {old.operation} · generation {old.generation}</p>
       <button type="button" onclick={() => toggleOperation(old, false)}>Remove unavailable selection</button>
@@ -71,22 +86,71 @@
       {#each challenges as task (task.id)}<option value={task.id}>{task.title} · {task.id}</option>{/each}
     </select>
   </label>
+{:else if decision.kind === 'assess' && workflow.review?.direction}
+  {@const selection = decision}
+  {@const previous = workflow.review.assessments?.find((item) => item.check === selection.check)}
+  <p>While you’re away, the daemon can run this reviewer and accept new work within the existing permissions and budget. Protected approvals stay separate.</p>
+  <label>Assess which requirement?
+    <select required bind:value={selection.check}>
+      <option value="">Choose what to assess</option>
+      {#each requirements as check (check)}
+        <option value={check}>{workflow.review.direction.checks.length ? check : 'Workflow objective'}</option>
+      {/each}
+    </select>
+  </label>
+  {#if previous}<p>These choices will replace the previous settings. Rounds already used still count ({previous.rounds}).</p>{/if}
+  <label>Reviewer
+    <select required bind:value={selection.reviewer}>
+      <option value="">Choose a model</option>
+      {#each reviewers as reviewer (reviewer.capability)}
+        {@const model = operations.find((item) => sameOperation(reviewer, item.operation))}
+        <option value={reviewer.capability}>{model ? model.label + ' · ' : ''}{reviewer.capability} · generation {reviewer.generation}</option>
+      {/each}
+    </select>
+  </label>
+  <p>Set a total limit of 1–32 rounds. Ask for help after 1–8 rounds without progress, up to that total.</p>
+  <label>Maximum rounds
+    <input type="number" min="1" max="32" step="1" required value={selection.round_limit || ''}
+      oninput={(event) => selection.round_limit = event.currentTarget.valueAsNumber || 0} />
+  </label>
+  <label>Consecutive rounds without progress
+    <input type="number" min="1" max={Math.min(8, selection.round_limit || 8)} step="1" required value={selection.stall_limit || ''}
+      oninput={(event) => selection.stall_limit = event.currentTarget.valueAsNumber || 0} />
+  </label>
+{:else if decision.kind === 'disable_assessment'}
+  <p>End ongoing assessment for <strong>{decision.check}</strong>. Already entered work can still settle and incur charges.</p>
 {/if}
-{#if 'carry' in decision}
-  {@const carry = decision.carry}
+{#if 'carry' in decision || decision.kind === 'assess'}
+  {@const selected = decision.kind === 'assess' ? decision.sources : decision.carry}
+  {@const limit = decision.kind === 'assess' ? 8 : 32}
+  {@const tasks = decision.kind === 'assess' ? evidenceSources : workflow.tasks}
+  {@const challenge = decision.kind === 'assess' ? offPageChallenge : null}
   <fieldset>
-    <legend>Keep existing work ({carry.length}/32)</legend>
-    <p>Unselected tasks lose permission for future work. Include the prerequisites of each task you keep.</p>
-    {#if decision.kind === 'redirect'}<p>Keep only independent work. Earlier approvals will reopen.</p>{/if}
-    {#each workflow.tasks as task (task.id)}
+    <legend>{decision.kind === 'assess' ? 'Evidence sources' : 'Keep existing work'} ({selected.length}/{limit})</legend>
+    {#if decision.kind === 'assess'}
+      <p>Choose any permitted tasks to share, including the review that raised the question. Assessment waits for selected tasks to settle.</p>
+      {#if challenge}
+        <label class="checkbox-label">
+          <input type="checkbox" checked={selected.includes(challenge)} disabled={selected.length >= limit && !selected.includes(challenge)}
+            onchange={(event) => toggleTask(selected, challenge, event.currentTarget.checked)} />
+          Challenge outside this page · {challenge}
+        </label>
+      {/if}
+    {:else}
+      <p>Unselected tasks lose permission for future work. Include the prerequisites of each task you keep.</p>
+      {#if decision.kind === 'redirect'}<p>Keep only independent work. Earlier approvals will reopen.</p>{/if}
+    {/if}
+    {#each tasks as task (task.id)}
       <label class="checkbox-label">
-        <input type="checkbox" checked={carry.includes(task.id)} disabled={carry.length >= 32 && !carry.includes(task.id)}
-          onchange={(event) => toggleTask(task.id, event.currentTarget.checked)} />
+        <input type="checkbox" checked={selected.includes(task.id)} disabled={selected.length >= limit && !selected.includes(task.id)}
+          onchange={(event) => toggleTask(selected, task.id, event.currentTarget.checked)} />
         <span>{task.title} · {task.state}<small>{task.id} · version {task.version}</small></span>
       </label>
     {/each}
-    {#each carry.filter((id) => !workflow.tasks.some((task) => task.id === id)) as id (id)}
-      <label class="checkbox-label"><input type="checkbox" checked onchange={() => toggleTask(id, false)} /> Outside this page · {id}</label>
+    {#each selected.filter((id) => id !== challenge && !tasks.some((task) => task.id === id)) as id (id)}
+      <label class="checkbox-label"><input type="checkbox" checked onchange={() => toggleTask(selected, id, false)} />
+        {workflow.tasks.some((task) => task.id === id) ? 'No longer available' : 'Outside this page'} · {id}
+      </label>
     {/each}
   </fieldset>
 {/if}

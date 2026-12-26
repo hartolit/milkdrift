@@ -80,8 +80,10 @@ impl LegacyCopy {
     /// against their staged contents, including unfinished execution work.
     /// Return the original database fingerprint and verified workflow and workflow command
     /// receipt counts. Storage approvals are verified separately.
-    /// Old inline and addressed planners require individual review. From physical
-    /// 26 onward preserve those holds and the binding history. Keep the individual
+    /// Old planners require individual review, even when a frozen start has
+    /// yet to reply. Check the original work index before adding missing
+    /// holds. Park automatic assessment and preserve unrelated retry times.
+    /// From physical 26 onward retain binding history. Keep the individual
     /// execution records from 27 onward and check the work index from 28.
     /// Physical 29 already tracks unconfirmed executor releases. Preserve
     /// those records, including any acknowledgments. Earlier formats need
@@ -106,8 +108,9 @@ impl LegacyCopy {
     /// and queue only the remaining settled detail for review. Keep expiry
     /// disabled through physical 40 pending an authorized review. Physical
     /// 41 keeps its original queue, period and approvals. Physical 42
-    /// also keeps steering decisions and recent acceptances. No source
-    /// can supply a peer binding for an earlier start. All sources must
+    /// also keeps steering decisions and recent acceptances. Physical 43
+    /// retains peer bindings and pending lookups. Earlier sources cannot
+    /// supply peer bindings for their starts. All sources must
     /// fit the queue and the reserve for the next storage increase.
     /// An index returned by either earlier projection must also match the rows.
     /// Once the copy reopens, `verify_workflow` must check each snapshot against
@@ -160,10 +163,7 @@ impl LegacyCopy {
         let copy = Self::stage(config, &destination)?;
         // Physical 19 has acquired its two empty daemon tables. From here on,
         // only the task projection, its balance and the format keys can change.
-        let preserved = crate::schema::preserved_digest(
-            &copy.database.begin_read().map_err(error::redb)?,
-            copy.format,
-        )?;
+        let before = copy.database.begin_read().map_err(error::redb)?;
         let source = copy.database.begin_read().map_err(error::redb)?;
         let projected = project_tasks(
             copy.format,
@@ -175,6 +175,12 @@ impl LegacyCopy {
         )?;
         let (workflows, receipts) =
             crate::task::conversion::finish(&copy.database, config, projected, index, |_| Ok(()))?;
+        let preserved = crate::task::conversion::verify_preserved(
+            &before,
+            &copy.database.begin_read().map_err(error::redb)?,
+            copy.format,
+        )?;
+        drop(before);
         // Close redb, retaining the original file lock. Reopen through the
         // ordinary offline owner to verify the committed copy and its blobs.
         drop(copy.database);
@@ -236,7 +242,8 @@ fn project_tasks(
         | ConversionSource::WithStorageApprovals
         | ConversionSource::WithRetention
         | ConversionSource::WithExpiryQueue
-        | ConversionSource::WithSteering => addressed::with_facts(source, format),
+        | ConversionSource::WithSteering
+        | ConversionSource::WithPeerRequests => addressed::with_facts(source, format),
     }
 }
 

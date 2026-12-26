@@ -155,6 +155,11 @@ fn input_only_edits_preserve_a_paused_start_without_reading_unrelated_history() 
     expected.updated_at = now;
     expected.document.get_mut("recent_acceptances").and_then(serde_json::Value::as_array_mut)
         .ok_or("missing acceptance history")?.push(serde_json::json!({"actor":actor.actor().as_str(),"key":"replace","generation":accepted.generation}));
+    expected
+        .document
+        .as_object_mut()
+        .ok_or("missing metadata")?
+        .insert("feedback_basis".into(), accepted.generation.into());
     for (field, value) in [
         ("generation", accepted.generation.into()),
         ("decision_generation", accepted.generation.into()),

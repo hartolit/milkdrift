@@ -394,6 +394,11 @@ fn physical_42_resumes_without_assigning_peer_evidence_to_an_entered_task() -> T
 }
 
 #[test]
+fn physical_43_resumes_without_assigning_assessment_authority() -> TestResult {
+    resume_after_each_commit(43)
+}
+
+#[test]
 fn physical_39_cannot_claim_a_prior_expiry_even_with_a_matching_header_and_balance() -> TestResult {
     let root = private_test_directory()?;
     let scratch = private_test_directory()?;
@@ -562,7 +567,7 @@ fn physical_39_keeps_approved_limits_exact_receipts_and_the_successor_slot() -> 
         RedbStore::open(root.path()),
         Err(PersistenceError::UnsupportedVersion {
             found: 39,
-            supported: 43,
+            supported: 44,
             ..
         })
     ));

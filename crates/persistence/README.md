@@ -27,6 +27,10 @@ open entries and unsettled managed selections. When closing an entry, include
 the task's settlement in the same commit. Storage keeps the invocation proof
 and releases its remaining output credit.
 
+When checking an older work index, `WorkflowIndexUpgrade` identifies the
+planners that must wait for individual review. Apply those holds with the
+replacement index so a restart cannot admit a suggestion using an old grant.
+
 `WorkflowReader` supplies task pages, input values, closed proposals and exact receipts to a verifier
 of a reopened copy. It has no operation to change that copy or schedule work.
 [Active charges](src/task/load.rs) protect the unfinished work of all

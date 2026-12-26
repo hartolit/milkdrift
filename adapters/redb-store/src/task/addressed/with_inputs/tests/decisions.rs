@@ -120,7 +120,7 @@ fn physical_41_keeps_a_pause_manual_and_rejects_later_control_fields() -> TestRe
         RedbStore::open(source.path()),
         Err(PersistenceError::UnsupportedVersion {
             found: 41,
-            supported: 43,
+            supported: 44,
             ..
         })
     ));

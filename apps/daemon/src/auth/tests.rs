@@ -128,7 +128,10 @@ async fn scoped_session(
     assert_eq!(session.actor_id, "human:operator");
     assert_eq!(
         session.can_create,
-        preset == AuthorityPresetConfig::WorkflowOwner
+        matches!(
+            preset,
+            AuthorityPresetConfig::WorkflowOwner | AuthorityPresetConfig::WorkflowAssessor
+        )
     );
     assert!(!session.can_rename_daemon);
     assert!(session.capabilities.is_empty());
@@ -137,6 +140,7 @@ async fn scoped_session(
     if matches!(
         preset,
         AuthorityPresetConfig::WorkflowOwner
+            | AuthorityPresetConfig::WorkflowAssessor
             | AuthorityPresetConfig::WorkflowSteward
             | AuthorityPresetConfig::WorkflowReconciler
             | AuthorityPresetConfig::CriteriaEditor
@@ -155,6 +159,11 @@ async fn configured_workflow_decisions_are_separate_from_daemon_administration()
     use AuthorityPresetConfig::{CriteriaEditor, EvidenceApprover, WorkflowOwner, WorkflowSteward};
     for (preset, name, operation) in [
         (WorkflowOwner, "workflow_owner", "approve_workflow_evidence"),
+        (
+            AuthorityPresetConfig::WorkflowAssessor,
+            "workflow_assessor",
+            "assess_workflow",
+        ),
         (WorkflowSteward, "workflow_steward", "steer_workflow"),
         (
             AuthorityPresetConfig::WorkflowReconciler,

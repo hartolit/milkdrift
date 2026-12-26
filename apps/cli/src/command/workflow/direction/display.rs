@@ -69,6 +69,33 @@ pub(super) fn proposal(review: &Review) -> Result<(), CliError> {
         review.actor_id.escape_debug(),
     ))?;
     match &review.decision {
+        WorkflowDecisionDto::Assess {
+            check,
+            reviewer,
+            sources,
+            round_limit,
+            stall_limit,
+            reason,
+        } => {
+            line(format_args!(
+                "Allow {} to assess {} while away. Up to {} total rounds, wait after {} without progress.",
+                reviewer.escape_debug(),
+                check.escape_debug(),
+                round_limit,
+                stall_limit
+            ))?;
+            line(format_args!(
+                "  Sources {sources:?}  {}",
+                reason.escape_debug()
+            ))?;
+        }
+        WorkflowDecisionDto::DisableAssessment { check, reason } => {
+            line(format_args!(
+                "Withdraw assessment for {}  {}",
+                check.escape_debug(),
+                reason.escape_debug()
+            ))?;
+        }
         WorkflowDecisionDto::Enroll {
             objective,
             reason,
@@ -220,6 +247,47 @@ pub(in crate::command::workflow) fn review(
                 line(format_args!("    Awaiting evidence approval"))?;
             }
         }
+        for assessment in view.assessments.iter().flatten() {
+            line(format_args!(
+                "  Assessment {} by {}  {}  rounds {}/{}  without progress {}/{}",
+                assessment.check.escape_debug(),
+                assessment.reviewer.escape_debug(),
+                assessment.status.escape_debug(),
+                assessment.rounds,
+                assessment.round_limit,
+                assessment.streak,
+                assessment.stall_limit
+            ))?;
+            line(format_args!(
+                "    Evidence needed  {}",
+                assessment.gap.escape_debug()
+            ))?;
+            if assessment
+                .decisions
+                .first()
+                .is_none_or(|latest| latest.reason != assessment.reason)
+            {
+                line(format_args!("    {}", assessment.reason.escape_debug()))?;
+            }
+            if let Some(task) = &assessment.source {
+                line(format_args!(
+                    "    Reviewing in task {}",
+                    task.escape_debug()
+                ))?;
+            }
+            for decision in &assessment.decisions {
+                line(format_args!(
+                    "    Generation {}  {} from {}  {}",
+                    decision.generation,
+                    decision.disposition.escape_debug(),
+                    decision.source.escape_debug(),
+                    decision.reason.escape_debug()
+                ))?;
+                for task in &decision.tasks {
+                    line(format_args!("      Accepted task {}", task.escape_debug()))?;
+                }
+            }
+        }
         for change in &current.changes {
             line(format_args!(
                 "  Generation {}  {} by {}  {}",
@@ -239,8 +307,12 @@ pub(in crate::command::workflow) fn review(
     }
     if view.direction.is_some() || view.can_steer {
         line(format_args!(
-            "Your scope  steer {}  amend checks {}  approve evidence {}  original owner {}",
-            view.can_steer, view.can_amend, view.can_attest, view.is_owner
+            "Your scope  steer {}  amend checks {}  approve evidence {}  original owner {}  ongoing assessment {}",
+            view.can_steer,
+            view.can_amend,
+            view.can_attest,
+            view.is_owner,
+            view.can_assess.unwrap_or(false)
         ))?;
     }
     line(format_args!(

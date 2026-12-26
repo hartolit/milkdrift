@@ -76,7 +76,13 @@ impl WorkflowRecord {
         mut snapshot: WorkflowSnapshot,
         physical: u32,
     ) -> Result<WorkflowIndexUpgrade, RuntimeError> {
-        if !matches!(physical, 19 | 20 | 25..=42)
+        if !matches!(physical, 19 | 20 | 25..=43)
+            || snapshot.document.get("assessment").is_some()
+            || snapshot.document.get("feedback_basis").is_some()
+            || snapshot
+                .work_index
+                .as_ref()
+                .is_some_and(|index| index.pointer("/0/assessment_due").is_some())
             || physical < 42
                 && (snapshot.document.get("steering").is_some()
                     || snapshot.document.get("recent_acceptances").is_some())
@@ -87,7 +93,7 @@ impl WorkflowRecord {
                 "unsupported source format for work index conversion".into(),
             ));
         }
-        let record = if physical >= 40 {
+        let mut record = if physical >= 40 {
             Self::read_graph(store, &mut snapshot)?
         } else {
             Self::projection_record(store, &mut snapshot)?
@@ -95,7 +101,17 @@ impl WorkflowRecord {
         if record
             .tasks
             .values()
-            .any(|t| t.frozen.as_ref().is_some_and(|s| s.peer.is_some()))
+            .any(|t| t.frozen.as_ref().is_some_and(|s| s.assessment))
+        {
+            return Err(RuntimeError::InvalidHistory(
+                "legacy task contains an ongoing review start".into(),
+            ));
+        }
+        if physical < 43
+            && record
+                .tasks
+                .values()
+                .any(|t| t.frozen.as_ref().is_some_and(|s| s.peer.is_some()))
         {
             return Err(RuntimeError::InvalidHistory(
                 "legacy task contains peer binding evidence".into(),
@@ -140,9 +156,27 @@ impl WorkflowRecord {
                 "historical work index differs from the accepted task evidence".into(),
             ));
         }
+        // Validate the old selection before parking pending and future replies.
+        // Never reinterpret an earlier planner grant as ongoing review authority.
+        let hold_planners: std::collections::BTreeSet<_> =
+            record.planners_to_hold().cloned().collect();
+        for id in &hold_planners {
+            record
+                .tasks
+                .get_mut(id)
+                .ok_or_else(|| RuntimeError::InvalidHistory("planner absent".into()))?
+                .legacy_planner = true;
+        }
+        let rebuilt = if hold_planners.is_empty() {
+            rebuilt
+        } else {
+            index::reconstruct(&record, &snapshot)?
+        };
+        snapshot.activity.assess = false;
         snapshot.work_index = Some(rebuilt.work_index);
         snapshot.load = Some(rebuilt.load);
         Ok(WorkflowIndexUpgrade {
+            hold_planners,
             load: rebuilt.load,
             closed_lineages: rebuilt.closed_lineages,
             previous,
@@ -213,7 +247,8 @@ impl WorkflowRecord {
         for (id, task) in &self.tasks {
             task.check_history(id)?;
             if let Some(start) = &task.frozen
-                && (start.accepted_generation == 0
+                && (start.assessment
+                    || start.accepted_generation == 0
                     || start.accepted_generation > self.generation
                     || start.dispatch.run().as_str() != self.id.as_str()
                     || start.dispatch.node().as_str() != id.as_str()

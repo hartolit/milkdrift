@@ -35,6 +35,18 @@ part of `Steering` on a task window. Grant credentials stay internal.
 Storage and runtime share `MAX_RECENT_WORKFLOW_ACCEPTANCES` to check the
 same suffix against actor-scoped receipts.
 
+The `workflow_assessor` preset adds `AssessWorkflow` to an owner's grant.
+Control calls `next_assessment` and uses the returned `AssessmentRequest`
+to check sources and execution authority. It can launch the exact request
+or park the check. `ModelResponseSource` identifies the response contract.
+Control deserializes `AssessmentProposal` and passes it to `admit_assessment`
+or records a refusal with `reject_assessment`. Only runtime mutates
+`Assessment` and its recent `AssessmentDecision` entries. The daemon
+projects them to [both clients](control-api.md#ongoing-assessment), checking
+access to the published response before showing its explanation. Offline
+conversion uses `WorkflowIndexUpgrade::hold_planners` to keep pending or
+future replies under individual review.
+
 Cumulative task and model-batch counts use `u64` in the blueprint, runtime
 and client contracts. The retained row count stays `u32`. Read a guarded
 page against that count, since the total ever admitted measures spending.

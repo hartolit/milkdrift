@@ -116,7 +116,14 @@ impl WorkIndex {
         // Likewise, an unmet requirement takes over its live task's check.
         let reviews = count(self.settled_sources(&record.admissions))?;
         let unmet = u64::from(self.settled.unmet_count()?);
-        if load.rows == 0 && reviews == 0 && unmet == 0 && !record.held() {
+        let assessments = count(
+            record
+                .assessment
+                .values()
+                .filter(|p| p.source.is_some() || p.status() != "disabled")
+                .count(),
+        )?;
+        if load.rows == 0 && reviews == 0 && unmet == 0 && assessments == 0 && !record.held() {
             return Ok(load);
         }
         // One workflow slot can park a later policy hold even after the last
@@ -129,11 +136,14 @@ impl WorkIndex {
             &record.description,
             &record.owner_actor,
         ))?;
-        let checks = sum([reviews, unmet])?;
+        let checks = sum([reviews, unmet, assessments])?;
         let bytes = sum([
             header,
             header,
             encoded(&record.execution_authority)?,
+            assessments
+                .checked_mul(192 * 1024)
+                .ok_or_else(inconsistent)?,
             4 * capacity::scheduling::REASON + 16 * 1024,
             checks.checked_mul(CHECK).ok_or_else(inconsistent)?,
             reviews

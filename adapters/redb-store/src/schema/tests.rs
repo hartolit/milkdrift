@@ -94,7 +94,7 @@ fn extra_physical_tables_are_refused_without_repair() -> Result<(), Box<dyn std:
     Ok(())
 }
 
-fn digest(db: &Database) -> Result<blake3::Hash, Box<dyn std::error::Error>> {
+fn digest(db: &Database) -> Result<super::Preserved, Box<dyn std::error::Error>> {
     Ok(super::preserved_digest(
         &db.begin_read()?,
         super::ConversionSource::InlineTasks,

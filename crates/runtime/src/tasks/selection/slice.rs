@@ -5,7 +5,6 @@ use crate::RuntimeError;
 use crate::tasks::{
     TaskId, TaskInputValue, TaskRuntime, TaskState, WorkflowLayout, WorkflowRecord,
     WorkflowSnapshot, WorkflowStore, WorkflowTasks, index::WorkIndex,
-    model_actions::AUTHORING_TASKS,
 };
 use milkdrift_persistence::{
     PersistenceError, SchedulingBudget, SchedulingRead, StoredTaskPage, TimestampMillis,
@@ -19,8 +18,6 @@ pub(in crate::tasks) struct PartialSelection {
     through: TimestampMillis,
     rows: WorkflowTasks,
     inputs: BTreeMap<String, TaskInputValue>,
-    context_after: Option<TaskId>,
-    context_count: usize,
     // A proposed page has no authority until its generation commits.
     fanout: Option<WorkIndex>,
 }
@@ -85,8 +82,6 @@ impl PartialSelection {
             through,
             rows: WorkflowTasks::default(),
             inputs: BTreeMap::new(),
-            context_after: None,
-            context_count: 0,
             fanout: None,
         }
     }
@@ -124,45 +119,6 @@ impl PartialSelection {
             self.fanout = Some(proposed);
         }
         Ok(advanced)
-    }
-
-    fn authoring(&mut self, reads: &mut Reads<'_>) -> Result<bool, RuntimeError> {
-        let count =
-            usize::try_from(reads.snapshot.activity.task_count).map_err(|_| invalid_slice())?;
-        let target = count.min(usize::from(AUTHORING_TASKS));
-        while self.context_count < target {
-            let limit = target
-                .checked_sub(self.context_count)
-                .ok_or_else(invalid_slice)?;
-            let SchedulingRead::Ready(page) = reads.store.scheduling_page(
-                &reads.snapshot.workflow,
-                reads.snapshot.generation,
-                self.context_after.as_ref(),
-                u16::try_from(limit).map_err(|_| invalid_slice())?,
-                reads.budget,
-            )?
-            else {
-                return Ok(false);
-            };
-            if page.items.is_empty()
-                || page.items.len() > limit
-                || page.items.first().is_some_and(|(id, _)| {
-                    self.context_after.as_ref().is_some_and(|after| id <= after)
-                })
-            {
-                return Err(invalid_slice());
-            }
-            self.context_count = self
-                .context_count
-                .checked_add(page.items.len())
-                .ok_or_else(invalid_slice)?;
-            if self.context_count < target && page.next.is_none() {
-                return Err(invalid_slice());
-            }
-            self.context_after.clone_from(&page.next);
-            reads.include(&mut self.rows, page)?;
-        }
-        Ok(true)
     }
 
     fn read_inputs(&mut self, reads: &mut Reads<'_>) -> Result<bool, RuntimeError> {
@@ -206,7 +162,6 @@ impl PartialSelection {
         task.definition
             .validate()
             .map_err(|error| RuntimeError::InvalidHistory(error.to_string()))?;
-        let planner = task.definition.actions.is_some();
         let sources: Vec<_> = task
             .definition
             .dependencies
@@ -214,9 +169,6 @@ impl PartialSelection {
             .chain(&task.definition.corrective_of)
             .cloned()
             .collect();
-        if planner && !self.authoring(reads)? {
-            return Ok(false);
-        }
         for source in sources {
             if !reads.task(&mut self.rows, &source)? {
                 return Ok(false);

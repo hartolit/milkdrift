@@ -25,6 +25,15 @@ pub(super) mod reserve;
 
 pub(super) use milkdrift_persistence::MAX_RETAINED_TASK_ROWS;
 
+pub(super) fn require_historical_start(
+    document: &serde_json::Value,
+) -> Result<(), PersistenceError> {
+    if document.pointer("/frozen/assessment").is_some() {
+        return Err(error::corruption("unexpected historical assessment start"));
+    }
+    Ok(())
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Row {
@@ -363,6 +372,57 @@ pub(super) fn convert(
     write_rows(write, Some(old), snapshot, changes, WriteKind::Convert).map(drop)
 }
 
+// Runtime selects the planners. Never pass a historical row through the
+// ordinary writer here. Its generation, peer handoff and every immutable
+// fact must still describe the original invocation.
+pub(super) fn hold_planners(
+    write: &redb::WriteTransaction,
+    snapshot: &mut WorkflowSnapshot,
+    planners: &std::collections::BTreeSet<TaskId>,
+) -> Result<(), PersistenceError> {
+    let mut table = write.open_table(TASK_ROWS).map_err(error::redb)?;
+    let base = prefix(&snapshot.workflow);
+    for task in planners {
+        let address = format!("{base}{task}");
+        let raw = table
+            .get(address.as_str())
+            .map_err(error::redb)?
+            .ok_or_else(|| error::corruption("missing historical planner"))?;
+        let bytes = held_row(snapshot, task.as_str(), raw.value())?;
+        snapshot.task_bytes = replace(
+            snapshot.task_bytes,
+            raw.value().len() as u64,
+            bytes.len() as u64,
+        )?;
+        drop(raw);
+        table
+            .insert(address.as_str(), bytes.as_slice())
+            .map_err(error::redb)?;
+    }
+    Ok(())
+}
+
+pub(super) fn held_row(
+    snapshot: &WorkflowSnapshot,
+    task: &str,
+    bytes: &[u8],
+) -> Result<Vec<u8>, PersistenceError> {
+    let mut saved = row(bytes, &snapshot.workflow, snapshot.generation, task)?;
+    let fields = saved
+        .document
+        .as_object_mut()
+        .ok_or_else(|| error::corruption("missing planner document"))?;
+    if fields
+        .insert("legacy_planner".into(), true.into())
+        .is_some()
+    {
+        return Err(error::corruption(
+            "historical planner already has a review flag",
+        ));
+    }
+    json::encode(&saved, "workflow task row")
+}
+
 #[cfg(test)]
 pub(super) fn seed_legacy(
     write: &redb::WriteTransaction,
@@ -430,21 +490,42 @@ fn write_rows(
         if let WriteKind::Online(pending) = &mut kind {
             peer::transition(write, previous.as_ref(), &mut next)?;
             peer_wake.observe(previous.as_ref(), &next);
-            if let Some(basis) = snapshot.document.get("execution_authority")
-                && let Some(start) = next.document.get("frozen").filter(|value| !value.is_null())
+            if let Some(start) = next.document.get("frozen").filter(|value| !value.is_null())
                 && previous
                     .as_ref()
                     .and_then(|row| row.document.get("frozen"))
                     .is_none_or(serde_json::Value::is_null)
-                && (start.pointer("/dispatch/execution_authority") != Some(basis)
-                    || start
-                        .get("accepted_generation")
-                        .and_then(serde_json::Value::as_u64)
-                        != Some(snapshot.generation))
             {
-                return Err(bounds(
-                    "new task start differs from the current execution authority or generation",
-                ));
+                if let Some(basis) = snapshot.document.get("execution_authority")
+                    && (start.pointer("/dispatch/execution_authority") != Some(basis)
+                        || start
+                            .get("accepted_generation")
+                            .and_then(serde_json::Value::as_u64)
+                            != Some(snapshot.generation))
+                {
+                    return Err(bounds(
+                        "new task start differs from the current execution authority or generation",
+                    ));
+                }
+                let review = snapshot
+                    .document
+                    .get("assessment")
+                    .and_then(serde_json::Value::as_object)
+                    .is_some_and(|checks| {
+                        checks.values().any(|p| {
+                            p.get("source").and_then(serde_json::Value::as_str)
+                                == Some(next.task.as_str())
+                        })
+                    });
+                if review != start.get("assessment").is_some()
+                    || review
+                        && next.document.get("legacy_planner")
+                            == Some(&serde_json::Value::Bool(true))
+                {
+                    return Err(bounds(
+                        "review start differs from its outstanding assessment",
+                    ));
+                }
             }
             reserve.observe(
                 previous.as_ref().map(|saved| &saved.document),
@@ -457,6 +538,7 @@ fn write_rows(
             )?;
         } else {
             peer::require_unbound(&next)?;
+            require_historical_start(&next.document)?;
         }
         if matches!(kind, WriteKind::Convert) {
             let saved = previous
@@ -495,6 +577,14 @@ fn write_rows(
             0
         };
         if matches!(kind, WriteKind::Online(_)) {
+            if previous.as_ref().is_some_and(|row| {
+                row.document.get("legacy_planner") == Some(&serde_json::Value::Bool(true))
+            }) && next.document.get("legacy_planner") != Some(&serde_json::Value::Bool(true))
+            {
+                return Err(bounds(
+                    "a planner requiring individual review cannot regain automatic authority",
+                ));
+            }
             reserve.observe_counters(previous.as_ref(), &next)?;
         }
         drop(prior);
@@ -566,14 +656,13 @@ fn check_inventory(
     let mut total = 0;
     let mut budget = super::workspace::budget(read, &snapshot.workflow)?;
     let mut peer_wake = peer::WakeChange::default();
-    let historical = read
+    let physical = read
         .open_table(crate::schema::METADATA)
         .map_err(error::redb)?
         .get(crate::schema::SCHEMA_VERSION_KEY)
         .map_err(error::redb)?
         .ok_or_else(|| error::corruption("missing task storage format"))?
-        .value()
-        < 43;
+        .value();
     for entry in table.range(prefix.as_str()..).map_err(error::redb)? {
         let (key, bytes) = entry.map_err(error::redb)?;
         let Some(id) = key.value().strip_prefix(&prefix) else {
@@ -581,7 +670,7 @@ fn check_inventory(
         };
         count = add(count, 1)?;
         let mut saved = row(bytes.value(), &snapshot.workflow, snapshot.generation, id)?;
-        if historical {
+        if physical < 43 {
             peer::require_unbound(&saved)?;
         }
         total = add(total, saved.charge(bytes.value().len())?)?;
@@ -589,6 +678,9 @@ fn check_inventory(
             return Err(error::corruption("unexpected task row"));
         }
         complete(saved.restore(read, &mut mode, None)?)?;
+        if physical < 44 {
+            require_historical_start(&saved.document)?;
+        }
         peer_wake.observe(None, &saved);
         super::workspace::observe(&mut budget, &saved.document)?;
     }

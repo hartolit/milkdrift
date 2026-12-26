@@ -7,8 +7,8 @@ use super::{check_initial_account, stored_task_digest};
 use crate::{
     error, json,
     schema::{
-        TASK_CLOSED_LINEAGES, TASK_EXPIRED, TASK_EXPIRY_QUEUE, TASK_HEADERS, TASK_ROWS,
-        TASK_WORKFLOWS,
+        TASK_CLOSED_LINEAGES, TASK_EXPIRED, TASK_EXPIRY_QUEUE, TASK_FACTS, TASK_HEADERS,
+        TASK_INPUTS, TASK_ROWS, TASK_WORKFLOWS,
     },
     task::{Accounting, headers, read_inputs, rows::prefix, validate_snapshot},
 };
@@ -69,7 +69,7 @@ struct Checkpoint<A> {
     snapshot: String,
     before_index: Option<String>,
     proofs: String,
-    indexes: Option<[String; 3]>,
+    indexes: Option<[String; 6]>,
     rows: Option<String>,
     totals: A,
     original_output: u64,
@@ -261,6 +261,7 @@ impl Checkpoint<Accounting> {
         // decisions out of metadata. Bind both exact byte strings in that
         // same commit. A retry must match each end of the transformation.
         let current = digest(row.value());
+        let mut rows_rechecked = false;
         if self.snapshot != current {
             if phase != Phase::Projection {
                 return Err(invalid());
@@ -273,6 +274,21 @@ impl Checkpoint<Accounting> {
                 || indexed.snapshot != current
             {
                 return Err(invalid());
+            }
+            // Physical 26 can gain a planner hold only after the split
+            // checkpoint. The index commit binds the resulting rows and
+            // the immutable records the split already verified.
+            if read
+                .open_table(crate::schema::METADATA)
+                .map_err(error::redb)?
+                .get(crate::schema::SCHEMA_VERSION_KEY)
+                .map_err(error::redb)?
+                .ok_or_else(invalid)?
+                .value()
+                == 26
+            {
+                indexed.check_indexes(read)?;
+                rows_rechecked = true;
             }
             snapshot = crate::task::decisions::check_backfill(read, &snapshot)?;
             snapshot = crate::task::proofs::expand(read, &snapshot)?;
@@ -290,12 +306,7 @@ impl Checkpoint<Accounting> {
             crate::task::retention::check(read, &snapshot)?;
             crate::task::expiry_queue::check(read, &snapshot)?;
             crate::task::references::lineages::check(read, &snapshot)?;
-            let indexes = index_digests(|table| {
-                range_digest(&read.open_table(table).map_err(error::redb)?, key)
-            })?;
-            if self.indexes.as_ref() != Some(&indexes) {
-                return Err(invalid());
-            }
+            self.check_indexes(read)?;
             crate::task::inputs::pins::check(read, &snapshot.workflow)?;
             if version < 30 {
                 crate::task::decisions::check_backfill(read, &snapshot)?;
@@ -325,13 +336,28 @@ impl Checkpoint<Accounting> {
             }
         }
         if let Some(expected) = &self.rows {
-            let tasks = stored_task_digest(read, &snapshot)?;
-            let inputs = read_inputs(read, &snapshot)?;
-            let table = read.open_table(TASK_ROWS).map_err(error::redb)?;
-            if row_digest(&table, &snapshot.workflow, (tasks, &inputs))? != *expected {
-                return Err(invalid());
+            if !rows_rechecked {
+                let tasks = stored_task_digest(read, &snapshot)?;
+                let inputs = read_inputs(read, &snapshot)?;
+                let table = read.open_table(TASK_ROWS).map_err(error::redb)?;
+                if row_digest(&table, &snapshot.workflow, (tasks, &inputs))? != *expected {
+                    return Err(invalid());
+                }
             }
             validate_snapshot(read, key, snapshot)?;
+        }
+        Ok(())
+    }
+
+    fn check_indexes(&self, read: &ReadTransaction) -> Result<(), PersistenceError> {
+        let indexes = index_digests(|table| {
+            range_digest(
+                &read.open_table(table).map_err(error::redb)?,
+                self.workflow.as_str(),
+            )
+        })?;
+        if self.indexes.as_ref() != Some(&indexes) {
+            return Err(invalid());
         }
         Ok(())
     }
@@ -342,12 +368,30 @@ impl Checkpoint<Accounting> {
 // identical, even if a different row set has the same total charge.
 fn index_digests(
     mut digest: impl FnMut(Table) -> Result<String, PersistenceError>,
-) -> Result<[String; 3], PersistenceError> {
+) -> Result<[String; 6], PersistenceError> {
     Ok([
         digest(TASK_CLOSED_LINEAGES)?,
         digest(TASK_EXPIRED)?,
         digest(TASK_EXPIRY_QUEUE)?,
+        digest(TASK_ROWS)?,
+        digest(TASK_FACTS)?,
+        digest(TASK_INPUTS)?,
     ])
+}
+
+pub(super) fn require_untouched_rows(
+    source: &ReadTransaction,
+    staged: &ReadTransaction,
+    workflow: &str,
+) -> Result<(), PersistenceError> {
+    let before = source.open_table(TASK_ROWS).map_err(error::redb)?;
+    let after = staged.open_table(TASK_ROWS).map_err(error::redb)?;
+    if range_digest(&before, workflow)? != range_digest(&after, workflow)? {
+        return Err(error::corruption(
+            "untouched task evidence differs from the original generation",
+        ));
+    }
+    Ok(())
 }
 
 fn range_digest(

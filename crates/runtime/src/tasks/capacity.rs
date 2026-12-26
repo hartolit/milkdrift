@@ -80,6 +80,12 @@ pub(super) fn remaining(workflow: &WorkflowRecord) -> Result<u64, RuntimeError> 
     });
     proposals(workflow)
         .chain(stops)
+        .chain(
+            workflow
+                .assessment
+                .values()
+                .map(super::Assessment::remaining_bytes),
+        )
         .try_fold(base, |sum, bytes| {
             sum.checked_add(bytes)
                 .ok_or_else(|| invalid("workflow decision reservation overflow"))

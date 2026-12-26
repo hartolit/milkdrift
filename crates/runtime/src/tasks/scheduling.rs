@@ -305,6 +305,7 @@ impl TaskRuntime {
                 let budget = self.artifact_budget(&workflow)?;
                 match self.prepare_dispatch(&workflow, &task, &inputs, now, budget) {
                     Ok(dispatch) => {
+                        let assessment = workflow.assessment_for(&task_id).is_some();
                         let selected = workflow
                             .tasks
                             .get_mut(&task_id)
@@ -313,6 +314,7 @@ impl TaskRuntime {
                         selected.started_at = Some(now);
                         selected.reason = None;
                         selected.frozen = Some(FrozenTaskStart {
+                            assessment,
                             accepted_generation: workflow
                                 .generation
                                 .checked_add(1)

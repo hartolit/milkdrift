@@ -2,10 +2,14 @@
 
 mod account;
 mod admission;
+mod assessment;
 mod cancellation;
 mod capacity;
 mod decisions;
 mod direction;
+pub use assessment::{
+    Assessment, AssessmentDecision, AssessmentDisposition, AssessmentProposal, AssessmentRequest,
+};
 mod dispatch;
 mod duration;
 mod effects;
@@ -104,6 +108,9 @@ pub enum WorkflowState {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FrozenTaskStart {
+    /// An owner-authorized review, whose own decision can close an invalid response.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub assessment: bool,
     /// Workflow generation that atomically accepted this immutable start.
     pub accepted_generation: u64,
     /// Exact accepted definition used by this attempt.
@@ -206,6 +213,9 @@ pub struct WorkflowPause {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowRecord {
+    /// Ongoing review is absent until the owner explicitly grants it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub assessment: BTreeMap<String, Assessment>,
     /// Omitted until a directly authorized actor enrolls this workflow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steering: Option<Steering>,
@@ -213,6 +223,9 @@ pub struct WorkflowRecord {
     recent_acceptances: VecDeque<recent::Acceptance>,
     /// Last edit, initial start or wait change. Redispatch preserves this generation.
     pub decision_generation: u64,
+    // Last change to future work. A pause alone cannot invalidate feedback.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    feedback_basis: u64,
     /// Durable model response admissions, keyed by their unique source task.
     pub admissions: BTreeMap<TaskId, ModelAdmission>,
     /// Accepted model batches, including automatic feedback task batches.
@@ -343,6 +356,12 @@ impl WorkflowRecord {
         let mut record: Self = serde_json::from_value(document)?;
         record.check_recent()?;
         record.check_direction()?;
+        if record.feedback_basis > record.generation {
+            return Err(RuntimeError::InvalidHistory(
+                "invalid feedback basis".into(),
+            ));
+        }
+        record.check_assessments()?;
         account::check(&record)?;
         dispatch::check_basis(&record)?;
         if matches!(layout, WorkflowLayout::Current(_)) {
@@ -704,6 +723,7 @@ impl TaskRuntime {
 
     fn advance(&self, record: &mut WorkflowRecord) -> Result<u64, RuntimeError> {
         let prior = self.advance_generation(record)?;
+        record.refresh_assessments()?;
         policy::request_limit_stop(record)?;
         if self
             .store
@@ -817,4 +837,8 @@ fn output_contract_failure(
         }
     }
     None
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }

@@ -29,6 +29,7 @@ pub use executor::{
     ResolvedCapability, TaskExecutor,
 };
 pub use tasks::{
+    Assessment, AssessmentDecision, AssessmentDisposition, AssessmentProposal, AssessmentRequest,
     CheckApproval, DirectionImpact, DirectionPreview, FrozenTaskStart, MAX_PEER_PROOF_BYTES,
     MAX_PEER_PROOF_EVENTS, ModelAdmission, ModelAdmissionStatus, ModelResponseSource, PeerBinding,
     PeerLookup, PeerObservationProof, PeerRecovery, PeerResolution, ReviewedChange, Steering,

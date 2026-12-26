@@ -19,12 +19,14 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 mod admissions;
+mod assessment;
 mod binding;
 mod integrity;
 pub(super) use admissions::read;
+pub(super) use assessment::pins as assessment_pins;
 pub(super) use integrity::{check, check_backfill, check_owner, check_owners};
 
-const CONTROL_FIELDS: [&str; 9] = [
+const CONTROL_FIELDS: [&str; 10] = [
     "authority_generation",
     "account",
     "pause",
@@ -34,6 +36,7 @@ const CONTROL_FIELDS: [&str; 9] = [
     "limits",
     "steering",
     "recent_acceptances",
+    "feedback_basis",
 ];
 type Controls = BTreeMap<String, Value>;
 type Table<'a> = redb::Table<'a, &'static str, &'static [u8]>;
@@ -64,6 +67,7 @@ impl Projection {
             .filter_map(|&name| document.get(name).map(|v| (name.to_owned(), v.clone())))
             .collect::<Controls>();
         binding::project(document, &mut controls)?;
+        assessment::project(snapshot, &mut controls)?;
         // Sparse storage fixtures can have no runtime decisions at all.
         if controls.is_empty() && document.get("admissions").is_none() {
             return Ok(None);
@@ -132,6 +136,7 @@ fn check_acceptance(
     generation: u64,
     receipt: Option<&str>,
 ) -> Result<(), PersistenceError> {
+    assessment::check_change(prior, changed, generation, receipt)?;
     if let Some(steering) = changed.get("steering")
         && (!steering.is_object() || receipt.is_none())
     {
@@ -287,6 +292,7 @@ pub(super) fn apply(
     receipt: Option<(&str, &WorkflowCommandAcceptance)>,
 ) -> Result<u64, PersistenceError> {
     binding::check_change(old, next, receipt.map(|(_, command)| command))?;
+    assessment::check_sources(old, next, receipt.is_some())?;
     save(write, old, next, receipt, false)
 }
 
@@ -344,6 +350,7 @@ fn save(
     let mut changes = Vec::new();
     let mut controls = current.controls.clone();
     controls.retain(|name, value| prior.controls.get(name) != Some(value));
+    assessment::compact(&prior.controls, &mut controls)?;
     check_acceptance(
         &prior.controls,
         &controls,
@@ -354,6 +361,11 @@ fn save(
         changes.push(Change::Controls(controls));
     }
     let tasks = write.open_table(TASK_ROWS).map_err(error::redb)?;
+    if old.and_then(|snapshot| snapshot.document.get("assessment"))
+        != next.document.get("assessment")
+    {
+        assessment::check_pins(&tasks, next)?;
+    }
     for (source, value) in &current.admissions {
         let previous = prior.admissions.get(source);
         if previous == Some(value) {

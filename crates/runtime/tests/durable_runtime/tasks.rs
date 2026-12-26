@@ -44,6 +44,7 @@ fn before_steering(mut snapshot: WorkflowSnapshot) -> TestResult<WorkflowSnapsho
         .document
         .as_object_mut()
         .ok_or("missing metadata")?;
+    fields.remove("feedback_basis");
     fields
         .remove("recent_acceptances")
         .ok_or("missing acceptance history")?;

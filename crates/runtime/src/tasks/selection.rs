@@ -16,6 +16,7 @@ use milkdrift_blueprint::TaskChange;
 use std::collections::BTreeSet;
 
 enum Selection<'a> {
+    Assessment,
     Direction(&'a milkdrift_blueprint::WorkflowDecision),
     Attempt(&'a TaskId),
     Control(Option<&'a TaskId>),
@@ -38,6 +39,14 @@ struct Transition {
 }
 
 impl TaskRuntime {
+    pub(super) fn assessment_workflow(
+        &self,
+        id: &WorkflowId,
+    ) -> Result<WorkflowRecord, RuntimeError> {
+        self.transition(id, Selection::Assessment)
+            .map(|selection| selection.record)
+    }
+
     pub(super) fn direction_workflow(
         &self,
         id: &WorkflowId,
@@ -102,6 +111,11 @@ impl TaskRuntime {
             record.check_envelope(&snapshot)?;
             let mut rows = WorkflowTasks::default();
             match selection {
+                Selection::Assessment => {
+                    for task in record.assessment_roots() {
+                        self.select_one(&snapshot, &mut rows, task)?;
+                    }
+                }
                 Selection::Direction(decision) => {
                     for task in index.live_ids().chain(record.admissions.keys()) {
                         self.select_one(&snapshot, &mut rows, task)?;
@@ -146,6 +160,11 @@ impl TaskRuntime {
             for task in index.open() {
                 self.select_one(&snapshot, &mut rows, task)?;
             }
+            if matches!(selection, Selection::Addition(..) | Selection::Edit(..)) {
+                for task in record.assessment_roots() {
+                    self.select_one(&snapshot, &mut rows, task)?;
+                }
+            }
             if let Selection::Addition(_, previous) = selection {
                 for &id in previous {
                     self.select_if_present(&snapshot, &mut rows, id)?;
@@ -162,7 +181,10 @@ impl TaskRuntime {
             // help us account its clock or accept the next observation.
             if matches!(
                 selection,
-                Selection::Addition(..) | Selection::Edit(..) | Selection::Direction(..)
+                Selection::Addition(..)
+                    | Selection::Edit(..)
+                    | Selection::Direction(..)
+                    | Selection::Assessment
             ) || record
                 .tasks
                 .values()

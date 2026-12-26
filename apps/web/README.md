@@ -219,6 +219,28 @@ approvals and remaining work. **Stop workflow** withdraws future work and reques
 of outstanding effects. After reconnecting, open **Your recent acceptances** to check a personal
 receipt by request ID and generation without sending the decision again.
 
+## Let a reviewer continue while you’re away
+
+Include a reviewer model among the allowed operations when you start manual steering.
+The workflow owner also needs separate permission for ongoing assessment. In **Workflow**,
+choose **Allow ongoing assessment**, select an open protected check or the workflow objective
+if there are no checks, then choose a reviewer. Select up to eight evidence sources.
+Include the review that raised the question. If it’s still queued, assessment waits for
+it to settle.
+
+Set a total of 1–32 rounds and a limit of 1–8 consecutive rounds without progress.
+Choose **Preview decision** to review the sources, permissions and limits. **Confirm assessment**
+lets the daemon run reviews and accept permitted work even with the browser closed.
+It preserves separate approval requirements and the workflow budget.
+
+On return, choose **Review direction** to see what the reviewer recommended, what the
+daemon accepted or declined and why. Open a reviewer response or an admitted task to
+inspect its instructions and result. If progress stalls, read the evidence gap and the
+next step. A redirect keeps the limits and asks for a fresh assessment. To change the
+reviewer, sources or limits, choose **Allow ongoing assessment** again. Previous rounds
+still count. **Disable assessment** ends permission for future reviews of that requirement.
+Work already underway can still finish and incur charges.
+
 ## Check a lost peer reply
 
 Select the uncertain task from the list or canvas. Open **Original operation**

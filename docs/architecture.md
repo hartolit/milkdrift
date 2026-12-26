@@ -265,8 +265,16 @@ refund time. A single pause, resume, continuation or finish request also
 uses these clocks. Stop and proposal dismissal add the named task. Those
 commands cannot change the dependency graph. Scheduling reads the selected
 tasks and their direct sources.
-It resolves the actual inputs before freezing a new start. A planner also
-receives the first 32 tasks in identity order for its authoring context.
+It resolves the actual inputs before freezing a new start. An ordinary planner
+sees its own task, direct dependencies and correction target, with an omitted count.
+When both the original settlement and a linked correction's output are explicit
+inputs, the index supplies the IDs and versions of queued consumers blocked on
+that publication. Their instructions, other inputs and results stay private.
+For [ongoing assessment](reference/control-api.md#ongoing-assessment), runtime
+tracks the observations selected for each check. Control rechecks the grant
+and publications before a review starts and before its recommendation can
+change work. The workflow retains one outstanding review and any newer wake.
+Its decision and any approved edits share the ordinary receipt transaction.
 An append can validate just the new tasks and their direct producers.
 Fresh identities cannot be predecessors of earlier tasks. Only new tasks
 can form a cycle in this batch. When an edit changes existing definitions,

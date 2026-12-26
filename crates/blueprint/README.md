@@ -38,6 +38,9 @@ unstarted consumer bindings to redirect. Original results remain evidence.
 
 `actions` explicitly enables a model task's structured future-work proposals; its `automatic_repair`
 policy separately permits ordinary feedback tasks. Neither field grants capabilities.
+After enrollment, only an owner's [assessment decision](src/task/direction.rs)
+can authorize new automated reviews. Select an external reviewer, named
+sources and finite round and stall limits for the chosen check.
 Runtime refuses action policies on a resolved capability outside the model category, before
 accepting any part of a create or future-work batch. Configured process tasks remain ordinary work.
 `tools` selects bounded native text read/write operations or exact configured process capabilities

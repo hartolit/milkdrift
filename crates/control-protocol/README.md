@@ -10,6 +10,11 @@ A [peer reconciliation](../../docs/reference/control-api.md#peer-reconciliation)
 is a single change. `TaskReadDto::peer_recovery` reports the status,
 available action and whether terminal evidence lacks usable content.
 
+A workflow with [ongoing assessment](../../docs/reference/control-api.md#ongoing-assessment)
+returns a bounded decision history, current wait and remaining evidence gap.
+Read the optional permission before offering delegation. An older response
+without this field grants no authority.
+
 A [direction preview](../../docs/reference/control-api.md#manual-steering)
 is a read. Submit a single `TaskChangeDto::Guide` only after review.
 The workflow page returns current criteria and permissions. When adding

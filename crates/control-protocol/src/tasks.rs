@@ -6,10 +6,10 @@
 mod capacity;
 mod direction;
 pub use direction::{
-    AdditionalImpactsDto, CheckApprovalDto, DependencyPredicateDto, DirectionDto,
-    DirectionEvidenceDto, DirectionImpactDto, DirectionPreviewDto, DirectionPreviewRequest,
-    ProtectedCheckDto, RecentAcceptanceDto, ReviewedChangeDto, WorkflowDecisionDto,
-    WorkflowOperationDto, WorkflowReviewDto,
+    AdditionalImpactsDto, AssessmentDecisionDto, AssessmentDto, CheckApprovalDto,
+    DependencyPredicateDto, DirectionDto, DirectionEvidenceDto, DirectionImpactDto,
+    DirectionPreviewDto, DirectionPreviewRequest, ProtectedCheckDto, RecentAcceptanceDto,
+    ReviewedChangeDto, WorkflowDecisionDto, WorkflowOperationDto, WorkflowReviewDto,
 };
 mod retention;
 mod storage;
@@ -550,7 +550,7 @@ impl WorkflowReceiptQuery {
     /// the sending client's version, which was absent from historical request bytes.
     #[must_use]
     pub fn supported(&self) -> bool {
-        self.major == 3 && matches!(self.minor, 1..=3 | 7..=17)
+        self.major == 3 && matches!(self.minor, 1..=3 | 7..=18)
     }
 }
 

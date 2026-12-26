@@ -11,4 +11,4 @@
   let canvas = $state(untrack(() => initial ?? createCanvas(session, workflow ? { kind: 'existing', workflowId: workflow.id, title: workflow.title, generation: workflow.generation } : { kind: 'new' })));
   onMount(() => onstate?.(canvas));
 </script>
-<CanvasWorkspace {canvas} {workflow} {session} {client} {onaccepted} {onerror} {onmodels} onreviewed={() => {}} onrefresh={async () => {}} onpage={async () => {}} oncapabilitychoice={() => {}} ondiscard={() => { canvas.tasks = []; canvas.sources = []; canvas.changes = []; canvas.inspector = false; }} />
+<CanvasWorkspace bind:canvas {workflow} {session} {client} {onaccepted} {onerror} {onmodels} onreviewed={() => {}} onrefresh={async () => {}} onpage={async () => {}} oncapabilitychoice={() => {}} ondiscard={() => { canvas.tasks = []; canvas.sources = []; canvas.changes = []; canvas.inspector = false; }} />

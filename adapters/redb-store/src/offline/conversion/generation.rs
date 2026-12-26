@@ -137,7 +137,6 @@ impl LegacyCopy {
         };
         backup::verify_conversion_files(destination, &directories, &files)?;
         let source = original.reference.begin_read().map_err(error::redb)?;
-        let preserved = schema::preserved_digest(&source, original.format)?;
         let workflows = source
             .open_table(TASK_WORKFLOWS)
             .map_err(error::redb)?
@@ -169,9 +168,11 @@ impl LegacyCopy {
         let inspected = OfflineStore::open(destination, scratch)?;
         let selected = inspected.store.database.begin_read().map_err(error::redb)?;
         seal.verify(conversion::read_digest(&selected)?)?;
-        if schema::preserved_digest(&selected, original.format)? != preserved {
-            return Err(error::corruption("conversion changed retained evidence"));
-        }
+        conversion::verify_preserved(
+            &original.reference.begin_read().map_err(error::redb)?,
+            &selected,
+            original.format,
+        )?;
         addressed::check_current(&inspected.store.database, config, original.format)?;
         backup::verify_conversion_files(destination, &directories, &files)?;
         verify_readers(&inspected, workflows, verify_workflow)?;

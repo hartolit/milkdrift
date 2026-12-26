@@ -120,6 +120,13 @@ all earlier work. Use `null` for `dissent` if there is no challenge.
 }
 ```
 
+For an unattended investigation use the same commands with an
+[`assess` decision](../../docs/reference/control-api.md#ongoing-assessment).
+The original owner needs the separate `workflow_assessor` permission.
+After reconnecting, `workflow show` includes the evidence gap, spending,
+review source, recent dispositions and admitted task IDs. Use
+`disable_assessment` to withdraw permission for a check.
+
 Use the workflow generation you reviewed. Choose a new output file in a private directory.
 The preview displays each affected task's old and proposed permission, declared paths,
 recorded entries, evidence and checks. Review those effects before confirming the guide

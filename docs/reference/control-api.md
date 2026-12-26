@@ -1,4 +1,4 @@
-# Local control API 3.17
+# Local control API 3.18
 
 Use this API to submit ordinary tasks, discover permitted workflows and inspect retained results.
 All clients use the daemon's owner queue. The standalone [Svelte client](../../apps/web/README.md),
@@ -10,10 +10,10 @@ remote hosts use the [peer protocol](peer-protocol.md).
 
 Every route requires `Authorization: Bearer …`, including negotiation and health. Configuration
 maps that credential to an immutable actor/grant revision. JSON cannot choose an actor.
-Negotiate the exact version before use. The daemon refuses earlier versions, including 3.16.
+Negotiate the exact version before use. The daemon refuses earlier versions, including 3.17.
 
 ```json
-{"protocol":{"major":3,"minor":17}}
+{"protocol":{"major":3,"minor":18}}
 ```
 
 Send this to `POST /v1/version`. `GET /v1/session` returns `daemon_id`, `daemon_name`,
@@ -47,13 +47,13 @@ collection sizes before dispatch.
 Success bodies use the common envelope:
 
 ```json
-{"protocol":{"major":3,"minor":17},"request_id":"req-1","value":{}}
+{"protocol":{"major":3,"minor":18},"request_id":"req-1","value":{}}
 ```
 
 Errors use a stable code and redacted explanation. They never include credentials or task content:
 
 ```json
-{"protocol":{"major":3,"minor":17},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
+{"protocol":{"major":3,"minor":18},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
 ```
 
 `unauthenticated` means the credential failed, `unauthorized` means the current grant does not
@@ -174,7 +174,7 @@ For example, send the original JSON body to
 `POST /v1/workflow-requests/supply-manifest-1/verify?major=3&minor=3&workflow=WORKFLOW_ID`.
 Supply the original destination for edits and omit `workflow` for creates. Use the current
 daemon protocol for transport. The query selects a supported public request format
-(3.1–3.3 or 3.7–3.17). Earlier receipts did not record the sender's version, so a match
+(3.1–3.3 or 3.7–3.18). Earlier receipts did not record the sender's version, so a match
 establishes the destination and canonical request only.
 
 The daemon checks the actor's current inspection permission on the recorded workflow before
@@ -360,6 +360,8 @@ a new preview. Use an unchanged request ID and body to recover an accepted reply
 | `enroll` | Choose an objective, reason, exact operations with generations and tool and write permissions, initial checks and task IDs to carry. Older planner responses require individual review. |
 | `redirect` | State a new objective and reason, optional dissent and all independent survivors including prerequisites. Other old tasks lose permission. A committed effect can still finish. |
 | `amend` | Supply the entire replacement set of checks and explain the loss. Prior dispositions stay with the earlier change. |
+| `assess` | Authorize [ongoing assessment](#ongoing-assessment) of an open requirement using a named external reviewer. |
+| `disable_assessment` | Withdraw that permission for a named check. Existing effects retain their original status. |
 | `attest` | Name one check and explain the judgment. The daemon checks the exact successful verifier, frozen publications, positive verdict and any owner restriction. |
 | `stop` | Withdraw unstarted work and request cancellation of outstanding effects. A request leaves the outcome open until evidence arrives. |
 | `finish` | Require successful obligations, no remaining waits or effects, matching evidence and current approval grants. |
@@ -376,6 +378,44 @@ The preview shows up to 64 task rows within 400,000 encoded bytes.
 The `additional` counts describe permission transitions and outstanding
 entries beyond that window. Review the workflow pages for individual tasks.
 The proof covers the complete affected set even when only a page is displayed.
+
+## Ongoing assessment
+
+Use the direction preview and guide routes. Check `review.can_assess`. The
+original owner needs steering, apply and `assess_workflow` permission, and
+must use the current execution grant. For example, after choosing a direction
+with no protected checks, replace the example capability and task ID.
+
+```json
+{"expected_generation":17,"decision":{"kind":"assess","check":"objective","reviewer":"review-model","sources":["challenge-task"],"round_limit":5,"stall_limit":3,"reason":"Check whether setup time explains the delay"}}
+```
+
+With protected checks, use an open check name. The reviewer must be a
+reviewed `model.generate` capability. Select up to eight distinct evidence
+tasks. Each workflow keeps at most eight check accounts. A check can use
+1–32 reviews in total, with a consecutive limit of 1–8 within that ceiling.
+Changing the permission preserves rounds spent. For withdrawal send
+`disable_assessment` with `check` and `reason`.
+
+A review freezes up to 32 observations and a bounded manifest with named
+inputs, relevant dissent, constraints, permissions and an omission count.
+Missing required evidence or excess context parks that check. The model
+returns `disposition`, `reason`, observed task IDs in `evidence` and a
+`batch` at its frozen `expected_generation`. Use `investigate` for additions
+or future revisions and `repair` for a correction linked to a settled failure.
+Use an empty change list for `keep`, `ask`, `stop` and `propose_finish`.
+These recommendations cannot issue owner commands. A new task may use
+observed dependencies or new aliases in the same batch. A workflow input
+outside the snapshot requires a separate authorized edit.
+
+Read `review.assessments` to see each state, direction version, source, gap,
+reason, spending and up to eight decisions in newest-first order. Look up
+the returned task IDs individually. A reviewer explanation requires access
+to its response publication. A stale response leaves a conflict and cannot
+admit work. A newer observation can start one fresh review. A malformed
+response can use one more round to correct its format on the same basis.
+A waiting check can coexist with independent work. Review the wait before
+continuing or withdrawing permission.
 
 ## Future changes and completion
 
@@ -430,8 +470,12 @@ Ordinary text responses may separately publish `final_text` with media type `tex
 
 Human edits and task starts invalidate stale model snapshots. Progress reports do not invalidate the
 source task's own snapshot. Invalid/conflicted output retains a bounded decision reason. With
-`automatic_repair:true`, control may admit an ordinary feedback task using the same capability,
-tools and account; denied authority waits for a person. Workflow reads expose decisions for source
+`automatic_repair:true`, control can admit a format correction for malformed output while its
+original basis is current. The task keeps the same capability, tools and account. It receives
+the rejected response as data and new instructions to correct the format. Neither old instructions
+nor decoder diagnostics become its prompt. Substantive changes, including input replacement, rule
+out retrying an earlier proposal. Denied authority waits for a person.
+Workflow reads expose decisions for source
 tasks on their page, and selected task reads expose their admitting origin independently of paging.
 An admission with `review_required: true` belongs to a settled planner from before the
 upgrade. The response retains its original status and reason. Neither pending actions nor

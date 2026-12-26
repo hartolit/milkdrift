@@ -183,6 +183,7 @@ impl WorkflowRecord {
             || task.adopted_correction.is_some()
             || policy::unmet(&record, task)
             || record.admissions.contains_key(&id)
+            || record.assessment_pin(&id)
             || index.protects(&id)
             || protected(task, &snapshot)
         {

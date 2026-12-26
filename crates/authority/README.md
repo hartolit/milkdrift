@@ -20,13 +20,19 @@ peer administration and independent workspace access retain separate scopes.
 independent of workflow editing and does not require a workflow identity. The added operation does
 not change existing schema-5 grant bytes or their digests; granting it requires a new grant revision.
 
-`SteerWorkflow`, `AmendWorkflowCriteria` and `ApproveWorkflowEvidence` each require
+`SteerWorkflow`, `AmendWorkflowCriteria`, `ApproveWorkflowEvidence` and `AssessWorkflow` each require
 an explicit grant and both workflow and run coordinates for the same task workflow.
 They belong to the authenticated actor. `ExecutionAuthorityBasis::request` refuses
 to derive these commands from a frozen start, even for an owner who could issue
 them directly. The evaluator also rejects requests carrying execution or peer
 provenance. Control and runtime must check the actual submitter and the
 workflow's protected requirements. See the [operator presets](../../docs/operations/authority.md#manual-workflow-decisions).
+
+For ongoing work, `AssessWorkflow` lets the owner authorize bounded reviews.
+Only the new `workflow_assessor` preset adds this operation to the existing
+owner grant. Control checks the exact grant again when commissioning a review
+and when acting on its response. A model cannot delegate another review,
+and changing the current grant does not transfer an earlier permission.
 
 `IncreaseWorkflowStorage` requires both daemon configuration and detailed
 health facts and matching scopes. The host checks `InspectDaemonHealth`

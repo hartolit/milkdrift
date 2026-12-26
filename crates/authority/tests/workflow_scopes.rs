@@ -25,6 +25,7 @@ fn even_a_wildcard_owner_must_name_one_task_workflow_and_decide_directly() -> Te
         AuthorityOperation::ReconcileWorkflowPeer,
         AuthorityOperation::AmendWorkflowCriteria,
         AuthorityOperation::ApproveWorkflowEvidence,
+        AuthorityOperation::AssessWorkflow,
     ];
     let actor = ActorRef::new("owner")?;
     let grant = AuthorityGrantBuilder::new(GrantId::new("owner-grant")?, 1, actor.clone())

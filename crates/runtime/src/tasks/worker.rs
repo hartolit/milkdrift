@@ -23,9 +23,11 @@ impl WorkflowRecord {
         id: &TaskId,
         selected: &ResolvedCapabilitySnapshot,
     ) -> bool {
-        self.steering
-            .as_ref()
-            .is_none_or(|s| s.permits(id) && s.matches(selected))
+        self.assessment_for(id).is_none_or(|p| p.may_enter())
+            && self
+                .steering
+                .as_ref()
+                .is_none_or(|s| s.permits(id) && s.matches(selected))
     }
 
     pub(super) fn check_worker(&self, task: &TaskRecord) -> Result<(), RuntimeError> {

@@ -180,7 +180,7 @@ impl ExecutionAuthorityBasis {
     ///
     /// # Errors
     /// A frozen execution cannot exercise its owner's authority to redirect work,
-    /// change protected requirements or approve evidence.
+    /// change protected requirements, approve evidence or delegate reviews.
     pub fn request(
         &self,
         decision: DecisionId,

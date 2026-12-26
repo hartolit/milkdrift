@@ -122,6 +122,7 @@ impl TaskRuntime {
                 prior.rebind_inputs(&record.inputs);
                 self.advance(&mut record)?;
                 record.decision_generation = record.generation;
+                record.feedback_basis = record.generation;
                 record.remember(actor, key);
                 let (projected, closed) = index::project(&record, ProofScope::Open)?;
                 if !closed.is_empty() {
@@ -136,6 +137,7 @@ impl TaskRuntime {
                 let previous_decision = record.decision_generation;
                 self.advance_generation(&mut record)?;
                 record.decision_generation = record.generation;
+                record.feedback_basis = record.generation;
                 record.remember(actor, key);
                 index::rebind(&mut snapshot, &record, previous_decision)?;
                 snapshot.generation = record.generation;

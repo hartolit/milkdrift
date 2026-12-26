@@ -2,9 +2,9 @@ use crate::store::schema::ConversionSource;
 use milkdrift_persistence::PersistenceError;
 use redb::{ReadTransaction, ReadableTable, TableDefinition, TableHandle as _};
 
-pub(crate) const STORAGE_SCHEMA_VERSION: u64 = 43;
+pub(crate) const STORAGE_SCHEMA_VERSION: u64 = 44;
 pub(crate) const SCHEMA_VERSION_KEY: &str = "storage_schema_version";
-pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION: u64 = 43;
+pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION: u64 = 44;
 pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION_KEY: &str = "internal_document_format_version";
 pub(crate) const CLOCK_WATERMARK_UNIX_MS_KEY: &str = "boundary_clock_high_water_unix_ms";
 pub(crate) const SECURITY_AUDIT_NEXT_SEQUENCE_KEY: &str = "security_audit_next_sequence";
@@ -27,6 +27,15 @@ enum TaskTables {
     WithStorageApprovals,
     WithRetention,
     WithExpiryQueue,
+}
+
+// Adopting older planners can change the live flag, pending index,
+// discovery hint, wake and their byte balances. Compare that group
+// separately so a difference there still requires the precise delta.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Preserved {
+    pub(crate) fixed: blake3::Hash,
+    pub(crate) planners: blake3::Hash,
 }
 
 // One declaration owns physical names, types, initialization and exact membership.
@@ -108,12 +117,14 @@ macro_rules! physical_tables {
 
         // Compare the staged generation after daemon adoption with the reopened
         // copy. New shared tables participate unless conversion rewrites them.
-        pub(crate) fn preserved_digest(read: &ReadTransaction, source: ConversionSource) -> Result<blake3::Hash, PersistenceError> {
+        pub(crate) fn preserved_digest(read: &ReadTransaction, source: ConversionSource) -> Result<Preserved, PersistenceError> {
             let mut hash = blake3::Hasher::new();
+            let mut planners = blake3::Hasher::new();
             $(
-                if source >= ConversionSource::WithExpiryQueue
-                    || ($table.name() != TASK_WORKFLOWS.name() && $table.name() != TASK_ACCOUNTING.name()) {
+                if $table.name() != TASK_WORKFLOWS.name() && $table.name() != TASK_ACCOUNTING.name() {
                     digest_preserved_table(read, &mut hash, $table)?;
+                } else if source >= ConversionSource::WithExpiryQueue {
+                    digest_preserved_table(read, &mut planners, $table)?;
                 }
             )*
             digest_preserved_table(read, &mut hash, DAEMON_METADATA)?;
@@ -126,9 +137,8 @@ macro_rules! physical_tables {
                 }
             }
             if source >= ConversionSource::WithFacts {
-                for table in [TASK_ROWS, TASK_FACTS] {
-                    digest_preserved_table(read, &mut hash, table)?;
-                }
+                digest_preserved_table(read, &mut planners, TASK_ROWS)?;
+                digest_preserved_table(read, &mut hash, TASK_FACTS)?;
             }
             if source >= ConversionSource::WithReferences {
                 digest_preserved_table(read, &mut hash, TASK_REFERENCES)?;
@@ -139,7 +149,7 @@ macro_rules! physical_tables {
                 digest_preserved_table(read, &mut hash, TASK_ADMISSIONS)?;
             }
             if source >= ConversionSource::WithWakes {
-                digest_preserved_table(read, &mut hash, TASK_WAKES)?;
+                digest_preserved_table(read, &mut planners, TASK_WAKES)?;
             }
             if source >= ConversionSource::WithClosedLineages {
                 digest_preserved_table(read, &mut hash, TASK_CLOSED_LINEAGES)?;
@@ -153,14 +163,15 @@ macro_rules! physical_tables {
             if source >= ConversionSource::WithExpiryQueue {
                 // Earlier conversions rebuilt the queue and guarded collection
                 // until review. Physical 41 already has both decisions and pins.
-                for table in [TASK_HEADERS, TASK_RETENTION, TASK_EXPIRY_QUEUE] {
+                digest_preserved_table(read, &mut planners, TASK_HEADERS)?;
+                for table in [TASK_RETENTION, TASK_EXPIRY_QUEUE] {
                     digest_preserved_table(read, &mut hash, table)?;
                 }
             }
             if source >= ConversionSource::WithSettlements {
                 digest_preserved_table(read, &mut hash, TASK_SETTLEMENTS)?;
             }
-            Ok(hash.finalize())
+            Ok(Preserved { fixed: hash.finalize(), planners: planners.finalize() })
         }
 
         fn validate_table_membership(read: &redb::ReadTransaction, daemon_metadata: bool, tasks: TaskTables) -> Result<(), milkdrift_persistence::PersistenceError> {

@@ -41,9 +41,9 @@ check the result even after that commit. Activation requires the two
 reported database fingerprints and both file locks. It fences the original
 root permanently before releasing the new one.
 
-For physical 25, runtime identifies the planners whose replies require review.
-Only that added flag may change a task's content. Physical 26 already records
-the holds and ordered input changes. Its conversion checks all those rows,
+Runtime identifies the planners whose replies require review. Physical 25
+adds the hold as part of the task split. Physical 26 already records
+some holds and ordered input changes. Its conversion checks all those rows,
 including superseded values, and preserves their original addresses.
 Physical 27 also has separate immutable task records. The check leaves those
 rows in place. Physical 28 already has the index of open attempts and queued
@@ -79,7 +79,7 @@ Admission and publication check both the logical bytes and the number
 of output records still promised, including a pending upload. A partial
 upload uses one slot and reserves its entire declared size.
 
-Physical 32 through 42 already have the compact proof list. For historical work
+Physical 32 through 43 already have the compact proof list. For historical work
 indexes, the converter compares the earlier projection with the saved
 one before asking runtime to derive current failure and obligation counts.
 An interruption after this step must preserve the new index byte for byte.
@@ -156,9 +156,9 @@ reader check each new entry against the preceding list and the actor, key
 and generation of its receipt. Older entries leave the list but retain
 their decisions and exact receipts for replay and conflict detection.
 
-Conversion from physical 41 or 42 preserves workflow bytes, including any
-pause, and keeps the collection period, approvals, parked tasks and queue
-position. Earlier formats require approval before collection starts.
+Conversion from physical 41 through 43 preserves any pause, the collection
+period, approvals, parked tasks and queue position. Earlier formats
+require approval before collection starts.
 Through physical 41 the writer refuses steering and recent acceptance
 fields on the stopped source. The first ordinary edit starts the list
 without inferring earlier entries or enrolling the workflow in steering.
@@ -177,6 +177,25 @@ cannot supply missing content. Settlement releases the open allowance
 and records one executor release. The first competing digest stays with
 the task and cannot replace a resolution. Collection preserves this
 detail for investigation.
+
+Physical 44 requires [individual review](src/task/conversion/planners.rs)
+of pending and later replies from earlier planners. The offline check
+compares the old index with the original tasks before adding any missing
+holds, including on frozen starts. It parks the assessment wake and charges
+the changed rows. Other retry times, peer lookups, execution facts, previous
+decisions and receipts stay intact. A source containing newer assessment
+fields cannot supply its own authorization.
+
+On an enrolled workflow, the [decision chain](src/task/decisions/assessment.rs)
+binds the current review state. Grant, reviewer, source selection and spending
+limits require a command receipt. A result can wake a check or explain a
+failed review without a new command. The immutable start identifies a
+review and must match its outstanding source. Dismissing its response
+still spends the source's reserved receipt. Each changed check appends its new
+decision once. Inspection reconstructs the eight most recent decisions per
+check and compares them with the saved workflow. Selected evidence, observed
+tasks and outstanding reviews keep their detail until the last reference
+is released. The same transaction schedules released tasks for expiry review.
 
 During [scheduling](src/task/scheduling.rs) the adapter charges encoded
 values before decoding them, including the header used to guard a task

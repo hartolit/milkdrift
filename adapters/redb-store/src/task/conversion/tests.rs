@@ -32,6 +32,7 @@ pub(in crate::task) fn projected(
     work_index: Option<Value>,
 ) -> milkdrift_persistence::WorkflowIndexUpgrade {
     milkdrift_persistence::WorkflowIndexUpgrade {
+        hold_planners: Default::default(),
         closed_lineages: Default::default(),
         load: if snapshot.open_outputs.is_empty() {
             WorkflowLoad::default()
@@ -82,6 +83,7 @@ fn adoption_requires_the_previous_version_and_original_valid_limits() -> Result<
         json!({"schema_version":6, "limits":limits(), "account":null}),
         json!({"schema_version":6, "limits":limits(), "steering":null}),
         json!({"schema_version":6, "limits":limits(), "recent_acceptances":[]}),
+        json!({"schema_version":6, "limits":limits(), "assessment":null}),
         current_document()?,
     ] {
         let before = document.clone();

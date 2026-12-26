@@ -20,7 +20,10 @@ use correction::adopt_correction;
 pub(super) use correction::correction_result;
 mod rebind;
 
+#[derive(Clone, Copy)]
 pub(super) enum EditOrigin<'a> {
+    Launch(&'a super::AssessmentRequest),
+    Assessment(&'a TaskId, &'a super::AssessmentProposal),
     Direct,
     Reviewed(&'a crate::CommandAuthorityClaim),
     Model(&'a TaskId, bool),
@@ -219,8 +222,10 @@ impl TaskRuntime {
         }
         let mut record = WorkflowRecord {
             steering: None,
+            assessment: BTreeMap::new(),
             recent_acceptances: Default::default(),
             decision_generation: 1,
+            feedback_basis: 0,
             admissions: BTreeMap::new(),
             admitted_model_batches: 0,
             rejected_responses: 0,
@@ -338,7 +343,8 @@ impl TaskRuntime {
     ) -> Result<WorkflowCommandReceipt, RuntimeError> {
         let (model_source, claim) = match origin {
             EditOrigin::Model(id, repair) => (Some((id, repair)), None),
-            EditOrigin::Direct => (None, None),
+            EditOrigin::Assessment(id, _) => (Some((id, false)), None),
+            EditOrigin::Launch(_) | EditOrigin::Direct => (None, None),
             EditOrigin::Reviewed(claim) => (None, Some(claim)),
         };
         let _guard = self
@@ -382,7 +388,9 @@ impl TaskRuntime {
             ));
             return receipt(self.commit(change)?);
         }
-        if batch.changes.is_empty() || batch.changes.len() > MAX_TASK_BATCH_ACTIONS {
+        if batch.changes.is_empty() && !matches!(origin, EditOrigin::Assessment(..))
+            || batch.changes.len() > MAX_TASK_BATCH_ACTIONS
+        {
             return Err(invalid("task batch must contain 1..=32 changes"));
         }
         let mut expanded = None;
@@ -390,6 +398,7 @@ impl TaskRuntime {
         // clock. New tasks can also use earlier producers as long as no
         // existing definition or corrective lineage changes.
         let mut record = match (model_source, batch.changes.as_slice()) {
+            (Some(_), []) => self.assessment_workflow(workflow)?,
             (None, [TaskChange::Guide { decision, .. }]) => {
                 self.direction_workflow(workflow, decision)?
             }
@@ -436,7 +445,9 @@ impl TaskRuntime {
                 }
             },
         };
-        if let Some((source, repair)) = model_source {
+        if let EditOrigin::Assessment(source, proposal) = origin {
+            record.check_proposal(source, proposal)?;
+        } else if let Some((source, repair)) = model_source {
             if record.steering.is_some() {
                 return Err(invalid(
                     "enrolled workflows require individual proposal review",
@@ -506,7 +517,17 @@ impl TaskRuntime {
         }
         let mut input_bindings = Vec::new();
         let mut renewal_result = None;
-        record.guard_changes(&batch.changes, &aliases)?;
+        let launch = matches!(origin, EditOrigin::Launch(_));
+        if let EditOrigin::Launch(request) = origin {
+            record.check_launch(request)?;
+        }
+        let substantive = batch.changes.iter().any(|change| {
+            !matches!(
+                change,
+                TaskChange::Wait { .. } | TaskChange::Resume { .. } | TaskChange::Continue
+            )
+        });
+        record.guard_changes(&batch.changes, &aliases, launch)?;
         let mut reviewed: Vec<_> = aliases.values().cloned().collect();
         for change in batch.changes {
             match change {
@@ -653,6 +674,7 @@ impl TaskRuntime {
                         return Err(invalid("resume must identify the current pause"));
                     }
                     super::policy::resume(&mut record)?;
+                    record.resume_assessments()?;
                 }
                 TaskChange::Resume { pause_generation } => {
                     if record.pause.as_ref().map(|p| p.generation) != Some(pause_generation)
@@ -663,6 +685,7 @@ impl TaskRuntime {
                         ));
                     }
                     record.pause = None;
+                    record.resume_assessments()?;
                 }
                 TaskChange::Wait { question } => {
                     if question.trim().is_empty() || question.len() > 4096 {
@@ -684,7 +707,9 @@ impl TaskRuntime {
                 TaskChange::Finish => record.finish_when_settled = true,
             }
         }
-        record.check_new_work(&reviewed)?;
+        if !launch {
+            record.check_new_work(&reviewed)?;
+        }
         if let Some(mut graph) = expanded {
             graph.subjects.extend(aliases.values().cloned());
             // Check affected consumers and all paths back to the edit.
@@ -712,8 +737,15 @@ impl TaskRuntime {
         } else if !aliases.is_empty() {
             additions::validate(&record, &aliases)?;
         }
-        if let Some((source, repair)) = model_source {
-            super::model_actions::accept_admission(&mut record, source, key, &aliases, repair)?;
+        match origin {
+            EditOrigin::Launch(request) => record.launched(request, &aliases)?,
+            EditOrigin::Assessment(source, proposal) => {
+                record.accept_assessment(source, key, proposal, &aliases, &reviewed)?
+            }
+            EditOrigin::Model(source, repair) => {
+                super::model_actions::accept_admission(&mut record, source, key, &aliases, repair)?
+            }
+            _ => {}
         }
         let expected = self.advance(&mut record)?;
         if record.steering.is_some()
@@ -723,7 +755,10 @@ impl TaskRuntime {
             return Err(invalid("required work has not completed successfully"));
         }
         record.decision_generation = record.generation;
-        if model_source.is_none() && reserved_action.is_none() {
+        if substantive {
+            record.feedback_basis = record.generation;
+        }
+        if model_source.is_none() && reserved_action.is_none() && !launch {
             record.remember(actor, key);
         }
         let mut acceptance = acceptance(record.generation, reserved_action, &aliases);

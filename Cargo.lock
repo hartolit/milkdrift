@@ -1061,7 +1061,6 @@ dependencies = [
  "milkdrift-blueprint",
  "milkdrift-capability",
  "milkdrift-capability-host",
- "milkdrift-contracts",
  "milkdrift-model",
  "milkdrift-persistence",
  "milkdrift-redb-store",

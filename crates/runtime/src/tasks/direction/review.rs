@@ -83,6 +83,9 @@ impl TaskRuntime {
 impl WorkflowRecord {
     pub(in crate::tasks) fn review_roots(&self, decision: &WorkflowDecision) -> BTreeSet<TaskId> {
         let mut ids = BTreeSet::new();
+        if let WorkflowDecision::Assess { sources, .. } = decision {
+            ids.extend(sources.iter().cloned());
+        }
         if let Some(s) = &self.steering {
             ids.extend(s.protected.iter().cloned());
             ids.extend(s.carried.iter().cloned());
@@ -120,6 +123,7 @@ impl WorkflowRecord {
                 &self.id,
                 self.generation,
                 &self.steering,
+                &self.assessment,
                 decision,
                 &self.inputs,
             ),
@@ -191,6 +195,15 @@ impl WorkflowRecord {
                     return Err(invalid("review a new direction to reopen this workflow"));
                 }
                 match decision {
+                    WorkflowDecision::Assess { .. }
+                    | WorkflowDecision::DisableAssessment { .. } => {
+                        self.check_assessment_command(actor, decision, &next)?;
+                        action = if matches!(decision, WorkflowDecision::Assess { .. }) {
+                            "assess"
+                        } else {
+                            "disable_assessment"
+                        };
+                    }
                     WorkflowDecision::Redirect {
                         objective,
                         reason,
@@ -278,6 +291,15 @@ impl WorkflowRecord {
                     }
                     WorkflowDecision::Finish { .. } => {
                         action = "finish";
+                        if self
+                            .assessment
+                            .values()
+                            .any(|p| matches!(p.status(), "pending" | "reviewing" | "waiting"))
+                        {
+                            return Err(invalid(
+                                "review outstanding assessment decisions or withdraw their permission before finishing",
+                            ));
+                        }
                         for check in &next.checks {
                             let approval = next.approvals.get(&check.name).ok_or_else(|| {
                                 invalid("close every protected check before finishing")
@@ -345,15 +367,21 @@ impl WorkflowRecord {
                 "the direction preview no longer matches this decision; review it again",
             ));
         }
+        self.direct_assessment(&next, decision, claim)?;
         let mut changed = Vec::new();
         for (id, task) in &self.tasks {
             let planner = !task.removed
+                && self.assessment_for(id).is_none()
                 && !task.legacy_planner
                 && (self.admissions.contains_key(id)
                     || !task.state.is_settled() && task.definition.actions.is_some());
+            let superseded = self.assessment_for(id).is_some_and(|p| !p.current())
+                && task.frozen.as_ref().is_none_or(|start| !start.entered);
             let stop = !task.state.is_settled()
-                && !next.permits(id)
-                && (next.stopped || task.frozen.as_ref().is_some_and(|start| !start.entered));
+                && (superseded
+                    || !next.permits(id)
+                        && (next.stopped
+                            || task.frozen.as_ref().is_some_and(|start| !start.entered)));
             if planner || stop {
                 changed.push((id.clone(), planner, stop));
             }
@@ -374,7 +402,7 @@ impl WorkflowRecord {
                 if task.frozen.is_none() {
                     task.state = TaskState::Stopped;
                     task.ended_at = Some(now);
-                    task.reason = Some("Withdrawn when the owner stopped the investigation".into());
+                    task.reason = Some("Withdrawn by the owner's decision".into());
                 }
             }
         }

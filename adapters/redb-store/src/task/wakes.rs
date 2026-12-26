@@ -245,6 +245,40 @@ pub(super) fn backfill(
     publish(&mut table, None, snapshot, count, totals)
 }
 
+// Conversion must preserve every delayed retry, including retries whose
+// actual due times differ from the activity's initial projection.
+pub(super) fn park_assessment(
+    write: &WriteTransaction,
+    prior: &WorkflowSnapshot,
+) -> Result<(), PersistenceError> {
+    let mut table = write.open_table(TASK_WAKES).map_err(error::redb)?;
+    let saved = Index::load(&table, &prior.workflow)?;
+    saved.check_source(prior.generation, &prior.activity, prior.updated_at)?;
+    let mut next = saved;
+    next.set(Reason::Assess, None);
+    let (before, after) = next.save(&mut table, &prior.workflow, Some(&saved))?;
+    if before != after {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+pub(super) fn compare_parked(
+    source: &ReadTransaction,
+    converted: &ReadTransaction,
+    workflow: &WorkflowId,
+) -> Result<(), PersistenceError> {
+    let old = source.open_table(TASK_WAKES).map_err(error::redb)?;
+    let new = converted.open_table(TASK_WAKES).map_err(error::redb)?;
+    let mut expected = Index::load(&old, workflow)?;
+    expected.set(Reason::Assess, None);
+    if expected != Index::load(&new, workflow)? {
+        return Err(invalid());
+    }
+    expected.verify_keys(&new, workflow)?;
+    Ok(())
+}
+
 fn publish(
     table: &mut Table<'_>,
     prior: Option<Index>,

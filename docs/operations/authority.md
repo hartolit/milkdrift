@@ -20,6 +20,7 @@ permissions. Issuing another preset requires a new grant revision.
 | Preset | Permitted work within the selected workflows |
 | --- | --- |
 | `workflow_owner` | Create and execute tasks, edit and cancel work, set the direction, change protected checks and approve evidence. |
+| `workflow_assessor` | Adds permission to delegate [ongoing assessment](daemon.md#leave-a-review-running) to the workflow owner's operations. Only the original owner using the current execution grant can authorize it. |
 | `workflow_reconciler` | Check an uncertain task's original request on a permitted peer. This cannot submit work, change the direction or grant a manual success. |
 | `workflow_steward` | Inspect, edit and cancel tasks and redirect work. Protected checks and approval remain separate. |
 | `criteria_editor` | Inspect work and change the protected checks. |

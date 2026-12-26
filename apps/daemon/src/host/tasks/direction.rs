@@ -28,7 +28,7 @@ impl Owner {
                 .map_err(failure)?;
         decision.validate().map_err(failure)?;
         match &decision {
-            WorkflowDecision::Stop { .. } => {}
+            WorkflowDecision::Stop { .. } | WorkflowDecision::DisableAssessment { .. } => {}
             WorkflowDecision::Enroll { operations, .. } => {
                 self.check_operations(session, operations)?
             }
@@ -238,6 +238,7 @@ pub(super) fn review(
     actor: &str,
     page: &[TaskSummaryDto],
     permitted: impl Fn(AuthorityOperation) -> bool,
+    may_read: impl Fn(&str) -> Result<bool, PublicFailure>,
 ) -> Result<WorkflowReviewDto, PublicFailure> {
     let steering = record.steering.as_ref();
     let mut held = Vec::new();
@@ -273,6 +274,17 @@ pub(super) fn review(
         Some(_) if record.header.activity.wait_question.is_some() => {
             "Resolve the outstanding question."
         }
+        Some(_) if record.assessment.values().any(|a| a.status() == "waiting") => {
+            "Check what the reviewer needs before continuing or changing direction."
+        }
+        Some(_)
+            if record
+                .assessment
+                .values()
+                .any(|a| matches!(a.status(), "pending" | "reviewing")) =>
+        {
+            "The daemon is reviewing the evidence. You can leave or change direction."
+        }
         Some(_) if record.header.activity.active_starts > 0 => {
             "Wait for outstanding work or change direction."
         }
@@ -281,7 +293,58 @@ pub(super) fn review(
         }
         Some(_) => "Review remaining work before finishing.",
     };
+    // Reviewers can quote their inputs. Recheck the response before
+    // disclosing model text, even when its task is outside the visible page.
+    let mut assessments = Vec::new();
+    for (check, p) in &record.assessment {
+        let mut reason = p.reason.clone();
+        let mut decisions = Vec::new();
+        for d in &p.decisions {
+            let allowed = match d.response_artifact.as_deref() {
+                Some(id) => may_read(id)?,
+                None => true,
+            };
+            let explanation = if allowed {
+                d.reason.clone()
+            } else {
+                let restricted = "Read access to the reviewer response is required.";
+                if p.reason == d.reason {
+                    reason = restricted.to_owned();
+                }
+                restricted.to_owned()
+            };
+            decisions.push(milkdrift_control_protocol::tasks::AssessmentDecisionDto {
+                source: d.source.to_string(),
+                disposition: d.disposition.clone(),
+                reason: explanation,
+                generation: d.generation,
+                tasks: d.tasks.iter().map(ToString::to_string).collect(),
+            });
+        }
+        assessments.push(milkdrift_control_protocol::tasks::AssessmentDto {
+            check: check.clone(),
+            reviewer: p.reviewer.clone(),
+            sources: p.sources.iter().map(ToString::to_string).collect(),
+            rounds: p.rounds,
+            round_limit: p.round_limit,
+            streak: p.streak,
+            stall_limit: p.stall_limit,
+            status: p.status().into(),
+            reason,
+            gap: p.gap.clone(),
+            source: p.source.as_ref().map(ToString::to_string),
+            version: p.version,
+            decisions,
+        });
+    }
     Ok(WorkflowReviewDto {
+        can_assess: Some(
+            actor == record.owner_actor
+                && permitted(AuthorityOperation::AssessWorkflow)
+                && permitted(AuthorityOperation::Apply)
+                && permitted(AuthorityOperation::SteerWorkflow),
+        ),
+        assessments: (!assessments.is_empty()).then_some(assessments),
         can_steer: permitted(AuthorityOperation::SteerWorkflow),
         can_amend: permitted(AuthorityOperation::AmendWorkflowCriteria),
         can_attest: permitted(AuthorityOperation::ApproveWorkflowEvidence),

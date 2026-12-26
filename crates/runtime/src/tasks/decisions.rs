@@ -217,7 +217,10 @@ impl WorkflowRecord {
             Pending | Accepted => entry.reason.is_none() && !entry.repair_allowed,
             Rejected => entry.reason.is_some(),
             Repaired => entry.reason.is_some() && entry.repair_allowed,
-            Dismissed => entry.reason.is_some() || task.legacy_planner && !entry.repair_allowed,
+            Dismissed => {
+                entry.reason.is_some()
+                    || (task.legacy_planner || start.assessment) && !entry.repair_allowed
+            }
         };
         if !valid {
             return Err(invalid());

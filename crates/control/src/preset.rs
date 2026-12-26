@@ -42,6 +42,8 @@ pub enum AuthorityPreset {
     CriteriaEditor,
     /// Inspect work and attest to evidence without changing requirements or tasks.
     EvidenceApprover,
+    /// Own a workflow and explicitly delegate bounded assessment of its evidence.
+    WorkflowAssessor,
 }
 
 impl AuthorityPreset {
@@ -169,6 +171,11 @@ impl AuthorityPreset {
                     AmendWorkflowCriteria,
                     ApproveWorkflowEvidence,
                 ]);
+                operations
+            }
+            Self::WorkflowAssessor => {
+                let mut operations = Self::WorkflowOwner.operations();
+                operations.insert(AuthorityOperation::AssessWorkflow);
                 operations
             }
             Self::WorkflowSteward => {

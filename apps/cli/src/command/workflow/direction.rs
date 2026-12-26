@@ -111,6 +111,9 @@ pub(super) async fn preview(
 // checks for the requested action without trusting free-form diagnostics.
 fn conflict(decision: &WorkflowDecisionDto) -> &'static str {
     match decision {
+        WorkflowDecisionDto::Assess { .. } | WorkflowDecisionDto::DisableAssessment { .. } => {
+            "Assessment change refused. Check the current direction, owner grant, reviewer, evidence sources and remaining rounds in workflow show WORKFLOW."
+        }
         WorkflowDecisionDto::Attest { .. } => {
             "Approval was refused. Check the generation, check name and owner requirement in workflow show WORKFLOW. Use workflow task WORKFLOW VERIFIER and workflow result WORKFLOW VERIFIER to verify the frozen sources, successful outcome and exact required verdict, including whitespace."
         }

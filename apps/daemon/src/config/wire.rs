@@ -54,6 +54,8 @@ pub enum AuthorityPresetConfig {
     RetentionManager,
     /// Create, execute and steer workflows, amend protected checks and approve evidence.
     WorkflowOwner,
+    /// Workflow owner who may explicitly authorize finite automatic reviews.
+    WorkflowAssessor,
     /// Edit, cancel and steer tasks while keeping protected checks and approval separate.
     WorkflowSteward,
     /// Observe the original execution for an uncertain workflow task on a scoped peer.

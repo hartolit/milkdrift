@@ -8,6 +8,8 @@ export const decisionLabels = {
   redirect: 'Redirect work',
   amend: 'Change protected checks',
   attest: 'Approve evidence',
+  assess: 'Allow ongoing assessment',
+  disable_assessment: 'Disable assessment',
   stop: 'Stop workflow',
   finish: 'Finish workflow',
 };
@@ -17,6 +19,8 @@ export const confirmationLabels = {
   redirect: 'Confirm redirect',
   amend: 'Confirm amendment',
   attest: 'Confirm approval',
+  assess: 'Confirm assessment',
+  disable_assessment: 'Confirm disable',
   stop: 'Confirm stop',
   finish: 'Confirm finish',
 };
@@ -33,6 +37,8 @@ export function canGuide(workflow: WorkflowReadDto | null, decision: WorkflowDec
       const check = review.direction?.checks.find((entry) => entry.name === decision.check);
       return review.can_attest && !!check && (!check.owner_approval || review.is_owner);
     }
+    case 'assess':
+    case 'disable_assessment': return !!review.direction && review.is_owner && review.can_assess === true;
     case 'stop': return review.can_steer && workflow.can_stop;
     case 'finish':
     case 'redirect': return review.can_steer;

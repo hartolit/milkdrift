@@ -51,6 +51,28 @@ pub(super) struct Baseline {
 }
 
 impl Baseline {
+    // A reviewer can propose adoption for one particular blocked output.
+    // The guarded index already knows the affected IDs and versions. Do
+    // not open a consumer's definition or expose its other dependencies.
+    pub(super) fn blocked_consumers<'a>(
+        &'a self,
+        original: &'a TaskId,
+        output: &'a str,
+    ) -> impl Iterator<Item = (&'a TaskId, u64)> {
+        self.index.live.iter().filter_map(move |(id, work)| {
+            let Stage::Queued {
+                version, readiness, ..
+            } = &work.stage
+            else {
+                return None;
+            };
+            readiness
+                .required_outputs()
+                .any(|pair| pair == (original, output))
+                .then_some((id, *version))
+        })
+    }
+
     pub(super) fn has_expired(&self) -> bool {
         self.index.settled.expired != 0
     }
@@ -72,6 +94,8 @@ pub(super) struct WorkIndex {
     live: BTreeMap<TaskId, Work>,
     settled: Settled,
     pub(super) pending: BTreeSet<TaskId>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    assessment_due: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     fanout: Option<fanout::Fanout>,
 }
@@ -205,7 +229,7 @@ impl WorkIndex {
             || digest != index_digest(&index, &snapshot.workflow, decision, snapshot.load)?
             || index.task_count()? != snapshot.activity.task_count
             || index.settled.expired != snapshot.activity.expired_tasks
-            || index.pending.is_empty() && snapshot.activity.assess
+            || index.pending.is_empty() && !index.assessment_due && snapshot.activity.assess
             || snapshot.activity.cancel && index.requested_stops(None).next().is_none()
         {
             return Err(inconsistent());
@@ -530,6 +554,7 @@ fn build(record: &WorkflowRecord) -> Result<WorkIndex, RuntimeError> {
         live,
         settled: Settled::from_record(record)?,
         pending: record.assessment_candidates().cloned().collect(),
+        assessment_due: record.assessment_due(),
         fanout: None,
     };
     index.queue_settlements(record);
@@ -768,6 +793,7 @@ fn live_limit_includes_unselected_work_but_excludes_settled_rows()
             ..Settled::default()
         },
         pending: BTreeSet::new(),
+        assessment_due: false,
         fanout: None,
     };
     assert_eq!(index.task_count()?, 4097);
@@ -827,6 +853,7 @@ fn publication_and_settlement_share_the_source_slot_until_a_decision_closes_it()
             ..Settled::default()
         },
         pending: BTreeSet::new(),
+        assessment_due: false,
         fanout: None,
     };
     let pending = ModelAdmission {

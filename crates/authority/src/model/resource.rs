@@ -126,6 +126,8 @@ pub enum AuthorityOperation {
     AmendWorkflowCriteria,
     /// Attest to the evidence for a protected requirement in a direct request.
     ApproveWorkflowEvidence,
+    /// Delegate bounded reviews of a workflow under the owner's current grant.
+    AssessWorkflow,
 }
 
 impl AuthorityOperation {
@@ -137,6 +139,7 @@ impl AuthorityOperation {
                 | Self::ReconcileWorkflowPeer
                 | Self::AmendWorkflowCriteria
                 | Self::ApproveWorkflowEvidence
+                | Self::AssessWorkflow
         )
     }
 }

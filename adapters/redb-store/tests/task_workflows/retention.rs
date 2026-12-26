@@ -115,6 +115,69 @@ fn unexpected(
 }
 
 #[test]
+fn current_review_pins_park_settlements_and_releasing_the_last_reference_restores_expiry()
+-> TestResult {
+    let root = tempfile::tempdir()?;
+    let open = || RedbStore::open_with_config(aged(root.path()));
+    let store = open()?;
+    let mut request = create([
+        stopped("selected", &[]),
+        stopped("observed", &[]),
+        stopped("review", &[]),
+    ])?;
+    let workflow = request.snapshot.workflow.clone();
+    request.snapshot.load = Some(Default::default());
+    request.snapshot.document = json!({
+        "generation":1, "schema_version":8, "admitted_tasks":3, "steering":{"direction":1},
+        "recent_acceptances":[{"actor":"alice","key":"original","generation":1}],
+        "assessment":{"objective":{"reviewer":"model","grant":{"id":"g"},"round_limit":4,"stall_limit":2,
+            "enabled":true, "sources":["selected"],"observed":{"observed":{}},"source":"review","decisions":[]}}
+    });
+    store.commit_workflow(request)?;
+    for _ in 0..3 {
+        assert!(store.collect_due_workflow_task(&[], unexpected)?);
+    }
+    assert_eq!(store.next_workflow_expiry()?, None);
+    drop(store);
+    let store = open()?;
+    let mut decision = commit("brief", 2, Some("redirect"))?;
+    decision.snapshot = store.workflow(&workflow)?.ok_or("workflow")?;
+    decision.snapshot.generation = 2;
+    let document = &mut decision.snapshot.document;
+    *document.get_mut("generation").ok_or("generation")? = 2.into();
+    let check = document
+        .pointer_mut("/assessment/objective")
+        .and_then(Value::as_object_mut)
+        .ok_or("policy")?;
+    check.insert("sources".into(), json!([]));
+    check.insert("observed".into(), json!({}));
+    check.insert("source".into(), Value::Null);
+    check.insert("decisions".into(),json!([{"generation":2,"reason":"old direction","source":"review","disposition":"conflict","tasks":[]}]));
+    store.commit_workflow(decision)?;
+    for _ in 0..3 {
+        assert_eq!(
+            store.next_workflow_expiry()?,
+            Some(TimestampMillis::new(DUE))
+        );
+        assert!(store.collect_due_workflow_task(&[], project)?);
+    }
+    let saved = store.workflow(&workflow)?.ok_or("workflow")?;
+    assert_eq!(saved.activity.expired_tasks, 3);
+    assert!(failures(&store)?.is_empty());
+    let mut reuse = commit("brief", 6, Some("reuse"))?;
+    reuse.snapshot = saved;
+    reuse.snapshot.generation = 6;
+    *reuse
+        .snapshot
+        .document
+        .pointer_mut("/assessment/objective/sources")
+        .ok_or("sources")? = json!(["selected"]);
+    assert!(store.commit_workflow(reuse).is_err());
+    assert!(store.workflow_receipt("alice", "reuse")?.is_none());
+    Ok(())
+}
+
+#[test]
 fn leaf_collection_preserves_replay_failure_charges_and_identity_across_restart() -> TestResult {
     let root = tempfile::tempdir()?;
     let mut first = stopped("r", &[]);

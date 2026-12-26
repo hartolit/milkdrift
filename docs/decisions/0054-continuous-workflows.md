@@ -119,6 +119,22 @@ At the configured finite consecutive limit wait for a person. A separate cumulat
 survives new IDs, genuine progress, edits and restart. This bounds even a reviewer that invents
 new wording forever. It does not establish that the authorized next step is useful.
 
+### Delegating one check
+
+The owner separately authorizes [ongoing assessment](../reference/control-api.md#ongoing-assessment).
+Enrollment alone leaves decisions manual. Each reviewer uses a normal task
+and a frozen, scoped manifest. The daemon binds a single outstanding source
+and coalesces newer evidence. It commits the disposition, any admitted work
+and the receipt together. An invalid reply closes that source with a recorded
+refusal. It cannot consume another reviewer's authorization.
+
+The current implementation treats a matching positive verifier result or a
+substantive change of direction or criteria as progress. It counts even a
+useful-looking intermediate trace against the consecutive limit. This can
+ask a person to intervene early when an investigation has no machine-checkable
+verdict. It keeps novelty judgments out of prose and prevents an unlimited
+series of renamed operations. Owners can still direct a new strategy themselves.
+
 ## What the clients should expose
 
 Keep the answer and follow-up first for ordinary work. For ongoing work lead with the current

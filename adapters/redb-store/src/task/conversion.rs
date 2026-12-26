@@ -1,7 +1,9 @@
 //! Offline only. Keep the original read transaction as a reference while
 //! installing one workflow at a time on the exclusively held disposable copy.
 //! Old format markers remain until every row and receipt has been checked.
+mod planners;
 pub(super) mod progress;
+pub(crate) use planners::verify_preserved;
 #[cfg(test)]
 pub(super) mod tests;
 use progress::{Phase, Progress};
@@ -36,9 +38,41 @@ use std::collections::BTreeSet;
 
 const ACCOUNT_DOCUMENT: u64 = 7;
 
+pub(super) fn require_unenrolled(
+    document: &Value,
+    work_index: Option<&Value>,
+) -> Result<(), PersistenceError> {
+    if document.get("assessment").is_some()
+        || document.get("feedback_basis").is_some()
+        || work_index.is_some_and(|index| index.pointer("/0/assessment_due").is_some())
+    {
+        return Err(error::corruption("unexpected historical assessment"));
+    }
+    Ok(())
+}
+
+// A paused workflow may have no assessment wake even while its index
+// still contains eligible replies. Reopening the copy must not restore
+// that eligibility when a later command releases the pause.
+pub(super) fn require_parked(snapshot: &WorkflowSnapshot) -> Result<(), PersistenceError> {
+    if snapshot.activity.assess
+        || snapshot
+            .work_index
+            .as_ref()
+            .and_then(|index| index.pointer("/0/pending"))
+            .is_some_and(|pending| pending.as_array().is_none_or(|ids| !ids.is_empty()))
+    {
+        return Err(error::corruption(
+            "historical proposal still eligible for automatic review",
+        ));
+    }
+    Ok(())
+}
+
 // Through physical 41 receipts prove edits but the workflow didn't record
 // steering or maintain a list of recent direct acceptances.
 pub(super) fn require_manual(document: &Value) -> Result<(), PersistenceError> {
+    require_unenrolled(document, None)?;
     if document.get("steering").is_some() || document.get("recent_acceptances").is_some() {
         return Err(error::corruption(
             "unexpected steering or recent acceptances in a historical workflow",
@@ -222,6 +256,7 @@ fn checked_projection(
     // Keep the accepted envelope for comparison without cloning the embedded
     // task history. Runtime owns the document upgrade and recalculates capacity.
     let document = old.document.take();
+    require_manual(&document)?;
     if document.get("account").is_some() {
         return Err(error::corruption("unexpected historical workflow account"));
     }
@@ -230,18 +265,20 @@ fn checked_projection(
         .get("inputs")
         .cloned()
         .ok_or_else(|| error::corruption("missing legacy input map"))?;
-    let task_ids: BTreeSet<_> = document
+    let tasks = document
         .get("tasks")
         .and_then(serde_json::Value::as_object)
-        .ok_or_else(|| error::corruption("missing legacy task map"))?
-        .keys()
-        .cloned()
-        .collect();
+        .ok_or_else(|| error::corruption("missing legacy task map"))?;
+    for task in tasks.values() {
+        rows::require_historical_start(task)?;
+    }
+    let task_ids: BTreeSet<_> = tasks.keys().cloned().collect();
     let projected = project(LegacyWorkflowSnapshot {
         document,
         ..old.clone()
     })?;
     let next = &projected.snapshot;
+    require_unenrolled(&next.document, next.work_index.as_ref())?;
     if next.workflow != old.workflow
         || next.document.get("limits") != limits.as_ref()
         || next.generation != old.generation
@@ -395,26 +432,16 @@ pub(crate) fn finish(
     super::require_capacity(&write, &totals, account)?;
     let bytes = json::encode(&totals, "task accounting")?;
     if version >= 41 {
-        let accounting = write.open_table(TASK_ACCOUNTING).map_err(error::redb)?;
-        if accounting
-            .get("global")
-            .map_err(error::redb)?
-            .as_ref()
-            .map(redb::AccessGuard::value)
-            != Some(bytes.as_slice())
-        {
-            return Err(error::corruption(
-                "conversion changed the original accounting",
-            ));
-        }
+        check_copied_rows(&source, &write, TASK_ACCOUNTING)?;
+        planners::check_balances(&source, &totals)?;
     } else {
         totals.write_load_check(&write)?;
-        write
-            .open_table(TASK_ACCOUNTING)
-            .map_err(error::redb)?
-            .insert("global", bytes.as_slice())
-            .map_err(error::redb)?;
     }
+    write
+        .open_table(TASK_ACCOUNTING)
+        .map_err(error::redb)?
+        .insert("global", bytes.as_slice())
+        .map_err(error::redb)?;
     {
         let mut metadata = write.open_table(METADATA).map_err(error::redb)?;
         metadata
@@ -513,6 +540,10 @@ fn index_workflows(
             ));
         }
         let prior: WorkflowSnapshot = json::decode(original.value(), "task workflow")?;
+        require_unenrolled(&prior.document, prior.work_index.as_ref())?;
+        if version >= 27 {
+            progress::require_untouched_rows(&projected.source, &reader.0, key.value())?;
+        }
         // Through physical 33 all admissions shared a single lifetime
         // limit. Reject an oversized source before expanding any proofs.
         if version < 35 && prior.activity.wakes.is_some() {
@@ -551,6 +582,7 @@ fn index_workflows(
         }
         snapshot.work_index = upgrade.work_index;
         snapshot.load = Some(upgrade.load);
+        require_unenrolled(&snapshot.document, snapshot.work_index.as_ref())?;
         super::require_work_index(&snapshot)?;
         totals.reserved_bytes = replace(
             totals.reserved_bytes,
@@ -570,6 +602,18 @@ fn index_workflows(
             ));
         }
         let write = db.begin_write().map_err(error::redb)?;
+        if !upgrade.hold_planners.is_empty() {
+            if version < 26 {
+                return Err(error::corruption(
+                    "planner missing the initial projection hold",
+                ));
+            }
+            rows::hold_planners(&write, &mut snapshot, &upgrade.hold_planners)?;
+            totals.history_bytes =
+                replace(totals.history_bytes, prior.task_bytes, snapshot.task_bytes)?;
+            snapshot.activity.assess = false;
+        }
+        require_parked(&snapshot)?;
         if version >= 38 {
             // These rows already contributed to the source balance. Check
             // their assignments without replacing them or charging them twice.
@@ -586,7 +630,7 @@ fn index_workflows(
             )?
             .charge(totals.history_bytes)?;
         }
-        if (27..41).contains(&version) {
+        if (27..41).contains(&version) || prior.activity.assess {
             totals.history_bytes =
                 headers::replace(&write, Some(&prior), &snapshot, totals.history_bytes)?;
         }
@@ -601,9 +645,7 @@ fn index_workflows(
         rows::require_size(&snapshot)?;
         let bytes = json::encode(&snapshot, "task workflow")?;
         if version >= 38 && bytes != original.value() {
-            return Err(error::corruption(
-                "storage adoption changed the original workflow",
-            ));
+            planners::check_snapshot(&prior, &snapshot, &upgrade.hold_planners)?;
         }
         totals.history_bytes = replace(
             totals.history_bytes,
@@ -663,7 +705,10 @@ fn index_workflows(
         } else {
             // An acknowledged release or a delayed retry is part of the
             // source. Never replace its time with an immediate wake.
-            super::wakes::check(&reader.0, &snapshot)?;
+            super::wakes::check(&reader.0, &prior)?;
+            if prior.activity.assess {
+                super::wakes::park_assessment(&write, &prior)?;
+            }
         }
         if version < 40 {
             totals.history_bytes = add(
@@ -681,6 +726,8 @@ fn index_workflows(
                 totals.history_bytes,
                 super::expiry_queue::backfill(&write, &reader.0, &snapshot)?,
             )?;
+        }
+        if version < 41 || bytes != original.value() {
             write
                 .open_table(TASK_WORKFLOWS)
                 .map_err(error::redb)?

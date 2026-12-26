@@ -1,8 +1,8 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { copy, detailScope } from '../lib/canvas';
-  import { saveBlob } from '../lib/presentation';
-  import type { CheckApprovalDto, DirectionPreviewDto, DirectionPreviewRequest, ProtectedCheckDto, RecentAcceptanceDto, TaskReadDto, TaskSessionDto, WorkflowDecisionDto, WorkflowOperationDto, WorkflowReadDto, WorkflowReceipt } from '../lib/protocol.generated';
+  import { resultPreview, saveBlob } from '../lib/presentation';
+  import type { AssessmentDecisionDto, CheckApprovalDto, DirectionPreviewDto, DirectionPreviewRequest, ProtectedCheckDto, RecentAcceptanceDto, TaskReadDto, TaskSessionDto, WorkflowDecisionDto, WorkflowOperationDto, WorkflowReadDto, WorkflowReceipt } from '../lib/protocol.generated';
   import { canGuide, confirmationLabels, decisionLabels, type DecisionDraft, type Guide } from '../lib/review';
   import { DaemonError, type DaemonClient } from '../lib/transport';
   import DecisionEditor from './DecisionEditor.svelte';
@@ -17,6 +17,12 @@
 
   const review = $derived(workflow.review);
   const direction = $derived(review?.direction);
+  const assessments = $derived(review?.assessments ?? []);
+  const ongoing = $derived(assessments.filter((item) => item.status !== 'disabled'));
+  const reviewers = $derived(direction?.operations.filter((op) => op.operation === 'model.generate') ?? []);
+  const requirements = $derived(direction?.checks.length
+    ? direction.checks.filter((check) => !Object.hasOwn(direction.approvals, check.name)).map((check) => check.name)
+    : ['objective']);
   const completed = $derived(!!direction && workflow.state === 'completed');
   const base = $derived('/v1/workflows/' + encodeURIComponent(workflow.id));
   const scope = $derived(JSON.stringify([session.daemon_id, session.actor_id, detailScope(workflow),
@@ -97,6 +103,8 @@
     });
   }
   function canReview(decision: WorkflowDecisionDto) {
+    if (decision.kind === 'disable_assessment' && !ongoing.some((item) => item.check === decision.check)) return false;
+    if (decision.kind === 'assess' && (!requirements.length || !reviewers.length)) return false;
     return !direction?.stopped && (decision.kind === 'enroll') === !direction
       && (!completed || decision.kind === 'redirect' || decision.kind === 'stop')
       && canGuide(workflow, decision);
@@ -149,13 +157,64 @@
   <small>Evidence digest · {item.evidence}</small>
 {/snippet}
 
+{#snippet assessmentDecision(item: AssessmentDecisionDto, displayedReason?: string)}
+  <p><strong>Decision · {item.disposition.replaceAll('_', ' ')}</strong> · generation {item.generation}</p>
+  {#if item.reason !== displayedReason}<p>{item.reason}</p>{/if}
+  <button class="quiet" disabled={reading} onclick={() => showEvidence(item.source)}>View reviewer response · {taskLabel(item.source)}</button>
+  {#each item.tasks as id (id)}
+    <button class="connection-row" disabled={reading} onclick={() => showEvidence(id)}>View admitted task · {taskLabel(id)}</button>
+  {/each}
+{/snippet}
+
 <section class="review" aria-label="Workflow decisions">
   {#if review && direction}
     <h3>Current direction · generation {direction.version}</h3>
     <p class="objective">{direction.objective}</p>
     <p>Why · {direction.reason}</p>
     {#if direction.dissent}<button class="quiet" disabled={reading} onclick={() => showEvidence(direction.dissent!)}>View challenge · {taskLabel(direction.dissent)}</button>{/if}
-    <p class="notice">{review.next_decision}</p>
+    <p class="notice">{assessments.length ? 'Next step · ' : ''}{review.next_decision}</p>
+    {#if assessments.length}
+      <h3>Ongoing assessment</h3>
+      {#if workflow.execution_grant}
+        <p>Owner’s execution grant · {workflow.execution_grant.grant_id} · revision {workflow.execution_grant.grant_revision}</p>
+      {/if}
+      {#each assessments as item (item.check)}
+        {@const disable = { kind: 'disable_assessment' as const, check: item.check, reason: '' }}
+        <article class="obligation" aria-label={`Assessment for ${item.check}`}>
+          <strong>{item.check} · {item.status}</strong>
+          <p class:notice={item.status === 'waiting'} class:warning={item.status === 'waiting'}>{item.reason}</p>
+          {#if item.gap}<p>Evidence gap · {item.gap}</p>{/if}
+          <p>Reviewer · {item.reviewer} · direction {item.version}
+            <small>{item.rounds} of {item.round_limit} rounds used · {item.streak} of {item.stall_limit} consecutive rounds without progress</small>
+          </p>
+          {#if item.source}
+            <button class="connection-row" disabled={reading} onclick={() => showEvidence(item.source!)}>View outstanding review · {taskLabel(item.source)}</button>
+          {/if}
+          {#if item.decisions.length}
+            {@render assessmentDecision(item.decisions[0], item.reason)}
+            {#if item.decisions.length > 1}
+              <details>
+                <summary>Earlier assessment decisions</summary>
+                {#each item.decisions.slice(1) as previous (previous.generation)}
+                  {@render assessmentDecision(previous)}
+                {/each}
+              </details>
+            {/if}
+          {/if}
+          {#if item.sources.length}
+            <details>
+              <summary>Selected evidence sources ({item.sources.length})</summary>
+              {#each item.sources as id (id)}
+                <button class="connection-row" disabled={reading} onclick={() => showEvidence(id)}>View evidence · {taskLabel(id)}</button>
+              {/each}
+            </details>
+          {:else}<p class="field-hint">No additional evidence sources selected.</p>{/if}
+          {#if !draft && canReview(disable)}
+            <button disabled={locked || capacityBlocked} onclick={() => start(disable)}>Disable assessment for {item.check}</button>
+          {/if}
+        </article>
+      {/each}
+    {/if}
     <details>
       <summary>Authorized operations and effects</summary>
       {@render operations(direction.operations)}
@@ -207,6 +266,8 @@
   {#if evidence}
     <h3 tabindex="-1" bind:this={evidenceHeading}>Evidence · {evidence.definition.title}</h3>
     <small>{evidence.id} · version {evidence.version} · {evidence.state}</small>
+    {#if evidence.reason}<p>{evidence.reason}</p>{/if}
+    <details><summary>Task instructions</summary><p class="task-instructions">{evidence.definition.instructions}</p></details>
     {#if evidence.frozen}
       <p>{evidence.definition.capability.id} · generation {evidence.frozen.capability_generation}</p>
       {#each Object.entries(evidence.frozen.inputs) as [name, input] (name)}
@@ -222,8 +283,16 @@
       <p>Access to this result is restricted.</p>
     {:else if evidence.result}
       {#if !evidence.result.text_unavailable && evidence.result.text}
-        <pre>{evidence.result.text}</pre>
-        {#if evidence.result.text_truncated}<p>Only part of this result is shown.</p>{/if}
+        {@const preview = resultPreview(evidence.result)}
+        <pre>{preview.text}</pre>
+        {#if preview.truncated}<p>Only part of this result is shown.</p>{/if}
+        {#if preview.evidence}
+          <details>
+            <summary>Response details</summary>
+            <code class="response">{preview.evidence}</code>
+            {#if evidence.result.text_truncated}<p>Download the result for all response details.</p>{/if}
+          </details>
+        {/if}
       {/if}
       <OutputDownloads outputs={evidence.result.outputs} disabled={reading} showIdentity ondownload={download} />
     {:else}<p>No retained result is available yet.</p>{/if}
@@ -241,6 +310,27 @@
       {#if decision.kind === 'enroll'}{@render operations(decision.operations)}{/if}
       {#if decision.kind === 'redirect' && decision.dissent}<p>Challenge · {taskLabel(decision.dissent)}</p>{/if}
       {#if decision.kind === 'attest'}<p>Approve · {decision.check}</p>{/if}
+      {#if decision.kind === 'assess'}
+        {@const reviewer = reviewers.find((op) => op.capability === decision.reviewer)}
+        {@const previous = assessments.find((item) => item.check === decision.check)}
+        <p>Assess · {decision.check}</p>
+        <p>Reviewer · {decision.reviewer}{reviewer ? ` · generation ${reviewer.generation}` : ''}</p>
+        <p>Maximum rounds · {decision.round_limit}. Ask for help after {decision.stall_limit} {decision.stall_limit === 1 ? 'round' : 'consecutive rounds'} without progress.</p>
+        {#if previous}<p class="notice warning">This replaces the previous settings. Rounds already used still count ({previous.rounds}).</p>{/if}
+        {#each decision.sources as id (id)}
+          <button class="connection-row" disabled={reading} onclick={() => showEvidence(id)}>View selected evidence · {taskLabel(id)}</button>
+        {:else}<p>No additional evidence sources selected.</p>{/each}
+        <p>The daemon can run reviews and accept work while you’re away. Protected approvals stay separate. The following limits on operations and effects still apply.</p>
+        {@render operations(direction?.operations ?? [])}
+      {:else if decision.kind === 'disable_assessment'}
+        <p>End ongoing assessment for <strong>{decision.check}</strong>. Previous decisions and spending remain.</p>
+      {:else if decision.kind === 'redirect' && ongoing.length}
+        <p class="notice warning">Ongoing assessment continues under the new direction with the same limits. Only carried tasks and the selected challenge can remain as evidence sources. An earlier review cannot authorize new work.</p>
+      {:else if decision.kind === 'attest' && ongoing.some((item) => item.check === decision.check)}
+        <p>Approval ends ongoing assessment for this check.</p>
+      {:else if decision.kind === 'amend' && ongoing.length}
+        <p class="notice warning">Assessments continue for requirements you keep. Removing a requirement ends its assessment.</p>
+      {/if}
       <p>Reason · {decision.reason}</p>
       {#if decision.kind === 'amend' || decision.kind === 'redirect'}
         <p class="notice warning">All previous approvals reopen. Earlier evidence and decisions remain in the history.</p>
@@ -252,7 +342,7 @@
         {@const other = result.additional}
         <p class="notice warning">Beyond this preview, {other.withdrawn} tasks lose permission, {other.released} gain it, {other.retained} stay permitted and {other.held} stay held. Of these, {other.outstanding} have outstanding effects. Review the workflow pages before accepting.</p>
       {/if}
-      <p>Entered work can still settle and incur charges. Permission alone does not start work.</p>
+      <p>Entered work can still settle and incur charges.</p>
       <ul>
         {#each result.tasks as task (task.task)}
           <li><strong>{task.title} · {task.state}</strong>
@@ -284,7 +374,7 @@
       {/if}
       <form onsubmit={(event) => { event.preventDefault(); void inspect(); }}>
         <fieldset disabled={locked}>
-          <DecisionEditor {workflow} {details} {session} bind:decision={draft.decision} />
+          <DecisionEditor {workflow} {details} {session} {reviewers} {requirements} bind:decision={draft.decision} />
           <button class="primary" type="submit">Preview decision</button>
         </fieldset>
       </form>
@@ -295,6 +385,12 @@
       {#if !direction && review.can_steer}
         <button disabled={locked || capacityBlocked} onclick={() => start({ kind: 'enroll', objective: '', reason: '', operations: [], carry: [], checks: [] })}>{decisionLabels.enroll}</button>
       {:else if direction}
+        {@const assessment = { kind: 'assess' as const, check: '', reviewer: '', sources: [], round_limit: 0, stall_limit: 0, reason: '' }}
+        {#if canReview(assessment)}
+          <button disabled={locked || capacityBlocked} onclick={() => start(assessment)}>{decisionLabels.assess}</button>
+        {:else if !completed && canGuide(workflow, assessment) && !reviewers.length}
+          <p class="field-hint">Ongoing assessment needs a reviewer model among the authorized operations.</p>
+        {/if}
         {#if review.can_steer}
           <button disabled={locked || capacityBlocked} onclick={() => start({ kind: 'redirect', objective: '', reason: '', dissent: null, carry: [] })}>{decisionLabels.redirect}</button>
         {/if}
@@ -313,6 +409,7 @@
 </section>
 
 <style>
+  .response { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
   .review { font-size: .82rem; line-height: 1.5; margin-block: 14px; }
   .review :global(small) { display: block; color: var(--muted); overflow-wrap: anywhere; }
   .review :global(fieldset) { min-width: 0; border: 0; margin: 0 0 12px; padding: 0; }

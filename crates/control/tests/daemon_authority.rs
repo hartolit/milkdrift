@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-const PRESETS: [AuthorityPreset; 13] = [
+const PRESETS: [AuthorityPreset; 15] = [
     AuthorityPreset::Invoker,
     AuthorityPreset::Observer,
     AuthorityPreset::Advisor,
@@ -22,6 +22,8 @@ const PRESETS: [AuthorityPreset; 13] = [
     AuthorityPreset::StorageManager,
     AuthorityPreset::RetentionManager,
     AuthorityPreset::WorkflowOwner,
+    AuthorityPreset::WorkflowAssessor,
+    AuthorityPreset::WorkflowReconciler,
     AuthorityPreset::WorkflowSteward,
     AuthorityPreset::CriteriaEditor,
     AuthorityPreset::EvidenceApprover,

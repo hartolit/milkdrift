@@ -37,6 +37,8 @@ pub struct TaskRows {
 /// Read-only projection. Callers must check scope before reading and independently
 /// authorize the artifacts referenced by tasks, inputs and model responses.
 pub struct TaskWindow {
+    /// Ongoing review budgets and decisions, independent of the task page.
+    pub assessment: BTreeMap<String, super::Assessment>,
     /// Current direction, protected evidence requirements and manual decisions.
     pub steering: Option<super::Steering>,
     pub(super) recent: std::collections::VecDeque<super::recent::Acceptance>,
@@ -241,6 +243,7 @@ impl TaskRuntime {
                 || matches!(selection, TaskSelection::One(task) if admission.aliases.values().any(|id| id == task))
         });
         Ok(TaskWindow {
+            assessment: record.assessment,
             steering: record.steering,
             recent: record.recent_acceptances,
             capacity,

@@ -10,6 +10,14 @@ and verifies the selected publications. Submitting a guide repeats those
 checks. Finish also checks each original approver's grant. A model reply
 cannot supply its own approval, amendment or direction.
 
+An owner with the `workflow_assessor` preset can authorize unattended review
+of a named check or an objective without protected checks. The command needs
+inspection, steering, editing and `AssessWorkflow` on this workflow. The
+owner selects the reviewer, evidence and finite round limits. Withdrawal
+uses the same command path and does not require the evidence to remain readable.
+The [assessment tests](tests/model_admission/assessment.rs) exercise a review
+that proposes a new measurement and a redirect that makes an earlier plan stale.
+
 Creating a workflow requires creation and start scope for its daemon-derived identity. Editing future
 definitions requires edit scope; a batch containing a stop request separately requires cancellation
 scope. Read authorization is checked again against the current grant and clock, including receipt
@@ -41,11 +49,19 @@ inputs referenced by the proposed changes. Those reads share one generation. A b
 with no such references goes straight to runtime for admission.
 
 Before scheduler polling, the daemon calls `process_model_admissions` on a bounded workflow page.
-Control reads the exact retained model response with the workflow's scoped authority and parses only
-its structured batch. It never promotes result text to commands. Invalid/conflicted proposals retain
-a diagnostic; an explicitly permitted feedback task receives the response and a fresh snapshot.
-Out-of-grant proposals wait for a person. Every feedback task uses the same capability, tools and
-cumulative account, and its exact source key prevents duplicate retries after restart.
+For each due review, Control rechecks the workflow grant and permission to read the selected
+sources. Runtime admits the ordinary review task. When it settles, Control checks the grant
+and frozen sources again and reads the exact `model_response` under current artifact permissions.
+Only a typed disposition can propose work. Runtime checks that the evidence and direction
+still apply and commits the decision with any accepted changes. Advice to finish or stop
+leaves the owner's decision open.
+
+An ordinary planner still returns a structured task batch. Plain result text cannot issue
+commands. A malformed batch can receive format feedback only under explicit policy and
+on the same basis. A conflict or denied action stays available for human review.
+Each feedback task uses the same capability, tools and account. Its exact source key
+prevents duplicate retries after restart. Control supplies the rejected response as
+data and gives the task fresh instructions limited to correcting its format.
 Control skips proposals from converted planners, including late replies. An editor can
 combine selected changes with `DismissAdmission` in one authorized batch. Closing one
 proposal leaves other held planners untouched.

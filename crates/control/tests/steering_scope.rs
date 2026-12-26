@@ -12,11 +12,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-const DECISIONS: [AuthorityOperation; 4] = [
+const DECISIONS: [AuthorityOperation; 5] = [
     AuthorityOperation::SteerWorkflow,
     AuthorityOperation::ReconcileWorkflowPeer,
     AuthorityOperation::AmendWorkflowCriteria,
     AuthorityOperation::ApproveWorkflowEvidence,
+    AuthorityOperation::AssessWorkflow,
 ];
 
 fn grant(preset: AuthorityPreset) -> TestResult<AuthorityGrant> {
@@ -108,6 +109,11 @@ fn each_role_adds_only_its_own_decisions_with_current_workflow_scope() -> TestRe
     };
     for (preset, base, extra) in [
         (
+            AuthorityPreset::WorkflowAssessor,
+            WorkflowOwner,
+            BTreeSet::from([AuthorityOperation::AssessWorkflow]),
+        ),
+        (
             WorkflowOwner,
             Autonomous,
             BTreeSet::from([
@@ -149,7 +155,7 @@ fn each_role_adds_only_its_own_decisions_with_current_workflow_scope() -> TestRe
         for operation in DECISIONS {
             let direct = request(&current, operation, "review")?;
             let decision = evaluator.evaluate(&direct)?;
-            if !extra.contains(&operation) {
+            if !extra.contains(&operation) && !base.operations().contains(&operation) {
                 assert_eq!(
                     decision.reason_codes(),
                     &[DecisionReasonCode::OperationMismatch]

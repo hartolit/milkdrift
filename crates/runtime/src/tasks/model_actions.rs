@@ -15,7 +15,6 @@ use std::collections::BTreeMap;
 use std::ops::Bound;
 
 pub(super) const REASON_BYTES: usize = 2048;
-pub(super) const AUTHORING_TASKS: u16 = 32;
 const REPLACED_GRANT: &str = "the workflow execution grant changed after this model task started. Review its proposal manually";
 
 /// Retained disposition of one opted-in model task's immutable response.
@@ -92,6 +91,8 @@ impl ModelAdmission {
 /// One settled, non-legacy planner and the authority basis for checking its proposal.
 /// The selected generation pins any further reads needed for that decision.
 pub struct ModelResponseSource {
+    /// Ongoing reviews require a typed, scoped disposition.
+    pub assessment: bool,
     /// Owning workflow.
     pub id: WorkflowId,
     /// Generation of the selection, which may be later than the planner's start.
@@ -164,6 +165,9 @@ impl WorkflowRecord {
     }
 
     fn needs_decision(&self, id: &TaskId) -> bool {
+        if self.held() && self.assessment_for(id).is_some() {
+            return false;
+        }
         self.admissions.get(id).is_some_and(|entry| {
             entry.pending_decision()
                 && (entry.status == ModelAdmissionStatus::Pending || !self.feedback_blocked(id))
@@ -171,11 +175,13 @@ impl WorkflowRecord {
     }
 
     pub(super) fn needs_assessment(&self) -> bool {
-        self.assessment_candidates()
-            .any(|id| self.needs_decision(id))
+        self.assessment_due()
+            || self
+                .assessment_candidates()
+                .any(|id| self.needs_decision(id))
     }
 
-    fn source_has_current_grant(&self, source: &TaskId) -> Result<bool, RuntimeError> {
+    pub(super) fn source_has_current_grant(&self, source: &TaskId) -> Result<bool, RuntimeError> {
         let task = self
             .tasks
             .get(source)
@@ -252,6 +258,7 @@ impl TaskRuntime {
                 record.check_worker(task)?;
                 record.check_decision(task)?;
                 return Ok(Some(ModelResponseSource {
+                    assessment: record.assessment_for(source).is_some(),
                     id: record.id,
                     generation: record.generation,
                     current_authority: record.execution_authority,
@@ -378,7 +385,7 @@ impl TaskRuntime {
     // A competing acceptance or dismissal can win after maintenance selects
     // the source. Its late refusal is a no-op, but the absence of a proposal
     // (including a task that is only an allocated child) is still an error.
-    fn refusal_workflow(
+    pub(super) fn refusal_workflow(
         &self,
         workflow: &WorkflowId,
         source: &TaskId,
@@ -429,7 +436,7 @@ impl TaskRuntime {
         // A binding can win after control read an invalid proposal. Its old
         // instructions cannot seed a feedback task under the replacement.
         admission.status = ModelAdmissionStatus::Rejected;
-        admission.repair_allowed = repair;
+        admission.repair_allowed = repair && admission.expected_generation >= record.feedback_basis;
         let reason = admission.save_refusal_reason(reason, current_grant);
         record.rejected_responses = record
             .rejected_responses
@@ -516,6 +523,7 @@ pub(super) fn check_admission(
     if repair {
         if admission.status != ModelAdmissionStatus::Rejected
             || !admission.repair_allowed
+            || admission.expected_generation < record.feedback_basis
             || record.rejected_responses >= record.limits.rejected_responses
             || batch.expected_generation != record.generation
             || record.feedback_blocked(source)
@@ -601,6 +609,62 @@ fn invalid(message: impl std::fmt::Display) -> RuntimeError {
     RuntimeError::InvalidTransition(message.to_string())
 }
 
+// A correction and the original settlement must both be explicit inputs.
+// Only report addresses for the same required publication. The command
+// still has to name the binding and pass adoption's version and type checks.
+fn correction_targets(
+    workflow: &WorkflowRecord,
+    planner: &TaskRecord,
+) -> Result<Vec<serde_json::Value>, RuntimeError> {
+    use milkdrift_blueprint::TaskInputBinding;
+    let mut targets = std::collections::BTreeSet::new();
+    let inputs = &planner.definition.inputs;
+    for binding in inputs.values() {
+        let TaskInputBinding::TaskOutput {
+            task,
+            output,
+            optional: false,
+        } = binding
+        else {
+            continue;
+        };
+        let Some(original) = workflow
+            .tasks
+            .get(task)
+            .and_then(|row| row.definition.corrective_of.as_ref())
+        else {
+            continue;
+        };
+        if !inputs
+            .values()
+            .any(|item| matches!(item,TaskInputBinding::SettledOutcome{task} if task==original))
+        {
+            continue;
+        }
+        let prior = workflow
+            .tasks
+            .baseline
+            .as_ref()
+            .ok_or_else(|| invalid("missing correction selection"))?;
+        for (consumer, version) in prior.blocked_consumers(original, output) {
+            if workflow.permits_task(consumer) {
+                targets.insert((original, output, consumer, version));
+                if targets.len() > milkdrift_blueprint::MAX_CORRECTION_REDIRECTS {
+                    return Err(invalid("too many blocked consumers to review together"));
+                }
+            }
+        }
+    }
+    Ok(targets
+        .into_iter()
+        .map(|(producer, output, id, version)| {
+            serde_json::json!({
+                "producer":producer,"output":output,"id":id,"version":version
+            })
+        })
+        .collect())
+}
+
 pub(super) fn authoring_context(
     workflow: &WorkflowRecord,
     task: &super::TaskRecord,
@@ -609,7 +673,10 @@ pub(super) fn authoring_context(
         .generation
         .checked_add(1)
         .ok_or_else(|| invalid("authoring generation overflow"))?;
-    let tasks: Vec<_> = workflow.tasks.values().take(usize::from(AUTHORING_TASKS)).map(|value| serde_json::json!({
+    if workflow.assessment_for(&task.id).is_some() {
+        return super::assessment::context::authoring(workflow, task, generation);
+    }
+    let tasks: Vec<_> = workflow.tasks.values().filter(|t|t.id==task.id||task.definition.dependencies.contains(&t.id)||task.definition.corrective_of.as_ref()==Some(&t.id)).map(|value| serde_json::json!({
         "id":value.id, "version":value.version, "state":value.state, "title":value.definition.title,
         "dependencies":value.definition.dependencies, "dependency_predicates":value.definition.dependency_predicates, "outputs":value.definition.outputs,
         "corrective_of":value.definition.corrective_of, "started":value.frozen.is_some()
@@ -628,6 +695,7 @@ pub(super) fn authoring_context(
     let snapshot = serde_json::json!({
         "expected_generation":generation,"workflow_id":workflow.id,"source_task":task.id,
         "tasks":tasks,"omitted_tasks":omitted,
+        "correction_targets":correction_targets(workflow,task)?,
         "limits":workflow.limits,"admitted_tasks":workflow.admitted_tasks,
         "admitted_model_batches":workflow.admitted_model_batches,
         "definition_example":example

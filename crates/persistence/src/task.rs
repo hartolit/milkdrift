@@ -75,6 +75,8 @@ pub struct WorkflowImport {
 /// The converter compares the earlier index before replacing it and charges
 /// any additional reservations before publishing the new store.
 pub struct WorkflowIndexUpgrade {
+    /// Pre-upgrade planners whose existing or future response requires individual review.
+    pub hold_planners: std::collections::BTreeSet<TaskId>,
     /// Failure counts for closed roots reconstructed from retained detail,
     /// including zero. Physical 40 also checks each compact root against
     /// the original count while reading expired tasks.

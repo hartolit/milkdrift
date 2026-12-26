@@ -170,6 +170,8 @@ fn project_fixture(fixture: &Fixture, workflow: &WorkflowId, source: Source) -> 
         .remove("recent_acceptances")
         .ok_or("missing acceptance history")?;
     fields.remove("account").ok_or("missing current account")?;
+    // Historical stores predate the separate generation for format feedback.
+    let feedback = fields.remove("feedback_basis");
     fields.insert("inputs".into(), serde_json::to_value(&record.inputs)?);
     let mut projected = match source {
         Source::Embedded => {
@@ -249,6 +251,9 @@ fn project_fixture(fixture: &Fixture, workflow: &WorkflowId, source: Source) -> 
             .insert("recent_acceptances".into(), retained)
             .is_none()
     );
+    if let Some(basis) = feedback {
+        assert!(fields.insert("feedback_basis".into(), basis).is_none());
+    }
     projected
         .snapshot
         .document

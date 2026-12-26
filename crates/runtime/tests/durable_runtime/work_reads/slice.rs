@@ -124,7 +124,7 @@ fn a_full_join_checks_every_source_and_leaves_a_turn_for_its_neighbor() -> TestR
 }
 
 #[test]
-fn planner_pages_share_the_allowance_with_inputs_open_starts_and_fanout() -> TestResult {
+fn planner_reads_only_its_dependency_and_open_starts_alongside_inputs() -> TestResult {
     let root = tempfile::tempdir()?;
     let (runtime, control, store, faults) = model_fixture(root.path())?;
     let (mut create, mut ready) = initial()?;
@@ -173,19 +173,16 @@ fn planner_pages_share_the_allowance_with_inputs_open_starts_and_fanout() -> Tes
     assert_eq!(before.activity.active_starts, 1);
     faults.take_scheduling_charge()?;
     faults.take_reads()?;
-    assert!(runtime.tick_due(1)?.is_empty());
-    // The remaining visit is the one live edge, charged by runtime.
-    assert_eq!(charge(&faults)?, 199);
-    assert_eq!(store.workflow(id)?.as_ref(), Some(&before));
-    let dispatch = runtime.tick_due(1)?.pop().ok_or("planner did not resume")?;
+    let dispatch = runtime.tick_due(1)?.pop().ok_or("missing planner")?;
     assert_eq!(dispatch.node().as_str(), planner.as_str());
-    // A fresh snapshot and the remaining 17 authoring rows.
-    assert_eq!(charge(&faults)?, 18);
+    // Header, three selected rows and 180 input values. The one live
+    // dependency edge is charged by runtime separately.
+    assert_eq!(charge(&faults)?, 184);
     let reads = faults.take_reads()?;
-    assert_eq!(reads.len(), 32);
-    assert_eq!(reads.values().sum::<usize>(), 35);
-    assert_eq!(reads.get(&producer), Some(&2));
-    assert_eq!(reads.get(&planner), Some(&2));
+    assert_eq!(reads.len(), 3);
+    assert_eq!(reads.values().sum::<usize>(), 3);
+    assert_eq!(reads.get(&producer), Some(&1));
+    assert_eq!(reads.get(&planner), Some(&1));
     WorkflowRecord::verify_import(
         store.as_ref(),
         store.workflow(id)?.ok_or("missing workflow")?,

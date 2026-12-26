@@ -22,6 +22,12 @@ during tool use. The [manual review](../../docs/reference/control-api.md#manual-
 covers the live work and selected evidence at one generation. An entered
 effect still needs its own terminal evidence after permission changes.
 
+For [ongoing assessment](src/tasks/assessment.rs), the workflow selects
+one authorized check and captures its named observations. Control verifies
+the grant and sources before launch and before admission. A new observation
+invalidates a pending proposal for that check. An unrelated report can leave
+it valid. A declined review and its remaining allowance survive restart.
+
 Use `task_rows` for one task or page with its header. A supplied generation must match.
 Use `task_window` when the caller also needs workflow inputs, limits and model decisions.
 A page includes decisions for its sources. A single task can also show the

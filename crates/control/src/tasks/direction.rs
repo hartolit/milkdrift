@@ -4,7 +4,6 @@ use super::{
     ActorAuthorityContext, AuthorityOperation, ControlError, TaskControlService, WorkflowId,
 };
 use milkdrift_blueprint::WorkflowDecision;
-use milkdrift_persistence::ArtifactReadRequest;
 use milkdrift_runtime::DirectionPreview;
 
 impl TaskControlService {
@@ -31,6 +30,11 @@ impl TaskControlService {
                 authorize(AuthorityOperation::ApproveWorkflowEvidence)?
             }
             WorkflowDecision::Amend { .. } => authorize(AuthorityOperation::AmendWorkflowCriteria)?,
+            WorkflowDecision::Assess { .. } | WorkflowDecision::DisableAssessment { .. } => {
+                authorize(AuthorityOperation::SteerWorkflow)?;
+                authorize(AuthorityOperation::Apply)?;
+                authorize(AuthorityOperation::AssessWorkflow)?;
+            }
             _ => {
                 authorize(AuthorityOperation::SteerWorkflow)?;
                 if matches!(decision,WorkflowDecision::Enroll{checks,..} if !checks.is_empty()) {
@@ -61,7 +65,10 @@ impl TaskControlService {
                 "confirm-approval",
             )?;
         }
-        if matches!(decision, WorkflowDecision::Stop { .. }) {
+        if matches!(
+            decision,
+            WorkflowDecision::Stop { .. } | WorkflowDecision::DisableAssessment { .. }
+        ) {
             // Withdrawing permission neither consumes nor discloses results.
             review.evidence.clear();
             return Ok(review);
@@ -73,46 +80,9 @@ impl TaskControlService {
             remaining = remaining
                 .checked_sub(read.reference().size_bytes())
                 .ok_or_else(|| invalid("review evidence exceeds 16 MiB"))?;
-            self.check_publication(read, reference.digest())?;
+            self.read_publication(read, |_| {})?;
         }
         Ok(review)
-    }
-
-    fn check_publication(
-        &self,
-        mut read: ArtifactReadRequest,
-        digest: &str,
-    ) -> Result<(), ControlError> {
-        let mut hash = blake3::Hasher::new();
-        loop {
-            let chunk = self.artifacts.read_chunk(&read)?;
-            let offset = read
-                .offset()
-                .checked_add(
-                    u64::try_from(chunk.bytes.len()).map_err(|_| invalid("evidence too large"))?,
-                )
-                .ok_or_else(|| invalid("evidence overflow"))?;
-            hash.update(&chunk.bytes);
-            if chunk.end_of_artifact {
-                if offset != read.reference().size_bytes()
-                    || hash.finalize().to_hex().as_str() != digest
-                {
-                    return Err(invalid(
-                        "publication no longer matches the reviewed evidence",
-                    ));
-                }
-                return Ok(());
-            }
-            if chunk.bytes.is_empty() {
-                return Err(invalid("evidence read made no progress"));
-            }
-            read = ArtifactReadRequest::new(
-                read.reference().clone(),
-                offset,
-                read.maximum_bytes(),
-                read.authority().clone(),
-            )?;
-        }
     }
 }
 

@@ -75,7 +75,7 @@ fn older_clients_can_compare_receipts_but_cannot_negotiate_result_reads() {
 
     let previous = ProtocolVersion {
         major: 3,
-        minor: 16,
+        minor: 17,
     };
     assert!(matches!(
         previous.negotiate(),
@@ -91,7 +91,8 @@ fn older_clients_can_compare_receipts_but_cannot_negotiate_result_reads() {
         (15, true),
         (16, true),
         (17, true),
-        (18, false),
+        (18, true),
+        (19, false),
     ] {
         let query = WorkflowReceiptQuery {
             major: 3,

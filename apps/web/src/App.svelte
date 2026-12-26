@@ -59,7 +59,8 @@
   let bootstrap: DaemonClient | undefined;
   let bootstrapGeneration = 0;
   let active = $derived(connections.find((connection) => connection.profile.id === activeId));
-  let visibleDraft = $derived(active?.drafts.find((draft) => draft.id === active.visibleDraftId));
+  const visibleDraftIndex = $derived(active?.drafts.findIndex((draft) => draft.id === active.visibleDraftId) ?? -1);
+  const visibleDraft = $derived(active?.drafts[visibleDraftIndex]);
   const maxDrafts = 8;
   let workflowView: { canNavigate: () => boolean; addTask: () => Promise<void> } | undefined = $state();
 
@@ -685,7 +686,7 @@
         {:else}
           {#if visibleDraft && (visibleDraft.target.kind === 'new' || active.selected?.id === visibleDraft.target.workflowId)}
             {@const connection = active}{@const draft = visibleDraft}
-            {#key draft.id}<CanvasWorkspace bind:this={workflowView} canvas={draft} workflow={draft.target.kind === 'existing' && connection.selected?.id === draft.target.workflowId ? connection.selected : null} client={connection.client} session={connection.session} preferredCapability={connection.preferredCapability} onaccepted={accepted.bind(null, connection, draft)} onreviewed={reviewed.bind(null, connection, draft)} onrefresh={() => refresh(connection)} onpage={(cursor) => selectWorkflow(connection, connection.selectedId, cursor, false, false)} onerror={composerError.bind(null, connection)} oncapabilitychoice={(capability) => connection.preferredCapability = capability} onmodels={showModels} ondiscard={() => discardDrawing(connection, draft)} />{/key}
+            {#key draft.id}<CanvasWorkspace bind:this={workflowView} bind:canvas={connection.drafts[visibleDraftIndex]} workflow={draft.target.kind === 'existing' && connection.selected?.id === draft.target.workflowId ? connection.selected : null} client={connection.client} session={connection.session} preferredCapability={connection.preferredCapability} onaccepted={accepted.bind(null, connection, draft)} onreviewed={reviewed.bind(null, connection, draft)} onrefresh={() => refresh(connection)} onpage={(cursor) => selectWorkflow(connection, connection.selectedId, cursor, false, false)} onerror={composerError.bind(null, connection)} oncapabilitychoice={(capability) => connection.preferredCapability = capability} onmodels={showModels} ondiscard={() => discardDrawing(connection, draft)} />{/key}
           {:else if active.selectedId}
             <div class="panel" role="status">{active.reading ? 'Loading workflow…' : 'This workflow could not be loaded.'}<button onclick={() => refresh(active!)}>Retry workflow</button></div>
           {:else}

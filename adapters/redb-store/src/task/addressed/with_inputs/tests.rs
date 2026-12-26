@@ -1,4 +1,5 @@
 mod active;
+mod assessment;
 mod decisions;
 mod lineages;
 mod pins;
@@ -238,7 +239,7 @@ fn index(
     snapshot: WorkflowSnapshot,
     physical: u32,
 ) -> Result<milkdrift_persistence::WorkflowIndexUpgrade, PersistenceError> {
-    assert!((26..=42).contains(&physical));
+    assert!((26..=43).contains(&physical));
     assert_eq!(snapshot.load, (physical >= 37).then_some(ENTERED));
     if let Some(index) = &snapshot.work_index {
         assert_eq!(index, &json!({"open":["draft"]}));
@@ -359,7 +360,7 @@ fn physical_27_indexes_only_the_workflow_and_preserves_every_original_fact() -> 
         RedbStore::open(root.path()),
         Err(PersistenceError::UnsupportedVersion {
             found: 27,
-            supported: 43,
+            supported: 44,
             ..
         })
     ));
@@ -401,7 +402,7 @@ fn physical_27_indexes_only_the_workflow_and_preserves_every_original_fact() -> 
                     .get(key)?
                     .ok_or("missing marker")?
                     .value(),
-                43
+                44
             );
         }
         let encoded = json::encode(&expected, "task workflow")?;

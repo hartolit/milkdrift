@@ -30,6 +30,245 @@ fn direction_change(generation: u64) -> TestResult<WorkflowCommit> {
     Ok(request)
 }
 
+fn assessment(generation: u64) -> TestResult<WorkflowCommit> {
+    let launch = generation.is_multiple_of(2);
+    let mut request = direction_change(generation)?;
+    request.snapshot.document = direction_change(1)?.snapshot.document;
+    let mut entries = Vec::new();
+    for completed in (3..=generation)
+        .rev()
+        .filter(|n| !n.is_multiple_of(2))
+        .take(8)
+    {
+        entries.push(json!({
+            "generation":completed, "source":format!("review-{completed}"),
+            "disposition":"unavailable","tasks":[], "reason":format!("failure at {completed}")
+        }));
+    }
+    let source = launch.then(|| format!("review-{}", generation + 1));
+    let fields = request
+        .snapshot
+        .document
+        .as_object_mut()
+        .ok_or("workflow")?;
+    fields.insert("feedback_basis".into(), 1.into());
+    fields.insert("assessment".into(),json!({
+        "objective":{
+            "reviewer":"review","enabled":true,"sources":["evidence"],"grant":{"id":"grant"},
+            "source":source,"observed":{"evidence":{"version":1}},"round_limit":10,"stall_limit":2,
+            "decisions":entries, "epoch":generation
+        }
+    }));
+    request.snapshot.activity.task_count = u32::try_from(1 + generation / 2)?;
+    if generation == 1 {
+        request
+            .task_rows
+            .insert(TaskId::new("evidence")?, json!({"id":"evidence"}));
+    } else if let Some(task) = source {
+        request
+            .task_rows
+            .insert(TaskId::new(&task)?, json!({"id":task}));
+    } else {
+        request.command = None;
+    }
+    Ok(request)
+}
+
+#[test]
+fn automatic_review_records_only_new_decisions_and_keeps_old_receipts_across_restart() -> TestResult
+{
+    let root = tempfile::tempdir()?;
+    let open = || RedbStore::open_with_config(config(root.path()));
+    let store = open()?;
+    for generation in 1..=19 {
+        store.commit_workflow(assessment(generation)?)?;
+    }
+    let usage = store.workflow_storage_usage()?;
+    let receipt = store
+        .workflow_receipt("alice", "edit-2")?
+        .ok_or("lost launch")?;
+    drop(store);
+    check_charges(root.path(), usage)?;
+    {
+        let db = Database::open(root.path().join("milkdrift.redb"))?;
+        let table = db.begin_read()?.open_table(DECISIONS)?;
+        for generation in 2u64..=19 {
+            let key = format!("5:brief:{generation:020}:");
+            let bytes = table.get(key.as_str())?.ok_or("lost decision")?;
+            let saved: Value = serde_json::from_slice(bytes.value())?;
+            let controls = saved
+                .pointer("/payload/change/controls")
+                .ok_or("control delta")?;
+            assert_eq!(
+                controls
+                    .get("assessment")
+                    .and_then(Value::as_str)
+                    .map(str::len),
+                Some(64)
+            );
+            assert!(controls.get("assessment_policy").is_none());
+            if generation.is_multiple_of(2) {
+                assert!(controls.get("review:objective").is_none());
+            } else {
+                assert_eq!(saved.pointer("/payload/receipt"), Some(&Value::Null));
+                assert_eq!(
+                    controls.pointer("/review:objective/reason"),
+                    Some(&json!(format!("failure at {generation}")))
+                );
+            }
+        }
+    }
+    let store = open()?;
+    assert!(failures(&store)?.is_empty());
+    let saved = store
+        .workflow(&WorkflowId::new("brief")?)?
+        .ok_or("workflow")?;
+    assert_eq!(saved.document, assessment(19)?.snapshot.document);
+    assert_eq!(
+        saved
+            .document
+            .pointer("/assessment/objective/decisions/7/generation"),
+        Some(&json!(5))
+    );
+    assert_eq!(
+        store.commit_workflow(assessment(2)?)?,
+        WorkflowCommitOutcome::Replay(receipt)
+    );
+    assert_eq!(store.workflow_storage_usage()?, usage);
+    Ok(())
+}
+
+#[test]
+fn assessment_refuses_an_unapproved_policy_invalid_source_and_an_edited_earlier_reason()
+-> TestResult {
+    let root = tempfile::tempdir()?;
+    let store = RedbStore::open_with_config(config(root.path()))?;
+    for generation in 1..=4 {
+        store.commit_workflow(assessment(generation)?)?;
+    }
+    let usage = store.workflow_storage_usage()?;
+    for (field, bad) in [
+        ("/assessment", Value::Null),
+        ("/assessment/objective/grant", json!({"id":"replacement"})),
+        ("/assessment/objective/enabled", json!(false)),
+        ("/assessment/objective/reviewer", json!("different")),
+        ("/assessment/objective/observed", json!({"absent":{}})),
+        ("/assessment/objective/decisions/0/generation", json!(4)),
+        (
+            "/assessment/objective/decisions/0/disposition",
+            json!("keep"),
+        ),
+        (
+            "/assessment/objective/decisions/0/source",
+            json!("review-3"),
+        ),
+        (
+            "/assessment/objective/decisions/0/tasks",
+            json!(["invented"]),
+        ),
+        (
+            "/assessment/objective/decisions/1/reason",
+            json!("rewritten"),
+        ),
+        ("/feedback_basis", json!(5)),
+    ] {
+        let mut bad_review = assessment(5)?;
+        *bad_review
+            .snapshot
+            .document
+            .pointer_mut(field)
+            .ok_or("field")? = bad;
+        assert!(store.commit_workflow(bad_review).is_err(), "{field}");
+    }
+    assert_eq!(store.workflow_storage_usage()?, usage);
+    store.commit_workflow(assessment(5)?)?;
+    let mut launch = assessment(6)?;
+    *launch
+        .snapshot
+        .document
+        .get_mut("feedback_basis")
+        .ok_or("basis")? = 4.into();
+    assert!(store.commit_workflow(launch).is_err());
+    let mut launch = assessment(6)?;
+    launch.command = None;
+    assert!(store.commit_workflow(launch).is_err());
+    assert!(failures(&store)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn accepted_review_explanations_keep_the_original_publication_after_admission_is_archived()
+-> TestResult {
+    let root = tempfile::tempdir()?;
+    let store = RedbStore::open_with_config(config(root.path()))?;
+    store.commit_workflow(assessment(1)?)?;
+    let mut launch = assessment(2)?;
+    launch
+        .snapshot
+        .document
+        .as_object_mut()
+        .ok_or("workflow")?
+        .insert(
+            "admissions".into(),
+            json!({"review-3":proposal(2,"pending")}),
+        );
+    store.commit_workflow(launch)?;
+    let usage = store.workflow_storage_usage()?;
+    let mut review = assessment(3)?;
+    review.command = direction_change(3)?.command;
+    review.command.as_mut().ok_or("receipt")?.result =
+        json!({"workflow_id":"brief","generation":3,"aliases":{}});
+    let mut acceptance = proposal(2, "pending");
+    *acceptance.get_mut("status").ok_or("status")? = "accepted".into();
+    *acceptance.get_mut("receipt_key").ok_or("key")? = "edit-3".into();
+    review
+        .snapshot
+        .document
+        .as_object_mut()
+        .ok_or("workflow")?
+        .insert("admissions".into(), json!({"review-3":acceptance}));
+    let path = "/assessment/objective/decisions/0";
+    *review
+        .snapshot
+        .document
+        .pointer_mut(path)
+        .ok_or("review")?
+        .get_mut("disposition")
+        .ok_or("disposition")? = "keep".into();
+    assert!(store.commit_workflow(review.clone()).is_err());
+    review
+        .snapshot
+        .document
+        .pointer_mut(path)
+        .and_then(Value::as_object_mut)
+        .ok_or("review")?
+        .insert("response_artifact".into(), "another-publication".into());
+    assert!(store.commit_workflow(review.clone()).is_err());
+    assert_eq!(store.workflow_storage_usage()?, usage);
+    *review
+        .snapshot
+        .document
+        .pointer_mut("/assessment/objective/decisions/0/response_artifact")
+        .ok_or("publication")? = "reply-2".into();
+    store.commit_workflow(review.clone())?;
+    drop(store);
+    let store = RedbStore::open_with_config(config(root.path()))?;
+    assert!(failures(&store)?.is_empty());
+    let saved = store
+        .workflow(&review.snapshot.workflow)?
+        .ok_or("workflow")?;
+    assert_eq!(saved.document.get("admissions"), Some(&json!({})));
+    assert_eq!(
+        saved.document.pointer(path),
+        review.snapshot.document.pointer(path)
+    );
+    assert_eq!(
+        store.workflow_admissions(&saved.workflow, 3, One(&TaskId::new("review-3")?))?,
+        [(TaskId::new("review-3")?, acceptance)].into()
+    );
+    Ok(())
+}
+
 #[test]
 fn a_manual_workflow_starts_its_recent_list_without_rewriting_past_decisions() -> TestResult {
     let root = tempfile::tempdir()?;

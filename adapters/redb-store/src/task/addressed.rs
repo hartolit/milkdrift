@@ -2,6 +2,7 @@
 //! to identify planners to hold and move the observed inputs out of metadata.
 //! Physical 26 already records input history from cutover. Physical 27 also
 //! separates immutable facts. Preserve those rows at their existing addresses.
+//! The index pass holds any later planners after checking the stopped source.
 #![deny(clippy::arithmetic_side_effects)]
 
 use super::conversion::progress::{Phase, Progress};
@@ -365,6 +366,7 @@ fn check_accounts(
     let mut reserved = 0;
     let mut stops = 0;
     let mut active_starts = 0;
+    let mut peer_wakes = 0;
     let mut active = active_load.then(WorkflowLoad::default);
     let mut tasks = 0;
     let mut proofs = 0;
@@ -376,6 +378,10 @@ fn check_accounts(
     for row in workflows.iter().map_err(error::redb)? {
         let (key, value) = row.map_err(error::redb)?;
         let saved: WorkflowSnapshot = json::decode(value.value(), "task workflow")?;
+        conversion::require_unenrolled(&saved.document, saved.work_index.as_ref())?;
+        if source.is_none() {
+            conversion::require_parked(&saved)?;
+        }
         if source.is_some_and(|format| format < ConversionSource::WithSteering) {
             conversion::require_manual(&saved.document)?;
         }
@@ -384,7 +390,10 @@ fn check_accounts(
             .wakes
             .is_some_and(|times| times.peer.is_some())
         {
-            return Err(error::corruption("unexpected historical peer wake"));
+            if source.is_some_and(|format| format < ConversionSource::WithPeerRequests) {
+                return Err(error::corruption("unexpected historical peer wake"));
+            }
+            peer_wakes = add(peer_wakes, 1)?;
         }
         headers::check(&header, key.value(), Some(&saved))?;
         if retention {
@@ -476,7 +485,7 @@ fn check_accounts(
             history = add(history, bytes.value().len() as u64)?;
         }
     }
-    if totals.peer_wakes != 0
+    if totals.peer_wakes != peer_wakes
         || totals.active != active
         || totals.active_starts != active_starts
         || totals.input_count != input_count

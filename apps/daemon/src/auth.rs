@@ -219,6 +219,7 @@ fn grant(config: &ActorBindingConfig, actor: &ActorRef) -> Result<AuthorityGrant
         AuthorityPresetConfig::StorageManager => AuthorityPreset::StorageManager,
         AuthorityPresetConfig::RetentionManager => AuthorityPreset::RetentionManager,
         AuthorityPresetConfig::WorkflowReconciler => AuthorityPreset::WorkflowReconciler,
+        AuthorityPresetConfig::WorkflowAssessor => AuthorityPreset::WorkflowAssessor,
         AuthorityPresetConfig::WorkflowOwner => AuthorityPreset::WorkflowOwner,
         AuthorityPresetConfig::WorkflowSteward => AuthorityPreset::WorkflowSteward,
         AuthorityPresetConfig::CriteriaEditor => AuthorityPreset::CriteriaEditor,

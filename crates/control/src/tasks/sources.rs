@@ -8,9 +8,10 @@ use milkdrift_authority::{
 };
 use milkdrift_blueprint::{
     MAX_CORRECTION_REDIRECTS, MAX_TASK_BATCH_ACTIONS, MAX_TASK_INPUTS, TaskBatch, TaskChange,
-    TaskDefinition, TaskId, TaskInputBinding, WorkflowId,
+    TaskDefinition, TaskId, TaskInputBinding, TaskInputValue, WorkflowId,
 };
 use milkdrift_capability::ArtifactReference;
+use milkdrift_persistence::ArtifactReadRequest;
 use milkdrift_runtime::{TaskRecord, TaskSelection};
 use milkdrift_workspace::{ArtifactId, RunId};
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,6 +21,15 @@ struct SourceSelection<'a> {
     outputs: BTreeSet<&'a str>,
     redirected_inputs: BTreeSet<&'a str>,
     correction: bool,
+    outcome: bool,
+}
+
+/// A connection can point at a declared future output. An assessment
+/// must also have read permission for every available publication it uses.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SourceUse {
+    Connection,
+    Assessment,
 }
 
 // Keep only the names and publication references needed by this batch. The output
@@ -67,7 +77,10 @@ fn output_name<'a>(definition: &'a TaskDefinition, input: &str) -> Option<&'a st
     }
 }
 
-fn selections(batch: &TaskBatch) -> Result<BTreeMap<&TaskId, SourceSelection<'_>>, ControlError> {
+fn selections(
+    batch: &TaskBatch,
+    purpose: SourceUse,
+) -> Result<BTreeMap<&TaskId, SourceSelection<'_>>, ControlError> {
     if batch.changes.len() > MAX_TASK_BATCH_ACTIONS {
         return Err(invalid("task batch exceeds its change limit"));
     }
@@ -79,8 +92,16 @@ fn selections(batch: &TaskBatch) -> Result<BTreeMap<&TaskId, SourceSelection<'_>
                     return Err(invalid("task exceeds its input limit"));
                 }
                 for binding in definition.inputs.values() {
-                    if let TaskInputBinding::TaskOutput { task, output, .. } = binding {
-                        selected.entry(task).or_default().outputs.insert(output);
+                    match binding {
+                        TaskInputBinding::TaskOutput { task, output, .. } => {
+                            selected.entry(task).or_default().outputs.insert(output);
+                        }
+                        TaskInputBinding::SettledOutcome { task }
+                            if purpose == SourceUse::Assessment =>
+                        {
+                            selected.entry(task).or_default().outcome = true;
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -163,17 +184,50 @@ impl TaskControlService {
         workflow: &WorkflowId,
         generation: u64,
         batch: &TaskBatch,
+        purpose: SourceUse,
     ) -> Result<(), ControlError> {
         let mut facts = BTreeMap::new();
         let mut sources = BTreeSet::new();
-        for (id, selection) in selections(batch)? {
+        let selected = selections(batch, purpose)?;
+        if purpose == SourceUse::Assessment {
+            for change in &batch.changes {
+                if let TaskChange::Add {
+                    alias: task,
+                    definition,
+                }
+                | TaskChange::Revise {
+                    task, definition, ..
+                } = change
+                {
+                    for (name, binding) in &definition.inputs {
+                        if let TaskInputBinding::Inline {
+                            value: TaskInputValue::Artifact { reference },
+                        } = binding
+                        {
+                            self.authorize_published_output(
+                                context, workflow, task, name, reference,
+                            )?;
+                        }
+                    }
+                }
+            }
+        }
+        for (id, selection) in selected {
             let rows = self
                 .runtime
                 .task_rows(workflow, Some(generation), TaskSelection::One(id))?
                 .ok_or_else(|| invalid("source workflow is unavailable"))?;
             if let Some(task) = rows.tasks.get(id) {
+                if selection.outcome {
+                    self.authorize_outcome(context, workflow, task)?;
+                }
                 for &output in &selection.outputs {
-                    if !task.definition.outputs.contains_key(output) {
+                    if !task.definition.outputs.contains_key(output)
+                        || purpose == SourceUse::Assessment
+                            && task
+                                .effective_result()
+                                .is_some_and(|result| result.outputs.contains_key(output))
+                    {
                         sources.insert((id, output));
                     }
                 }
@@ -202,6 +256,77 @@ impl TaskControlService {
         Ok(())
     }
 
+    fn authorize_outcome(
+        &self,
+        context: &ActorAuthorityContext,
+        workflow: &WorkflowId,
+        task: &TaskRecord,
+    ) -> Result<(), ControlError> {
+        if let Some(result) = task.effective_result() {
+            for (output, reference) in &result.outputs {
+                self.authorize_published_output(context, workflow, &task.id, output, reference)?;
+            }
+            // The settled JSON includes the terminal as well as the named
+            // output events. Neither can disclose an unchecked publication.
+            for (index, reference) in result.terminal.outputs().iter().enumerate() {
+                if !result.outputs.values().any(|named| named == reference) {
+                    self.authorize_published_output(
+                        context,
+                        workflow,
+                        &task.id,
+                        &format!("terminal_{index}"),
+                        reference,
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn authorize_review_inputs(
+        &self,
+        context: &ActorAuthorityContext,
+        record: &milkdrift_runtime::ModelResponseSource,
+    ) -> Result<(), ControlError> {
+        let start = record
+            .task
+            .frozen
+            .as_ref()
+            .ok_or_else(|| invalid("missing review start"))?;
+        // Check the actual frozen inputs, including optional and supplied
+        // artifacts. Settled outcomes include references inside their JSON.
+        let mut outcomes = BTreeSet::new();
+        for (name, value) in &start.inputs {
+            if let TaskInputValue::Artifact { reference } = value {
+                self.authorize_published_output(
+                    context,
+                    &record.id,
+                    &record.task.id,
+                    name,
+                    reference,
+                )?;
+            }
+            if let Some(TaskInputBinding::SettledOutcome { task }) =
+                start.definition.inputs.get(name)
+            {
+                outcomes.insert(task);
+            }
+        }
+        for id in outcomes {
+            let rows = self
+                .runtime
+                .task_rows(&record.id, Some(record.generation), TaskSelection::One(id))?
+                .ok_or_else(|| invalid("review workflow unavailable"))?;
+            let task = rows
+                .tasks
+                .get(id)
+                .filter(|task| task.state.is_settled())
+                .ok_or_else(|| invalid("review outcome unavailable"))?;
+            self.authorize_outcome(context, &record.id, task)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn authorize_published_output(
         &self,
         context: &ActorAuthorityContext,
@@ -209,7 +334,7 @@ impl TaskControlService {
         task: &TaskId,
         output: &str,
         reference: &ArtifactReference,
-    ) -> Result<milkdrift_persistence::ArtifactReadRequest, ControlError> {
+    ) -> Result<ArtifactReadRequest, ControlError> {
         let artifact = ArtifactId::new(reference.identity())
             .map_err(|_| invalid("selected output is unavailable"))?;
         let metadata = self.artifacts.metadata(&artifact)?.ok_or_else(|| {
@@ -266,7 +391,8 @@ impl TaskControlService {
             }
         }
         let stored = metadata.reference();
-        if stored.digest().to_hex() != reference.digest()
+        if stored.artifact().as_str() != reference.identity()
+            || stored.digest().to_hex() != reference.digest()
             || Some(stored.media_type().as_str()) != reference.media_type()
             || Some(stored.size_bytes()) != reference.size_bytes()
         {
@@ -274,12 +400,53 @@ impl TaskControlService {
                 "selected output differs from its retained publication",
             ));
         }
-        Ok(milkdrift_persistence::ArtifactReadRequest::new(
+        Ok(ArtifactReadRequest::new(
             stored.clone(),
             0,
             262_144,
             content.ok_or_else(|| invalid("content approval absent"))?,
         )?)
+    }
+
+    // The caller must bound the intended read before the first chunk and
+    // can use the bytes only after the final digest check succeeds.
+    pub(super) fn read_publication(
+        &self,
+        mut read: ArtifactReadRequest,
+        mut collect: impl FnMut(&[u8]),
+    ) -> Result<(), ControlError> {
+        let mut hash = blake3::Hasher::new();
+        loop {
+            let chunk = self.artifacts.read_chunk(&read)?;
+            let offset = read
+                .offset()
+                .checked_add(
+                    u64::try_from(chunk.bytes.len()).map_err(|_| invalid("evidence too large"))?,
+                )
+                .filter(|&offset| offset <= read.reference().size_bytes())
+                .ok_or_else(|| invalid("evidence overflow"))?;
+            hash.update(&chunk.bytes);
+            collect(&chunk.bytes);
+            if chunk.end_of_artifact {
+                if offset != read.reference().size_bytes()
+                    || hash.finalize().as_bytes() != read.reference().digest().as_bytes()
+                {
+                    return Err(invalid(
+                        "publication no longer matches the reviewed evidence",
+                    ));
+                }
+                return Ok(());
+            }
+            if chunk.bytes.is_empty() {
+                return Err(invalid("evidence read made no progress"));
+            }
+            read = ArtifactReadRequest::new(
+                read.reference().clone(),
+                offset,
+                read.maximum_bytes(),
+                read.authority().clone(),
+            )?;
+        }
     }
 }
 
@@ -289,7 +456,7 @@ fn invalid(message: impl Into<String>) -> ControlError {
 
 #[cfg(test)]
 mod tests {
-    use super::{SourceFacts, add_correction_outputs, selections};
+    use super::{SourceFacts, SourceUse, add_correction_outputs, selections};
     use milkdrift_blueprint::{TaskBatch, TaskId};
     use milkdrift_capability::{CapabilityRequirement, OperationId};
     use std::collections::{BTreeMap, BTreeSet};
@@ -320,7 +487,7 @@ mod tests {
         }))?;
         let original = TaskId::new("original")?;
         let correction = TaskId::new("correction")?;
-        let selected = selections(&batch)?;
+        let selected = selections(&batch, SourceUse::Connection)?;
         assert_eq!(selected.len(), 3);
         assert!(!selected.contains_key(&TaskId::new("future")?));
         let producer = selected.get(&original).ok_or("missing producer")?;

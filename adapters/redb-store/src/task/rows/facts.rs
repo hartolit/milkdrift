@@ -54,7 +54,14 @@ fn dispatch(start: &mut Fields) -> Result<&mut Fields, &'static str> {
 }
 
 fn check_start(start: &Fields, reports: &[Value]) -> Result<(), &'static str> {
-    if start.len() != START_FIELDS.len()
+    // The marker is part of the accepted start. A later observation may
+    // neither turn ordinary output into a review nor remove its origin.
+    let fields = match start.get("assessment") {
+        None => START_FIELDS.len(),
+        Some(Value::Bool(true)) => START_FIELDS.len().checked_add(1).ok_or("start too large")?,
+        _ => return Err("invalid assessment marker"),
+    };
+    if start.len() != fields
         || start
             .get("accepted_generation")
             .and_then(Value::as_u64)
@@ -133,6 +140,9 @@ fn separate(document: &mut Value) -> Result<Vec<Fact>, &'static str> {
                 frozen.remove(field).ok_or("incomplete frozen task start")?,
             );
         }
+        if let Some(marker) = frozen.remove("assessment") {
+            start.insert("assessment".into(), marker);
+        }
         let authorization = dispatch(&mut start)?
             .remove("entry_authorization")
             .filter(Value::is_object)
@@ -198,6 +208,7 @@ fn restore(document: &mut Value, mut facts: std::vec::IntoIter<Fact>) -> Result<
     if !frozen.is_null() {
         let frozen = frozen.as_object_mut().ok_or("invalid frozen task")?;
         if frozen.contains_key("definition")
+            || frozen.contains_key("assessment")
             || START_FIELDS.iter().any(|key| frozen.contains_key(*key))
         {
             return Err("task row duplicates a frozen start");
@@ -275,6 +286,33 @@ mod tests {
             },
             "result":{"terminal":{"status":"success"}, "outputs":{}, "recorded_at":100}
         })
+    }
+
+    #[test]
+    fn only_a_positive_assessment_marker_can_accompany_the_immutable_start() -> TestResult {
+        let mut original = finished();
+        let frozen = original
+            .get_mut("frozen")
+            .and_then(Value::as_object_mut)
+            .ok_or("frozen")?;
+        frozen.insert("assessment".into(), true.into());
+        let mut row = original.clone();
+        let facts = split(&mut row)?;
+        assert!(row.pointer("/frozen/assessment").is_none());
+        assert!(
+            facts
+                .iter()
+                .any(|(key, value)| key == "s"
+                    && value.get("assessment") == Some(&Value::Bool(true)))
+        );
+        join(&mut row, facts)?;
+        assert_eq!(row, original);
+        for marker in [Value::Bool(false), Value::Null, json!("true")] {
+            let mut bad = original.clone();
+            *bad.pointer_mut("/frozen/assessment").ok_or("marker")? = marker;
+            assert!(split(&mut bad).is_err());
+        }
+        Ok(())
     }
 
     #[test]
@@ -415,6 +453,7 @@ mod tests {
             ("/frozen", "dispatch"),
             ("/frozen", "inputs"),
             ("/frozen", "accepted_generation"),
+            ("/frozen", "assessment"),
         ] {
             let mut task = row.clone();
             task.pointer_mut(path)

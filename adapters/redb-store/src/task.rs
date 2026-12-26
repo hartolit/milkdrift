@@ -55,7 +55,7 @@ pub(crate) use proofs::managed_in_read;
 pub(crate) use rows::validate_fact_owner;
 pub(crate) use workspace::publish as check_published_usage;
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Accounting {
     // Older stores have no input table. Preserve their exact envelope for offline inspection.
@@ -522,6 +522,11 @@ impl RedbStore {
         );
         if let Some(prior) = &old {
             collection::released_pages(prior, &commit.snapshot, &mut rearm)?;
+            if prior.document.get("assessment") != commit.snapshot.document.get("assessment") {
+                let before = decisions::assessment_pins(prior)?;
+                let after = decisions::assessment_pins(&commit.snapshot)?;
+                rearm.extend(before.difference(&after).cloned());
+            }
         }
         let removed = expiry
             .map(|(task, compact)| {
