@@ -15,9 +15,11 @@ use milkdrift_persistence::{
 impl Owner {
     // A missing decision hides the whole capacity sample. Readers who can
     // inspect the balances may still lack permission to change them.
-    pub(in crate::host) fn storage_management_decision(
+    pub(in crate::host) fn management_decision(
         &self,
         session: &ActorSession,
+        operation: AuthorityOperation,
+        target: &'static str,
     ) -> Result<Option<AuthorityDecisionSnapshot>, PublicFailure> {
         if self.workflow.is_none()
             || !session
@@ -38,19 +40,18 @@ impl Owner {
         }
         let mut resources = detailed_health_resources();
         resources.daemon_configuration = true;
-        self.evaluate_authority(
-            session,
-            AuthorityOperation::IncreaseWorkflowStorage,
-            resources,
-            "daemon:increase-workflow-storage",
-        )
-        .map(Some)
+        self.evaluate_authority(session, operation, resources, target)
+            .map(Some)
     }
 
     fn authorize_storage_management(&self, session: &ActorSession) -> Result<(), PublicFailure> {
         self.workflow()?;
         let decision = self
-            .storage_management_decision(session)?
+            .management_decision(
+                session,
+                AuthorityOperation::IncreaseWorkflowStorage,
+                "daemon:increase-workflow-storage",
+            )?
             .ok_or_else(read_model::unauthorized)?;
         if !decision.is_allowed() {
             return Err(read_model::unauthorized_decision(&decision));

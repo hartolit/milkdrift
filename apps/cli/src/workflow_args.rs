@@ -73,6 +73,36 @@ pub(crate) enum WorkflowCommand {
         daemon_id: String,
         request_id: String,
     },
+    /// Sample settled detail across this daemon without changing retention.
+    PreviewRetention {
+        /// Installation ID from workflow capacity.
+        daemon_id: String,
+        /// Proposed whole seconds after settlement, from 1 through 315360000.
+        #[arg(long, required_unless_present = "disable", conflicts_with = "disable")]
+        period_seconds: Option<std::num::NonZeroU32>,
+        /// Preview turning off future collection.
+        #[arg(long)]
+        disable: bool,
+        /// Save the preview and proof to a new file in a private directory for approval.
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+    /// Approve the saved preview. Confirm interactively or supply --yes.
+    SetRetention {
+        /// Unchanged output file from workflow preview-retention.
+        file: PathBuf,
+        /// Use a fresh ID for a new decision. Keep this ID and all arguments for retries.
+        #[arg(long)]
+        request: String,
+        /// Required justification retained with the decision, up to 512 UTF-8 bytes.
+        #[arg(long)]
+        reason: String,
+    },
+    /// Recover this operator's retention decision on the original daemon.
+    RetentionReceipt {
+        daemon_id: String,
+        request_id: String,
+    },
     /// Submit a typed JSON task request; the daemon allocates all identities.
     Create { file: PathBuf },
     /// Apply a complete typed, generation-guarded future-work batch.
@@ -131,7 +161,7 @@ pub(crate) enum WorkflowCommand {
     },
     /// Read one task and its frozen execution facts.
     Task { workflow: String, task: String },
-    /// Read a retained result. Omit TASK for a workflow with exactly one task.
+    /// Read a retained result. Omit TASK for a one-task workflow with no expired history.
     Result {
         workflow: String,
         task: Option<String>,

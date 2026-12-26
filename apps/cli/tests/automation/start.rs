@@ -25,7 +25,7 @@ pub(super) fn workflow_page(count: u32, ready: bool) -> TestResult<Value> {
         "can_edit":true,"can_stop":true,"can_renew":false,"spending_currency":null,
         "admitted_tasks":count,"admitted_model_batches":0,"rejected_responses":0,
         "active_execution_ms":1,"admissions":[],"created_at":1,"updated_at":2,
-        "limits":choices()?.get("limits"),"task_count":count,
+        "limits":choices()?.get("limits"),"task_count":count,"expired_tasks":0,
         "next_task_cursor":(count > 1).then_some("next"),
         "tasks":[{"id":"first","version":1,"title":"Report","description":"","dependencies":[],
             "state":status,"entered":true,"started_at":1,"ended_at":ready.then_some(2),

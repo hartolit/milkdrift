@@ -5,6 +5,25 @@ use milkdrift_control_protocol::{
 };
 
 #[test]
+fn retention_requires_an_explicit_period_and_keeps_proofs_out_of_diagnostics()
+-> Result<(), Box<dyn std::error::Error>> {
+    use milkdrift_control_protocol::tasks::{RetentionPreviewRequest, SetRetentionRequest};
+
+    let missing = br#"{"daemon_id":"studio"}"#;
+    assert!(decode_json::<RetentionPreviewRequest>(missing).is_err());
+    let off = br#"{"daemon_id":"studio","period_seconds":null}"#;
+    let preview: RetentionPreviewRequest = decode_json(off)?;
+    assert_eq!(preview.period_seconds, None);
+    assert_eq!(encode_json(&preview)?, off);
+    let body = r#"{"daemon_id":"studio","request_id":"r","period_seconds":null,"expected_generation":1,"reason":"reviewed","preview":"private-proof"}"#;
+    let approval: SetRetentionRequest = decode_json(body.as_bytes())?;
+    assert!(!format!("{approval:?}").contains("private-proof"));
+    let missing = body.replace(r#""period_seconds":null,"#, "");
+    assert!(decode_json::<SetRetentionRequest>(missing.as_bytes()).is_err());
+    Ok(())
+}
+
+#[test]
 fn a_storage_increase_requires_exact_and_complete_amounts() -> Result<(), Box<dyn std::error::Error>>
 {
     use milkdrift_control_protocol::tasks::IncreaseStorageRequest;
@@ -56,7 +75,7 @@ fn older_workflow_snapshots_cannot_negotiate_a_capacity_read() {
 
     let previous = ProtocolVersion {
         major: 3,
-        minor: 12,
+        minor: 13,
     };
     assert!(matches!(
         previous.negotiate(),
@@ -68,7 +87,8 @@ fn older_workflow_snapshots_cannot_negotiate_a_capacity_read() {
         (11, true),
         (12, true),
         (13, true),
-        (14, false),
+        (14, true),
+        (15, false),
     ] {
         let query = WorkflowReceiptQuery {
             major: 3,

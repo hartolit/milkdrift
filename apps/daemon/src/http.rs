@@ -113,6 +113,9 @@ pub(crate) fn router(host: DaemonHost) -> Result<Router, HostError> {
         "/v1/daemon/rename-requests/{request}" => get(metadata::receipt), RouteAuthorityMapping::Exact(AuthorityOperation::NegotiateControlProtocol), RouteResourceMapping::Daemon;
         "/v1/daemon/workflow-capacity" => post(metadata::increase_storage), RouteAuthorityMapping::Exact(AuthorityOperation::IncreaseWorkflowStorage), RouteResourceMapping::Daemon;
         "/v1/daemon/workflow-capacity/requests/{request}" => get(metadata::storage_receipt), RouteAuthorityMapping::Exact(AuthorityOperation::IncreaseWorkflowStorage), RouteResourceMapping::Daemon;
+        "/v1/daemon/workflow-retention/preview" => post(metadata::preview_retention), RouteAuthorityMapping::Exact(AuthorityOperation::ManageWorkflowRetention), RouteResourceMapping::Daemon;
+        "/v1/daemon/workflow-retention" => post(metadata::set_retention), RouteAuthorityMapping::Exact(AuthorityOperation::ManageWorkflowRetention), RouteResourceMapping::Daemon;
+        "/v1/daemon/workflow-retention/requests/{request}" => get(metadata::retention_receipt), RouteAuthorityMapping::Exact(AuthorityOperation::ManageWorkflowRetention), RouteResourceMapping::Daemon;
         "/v1/workflows" => get(tasks::list).post(tasks::create), RouteAuthorityMapping::CommandDerived, RouteResourceMapping::Run;
         "/v1/workflows/stream" => get(tasks::stream), RouteAuthorityMapping::StreamDerived, RouteResourceMapping::Run;
         "/v1/workflows/{workflow}" => get(tasks::workflow), RouteAuthorityMapping::QueryDerived, RouteResourceMapping::Run;

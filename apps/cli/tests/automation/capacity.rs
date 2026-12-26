@@ -143,7 +143,7 @@ fn inspection_keeps_the_pause_and_policy_hold_without_offering_an_unauthorized_r
 fn capacity_reports_the_fresh_daemon_sample_including_protected_charges() -> TestResult {
     let mut session = start::choices()?;
     let host = json!({
-        "generation":3,"can_increase":true,
+        "generation":3,"can_increase":true,"can_manage_retention":false,"retention_seconds":null,
         "maximums":{"history_bytes":17179869184_u64,"receipt_bytes":2147483648_u64,"receipt_entries":1000000},
         "active":{"rows":43,"edges":327,"checks":512,"reservations":32,"bytes":4294967300_u64},
         "active_limits":{"rows":40,"edges":900,"checks":512,"reservations":50,"bytes":8589934592_u64},
@@ -175,6 +175,7 @@ fn capacity_reports_the_fresh_daemon_sample_including_protected_charges() -> Tes
         assert!(text.contains(label), "missing {label} in {text}");
     }
     assert_eq!(text.matches("Exhausted").count(), 3);
+    assert!(!text.contains("preview-retention"));
     let (exit, records, errors) = endpoint("/v1/session", session.clone())?.invoke(&args, false)?;
     assert_eq!(exit, 0, "{errors}");
     let record = records.first().ok_or("missing capacity")?;
@@ -183,9 +184,19 @@ fn capacity_reports_the_fresh_daemon_sample_including_protected_charges() -> Tes
     *session
         .pointer_mut("/host_capacity/can_increase")
         .ok_or("missing permission")? = json!(false);
+    *session
+        .pointer_mut("/host_capacity/can_manage_retention")
+        .ok_or("missing permission")? = json!(true);
+    let text = human(endpoint("/v1/session", session.clone())?, &args)?;
+    assert!(text.contains("collection disabled"));
+    *session
+        .pointer_mut("/host_capacity/retention_seconds")
+        .ok_or("missing period")? = json!(2592000);
     let text = human(endpoint("/v1/session", session)?, &args)?;
     assert!(text.contains("Storage generation  3"));
     assert!(!text.contains("increase-capacity"));
+    assert!(text.contains("preview-retention"));
+    assert!(text.contains("2592000 seconds"));
     Ok(())
 }
 

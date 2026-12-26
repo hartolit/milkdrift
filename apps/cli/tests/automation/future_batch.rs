@@ -69,7 +69,7 @@ fn future_batch_preview_preserves_stale_guards_and_never_submits() -> TestResult
         "rejected_responses":0,"active_execution_ms":1,"admissions":[],
         "id":"workflow-one", "title":"Research", "description":"", "generation":9,
         "state":"waiting", "created_at":1, "updated_at":2, "tasks":[], "task_count":1,
-        "next_task_cursor":null,
+        "expired_tasks":0, "next_task_cursor":null,
         "limits":{"tasks":256,"concurrent_tasks":4,"model_batches":32,"rejected_responses":3,
             "corrective_failures":3,"active_execution_ms":3600000,"tool_calls_per_task":16}
     });

@@ -31,6 +31,9 @@ describe('authenticated observation transport', () => {
     await client.request('/v1/daemon/rename', { request_id: 'exact-request', expected_generation: 1, name: 'Studio' });
     await client.request('/v1/daemon/workflow-capacity', { request_id: 'storage-request' });
     await client.request('/v1/daemon/workflow-capacity/requests/storage-request');
+    await client.request('/v1/daemon/workflow-retention/preview', { daemon_id: 'learned-daemon', period_seconds: null });
+    await client.request('/v1/daemon/workflow-retention', { request_id: 'retention-request' });
+    await client.request('/v1/daemon/workflow-retention/requests/retention-request');
     expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).has('x-milkdrift-daemon')).toBe(false);
     for (const [, init] of fetchMock.mock.calls.slice(1)) {
       expect(new Headers(init?.headers).get('x-milkdrift-daemon')).toBe('learned-daemon');

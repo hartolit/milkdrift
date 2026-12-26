@@ -37,6 +37,16 @@ pub(super) fn host(session: &CliSession, observed: &TaskSessionDto) -> Result<()
             "To approve more storage, use milkdrift workflow increase-capacity REQUEST.json."
         ))?;
     }
+    if host.can_manage_retention {
+        line(format_args!(
+            "Settled task detail retention  {}",
+            super::retention::period(host.retention_seconds)
+        ))?;
+        line(format_args!(
+            "Review a change with milkdrift workflow preview-retention {} --period-seconds N or --disable. Add --output PREVIEW.json to save it for approval.",
+            observed.daemon_id.escape_debug()
+        ))?;
+    }
     let used = &host.active;
     let limit = &host.active_limits;
     for (code, name, charged, ceiling) in [

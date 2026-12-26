@@ -55,6 +55,32 @@ workspace contracts. The daemon uses `WorkflowStore::next_workflow_expiry`
 and `TaskRuntime::process_expiry` to check one due item. The store
 skips incomplete scheduler reads and rechecks pins under its writer.
 
+For a [retention preview](control-api.md#workflow-retention), the daemon
+calls `TaskRuntime::preview_workflow_retention`. Implement the corresponding
+`WorkflowStore` method using the supplied runtime projection and the same
+age, reference and space checks as automatic collection. Return a bounded
+`WorkflowRetentionPreview` without removing detail. The daemon binds the
+proposed period and policy generation to the installation and operator.
+No sample reserves a particular set of tasks for collection.
+
+The daemon checks [retention authority](../operations/authority.md#workflow-retention)
+before calling `WorkflowRetentionManagement`. For a new decision it also
+verifies the preview token. Serialize `set_workflow_retention` with collection.
+Publish the period from `WorkflowRetentionChange` and the corresponding
+`WorkflowRetentionReceipt` together. Include the exact canonical request
+in the stored receipt. Charge the shared receipt account while protecting
+the next storage increase. Keep the two approval generations independent.
+
+The Rust client uses `ControlClient::preview_workflow_retention` with
+`RetentionPreviewRequest` and returns a `RetentionPreviewDto`. Preserve the
+token in `SetRetentionRequest` for `set_workflow_retention`. After a lost
+reply, `workflow_retention_receipt` recovers the original actor's
+`RetentionReceipt` without a new preview. All three methods pin the
+installation. The daemon uses `RedbStore::workflow_retention_seconds` for
+authorized session reads. Check `HostCapacityDto::can_manage_retention`
+before displaying the period. On `WorkflowSummaryDto` and `WorkflowReadDto`,
+`expired_tasks` counts compact records outside the retained task pages.
+
 The blueprint's `WorkflowAccount` validates the accepted totals in runtime
 and when redb adopts an older generation. `WorkflowRenewal` is the typed
 increment in a standalone command. `TaskWindow` exposes the account and
@@ -189,7 +215,7 @@ Use `WorkflowStorageManagement` for installation-wide approvals. Bind each
 request to the authenticated actor and installation. Protect the next
 approval before publishing its predecessor. `WorkflowStorageCapacity::generation`
 tracks approved totals, independent of workflow generations. Check current
-authority before resolving an earlier receipt. In Control 3.13 honor
+authority before resolving an earlier receipt. Check
 `TaskSessionDto::can_inspect_workflows` before attempting discovery.
 
 Implement `WorkflowStore::workflow_pending_releases` with the same

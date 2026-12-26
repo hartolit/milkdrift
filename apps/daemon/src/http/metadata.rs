@@ -83,3 +83,64 @@ pub(super) async fn storage_receipt(
 ) -> Result<Response, ApiError> {
     execute(&state, &headers, DaemonMetadataRequest::StorageReceipt(key)).await
 }
+
+// A positional array cannot establish the operator's explicit choice
+// between a named duration and disabling collection.
+fn retention_body<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<(T, Vec<u8>), ApiError> {
+    let canonical = super::tasks::canonical_request(body, "workflow-retention")?;
+    if canonical.first() != Some(&b'{') {
+        return Err(protocol_error(
+            milkdrift_control_protocol::ProtocolError::InvalidJson(
+                "retention requires a JSON object".into(),
+            ),
+            "workflow-retention".into(),
+        ));
+    }
+    let request = milkdrift_control_protocol::decode_json(&canonical)
+        .map_err(|error| protocol_error(error, "workflow-retention".into()))?;
+    Ok((request, canonical))
+}
+
+pub(super) async fn preview_retention(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let (request, _) = retention_body(&body)?;
+    execute(
+        &state,
+        &headers,
+        DaemonMetadataRequest::PreviewRetention(request),
+    )
+    .await
+}
+
+pub(super) async fn set_retention(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let (request, canonical_request) = retention_body(&body)?;
+    execute(
+        &state,
+        &headers,
+        DaemonMetadataRequest::SetRetention {
+            request,
+            canonical_request,
+        },
+    )
+    .await
+}
+
+pub(super) async fn retention_receipt(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(key): Path<String>,
+) -> Result<Response, ApiError> {
+    execute(
+        &state,
+        &headers,
+        DaemonMetadataRequest::RetentionReceipt(key),
+    )
+    .await
+}

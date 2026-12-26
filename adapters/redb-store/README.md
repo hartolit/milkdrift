@@ -143,6 +143,12 @@ A protected task moves to an equally sized parked key. A change to a
 dependency, lineage, pending page or executor release can put it back.
 Each charge includes the workflow head, its position in global order and
 the individual task keys. The store owns one count and rotation cursor.
+The [retention ledger](src/task/collection/approvals.rs) publishes a new
+period and its exact approval in the same commit. The actor and key
+resolve the original decision even after the period changes again.
+Approvals charge ordinary receipt bytes and entries. If a task cannot
+fit its permanent compact evidence, it stays parked so another workflow
+can still release detail.
 
 During [scheduling](src/task/scheduling.rs) the adapter charges encoded
 values before decoding them, including the header used to guard a task

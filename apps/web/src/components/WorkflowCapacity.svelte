@@ -64,7 +64,11 @@
     <dt>Pending executor releases</dt><dd>{capacity.pending_releases.toLocaleString()}</dd>
     <dt>Simultaneous starts</dt><dd>{capacity.active_starts.toLocaleString()} of {capacity.effective_concurrency.toLocaleString()}</dd>
     <dt>Retained tasks</dt><dd>{workflow.task_count.toLocaleString()} of {capacity.retained_limit.toLocaleString()}</dd>
+    <dt>Expired task details</dt><dd>{workflow.expired_tasks.toLocaleString()}</dd>
   </dl>
+  {#if workflow.expired_tasks}
+    <p class="field-hint">Expired details leave the task pages and search. The daemon keeps task identities, prior spending and receipts that may include submitted text.</p>
+  {/if}
   <p class="field-hint">Live tasks and open proposals share a limit of {capacity.live_limit.toLocaleString()}. Live tasks and pending releases must also fit that limit together.</p>
   <h3>Active work</h3>
   <ActiveLoad active={capacity.active} />

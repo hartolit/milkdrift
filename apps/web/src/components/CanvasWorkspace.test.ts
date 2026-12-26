@@ -322,6 +322,48 @@ it('reuses an accepted queued file source after a fresh read', async () => {
   expect(Object.values(state.tasks[0].definition.inputs)).toEqual([{ kind: 'inline', value: { kind: 'uploaded', input_id: 'captured-file' } }]);
 });
 
+it('drops cached results when the last detail expires and keeps the spending and receipt explanation accessible', async () => {
+  const task = acceptedTask();
+  task.state = 'completed';
+  task.result = { text: 'Earlier answer', text_unavailable: false, text_truncated: false, digest: 'digest',
+    outputs: {}, artifacts: [], input_digests: {} };
+  const { connection } = client(session(), [task]);
+  const { rerender } = render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: workflow([task]) });
+  await fireEvent.click(screen.getByRole('button', { name: 'Read result' }));
+  expect((await screen.findByTestId('result-output')).textContent).toBe('Earlier answer');
+  await rerender({ workflow: { ...workflow(), generation: 6, admitted_tasks: 1, expired_tasks: 1 } });
+  expect(screen.queryByTestId('result-output')).toBeNull();
+  expect(screen.getByRole('heading', { name: 'No retained tasks' })).toBeTruthy();
+  expect(screen.getByText(/0 retained tasks · 1 expired/)).toBeTruthy();
+  expect(within(inspector()).getByText(/outside this page or retained history/)).toBeTruthy();
+  await fireEvent.click(screen.getByRole('button', { name: 'Workflow' }));
+  expect(within(inspector()).getByText('Expired task details').nextElementSibling?.textContent).toBe('1');
+  expect(within(inspector()).getByText(/prior spending and receipts/)).toBeTruthy();
+});
+
+it('ignores late page and selection reads after expiry without losing an unfinished draft', async () => {
+  const task = acceptedTask();
+  task.state = 'completed';
+  const snapshot = workflow([task]);
+  const initial = createCanvas(session(), { kind: 'existing', workflowId: snapshot.id, title: snapshot.title, generation: 5 });
+  const draft = addCanvasTask(initial, session());
+  updateInstructions(initial, draft, 'Unsubmitted instructions');
+  const { connection, request } = client();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  request.mockImplementation(async <T>() => { await gate; return task as T; });
+  let state!: CanvasState;
+  const { rerender } = render(CanvasWorkspaceTestHarness, { session: session(), client: connection,
+    workflow: snapshot, initial, onstate: canvas => state = canvas });
+  await fireEvent.click(screen.getByRole('button', { name: 'Accepted task · completed' }));
+  expect(request).toHaveBeenCalledTimes(2);
+  await rerender({ workflow: { ...workflow(), generation: 6, admitted_tasks: 1, expired_tasks: 1 } });
+  release();
+  await Promise.all(request.mock.results.map(result => result.value));
+  expect(state.details).toHaveLength(0);
+  expect(state.tasks[0].definition.instructions).toBe('Unsubmitted instructions');
+});
+
 it('keeps the canvas camera while selection changes only the left inspector', async () => {
   const first = acceptedTask('a'), second = acceptedTask('b'); second.definition.title = 'Another task';
   const snapshot = workflow([first, second]), initial = createCanvas(session(), { kind: 'existing', workflowId: snapshot.id, title: snapshot.title, generation: snapshot.generation });

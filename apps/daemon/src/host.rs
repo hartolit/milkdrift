@@ -184,6 +184,7 @@ struct Owner {
 }
 
 struct WorkflowServices {
+    retention_key: [u8; 32],
     issued_grants: Arc<Vec<milkdrift_authority::AuthorityGrant>>,
     claim_page: u16,
     tasks: Arc<milkdrift_runtime::TaskRuntime>,

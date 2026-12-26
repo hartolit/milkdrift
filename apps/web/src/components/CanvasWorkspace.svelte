@@ -6,7 +6,7 @@
   import { addCanvasTask, addSource, assertCapacity, assertEditable, authoring, cacheTask, capabilityKey, changeCount, chooseCapability, connectBinding, copy, freezeCanvas, hasChanges, inputSlots, projectGraph, removeConnection, reviseTask, sourceBinding, stageChange, synchronizeDependencies, updateDefinition, updateInstructions, updateSource, type CanvasState, type CanvasTask, type GraphEdge } from '../lib/canvas';
   import { DaemonClient, DaemonError } from '../lib/transport';
   import { captureTextRequest } from '../lib/task-input';
-  import { contextSource, executionLanes, readableReason, resultPreview, saveBlob, stateLabel, timeLabel } from '../lib/presentation';
+  import { contextSource, executionLanes, readableReason, resultPreview, saveBlob, stateLabel, taskCountLabel, timeLabel } from '../lib/presentation';
   import WorkflowCanvas from './WorkflowCanvas.svelte';
   import WorkflowSpending, { confirmsRenewal } from './WorkflowSpending.svelte';
   import TaskPermissions from './TaskPermissions.svelte';
@@ -22,7 +22,7 @@
   const canAuthor = $derived(canvas.target.kind === 'new' ? session.can_create : !!workflow?.can_edit);
   let graph = $derived(projectGraph(canvas, workflow));
   let draftTask = $derived(canvas.tasks.find((task) => task.id === canvas.selected));
-  let selectedTask = $derived(canvas.details.find((task) => task.id === canvas.selected));
+  let selectedTask = $derived(workflow ? canvas.details.find((task) => task.id === canvas.selected) : undefined);
   let selectedSource = $derived(canvas.sources.find((source) => source.id === canvas.selected));
   let selectedNode = $derived(graph.nodes.find((node) => node.id === canvas.selected));
   let selectedEdges = $derived(graph.edges.filter((edge) => edge.target === canvas.selected));
@@ -80,8 +80,7 @@
 
   $effect(() => {
     const snapshot = workflow;
-    const signature = snapshot?.tasks.map((task) => `${task.id}:${task.version}:${task.state}:${task.entered}:${task.has_result}:${task.stop_requested}:${task.reason}:${task.started_at}:${task.ended_at}`).join('|');
-    if (snapshot && signature) untrack(() => void loadPage(snapshot));
+    if (snapshot) untrack(() => void loadPage(snapshot));
   });
   $effect(() => {
     const initial = graph.nodes.filter((node) => !canvas.positions[node.id]).map((node) => ({ id: node.id, position: node.position }));
@@ -91,6 +90,12 @@
   async function loadPage(snapshot: WorkflowReadDto) {
     const generation = ++loadGeneration;
     loading = true;
+    // A changed total cannot identify which off-page results are still retained.
+    // Drop those cached reads, even when the new page is empty. Keep drafts intact.
+    if (canvas.observedExpiryCount !== snapshot.expired_tasks) {
+      canvas.observedExpiryCount = snapshot.expired_tasks;
+      canvas.details = canvas.details.filter(detail => snapshot.tasks.some(task => task.id === detail.id));
+    }
     const queue = snapshot.tasks.filter((task) => !canvas.details.some((known) => known.id === task.id && known.version === task.version && known.state === task.state && (known.frozen?.entered === true) === task.entered && Boolean(known.result || known.result_restricted) === task.has_result && known.stop_requested === task.stop_requested && known.reason === task.reason && known.started_at === task.started_at && known.ended_at === task.ended_at));
     try {
       await Promise.all(Array.from({ length: Math.min(4, queue.length) }, async () => {
@@ -154,7 +159,10 @@
     canvas.selected = id; canvas.inspector = true; connection = null; edge = null; correctionOpen = false; resultOpen = false; supplyText = '';
     if (workflow?.tasks.some((task) => task.id === id) && !canvas.details.some((task) => task.id === id)) {
       const snapshot = workflow;
-      void client.request<TaskReadDto>(`/v1/workflows/${encodeURIComponent(snapshot.id)}/tasks/${encodeURIComponent(id)}`).then((task) => { if (mounted && !canvas.disposed) cacheTask(canvas, task); }).catch((failure) => { if (mounted && !canvas.disposed) report(failure); });
+      const generation = loadGeneration;
+      void client.request<TaskReadDto>(`/v1/workflows/${encodeURIComponent(snapshot.id)}/tasks/${encodeURIComponent(id)}`)
+        .then((task) => { if (mounted && !canvas.disposed && generation === loadGeneration) cacheTask(canvas, task); })
+        .catch((failure) => { if (mounted && !canvas.disposed && generation === loadGeneration) report(failure); });
     }
   }
   async function closeInspector() {
@@ -581,7 +589,7 @@
                 <label class="checkbox-label"><input type="checkbox" bind:checked={draftTask.definition.required} /> This task must succeed for the workflow to finish</label>
               </details>
               {#if contract?.category === 'model'}<TaskPermissions definition={draftTask.definition} {session} onchange={(definition) => attempt(() => updateDefinition(canvas, draftTask!, definition))} onerror={(message) => canvas.error = message} />{/if}
-              {#if draftTask.definition.corrective_of}<p class="field-hint">Corrects {taskLabel(draftTask.definition.corrective_of)}. The original result remains in history.</p>{/if}
+              {#if draftTask.definition.corrective_of}<p class="field-hint">Corrects {taskLabel(draftTask.definition.corrective_of)}. The original outcome stays unchanged.</p>{/if}
             </fieldset>
             {#if !composing || canvas.sources.length}
               <div class="inspector-footer"><button class="quiet" type="button" onclick={() => discardTask(draftTask!)} disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload}>Discard {draftTask.version === null ? 'task' : 'edit'}</button></div>
@@ -701,7 +709,7 @@
             <p class="field-hint">Affected future tasks: {consumers.map((task) => task.definition.title).join(', ') || 'None on loaded pages'}.</p>
             <label>Replacement text<textarea disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} bind:value={supplyText} maxlength={session.input_limit_bytes} rows="4"></textarea></label><button disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} onclick={supplyShared}>Supply input</button>
           {/if}
-        {:else if selectedNode?.kind === 'boundary'}<h2>Task outside this page</h2><p class="field-hint">This connection points to retained work outside the loaded task page. It is not a missing task. Use the task page controls to inspect more work.</p>
+        {:else if selectedNode?.kind === 'boundary'}<h2>Task outside this page</h2><p class="field-hint">Check other task pages for this connection. The source may be outside retained history.</p>
         {:else if canvas.selected === 'workflow'}
           <h2>{workflow?.title ?? 'New workflow'}</h2>
           {#if canvas.target.kind === 'new' && canAuthor}
@@ -733,6 +741,8 @@
           {/if}
           {#if canAuthor}<p class="field-hint">The canvas holds up to 32 changes, 2 MiB of draft content and 200 loaded task details. Drafts live only in this authenticated browser session.</p>{/if}
           {#if canvas.details.length}<button class="quiet" onclick={clearCache}>Clear cached details</button>{/if}
+        {:else if !loading && workflow?.expired_tasks && canvas.selected && !selectedNode}
+          <p class="field-hint">The selection is outside this page or retained history. Select a current card to inspect it.</p>
         {:else}<p class="field-hint">{loading ? 'Loading task details…' : 'Select a card on the canvas.'}</p>{/if}
       </aside>
     {/if}
@@ -740,16 +750,20 @@
       <div class="canvas-view-tabs" aria-label="Task presentation"><button aria-pressed={canvas.presentation === 'canvas'} onclick={() => canvas.presentation = 'canvas'}>Canvas</button><button aria-pressed={canvas.presentation === 'list'} onclick={() => canvas.presentation = 'list'}>List</button><button aria-pressed={canvas.presentation === 'timeline'} onclick={() => canvas.presentation = 'timeline'}>Timeline</button></div>
       {#if canvas.presentation === 'canvas'}<WorkflowCanvas {canvas} {canAuthor} nodes={graph.nodes} edges={graph.edges} onselect={select} onconnect={beginConnection} ondropfile={(file, target) => captureFile(file, target)} onedge={inspectEdge} />
       {:else if canvas.presentation === 'list'}<div class="canvas-list" role="region" aria-label="Tasks and inputs">{#each graph.nodes as node (node.id)}<article><button class="list-node" aria-pressed={canvas.selected === node.id} onclick={() => select(node.id)}><strong>{node.label}</strong><span class="badge {node.state}">{node.draft ? 'Unsaved' : node.status ?? node.state}</span><p>{node.detail}</p></button>{#if canAuthor && node.kind !== 'boundary'}<button class="quiet" onclick={() => beginConnection(node.id)}>Connect to…</button>{/if}</article>{/each}<h2>Connections</h2>{#each graph.edges as item (item.id)}<button onclick={() => inspectEdge(item)}>{taskLabel(item.source)} → {taskLabel(item.target)} · {item.label}</button>{/each}</div>
-      {:else}<div class="canvas-timeline" role="region" aria-label="Recorded task lifetimes"><p class="field-hint">Recorded starts to settlements, including preparation and waiting before entry. A start fixes inputs. Check entry separately.</p>{#each lanes as lane (lane.task.id)}<div class="execution-row"><button class="quiet execution-label" onclick={() => select(lane.task.id)}>{lane.task.title}</button><div class="execution-track"><button class="execution-bar" class:open={lane.task.ended_at === null} style={`left:${lane.left}%;width:${Math.max(.5, lane.width)}%`} aria-label={`${lane.task.title}: start recorded ${timeLabel(lane.task.started_at)}, ${lane.task.entered ? 'external entry recorded' : 'no external entry recorded'}, ${lane.task.ended_at === null ? 'no end recorded' : `ended ${timeLabel(lane.task.ended_at)}`}`} onclick={() => select(lane.task.id)}></button></div></div>{:else}<p>No tasks have a recorded start yet.</p>{/each}</div>{/if}
+      {:else}<div class="canvas-timeline" role="region" aria-label="Recorded task lifetimes"><p class="field-hint">Recorded starts to settlements, including preparation and waiting before entry. A start fixes inputs. Check entry separately.</p>{#each lanes as lane (lane.task.id)}<div class="execution-row"><button class="quiet execution-label" onclick={() => select(lane.task.id)}>{lane.task.title}</button><div class="execution-track"><button class="execution-bar" class:open={lane.task.ended_at === null} style={`left:${lane.left}%;width:${Math.max(.5, lane.width)}%`} aria-label={`${lane.task.title}: start recorded ${timeLabel(lane.task.started_at)}, ${lane.task.entered ? 'external entry recorded' : 'no external entry recorded'}, ${lane.task.ended_at === null ? 'no end recorded' : `ended ${timeLabel(lane.task.ended_at)}`}`} onclick={() => select(lane.task.id)}></button></div></div>{:else}<p>No recorded starts on this page.</p>{/each}</div>{/if}
       {#if !graph.nodes.length}
         <div class="canvas-empty">
           <span aria-hidden="true">✦</span>
-          <h2>{workflow ? 'No tasks on this page' : canvas.target.kind === 'existing' ? 'Loading workflow…' : 'Give your first task some space'}</h2>
+          {#if workflow}
+            <h2>{workflow.expired_tasks && !workflow.task_count ? 'No retained tasks' : 'No tasks on this page'}</h2>
+          {:else}
+            <h2>{canvas.target.kind === 'existing' ? 'Loading workflow…' : 'Give your first task some space'}</h2>
+          {/if}
           {#if canAuthor}<p>Describe the work. Connect inputs when you need them.</p><button class="primary" onclick={addTask}>Add a task</button>{/if}
         </div>
       {/if}
       {#if graph.truncated}<p class="graph-boundary">This drawing exceeds the 600-card or 1,024-connection display bound. Refine the loaded page before editing; undisplayed connections are retained.</p>{/if}
-      {#if workflow && workflow.task_count > workflow.tasks.length}<div class="graph-boundary"><span>Showing {workflow.tasks.length} of {workflow.task_count} tasks. Off-page connections stay intact.</span><button onclick={() => onpage()}>First task page</button>{#if workflow.next_task_cursor}<button onclick={() => onpage(workflow!.next_task_cursor!)}>Next task page</button>{/if}</div>{/if}
+      {#if workflow && workflow.task_count > workflow.tasks.length}<div class="graph-boundary"><span>Showing {workflow.tasks.length} of {workflow.task_count} {workflow.expired_tasks ? 'retained tasks' : 'tasks'}. Off-page connections stay intact.</span><button onclick={() => onpage()}>First task page</button>{#if workflow.next_task_cursor}<button onclick={() => onpage(workflow!.next_task_cursor!)}>Next task page</button>{/if}</div>{/if}
     </div>
   </div>
   <footer class="canvas-status">
@@ -757,7 +771,7 @@
       {#if canvas.notice}<span>{canvas.notice}</span>
       {:else if workflow}
         <span class="status-dot" aria-hidden="true"></span>
-        <span>{workflow.state} · {workflow.task_count} {workflow.task_count === 1 ? 'task' : 'tasks'}{#if workflow.pause} · Paused{:else if workflow.wait_question} · {workflow.wait_question}{:else if onlyTask?.reason} · {readableReason(onlyTask.reason)}{/if}</span>
+        <span>{workflow.state} · {taskCountLabel(workflow)}{#if workflow.pause} · Paused{:else if workflow.wait_question} · {workflow.wait_question}{:else if onlyTask?.reason} · {readableReason(onlyTask.reason)}{/if}</span>
       {:else}<span>Unsaved · Nothing runs until you start the workflow</span>{/if}
     </div>
     {#if onlyTask && !canvas.inspector && !hasChanges(canvas)}

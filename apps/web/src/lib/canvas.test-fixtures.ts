@@ -26,7 +26,7 @@ export function workflow(tasks: TaskReadDto[] = []): WorkflowReadDto {
     },
     account: { revision: 1, tasks: total, model_batches, active_execution_ms },
     tasks: tasks.map((task) => ({ id: task.id, title: task.definition.title, description: task.definition.description, dependencies: task.definition.dependencies, state: task.state, entered: task.frozen?.entered ?? false, version: task.version, reason: task.reason, started_at: task.started_at, ended_at: task.ended_at, stop_requested: task.stop_requested, stop_request_id: task.stop_request_id, has_result: !!task.result })),
-    task_count: tasks.length, next_task_cursor: null, supplied_inputs: {}, pause: null, wait_question: null,
+    task_count: tasks.length, expired_tasks: 0, next_task_cursor: null, supplied_inputs: {}, pause: null, wait_question: null,
     admitted_tasks: tasks.length, admitted_model_batches: 0, rejected_responses: 0, active_execution_ms: 0, admissions: [],
   };
 }

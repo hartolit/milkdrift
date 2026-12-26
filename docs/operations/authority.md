@@ -21,6 +21,24 @@ It grants no workflow discovery, editing, renewal or daemon rename. Existing
 presets cannot raise storage limits. The daemon checks both permissions
 and both scopes again when returning an approval to its original actor.
 
+## Workflow retention
+
+On a workflow-enabled daemon, give a separate actor the
+`preset = "retention_manager"` setting. Set both `configuration = true`
+and `detailed_health = true` under
+`[actors.authority.resources.daemon]`. Keep the required workflow selector
+narrow. The [retention policy](daemon.md#review-workflow-retention) affects
+**all workflows on the installation**, even with a single workflow selected.
+The manager sees aggregate counts and charges without access to individual
+workflows, results or files.
+
+Only this preset includes `ManageWorkflowRetention`. The retention manager
+cannot raise storage limits, renew workflow allowances or rename the daemon.
+For each [retention request](../reference/control-api.md#workflow-retention)
+the daemon checks both `InspectDaemonHealth` and `ManageWorkflowRetention`
+with their current resource scopes. Removing either scope also prevents
+the original actor from recovering a saved approval.
+
 ## Workflow and capability scope
 
 Workflow scope can select an exact workflow, a finite set or explicit `any`. A legacy mechanical

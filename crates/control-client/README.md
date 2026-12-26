@@ -55,6 +55,12 @@ until confirmed. After a lost response use `workflow_storage_receipt` with
 the original daemon and request ID, or replay the unchanged increase.
 Only the same actor with current management access can recover it.
 
+For [retention](../../docs/reference/control-api.md#workflow-retention),
+call `preview_workflow_retention` first. Keep its proof private. Submit
+the reviewed period and generation with `set_workflow_retention`. Use
+`workflow_retention_receipt` to resolve a lost reply before obtaining
+another preview. A new approval requires a fresh preview after restart.
+
 ## Independent host operations
 
 `execution_discovery` and `prepare_invocation` expose configured independent capabilities in either

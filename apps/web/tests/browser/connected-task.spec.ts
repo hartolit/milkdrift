@@ -11,6 +11,7 @@ interface BrowserFixture {
   a_renewer?: DaemonFixture;
   b_renewer?: DaemonFixture;
   a_storage?: DaemonFixture;
+  b_retention?: DaemonFixture;
   grant_review?: {
     workflow: string;
     title: string;
@@ -601,6 +602,57 @@ test('daemon capacity refreshes from an authorized session and stays hidden from
     await expect(limited.getByText(/^Daemon capacity/)).toHaveCount(0);
     await expect(limited.getByText('History bytes', { exact: true })).toHaveCount(0);
   } finally { await other.close(); }
+});
+
+test('a retention operator previews and recovers a change without opening workflows', async ({ page }) => {
+  const operator = config.b_retention;
+  if (!operator) throw new Error('Use a fresh --canvas-cases fixture with separate retention operators.');
+  const path = '/v1/daemon/workflow-retention';
+  let submissions = 0;
+  const workflows: string[] = [];
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (url.pathname.startsWith('/v1/workflows') && url.pathname !== '/v1/workflows/stream') workflows.push(url.pathname);
+  });
+  await page.route('**' + path, async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    submissions++;
+    expect(await route.request().headerValue('x-milkdrift-daemon')).toBe(operator.identity);
+    if (submissions !== 1) return route.continue();
+    const response = await route.fetch();
+    expect(response.ok()).toBe(true);
+    expect((await response.json()).value.period_seconds).toBeNull();
+    await route.abort('failed');
+  });
+  await page.goto('/');
+  await connect(page, operator, 'Daemon settings');
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await expect(button('Increase storage')).toHaveCount(0);
+  const enabled = page.getByRole('checkbox', { name: 'Expire settled task details' });
+  await expect(enabled).toBeChecked();
+  await expect(page.getByLabel('Keep for')).toHaveValue('30');
+  await enabled.uncheck();
+  await button('Preview retention').click();
+  await expect(page.getByText('Protected tasks', { exact: true })).toBeVisible();
+  await expect(button('Approve retention change')).toBeDisabled();
+  expect(submissions).toBe(0);
+  await page.getByLabel('Reason for change').fill('Review retained evidence.');
+  await button('Approve retention change').click();
+  await button('Find retention receipt').click();
+  await expect(page.getByText(/Retention change accepted for .*generation 2/)).toBeVisible();
+  expect(submissions).toBe(1);
+  await button('Change retention').click();
+  await expect(enabled).not.toBeChecked();
+  await enabled.check();
+  await page.getByLabel('Time unit').selectOption('days');
+  await page.getByLabel('Keep for').fill('30');
+  await button('Preview retention').click();
+  await expect(page.getByText(/Receipts can keep submitted text/)).toBeVisible();
+  await page.getByLabel('Reason for change').fill('Resume the original thirty days.');
+  await button('Approve retention change').click();
+  await expect(page.getByText(/Retention change accepted for .*generation 3/)).toBeVisible();
+  expect(submissions).toBe(2);
+  expect(workflows).toEqual([]);
 });
 
 test('a storage manager recovers a lost approval without discovering workflows or resending the increase', async ({ page }) => {

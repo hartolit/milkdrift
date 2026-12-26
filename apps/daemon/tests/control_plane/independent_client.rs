@@ -3,7 +3,7 @@ use super::support::*;
 use serde_json::{Value, json};
 
 fn protocol() -> Value {
-    json!({"major":3,"minor":13})
+    json!({"major":3,"minor":14})
 }
 
 async fn raw(
@@ -34,7 +34,7 @@ async fn independent_client_negotiates_capacity_and_observes_scoped_disclosure()
     let old = client
         .post(daemon.endpoint.join("v1/version")?)
         .bearer_auth(CONTROLLER_TOKEN)
-        .json(&json!({"protocol":{"major":3,"minor":12}}))
+        .json(&json!({"protocol":{"major":3,"minor":13}}))
         .send()
         .await?;
     assert_eq!(old.status(), reqwest::StatusCode::UPGRADE_REQUIRED);

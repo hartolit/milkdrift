@@ -419,7 +419,11 @@ impl Owner {
                     .with_maximum_active_tasks(runtime_plan.global_concurrency)
                     .map_err(|error| error.to_string())?,
                 );
+                let mut retention_key = [0; 32];
+                getrandom::fill(&mut retention_key)
+                    .map_err(|_| "retention preview key unavailable".to_owned())?;
                 Some(WorkflowServices {
+                    retention_key,
                     issued_grants: auth.issued_grants(),
                     claim_page: runtime_plan.maximum_effect_claim.min(200),
                     task_control: milkdrift_control::TaskControlService::new(

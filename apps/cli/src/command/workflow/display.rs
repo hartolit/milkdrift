@@ -86,7 +86,9 @@ pub(super) fn list(session: &CliSession, page: &WorkflowPageDto) -> Result<(), C
         return session.output("workflow.list", page);
     }
     if page.items.is_empty() {
-        line(format_args!("No matching workflows on this page."))?;
+        line(format_args!(
+            "No matching workflows on this page. Search covers retained history."
+        ))?;
     }
     for item in &page.items {
         line(format_args!(
@@ -95,6 +97,12 @@ pub(super) fn list(session: &CliSession, page: &WorkflowPageDto) -> Result<(), C
             item.state.escape_debug(),
             item.id.escape_debug()
         ))?;
+        if item.expired_tasks > 0 {
+            line(format_args!(
+                "  Retained tasks  {}    Tasks with expired detail  {}",
+                item.task_count, item.expired_tasks
+            ))?;
+        }
     }
     if let Some(cursor) = &page.next_cursor {
         line(format_args!(
@@ -123,6 +131,12 @@ pub(super) fn show(session: &CliSession, work: &WorkflowReadDto) -> Result<(), C
     ))?;
     holds(work)?;
     super::capacity::workflow(work)?;
+    if work.expired_tasks > 0 {
+        line(format_args!(
+            "Tasks with expired detail  {}. Compact history and spending remain. Receipts can still contain submitted text.",
+            work.expired_tasks
+        ))?;
+    }
     if let Some(currency) = &work.spending_currency {
         line(format_args!(
             "Spending currency  {}",

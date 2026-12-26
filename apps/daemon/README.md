@@ -71,6 +71,11 @@ can increase shared history or receipt limits on a workflow daemon. The
 owner checks current health and configuration access for both the command
 and receipt lookup. An increase never changes a workflow allowance.
 
+A separate operator can [review workflow retention](../../docs/operations/daemon.md#review-workflow-retention).
+The daemon binds the preview to the actor, installation, credential,
+policy generation and proposed period. Restart invalidates unused
+previews. An accepted decision remains recoverable.
+
 ## Change the host
 
 `DaemonConfig::load` validates and compiles configuration before `DaemonHost::start` opens the store,

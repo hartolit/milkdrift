@@ -105,19 +105,34 @@ impl Owner {
         &self,
         session: &ActorSession,
     ) -> Result<Option<HostCapacityDto>, PublicFailure> {
-        let Some(management) = self.storage_management_decision(session)? else {
+        let Some(management) = self.management_decision(
+            session,
+            milkdrift_authority::AuthorityOperation::IncreaseWorkflowStorage,
+            "daemon:increase-workflow-storage",
+        )?
+        else {
             return Ok(None);
         };
+        let can_manage_retention = self
+            .retention_decision(session)?
+            .is_some_and(|d| d.is_allowed());
         let capacity = self
             .store
             .workflow_capacity()
             .map_err(read_model::public_persistence)?;
-        host(
+        let mut sample = host(
             capacity,
             self.store.active_limits(),
             management.is_allowed(),
-        )
-        .map(Some)
+        )?;
+        if can_manage_retention {
+            sample.can_manage_retention = true;
+            sample.retention_seconds = self
+                .store
+                .workflow_retention_seconds()
+                .map_err(read_model::public_persistence)?;
+        }
+        Ok(Some(sample))
     }
 }
 
@@ -156,6 +171,8 @@ fn host(
     Ok(HostCapacityDto {
         generation: exact(capacity.generation)?,
         can_increase,
+        can_manage_retention: false,
+        retention_seconds: None,
         maximums: amounts(WorkflowStorageLimits::MAXIMUM),
         active: load(active)?,
         active_limits: load(limits)?,

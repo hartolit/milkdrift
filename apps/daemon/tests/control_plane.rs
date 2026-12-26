@@ -32,6 +32,8 @@ mod renewal;
 mod required_inputs;
 #[path = "control_plane/resources.rs"]
 mod resources;
+#[path = "control_plane/retention.rs"]
+mod retention;
 #[path = "control_plane/roles.rs"]
 mod roles;
 #[path = "control_plane/storage.rs"]

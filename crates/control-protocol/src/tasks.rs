@@ -4,9 +4,13 @@
 //! browser types are projections of these Rust declarations, never another semantic validator.
 
 mod capacity;
+mod retention;
 mod storage;
 pub use capacity::{
     HostCapacityDto, StorageCapacityDto, WorkflowCapacityDto, WorkflowLoadDto, WorkflowWaitsDto,
+};
+pub use retention::{
+    RetentionPreviewDto, RetentionPreviewRequest, RetentionReceipt, SetRetentionRequest,
 };
 pub use storage::{IncreaseStorageRequest, StorageAmountsDto, StorageIncreaseReceipt};
 
@@ -524,7 +528,7 @@ impl WorkflowReceiptQuery {
     /// the sending client's version, which was absent from historical request bytes.
     #[must_use]
     pub fn supported(&self) -> bool {
-        self.major == 3 && matches!(self.minor, 1..=3 | 7..=13)
+        self.major == 3 && matches!(self.minor, 1..=3 | 7..=14)
     }
 }
 
@@ -761,6 +765,9 @@ pub struct WorkflowSummaryDto {
     pub updated_at: u64,
     /// Number of retained tasks in this workflow.
     pub task_count: u32,
+    /// Settled identities for which only compact evidence remains.
+    #[cfg_attr(feature = "web-codegen", ts(type = "number"))]
+    pub expired_tasks: u64,
 }
 
 /// A durable question that blocks new entry until explicitly answered.
@@ -844,6 +851,9 @@ pub struct WorkflowReadDto {
     pub tasks: Vec<TaskSummaryDto>,
     /// Number of retained tasks across all pages.
     pub task_count: u32,
+    /// Settled identities for which only compact evidence remains.
+    #[cfg_attr(feature = "web-codegen", ts(type = "number"))]
+    pub expired_tasks: u64,
     /// Continue the live task list without loading full task content.
     pub next_task_cursor: Option<String>,
 }

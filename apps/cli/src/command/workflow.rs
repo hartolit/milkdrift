@@ -1,6 +1,7 @@
 //! Ordinary workflows use daemon discovery and receipts, without local recovery files.
 mod capacity;
 mod display;
+mod retention;
 mod start;
 use crate::{
     error::CliError,
@@ -95,6 +96,34 @@ pub(crate) async fn execute(session: &CliSession, args: &WorkflowArgs) -> Result
                 .workflow_storage_receipt(daemon_id, request_id)
                 .await?;
             capacity::approval(session, &receipt)
+        }
+        WorkflowCommand::PreviewRetention {
+            daemon_id,
+            period_seconds,
+            disable,
+            output,
+        } => {
+            let period = match (period_seconds, disable) {
+                (Some(seconds), false) => Some(seconds.get()),
+                (None, true) => None,
+                _ => return Err(CliError::Guidance("Supply --period-seconds or --disable.")),
+            };
+            retention::preview(session, daemon_id, period, output.as_deref()).await
+        }
+        WorkflowCommand::SetRetention {
+            file,
+            request,
+            reason,
+        } => retention::approve(session, file, request, reason).await,
+        WorkflowCommand::RetentionReceipt {
+            daemon_id,
+            request_id,
+        } => {
+            let receipt = session
+                .client()
+                .workflow_retention_receipt(daemon_id, request_id)
+                .await?;
+            retention::receipt(session, &receipt)
         }
         WorkflowCommand::Create { file } => {
             let request: CreateWorkflowRequest = serde_json::from_value(
@@ -339,6 +368,16 @@ async fn read_result(
 }
 
 fn only_result(snapshot: &WorkflowReadDto) -> Result<&str, CliError> {
+    if snapshot.expired_tasks > 0 {
+        if snapshot.task_count == 0 {
+            return Err(CliError::Guidance(
+                "Task detail has expired. This workflow has no retained task to select.",
+            ));
+        }
+        return Err(CliError::Guidance(
+            "Some task detail has expired. Run workflow show WORKFLOW and select a retained task ID with TASK for workflow result or --from TASK for workflow follow-up.",
+        ));
+    }
     let (1, [only], None) = (
         snapshot.task_count,
         snapshot.tasks.as_slice(),

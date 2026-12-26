@@ -74,6 +74,14 @@ or **Replay exact increase**. Before disconnecting save the request ID and
 daemon ID for [recovery](../cli/README.md). The browser keeps an unconfirmed
 request only in memory while connected and authorized.
 
+With a retention manager credential, open **Workflow retention** in
+settings. Set the period or clear **Expire settled task details**, then
+choose **Preview retention**. Review the daemon, sample and cutoff, and
+give a reason before approving. The [period applies to all workflows](../../docs/operations/daemon.md#review-workflow-retention).
+Keep the request ID for recovery before disconnecting. Use **Find retention receipt**
+if a reply goes missing. The canvas and search only show retained detail.
+Changing the period cannot bring back expired results.
+
 ## Review the allowance
 
 In an existing workflow choose **Workflow** and read **Current limits & spending**.

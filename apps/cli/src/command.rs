@@ -48,6 +48,15 @@ impl Cli {
                 crate::workflow_args::WorkflowCommand::CapacityReceipt { .. } => {
                     "workflow.capacity-receipt"
                 }
+                crate::workflow_args::WorkflowCommand::PreviewRetention { .. } => {
+                    "workflow.preview-retention"
+                }
+                crate::workflow_args::WorkflowCommand::SetRetention { .. } => {
+                    "workflow.set-retention"
+                }
+                crate::workflow_args::WorkflowCommand::RetentionReceipt { .. } => {
+                    "workflow.retention-receipt"
+                }
                 crate::workflow_args::WorkflowCommand::Create { .. } => "workflow.create",
                 crate::workflow_args::WorkflowCommand::Edit { .. } => "workflow.edit",
                 crate::workflow_args::WorkflowCommand::Renew { .. } => "workflow.renew",

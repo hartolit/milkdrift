@@ -69,6 +69,47 @@ Adding at least one slot and 8,192 receipt bytes covers one approval when
 both increments fit. At the maximums, new work can remain blocked. Exact
 replay and reserved controls remain available. Never discard keys to free space.
 
+## Review workflow retention
+
+Fresh stores keep settled detail for 30 days. Converted stores start with
+collection off. Choose a period for the entire installation with a separate
+`retention_manager` credential. Give it both `configuration` and `detailed_health`
+under `[actors.authority.resources.daemon]`. Read the daemon ID from
+`milkdrift workflow capacity`. The example enables collection on a converted
+store. The daemon refuses an unchanged period. In a private directory,
+preview the change and review the reported cutoff, sample size and charges
+before approving it.
+
+```sh
+milkdrift workflow preview-retention DAEMON_ID --period-seconds 2592000 --output preview.json
+milkdrift workflow set-retention preview.json --request retain-30 --reason "Keep 30 days of settled detail"
+milkdrift workflow retention-receipt DAEMON_ID retain-30
+```
+
+Use a new request ID and file for each decision. Keep the preview private.
+Replace `--period-seconds 2592000` with `--disable` to stop future collection.
+If the daemon restarts or credentials rotate before approval, preview again.
+After a lost response check the original receipt first. The same actor can
+also repeat the exact approved request after restart. New decisions use
+ordinary receipt capacity. At saturation, arrange a
+[storage increase](#increase-retained-storage) before changing the policy.
+
+The preview samples up to 64 tasks with an 8 MiB target for detail and
+workflow records. One larger first record can stand alone. Eligible bytes
+measure detail before replacement. New work, aging and released references
+can all change the result. A pause prevents new starts and still allows
+settled detail to expire. Each collection turn checks the durable clock,
+current generation and remaining references again.
+
+The daemon retains detail for unresolved effects and evidence it cannot
+safely release, including task publications and artifact references.
+It preserves project files and independently stored artifacts. A compact
+record keeps the task identity, digest, settlement and expiry times, cutoff,
+reason and any start and terminal proof. When this record cannot fit,
+the task stays in history. Capacity can still run out. Expiry never returns
+spending, restores an earlier key or erases submitted text from receipts.
+Longer periods cannot recover detail that already expired.
+
 ## Grant changes and daemon roles
 
 The Controller preset now includes daemon renaming. Its expanded operation set changes the grant

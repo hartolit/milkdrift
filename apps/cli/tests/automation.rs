@@ -21,6 +21,8 @@ mod capacity;
 mod daemon_name;
 #[path = "automation/future_batch.rs"]
 mod future_batch;
+#[path = "automation/retention.rs"]
+mod retention;
 #[path = "automation/start.rs"]
 mod start;
 #[path = "automation/upload_preparation.rs"]

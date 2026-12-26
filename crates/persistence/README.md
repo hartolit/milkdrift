@@ -125,6 +125,11 @@ original detail. A successful write keeps the task identity occupied and
 the exact receipt available. Only full verification needs to read all
 compact pages.
 
+[`WorkflowRetentionManagement`](src/retention.rs) serializes an operator's
+decision with collection. It preserves the exact request and charges
+ordinary receipts. This keeps the capacity increase reservation available
+when the next policy change cannot fit.
+
 ## Verify a change
 
 Run `cargo test -p milkdrift-persistence --all-features` for contract checks and the

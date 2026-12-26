@@ -4,6 +4,7 @@
   import ConnectionForm from './components/ConnectionForm.svelte';
   import DaemonSettings, { type RenameDraft } from './components/DaemonSettings.svelte';
   import type { StorageAction } from './components/DaemonCapacity.svelte';
+  import type { RetentionAction } from './components/WorkflowRetention.svelte';
   import CanvasWorkspace from './components/CanvasWorkspace.svelte';
   import ModelsAgents from './components/ModelsAgents.svelte';
   import { endpointUrl, loadProfiles, maxConnections, saveProfiles } from './lib/connections';
@@ -11,7 +12,7 @@
   import type { RenameDaemonReceipt, TaskCapability, TaskSessionDto, WorkflowPageDto, WorkflowReadDto, WorkflowReceipt, WorkflowSummaryDto } from './lib/protocol.generated';
   import { createCanvas, hasDraft, type CanvasState as TaskDraft, type CanvasTarget as TaskDraftTarget } from './lib/canvas';
   import { DaemonClient, DaemonError } from './lib/transport';
-  import { timeLabel } from './lib/presentation';
+  import { taskCountLabel, timeLabel } from './lib/presentation';
 
   interface Connection {
     profile: ConnectionProfile;
@@ -19,6 +20,7 @@
     session: TaskSessionDto;
     rename: RenameDraft;
     storage: StorageAction;
+    retention: RetentionAction;
     workflows: WorkflowSummaryDto[];
     nextCursor: string | null;
     pageCursor: string | undefined;
@@ -151,6 +153,7 @@
     connection.stream.abort();
     connection.client.disconnect();
     connection.storage = null;
+    connection.retention = null;
     disposeWork(connection);
     connection.cursor = undefined;
     connections = connections.filter((item) => item.profile.id !== connection.profile.id);
@@ -208,6 +211,7 @@
         return false;
       }
       if (!session.host_capacity?.can_increase) connection.storage = null;
+      if (!session.host_capacity?.can_manage_retention) connection.retention = null;
       if (!session.can_inspect_workflows) connection.error = '';
       if (!session.can_inspect_workflows && connection.session.can_inspect_workflows) {
         disposeWork(connection);
@@ -369,7 +373,8 @@
       profiles = [...profiles.filter((item) => item.id !== profile.id), profile];
       try { saveProfiles(profiles); } catch { globalError = 'This browser could not save the connection cache. The authenticated connection and current daemon name still work for this session.'; }
       const connection: Connection = {
-        profile, client, session, rename: { name: session.daemon_name, dirty: false, pending: null }, storage: null, workflows: [], nextCursor: null, pageCursor: undefined, truncated: false, search: '', appliedSearch: '', selected: null, taskCursor: undefined,
+        profile, client, session, rename: { name: session.daemon_name, dirty: false, pending: null }, storage: null, retention: null,
+        workflows: [], nextCursor: null, pageCursor: undefined, truncated: false, search: '', appliedSearch: '', selected: null, taskCursor: undefined,
         selectedId: '', selectionGeneration: 0, sessionGeneration: 0, recent: [], drafts: [], visibleDraftId: '', view: session.can_inspect_workflows ? 'work' : 'settings', loading: session.can_inspect_workflows, discoveryKey: undefined,
         error: '', observation: 'Connecting live updates', stream: new AbortController(), cursor: undefined, refreshGeneration: 0, busy: false,
       };
@@ -427,7 +432,8 @@
         const canvas = ensureCanvas(connection, { kind: 'existing', workflowId: selected.id, title: selected.title, generation: selected.generation });
         if (canvas) connection.visibleDraftId = canvas.id;
       }
-      const summary: WorkflowSummaryDto = { id: selected.id, title: selected.title, description: selected.description, generation: selected.generation, state: selected.state, created_at: selected.created_at, updated_at: selected.updated_at, task_count: selected.task_count };
+      const { title, description, generation: revision, state, created_at, updated_at, task_count, expired_tasks } = selected;
+      const summary: WorkflowSummaryDto = { id: selected.id, title, description, generation: revision, state, created_at, updated_at, task_count, expired_tasks };
       connection.recent = visiting
         ? [summary, ...connection.recent.filter((item) => item.id !== id)].slice(0, 8)
         : connection.recent.map((item) => item.id === id ? summary : item);
@@ -574,7 +580,7 @@
         <nav class="recent-workflows" aria-label="Recent workflows">
           <p class="eyebrow">Current & recent</p>
           {#if active.selected && !active.recent.some((item) => item.id === active!.selectedId)}<button class="active" aria-current="page" aria-label={active.selected.title} onclick={() => selectWorkflow(active!, active!.selectedId)}>{active.selected.title}<small>Current workflow</small></button>{/if}
-          {#each active.recent as workflow (workflow.id)}<button aria-label={workflow.title} class:active={active.selectedId === workflow.id && active.view === 'work'} aria-current={active.selectedId === workflow.id && active.view === 'work' ? 'page' : undefined} onclick={() => selectWorkflow(active!, workflow.id)}>{workflow.title}<small>{workflow.task_count} {workflow.task_count === 1 ? 'task' : 'tasks'} · {workflow.state}</small></button>{/each}
+          {#each active.recent as workflow (workflow.id)}<button aria-label={workflow.title} class:active={active.selectedId === workflow.id && active.view === 'work'} aria-current={active.selectedId === workflow.id && active.view === 'work' ? 'page' : undefined} onclick={() => selectWorkflow(active!, workflow.id)}>{workflow.title}<small>{taskCountLabel(workflow)} · {workflow.state}</small></button>{/each}
           {#if active.loading && !active.recent.length}<p class="field-hint">Loading workflows…</p>{/if}
         </nav>
       {/if}
@@ -598,7 +604,7 @@
       {#if active.error}<p class="notice error" role="alert">{active.error}</p>{/if}
       {#key active.profile.id}
         {#if active.view === 'settings'}
-          <DaemonSettings client={active.client} session={active.session} bind:draft={active.rename} bind:storage={active.storage} onrenamed={renamed.bind(null, active)} onrefresh={refreshSession.bind(null, active)} onerror={fail.bind(null, active)} onback={() => { active!.view = 'work'; rememberLocation(); }} />
+          <DaemonSettings client={active.client} session={active.session} bind:draft={active.rename} bind:storage={active.storage} bind:retention={active.retention} onrenamed={renamed.bind(null, active)} onrefresh={refreshSession.bind(null, active)} onerror={fail.bind(null, active)} onback={() => { active!.view = 'work'; rememberLocation(); }} />
         {:else if active.view === 'models'}
           <ModelsAgents client={active.client} session={active.session} onrefresh={refreshSession.bind(null, active)} onerror={fail.bind(null, active)} onback={() => { active!.view = 'work'; rememberLocation(); }} />
         {:else}
@@ -610,8 +616,9 @@
           {:else}
           <div class="page-heading"><div><p class="eyebrow">Workspace</p><h1>Your workflows</h1><p>Work in progress and retained results on {active.session.daemon_name}.</p></div></div>
           <form class="toolbar" onsubmit={(event) => { event.preventDefault(); search(active!); }}><label><span class="visually-hidden">Search workflows and retained results</span><input type="search" bind:value={active.search} placeholder="Search workflows and retained results" /></label><button>Search</button><button type="button" onclick={() => refresh(active!)}>Refresh</button></form>
+          {#if active.appliedSearch}<p class="field-hint">Search covers accessible workflows and retained results. Expired task details are outside the search.</p>{/if}
           {#if active.workflows.length}
-            <ul class="workflow-list">{#each active.workflows as workflow (workflow.id)}<li><button class="workflow-card" onclick={() => selectWorkflow(active!, workflow.id)}><span><h3>{workflow.title}</h3><p>{workflow.description}</p><small>{workflow.task_count} {workflow.task_count === 1 ? 'task' : 'tasks'} · Updated {timeLabel(workflow.updated_at)}</small></span><span><span class="badge {workflow.state}">{workflow.state}</span></span></button></li>{/each}</ul>
+            <ul class="workflow-list">{#each active.workflows as workflow (workflow.id)}<li><button class="workflow-card" onclick={() => selectWorkflow(active!, workflow.id)}><span><h3>{workflow.title}</h3><p>{workflow.description}</p><small>{taskCountLabel(workflow)} · Updated {timeLabel(workflow.updated_at)}</small></span><span><span class="badge {workflow.state}">{workflow.state}</span></span></button></li>{/each}</ul>
           {:else if active.loading}<p role="status">Loading workflows…</p>
           {:else if !active.error && (active.nextCursor || active.pageCursor)}
             <div class="panel empty" role="status">

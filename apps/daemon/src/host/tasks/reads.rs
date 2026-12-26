@@ -454,6 +454,7 @@ impl Owner {
             limits: mapping::limits(&record.limits),
             tasks: page,
             task_count: record.header.activity.task_count,
+            expired_tasks: record.header.activity.expired_tasks,
             next_task_cursor,
         })
     }
@@ -979,6 +980,7 @@ fn workflow_summary(header: milkdrift_persistence::WorkflowHeader) -> WorkflowSu
         created_at: header.activity.created_at,
         updated_at: header.updated_at.get(),
         task_count: header.activity.task_count,
+        expired_tasks: header.activity.expired_tasks,
     }
 }
 

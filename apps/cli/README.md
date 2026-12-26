@@ -25,6 +25,13 @@ response use `milkdrift workflow capacity-receipt DAEMON_ID REQUEST_ID`
 with the original actor. Both commands return `workflow.capacity-receipt`
 in JSON mode. Read capacity again to see the latest totals.
 
+With a retention manager credential, [preview the period](../../docs/operations/daemon.md#review-workflow-retention)
+with `workflow preview-retention` before using `workflow set-retention`.
+Save the original preview privately and record the request ID for
+`workflow retention-receipt`. A change applies across the daemon.
+Expired details leave task lists and search. Original receipts can still
+contain text submitted with those tasks.
+
 ## Review an allowance or replace the execution grant
 
 `workflow show ID` reports spending, active limits and approved totals.

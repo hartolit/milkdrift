@@ -1,4 +1,9 @@
-import type { TaskReadDto, TaskResultDto, TaskSummaryDto } from './protocol.generated';
+import type { TaskReadDto, TaskResultDto, TaskSummaryDto, WorkflowSummaryDto } from './protocol.generated';
+
+export function taskCountLabel({ task_count, expired_tasks }: Pick<WorkflowSummaryDto, 'task_count' | 'expired_tasks'>): string {
+  const noun = task_count === 1 ? 'task' : 'tasks';
+  return expired_tasks ? `${task_count} retained ${noun} · ${expired_tasks} expired` : `${task_count} ${noun}`;
+}
 
 /** The daemon puts final_text first. Its size is in UTF-8 bytes, not JS characters. */
 export function resultPreview(result: TaskResultDto) {

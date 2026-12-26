@@ -12,7 +12,7 @@ version and redb format below.
 | Invocation request | 3 | Exact owning reader; incompatible input refused. |
 | Model document / endpoint profile | 1 / 2 | Exact owning reader; incompatible input refused. |
 | Authority grant / authorization decision | 5 / 3 | Exact owning reader; incompatible input refused. |
-| Administrative integrity cursor | 11 | Checks ownership of task records, invocation proofs, workflow decisions, dependencies, timestamps, supplied artifact links, expiry queue entries and storage approvals. A position can occupy 1,062 bytes to accommodate the longest stored receipt key. Restart older scans from the beginning. |
+| Administrative integrity cursor | 11 | Checks ownership of task records, invocation proofs, workflow decisions, dependencies, timestamps, supplied artifact links, expiry queue entries and both storage and retention approvals. A position can occupy 1,062 bytes to accommodate the longest stored receipt key. Restart older scans from the beginning. |
 | Peer hot record / compact tombstone | 5 / 3 | Exact owning reader; incompatible input refused. |
 | Redb internal document format / physical schema | 41 / 41 | Settlement order drives rolling detail collection. Adoption keeps collection disabled. |
 | Runtime task workflow document | 7 | Every workflow has an approved account. Only offline conversion reads versions 3 through 6. |
@@ -20,7 +20,7 @@ version and redb format below.
 | Daemon configuration | 14 | Existing version-14 files remain valid; optional `name` seeds absent metadata and defaults to `Milkdrift`. |
 | CLI JSON output | 2 | Exact owning reader; incompatible input refused. |
 | Managed resource request / inventory | 3 | Exact owning reader; incompatible input refused. |
-| External control / authenticated cursor | 3.13 / 2 | Exact owning reader; incompatible input refused. |
+| External control / authenticated cursor | 3.14 / 2 | Exact negotiation. Earlier workflow request formats are available only for receipt comparison. |
 | Peer protocol and catalog messages | 1.6 | Exact owning reader; incompatible input refused. |
 
 The daemon refuses earlier formats, including project branch stores. The offline staging
@@ -132,6 +132,17 @@ position. Conversion verifies the earlier compact records and creates
 queue positions only for retained detail. Even physical 40 needs an
 explicit review before automatic collection can begin.
 
+An existing physical 41 policy without an approval ledger keeps its
+original period and starts at retention generation one. The first
+[retention approval](control-api.md#workflow-retention) adds a version 1
+ledger to the same table. Each decision records the installation, actor,
+exact request, previous and approved periods and the prior total receipt
+bytes for this ledger. A separate index supports recovery by actor and
+request ID. The store checks the latest decision against the policy and
+charges. Paged integrity inspection also checks earlier transitions and
+index entries. Earlier physical 41 readers refuse a policy with approvals.
+Conversion from an earlier physical format cannot introduce an approval.
+
 [Resumable preparation](../operations/daemon.md#convert-a-stopped-task-store)
 uses the same readers. A private copy journal binds the ordered source files.
 The start marker binds the source digest, destination and required format.
@@ -149,6 +160,14 @@ mismatch code; daemon and clients upgrade together. Grant schema 5 is unchanged,
 `RenameDaemon` changes the Controller preset's grant content. Existing immutable grant claims are
 not rewritten by store adoption. Follow the [authority upgrade guidance](../operations/daemon.md#configuration-and-startup)
 before changing configured grant revisions or continuing work with an older frozen claim.
+
+Control 3.14 adds [workflow retention](control-api.md#workflow-retention)
+and reports expired task counts alongside retained detail. Upgrade the
+daemon and clients together. Configuration 14 accepts the new
+[`retention_manager` preset](../operations/authority.md#workflow-retention)
+without expanding existing grants. The workflow receipt verifier accepts
+original request formats 3.1–3.3 and 3.7–3.14 over the current transport.
+Supplying an older format cannot execute a missing request.
 
 Control 3.13 adds [storage management](control-api.md#increase-storage).
 Clients need the new session permissions even if they only display usage.

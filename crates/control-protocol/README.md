@@ -23,6 +23,12 @@ the observed daemon and storage generation. A `StorageIncreaseReceipt`
 records the resulting totals at the time of approval. See
 [request and recovery](../../docs/reference/control-api.md#increase-storage).
 
+The [retention requests](src/tasks/retention.rs) require an explicit
+period or a JSON null to disable collection. Clients must check
+`can_manage_retention` before displaying a null setting as disabled.
+Follow the [preview and approval rules](../../docs/reference/control-api.md#workflow-retention)
+and keep the preview proof out of logs.
+
 Session authoring metadata distinguishes manual follow-up from automatic proposals, process
 calls and native file tools. Unsupported or missing flags leave the corresponding controls
 unavailable. Current authority still applies when the task runs.

@@ -2,6 +2,7 @@
 use milkdrift_control_protocol::tasks::{
     ChangeWorkflowRequest, CreateWorkflowRequest, FrozenInputDto, FrozenTaskDto, HostCapacityDto,
     IncreaseStorageRequest, InputBinding, InputValue, ModelAdmissionDto, NewTaskDto, PathAccess,
+    RetentionPreviewDto, RetentionPreviewRequest, RetentionReceipt, SetRetentionRequest,
     StorageAmountsDto, StorageCapacityDto, StorageIncreaseReceipt, TaskActionPolicyDto,
     TaskBindingRedirectDto, TaskCapability, TaskCapabilityAuthoringDto, TaskChangeDto,
     TaskDefinitionDto, TaskInputSlotDto, TaskOutputDeclarationDto, TaskOutputPortDto,
@@ -60,6 +61,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         StorageAmountsDto::decl(&config),
         IncreaseStorageRequest::decl(&config),
         StorageIncreaseReceipt::decl(&config),
+        RetentionPreviewRequest::decl(&config),
+        RetentionPreviewDto::decl(&config),
+        SetRetentionRequest::decl(&config),
+        RetentionReceipt::decl(&config),
         HostCapacityDto::decl(&config),
         WorkflowReadDto::decl(&config),
         WorkflowPageDto::decl(&config),

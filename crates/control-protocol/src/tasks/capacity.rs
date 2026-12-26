@@ -118,6 +118,10 @@ pub struct HostCapacityDto {
     /// This sample permits offering an increase. Every write and recovery
     /// rechecks the current manager grant.
     pub can_increase: bool,
+    /// An independent operator may preview and approve a retention change.
+    pub can_manage_retention: bool,
+    /// Seconds after settlement, null when disabled or outside the grant.
+    pub retention_seconds: Option<u32>,
     /// Largest possible retained storage account.
     pub maximums: super::StorageAmountsDto,
     /// Across workflows, including unsettled executor releases.

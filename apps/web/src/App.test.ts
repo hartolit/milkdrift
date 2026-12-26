@@ -4,7 +4,7 @@ import App from './App.svelte';
 import { workflow as workflowFixture } from './lib/canvas.test-fixtures';
 import { DaemonClient, DaemonError } from './lib/transport';
 import type { StreamEvent } from './lib/transport';
-import type { HostCapacityDto, IncreaseStorageRequest, StorageIncreaseReceipt, TaskSessionDto, WorkflowReadDto, WorkflowSummaryDto } from './lib/protocol.generated';
+import type { HostCapacityDto, IncreaseStorageRequest, RetentionPreviewDto, RetentionReceipt, SetRetentionRequest, StorageIncreaseReceipt, TaskSessionDto, WorkflowReadDto, WorkflowSummaryDto } from './lib/protocol.generated';
 import sessionFixture from '../../../crates/control-protocol/tests/fixtures/task-session.json';
 
 const fixture = { ...sessionFixture, value: { ...sessionFixture.value, authoring: [{
@@ -33,7 +33,7 @@ it('keeps the selected discovery page during observations and resets its cursor 
     if (url.searchParams.get('search') === 'new search' && !second) {
       return { items: [], next_cursor: 'page-two', truncated: true } as T;
     }
-    return { items: [{ id: second ? 'second' : 'first', title: second ? 'Second page task' : 'First page task', description: 'Retained work', generation: 1, state: 'waiting', created_at: 1, updated_at: 1, task_count: 1 }], next_cursor: second ? null : 'page-two', truncated: !second } as T;
+    return { items: [{ id: second ? 'second' : 'first', title: second ? 'Second page task' : 'First page task', description: 'Retained work', generation: 1, state: 'waiting', created_at: 1, updated_at: 1, task_count: 1, expired_tasks: second ? 3 : 0 }], next_cursor: second ? null : 'page-two', truncated: !second } as T;
   });
   render(App);
   await fireEvent.click(screen.getByRole('button', { name: 'Connect a daemon' }));
@@ -55,9 +55,11 @@ it('keeps the selected discovery page during observations and resets its cursor 
   await fireEvent.submit(screen.getByRole('searchbox').closest('form')!);
   await waitFor(() => expect(request.mock.calls.some(([path]) => path === '/v1/workflows?limit=50&search=new+search')).toBe(true));
   await screen.findByRole('heading', { name: 'No matches on this page' });
+  expect(screen.getByText(/Expired task details are outside the search/)).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'First page' })).toBeNull();
   await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
   await screen.findByRole('heading', { name: 'Second page task' });
+  expect(discoveryButton('Second page task').textContent).toContain('1 retained task · 3 expired');
   expect(request.mock.calls.some(([path]) => path === '/v1/workflows?limit=50&search=new+search&cursor=page-two')).toBe(true);
   expect(screen.getByRole('searchbox')).toHaveProperty('value', 'new search');
   await fireEvent.click(screen.getByRole('button', { name: 'First page' }));
@@ -170,8 +172,8 @@ function workflow(id: string, title = id): WorkflowReadDto {
 }
 
 function workflowSummary(snapshot: WorkflowReadDto): WorkflowSummaryDto {
-  const { id, title, description, generation, state, created_at, updated_at, task_count } = snapshot;
-  return { id, title, description, generation, state, created_at, updated_at, task_count };
+  const { id, title, description, generation, state, created_at, updated_at, task_count, expired_tasks } = snapshot;
+  return { id, title, description, generation, state, created_at, updated_at, task_count, expired_tasks };
 }
 
 async function connectApp() {
@@ -333,7 +335,7 @@ it('keeps a loaded empty discovery result and refreshes the name while live read
 });
 
 const capacity: HostCapacityDto = {
-  generation: 7, can_increase: false,
+  generation: 7, can_increase: false, can_manage_retention: false, retention_seconds: null,
   maximums: { history_bytes: 17179869184, receipt_bytes: 2147483648, receipt_entries: 1000000 },
   active: { rows: 35, edges: 65, checks: 102, reservations: 33, bytes: 5368709123 },
   active_limits: { rows: 200, edges: 400, checks: 500, reservations: 32, bytes: 1099511627776 },
@@ -375,6 +377,7 @@ it('refreshes independent daemon totals and removes them when the next authorize
   expect(fact('Receipt bytes').textContent).toContain('Limit reached');
   expect(screen.queryByRole('button', { name: 'Save daemon name' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Increase storage' })).toBeNull();
+  expect(screen.queryByRole('heading', { name: 'Workflow retention' })).toBeNull();
   await fireEvent.click(view.getByRole('button', { name: 'Refresh capacity' }));
   await view.findByText('Capacity refreshed.');
   expect(details.open).toBe(true);
@@ -396,10 +399,10 @@ const manager: TaskSessionDto = {
   host_capacity: { ...capacity, can_increase: true },
 };
 
-async function connectManager() {
+async function connectManager(initial = manager) {
   const stream = idleStream();
-  const observed = { session: manager };
-  const operation = vi.fn<(path: string, body?: unknown) => Promise<StorageIncreaseReceipt>>();
+  const observed = { session: initial };
+  const operation = vi.fn<(path: string, body?: unknown) => Promise<StorageIncreaseReceipt | RetentionPreviewDto | RetentionReceipt>>();
   const requests = vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string, body?: unknown) => {
     if (path === '/v1/session') return observed.session as T;
     return await operation(path, body) as T;
@@ -451,6 +454,7 @@ it('ignores remembered workflow locations and discovery on invalidation or recon
   await authenticate();
   await screen.findByRole('heading', { name: 'Daemon settings' });
   expect(storageButton('Increase storage')).toBeTruthy();
+  expect(screen.queryByRole('heading', { name: 'Workflow retention' })).toBeNull();
   for (const name of ['New workflow', 'All workflows', 'Back to work', 'Models & agents', 'Save daemon name']) {
     expect(screen.queryByRole('button', { name })).toBeNull();
   }
@@ -591,6 +595,172 @@ it('never replays a pending approval as a different actor on the same daemon', a
   await screen.findByText(/The signed-in actor changed/);
   expect(screen.queryByText(/Allow more reports/)).toBeNull();
   expect(operation).toHaveBeenCalledTimes(1);
+});
+
+const retentionPath = '/v1/daemon/workflow-retention';
+const retentionManager = (seconds: number | null): TaskSessionDto => ({
+  ...manager, actor_id: 'retention-manager',
+  host_capacity: { ...capacity, can_manage_retention: true, retention_seconds: seconds },
+});
+const preview: RetentionPreviewDto = {
+  daemon_id: manager.daemon_id, generation: 3, current_seconds: null, period_seconds: 86400,
+  observed_at: 1700000000000, cutoff: 1699913600000, eligible_tasks: 8, eligible_bytes: 420,
+  protected_tasks: 7, protected_bytes: 325, more: true, preview: 'private-preview',
+};
+const retentionReason = '  Keep one day.  ';
+
+function retentionReceipt(request: SetRetentionRequest): RetentionReceipt {
+  return {
+    actor: 'retention-manager', request_id: request.request_id, daemon_id: manager.daemon_id, reason: retentionReason,
+    previous_seconds: null, period_seconds: 86400, generation: 4,
+  };
+}
+
+async function reviewRetention() {
+  const context = await connectManager(retentionManager(null));
+  context.operation.mockResolvedValueOnce(preview);
+  await fireEvent.click(screen.getByLabelText('Expire settled task details'));
+  await setAmount('Keep for', '1');
+  await fireEvent.click(storageButton('Preview retention'));
+  await screen.findByRole('heading', { name: 'Retention preview' });
+  await setAmount('Reason for change', retentionReason);
+  return context;
+}
+
+it('previews expiry on a previously disabled daemon and requires a separate approval with a bounded reason', async () => {
+  const { operation } = await reviewRetention();
+  expect(screen.queryByRole('button', { name: 'Increase storage' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'All workflows' })).toBeNull();
+  expect(operation.mock.calls).toEqual([[retentionPath + '/preview', { daemon_id: manager.daemon_id, period_seconds: 86400 }]]);
+  expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Retention preview' }));
+  expect(screen.getByText('Eligible tasks').nextElementSibling?.textContent).toBe('8 · 420 bytes');
+  expect(screen.getByText('Protected tasks').nextElementSibling?.textContent).toBe('7 · 325 bytes');
+  expect(screen.getByText(/Partial preview/)).toBeTruthy();
+  expect(screen.getByText(/Receipts can keep submitted text/)).toBeTruthy();
+  expect(screen.queryByText(preview.preview)).toBeNull();
+  const approve = storageButton('Approve retention change');
+  for (const reason of ['', '   ', 'é'.repeat(257)]) {
+    await setAmount('Reason for change', reason);
+    expect(approve).toHaveProperty('disabled', true);
+  }
+  await setAmount('Reason for change', 'é'.repeat(256));
+  expect(approve).toHaveProperty('disabled', false);
+  await fireEvent.click(storageButton('Edit retention'));
+  expect(screen.getByLabelText('Keep for')).toHaveProperty('value', '1');
+  expect(screen.queryByRole('button', { name: 'Approve retention change' })).toBeNull();
+  expect(operation).toHaveBeenCalledTimes(1);
+});
+
+it('distinguishes an invalid period from explicitly disabling collection, and refuses an unrelated preview', async () => {
+  const { operation, observed } = await connectManager(retentionManager(2592000));
+  const keep = screen.getByLabelText('Keep for');
+  expect(keep).toHaveProperty('value', '30');
+  const button = storageButton('Preview retention');
+  for (const input of ['', '-1', '0', '1.00000000000000001', '1e3', '3651']) {
+    await setAmount('Keep for', input);
+    expect(button).toHaveProperty('disabled', true);
+  }
+  await fireEvent.change(screen.getByLabelText('Time unit'), { target: { value: 'seconds' } });
+  await setAmount('Keep for', '315360001');
+  expect(button).toHaveProperty('disabled', true);
+  await setAmount('Keep for', '315360000');
+  operation.mockResolvedValueOnce(preview)
+    .mockResolvedValueOnce({ ...preview, current_seconds: 2592000, period_seconds: null, cutoff: null, eligible_tasks: 0, eligible_bytes: 0 })
+    .mockRejectedValueOnce(new Error('Lost approval'));
+  await fireEvent.click(button);
+  await screen.findByText(/preview does not match/);
+  expect(operation.mock.calls[0][1]).toEqual({ daemon_id: manager.daemon_id, period_seconds: 315360000 });
+  expect(screen.queryByLabelText('Reason for change')).toBeNull();
+  await fireEvent.click(screen.getByLabelText('Expire settled task details'));
+  await fireEvent.click(button);
+  await screen.findByText(/cannot restore expired details/);
+  expect(operation.mock.calls[1][1]).toEqual({ daemon_id: manager.daemon_id, period_seconds: null });
+  expect(screen.queryByText('Settlement cutoff')).toBeNull();
+  await setAmount('Reason for change', 'Hold future detail');
+  await fireEvent.click(storageButton('Approve retention change'));
+  await screen.findByText('Lost approval');
+  const request = operation.mock.calls[2][1] as SetRetentionRequest;
+  expect(request).toMatchObject({ period_seconds: null, reason: 'Hold future detail' });
+  observed.session = retentionManager(null);
+  operation.mockResolvedValueOnce({ ...retentionReceipt(request), reason: 'Hold future detail', previous_seconds: 2592000, period_seconds: null });
+  await fireEvent.click(storageButton('Find retention receipt'));
+  await screen.findByRole('heading', { name: 'Retention receipt' });
+  expect(screen.getByText('Approved setting').nextElementSibling?.textContent).toBe('Expiry off');
+  expect(operation.mock.calls.filter(([path]) => path === retentionPath)).toHaveLength(1);
+});
+
+it('retains the exact retention change through navigation, an absent lookup, overload and a later setting', async () => {
+  const { operation, observed, update } = await reviewRetention();
+  operation.mockRejectedValueOnce(new DaemonError('uncertain', 'Reply lost', 409))
+    .mockRejectedValueOnce(new DaemonError('not_found', 'No receipt yet', 404))
+    .mockRejectedValueOnce(new DaemonError('overload', 'Queue full', 429));
+  await fireEvent.click(storageButton('Approve retention change'));
+  await screen.findByText('Reply lost');
+  const original = operation.mock.calls[1][1] as SetRetentionRequest;
+  expect(original).toEqual({
+    daemon_id: manager.daemon_id, request_id: expect.any(String), expected_generation: 3,
+    period_seconds: 86400, reason: retentionReason, preview: 'private-preview',
+  });
+  await fireEvent.click(storageButton('Add daemon connection'));
+  await fireEvent.click(storageButton('Cancel'));
+  observed.session = retentionManager(8);
+  await update();
+  await fireEvent.click(storageButton('Find retention receipt'));
+  await screen.findByText('No receipt yet');
+  expect(operation.mock.calls[2]).toEqual([retentionPath + '/requests/' + original.request_id, undefined]);
+  await fireEvent.click(storageButton('Replay exact change'));
+  await screen.findByText('Queue full');
+  operation.mockResolvedValueOnce(retentionReceipt(original));
+  await fireEvent.click(storageButton('Replay exact change'));
+  await screen.findByText(/Retention change accepted for retention-manager · generation 4/);
+  expect(operation.mock.calls.slice(3)).toEqual([[retentionPath, original], [retentionPath, original]]);
+  expect(screen.getByText('Approved setting').nextElementSibling?.textContent).toBe('1 day');
+  expect(screen.getByText(/8 seconds/)).toBeTruthy();
+  for (const value of [original.request_id, original.preview, original.reason]) {
+    expect(window.localStorage.getItem('milkdrift.connections.v1')).not.toContain(value);
+    expect(JSON.stringify(window.history.state)).not.toContain(value);
+  }
+});
+
+it('keeps the proposed period and reason through stale refusal but requires another preview and key', async () => {
+  const { operation, observed } = await reviewRetention();
+  operation.mockRejectedValueOnce(new DaemonError('conflict', 'Another operator changed retention.', 409))
+    .mockResolvedValueOnce({ ...preview, generation: 5, preview: 'fresh-preview' });
+  await fireEvent.click(storageButton('Approve retention change'));
+  await screen.findByText('Another operator changed retention.');
+  expect(screen.getByLabelText('Keep for')).toHaveProperty('value', '1');
+  await fireEvent.click(storageButton('Preview retention'));
+  await screen.findByRole('heading', { name: 'Retention preview' });
+  expect(screen.getByLabelText('Reason for change')).toHaveProperty('value', retentionReason);
+  observed.session = retentionManager(10);
+  await fireEvent.click(storageButton('Approve retention change'));
+  await screen.findByText(/Retention changed. Edit retention/);
+  expect(operation).toHaveBeenCalledTimes(3);
+  await fireEvent.click(storageButton('Edit retention'));
+  operation.mockResolvedValueOnce({ ...preview, current_seconds: 10, generation: 6, preview: 'last-preview' })
+    .mockRejectedValueOnce(new Error('Unconfirmed'));
+  await fireEvent.click(storageButton('Preview retention'));
+  await fireEvent.click(await screen.findByRole('button', { name: 'Approve retention change' }));
+  await screen.findByText('Unconfirmed');
+  const next = operation.mock.calls[4][1] as SetRetentionRequest;
+  expect(next.request_id).not.toBe((operation.mock.calls[1][1] as SetRetentionRequest).request_id);
+  expect(next).toMatchObject({ preview: 'last-preview', expected_generation: 6, reason: retentionReason });
+});
+
+it('refuses mismatched receipt details and disposes the pending change on loss of retention access', async () => {
+  const { operation, observed, update } = await reviewRetention();
+  operation.mockImplementationOnce(async (_path, body) => ({ ...retentionReceipt(body as SetRetentionRequest), previous_seconds: 30 }));
+  await fireEvent.click(storageButton('Approve retention change'));
+  await screen.findByText(/receipt does not match/);
+  expect(storageButton('Find retention receipt')).toBeTruthy();
+  observed.session = { ...retentionManager(null), host_capacity: capacity };
+  await update();
+  expect(screen.queryByRole('heading', { name: 'Workflow retention' })).toBeNull();
+  observed.session = retentionManager(null);
+  await update();
+  expect(screen.queryByRole('button', { name: 'Find retention receipt' })).toBeNull();
+  expect(screen.queryByText(/Keep one day/)).toBeNull();
+  expect(operation).toHaveBeenCalledTimes(2);
 });
 
 it('does not let an earlier session snapshot roll back an accepted rename', async () => {

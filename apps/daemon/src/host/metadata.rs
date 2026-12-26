@@ -1,11 +1,12 @@
 //! Installation metadata uses the owner queue and the actor's current grant.
+mod retention;
 pub(super) mod storage;
 use super::{DaemonHost, Owner, PublicFailure, read_model};
 use crate::auth::ActorSession;
 use milkdrift_authority::{AuthorityOperation, RequestedResourceFacts};
 use milkdrift_control_protocol::{
     DaemonMetadataDto, ErrorCode, RenameDaemonReceipt, RenameDaemonRequest,
-    tasks::IncreaseStorageRequest,
+    tasks::{IncreaseStorageRequest, RetentionPreviewRequest, SetRetentionRequest},
 };
 use milkdrift_persistence::{
     DaemonDisplayName, DaemonMetadataStore, DaemonRename, DaemonRenameOutcome,
@@ -24,6 +25,12 @@ pub(crate) enum DaemonMetadataRequest {
         canonical_request: Vec<u8>,
     },
     StorageReceipt(String),
+    PreviewRetention(RetentionPreviewRequest),
+    SetRetention {
+        request: SetRetentionRequest,
+        canonical_request: Vec<u8>,
+    },
+    RetentionReceipt(String),
 }
 
 impl DaemonHost {
@@ -35,7 +42,9 @@ impl DaemonHost {
     ) -> Result<serde_json::Value, PublicFailure> {
         if matches!(
             &request,
-            DaemonMetadataRequest::Rename { .. } | DaemonMetadataRequest::IncreaseStorage { .. }
+            DaemonMetadataRequest::Rename { .. }
+                | DaemonMetadataRequest::IncreaseStorage { .. }
+                | DaemonMetadataRequest::SetRetention { .. }
         ) && !self.accepting_mutations()
         {
             return Err(PublicFailure::new(
@@ -45,12 +54,23 @@ impl DaemonHost {
             ));
         }
         match &request {
-            DaemonMetadataRequest::StorageReceipt(_) if expected_host.is_none() => {
+            DaemonMetadataRequest::StorageReceipt(_)
+            | DaemonMetadataRequest::RetentionReceipt(_)
+                if expected_host.is_none() =>
+            {
                 return Err(read_model::invalid(
-                    "Supply the original installation ID in x-milkdrift-daemon to recover a storage approval.",
+                    "Supply the original installation ID in x-milkdrift-daemon to recover the approval.",
                 ));
             }
             DaemonMetadataRequest::StorageReceipt(key)
+            | DaemonMetadataRequest::RetentionReceipt(key)
+            | DaemonMetadataRequest::SetRetention {
+                request:
+                    SetRetentionRequest {
+                        request_id: key, ..
+                    },
+                ..
+            }
             | DaemonMetadataRequest::IncreaseStorage {
                 request:
                     IncreaseStorageRequest {
@@ -61,6 +81,7 @@ impl DaemonHost {
                 .map_err(read_model::public_persistence)?,
             _ => {}
         }
+        let sender = std::sync::Arc::downgrade(&self.sender);
         self.dispatch(false, move |owner| {
             owner.check_daemon_identity(expected_host.as_deref())?;
             match request {
@@ -88,6 +109,20 @@ impl DaemonHost {
                 )?),
                 DaemonMetadataRequest::StorageReceipt(key) => {
                     serde_json::to_value(owner.workflow_storage_receipt(&session, &key)?)
+                }
+                DaemonMetadataRequest::PreviewRetention(request) => {
+                    serde_json::to_value(owner.preview_retention(&session, request)?)
+                }
+                DaemonMetadataRequest::SetRetention {
+                    request,
+                    canonical_request,
+                } => {
+                    let result = owner.set_retention(&session, request, canonical_request)?;
+                    super::OwnerSender::workflow_wake(sender)();
+                    serde_json::to_value(result)
+                }
+                DaemonMetadataRequest::RetentionReceipt(key) => {
+                    serde_json::to_value(owner.retention_receipt(&session, &key)?)
                 }
             }
             .map_err(|_| read_model::internal())

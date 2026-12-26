@@ -1,4 +1,4 @@
-# Local control API 3.13
+# Local control API 3.14
 
 Use this API to submit ordinary tasks, discover permitted workflows and inspect retained results.
 All clients use the daemon's owner queue. The standalone [Svelte client](../../apps/web/README.md),
@@ -9,11 +9,11 @@ remote hosts use the [peer protocol](peer-protocol.md).
 ## Transport and authentication
 
 Every route requires `Authorization: Bearer …`, including negotiation and health. Configuration
-maps that credential to an immutable actor/grant revision. JSON cannot choose an actor. The client
-negotiates the exact version before use; older graph clients are refused:
+maps that credential to an immutable actor/grant revision. JSON cannot choose an actor.
+Negotiate the exact version before use. The daemon refuses earlier versions, including 3.13.
 
 ```json
-{"protocol":{"major":3,"minor":13}}
+{"protocol":{"major":3,"minor":14}}
 ```
 
 Send this to `POST /v1/version`. `GET /v1/session` returns `daemon_id`, `daemon_name`,
@@ -37,7 +37,7 @@ The browser saves the endpoint and learned identity together and compares the id
 loading work on reconnect. A supplied mismatched pin returns `daemon_identity_mismatch` with HTTP
 409. On mismatch the browser clears active state. Forget the saved connection and
 connect afresh. Drafts and results stay with the original daemon. Repeated or malformed
-pins return HTTP 400. A pin is required to look up a storage approval. Elsewhere
+pins return HTTP 400. A pin is required to look up a storage or retention approval. Elsewhere
 supplying it enables the same mismatch check on
 task and metadata routes. Rust callers can use `ControlClient::with_daemon_identity` to bind their
 requests. Keep credentials in memory and out of URLs, logs and browser storage. All closed requests
@@ -47,13 +47,13 @@ collection sizes before dispatch.
 Success bodies use the common envelope:
 
 ```json
-{"protocol":{"major":3,"minor":13},"request_id":"req-1","value":{}}
+{"protocol":{"major":3,"minor":14},"request_id":"req-1","value":{}}
 ```
 
 Errors use a stable code and redacted explanation. They never include credentials or task content:
 
 ```json
-{"protocol":{"major":3,"minor":13},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
+{"protocol":{"major":3,"minor":14},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
 ```
 
 `unauthenticated` means the credential failed, `unauthorized` means the current grant does not
@@ -173,7 +173,7 @@ For example, send the original JSON body to
 `POST /v1/workflow-requests/supply-manifest-1/verify?major=3&minor=3&workflow=WORKFLOW_ID`.
 Supply the original destination for edits and omit `workflow` for creates. Use the current
 daemon protocol for transport. The query selects a supported public request format
-(3.1–3.3 or 3.7–3.13). Earlier receipts did not record the sender's version, so a match
+(3.1–3.3 or 3.7–3.14). Earlier receipts did not record the sender's version, so a match
 establishes the destination and canonical request only.
 
 The daemon checks the actor's current inspection permission on the recorded workflow before
@@ -243,6 +243,66 @@ would leave too little room for its successor reports `workflow.storage.successo
 Review the [protected space](../operations/daemon.md#increase-retained-storage)
 before requesting more. An increase leaves active limits, workflow
 allowances, execution grants, pauses and outstanding effects unchanged.
+
+## Workflow retention
+
+The period applies to settled task detail across the installation. Fresh stores
+start at 30 days. Converted stores start with collection disabled. All three
+routes require [current retention authority](../operations/authority.md#workflow-retention).
+Missing permission returns HTTP 403. An execution-only daemon returns 503.
+Check `host_capacity.can_manage_retention` in the session before interpreting
+`retention_seconds`. When permitted, `null` means collection is off. Other
+capacity readers see `null` even when collection is on.
+
+| Method and route | Purpose |
+| --- | --- |
+| `POST /v1/daemon/workflow-retention/preview` | Sample the effect of a proposed period without changing the policy. |
+| `POST /v1/daemon/workflow-retention` | Approve the reviewed period for future collection. |
+| `GET /v1/daemon/workflow-retention/requests/{request}` | Recover this actor's original approval. |
+
+Send a JSON object such as `{"daemon_id":"studio-a","period_seconds":2592000}`
+to preview 30 days. Both POSTs require the installation ID and an explicit
+`period_seconds`. Use a whole number from 1 through 315,360,000 or `null`
+to disable collection. Omission, zero and positional arrays return HTTP 400.
+
+The preview includes `current_seconds`, the proposal and a private `preview`
+token. The policy `generation` starts at one and advances on each approval.
+It is independent of the storage generation in `host_capacity` and each
+workflow generation. The daemon measures `observed_at` and the
+inclusive settlement `cutoff` in Unix milliseconds. The cutoff is null
+when the proposal disables collection or the cutoff would precede the epoch.
+
+`eligible_tasks` counts sampled tasks that could expire now under the proposal.
+`protected_tasks` counts the rest, including recent and unfinished work. The
+corresponding `eligible_bytes` and `protected_bytes` measure task detail
+before replacement. Compact evidence still takes space. The sample covers
+up to 64 tasks with an 8 MiB target including workflow records. A larger first
+record can stand alone. If `more` is true the counts are partial. There is
+no continuation. The token binds the proposed policy. Tasks can age, gain
+references or lose them before the daemon checks each settlement again.
+
+To approve, copy `daemon_id`, `period_seconds` and `preview` from the sample
+and send its `generation` as `expected_generation`. Add a nonblank `request_id`
+and `reason` within the [storage request bounds](#increase-storage), including
+the 2,048-byte limit for the whole canonical object. Keep the token private.
+A new decision requires the same actor, credential and running daemon.
+An invalid token or unchanged period returns 400. A valid preview overtaken
+by another approval returns 409. Get a fresh preview after a restart,
+credential rotation or policy change.
+
+The receipt gives `request_id`, `daemon_id`, `actor`, the resulting `generation`,
+`previous_seconds`, `period_seconds` and the original `reason`. After a lost
+reply, supply the original `x-milkdrift-daemon` header and encode the request
+ID as one path segment for lookup. A missing approval for this actor returns
+404. Exact resubmission returns the original receipt even after restart,
+credential rotation or later approvals. Changing the token, period,
+generation or even whitespace in the reason under an accepted key
+conflicts (409). Read the session for today's period.
+
+Even disabling collection consumes ordinary receipt space. A full account
+can refuse the change with HTTP 429 while protecting the next storage
+increase. [Review the consequences of expiry](../operations/daemon.md#review-workflow-retention)
+before shortening the period. A later change cannot restore expired detail.
 
 ## Future changes and completion
 
@@ -380,9 +440,17 @@ the whole search. A title or description match on a workflow needs no task rows.
 `next_cursor` even when `items` is empty. The next page may continue within a single workflow.
 Cursors bind the daemon, actor, grant and search. A changed workflow can cause a generation
 conflict during a page read. Restart the search to get a fresh view. Workflow task pages use
-`next_task_cursor` and expose `task_count`; they contain summaries, not captured inputs. These are
-live pages, not a historical snapshot transaction. Both item counts and encoded page bytes are
+`next_task_cursor` and contain summaries without captured inputs. These live
+pages can change between requests. Both item counts and encoded page bytes are
 bounded. Refetch from the beginning after edits when a consistent current view matters.
+
+Discovery and workflow reads count retained detail in `task_count` and
+settled tasks with only compact evidence in `expired_tasks`. Collection
+advances the workflow generation while preserving `updated_at`, cumulative
+admissions and spending. Expired detail leaves task pages and search.
+Reading that task or its result returns the same 404 as an unknown ID.
+The original create and change receipts still support exact replay and
+conflict detection. They can still contain submitted text.
 
 A selected task contains its definition and frozen input provenance. Frozen text and combined
 result text have explicitly labelled 16 KiB previews; their digests refer to complete content.

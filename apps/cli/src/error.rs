@@ -164,6 +164,10 @@ fn emit_error(
             ErrorCode::Unauthenticated | ErrorCode::Unauthorized => {
                 ("authorization", "authentication or authority refused")
             }
+            ErrorCode::Conflict if operation == "workflow.set-retention" => (
+                "conflict",
+                "Check workflow retention-receipt DAEMON_ID REQUEST_ID for a previous approval. If the policy changed, review a fresh preview and use a new request ID for a new decision.",
+            ),
             ErrorCode::Conflict => (
                 "conflict",
                 "exact request, generation or runtime policy conflict",
@@ -175,6 +179,21 @@ fn emit_error(
             ErrorCode::Uncertain => (
                 "uncertain",
                 "operation outcome is unknown; inspect retained evidence and recover with the exact original request and command ID",
+            ),
+            ErrorCode::NotFound
+                if matches!(
+                    operation,
+                    "workflow.task" | "workflow.result" | "workflow.follow-up"
+                ) =>
+            {
+                (
+                    "not_found",
+                    "No matching detail in retained history. Check the workflow and task IDs with workflow show WORKFLOW.",
+                )
+            }
+            ErrorCode::NotFound if operation == "workflow.retention-receipt" => (
+                "not_found",
+                "No receipt found for this operator and request. Verify the daemon, operator and request ID before retrying the exact decision.",
             ),
             ErrorCode::NotFound => ("not_found", "resource not found"),
             ErrorCode::Overload => (
@@ -196,8 +215,10 @@ fn emit_error(
             ),
         },
     };
-    let detail = if operation == "workflow.increase-capacity"
-        && limit.is_none()
+    let detail = if matches!(
+        operation,
+        "workflow.increase-capacity" | "workflow.set-retention"
+    ) && limit.is_none()
         && !matches!(error, CliError::Client(ClientError::Api(api)) if matches!(api.code, ErrorCode::InvalidInput | ErrorCode::UnsupportedVersion))
         && matches!(
             classification,
@@ -208,7 +229,11 @@ fn emit_error(
                 | "uncertain"
                 | "daemon_api"
         ) {
-        "If the approval is unconfirmed, use workflow capacity-receipt DAEMON_ID REQUEST_ID with the original actor and values from the request file. Replay only the exact file."
+        if operation == "workflow.set-retention" {
+            "If the approval is unconfirmed, use workflow retention-receipt DAEMON_ID REQUEST_ID as the original operator. Replay only the same preview file, --request and --reason."
+        } else {
+            "If the approval is unconfirmed, use workflow capacity-receipt DAEMON_ID REQUEST_ID with the original actor and values from the request file. Replay only the exact file."
+        }
     } else {
         detail
     };

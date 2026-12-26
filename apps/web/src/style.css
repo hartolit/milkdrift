@@ -159,8 +159,8 @@ main { grid-column: 2; grid-row: 2; padding: 24px; min-width: 0; width: 100%; }
 .capacity .facts strong { display: block; }
 .capacity ul { margin: 4px 0 0; padding-inline-start: 18px; }
 .capacity h2 { font-size: 1rem; margin-top: 20px; }
-.storage-increase { max-width: 46rem; overflow-wrap: anywhere; }
-.storage-increase textarea { min-height: 4.5rem; }
+.storage-approval { max-width: 46rem; overflow-wrap: anywhere; }
+.storage-approval textarea { min-height: 4.5rem; }
 .storage-amounts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr)); gap: 12px; margin-bottom: 12px; }
 .storage-amounts label { margin-bottom: 2px; }
 .storage-reason { white-space: pre-wrap; }

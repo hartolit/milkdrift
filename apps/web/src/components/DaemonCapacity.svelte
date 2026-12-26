@@ -44,7 +44,7 @@
   } = $props();
   // A fresh session must not undo the user's choice to open this section.
   let expanded = $state(false);
-  $effect(() => { if (!session.can_inspect_workflows || storage) expanded = true; });
+  $effect(() => { if ((!session.can_inspect_workflows && !capacity.can_manage_retention) || storage) expanded = true; });
   let refreshing = $state(false);
   let refreshed = $state(false);
   let busy = $state(false);
@@ -191,7 +191,7 @@
     {/each}
   </dl>
   {#if capacity.can_increase}
-    <div class="storage-increase">
+    <div class="storage-approval">
       {#if error}<p role="alert" class="notice error">{error}</p>{/if}
       {#if draft}
         <form bind:this={editor} onsubmit={review} autocomplete="off">

@@ -14,12 +14,14 @@
   import type { RenameDaemonReceipt, TaskSessionDto } from '../lib/protocol.generated';
   import { DaemonClient, DaemonError } from '../lib/transport';
   import DaemonCapacity, { type StorageAction } from './DaemonCapacity.svelte';
+  import WorkflowRetention, { type RetentionAction } from './WorkflowRetention.svelte';
 
-  let { client, session, draft = $bindable(), storage = $bindable(), onrenamed, onrefresh, onerror, onback }: {
+  let { client, session, draft = $bindable(), storage = $bindable(), retention = $bindable(), onrenamed, onrefresh, onerror, onback }: {
     client: DaemonClient;
     session: TaskSessionDto;
     draft: RenameDraft;
     storage: StorageAction;
+    retention: RetentionAction;
     onrenamed: (receipt: RenameDaemonReceipt) => void;
     onrefresh: () => Promise<boolean>;
     onerror: (failure: unknown) => void;
@@ -94,6 +96,9 @@
     {#if confirmation}<p class="notice" role="status">{confirmation}</p>{/if}
   {/if}
   {#if session.host_capacity}
+    {#if session.host_capacity.can_manage_retention}
+      <WorkflowRetention {session} {client} bind:retention {onrefresh} {onerror} />
+    {/if}
     <DaemonCapacity capacity={session.host_capacity} {session} {client} bind:storage {onrefresh} {onerror} />
   {/if}
   <details><summary>Connection details</summary><dl class="facts"><dt>Daemon address</dt><dd>{client.endpoint}</dd><dt>Stable daemon identity</dt><dd>{session.daemon_id}</dd><dt>Signed in as</dt><dd>{session.actor_id}</dd></dl><p>This identity identifies the daemon, not this browser. Milkdrift remembers it to detect when a saved address points to a different daemon. The display name does not establish trust or permissions.</p></details>

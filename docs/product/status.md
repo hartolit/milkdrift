@@ -25,6 +25,14 @@ raise shared history and receipt ceilings within fixed maximums. The
 approval preserves existing spending and holds. Each approval reserves
 space for the next one. Exact receipts can keep submitted text.
 
+An independent operator can [preview and change retention](../operations/daemon.md#review-workflow-retention)
+across workflows. Fresh stores start at 30 days and converted stores wait for
+approval. The CLI and browser show how many tasks have left the detail window.
+Search covers retained tasks. Collection keeps compact evidence, spending and
+exact command receipts. Tasks with unresolved effects, artifact references or
+other protected evidence can stay indefinitely. Project files and independent
+artifact publications remain in place.
+
 Each accepted supplied input now has its own stored value. If an edit replaces the same
 name twice, future starts see the last value. Both bindings remain in history and count
 toward storage. Clients still read the current value and each start's captured inputs.
@@ -138,8 +146,8 @@ are memory-only and disappear on reload or disconnect. A new workflow requires i
 Rename receipts have a fixed capacity of 1,024; at capacity new renames refuse while reads and exact
 replay remain available.
 
-Saved method templates/expansion, persistent execution-host connection administration and configurable
-rolling expiry are absent. Search scans a finite window with explicit continuation; it has no
+Saved method templates/expansion and persistent execution-host connection administration
+are absent. Search scans a finite window with explicit continuation and has no
 advanced index. These gaps do not authorize the former sprint's remaining features automatically.
 
 A separate actor can [renew the approved workflow account](../reference/control-api.md#renew-a-workflow)
