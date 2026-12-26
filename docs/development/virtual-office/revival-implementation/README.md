@@ -4,7 +4,8 @@
 [01 handoff](01-handoff.md) records the completed return check. The
 [02 handoff](02-handoff.md) records the verified storage upgrade. The
 [03 handoff](03-handoff.md) records the verified continuation and collection
-checks. [04](04-steering.md) is in progress. The owner deferred the broader
+checks. The [04 handoff](04-handoff.md) records the manual return and
+comparison. [05](05-effects.md) follows. The owner deferred the broader
 architecture review until after this sprint. The
 [accepted design](../../../decisions/0054-continuous-workflows.md) permits novel approaches
 within authorized capabilities, environment, resources and budget. Keep the paired trace and

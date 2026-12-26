@@ -1344,6 +1344,62 @@ Windows locked the executable inspecting an older store. The browser
 retry waited for the private fixture configuration after a startup race.
 The full sprint gate and combined journey remain open.
 
+### Manual steering and paired delivery
+
+On Windows through `b291d3f8`, a returning operator used the production web
+build against disposable loopback daemons and the
+[comparison fixture](../../tools/evidence/README.md). An authenticated read
+of an empty page took 2.204, 1.763 and 3.594 ms after 29.756 ms of setup.
+Those samples ended at the daemon client. The reviewer challenged using
+them to explain when a second client displayed an edit. From the paused
+workflow the operator enrolled at generation 16, cited the review and kept
+only the independent clock calibration on redirect at 17.
+
+Two Rust terminal clients each retrieved the same pause receipt and observed
+generation 7 on each of two installations. The populated installation also
+held 16 completed workflows. Values below are microseconds from the start
+of each capture on a shared monotonic clock. The acceptance interval spans
+the request and reply. Direct read is a duration.
+
+| Store | Acceptance midpoint and bound | Direct read | First and second notification | First and second terminal flush |
+| --- | ---: | ---: | ---: | ---: |
+| Fresh | 39,762 ± 3,184 | 6,739 | 2,040,489 and 2,035,788 | 2,052,041 and 2,050,600 |
+| Populated | 52,167 ± 3,509 | 8,956 | 2,034,081 and 2,053,111 | 2,048,455 and 2,062,013 |
+
+Most of the observed interval preceded notification. One local pair per
+store leaves the cause, browser paint time and latency distribution open.
+The CLI submitted both captured files and the configured Rust verifier.
+The browser refused the calibration report as a verifier and preserved the
+draft. The operator selected the comparison instead, amended the requirement
+at 19 and resumed at 20. After reconnecting, the operator saw the redirect
+and six results. Early finish failed. The operator opened both traces and
+the positive verdict, attested at 47 and finished at 48. A separate CLI run
+reopened at 48 with the approval and charge intact. Exact finish replay and
+lookup of the original creation survived the eight-entry recent window.
+These controlled runs used the owner role without a live provider.
+
+The all-feature Windows suites covered blueprint, authority, Control,
+protocol and client, CLI automation, runtime dispatch, worker queues,
+daemon reads and redb storage. Tests ordered redirects on either side of
+freeze, step entry, approval and conflicting edits. Fresh removal plus
+finish, input replacement, changed grants, hidden writers, unreadable
+results and mixed trace pairs failed. A worker test exposed an in-flight
+cancellation disappearing between wake lookup and deduplication. Retaining
+that identity across the lookup passed the repeated test. Offline inspection
+of a stopped physical 41 fixture checked one workflow and both receipts.
+The source database digest stayed unchanged.
+
+Web checks included type checking, lint, 176 unit tests, production build,
+47 connected Chromium cases and the separate paired comparison case.
+The bounded preview change was followed by another unit run, build and
+connected comparison. Default and all-feature public API inventories covered
+authority, blueprint, persistence, runtime, redb, capability host, Control,
+protocol, Rust client and daemon. Production feature resolution excluded
+evidence helpers. Workspace checks reported Windows managed Linux warnings
+and TypeScript export warnings about serde attributes. Wire refusal tests
+used the Rust readers. Raw logs are under `target/revival-04/`. The full
+gate and combined return journey remain assigned to 10.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.
