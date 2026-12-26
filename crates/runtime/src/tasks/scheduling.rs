@@ -14,7 +14,8 @@ use milkdrift_model::{
     SessionSelection, StructuredOutput,
 };
 use milkdrift_persistence::{
-    AttemptId, LeaseId, NodeExecutionId, SchedulingRead, TimestampMillis, WorkflowWakeReason,
+    AttemptId, LeaseId, NodeExecutionId, SchedulingBudget, SchedulingRead, TimestampMillis,
+    WorkflowWakeReason,
 };
 use milkdrift_workspace::{RunId, WorkspaceBudget};
 
@@ -68,15 +69,17 @@ impl TaskRuntime {
     /// Refuses bounds outside 1..=200, inconsistent clocks or storage failures.
     pub fn process_deadlines(&self, maximum: u16) -> Result<(), RuntimeError> {
         check_limit(maximum)?;
-        let _guard = self
-            .gate
-            .lock()
-            .map_err(|_| invalid("task scheduler lock unavailable"))?;
-        let mut cursor = self
-            .cursor
-            .lock()
-            .map_err(|_| invalid("task scheduler cursor unavailable"))?;
-        self.deadlines(maximum, &mut cursor.deadline_partial)
+        slice::with_budget(true, |reads| {
+            let _guard = self
+                .gate
+                .lock()
+                .map_err(|_| invalid("task scheduler lock unavailable"))?;
+            let mut cursor = self
+                .cursor
+                .lock()
+                .map_err(|_| invalid("task scheduler cursor unavailable"))?;
+            self.deadlines(maximum, &mut cursor.deadline_partial, reads)
+        })
     }
 
     fn schedule(
@@ -85,6 +88,17 @@ impl TaskRuntime {
         explicit: bool,
     ) -> Result<Vec<ExecutionDispatch>, RuntimeError> {
         check_limit(maximum)?;
+        slice::with_budget(false, |reads| {
+            self.select_dispatches(maximum, explicit, reads)
+        })
+    }
+
+    fn select_dispatches(
+        &self,
+        maximum: u16,
+        explicit: bool,
+        reads: &mut SchedulingBudget,
+    ) -> Result<Vec<ExecutionDispatch>, RuntimeError> {
         // The daemon retries failed handoffs on its independent release
         // turn. A failed cleanup must not prevent unrelated selection.
         if explicit {
@@ -101,9 +115,8 @@ impl TaskRuntime {
             .cursor
             .lock()
             .map_err(|_| invalid("task scheduler cursor unavailable"))?;
-        let mut reads = slice::budget();
         if !cursor.pending.is_empty() {
-            return self.deliver_pending(&mut cursor.pending, maximum, &mut reads);
+            return self.deliver_pending(&mut cursor.pending, maximum, reads);
         }
         let free = u64::from(self.maximum_active_tasks).saturating_sub(self.active_task_count()?);
         let limit = u16::try_from(free.min(u64::from(maximum))).map_err(invalid)?;
@@ -146,7 +159,7 @@ impl TaskRuntime {
         let (resume, open) = open
             .split_at_checked(usize::from(explicit && cursor.recovery_partial.is_some()))
             .ok_or_else(|| invalid("scheduler lost a clock continuation"))?;
-        self.observe_open(resume, &scheduled, &mut cursor, &mut reads)?;
+        self.observe_open(resume, &scheduled, &mut cursor, reads)?;
         let mut wakes = selected.iter();
         while let Some(wake) = wakes.next() {
             // Reserve a dispatch for each later workflow. Stop at the
@@ -168,7 +181,7 @@ impl TaskRuntime {
                 through,
                 candidates,
                 slots,
-                &mut reads,
+                reads,
                 &mut cursor.partial,
             )? {
                 SchedulingRead::Ready(Some(selection)) => selection,
@@ -349,7 +362,7 @@ impl TaskRuntime {
             }
         }
         if cursor.recovery_partial.is_none() {
-            self.observe_open(open, &scheduled, &mut cursor, &mut reads)?;
+            self.observe_open(open, &scheduled, &mut cursor, reads)?;
         }
         Ok(std::mem::take(&mut cursor.pending))
     }

@@ -178,6 +178,7 @@ pub struct RedbStore {
     pub(crate) active_limits: milkdrift_persistence::WorkflowLoad,
     pub(crate) workflow_limits: milkdrift_persistence::WorkflowStorageLimits,
     pub(crate) database: Database,
+    pub(crate) traffic: Option<Arc<super::traffic::Traffic>>,
     pub(crate) root: PathBuf,
     pub(crate) artifact_root: PathBuf,
     pub(crate) temp_root: PathBuf,

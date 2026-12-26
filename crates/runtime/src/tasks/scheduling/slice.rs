@@ -13,14 +13,26 @@ use milkdrift_persistence::{
 };
 use std::collections::BTreeSet;
 
-pub(super) fn budget() -> SchedulingBudget {
+pub(super) fn with_budget<T>(deadline: bool, select: impl FnOnce(&mut SchedulingBudget) -> T) -> T {
     // A guarded task projection can repeat the current definition in the
     // frozen start. Allow the workflow envelope and restored field names
     // alongside the two copies, even for the first row after conversion.
-    SchedulingBudget::new(
-        usize::from(SCHEDULING_ROWS),
-        2 * MAX_WORKFLOW_DOCUMENT_BYTES as u64 + 4 * 1024 * 1024,
-    )
+    let max_rows = usize::from(SCHEDULING_ROWS);
+    let max_bytes = 2 * MAX_WORKFLOW_DOCUMENT_BYTES as u64 + 4 * 1024 * 1024;
+    let mut budget = SchedulingBudget::new(max_rows, max_bytes);
+    let result = select(&mut budget);
+    // Measure the actual debits, including work discarded on a stale read.
+    // The selection has released the runtime locks before tracing runs.
+    tracing::debug!(
+        target: "milkdrift::workflow_cost",
+        kind = "selection",
+        deadline,
+        rows = (max_rows - budget.rows()) as u64,
+        bytes = max_bytes - budget.bytes(),
+        max_rows = max_rows as u64,
+        max_bytes,
+    );
+    result
 }
 
 impl TaskRuntime {
@@ -118,6 +130,7 @@ impl TaskRuntime {
         &self,
         maximum: u16,
         partial: &mut Option<PartialSelection>,
+        budget: &mut SchedulingBudget,
     ) -> Result<(), RuntimeError> {
         let now = self.clock.now()?;
         let due = self.wake_page(
@@ -127,14 +140,12 @@ impl TaskRuntime {
             partial.as_ref(),
             maximum,
         )?;
-        let mut budget = budget();
         for wake in due {
-            let selected =
-                match self.scheduling_selection(&wake, now, 0, 0, &mut budget, partial)? {
-                    SchedulingRead::Ready(Some(selected)) => selected,
-                    SchedulingRead::Ready(None) => continue,
-                    SchedulingRead::Exhausted => break,
-                };
+            let selected = match self.scheduling_selection(&wake, now, 0, 0, budget, partial)? {
+                SchedulingRead::Ready(Some(selected)) => selected,
+                SchedulingRead::Ready(None) => continue,
+                SchedulingRead::Exhausted => break,
+            };
             let mut workflow = selected.record;
             self.observe_duration(&mut workflow, self.clock.now()?)?;
             if workflow.generation == wake.generation {

@@ -490,7 +490,7 @@ impl RedbStore {
             workspace::admit(&write, &commit.snapshot)?;
         }
         workspace::reserve(&write, &commit.snapshot, &commit.task_rows)?;
-        let slots = if expiry.is_none() {
+        let (slots, task_rows) = if expiry.is_none() {
             rows::commit(
                 &write,
                 old.as_ref(),
@@ -499,7 +499,7 @@ impl RedbStore {
                 &mut pending,
             )?
         } else {
-            rows::reserve::Change::default()
+            (rows::reserve::Change::default(), 1)
         };
         let decision_bytes = decisions::apply(
             &write,
@@ -645,7 +645,11 @@ impl RedbStore {
         drop(receipts);
         self.faults
             .check(crate::fault::FaultPoint::BeforeCommandCommit)?;
+        let sample = self.traffic.as_ref().map(|traffic| traffic.begin_commit());
         write.commit().map_err(error::redb)?;
+        if let Some(sample) = sample {
+            sample.finish(&commit.snapshot, task_rows, expiry.is_some());
+        }
         self.faults
             .check(crate::fault::FaultPoint::AfterCommandCommit)?;
         Ok(WorkflowCommitOutcome::Applied(receipt))

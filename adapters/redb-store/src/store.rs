@@ -10,6 +10,7 @@ mod config;
 pub(crate) mod filesystem;
 pub(crate) mod open;
 pub(crate) mod schema;
+mod traffic;
 
 pub(crate) use config::{ARTIFACT_DIRECTORY, DATABASE_FILENAME, TEMP_DIRECTORY};
 pub use config::{RedbStore, RedbStoreConfig, StoreClock, SystemStoreClock};

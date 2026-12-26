@@ -141,6 +141,7 @@ impl OfflineStore {
             max_active_installations: config.max_active_installations,
             max_pending_evaluations: config.max_pending_evaluations,
             database,
+            traffic: None,
             root: root.clone(),
             artifact_root,
             temp_root,

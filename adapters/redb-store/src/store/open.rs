@@ -55,7 +55,8 @@ impl RedbStore {
         let database_path = config.root.join(DATABASE_FILENAME);
         ensure_regular_file_or_absent(&database_path, "storage database")?;
         crate::offline::preflight_format(&config.root)?;
-        let database = Database::create(&database_path).map_err(error::database)?;
+        let (database, traffic) =
+            super::traffic::create(&database_path).map_err(error::database)?;
 
         // A converter may have fenced the old root between preflight and the
         // writable database lock. Never start a second owner in that window.
@@ -76,6 +77,7 @@ impl RedbStore {
             active_limits: config.active_limits,
             workflow_limits: config.workflow_limits,
             database,
+            traffic,
             root: config.root,
             artifact_root,
             temp_root,
@@ -91,6 +93,9 @@ impl RedbStore {
         };
         require_accepted_clock(store.observe_clock(startup_observation)?)?;
         store.reestablish_audit_retention_bound()?;
+        if let Some(traffic) = &store.traffic {
+            traffic.start();
+        }
         Ok(store)
     }
 

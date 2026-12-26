@@ -10,7 +10,9 @@ use std::{
     sync::Weak,
     sync::atomic::AtomicBool,
     sync::atomic::Ordering,
-    sync::mpsc::{Receiver, SyncSender, TryRecvError, TrySendError, sync_channel},
+    sync::mpsc::{
+        Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError, sync_channel,
+    },
     thread,
     time::Duration,
     time::Instant,
@@ -379,9 +381,15 @@ impl Owner {
                 // A burst of requests can share a single pulse. Only sleep
                 // after seeing an empty queue. On sender loss the next loop
                 // drains accepted calls before shutdown.
-                let _wake = receiver
+                let wake = receiver
                     .pulse
                     .recv_timeout(next.saturating_duration_since(Instant::now()));
+                let reason = match wake {
+                    Ok(()) => "pulse",
+                    Err(RecvTimeoutError::Timeout) => "timeout",
+                    Err(RecvTimeoutError::Disconnected) => "disconnect",
+                };
+                tracing::debug!(target: "milkdrift::workflow_cost", kind = "wake", reason);
             }
         }
     }

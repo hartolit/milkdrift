@@ -315,7 +315,7 @@ pub(super) fn commit(
     snapshot: &mut WorkflowSnapshot,
     changes: BTreeMap<TaskId, serde_json::Value>,
     pending: &mut super::settlements::Pending,
-) -> Result<reserve::Change, PersistenceError> {
+) -> Result<(reserve::Change, u64), PersistenceError> {
     write_rows(write, old, snapshot, changes, WriteKind::Online(pending))
 }
 
@@ -364,8 +364,9 @@ fn write_rows(
     snapshot: &mut WorkflowSnapshot,
     changes: BTreeMap<TaskId, serde_json::Value>,
     mut kind: WriteKind<'_>,
-) -> Result<reserve::Change, PersistenceError> {
+) -> Result<(reserve::Change, u64), PersistenceError> {
     let mut reserve = reserve::Change::default();
+    let mut written = 0;
     let mut table = write.open_table(TASK_ROWS).map_err(error::redb)?;
     let mut history = match kind {
         WriteKind::Online(_) | WriteKind::Import | WriteKind::Convert => {
@@ -470,13 +471,14 @@ fn write_rows(
         table
             .insert(key.as_str(), value.as_slice())
             .map_err(error::redb)?;
+        written = add(written, 1)?;
     }
     if count != snapshot.activity.task_count {
         return Err(bounds("workflow task count differs from retained rows"));
     }
     snapshot.task_bytes = bytes;
     require_size(snapshot)?;
-    Ok(reserve)
+    Ok((reserve, written))
 }
 
 pub(super) fn require_count(snapshot: &WorkflowSnapshot) -> Result<(), PersistenceError> {

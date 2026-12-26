@@ -94,6 +94,7 @@ impl WorkflowTurns {
         if !changed && sampled < self.next {
             return self.next;
         }
+        tracing::debug!(target: "milkdrift::workflow_cost", kind = "turn");
         self.next = sampled + SAFETY_INTERVAL;
         let mut clock = None;
         for (reason, retry) in REASONS.into_iter().zip(&mut self.retry) {
