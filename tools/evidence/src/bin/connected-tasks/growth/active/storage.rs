@@ -1,8 +1,6 @@
 //! Stop the child before opening redb. Full verification and task inventory
 //! are deliberately outside the timed client commands and restart interval.
-use super::{
-    Exercise, Sample, bind, brief, change, client, ready, start, verify_pages, write_private,
-};
+use super::{Exercise, Sample, bind, brief, change, client, ready, verify_pages, write_private};
 use milkdrift_blueprint::{MAX_TASK_OUTPUT_BYTES, TaskId, WorkflowId};
 use milkdrift_control_protocol::tasks::{WorkflowReadDto, WorkflowReceipt};
 use milkdrift_evidence::{EvidenceResult, LatencySummary, application::ensure};
@@ -67,9 +65,15 @@ impl Exercise<'_> {
             .ok_or("missing preceding publication")?;
         let producer = self.api.task(&self.workflow, &previous.producer).await?;
         self.instance.child.shutdown()?;
+        let trace = self
+            .instance
+            .cost
+            .as_mut()
+            .ok_or("missing active cost trace")?
+            .checkpoint()?;
         let storage = self.inspect(row, queued, samples)?;
         let started = Instant::now();
-        self.instance.child = start(self.binary, &self.instance.config, &self.instance.log)?;
+        self.instance.relaunch(self.binary)?;
         ready(self.instance).await?;
         let recovery = started.elapsed().as_micros();
         self.api = client(self.instance)?;
@@ -83,7 +87,7 @@ impl Exercise<'_> {
                 && self.api.task(&self.workflow, &previous.producer).await? == producer,
             "restart changed spending, pending work, acceptance or published answer",
         )?;
-        Ok(json!({"spawn_to_ready_us":recovery,"stopped_store":storage}))
+        Ok(json!({"spawn_to_ready_us":recovery,"stopped_store":storage,"cost":trace}))
     }
 
     fn inspect(

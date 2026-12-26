@@ -1,6 +1,7 @@
 //! Task storage growth exercise on a fresh isolated store.
 //! Timing includes client encoding, loopback HTTP, daemon work and response decoding.
 mod active;
+pub(super) mod cost;
 mod renewal;
 
 use super::{Daemon, check::client, ready, start};

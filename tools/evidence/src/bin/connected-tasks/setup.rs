@@ -216,7 +216,8 @@ pub(super) fn configure(
     let renewer_token = (canvas_cases || matches!(mode, Mode::Baseline { .. }))
         .then(|| renewal_actor(&mut validated, &credentials, name))
         .transpose()?;
-    let manager_token = canvas_cases
+    let manager_token = (canvas_cases
+        || matches!(mode, Mode::Baseline { active: true }) && name == "a")
         .then(|| storage_manager(&mut validated, &credentials, name))
         .transpose()?;
     // B stays empty for the browser's first-use discovery checks.

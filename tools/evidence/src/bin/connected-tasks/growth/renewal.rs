@@ -1,6 +1,6 @@
 //! An exhausted workflow stays paused while an independent actor approves
 //! more admissions. Keep the original requests for retries after later edits.
-use super::{Daemon, change, ready, start};
+use super::{Daemon, change, ready};
 use milkdrift_control_client::{BearerCredential, ClientConfig, ClientError, ControlClient};
 use milkdrift_control_protocol::{
     ErrorCode,
@@ -154,7 +154,7 @@ pub(super) async fn approve(
     )?;
     drop(api);
     instance.child.shutdown()?;
-    instance.child = start(binary, &instance.config, &instance.log)?;
+    instance.relaunch(binary)?;
     ready(instance).await?;
     let approval = Approval { request, receipt };
     approval.replay(instance).await?;

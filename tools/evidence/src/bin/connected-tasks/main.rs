@@ -136,18 +136,38 @@ struct Daemon {
     endpoint: String,
     token: String,
     renewer_token: Option<String>,
+    manager_token: Option<String>,
+    cost: Option<growth::cost::Capture>,
     log: PathBuf,
 }
 
+impl Daemon {
+    fn relaunch(&mut self, executable: &Path) -> EvidenceResult {
+        self.child = spawn(executable, &self.config, &self.log, self.cost.as_mut())?;
+        Ok(())
+    }
+}
+
 fn start(executable: &Path, config: &Path, log: &Path) -> EvidenceResult<OwnedChild> {
+    spawn(executable, config, log, None)
+}
+
+fn spawn(
+    executable: &Path,
+    config: &Path,
+    log: &Path,
+    cost: Option<&mut growth::cost::Capture>,
+) -> EvidenceResult<OwnedChild> {
     let stderr = fs::OpenOptions::new().create(true).append(true).open(log)?;
-    OwnedChild::spawn_daemon(
-        Command::new(executable)
-            .arg("--config")
-            .arg(config)
-            .stdout(Stdio::null())
-            .stderr(Stdio::from(stderr)),
-    )
+    let mut command = Command::new(executable);
+    command
+        .arg("--config")
+        .arg(config)
+        .stderr(Stdio::from(stderr));
+    if let Some(cost) = cost {
+        return cost.spawn(&mut command);
+    }
+    OwnedChild::spawn_daemon(command.stdout(Stdio::null()))
 }
 
 async fn ready(daemon: &mut Daemon) -> EvidenceResult {
@@ -238,13 +258,17 @@ async fn run_fixture(
             .grant_review
             .as_ref()
             .map_or(&configured.config, |review| &review.initial_config);
-        let child = start(&daemon, launch, &log)?;
+        let mut cost = (name == "a" && matches!(mode, Mode::Baseline { active: true }))
+            .then(growth::cost::Capture::default);
+        let child = spawn(&daemon, launch, &log, cost.as_mut())?;
         let mut instance = Daemon {
             child,
             config: configured.config,
             endpoint: configured.endpoint,
             token: configured.token,
             renewer_token: configured.renewer_token,
+            manager_token: configured.manager_token,
+            cost,
             log,
         };
         ready(&mut instance).await?;
@@ -258,7 +282,7 @@ async fn run_fixture(
             for (role, token) in [
                 ("limited", configured.limited_token.as_deref()),
                 ("renewer", instance.renewer_token.as_deref()),
-                ("storage", configured.manager_token.as_deref()),
+                ("storage", instance.manager_token.as_deref()),
             ] {
                 connections.insert(
                     format!("{name}_{role}"),
@@ -370,6 +394,10 @@ async fn run_fixture(
     let mut cleanup = Vec::new();
     for instance in &mut instances {
         if let Err(error) = instance.child.shutdown() {
+            cleanup.push(error.to_string());
+        } else if let Some(cost) = instance.cost.take()
+            && let Err(error) = cost.save(&root)
+        {
             cleanup.push(error.to_string());
         }
     }

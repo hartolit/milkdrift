@@ -12,7 +12,7 @@ use milkdrift_control_protocol::{
 use milkdrift_evidence::{EvidenceResult, application::ensure};
 use serde_json::{Value, json};
 
-fn report(
+pub(super) fn report(
     manifest: &str,
     origin: Option<&str>,
     required: bool,

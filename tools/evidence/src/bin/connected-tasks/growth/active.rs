@@ -1,9 +1,11 @@
 //! Keep one chain of named answers across withdrawals, independent renewals and restarts.
 //! Only the daemon decides when an input, dependency or correction permits a start.
+mod fairness;
+mod pressure;
 mod repair;
 mod storage;
 
-use super::{Daemon, client, edit, ready, renewal, start, verify_pages, withdraw_batch};
+use super::{Daemon, client, edit, ready, renewal, verify_pages, withdraw_batch};
 use crate::model::delay_review;
 use milkdrift_blueprint::MAX_TASK_BATCH_ACTIONS;
 use milkdrift_control_client::ControlClient;
@@ -219,7 +221,11 @@ pub(super) async fn run(
         run.calls == 26 && captures == 2 * usize::try_from(run.calls)?,
         "restart or replay lost or duplicated a controlled request",
     )?;
+    let fairness = Box::pin(fairness::run(run.instance)).await?;
+    let pressure = Box::pin(pressure::run(run.instance, binary)).await?;
     Ok(json!({
+        "pressure":pressure,
+        "fairness":fairness,
         "workflow_id":run.workflow,"admissions":before.admitted_tasks,
         "active_execution_ms":before.active_execution_ms,"final_generation":before.generation,
         "probe_input_bytes":run.answer.len()+BRIEF.len(),"probe_answer_bytes":run.answer.len(),
@@ -516,9 +522,16 @@ impl Exercise<'_> {
             waiting.pause.is_none(),
             "resume did not release its own pause",
         )?;
+        let trace = self
+            .instance
+            .cost
+            .as_ref()
+            .ok_or("missing active cost trace")?;
+        let prior = trace.position()?;
         let idle = Instant::now();
         tokio::time::sleep(Duration::from_secs(2)).await;
         let idle_us = idle.elapsed().as_micros();
+        let interval = trace.idle(prior)?;
         ensure(
             self.read(count).await? == waiting,
             "idle workflow changed without input",
@@ -526,7 +539,7 @@ impl Exercise<'_> {
         observations.push(json!({
             "phase":"waiting_for_input","admissions":count,"task":task,
             "pause_generation":pause_generation,"before_resume":storage,
-            "idle_us":idle_us,"idle_generation":waiting.generation,
+            "idle_us":idle_us,"idle_generation":waiting.generation,"idle":interval,
         }));
         let submitted = Instant::now();
         change(&self.api, &waiting, vec![bind(brief())]).await?;
