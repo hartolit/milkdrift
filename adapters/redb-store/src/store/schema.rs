@@ -140,107 +140,59 @@ pub(crate) fn prepare_conversion(
         .ok_or_else(|| error::corruption("missing conversion schema"))?
         .value();
     let format = match physical {
-        19 | 20 => {
-            require_format(&read, physical, 22)?;
-            crate::schema::validate_legacy_tables(&read, physical == 20)?;
-            ConversionSource::InlineTasks
-        }
-        25 => {
-            require_format(&read, 25, 25)?;
-            crate::schema::validate_addressed_tables(&read)?;
-            check_headers(&read)?;
-            ConversionSource::AddressedTasks
-        }
-        26 => {
-            require_format(&read, 26, 26)?;
-            crate::schema::validate_input_tables(&read)?;
-            check_headers(&read)?;
-            ConversionSource::WithInputs
-        }
-        27 | 28 => {
-            require_format(&read, physical, physical)?;
-            crate::schema::validate_fact_tables(&read)?;
-            check_headers(&read)?;
-            if physical == 27 {
-                ConversionSource::WithFacts
-            } else {
-                ConversionSource::WithWorkIndex
-            }
-        }
-        29..=47 => {
-            require_format(&read, physical, physical)?;
-            let source = match physical {
-                29 => {
-                    crate::schema::validate_settlement_tables(&read)?;
-                    ConversionSource::WithSettlements
-                }
-                35..=37 => {
-                    crate::schema::validate_wake_tables(&read)?;
-                    match physical {
-                        35 => ConversionSource::WithWakes,
-                        36 => ConversionSource::WithFanout,
-                        _ => ConversionSource::WithActiveLoad,
-                    }
-                }
-                38 => {
-                    crate::schema::validate_lineage_tables(&read)?;
-                    ConversionSource::WithClosedLineages
-                }
-                39 => {
-                    crate::schema::validate_approval_tables(&read)?;
-                    ConversionSource::WithStorageApprovals
-                }
-                40 => {
-                    crate::schema::validate_retention_tables(&read)?;
-                    ConversionSource::WithRetention
-                }
-                41..=47 => {
-                    if physical >= 46 {
-                        crate::schema::validate_tables(&read)?;
-                        crate::project::validate(&read, physical)?;
-                        crate::task::method::validate(&read, physical)?;
-                    } else if physical == 45 {
-                        crate::schema::validate_project_tables(&read)?;
-                        crate::project::validate(&read, physical)?;
-                    } else {
-                        crate::schema::validate_expiry_tables(&read)?;
-                    }
-                    crate::task::collection::validate(&read)?;
-                    crate::task::expiry_queue::validate(&read)?;
-                    match physical {
-                        41 => ConversionSource::WithExpiryQueue,
-                        42 => ConversionSource::WithSteering,
-                        43 => ConversionSource::WithPeerRequests,
-                        44 => ConversionSource::WithAssessments,
-                        45 => ConversionSource::WithProjects,
-                        46 => ConversionSource::WithMethods,
-                        _ => ConversionSource::WithWorkerAttachments,
-                    }
-                }
-                30 => {
-                    crate::schema::validate_decision_tables(&read)?;
-                    ConversionSource::WithDecisions
-                }
-                _ => {
-                    crate::schema::validate_reference_tables(&read)?;
-                    match physical {
-                        31 => ConversionSource::WithReferences,
-                        32 => ConversionSource::WithOpenProofs,
-                        33 => ConversionSource::WithLineageAccounts,
-                        _ => ConversionSource::WithRenewals,
-                    }
-                }
-            };
-            check_headers(&read)?;
-            check_settlement_count(&read)?;
-            source
-        }
+        19 | 20 => ConversionSource::InlineTasks,
+        25 => ConversionSource::AddressedTasks,
+        26 => ConversionSource::WithInputs,
+        27 => ConversionSource::WithFacts,
+        28 => ConversionSource::WithWorkIndex,
+        29 => ConversionSource::WithSettlements,
+        30 => ConversionSource::WithDecisions,
+        31 => ConversionSource::WithReferences,
+        32 => ConversionSource::WithOpenProofs,
+        33 => ConversionSource::WithLineageAccounts,
+        34 => ConversionSource::WithRenewals,
+        35 => ConversionSource::WithWakes,
+        36 => ConversionSource::WithFanout,
+        37 => ConversionSource::WithActiveLoad,
+        38 => ConversionSource::WithClosedLineages,
+        39 => ConversionSource::WithStorageApprovals,
+        40 => ConversionSource::WithRetention,
+        41 => ConversionSource::WithExpiryQueue,
+        42 => ConversionSource::WithSteering,
+        43 => ConversionSource::WithPeerRequests,
+        44 => ConversionSource::WithAssessments,
+        45 => ConversionSource::WithProjects,
+        46 => ConversionSource::WithMethods,
+        47 => ConversionSource::WithWorkerAttachments,
         _ => {
             return Err(PersistenceError::InvalidDocument(
                 "offline conversion requires physical 19, 20 or 25 through 47".into(),
             ));
         }
     };
+    let internal = if format == ConversionSource::InlineTasks {
+        22
+    } else {
+        physical
+    };
+    require_format(&read, physical, internal)?;
+    crate::schema::validate_table_membership(&read, physical)?;
+    if format >= ConversionSource::WithProjects {
+        crate::project::validate(&read, physical)?;
+    }
+    if format >= ConversionSource::WithMethods {
+        crate::task::method::validate(&read, physical)?;
+    }
+    if format >= ConversionSource::WithExpiryQueue {
+        crate::task::collection::validate(&read)?;
+        crate::task::expiry_queue::validate(&read)?;
+    }
+    if format >= ConversionSource::AddressedTasks {
+        check_headers(&read)?;
+    }
+    if format >= ConversionSource::WithSettlements {
+        check_settlement_count(&read)?;
+    }
     crate::task::validate_accounting(&read, physical)?;
     validate_shared_state(database)?;
     if physical != 19 {

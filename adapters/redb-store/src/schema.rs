@@ -14,23 +14,6 @@ pub(crate) const EVALUATION_PENDING_COUNT_KEY: &str = "evaluation_pending_count"
 pub(crate) const ACTIVE_WORKFLOW_CHECK_KEY: &str = "active_workflow_check";
 pub(crate) const PEER_EXECUTION_GLOBAL_ACCOUNTING_KEY: &str = "global";
 
-enum TaskTables {
-    Legacy,
-    Addressed,
-    WithInputs,
-    WithFacts,
-    WithSettlements,
-    WithDecisions,
-    WithReferences,
-    WithWakes,
-    WithClosedLineages,
-    WithStorageApprovals,
-    WithRetention,
-    WithExpiryQueue,
-    WithProjects,
-    WithMethods,
-}
-
 // Adopting older planners can change the live flag, pending index,
 // discovery hint, wake and their byte balances. Compare that group
 // separately so a difference there still requires the precise delta.
@@ -73,59 +56,7 @@ macro_rules! physical_tables {
         }
 
         pub(crate) fn validate_tables(read: &redb::ReadTransaction) -> Result<(), milkdrift_persistence::PersistenceError> {
-            validate_table_membership(read, true, TaskTables::WithMethods)
-        }
-
-        pub(crate) fn validate_project_tables(read: &ReadTransaction) -> Result<(), PersistenceError> {
-            validate_table_membership(read, true, TaskTables::WithProjects)
-        }
-
-        pub(crate) fn validate_expiry_tables(read: &ReadTransaction) -> Result<(), PersistenceError> {
-            validate_table_membership(read, true, TaskTables::WithExpiryQueue)
-        }
-
-        pub(crate) fn validate_retention_tables(read: &ReadTransaction) -> Result<(), milkdrift_persistence::PersistenceError> {
-            validate_table_membership(read, true, TaskTables::WithRetention)
-        }
-
-        pub(crate) fn validate_approval_tables(read: &ReadTransaction) -> Result<(), milkdrift_persistence::PersistenceError> {
-            validate_table_membership(read, true, TaskTables::WithStorageApprovals)
-        }
-
-        pub(crate) fn validate_lineage_tables(read: &ReadTransaction) -> Result<(), milkdrift_persistence::PersistenceError> {
-            validate_table_membership(read, true, TaskTables::WithClosedLineages)
-        }
-
-        pub(crate) fn validate_wake_tables(read: &ReadTransaction) -> Result<(), milkdrift_persistence::PersistenceError> {
-            validate_table_membership(read, true, TaskTables::WithWakes)
-        }
-
-        pub(crate) fn validate_reference_tables(read: &redb::ReadTransaction) -> Result<(), milkdrift_persistence::PersistenceError> {
-            validate_table_membership(read, true, TaskTables::WithReferences)
-        }
-
-        pub(crate) fn validate_decision_tables(read: &ReadTransaction) -> Result<(), milkdrift_persistence::PersistenceError> {
-            validate_table_membership(read, true, TaskTables::WithDecisions)
-        }
-
-        pub(crate) fn validate_settlement_tables(read: &redb::ReadTransaction) -> Result<(), milkdrift_persistence::PersistenceError> {
-            validate_table_membership(read, true, TaskTables::WithSettlements)
-        }
-
-        pub(crate) fn validate_fact_tables(read: &redb::ReadTransaction) -> Result<(), milkdrift_persistence::PersistenceError> {
-            validate_table_membership(read, true, TaskTables::WithFacts)
-        }
-
-        pub(crate) fn validate_input_tables(read: &redb::ReadTransaction) -> Result<(), milkdrift_persistence::PersistenceError> {
-            validate_table_membership(read, true, TaskTables::WithInputs)
-        }
-
-        pub(crate) fn validate_addressed_tables(read: &redb::ReadTransaction) -> Result<(), milkdrift_persistence::PersistenceError> {
-            validate_table_membership(read, true, TaskTables::Addressed)
-        }
-
-        pub(crate) fn validate_legacy_tables(read: &redb::ReadTransaction, has_daemon: bool) -> Result<(), milkdrift_persistence::PersistenceError> {
-            validate_table_membership(read, has_daemon, TaskTables::Legacy)
+            validate_table_membership(read, STORAGE_SCHEMA_VERSION)
         }
 
         // Compare the staged generation after daemon adoption with the reopened
@@ -197,20 +128,24 @@ macro_rules! physical_tables {
             Ok(Preserved { fixed: hash.finalize(), planners: planners.finalize() })
         }
 
-        fn validate_table_membership(read: &redb::ReadTransaction, daemon_metadata: bool, tasks: TaskTables) -> Result<(), milkdrift_persistence::PersistenceError> {
-            let addressed = !matches!(tasks, TaskTables::Legacy);
-            let methods = matches!(tasks, TaskTables::WithMethods);
-            let projects = methods || matches!(tasks, TaskTables::WithProjects);
-            let expiry_queue = projects || matches!(tasks, TaskTables::WithExpiryQueue);
-            let retention = expiry_queue || matches!(tasks, TaskTables::WithRetention);
-            let approvals = retention || matches!(tasks, TaskTables::WithStorageApprovals);
-            let lineages = approvals || matches!(tasks, TaskTables::WithClosedLineages);
-            let wakes = lineages || matches!(tasks, TaskTables::WithWakes);
-            let references = wakes || matches!(tasks, TaskTables::WithReferences);
-            let decisions = references || matches!(tasks, TaskTables::WithDecisions);
-            let settlements = decisions || matches!(tasks, TaskTables::WithSettlements);
-            let facts = settlements || matches!(tasks, TaskTables::WithFacts);
-            let inputs = facts || matches!(tasks, TaskTables::WithInputs);
+        // The caller has already checked the supported physical/internal pair.
+        // Each generation adds tables. Keep the introduction points identical
+        // for typed opens and for rejecting tables from a later generation.
+        pub(crate) fn validate_table_membership(read: &ReadTransaction, physical: u64) -> Result<(), PersistenceError> {
+            let daemon_metadata = physical >= ConversionSource::InlineTasks as u64;
+            let addressed = physical >= ConversionSource::AddressedTasks as u64;
+            let inputs = physical >= ConversionSource::WithInputs as u64;
+            let facts = physical >= ConversionSource::WithFacts as u64;
+            let settlements = physical >= ConversionSource::WithSettlements as u64;
+            let decisions = physical >= ConversionSource::WithDecisions as u64;
+            let references = physical >= ConversionSource::WithReferences as u64;
+            let wakes = physical >= ConversionSource::WithWakes as u64;
+            let lineages = physical >= ConversionSource::WithClosedLineages as u64;
+            let approvals = physical >= ConversionSource::WithStorageApprovals as u64;
+            let retention = physical >= ConversionSource::WithRetention as u64;
+            let expiry_queue = physical >= ConversionSource::WithExpiryQueue as u64;
+            let projects = physical >= ConversionSource::WithProjects as u64;
+            let methods = physical >= ConversionSource::WithMethods as u64;
             // Typed opens independently reject absent tables and wrong key/value encodings.
             $(drop(read.open_table($table).map_err(crate::error::redb)?);)*
             if projects {

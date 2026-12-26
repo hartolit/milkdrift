@@ -8,6 +8,7 @@ use super::{MAX_OFFLINE_DATABASE_BYTES, backup, paths, refuse_inspection_clone};
 use crate::{
     RedbStoreConfig, error,
     store::{DATABASE_FILENAME, schema::ConversionSource},
+    task::conversion::verify_preserved,
 };
 pub use generation::{ConversionOperation, ConversionReport};
 use milkdrift_blueprint::TaskId;
@@ -235,46 +236,10 @@ fn prepare_copy(
             addressed::convert(database, source, config, project_addressed)
         }
         ConversionSource::WithInputs => addressed::convert_with_inputs(database, source, config),
-        ConversionSource::WithFacts
-        | ConversionSource::WithWorkIndex
-        | ConversionSource::WithSettlements
-        | ConversionSource::WithDecisions
-        | ConversionSource::WithReferences
-        | ConversionSource::WithOpenProofs
-        | ConversionSource::WithLineageAccounts
-        | ConversionSource::WithRenewals
-        | ConversionSource::WithWakes
-        | ConversionSource::WithFanout
-        | ConversionSource::WithActiveLoad
-        | ConversionSource::WithClosedLineages
-        | ConversionSource::WithStorageApprovals
-        | ConversionSource::WithRetention
-        | ConversionSource::WithExpiryQueue
-        | ConversionSource::WithSteering
-        | ConversionSource::WithPeerRequests
-        | ConversionSource::WithAssessments
-        | ConversionSource::WithProjects
-        | ConversionSource::WithMethods
-        | ConversionSource::WithWorkerAttachments => addressed::with_facts(source, format),
+        // From physical 27 the source owns individual execution facts.
+        _ => addressed::with_facts(source, format),
     }?;
     conversion::finish(database, config, projected, index, bind)
-}
-
-fn verify_preserved(
-    source: &redb::ReadTransaction,
-    converted: &redb::ReadTransaction,
-    format: ConversionSource,
-) -> Result<crate::schema::Preserved, PersistenceError> {
-    if format < ConversionSource::WithAssessments {
-        return crate::task::conversion::verify_preserved(source, converted, format);
-    }
-    let expected = crate::schema::preserved_digest(source, format)?;
-    if expected != crate::schema::preserved_digest(converted, format)? {
-        return Err(error::corruption(
-            "adding empty tables changed retained evidence",
-        ));
-    }
-    Ok(expected)
 }
 
 fn verify_readers(

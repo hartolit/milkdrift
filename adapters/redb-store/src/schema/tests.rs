@@ -149,47 +149,68 @@ fn retention_digest_includes_task_facts_and_storage_approvals_only_when_present_
 }
 
 #[test]
-fn physical_40_excludes_the_expiry_queue_and_39_both_retention_tables()
+fn stopped_table_sets_require_each_addition_and_refuse_it_before_introduction()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = TempDir::new()?;
     let db = initialize(directory.path())?;
-    assert_corruption(super::validate_project_tables(&db.begin_read()?));
-    let write = db.begin_write()?;
-    for table in super::METHOD_TABLES {
-        assert!(write.delete_table(table)?);
+    // Walk the supported sources backwards. Check each partial family too.
+    let mut latest = 47;
+    for (first, previous, tables) in [
+        (46, 45, &super::METHOD_TABLES[..]),
+        (45, 44, &super::PROJECT_TABLES[..]),
+        (41, 40, &[super::TASK_EXPIRY_QUEUE][..]),
+        (40, 39, &[super::TASK_EXPIRED, super::TASK_RETENTION][..]),
+        (39, 38, &[super::TASK_STORAGE_APPROVALS][..]),
+        (38, 37, &[super::TASK_CLOSED_LINEAGES][..]),
+        (35, 34, &[super::TASK_WAKES][..]),
+        (
+            31,
+            30,
+            &[super::TASK_REFERENCES, super::TASK_INPUT_PINS][..],
+        ),
+        (30, 29, &[super::TASK_DECISIONS, super::TASK_ADMISSIONS][..]),
+        (29, 28, &[super::TASK_SETTLEMENTS][..]),
+        (27, 26, &[super::TASK_FACTS][..]),
+        (26, 25, &[super::TASK_INPUTS][..]),
+        (
+            25,
+            20,
+            &[super::TASK_HEADERS, super::TASK_ROWS, super::TASK_PROOFS][..],
+        ),
+        (
+            20,
+            19,
+            &[super::DAEMON_METADATA, super::DAEMON_RENAME_RECEIPTS][..],
+        ),
+    ] {
+        for version in first..=latest {
+            super::validate_table_membership(&db.begin_read()?, version)?;
+        }
+        for table in tables {
+            assert_corruption(super::validate_table_membership(
+                &db.begin_read()?,
+                previous,
+            ));
+            let write = db.begin_write()?;
+            assert!(write.delete_table(*table)?);
+            write.commit()?;
+            assert_corruption(super::validate_table_membership(&db.begin_read()?, first));
+        }
+        for table in tables {
+            let write = db.begin_write()?;
+            drop(write.open_table(*table)?);
+            write.commit()?;
+            assert_corruption(super::validate_table_membership(
+                &db.begin_read()?,
+                previous,
+            ));
+            let write = db.begin_write()?;
+            assert!(write.delete_table(*table)?);
+            write.commit()?;
+        }
+        latest = previous;
     }
-    write.commit()?;
-    super::validate_project_tables(&db.begin_read()?)?;
-    assert_corruption(super::validate_tables(&db.begin_read()?));
-    assert_corruption(super::validate_expiry_tables(&db.begin_read()?));
-    let write = db.begin_write()?;
-    for table in super::PROJECT_TABLES {
-        assert!(write.delete_table(table)?);
-    }
-    write.commit()?;
-    super::validate_expiry_tables(&db.begin_read()?)?;
-    assert_corruption(super::validate_tables(&db.begin_read()?));
-    assert_corruption(super::validate_retention_tables(&db.begin_read()?));
-    let write = db.begin_write()?;
-    assert!(write.delete_table(super::TASK_EXPIRY_QUEUE)?);
-    write.commit()?;
-    super::validate_retention_tables(&db.begin_read()?)?;
-    assert_corruption(super::validate_expiry_tables(&db.begin_read()?));
-    let write = db.begin_write()?;
-    assert!(write.delete_table(super::TASK_EXPIRED)?);
-    assert!(write.delete_table(super::TASK_RETENTION)?);
-    write.commit()?;
-    super::validate_approval_tables(&db.begin_read()?)?;
-    for definition in [super::TASK_EXPIRED, super::TASK_RETENTION] {
-        let write = db.begin_write()?;
-        drop(write.open_table(definition)?);
-        write.commit()?;
-        assert_corruption(super::validate_approval_tables(&db.begin_read()?));
-        let write = db.begin_write()?;
-        assert!(write.delete_table(definition)?);
-        write.commit()?;
-    }
-
+    super::validate_table_membership(&db.begin_read()?, 19)?;
     Ok(())
 }
 

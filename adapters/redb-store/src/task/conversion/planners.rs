@@ -112,7 +112,11 @@ pub(crate) fn verify_preserved(
 ) -> Result<schema::Preserved, PersistenceError> {
     let before = schema::preserved_digest(source, format)?;
     let after = schema::preserved_digest(converted, format)?;
-    if before.fixed != after.fixed {
+    // From physical 44 the source already records assessment choices.
+    // No planner or wake adjustment is authorized on these stores.
+    if before.fixed != after.fixed
+        || (format >= ConversionSource::WithAssessments && before.planners != after.planners)
+    {
         return Err(error::corruption("conversion changed retained evidence"));
     }
     if before.planners == after.planners {

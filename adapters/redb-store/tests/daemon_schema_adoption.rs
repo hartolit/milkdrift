@@ -4,11 +4,13 @@
 use milkdrift_blueprint::WorkflowId;
 use milkdrift_capability::PeerId;
 use milkdrift_persistence::{
-    PeerExecutionStore, TimestampMillis, WorkflowCommandAcceptance, WorkflowCommit,
-    WorkflowSnapshot, WorkflowStore,
+    PeerExecutionStore, PersistenceError, TimestampMillis, WorkflowCommandAcceptance,
+    WorkflowCommit, WorkflowSnapshot, WorkflowStore,
 };
 use milkdrift_redb_store::{
-    FaultPoint, RedbStore, RedbStoreConfig, offline::LegacyCopy, testing::private_offline_directory,
+    FaultPoint, RedbStore, RedbStoreConfig,
+    offline::{INSPECTION_MARKER, LegacyCopy},
+    testing::private_offline_directory,
 };
 use redb::{Database, ReadableTable, TableDefinition};
 use std::path::Path;
@@ -75,57 +77,25 @@ fn create_previous(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
         "milkdrift.v1.projects.registrations",
         "milkdrift.v1.projects.operations",
         "milkdrift.v1.projects.workflow_associations",
+        "milkdrift.v2.tasks.headers",
+        "milkdrift.v2.tasks.proofs",
+        "milkdrift.v2.tasks.rows",
+        "milkdrift.v2.tasks.inputs",
+        "milkdrift.v2.tasks.facts",
+        "milkdrift.v2.tasks.settlements",
+        "milkdrift.v2.tasks.decisions",
+        "milkdrift.v2.tasks.admissions",
+        "milkdrift.v2.tasks.references",
+        "milkdrift.v2.tasks.input_pins",
+        "milkdrift.v2.tasks.wakes",
+        "milkdrift.v2.tasks.closed_lineages",
+        "milkdrift.v2.tasks.storage_approvals",
+        "milkdrift.v2.tasks.expired",
+        "milkdrift.v2.tasks.retention",
+        "milkdrift.v2.tasks.expiry_queue",
     ] {
         assert!(write.delete_table(TableDefinition::<&str, &[u8]>::new(table))?);
     }
-    assert!(write.delete_table(TableDefinition::<&str, &[u8]>::new(
-        "milkdrift.v2.tasks.headers"
-    ))?);
-    assert!(write.delete_table(TableDefinition::<&str, &[u8]>::new(
-        "milkdrift.v2.tasks.proofs"
-    ))?);
-    assert!(write.delete_table(TableDefinition::<&str, &[u8]>::new(
-        "milkdrift.v2.tasks.rows"
-    ))?);
-    assert!(write.delete_table(TableDefinition::<&str, &[u8]>::new(
-        "milkdrift.v2.tasks.inputs"
-    ))?);
-    assert!(write.delete_table(TableDefinition::<&str, &[u8]>::new(
-        "milkdrift.v2.tasks.facts"
-    ))?);
-    assert!(write.delete_table(TableDefinition::<&str, &[u8]>::new(
-        "milkdrift.v2.tasks.settlements"
-    ))?);
-    assert!(write.delete_table(TableDefinition::<&str, &[u8]>::new(
-        "milkdrift.v2.tasks.decisions"
-    ))?);
-    assert!(write.delete_table(TableDefinition::<&str, &[u8]>::new(
-        "milkdrift.v2.tasks.admissions"
-    ))?);
-    assert!(write.delete_table(TableDefinition::<&str, &[u8]>::new(
-        "milkdrift.v2.tasks.references"
-    ))?);
-    assert!(write.delete_table(TableDefinition::<&str, &[u8]>::new(
-        "milkdrift.v2.tasks.input_pins"
-    ))?);
-    assert!(write.delete_table(TableDefinition::<&str, &[u8]>::new(
-        "milkdrift.v2.tasks.wakes"
-    ))?);
-    assert!(write.delete_table(TableDefinition::<&str, &[u8]>::new(
-        "milkdrift.v2.tasks.closed_lineages"
-    ))?);
-    assert!(write.delete_table(TableDefinition::<&str, &[u8]>::new(
-        "milkdrift.v2.tasks.storage_approvals"
-    ))?);
-    assert!(write.delete_table(TableDefinition::<&str, &[u8]>::new(
-        "milkdrift.v2.tasks.expired"
-    ))?);
-    assert!(write.delete_table(TableDefinition::<&str, &[u8]>::new(
-        "milkdrift.v2.tasks.retention"
-    ))?);
-    assert!(write.delete_table(TableDefinition::<&str, &[u8]>::new(
-        "milkdrift.v2.tasks.expiry_queue"
-    ))?);
     assert!(write.delete_table(DAEMON_METADATA)?);
     assert!(write.delete_table(DAEMON_RECEIPTS)?);
     write
@@ -255,6 +225,78 @@ fn interrupted_adoption_is_wholly_old_or_new_and_both_copies_remain_guarded()
             &retry,
         )?);
         assert_eq!(task_bytes(&retry)?, before);
+    }
+    Ok(())
+}
+
+#[test]
+fn unknown_and_mismatched_store_markers_never_authorize_adoption()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Keep an otherwise readable table inventory. A table error would not
+    // demonstrate that the stopped reader checked both format markers.
+    for (physical, internal) in [
+        (18, 20),
+        (19, 19),
+        (20, 20),
+        (21, 21),
+        (22, 22),
+        (23, 23),
+        (24, 24),
+        (25, 22),
+        (46, 47),
+        (47, 46),
+        (47, 48),
+        (48, 47),
+        (49, 49),
+    ] {
+        let parent = private_offline_directory()?;
+        let root = parent.path().join("source");
+        let dest = parent.path().join("copy");
+        let path = root.join("milkdrift.redb");
+        RedbStore::open(&root)?.commit_workflow(task_commit()?)?;
+        let db = Database::open(&path)?;
+        let write = db.begin_write()?;
+        {
+            let mut metadata = write.open_table(METADATA)?;
+            metadata.insert("storage_schema_version", physical)?;
+            metadata.insert("internal_document_format_version", internal)?;
+        }
+        write.commit()?;
+        drop(db);
+        let original = std::fs::read(&path)?;
+        let modified = std::fs::metadata(&path)?.modified()?;
+        assert!(RedbStore::open(&root).is_err());
+        let refusal = LegacyCopy::stage(&RedbStoreConfig::new(&root), &dest)
+            .err()
+            .ok_or("unexpectedly accepted unsupported source")?;
+        let expected = match physical {
+            19 | 20 => Some(22),
+            25..=47 => Some(physical),
+            _ => None,
+        };
+        match (&refusal, expected) {
+            (PersistenceError::InvalidDocument(message), None) => {
+                assert!(message.contains("offline conversion requires physical"));
+            }
+            (
+                PersistenceError::UnsupportedVersion {
+                    document,
+                    found,
+                    supported,
+                },
+                Some(version),
+            ) => {
+                assert_eq!(*document, "redb internal document envelope");
+                assert_eq!(u64::from(*found), internal);
+                assert_eq!(u64::from(*supported), version);
+            }
+            _ => return Err(format!("wrong refusal for {physical}/{internal}: {refusal}").into()),
+        }
+        assert!(std::fs::read(&path)? == original);
+        assert_eq!(std::fs::metadata(&path)?.modified()?, modified);
+        assert!(!root.join(INSPECTION_MARKER).try_exists()?);
+        assert!(dest.join(INSPECTION_MARKER).is_file());
+        assert!(RedbStore::open(&dest).is_err());
     }
     Ok(())
 }
