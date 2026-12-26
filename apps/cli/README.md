@@ -124,6 +124,19 @@ review the new generation. Use `project preview FILE` for explicit settings
 and named inputs. A follow-up consumes the selected answer without inheriting
 the first task's tools. See the [request fields](../../docs/reference/control-api.md#project-folders).
 
+Run `milkdrift project environments` to find an installed worker. For example,
+if the listed capability is `managed.slotbook.worker` at generation 1, use
+the following command to select read-only access for future tasks on a
+project still at generation 1.
+
+```sh
+milkdrift --command-id use-worker project settings PROJECT_ID --expected-generation 1 --environment podman --capability managed.slotbook.worker --operation workspace.execute --environment-generation 1
+```
+
+The worker sees the entire directory at `/project`. Add `--allow-changes`
+only if you intend to allow edits to the real files. Review the returned
+project generation before starting a task.
+
 ## Pause and return
 
 Use `milkdrift workflow pause WORKFLOW "Check the proposed direction"`. Run

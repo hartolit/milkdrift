@@ -14,6 +14,27 @@ stdout artifacts when `stdout_artifact` is true. `ManagedWorkerAdapter` owns tem
 service dependency. Systemd owns persistent servers. The adapter never mounts manager state or
 engine sockets into the worker and never removes shared inputs or external attachments.
 
+Select a verified managed worker and its installation generation in the project's Podman settings
+to run `workspace.execute` in the attached folder. Its required `command` input takes a bounded
+JSON object, or that object's JSON text in the editor. For example, `{"argv":["/usr/bin/cat","README.md"]}`
+reads a file with an executable from the approved image. The worker publishes `worker_result`
+with bounded output and exit status. Add `"stdout_artifact":true` for a separate `stdout` artifact.
+Standalone invocations still use the installation's owned `/workspace` volume.
+
+An attached worker starts in `/project` with `HOME=/tmp`. The whole folder is read-only unless
+the project permits changes and the task explicitly requests write access. The daemon must own
+the directory under its primary group and have the selected access. The worker maps that user
+and group to a non-root identity without changing ownership or relabeling the folder. Choose a
+directory separate from the daemon executable, manager state and Podman storage. A trusted worker
+image can read every accessible file in the selected folder, including credentials left there.
+
+The daemon configures `ManagedWorkerAdapter::with_project_pin_helper` with its own executable.
+The adapter checks the created container's identity, command, lifetime, user mappings and bind
+options before start. A private mount namespace lets the helper bind an open descriptor for the
+accepted directory and verify its identity again. Only that start sees the temporary source. If
+the host cannot supply this mechanism or the folder changes identity, the attachment fails.
+The task holds both the native path claim shared with host writers and the managed resource use.
+
 Failed helper observation has a bounded force/reap allowance and returns unconfirmed cleanup to
 the caller. Worker execution attempts container removal after both ordinary errors and observation
 panics. A failed removal retains the durable resource use for recovery; releasing the creator's

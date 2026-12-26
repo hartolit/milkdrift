@@ -447,6 +447,11 @@ fn validate_operation(request: &ProjectOperation) -> Result<(), PersistenceError
         capability,
         operation,
         generation,
+    }
+    | ProjectEnvironment::Podman {
+        capability,
+        operation,
+        generation,
     } = &record.settings.environment
         && (*generation == 0
             || milkdrift_capability::CapabilityId::new(capability).is_err()
@@ -455,6 +460,14 @@ fn validate_operation(request: &ProjectOperation) -> Result<(), PersistenceError
         return Err(bounds(
             "project process requires a configured operation and generation",
         ));
+    }
+    if let ProjectEnvironment::Podman {
+        capability,
+        operation,
+        generation,
+    } = &record.settings.environment
+    {
+        worker_installation(capability, operation, *generation)?;
     }
     let result = serde_json::to_vec(&(record, &request.workflow))?;
     if request
@@ -470,6 +483,19 @@ fn validate_operation(request: &ProjectOperation) -> Result<(), PersistenceError
         return Err(bounds("project request must be canonical JSON"));
     }
     Ok(())
+}
+
+pub(crate) fn worker_installation(
+    capability: &str,
+    operation: &str,
+    generation: u64,
+) -> Result<milkdrift_capability::managed::ManagedName, PersistenceError> {
+    capability
+        .strip_prefix("managed.")
+        .and_then(|id| id.strip_suffix(".worker"))
+        .filter(|_| generation != 0 && operation == "workspace.execute")
+        .and_then(|name| milkdrift_capability::managed::ManagedName::new(name).ok())
+        .ok_or_else(|| bounds("Podman project requires a managed workspace worker"))
 }
 
 fn receipt_key(actor: &ActorRef, key: &str) -> Result<String, PersistenceError> {
@@ -506,7 +532,10 @@ fn exhausted(message: &str) -> PersistenceError {
 
 // Only fresh association and workflow creation can increment a count. Check
 // it against the durable links before allowing any removal after restart.
-pub(crate) fn validate(read: &redb::ReadTransaction) -> Result<(), PersistenceError> {
+pub(crate) fn validate(
+    read: &redb::ReadTransaction,
+    physical: u64,
+) -> Result<(), PersistenceError> {
     use std::collections::{BTreeMap, BTreeSet};
 
     let projects = read.open_table(PROJECTS).map_err(error::redb)?;
@@ -521,7 +550,7 @@ pub(crate) fn validate(read: &redb::ReadTransaction) -> Result<(), PersistenceEr
         return Err(error::corruption("project inventory exceeds its bounds"));
     }
     let mut heads = BTreeMap::new();
-    let mut physical = BTreeSet::new();
+    let mut directories = BTreeSet::new();
     let mut requested = BTreeSet::new();
     let mut identities = BTreeSet::new();
     for row in projects.iter().map_err(error::redb)? {
@@ -529,10 +558,10 @@ pub(crate) fn validate(read: &redb::ReadTransaction) -> Result<(), PersistenceEr
         let head = decode_head(key.value(), value.value())?;
         let record = head.record(&receipts)?;
         if !head.removed
-            && (!physical.insert(record.folder.physical)
+            && (!directories.insert(record.folder.physical)
                 || !requested.insert(record.folder.requested)
                 || !identities.insert(record.folder.identity)
-                || physical.len() as u64 > MAX_PROJECTS)
+                || directories.len() as u64 > MAX_PROJECTS)
         {
             return Err(error::corruption(
                 "duplicate directory or too many project registrations",
@@ -566,6 +595,16 @@ pub(crate) fn validate(read: &redb::ReadTransaction) -> Result<(), PersistenceEr
     for row in receipts.iter().map_err(error::redb)? {
         let (key, value) = row.map_err(error::redb)?;
         let saved = decode_operation(key.value(), value.value())?;
+        if physical < 47
+            && matches!(
+                saved.project.settings.environment,
+                ProjectEnvironment::Podman { .. }
+            )
+        {
+            return Err(error::corruption(
+                "unexpected historical Podman project registration",
+            ));
+        }
         let (head, latest, generations) = heads
             .get_mut(&saved.project.id)
             .ok_or_else(|| error::corruption("receipt refers to missing project history"))?;

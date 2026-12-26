@@ -205,6 +205,9 @@ test('a project owner recovers registration and reviews current access with a se
     await expect(page.getByLabel('Allow project changes')).not.toBeChecked();
   };
   await projects(page).click();
+  await expect(page.getByLabel('Execution environment')).toHaveValue('host');
+  await expect(page.getByText('No Podman worker is offered for project folders on this connection.')).toBeVisible();
+  await expect(page.getByRole('option', { name: /Podman worker/ })).toHaveCount(0);
   await selectFolder('spare');
   let requests = 0;
   await page.route('**/v1/project-commands', async (route) => {
@@ -232,6 +235,7 @@ test('a project owner recovers registration and reviews current access with a se
   const title = 'Read the project brief';
   await newTask(page, title, config.planning_capability);
   await page.getByLabel('Workflow project').selectOption({ label: 'Browser measurements' });
+  await expect(page.getByLabel('Task access').locator('option', { hasText: 'Podman worker' })).toHaveCount(0);
   await button(page, 'Review project access').click();
   await expect(inspector(page)).toContainText('Effective access · Read only');
   const other = await browser.newPage();

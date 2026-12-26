@@ -105,8 +105,8 @@ fn digest(db: &Database) -> Result<super::Preserved, Box<dyn std::error::Error>>
 fn retention_digest_includes_task_facts_and_storage_approvals_only_when_present_at_cutover()
 -> Result<(), Box<dyn std::error::Error>> {
     use super::ConversionSource::{
-        WithAssessments, WithClosedLineages, WithExpiryQueue, WithFacts, WithInputs, WithProjects,
-        WithRetention, WithStorageApprovals,
+        WithAssessments, WithClosedLineages, WithExpiryQueue, WithFacts, WithInputs, WithMethods,
+        WithProjects, WithRetention, WithStorageApprovals,
     };
     let directory = TempDir::new()?;
     let db = initialize(directory.path())?;
@@ -130,6 +130,10 @@ fn retention_digest_includes_task_facts_and_storage_approvals_only_when_present_
         (super::PROJECTS, WithAssessments, WithProjects),
         (super::PROJECT_OPERATIONS, WithAssessments, WithProjects),
         (super::WORKFLOW_PROJECTS, WithAssessments, WithProjects),
+        (super::METHOD_CATALOG, WithProjects, WithMethods),
+        (super::METHOD_OPERATIONS, WithProjects, WithMethods),
+        (super::METHOD_ACTIVATIONS, WithProjects, WithMethods),
+        (super::METHOD_ORIGINS, WithProjects, WithMethods),
     ] {
         let projected = digest(earlier)?;
         let preserved = digest(introduced)?;

@@ -1,4 +1,4 @@
-import type { TaskReadDto, TaskSessionDto, WorkflowReadDto } from './protocol.generated';
+import type { TaskCapabilityAuthoringDto, TaskReadDto, TaskSessionDto, WorkflowReadDto } from './protocol.generated';
 import { addCanvasTask, createCanvas, updateInstructions } from './canvas';
 
 export function delayedRead<T>() {
@@ -11,6 +11,21 @@ export function session(): TaskSessionDto {
   const capability = { id: 'model-a', operation: 'model.generate' };
   return { daemon_id: 'daemon-a', daemon_name: 'Studio A', daemon_name_generation: 1, can_rename_daemon: true, can_inspect_projects: false, can_manage_projects: false, can_use_methods: false, can_edit_methods: false, can_inspect_workflows: true, can_create: true, actor_id: 'actor-a', input_limit_bytes: 16384, task_output_limit_bytes: 2097152, capabilities: [capability], filesystem_roots: [], limits: { tasks: 128, concurrent_tasks: 8, model_batches: 16, rejected_responses: 4, corrective_failures: 4, active_execution_ms: 600000, tool_calls_per_task: 16 }, authoring: [{ capability, category: 'model', generation: 3, label: 'Research model', inputs: [], supports_actions: true, supports_tools: true, supports_file_tools: true, allows_additional_inputs: true, outputs: [{ name: 'model_response', label: 'Complete response', required: true, media_type: 'application/json', max_bytes: 1048576 }, { name: 'final_text', label: 'Answer text', required: false, media_type: 'text/plain', max_bytes: 1048576 }], default_output: 'model_response' }] };
 }
+export const worker: TaskCapabilityAuthoringDto = {
+  capability: { id: 'managed.lab.worker', operation: 'workspace.execute' },
+  category: 'process', generation: 7, label: 'Podman worker lab',
+  inputs: [{ name: 'command', label: 'Command JSON with an absolute executable in argv', required: true,
+    accepts_artifacts: false, media_type: null, max_bytes: 32768 }],
+  supports_actions: false, supports_tools: false, supports_file_tools: false, allows_additional_inputs: false,
+  outputs: [{ name: 'worker_result', label: 'Worker output and exit status', required: true,
+    media_type: 'application/vnd.milkdrift.worker+json', max_bytes: 1048576 }], default_output: 'worker_result',
+};
+export const workerEnvironment = {
+  kind: 'podman', capability: worker.capability.id, operation: worker.capability.operation, generation: worker.generation,
+} as const;
+export const workerOffer = {
+  environment: workerEnvironment, label: worker.label, available: true, reason: 'Requires a verified rootless user mapping.',
+};
 export function acceptedTask(id = 'accepted-task'): TaskReadDto {
   const canvas = createCanvas(session(), { kind: 'new' });
   const draft = addCanvasTask(canvas, session());

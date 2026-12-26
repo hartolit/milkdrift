@@ -112,7 +112,9 @@ impl LegacyCopy {
     /// retains peer bindings and pending lookups. Earlier sources cannot
     /// supply peer bindings for their starts. Physical 44 retains review grants,
     /// active reviewers and pending planner replies. Physical 45 also preserves
-    /// project registrations, receipts and associations. All sources must
+    /// project registrations, receipts and associations. Physical 46 keeps
+    /// its catalog, method uses, receipts and source snapshots. No source
+    /// can supply a project attachment to a worker. All sources must
     /// fit the queue and the reserve for the next storage increase.
     /// An index returned by either earlier projection must also match the rows.
     /// Once the copy reopens, `verify_workflow` must check each snapshot against
@@ -228,7 +230,9 @@ fn prepare_copy(
 ) -> Result<(u64, u64), PersistenceError> {
     use crate::task::{addressed, conversion};
     let projected = match format {
-        ConversionSource::WithAssessments | ConversionSource::WithProjects => {
+        ConversionSource::WithAssessments
+        | ConversionSource::WithProjects
+        | ConversionSource::WithMethods => {
             // This layout needs no task changes, including to pending reviews.
             let count = |table| {
                 source

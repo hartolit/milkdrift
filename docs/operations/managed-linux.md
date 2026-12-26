@@ -135,7 +135,7 @@ required. The remaining restrictions have these owners and purposes:
 | Container memory and model bytes fit signed 64-bit bytes; context and explicit Vulkan layer count fit positive signed 32-bit arguments; shutdown fits Podman's signed whole seconds | Preserve the representation accepted by OCI/llama-server/Podman. A positive value does not prove the host or model can run it; prepare and physical verification remain necessary. |
 | Positive finite durations, checked memory/output arithmetic, `/tmp` no larger than its container memory | Refuse disabled limits, unrepresentable waits and storage/output promises that the configured boundary cannot cover. |
 | One worker mutator and one concurrent model generation per installation | Preserve the existing working-area exclusion and single-server-slot policy. Different resources can run concurrently. This is product policy, not a measured hardware limit. |
-| 65,536 private subordinate IDs for each simultaneous worker/service | Covers the image's 16-bit Linux UID/GID space without mapping the manager identity; owned service plus worker needs two complete ranges. |
+| 65,536 subordinate IDs for each simultaneous worker/service | The ordinary worker and owned service each need a private range. A project attachment uses the specific non-root mapping described [below](#use-a-project-folder). |
 | At most 32 approved recipe paths; recipe at most 64 KiB with bounded canonical JSON | Bounds the trusted startup catalog and retained deployment input. These are document/catalog policies, not workload capacity estimates. Worker argv uses the existing bounded inline-input contract, without an additional Linux-specific argument count cap. |
 | Safe absolute paths; owned alias is one identifier starting with a letter/digit, using letters, digits, `/ : . _ -` | Generated units accept no interpolation or raw directives. Commas would declare multiple llama aliases. Provider validation supplies the alias length and endpoint/accounting bounds. |
 | Administrative command capture at most 1 MiB and 45 seconds, shorter existence/generator/cleanup checks, finite 50-second in-process fencing wait | Bounds manager-side observation and cleanup. Exceeding these mechanism limits yields an explicit failure or retained uncertainty; it does not authorize a weaker check. These are administrative policies, not inference deadlines or throughput claims. |
@@ -214,6 +214,44 @@ operation and descriptor generation. Lifecycle calls themselves are also availab
 `milkdrift.resources` / `resource.manage`: supply the same managed request document as the inline
 input `request`. Inner installation permission checks run beneath both transports.
 
+## Use a project folder
+
+An ordinary invocation uses the installed working volume at `/workspace`.
+To run a task against an existing daemon directory, list the configured
+workers with `milkdrift project environments`. Review the [project
+settings](../../apps/cli/README.md#work-in-a-project) or choose a worker
+in the browser. Confirm the whole folder, installed generation and access
+before submitting. Start with read-only access. A writable selection
+changes the actual files. Editors and other tools outside Milkdrift can
+still change them.
+
+The worker starts in `/project` without the owned working volume. Its
+command needs an absolute executable from the approved image. Use relative
+paths for project files. A direct task can publish `worker_result` with
+standard output, standard error and exit status. With a model the selected
+worker is its only process tool. A worker label on the result shows the
+selection even if the model never called it.
+
+Run the daemon under the rootless user session with a private runtime
+directory, Podman and `/usr/bin/unshare`. The start helper needs a private
+mount namespace. It pins a nonrecursive bind to the reviewed device and
+inode. The folder itself must belong to the daemon user and primary group.
+The worker runs as UID and GID 65534 mapped to that account.
+No recursive ownership change or relabel is requested. A missing mapping,
+changed directory, unexpected mount or unavailable helper prevents the
+command from starting. Review the installed image and account configuration
+before trying again. Do not grant extra privileges to get past a refusal.
+An interrupted creation can leave an empty placeholder under
+`$XDG_RUNTIME_DIR/milkdrift-project-pins`. At 128 entries staging refuses
+new work. Check unresolved uses and verify the corresponding workers have
+stopped before removing any abandoned empty directories.
+
+After an interruption inspect the installation's blockers. A waiting
+host writer can be evidence that a worker still holds the directory.
+Recover the recorded use with the matching claim and check the workflow
+outcome separately. Replacing the worker or collecting settled task history
+leaves the project files in place.
+
 ## Maintain, recover and remove
 
 Maintenance refuses busy installations immediately; it creates no waiting queue. Each installation
@@ -280,7 +318,7 @@ serving reservations use the same managed-resource owner before entry.
 
 The manager account owns configuration, credentials, store, Quadlets, exact service cleanup drop-ins
 and engine/systemd sockets. Existing files in the shared systemd search directory are not overwritten.
-Temporary workers receive one owned volume at `/workspace`, a read-only image root, private user
+Ordinary temporary workers receive one owned volume at `/workspace`, a read-only image root, private user
 mapping, dropped capabilities, no-new-privileges, default seccomp, bounded memory/swap/CPU/processes
 and a bounded `/tmp`. The apply probe checks actual mounts, kernel limits, effective capabilities,
 read-only denial and absence of manager paths/sockets before publication. Application tools and
@@ -334,6 +372,19 @@ physical tests. Optionally set `MILKDRIFT_LINUX_EVIDENCE_PARENT` to an existing 
 parent. The lifecycle lane retains its store and prints its evidence directory, Quadlet directory
 and preserved volume identities, including on failure. Inspect/recover against those exact records;
 never substitute a prune command for cleanup.
+
+To qualify the [project attachment](#use-a-project-folder), also set
+`MILKDRIFT_PROJECT_WORKER_IMAGE` to the approved local `sha256:` image ID,
+`MILKDRIFT_PROJECT_PIN_HELPER` to the absolute path of the freshly built
+daemon, and `MILKDRIFT_LINUX_EVIDENCE_PARENT` to a private directory.
+Build the CLI in the same profile. Run these cases separately so the
+disposable workers have enough subordinate IDs.
+
+```sh
+cargo test -p milkdrift-managed-linux --all-features --lib real_project_descriptor_mount_and_refusals -- --ignored --nocapture
+cargo test -p milkdrift-managed-linux --all-features --test linux_mechanism project::real_linux_project_lifecycle -- --ignored --exact --nocapture
+cargo test -p milkdrift-daemon --all-features --test control_plane public_project_worker_selection_and_method_activation -- --ignored --nocapture
+```
 
 The separate collision regression starts an owned generated unit while a foreign test container
 already holds its name, then verifies the failed start leaves that container's ID and running state

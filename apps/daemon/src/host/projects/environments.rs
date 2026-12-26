@@ -55,22 +55,33 @@ impl Owner {
             let process = extension("org.milkdrift/process-profile").is_some_and(|v| {
                 v.get("project_directory").and_then(|s| s.as_bool()) == Some(true)
             });
-            if !process {
-                continue;
-            }
             for operation in view.operation_contracts.keys() {
-                let environment = ProjectEnvironmentDto::Process {
-                    capability: view.capability.to_string(),
-                    operation: operation.to_string(),
-                    generation: view.descriptor_revision,
+                let worker =
+                    milkdrift_persistence::managed::podman_worker(descriptor, operation).is_ok();
+                let environment = if worker {
+                    ProjectEnvironmentDto::Podman {
+                        capability: view.capability.to_string(),
+                        operation: operation.to_string(),
+                        generation: view.descriptor_revision,
+                    }
+                } else if process {
+                    ProjectEnvironmentDto::Process {
+                        capability: view.capability.to_string(),
+                        operation: operation.to_string(),
+                        generation: view.descriptor_revision,
+                    }
+                } else {
+                    continue;
                 };
                 let label = view
                     .task_authoring
                     .get(operation)
                     .map_or_else(|| view.capability.to_string(), |v| v.label.clone());
-                let available = view.available == Some(true);
+                let available = view.available == Some(true) && cfg!(target_os = "linux");
                 let reason = if !available {
                     Some("The configured environment is unavailable; ask the daemon operator to restore it.".into())
+                } else if worker {
+                    Some("Mount the whole folder at /project in a rootless worker. The daemon checks the mount and user mapping before entry. Choose read only unless the task must change files.".into())
                 } else {
                     None
                 };
@@ -96,7 +107,7 @@ impl Owner {
             .any(|choice| choice.environment == settings.environment && choice.available)
         {
             return Err(invalid(
-                "This environment or reviewed generation is unavailable. Ask the daemon operator to configure a project-aware host process, then refresh the choices.",
+                "This environment or reviewed generation is unavailable. Refresh the choices or ask the operator to restore the configured process or worker.",
             ));
         }
         if !settings.allow_changes

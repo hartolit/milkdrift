@@ -6,7 +6,7 @@
   import { addCanvasTask, addSource, assertCapacity, assertEditable, authoring, cacheTask, capabilityKey, changeCount, chooseCapability, connectBinding, copy, detailScope, freezeCanvas, hasChanges, inputSlots, matchesSummary, projectGraph, removeConnection, reviseTask, sourceBinding, stageChange, synchronizeDependencies, updateDefinition, updateInstructions, updateSource, type CanvasState, type CanvasTask, type GraphEdge } from '../lib/canvas';
   import { DaemonClient, DaemonError } from '../lib/transport';
   import { outputPlan as planOutputs } from '../lib/canvas';
-  import { captureTextRequest } from '../lib/task-input';
+  import { captureTextRequest, hasWorkerCommand } from '../lib/task-input';
   import { contextSource, executionLanes, readableReason, resultPreview, saveBlob, stateLabel, taskCountLabel, timeLabel } from '../lib/presentation';
   import WorkflowCanvas from './WorkflowCanvas.svelte';
   import WorkflowReview from './WorkflowReview.svelte';
@@ -19,9 +19,10 @@
   import TaskPermissions from './TaskPermissions.svelte';
   import ProjectChooser from './ProjectChooser.svelte';
   import TaskProject from './TaskProject.svelte';
+  import WorkerCommand from './WorkerCommand.svelte';
   import ExecutionDetails from './ExecutionDetails.svelte';
   import ProjectReview from './ProjectReview.svelte';
-  import { emptyCatalog, projectAccess, selectProject, type ProjectCatalog } from '../lib/projects';
+  import { accessLabel, emptyCatalog, projectAccess, selectProject, type ProjectCatalog } from '../lib/projects';
   import '../canvas.css';
 
   let { canvas = $bindable(), workflow, session, client, preferredCapability, onaccepted, onreviewed, onrefresh, onpage, onerror, oncapabilitychoice, onmodels, ondiscard,
@@ -644,7 +645,12 @@
   const submitLabel = $derived(canvas.target.kind === 'new' ? 'Start workflow' : canvas.tasks.length === 1 && canvas.tasks[0].version === null && !canvas.changes.length ? 'Add task' : 'Apply changes');
   const lanes = $derived(executionLanes(workflow?.tasks ?? [], workflow?.updated_at ?? Date.now()));
   function taskLabel(id: string) { const index = graph.nodes.filter((node) => node.kind === 'task').findIndex((node) => node.id === id); const title = graph.nodes.find((node) => node.id === id)?.label ?? canvas.details.find((task) => task.id === id)?.definition.title ?? 'Task outside this page'; return `${title}${graph.nodes.filter((node) => node.label === title).length > 1 ? ` · Task ${index + 1}` : ''}`; }
-  function capabilityLabel(capability: TaskCapability) { const metadata = authoring(session, capability); const label = metadata?.label ?? capability.id; return `${label}${session.authoring.filter((item) => item.label === label).length > 1 ? ` · ${capability.id}` : ''}${metadata?.category === 'process' ? ' · Process' : ''}`; }
+  function capabilityLabel(capability: TaskCapability) {
+    const metadata = authoring(session, capability);
+    const label = metadata?.label ?? capability.id;
+    const kind = metadata?.category === 'process' && !hasWorkerCommand(metadata) ? ' · Process' : '';
+    return `${label}${session.authoring.filter((item) => item.label === label).length > 1 ? ` · ${capability.id}` : ''}${kind}`;
+  }
 </script>
 
 <svelte:window onkeydown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented && event.target instanceof Node && inspector?.contains(event.target) && !(event.target instanceof HTMLSelectElement)) { event.preventDefault(); void closeInspector(); } }} />
@@ -718,7 +724,7 @@
         </div>
         {#if canAuthor && reviewing && review}
           {#if project && project.id === review.projectId}
-            <ProjectReview {client} {session} {project} drawing={review.drawing} {submitLabel}
+            <ProjectReview {client} {session} {project} projects={catalog} drawing={review.drawing} {submitLabel}
               disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} {onerror} {onrefresh}
               onback={() => review = null} onconfirm={() => submit('send', review!)} />
           {:else}
@@ -762,13 +768,17 @@
               <button type="button" class="text-action" onclick={onmodels}>View models & agents</button>
               {@render projectChooser()}
               {#if project}
-                <TaskProject {project} {session} definition={draftTask.definition} onchange={(definition) => attempt(() => updateDefinition(canvas, draftTask!, definition))} />
+                <TaskProject {project} projects={catalog} {session} definition={draftTask.definition} onchange={(definition) => attempt(() => updateDefinition(canvas, draftTask!, definition))} />
               {:else if projectId}
                 <p class="notice warning">Project unavailable. <button type="button" onclick={() => onprojectpage()}>Refresh project choices</button></p>
               {/if}
               {#if !session.capabilities.length}<p class="notice warning">This account has no available model or agent. Open the daemon setup instructions in Models & agents.</p>{:else if !contract && draftTask.definition.capability.id}<p class="notice warning">This selection’s input contract is unavailable. Refresh Models & agents; the draft is retained.</p>{/if}
               {#if contract}
-                {#each contract.inputs.filter((slot) => slot.required && !(slot.name in draftTask!.definition.inputs)) as slot (slot.name)}
+                {#if hasWorkerCommand(contract)}
+                  <WorkerCommand definition={draftTask.definition} limit={session.input_limit_bytes} connected={!!canvas.bindings[`${draftTask.id}:command`]}
+                    onchange={(definition) => attempt(() => updateDefinition(canvas, draftTask!, definition))} />
+                {/if}
+                {#each contract.inputs.filter((slot) => slot.required && !(slot.name in draftTask!.definition.inputs) && !(slot.name === 'command' && hasWorkerCommand(contract))) as slot (slot.name)}
                   <p class="field-hint">Required input · {slot.label}</p>
                 {/each}
                 {#if canAddInput}
@@ -802,9 +812,10 @@
           <div class="task-summary"><span class="badge {selectedTask.state}">{stateLabel(selectedTask)}</span>
             <span class="assigned-model">{selectedTask.state === 'completed' && selectedTask.frozen?.entered ? 'Run by ' : ''}{executor && (!selectedTask.frozen || selectedTask.frozen.capability_generation === executor.generation) ? executor.label : selectedTask.definition.capability.id}</span>
           </div>
-          <ExecutionDetails definition={selectedTask.definition} {session} />
           {#if selectedTask.method_origin && workflow}
-            <MethodOrigin origin={selectedTask.method_origin} {workflow} onselect={select} />
+            <MethodOrigin origin={selectedTask.method_origin} {workflow} definition={selectedTask.definition} {session} onselect={select} />
+          {:else}
+            <ExecutionDetails definition={selectedTask.definition} {session} />
           {/if}
           {#if reading}
             {@const source = contextSource(selectedTask, workflow?.tasks ?? [])}
@@ -830,6 +841,11 @@
           {#if selectedTask.result && result}
             {@const hasText = !selectedTask.result.text_unavailable && !!result.text}
             {@const outputs = selectedTask.result.outputs}
+            {@const worker = selectedTask.result.project_worker}
+            {#if worker && selectedTask.definition.execution?.kind === 'bound'}
+              <p class="field-hint">Selected Podman worker · {worker.capability} · generation {worker.generation} · {accessLabel(worker.access)} at <code>{worker.directory}</code> on {session.daemon_name}.
+                {#if selectedTask.definition.execution.binding.tools.length}The model could call this tool. Selection alone does not confirm a call.{/if}</p>
+            {/if}
             <div class="input-actions">
               <button onclick={() => { resultOpen = !resultOpen; if (inspector) inspector.scrollTop = 0; }}>{resultOpen ? 'Hide result' : 'Read result'}</button>
               {#if reading && hasText}<button disabled={downloading} onclick={() => downloadResult()}>Download result</button>{/if}

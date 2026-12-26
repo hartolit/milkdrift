@@ -53,6 +53,24 @@ pub(super) fn cli(
     args: &[&str],
     json_output: bool,
 ) -> TestResult<(bool, String)> {
+    run_cli(
+        &daemon.endpoint,
+        directory.path(),
+        "controller.token",
+        id,
+        args,
+        json_output,
+    )
+}
+
+pub(super) fn run_cli(
+    endpoint: &Url,
+    directory: &std::path::Path,
+    credential: &str,
+    id: &str,
+    args: &[&str],
+    json_output: bool,
+) -> TestResult<(bool, String)> {
     let executable = std::env::current_exe()?
         .parent()
         .and_then(|path| path.parent())
@@ -61,12 +79,12 @@ pub(super) fn cli(
     let mut command = std::process::Command::new(executable);
     command
         .arg("--endpoint")
-        .arg(daemon.endpoint.as_str())
+        .arg(endpoint.as_str())
         .arg("--token-file")
-        .arg(directory.path().join("controller.token"))
+        .arg(directory.join(credential))
         .args(["--timeout-secs", "20", "--yes", "--command-id", id])
         .args(args)
-        .current_dir(directory.path())
+        .current_dir(directory)
         .stdin(std::process::Stdio::null());
     if json_output {
         command.arg("--json");

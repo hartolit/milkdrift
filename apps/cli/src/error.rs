@@ -168,16 +168,24 @@ fn emit_error(
             "control endpoint unavailable; submitted work may still be running",
         ),
         CliError::Client(ClientError::Api(api)) => match api.code {
+            ErrorCode::Unauthorized if operation == "project" => (
+                "authorization",
+                "Project access refused. Check the actor, folder, requested write permission and selected capability with the daemon operator.",
+            ),
             ErrorCode::Unauthenticated | ErrorCode::Unauthorized => {
                 ("authorization", "authentication or authority refused")
             }
             ErrorCode::Conflict if operation == "project.preview" => (
                 "conflict",
-                "Run project show PROJECT_ID, then preview again with the current project and executor generations. No work was submitted.",
+                "Run project show PROJECT_ID and project environments, then preview again with the current project and executor generations. No work was submitted.",
             ),
             ErrorCode::Conflict if operation == "project" => (
                 "conflict",
                 "Check project receipt REQUEST_ID before retrying. Review project show PROJECT_ID and use a new request ID for a different command.",
+            ),
+            ErrorCode::Conflict if operation == "workflow.create" => (
+                "conflict",
+                "Check workflow receipt REQUEST_ID first. Review workflow capabilities and, for project tasks, project environments. Use a new request ID for changed work.",
             ),
             ErrorCode::Conflict if operation == "workflow.set-retention" => (
                 "conflict",

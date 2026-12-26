@@ -110,6 +110,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         WorkflowReceipt::decl(&config),
         WorkflowReceiptQuery::decl(&config),
         TaskStateDto::decl(&config),
+        milkdrift_control_protocol::tasks::ProjectWorkerDto::decl(&config),
         TaskResultDto::decl(&config),
         FrozenInputDto::decl(&config),
         FrozenTaskDto::decl(&config),

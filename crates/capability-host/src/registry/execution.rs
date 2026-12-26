@@ -148,6 +148,17 @@ impl CapabilityHost {
             snapshot.validate_against(&generation.descriptor)?;
             if let Some(binding) = context.project_binding() {
                 generation.validate_project_tools(binding, snapshot.operation())?;
+                if matches!(
+                    binding.settings.environment,
+                    milkdrift_blueprint::ProjectEnvironment::Podman { .. }
+                ) && snapshot.category() == &milkdrift_capability::CapabilityCategory::Process
+                {
+                    crate::native_paths::validate_podman_project(
+                        binding,
+                        &generation.descriptor,
+                        snapshot.operation(),
+                    )?;
+                }
             }
             generation.adapter.clone()
         };
@@ -184,7 +195,23 @@ impl CapabilityHost {
         context: &AdapterExecutionContext,
     ) -> Result<(), ExecutorError> {
         let paths = self.declared_native_paths(snapshot, request, context)?;
-        if paths.is_empty() {
+        let project = context.project_binding().filter(|binding| {
+            matches!(
+                binding.settings.environment,
+                milkdrift_blueprint::ProjectEnvironment::Podman { .. }
+            )
+        });
+        if project.is_none()
+            && snapshot
+                .descriptor_extensions()
+                .keys()
+                .any(|key| key.as_str() == milkdrift_capability::managed::MANAGED_BINDING_EXTENSION)
+        {
+            return Err(ExecutorError::BoundaryBeforeEntry(
+                "managed worker tools require a bound Podman project".into(),
+            ));
+        }
+        if paths.is_empty() && project.is_none() {
             return Ok(());
         }
         let owner = context
@@ -195,15 +222,20 @@ impl CapabilityHost {
                 )
             })?
             .attempt();
-        self.core
-            .native_paths
-            .get()
-            .ok_or_else(|| {
-                ExecutorError::BoundaryBeforeEntry(
-                    "configured process tool native claim owner is unavailable".into(),
-                )
-            })?
-            .verify_configured(owner.as_str(), &paths)
+        let claims = self.core.native_paths.get().ok_or_else(|| {
+            ExecutorError::BoundaryBeforeEntry(
+                "configured process tool native claim owner is unavailable".into(),
+            )
+        })?;
+        if let Some(binding) = project {
+            // A read-only worker also needs the parent's claim. The worker's
+            // owned working volume is protected by a separate installation hold.
+            claims.verify_project(owner.as_str(), binding)?;
+        }
+        if paths.is_empty() {
+            return Ok(());
+        }
+        claims.verify_configured(owner.as_str(), &paths)
     }
 
     pub(crate) fn loop_adapter(
@@ -478,7 +510,11 @@ impl TaskExecutor for CapabilityHost {
                     self.verify_current_project(binding)?;
                 }
                 if let Some(claims) = claimed {
-                    claims.revalidate(dispatch.attempt().as_str())?;
+                    if let Some(binding) = dispatch.project_binding() {
+                        claims.verify_project(dispatch.attempt().as_str(), binding)?;
+                    } else {
+                        claims.revalidate(dispatch.attempt().as_str())?;
+                    }
                 }
                 let bridge = ReporterBridge { reporter };
                 let context = AdapterExecutionContext::from_dispatch(dispatch)

@@ -2,12 +2,17 @@
   import { onDestroy, onMount } from 'svelte';
   import { authoring, capabilityKey, copy, emptyDefinition, outputPlan } from '../lib/canvas';
   import { nameAvailable, nextName, readMethod } from '../lib/methods';
+  import { hasWorkerCommand } from '../lib/task-input';
+  import type { ProjectCatalog } from '../lib/projects';
   import type { InputBinding, MethodSummaryDto, MethodTemplateDto, NewTaskDto, ProjectDto, TaskCapabilityAuthoringDto, TaskSessionDto } from '../lib/protocol.generated';
   import { DaemonError, type DaemonClient } from '../lib/transport';
   import TaskPermissions from './TaskPermissions.svelte';
   import TaskProject from './TaskProject.svelte';
+  import ExecutionDetails from './ExecutionDetails.svelte';
+  import WorkerCommand from './WorkerCommand.svelte';
 
-  let { client, session, catalog, id, project, template = $bindable(), onerror }: {
+  let { client, session, catalog, id, project, projects, template = $bindable(), onerror }: {
+    projects: ProjectCatalog;
     project?: ProjectDto;
     client: DaemonClient; session: TaskSessionDto; catalog: MethodSummaryDto[]; id: string;
     template: MethodTemplateDto; onerror: (failure: unknown) => void;
@@ -237,6 +242,9 @@
     {#if definition.capability.id && choice?.generation !== definition.authoring_generation}
       <p class="notice warning">Recheck the current executor and its inputs. This task selected {definition.capability.id} · generation {definition.authoring_generation}.</p>
     {/if}
+    {#if hasWorkerCommand(choice)}
+      <WorkerCommand {definition} limit={session.input_limit_bytes} onchange={next => task.definition = next} />
+    {/if}
     {#each Object.entries(definition.inputs) as [name, input] (name)}
       <div class="method-tools">
         <span>{name} receives {inputLabel(input)}{input.kind === 'task_output' && input.optional ? ' · Optional' : ''}</span>
@@ -280,8 +288,9 @@
     <label class="checkbox-label"><input type="checkbox" bind:checked={definition.required} /> Require this task to succeed</label>
     {#if project}
       <p class="field-hint">Use {project.name} to review task access. Each use resolves the project of its own workflow.</p>
-      <TaskProject {project} {session} {definition} onchange={next => task.definition = next} />
+      <TaskProject {project} {projects} {session} {definition} onchange={next => task.definition = next} />
     {:else if !standalone}
+      <ExecutionDetails {definition} {session} />
       <p class="notice warning">This task needs a project. Open the library from a workflow in that project to review access.</p>
     {/if}
     {#if !standalone}

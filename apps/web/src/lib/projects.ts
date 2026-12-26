@@ -1,14 +1,16 @@
-import type { ProjectCommandRequest, ProjectDto, ProjectEnvironmentDto, ProjectPageDto, ProjectSettingsDto, TaskExecutionDto } from './protocol.generated';
+import type { ProjectCommandRequest, ProjectDto, ProjectEnvironmentChoiceDto, ProjectEnvironmentDto, ProjectPageDto, ProjectSettingsDto, TaskCapabilityAuthoringDto, TaskExecutionDto, TaskProjectAccessDto, TaskToolDto } from './protocol.generated';
 import { assertCapacity, assertEditable, copy, type CanvasState } from './canvas';
 
 export interface ProjectCatalog extends ProjectPageDto {
   cursor?: string;
   loading: boolean;
   error: string;
+  environments: ProjectEnvironmentChoiceDto[];
+  environmentError: string;
 }
 
 export function emptyCatalog(): ProjectCatalog {
-  return { items: [], next_cursor: null, loading: false, error: '' };
+  return { items: [], next_cursor: null, loading: false, error: '', environments: [], environmentError: '' };
 }
 
 // One in-memory project edit per authenticated connection, including an unconfirmed POST.
@@ -30,9 +32,55 @@ export function projectDraft(project?: ProjectDto): ProjectDraft {
   };
 }
 
-export function environmentLabel(environment: ProjectEnvironmentDto) {
-  return environment.kind === 'host' ? 'Host file tools'
-    : `Host process · ${environment.capability} · ${environment.operation} · generation ${environment.generation}`;
+export function environmentKey(environment: ProjectEnvironmentDto) {
+  return environment.kind === 'host' ? 'host'
+    : JSON.stringify([environment.kind, environment.capability, environment.operation, environment.generation]);
+}
+
+export function environmentLabel(environment: ProjectEnvironmentDto, label?: string) {
+  if (environment.kind === 'host') return 'Host file tools';
+  const kind = environment.kind === 'podman' ? 'Podman worker' : 'Trusted host process';
+  const name = !label || label === environment.capability ? kind : label.startsWith(kind) ? label : `${kind} · ${label}`;
+  return `${name} · ${environment.capability} · ${environment.operation} · generation ${environment.generation}`;
+}
+
+export function accessLabel(access: TaskProjectAccessDto) {
+  return access === 'write' ? 'Read & write' : access === 'read' ? 'Read only' : 'No files';
+}
+
+export function toolLabel(tool: TaskToolDto) {
+  return tool.kind === 'process' ? `${tool.capability.id} · ${tool.capability.operation}`
+    : tool.kind === 'read_file' ? 'Read files' : 'Write files';
+}
+
+export function sameTools(left: TaskToolDto[], right: TaskToolDto[]) {
+  return left.length === right.length && left.every((tool, i) => {
+    const other = right[i];
+    return tool.kind === other.kind && (tool.kind !== 'process' || other.kind === 'process'
+      && tool.capability.id === other.capability.id && tool.capability.operation === other.capability.operation);
+  });
+}
+
+// A direct command has no model tools. A model receives just the selected worker.
+export function workerChoices(offers: ProjectEnvironmentChoiceDto[], project: ProjectDto, executor?: TaskCapabilityAuthoringDto) {
+  const modes = project.settings.allow_changes ? ['read', 'write'] as const : ['read'] as const;
+  return offers.flatMap(({ environment, label, available, reason }) => {
+    if (environment.kind !== 'podman') return [];
+    const capability = { id: environment.capability, operation: environment.operation };
+    const direct = executor?.capability.id === capability.id && executor.capability.operation === capability.operation
+      && executor.generation === environment.generation;
+    const compatible = direct || executor?.category === 'model' && executor.supports_tools;
+    return modes.map(access => ({
+      value: access + environmentKey(environment), label: `${accessLabel(access)} · ${environmentLabel(environment, label)}`,
+      available: available && compatible, reason: !available ? reason ?? 'This worker is unavailable.'
+        : !compatible ? 'Choose this worker or a model that supports tools as the executor.' : reason,
+      selection: {
+        kind: 'explicit', expected_generation: project.generation, access,
+        settings: { environment: copy(environment), allow_changes: access === 'write' },
+        tools: direct ? [] : [{ kind: 'process', capability }],
+      } satisfies TaskExecutionDto,
+    }));
+  });
 }
 
 export function projectAccess(generation: number, mode: 'project' | 'none' | 'read' | 'write'): TaskExecutionDto {
@@ -49,7 +97,8 @@ export function selectProject(canvas: CanvasState, catalog: ProjectCatalog, id: 
   if (canvas.target.kind !== 'new' || canvas.target.projectId === id) return;
   const project = catalog.items.find(item => item.id === id);
   if (id && !project) throw new Error('Refresh the project choices and choose an available folder.');
-  if (project && canvas.tasks.some(task => task.definition.paths.length || task.definition.tools.length))
+  if (project && canvas.tasks.some(({ definition }) => definition.paths.length || definition.tools.length
+      || definition.execution?.kind === 'explicit' && definition.execution.settings.environment.kind === 'podman'))
     throw new Error('Remove the selected tools or subfolders before changing projects. Your drawing is intact.');
   const tasks = canvas.tasks.map(task => {
     const definition = { ...task.definition };

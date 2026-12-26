@@ -165,7 +165,7 @@ impl ModelToolLoopAdapter {
                         &request,
                         &selected_context,
                     ))?;
-                    definitions.push(ToolDefinition::new(&name, format!("Run configured process {} using named JSON inputs; its operator profile controls executable and arguments.", resolved.snapshot().capability()), BoundedJson::new(serde_json::json!({"type":"object","properties":{"inputs":{"type":"object"}},"required":["inputs"],"additionalProperties":false})).map_err(adapter_error)?).map_err(adapter_error)?);
+                    definitions.push(process_definition(&name, context, resolved.snapshot())?);
                     processes.push(ProcessTool {
                         name,
                         index: u32::try_from(index).map_err(adapter_error)?,
@@ -543,16 +543,28 @@ impl ModelToolLoopAdapter {
         )? {
             return Err(rejected(STEP_BLOCKED));
         }
-        self.active
-            .lock()
-            .map_err(|_| rejected("model loop owner unavailable"))?
-            .get_mut(invocation.request().invocation())
-            .ok_or_else(|| rejected("active model loop disappeared"))?
-            .process = Some(request.invocation().clone());
+        // The committed step may already hold a managed installation.
+        // A refusal from here cannot stand in for proof that it stopped.
+        {
+            let mut active = self.active.lock().map_err(|_| {
+                AdapterError::external_failure("model loop owner unavailable after tool entry")
+            })?;
+            let owner = active
+                .get_mut(invocation.request().invocation())
+                .ok_or_else(|| {
+                    AdapterError::external_failure("active model loop disappeared after tool entry")
+                })?;
+            if owner.stopped.load(Ordering::SeqCst) {
+                return Err(AdapterError::external_failure(
+                    "model loop stopped after tool entry",
+                ));
+            }
+            owner.process = Some(request.invocation().clone());
+        }
         let round = RoundReports::new(reports, &request, &selected_context);
         self.host
             .verify_process_tool_claims(tool.resolved.snapshot(), &request, &selected_context)
-            .map_err(adapter_error)?;
+            .map_err(|error| AdapterError::external_failure(error.to_string()))?;
         prepared
             .enter(Some(&selected_context), &round)
             .map_err(|error| AdapterError::external_failure(error.to_string()))?;
@@ -829,15 +841,52 @@ fn model_request(
     )
     .map_err(adapter_error)
 }
+fn process_definition(
+    name: &str,
+    context: &AdapterExecutionContext,
+    snapshot: &milkdrift_capability::ResolvedCapabilitySnapshot,
+) -> Result<ToolDefinition, AdapterError> {
+    let capability = snapshot.capability();
+    let description = if let Some(binding) = context.project_binding().filter(|binding| {
+        matches!(
+            binding.settings.environment,
+            milkdrift_blueprint::ProjectEnvironment::Podman { .. }
+        )
+    }) {
+        let access = if binding.access == milkdrift_blueprint::TaskProjectAccess::Write {
+            "writable"
+        } else {
+            "read-only"
+        };
+        format!(
+            "Run a command in Podman worker {capability} with the {access} project at /project as the working directory. Supply inputs.command.argv as an array of strings starting with the absolute path of the executable in the container."
+        )
+    } else {
+        format!(
+            "Run configured process {capability} using named JSON inputs. Its operator profile controls executable and arguments."
+        )
+    };
+    ToolDefinition::new(
+        name,
+        description,
+        BoundedJson::new(serde_json::json!({
+            "type":"object", "properties":{"inputs":{"type":"object"}},
+            "required":["inputs"], "additionalProperties":false
+        }))
+        .map_err(adapter_error)?,
+    )
+    .map_err(adapter_error)
+}
+
 fn process_request(
     parent: &InvocationRequest,
     snapshot: &milkdrift_capability::ResolvedCapabilitySnapshot,
     call: u32,
     inputs: Vec<InputReference>,
 ) -> Result<InvocationRequest, AdapterError> {
-    let digest = blake3::hash(format!("{}:{call}", parent.invocation()).as_bytes());
     InvocationRequest::new(
-        InvocationId::new(format!("tool:{digest}")).map_err(adapter_error)?,
+        milkdrift_persistence::managed::task_tool_invocation(parent.invocation(), call)
+            .map_err(adapter_error)?,
         snapshot.capability().clone(),
         snapshot.operation().clone(),
         snapshot.provider_profile().cloned(),

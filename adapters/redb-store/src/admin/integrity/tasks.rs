@@ -1,6 +1,6 @@
 use super::ScanContext;
 use crate::{
-    error, json,
+    error,
     schema::{
         NATIVE_PATH_CLAIMS, PEER_EXECUTION_TOMBSTONES, PEER_EXECUTIONS, TASK_ACCOUNTING,
         TASK_ACTION_OWNERS, TASK_FACTS, TASK_HEADERS, TASK_INPUTS, TASK_OUTPUT_USAGE,
@@ -40,11 +40,7 @@ pub(super) fn scan(context: &mut ScanContext<'_, '_>) -> Result<(), PersistenceE
         3,
         &read.open_table(NATIVE_PATH_CLAIMS).map_err(error::redb)?,
         "native_path_claims",
-        |key, bytes| {
-            let claim: milkdrift_persistence::NativePathClaim =
-                json::decode(bytes, "native path claim")?;
-            crate::native_paths::validate_claim(key, &claim)
-        },
+        |key, bytes| crate::native_paths::check_integrity(read, key, bytes),
     )?;
     context.string_bytes(
         4,

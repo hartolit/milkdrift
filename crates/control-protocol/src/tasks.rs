@@ -560,7 +560,7 @@ impl WorkflowReceiptQuery {
     /// the sending client's version, which was absent from historical request bytes.
     #[must_use]
     pub fn supported(&self) -> bool {
-        self.major == 3 && matches!(self.minor, 1..=3 | 7..=20)
+        self.major == 3 && matches!(self.minor, 1..=3 | 7..=21)
     }
 }
 
@@ -603,11 +603,31 @@ pub enum TaskStateDto {
     Uncertain,
 }
 
+/// Selected worker environment. A model may finish without invoking its tool.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct ProjectWorkerDto {
+    /// Local managed worker.
+    pub capability: String,
+    /// Approved deployment generation.
+    #[cfg_attr(feature = "web-codegen", ts(type = "number"))]
+    pub generation: u64,
+    /// Authorized mount mode.
+    pub access: crate::task_execution::TaskProjectAccessDto,
+    /// Worker-side project directory.
+    pub directory: String,
+}
+
 /// Immutable task result and selected input identities.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct TaskResultDto {
+    /// Project worker selected by the accepted task, where visible to the reader.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "web-codegen", ts(optional))]
+    pub project_worker: Option<ProjectWorkerDto>,
     /// Named publication to connect for a manual follow-up, if the caller can
     /// edit and the daemon can select one readable answer without guessing.
     pub follow_up_output: Option<String>,

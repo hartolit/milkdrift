@@ -135,7 +135,7 @@ pub(super) fn previous_format(db: &Database, format: u64) -> TestResult {
     for key in [SCHEMA_VERSION_KEY, INTERNAL_DOCUMENT_FORMAT_VERSION_KEY] {
         write.open_table(METADATA)?.insert(key, format)?;
     }
-    if matches!(format, 41..=45) {
+    if matches!(format, 41..=46) {
         // The layout already includes parked entries in the expiry queue.
         write.commit()?;
         return Ok(());

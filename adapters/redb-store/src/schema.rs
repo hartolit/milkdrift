@@ -2,9 +2,9 @@ use crate::store::schema::ConversionSource;
 use milkdrift_persistence::PersistenceError;
 use redb::{ReadTransaction, ReadableTable, TableDefinition, TableHandle as _};
 
-pub(crate) const STORAGE_SCHEMA_VERSION: u64 = 46;
+pub(crate) const STORAGE_SCHEMA_VERSION: u64 = 47;
 pub(crate) const SCHEMA_VERSION_KEY: &str = "storage_schema_version";
-pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION: u64 = 46;
+pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION: u64 = 47;
 pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION_KEY: &str = "internal_document_format_version";
 pub(crate) const CLOCK_WATERMARK_UNIX_MS_KEY: &str = "boundary_clock_high_water_unix_ms";
 pub(crate) const SECURITY_AUDIT_NEXT_SEQUENCE_KEY: &str = "security_audit_next_sequence";
@@ -186,6 +186,11 @@ macro_rules! physical_tables {
             }
             if source >= ConversionSource::WithProjects {
                 for table in PROJECT_TABLES {
+                    digest_preserved_table(read, &mut hash, table)?;
+                }
+            }
+            if source >= ConversionSource::WithMethods {
+                for table in METHOD_TABLES {
                     digest_preserved_table(read, &mut hash, table)?;
                 }
             }
@@ -409,11 +414,14 @@ pub(crate) const METHOD_TABLES: [TableDefinition<'static, &'static str, &'static
 pub(crate) fn offline_additions(
     version: u64,
 ) -> impl Iterator<Item = TableDefinition<'static, &'static str, &'static [u8]>> {
-    METHOD_TABLES.into_iter().chain(
-        PROJECT_TABLES
-            .into_iter()
-            .filter(move |_| version < ConversionSource::WithProjects as u64),
-    )
+    METHOD_TABLES
+        .into_iter()
+        .filter(move |_| version < ConversionSource::WithMethods as u64)
+        .chain(
+            PROJECT_TABLES
+                .into_iter()
+                .filter(move |_| version < ConversionSource::WithProjects as u64),
+        )
 }
 
 pub(crate) fn initialize_daemon_tables(

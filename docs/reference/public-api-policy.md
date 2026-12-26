@@ -401,6 +401,13 @@ original request for replay and passes the accepted scopes to capability host.
 Native directory capture, declared process writers and the serving claim port are
 workspace contracts. The CLI and web client consume the [public routes](control-api.md#project-folders).
 
+Persistence checks the selected worker descriptor and identifies a managed
+task tool use by its exact invocation. Capability host supplies the matching
+project root to the adapter. The daemon selects its own executable for the
+managed Linux pin helper. This entry point exists for the isolated process
+that prepares a single container start. It grants no resource administration
+operation through the public task protocol.
+
 ## Review method
 
 Trace changed exports through production callers, tests, docs and wire/durable readers. Inspect

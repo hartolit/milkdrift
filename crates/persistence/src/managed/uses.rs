@@ -18,6 +18,20 @@ pub enum ManagedExecution {
         /// First frozen-start acceptance generation.
         accepted_generation: u64,
     },
+    /// One entered process step in a model task. The parent's native path claim
+    /// covers the conversation, including every call to the worker.
+    TaskTool {
+        /// Owning workflow.
+        workflow: milkdrift_blueprint::WorkflowId,
+        /// Task whose bounded step account records the call.
+        task: milkdrift_blueprint::TaskId,
+        /// Frozen invocation of the model task.
+        parent_invocation: InvocationId,
+        /// Executor-facing identity derived from the parent and call position.
+        invocation: InvocationId,
+        /// One-based tool position, including file calls and excluding provider turns.
+        call: u32,
+    },
     /// One durable direct or delegated serving acceptance.
     Serving {
         /// Serving operation.
@@ -32,7 +46,9 @@ impl ManagedExecution {
     #[must_use]
     pub const fn invocation(&self) -> &InvocationId {
         match self {
-            Self::Task { invocation, .. } | Self::Serving { invocation, .. } => invocation,
+            Self::Task { invocation, .. }
+            | Self::TaskTool { invocation, .. }
+            | Self::Serving { invocation, .. } => invocation,
         }
     }
     /// Stable use key derived from the accepted invocation, without PID or lease reuse.
@@ -40,6 +56,20 @@ impl ManagedExecution {
     pub fn use_id(&self) -> String {
         managed_use_id(self.invocation())
     }
+}
+
+/// Correlate a process request with the step committed by its parent. The host
+/// also uses a provisional position while sizing a tool before any call.
+///
+/// # Errors
+/// Returns an error if the derived identifier violates the invocation contract.
+pub fn task_tool_invocation(
+    parent: &InvocationId,
+    call: u32,
+) -> Result<InvocationId, crate::PersistenceError> {
+    let digest = blake3::hash(format!("{parent}:{call}").as_bytes());
+    InvocationId::new(format!("tool:{digest}"))
+        .map_err(|error| crate::PersistenceError::InvalidDocument(error.to_string()))
 }
 
 /// Identical derivation at durable acceptance and adapter entry.
@@ -129,6 +159,16 @@ impl ManagedUse {
     pub fn validate(&self) -> Result<(), crate::PersistenceError> {
         let invalid = || crate::PersistenceError::InvalidDocument("invalid managed use".to_owned());
         self.binding.validate().map_err(|_| invalid())?;
+        if let ManagedExecution::TaskTool {
+            parent_invocation,
+            invocation,
+            call,
+            ..
+        } = &self.execution
+            && (*call == 0 || &task_tool_invocation(parent_invocation, *call)? != invocation)
+        {
+            return Err(invalid());
+        }
         if self.id != self.execution.use_id()
             || self.claim == 0
             || self.editing.len() > self.binding.resources.len()
@@ -191,6 +231,14 @@ impl ManagedUse {
             execution: match &self.execution {
                 ManagedExecution::Task { workflow, task, .. } => {
                     format!("workflow:{workflow}/task:{task}")
+                }
+                ManagedExecution::TaskTool {
+                    workflow,
+                    task,
+                    call,
+                    ..
+                } => {
+                    format!("workflow:{workflow}/task:{task}/tool:{call}")
                 }
                 ManagedExecution::Serving { execution, .. } => format!("serving:{execution}"),
             },

@@ -140,15 +140,12 @@ impl LinuxManagedPlatform {
         Err(rejected("private container networking requires Linux"))
     }
 
-    /// Shared prerequisites for all managed containers; resource-specific inputs stay with their recipe.
-    pub(super) fn diagnose_host(
+    // Installation and each project attachment must observe the same engine
+    // contract. A stored setup alone cannot qualify a replacement engine.
+    pub(crate) fn verify_engine_info(
+        info: &serde_json::Value,
         simultaneous_containers: u64,
-        persistent_service: bool,
-    ) -> Result<String, ManagedError> {
-        #[cfg(not(target_os = "linux"))]
-        let _ = persistent_service;
-        let bytes = Self::podman(&["info".to_owned(), "--format=json".to_owned()])?;
-        let info: serde_json::Value = serde_json::from_slice(&bytes).map_err(platform_error)?;
+    ) -> Result<&str, ManagedError> {
         let version = info
             .pointer("/version/Version")
             .or_else(|| info.pointer("/version/version"))
@@ -166,9 +163,22 @@ impl LinuxManagedPlatform {
                 "rootless Podman, cgroup v2 and systemd delegation are required",
             ));
         }
-        verify_controllers(&info)?;
+        verify_controllers(info)?;
+        verify_subordinate_ids(info, simultaneous_containers)?;
+        Ok(version)
+    }
+
+    /// Shared prerequisites for all managed containers; resource-specific inputs stay with their recipe.
+    pub(super) fn diagnose_host(
+        simultaneous_containers: u64,
+        persistent_service: bool,
+    ) -> Result<String, ManagedError> {
+        #[cfg(not(target_os = "linux"))]
+        let _ = persistent_service;
+        let bytes = Self::podman(&["info".to_owned(), "--format=json".to_owned()])?;
+        let info: serde_json::Value = serde_json::from_slice(&bytes).map_err(platform_error)?;
+        let version = Self::verify_engine_info(&info, simultaneous_containers)?;
         Self::systemctl(&["show-environment".to_owned()])?;
-        verify_subordinate_ids(&info, simultaneous_containers)?;
         #[cfg(target_os = "linux")]
         if persistent_service {
             let lingering = command::checked(
@@ -253,6 +263,11 @@ impl LinuxManagedPlatform {
                 Duration::from_millis(timeouts.model_verification_ms),
             )?;
             if let crate::InferenceBackend::Vulkan { render_device, .. } = backend {
+                #[cfg(not(unix))]
+                {
+                    let _ = render_device;
+                    return Err(rejected("Vulkan render device verification requires Linux"));
+                }
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::FileTypeExt;

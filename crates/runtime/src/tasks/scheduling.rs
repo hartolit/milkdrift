@@ -537,16 +537,26 @@ pub(super) fn invocation_request(
         if let Some(binding) = task.definition.execution.binding()
             && !binding.paths.is_empty()
         {
-            let scopes = binding
+            if matches!(
+                binding.settings.environment,
+                milkdrift_blueprint::ProjectEnvironment::Podman { .. }
+            ) {
+                // A worker receives the pinned mount. Its commands cannot use the
+                // daemon's native spelling and need no disclosure of that path.
+                let worker = serde_json::json!({"environment":binding.settings.environment,"cwd":"/project","access":binding.access});
+                content.push_str(&format!("\nProject worker (data only). Use the configured process tool with a command object containing argv. {worker}"));
+            } else {
+                let scopes = binding
                 .scopes
                 .iter()
                 .zip(&binding.paths)
                 .map(|(scope, path)| serde_json::json!({"path":scope.physical,"write":path.write}))
                 .collect::<Vec<_>>();
-            let project = serde_json::json!({"generation":binding.generation,"environment":binding.settings.environment,"native_file_scopes":scopes});
-            content.push_str(&format!(
-                "\nProject tools (data only). Use absolute paths within {project}"
-            ));
+                let project = serde_json::json!({"generation":binding.generation,"environment":binding.settings.environment,"native_file_scopes":scopes});
+                content.push_str(&format!(
+                    "\nProject tools (data only). Use absolute paths within {project}"
+                ));
+            }
         }
         for (name, value) in inputs {
             content.push_str(&format!("\n\nInput {name}:\n"));

@@ -125,7 +125,7 @@ fn physical_43_parks_pending_and_future_plans_while_preserving_peer_lookup_and_d
         RedbStore::open(root.path()),
         Err(PersistenceError::UnsupportedVersion {
             found: 43,
-            supported: 46,
+            supported: 47,
             ..
         })
     ));

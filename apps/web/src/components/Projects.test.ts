@@ -1,8 +1,8 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, expect, it, vi } from 'vitest';
 import App from '../App.svelte';
-import { acceptedTask, delayedRead, session, workflow } from '../lib/canvas.test-fixtures';
-import type { CreateWorkflowRequest, ProjectCommandRequest, ProjectDto, ProjectPreviewRequest, TaskDefinitionDto } from '../lib/protocol.generated';
+import { acceptedTask, delayedRead, session, worker, workerEnvironment, workerOffer, workflow } from '../lib/canvas.test-fixtures';
+import type { CreateWorkflowRequest, ProjectCommandRequest, ProjectDto, ProjectPreviewRequest, TaskDefinitionDto, TaskSessionDto } from '../lib/protocol.generated';
 import { DaemonClient, DaemonError } from '../lib/transport';
 
 afterEach(() => {
@@ -17,6 +17,8 @@ const project: ProjectDto = {
   availability: 'available', can_manage: true, settings: { environment: { kind: 'host' }, allow_changes: true },
 };
 const selection = { kind: 'project', expected_generation: 1 };
+const host = { label: 'Host file tools', environment: { kind: 'host' }, available: true, reason: null };
+const selectOption = async (label: string, name: RegExp) => change(label, (await screen.findByRole('option', { name }) as HTMLOptionElement).value);
 
 function resolved(definition: TaskDefinitionDto, generation = 1): TaskDefinitionDto {
   const folder = { requested: project.folder, physical: '/physical/research', identity: 'fixture' };
@@ -29,13 +31,13 @@ function resolved(definition: TaskDefinitionDto, generation = 1): TaskDefinition
   } } };
 }
 
-async function connect(handle: (path: string, body?: unknown) => unknown) {
-  const configured = { ...session(), can_manage_projects: true, can_inspect_projects: true };
+async function connect(handle: (path: string, body?: unknown) => unknown, choices: Partial<TaskSessionDto> = {}) {
+  const configured = { ...session(), can_manage_projects: true, can_inspect_projects: true, ...choices };
   const stream = vi.spyOn(DaemonClient.prototype, 'stream').mockImplementation(async (_path, _event, signal) =>
     new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true })));
   const request = vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string, body?: unknown) => {
     if (path === '/v1/session') return configured as T;
-    if (path === '/v1/project-environments') return { items: [{ label: 'Host file tools', environment: { kind: 'host' }, available: true, reason: null }] } as T;
+    if (path === '/v1/project-environments') return (handle(path) ?? { items: [host] }) as T;
     return (handle(path, body) ?? { items: path.startsWith('/v1/projects?') ? [project] : [], next_cursor: null, truncated: false }) as T;
   });
   render(App);
@@ -55,6 +57,123 @@ async function newProjectTask() {
   await input('What should this task do?', title);
   await change('Workflow project', project.id);
 }
+
+it('distinguishes a read-only Podman attachment from a trusted process and explains unavailable generations', async () => {
+  let offered = true;
+  const { request } = await connect(path => {
+    if (path === '/v1/project-environments') return { items: [host, {
+      label: 'Analysis', available: true, reason: null, environment: { kind: 'process', capability: 'lab', operation: 'process.execute', generation: 3 },
+    }, offered ? workerOffer : { ...workerOffer, available: false, reason: 'The worker is draining.' }] };
+    if (path === '/v1/project-commands') throw new DaemonError('unavailable', 'Check the worker installation.', 409);
+  });
+  await click('Projects');
+  await input('Existing daemon folder', project.folder);
+  await input('Project name', 'Lab');
+  await selectOption('Execution environment', /Trusted host process.*generation 3/);
+  expect(screen.getByRole('button', { name: 'Attach project' })).toHaveProperty('disabled', true);
+  await selectOption('Execution environment', /Podman worker.*generation 7/);
+  expect(screen.getByText(workerOffer.reason)).toBeTruthy();
+  expect(screen.getByText('/project').parentElement?.textContent).toContain('mounted read only');
+  await click('Attach project');
+  await screen.findByText('Check the worker installation.');
+  expect(request.mock.calls.find(([path]) => path === '/v1/project-commands')?.[1]).toMatchObject({
+    command: { kind: 'attach', folder: project.folder, settings: { environment: workerEnvironment, allow_changes: false } },
+  });
+  await fireEvent.click(screen.getByLabelText('Allow project changes'));
+  expect(screen.getByText('/project').parentElement?.textContent).toContain('mounted read and write');
+  expect(screen.getByText(/can change real files on Studio A/)).toBeTruthy();
+  offered = false;
+  await click('Refresh project choices');
+  await screen.findByText(/The worker is draining/);
+  expect(screen.getByRole('option', { name: /Podman worker.*unavailable/ })).toHaveProperty('disabled', true);
+  expect(screen.getByRole('button', { name: 'Attach project' })).toHaveProperty('disabled', true);
+  await selectOption('Execution environment', /Host file tools/);
+  expect(screen.getByRole('button', { name: 'Attach project' })).toHaveProperty('disabled', false);
+});
+
+it('narrows a writable project to the worker alone and rejects a substituted worker generation or lost offer', async () => {
+  let changed = true, available = true;
+  const { request, refresh } = await connect((path, body) => {
+    if (path.startsWith('/v1/projects?')) return { items: [{ ...project, settings: { environment: workerEnvironment, allow_changes: true } }], next_cursor: null };
+    if (path === '/v1/project-environments') return { items: [host, { ...workerOffer, available, reason: available ? null : 'Worker permission removed.' }] };
+    if (path === '/v1/project-preview') {
+      const { definition: draft } = body as ProjectPreviewRequest;
+      const { execution } = resolved(draft);
+      if (execution?.kind !== 'bound') throw new Error('Missing fixture binding');
+      const tools = [{ kind: 'process', capability: worker.capability }];
+      const settings = { environment: { ...workerEnvironment, generation: changed ? 8 : 7 }, allow_changes: false };
+      const paths = [{ path: project.folder, write: false }];
+      return { ...draft, tools, paths, execution: { kind: 'bound', binding: { ...execution.binding, settings, tools, paths, access: 'read' } } };
+    }
+  });
+  await newProjectTask();
+  await selectOption('Task access', /Read only · Podman worker.*generation 7/);
+  expect(screen.queryByLabelText('Project subfolder')).toBeNull();
+  await click('Review project access');
+  await screen.findByText(/did not confirm the requested project/);
+  expect(screen.queryByRole('button', { name: 'Start workflow' })).toBeNull();
+  await click('Back to draft');
+  changed = false;
+  await click('Review project access');
+  await screen.findByText('Effective access · Read only · Podman worker');
+  expect(screen.getByText('Available to the model on request')).toBeTruthy();
+  expect(screen.getByText(/Podman worker · managed.lab.worker · workspace.execute · generation 7 on Studio A/)).toBeTruthy();
+  expect(screen.queryByText(/Write files|Read files/)).toBeNull();
+  expect(request.mock.calls.find(([path]) => path === '/v1/project-preview')?.[1]).toMatchObject({
+    definition: { tools: [], paths: [], execution: { kind: 'explicit', expected_generation: 1, access: 'read',
+      settings: { environment: workerEnvironment, allow_changes: false }, tools: [{ kind: 'process', capability: worker.capability }] } },
+  });
+  available = false;
+  await refresh();
+  await screen.findByText(/Worker permission removed/);
+  expect(screen.queryByRole('button', { name: 'Start workflow' })).toBeNull();
+  await click('Back to draft');
+  expect(screen.getByLabelText('What should this task do?')).toHaveProperty('value', title);
+  expect(screen.getByRole('option', { name: /Project defaults/ })).toHaveProperty('disabled', true);
+  await change('Task access', 'none');
+  expect(screen.queryByText('/project')).toBeNull();
+  expect(request.mock.calls.some(([path]) => path === '/v1/workflows')).toBe(false);
+});
+
+it('sends an explicit worker command as an ordinary task with no model tools and preserves it on a refused preview', async () => {
+  let denied = true;
+  const { request } = await connect((path, body) => {
+    if (path === '/v1/project-environments') return { items: [host, workerOffer] };
+    if (path === '/v1/project-preview') {
+      if (denied) throw new DaemonError('invalid', 'The attached folder was replaced.', 400);
+      const { definition: draft } = body as ProjectPreviewRequest;
+      const { execution } = resolved(draft);
+      if (execution?.kind !== 'bound') throw new Error('Missing fixture binding');
+      const settings = { environment: workerEnvironment, allow_changes: true };
+      return { ...draft, paths: execution.binding.paths, execution: { kind: 'bound', binding: { ...execution.binding, settings, tools: [] } } };
+    }
+    if (path === '/v1/workflows') throw new Error('Lost reply');
+  }, { capabilities: [worker.capability], authoring: [worker] });
+  await click('New workflow');
+  await input('What should this task do?', title);
+  expect(screen.getByText('/workspace')).toBeTruthy();
+  await input('Worker command', '/usr/bin/cat\nbrief with spaces.txt');
+  await change('Workflow project', project.id);
+  await selectOption('Task access', /Read & write · Podman worker/);
+  await click('Review project access');
+  await screen.findByText(/The attached folder was replaced/);
+  await click('Back to draft');
+  expect(screen.getByLabelText('Worker command')).toHaveProperty('value', '/usr/bin/cat\nbrief with spaces.txt');
+  denied = false;
+  await click('Review project access');
+  await screen.findByText('Effective access · Read & write · Podman worker');
+  expect(screen.getByText('Task executor')).toBeTruthy();
+  expect(screen.getByText('{"argv":["/usr/bin/cat","brief with spaces.txt"]}', { selector: 'code' })).toBeTruthy();
+  await click('Start workflow');
+  await screen.findByRole('button', { name: 'Replay exact submission' });
+  const create = request.mock.calls.find(([path]) => path === '/v1/workflows')![1] as CreateWorkflowRequest;
+  expect(create.tasks[0].definition).toMatchObject({
+    capability: worker.capability, authoring_generation: 7, tools: [], paths: [],
+    inputs: { command: { kind: 'inline', value: { kind: 'text', text: '{"argv":["/usr/bin/cat","brief with spaces.txt"]}' } } },
+    execution: { kind: 'explicit', expected_generation: 1, access: 'write', tools: [],
+      settings: { environment: workerEnvironment, allow_changes: true } },
+  });
+});
 
 it('keeps new work optional, checks every project selection with the daemon and submits only the original intent', async () => {
   const { request } = await connect((path, body) => {

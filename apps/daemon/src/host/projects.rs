@@ -338,6 +338,15 @@ pub(in crate::host) fn domain_settings(settings: ProjectSettingsDto) -> ProjectS
         allow_changes: settings.allow_changes,
         environment: match settings.environment {
             ProjectEnvironmentDto::Host => ProjectEnvironment::Host,
+            ProjectEnvironmentDto::Podman {
+                capability,
+                operation,
+                generation,
+            } => ProjectEnvironment::Podman {
+                capability,
+                operation,
+                generation,
+            },
             ProjectEnvironmentDto::Process {
                 capability,
                 operation,
@@ -355,6 +364,15 @@ pub(in crate::host) fn public_settings(settings: ProjectSettings) -> ProjectSett
         allow_changes: settings.allow_changes,
         environment: match settings.environment {
             ProjectEnvironment::Host => ProjectEnvironmentDto::Host,
+            ProjectEnvironment::Podman {
+                capability,
+                operation,
+                generation,
+            } => ProjectEnvironmentDto::Podman {
+                capability,
+                operation,
+                generation,
+            },
             ProjectEnvironment::Process {
                 capability,
                 operation,

@@ -1,8 +1,70 @@
 use crate::{RedbStore, error, json, schema::NATIVE_PATH_CLAIMS};
+use milkdrift_blueprint::{TaskId, WorkflowId};
+use milkdrift_capability::InvocationId;
 use milkdrift_persistence::{NativePathClaim, NativePathClaimStore, PersistenceError};
 use redb::{ReadableTable, ReadableTableMetadata};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 const MAX_CLAIMS: u64 = 4096;
+
+// Before entry a preparation may be dropped and retried. Once the worker
+// can enter, only its own frozen task can prove the native claim releasable.
+#[derive(Serialize, Deserialize)]
+struct StoredClaim {
+    #[serde(flatten)]
+    claim: NativePathClaim,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project_task: Option<ProjectTask>,
+}
+
+#[derive(Serialize, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct ProjectTask {
+    workflow: WorkflowId,
+    task: TaskId,
+    invocation: InvocationId,
+}
+
+fn mismatch() -> PersistenceError {
+    error::corruption("project claim differs from the entered worker task")
+}
+
+impl ProjectTask {
+    fn from_task(owner: &str, document: &Value) -> Result<Option<Self>, PersistenceError> {
+        let dispatch = document.pointer("/frozen/dispatch").ok_or_else(mismatch)?;
+        if dispatch
+            .pointer("/project_binding/settings/environment/kind")
+            .and_then(Value::as_str)
+            != Some("podman")
+        {
+            return Ok(None);
+        }
+        if dispatch.get("attempt").and_then(Value::as_str) != Some(owner)
+            || document.pointer("/frozen/entered").and_then(Value::as_bool) != Some(true)
+        {
+            return Err(mismatch());
+        }
+        require_local_owner(owner)?;
+        Ok(Some(Self {
+            workflow: WorkflowId::deserialize(dispatch.get("run").ok_or_else(mismatch)?)?,
+            task: TaskId::deserialize(dispatch.get("node").ok_or_else(mismatch)?)?,
+            invocation: InvocationId::deserialize(
+                dispatch
+                    .pointer("/request/invocation")
+                    .ok_or_else(mismatch)?,
+            )?,
+        }))
+    }
+
+    fn settled(&self, read: &redb::ReadTransaction, owner: &str) -> Result<bool, PersistenceError> {
+        let document = crate::task::managed_project_task(read, &self.workflow, &self.task)?;
+        if Self::from_task(owner, &document)?.as_ref() != Some(self) {
+            return Err(mismatch());
+        }
+        Ok(document.get("ended_at").is_some_and(Value::is_u64))
+    }
+}
 
 impl NativePathClaimStore for RedbStore {
     fn claim_native_paths(&self, claim: &NativePathClaim) -> Result<(), PersistenceError> {
@@ -36,6 +98,19 @@ impl NativePathClaimStore for RedbStore {
     fn release_native_paths(&self, owner: &str) -> Result<(), PersistenceError> {
         require_local_owner(owner)?;
         let write = self.database().begin_write().map_err(error::redb)?;
+        let read = self.database().begin_read().map_err(error::redb)?;
+        if let Some(bytes) = read
+            .open_table(NATIVE_PATH_CLAIMS)
+            .map_err(error::redb)?
+            .get(owner)
+            .map_err(error::redb)?
+            && let Some(task) = decode(owner, bytes.value())?.project_task
+            && !task.settled(&read, owner)?
+        {
+            return Err(PersistenceError::InvalidDocument(
+                "an entered Podman project claim requires durable parent settlement".into(),
+            ));
+        }
         release_in_transaction(&write, owner)?;
         write.commit().map_err(error::redb)
     }
@@ -108,14 +183,69 @@ pub(crate) fn release_in_transaction(
     Ok(())
 }
 
-pub(crate) fn decode_claim(owner: &str, bytes: &[u8]) -> Result<NativePathClaim, PersistenceError> {
-    let claim = json::decode(bytes, "native path claim")?;
-    validate_claim(owner, &claim)
+fn decode(owner: &str, bytes: &[u8]) -> Result<StoredClaim, PersistenceError> {
+    let stored: StoredClaim = json::decode(bytes, "native path claim")?;
+    validate_claim(owner, &stored.claim)
         .map_err(|_| error::corruption("invalid stored native path claim"))?;
-    Ok(claim)
+    Ok(stored)
 }
 
-pub(crate) fn validate_claim(key: &str, claim: &NativePathClaim) -> Result<(), PersistenceError> {
+fn decode_claim(owner: &str, bytes: &[u8]) -> Result<NativePathClaim, PersistenceError> {
+    Ok(decode(owner, bytes)?.claim)
+}
+
+pub(crate) fn check_integrity(
+    read: &redb::ReadTransaction,
+    owner: &str,
+    bytes: &[u8],
+) -> Result<(), PersistenceError> {
+    if let Some(task) = decode(owner, bytes)?.project_task {
+        task.settled(read, owner)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn bind_project(
+    write: &redb::WriteTransaction,
+    document: &Value,
+) -> Result<(), PersistenceError> {
+    let owner = document
+        .pointer("/frozen/dispatch/attempt")
+        .and_then(Value::as_str)
+        .ok_or_else(mismatch)?;
+    let Some(task) = ProjectTask::from_task(owner, document)? else {
+        return Ok(());
+    };
+    let mut table = write.open_table(NATIVE_PATH_CLAIMS).map_err(error::redb)?;
+    let mut stored = decode(
+        owner,
+        table
+            .get(owner)
+            .map_err(error::redb)?
+            .ok_or_else(mismatch)?
+            .value(),
+    )?;
+    if stored.project_task.replace(task).is_some() {
+        return Err(mismatch());
+    }
+    let bytes = json::encode(&stored, "native path claim")?;
+    table.insert(owner, bytes.as_slice()).map_err(error::redb)?;
+    Ok(())
+}
+
+pub(crate) fn claim_for_task(
+    owner: &str,
+    bytes: &[u8],
+    document: &Value,
+) -> Result<NativePathClaim, PersistenceError> {
+    let stored = decode(owner, bytes)?;
+    if stored.project_task != ProjectTask::from_task(owner, document)? {
+        return Err(mismatch());
+    }
+    Ok(stored.claim)
+}
+
+fn validate_claim(key: &str, claim: &NativePathClaim) -> Result<(), PersistenceError> {
     if key != claim.owner
         || claim.owner.is_empty()
         || claim.owner.len() > 512

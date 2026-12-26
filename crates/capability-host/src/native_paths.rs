@@ -64,25 +64,40 @@ impl NativePathClaims {
         binding: &TaskProjectBinding,
         paths: &[TaskPathAccess],
     ) -> Result<(), ExecutorError> {
-        // A project process must use the exact writer scope already approved by control.
+        // A project process must use the exact scope already approved by control.
         // Taking a second path snapshot here could give the claim a different symlink target.
         if paths != binding.paths || binding.scopes.len() != paths.len() {
             return Err(refused(
                 "configured process exceeds the accepted project scope",
             ));
         }
-        let roots = binding
+        self.claim_attempt(owner, Self::project_roots(binding))
+    }
+
+    fn project_roots(binding: &TaskProjectBinding) -> Vec<NativePathRoot> {
+        binding
             .scopes
             .iter()
-            .zip(paths)
+            .zip(&binding.paths)
             .map(|(scope, path)| NativePathRoot {
                 requested: PathBuf::from(&scope.requested),
                 physical: PathBuf::from(&scope.physical),
                 identity: scope.identity.clone(),
                 write: path.write,
             })
-            .collect();
-        self.claim_attempt(owner, roots)
+            .collect()
+    }
+
+    pub(crate) fn verify_project(
+        &self,
+        owner: &str,
+        binding: &TaskProjectBinding,
+    ) -> Result<(), ExecutorError> {
+        let roots = self.roots(owner)?;
+        if roots != Self::project_roots(binding) {
+            return Err(refused("native claim differs from the accepted project"));
+        }
+        Self::verify_roots(&roots)
     }
 
     fn claim_attempt(&self, owner: &str, roots: Vec<NativePathRoot>) -> Result<(), ExecutorError> {
@@ -329,6 +344,40 @@ pub(crate) fn validate_local_process(
     Ok(())
 }
 
+pub(crate) fn validate_podman_project(
+    binding: &TaskProjectBinding,
+    descriptor: &CapabilityDescriptor,
+    operation: &OperationId,
+) -> Result<NativePathRoot, ExecutorError> {
+    let worker =
+        milkdrift_persistence::managed::podman_worker(descriptor, operation).map_err(storage)?;
+    if !matches!(&binding.settings.environment, ProjectEnvironment::Podman {
+        capability, operation: selected, generation,
+    } if capability == descriptor.identity().as_str()
+        && selected == operation.as_str() && *generation == worker.generation)
+    {
+        return Err(refused(
+            "worker differs from the accepted Podman project environment",
+        ));
+    }
+    let write = binding.access == TaskProjectAccess::Write;
+    if binding.access == TaskProjectAccess::None
+        || write && !binding.settings.allow_changes
+        || !matches!(binding.paths.as_slice(), [path] if path.path == binding.folder.requested && path.write == write)
+        || binding.scopes != std::slice::from_ref(&binding.folder)
+    {
+        return Err(refused(
+            "Podman requires matching read or write access to the whole project",
+        ));
+    }
+    Ok(NativePathRoot {
+        requested: binding.folder.requested.clone().into(),
+        physical: binding.folder.physical.clone().into(),
+        identity: binding.folder.identity.clone(),
+        write,
+    })
+}
+
 pub(crate) fn open_project_directory(
     binding: &TaskProjectBinding,
     descriptor: &CapabilityDescriptor,
@@ -412,6 +461,83 @@ fn storage(error: milkdrift_persistence::PersistenceError) -> ExecutorError {
 mod tests {
     use super::*;
     use milkdrift_redb_store::RedbStore;
+
+    #[cfg(unix)]
+    #[test]
+    fn podman_project_and_host_alias_obey_the_same_claim_after_restart()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let database = tempfile::tempdir()?;
+        let project = tempfile::tempdir()?;
+        let folder = project.path().join("folder");
+        let alias = project.path().join("alias");
+        std::fs::create_dir(&folder)?;
+        std::os::unix::fs::symlink(&folder, &alias)?;
+        let root = capture_native_project_root(&folder, false)?;
+        let mut binding = TaskProjectBinding {
+            project_id: "project:test".into(),
+            generation: 1,
+            folder: TaskProjectFolder {
+                requested: root.requested.to_string_lossy().into_owned(),
+                physical: root.physical.to_string_lossy().into_owned(),
+                identity: root.identity,
+            },
+            settings: milkdrift_blueprint::ProjectSettings {
+                environment: ProjectEnvironment::Podman {
+                    capability: "managed.build.worker".into(),
+                    operation: "workspace.execute".into(),
+                    generation: 1,
+                },
+                allow_changes: true,
+            },
+            access: TaskProjectAccess::Read,
+            tools: Vec::new(),
+            paths: vec![TaskPathAccess {
+                path: folder.to_string_lossy().into_owned(),
+                write: false,
+            }],
+            scopes: Vec::new(),
+        };
+        binding.scopes = pin_project_paths(&binding)?;
+        let host_path = |write| TaskPathAccess {
+            path: alias.to_string_lossy().into_owned(),
+            write,
+        };
+        let claims = NativePathClaims::new(Arc::new(RedbStore::open(database.path())?));
+        claims.acquire("host", &[host_path(true)])?;
+        assert!(matches!(
+            claims.acquire_project("worker", &binding, &binding.paths),
+            Err(ExecutorError::NativePathBusy)
+        ));
+        claims.release("host")?;
+        claims.acquire_project("worker", &binding, &binding.paths)?;
+        claims.acquire("host", &[host_path(false)])?;
+        claims.release("worker")?;
+        binding.access = TaskProjectAccess::Write;
+        binding.paths.first_mut().ok_or("missing scope")?.write = true;
+        assert!(matches!(
+            claims.acquire_project("worker", &binding, &binding.paths),
+            Err(ExecutorError::NativePathBusy)
+        ));
+        claims.release("host")?;
+        claims.acquire_project("worker", &binding, &binding.paths)?;
+        drop(claims);
+        let claims = NativePathClaims::new(Arc::new(RedbStore::open(database.path())?));
+        assert!(matches!(
+            claims.acquire("host", &[host_path(false)]),
+            Err(ExecutorError::NativePathBusy)
+        ));
+        claims.verify_project("worker", &binding)?;
+        std::fs::rename(&folder, project.path().join("old-folder"))?;
+        std::fs::create_dir(&folder)?;
+        assert!(claims.verify_project("worker", &binding).is_err());
+        assert!(matches!(
+            claims.acquire("host", &[host_path(true)]),
+            Err(ExecutorError::NativePathBusy)
+        ));
+        claims.release("worker")?;
+        claims.acquire("host", &[host_path(true)])?;
+        Ok(())
+    }
 
     #[cfg(unix)]
     #[test]

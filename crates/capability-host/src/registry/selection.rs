@@ -522,6 +522,20 @@ impl Generation {
         operation: &milkdrift_capability::OperationId,
     ) -> Result<(), ExecutorError> {
         use milkdrift_blueprint::TaskTool;
+        if let milkdrift_blueprint::ProjectEnvironment::Podman {
+            capability,
+            operation,
+            ..
+        } = &binding.settings.environment
+            && self.descriptor.category() == &milkdrift_capability::CapabilityCategory::Model
+            && !matches!(binding.tools.as_slice(), [TaskTool::Process { capability: requirement }]
+                if requirement.exact_capability().is_some_and(|id| id.as_str() == capability)
+                && requirement.operation().as_str() == operation)
+        {
+            return Err(ExecutorError::BoundaryBeforeEntry(
+                "select the exact managed Podman worker as the only model tool".into(),
+            ));
+        }
         if binding.tools.is_empty()
             || self.descriptor.category() != &milkdrift_capability::CapabilityCategory::Model
         {
@@ -559,7 +573,10 @@ fn validate_project_candidate(
     use milkdrift_capability::{CapabilityCategory, Locality};
     let refused = |message: &str| ExecutorError::BoundaryBeforeEntry(message.to_owned());
     if descriptor.locality() == Locality::Peer {
-        if binding.access != TaskProjectAccess::None
+        if matches!(
+            binding.settings.environment,
+            milkdrift_blueprint::ProjectEnvironment::Podman { .. }
+        ) || binding.access != TaskProjectAccess::None
             || !binding.tools.is_empty()
             || !binding.paths.is_empty()
         {
@@ -585,6 +602,24 @@ fn validate_project_candidate(
     }
     match descriptor.category() {
         CapabilityCategory::Model => Ok(()),
+        CapabilityCategory::Process
+            if matches!(
+                binding.settings.environment,
+                milkdrift_blueprint::ProjectEnvironment::Podman { .. }
+            ) =>
+        {
+            if requirement.exact_capability() != Some(descriptor.identity()) {
+                return Err(refused(
+                    "select the specific Podman worker for this project",
+                ));
+            }
+            crate::native_paths::validate_podman_project(
+                binding,
+                descriptor,
+                requirement.operation(),
+            )
+            .map(drop)
+        }
         CapabilityCategory::Process => crate::native_paths::validate_local_process(
             binding,
             descriptor,

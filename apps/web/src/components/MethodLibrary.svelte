@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import { copy } from '../lib/canvas';
+  import type { ProjectCatalog } from '../lib/projects';
   import { readMethod, readUses, type LibraryState } from '../lib/methods';
   import type { MethodCommandDto, MethodDto, MethodPageDto, MethodQueuedDto, MethodReceiptDto, MethodSummaryDto, ProjectDto, TaskSessionDto } from '../lib/protocol.generated';
   import { DaemonError, type DaemonClient } from '../lib/transport';
@@ -8,7 +9,8 @@
   import MethodEditor from './MethodEditor.svelte';
   import MethodTasks from './MethodTasks.svelte';
 
-  let { client, session, library = $bindable(), project, onerror, onback, onworkflow }: {
+  let { client, session, library = $bindable(), project, projects, onerror, onback, onworkflow }: {
+    projects: ProjectCatalog;
     client: DaemonClient; session: TaskSessionDto; library: LibraryState; project?: ProjectDto;
     onerror: (failure: unknown) => void; onback: () => void; onworkflow: (id: string) => void;
   } = $props();
@@ -157,7 +159,7 @@
   {#if library.draft && editable}
     <p class="notice warning">Saving changes future activations, including queued uses. Existing copies stay as they are.</p>
     <fieldset disabled={locked}>
-      <MethodEditor {client} {session} {catalog} {project} id={library.id} bind:template={library.draft.template} {onerror} />
+      <MethodEditor {client} {session} {catalog} {project} {projects} id={library.id} bind:template={library.draft.template} {onerror} />
     </fieldset>
     <div class="form-actions">
       <button class="primary" disabled={locked || stale || !library.draft.template.name.trim()} onclick={() => command?.submit({

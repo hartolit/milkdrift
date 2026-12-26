@@ -53,6 +53,11 @@ intended daemon directories and authorize the selected capabilities separately.
 Both the requested and resolved paths must be permitted. Grouping existing work
 also requires workflow edit permission.
 
+Selecting a Podman worker requires the whole project directory and the
+specific installed capability. A read grant cannot authorize a writable
+mount. Limit each grant to folders whose entire contents may be read by
+the chosen command or model. Resource administration remains separate.
+
 ## Method access
 
 Use `method_user` to give a project user access to the shared library.

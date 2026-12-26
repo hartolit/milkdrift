@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 
 mod facts;
 mod history;
+pub(super) use history::require_unattached;
 mod peer;
 pub(super) mod reserve;
 
@@ -228,6 +229,21 @@ pub(super) fn get(
     task: &TaskId,
 ) -> Result<Option<serde_json::Value>, PersistenceError> {
     complete(read_one(read, workflow, generation, task, Read::Ordinary)?)
+}
+
+pub(crate) fn managed_project_task(
+    read: &redb::ReadTransaction,
+    workflow: &WorkflowId,
+    task: &TaskId,
+) -> Result<serde_json::Value, PersistenceError> {
+    let missing = || error::corruption("managed project lost its owning task");
+    let headers = read.open_table(TASK_HEADERS).map_err(error::redb)?;
+    let header = headers
+        .get(workflow.as_str())
+        .map_err(error::redb)?
+        .ok_or_else(missing)?;
+    let generation = headers::decode(workflow.as_str(), header.value())?.generation;
+    get(read, workflow, generation, task)?.ok_or_else(missing)
 }
 
 pub(super) fn read_one(
@@ -500,6 +516,13 @@ fn write_rows(
             })
             .transpose()?;
         if let WriteKind::Online(pending) = &mut kind {
+            crate::managed::check_project_entry(
+                write,
+                &next.workflow,
+                &next.task,
+                previous.as_ref().map(|saved| &saved.document),
+                &next.document,
+            )?;
             if let Some(previous) = &previous
                 && (previous.document.get("version") != next.document.get("version")
                     || previous.document.get("removed") != next.document.get("removed"))
@@ -518,7 +541,19 @@ fn write_rows(
                     row.document.pointer("/frozen/entered") == Some(&serde_json::Value::Bool(true))
                 }) {
                     next.configured_claim.clone_from(&entered.configured_claim);
+                    if next
+                        .document
+                        .pointer("/frozen/dispatch/project_binding")
+                        .is_some()
+                        && entered.document.pointer("/frozen/steps")
+                            != next.document.pointer("/frozen/steps")
+                        && super::proofs::configured_claim(write, &next.document)?
+                            != next.configured_claim
+                    {
+                        return Err(error::corruption("project step lost its native claim"));
+                    }
                 } else {
+                    crate::native_paths::bind_project(write, &next.document)?;
                     next.configured_claim = super::proofs::configured_claim(write, &next.document)?;
                 }
             }

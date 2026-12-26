@@ -1,4 +1,9 @@
-import type { TaskUploadRequest } from './protocol.generated';
+import type { TaskCapabilityAuthoringDto, TaskUploadRequest } from './protocol.generated';
+
+export function hasWorkerCommand(choice?: TaskCapabilityAuthoringDto) {
+  return choice?.category === 'process' && choice.capability.operation === 'workspace.execute'
+    && choice.inputs.some(slot => slot.name === 'command');
+}
 
 /** Preserve every valid UTF-8 byte, including an initial BOM, in captured text. */
 export async function captureTextRequest(file: File, limit: number): Promise<TaskUploadRequest> {

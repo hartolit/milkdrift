@@ -3,6 +3,8 @@ pub(crate) mod evaluation;
 mod execution;
 pub(crate) use execution::apply_task_resources;
 pub(crate) mod integrity;
+mod project;
+pub(crate) use project::check_project_entry;
 mod uses;
 pub(crate) use execution::{
     accept_serving_resources, enter_serving_resources, terminal_serving_resources,

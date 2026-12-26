@@ -2,6 +2,7 @@
   import type { MethodTemplateDto, TaskSessionDto } from '../lib/protocol.generated';
   import { authoring } from '../lib/canvas';
   import { methodInputLabel } from '../lib/methods';
+  import { toolLabel } from '../lib/projects';
   import ExecutionDetails from './ExecutionDetails.svelte';
 
   let { tasks, exports: publications, session }: Pick<MethodTemplateDto, 'tasks' | 'exports'> & { session: TaskSessionDto } = $props();
@@ -25,15 +26,14 @@
       <p class="notice warning">Can propose more tasks{definition.actions.automatic_repair ? ' and request automatic repair' : ''}.</p>
     {/if}
     <ExecutionDetails {definition} {session} preview />
-    {#if definition.execution?.kind === 'project' || definition.execution?.kind === 'explicit'}
-      <p class="notice warning">Project generation {definition.execution.expected_generation} · {definition.execution.kind === 'project' ? 'Project defaults' : definition.execution.access}</p>
+    {#if definition.execution?.kind !== 'bound' && definition.execution?.kind !== 'restricted'}
+      {#each definition.tools as tool, i (i)}
+        <p class="notice warning">Tool · {toolLabel(tool)}</p>
+      {/each}
+      {#each definition.paths as path (path.path)}
+        <p class="notice warning">{path.write ? 'Write' : 'Read'} · {path.path}</p>
+      {/each}
     {/if}
-    {#each definition.tools as tool, i (i)}
-      <p class="notice warning">Tool · {tool.kind === 'process' ? tool.capability.id : tool.kind.replaceAll('_', ' ')}</p>
-    {/each}
-    {#each definition.paths as path (path.path)}
-      <p class="notice warning">{path.write ? 'Write' : 'Read'} · {path.path}</p>
-    {/each}
     <dl class="facts">
       {#each Object.entries(definition.inputs) as [name, input] (name)}
         <dt>{name}</dt><dd>

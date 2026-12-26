@@ -13,8 +13,13 @@ use crate::{
     task::{add, checked_receipt, headers, receipt_key, retention, rows},
 };
 use milkdrift_authority::ActorRef;
-use milkdrift_blueprint::{MAX_TASK_BATCH_ACTIONS, TaskId, WorkflowId};
-use milkdrift_persistence::{PersistenceError, method::MethodCatalog};
+use milkdrift_blueprint::{
+    MAX_TASK_BATCH_ACTIONS, ProjectEnvironment, TaskExecution, TaskId, WorkflowId,
+};
+use milkdrift_persistence::{
+    PersistenceError,
+    method::{MethodCatalog, MethodRecord},
+};
 use redb::{ReadTransaction, ReadableTable, ReadableTableMetadata};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -115,6 +120,7 @@ fn check_open(
 
 #[derive(Default)]
 struct Inventory {
+    physical: u64,
     bytes: u64,
     consumed: u64,
     retained: u64,
@@ -191,6 +197,7 @@ impl Inventory {
                 .ok_or_else(invalid)?;
             self.bytes = add(self.bytes, charge(id, row.value())?)?;
             let saved = activation::lookup(read, id)?.ok_or_else(invalid)?;
+            check_environments(self.physical, &saved.sources)?;
             if saved.selection.actor != proof.actor || &saved.selection.workflow != workflow {
                 return Err(invalid());
             }
@@ -200,10 +207,38 @@ impl Inventory {
     }
 }
 
-pub(crate) fn validate(read: &ReadTransaction) -> Result<(), PersistenceError> {
+fn check_environments(
+    physical: u64,
+    records: &BTreeMap<String, MethodRecord>,
+) -> Result<(), PersistenceError> {
+    if physical < 47
+        && records
+            .values()
+            .flat_map(|record| &record.template.tasks)
+            .any(|task| {
+                let settings = match &task.definition.execution {
+                    TaskExecution::Explicit { settings, .. } => settings,
+                    TaskExecution::Bound { binding } => &binding.settings,
+                    TaskExecution::Standalone | TaskExecution::Project { .. } => return false,
+                };
+                matches!(settings.environment, ProjectEnvironment::Podman { .. })
+            })
+    {
+        return Err(error::corruption(
+            "unexpected historical Podman method selection",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate(read: &ReadTransaction, physical: u64) -> Result<(), PersistenceError> {
     let table = read.open_table(METHOD_CATALOG).map_err(error::redb)?;
     let (current, history) = catalog(&table)?;
-    let mut inventory = Inventory::default();
+    check_environments(physical, &current.templates)?;
+    let mut inventory = Inventory {
+        physical,
+        ..Inventory::default()
+    };
     let proofs = receipts(read, &history, &mut inventory.bytes)?;
     let expected = add(
         add(current.templates.len() as u64, current.queued.len() as u64)?,

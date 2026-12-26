@@ -66,8 +66,9 @@ process needs that permission and a compatible configured working directory. Cla
 Milkdrift access. Your editor and Git can still change files independently.
 
 On a new drawing, choose **Workflow project** to group the work and **Task access** to
-review how each task will use it. Project defaults can include a configured process.
-Choose file tools alone to narrow their scope to a subfolder, or **No project tools or files**
+review how each task will use it. Project defaults can include a configured host process
+or a Podman worker. Choose host file tools alone to narrow their scope to a subfolder,
+or **No project tools or files**
 to send only the task and its inputs. **Follow up** starts with this empty selection even in a
 writable project. **Review project access** asks the daemon to show each new selection,
 including the project generation, executor, environment, tools and claimed folders.
@@ -85,6 +86,28 @@ selections. **Unregister unused project** leaves the folder and files in place.
 Each connection retains one unfinished project edit in memory. If a reply goes missing,
 **Find project receipt** checks the original request. **Replay exact project request** can
 submit it if the daemon did not receive it. Keep the request ID before disconnecting.
+
+### Use a Podman worker
+
+In **Projects**, choose a Podman worker under **Execution environment** to set a default.
+Check the worker generation and leave **Allow project changes** off for read-only access.
+A worker sees the whole selected folder at `/project` and starts there. A writable mount
+allows real changes on the daemon. To use a worker for just one task, choose its read-only
+or writable entry under **Task access**. A read-only project offers only the read-only entry.
+The [managed installation guide](../../docs/operations/managed-linux.md) explains operator setup.
+
+For a direct command, select that worker under **Model or agent**. In **Worker command**,
+enter an absolute path available in its image, such as `/usr/bin/pwd`, followed by each
+argument on its own line. The worker runs the program directly. Standalone commands use
+the installation’s own volume at `/workspace`. To let a model decide when to call the
+worker, select a model that supports tools and choose worker access. Review the tool,
+folder, mode and generation before submitting. A result records the selected worker
+even if the model never called it.
+
+The daemon offers configured workers and checks the actual attachment before a command runs.
+If the worker is unavailable, check the reported reason and choose **Refresh project choices**
+in **Projects** after the operator restores it. A changed worker generation requires a new
+selection. A refused preview keeps your draft. Return to it and review the current choices.
 
 ## Reuse a method
 
@@ -104,7 +127,9 @@ Connect its exported result and the report to two measurement tasks. Connect
 both named measurements to a review task and export its result. For tasks
 that need project settings, open the editor from a workflow with a project
 and choose **Task access**. The daemon checks the actual project and
-permissions of each destination workflow.
+permissions of each destination workflow. For worker tasks, check the selected
+generation and mount permissions in the expansion preview. The accepted project
+access stays with each local task beside its method origin.
 
 Open the destination workflow and choose **Use method**. Give a purpose,
 choose how to supply each parameter, and select any tasks that must succeed
@@ -423,7 +448,10 @@ new browser context and uses an exported publication downstream.
 On Linux the fixture supplies a separate project owner and disposable folders.
 The project case recovers a lost registration reply, unregisters an unused folder,
 checks a changed default from a second browser and reads a brief through a real file tool.
-Its follow-up uses an explicitly empty tool selection.
+Its follow-up uses an explicitly empty tool selection. This fixture has no Podman worker.
+Component tests exercise offered workers, changed generations and access refusals using
+controlled daemon responses. Physical attachment checks belong to the separate
+[managed Linux lane](../../docs/development/verification-evidence.md#managed-linux-installations).
 The additional executors are isolated
 test cases; ordinary user-review fixtures omit them. The suite fails setup if those required cases
 are absent. Use a fresh root for a complete run: the controlled endpoint has a finite call allowance,

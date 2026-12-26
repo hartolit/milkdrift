@@ -120,6 +120,10 @@ pub(crate) fn record(
                     return Err(invalid("managed task binding differs from its use"));
                 }
             }
+            ManagedExecution::TaskTool { workflow, task, .. } => {
+                let document = crate::task::managed_project_task(read, workflow, task)?;
+                super::project::verify_tool(&record, u, &document)?;
+            }
             ManagedExecution::Serving {
                 execution,
                 invocation,

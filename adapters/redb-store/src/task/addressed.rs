@@ -290,6 +290,7 @@ pub(crate) fn check_current(
         }
     }
     let totals = check_accounts(&read, format, true)?;
+    rows::require_unattached(&read)?;
     totals
         .verified_load(
             &read

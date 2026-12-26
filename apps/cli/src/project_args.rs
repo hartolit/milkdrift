@@ -69,6 +69,8 @@ pub(crate) enum ProjectCommand {
 pub(crate) enum EnvironmentKind {
     Host,
     Process,
+    /// An installed worker with an explicit project mount at /project.
+    Podman,
 }
 
 #[derive(Args)]

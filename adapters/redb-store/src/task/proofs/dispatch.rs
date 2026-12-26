@@ -262,7 +262,7 @@ fn verify_claim(
     paths: &[Value],
     bytes: &[u8],
 ) -> Result<Option<String>, PersistenceError> {
-    let claim = native_paths::decode_claim(owner, bytes)?;
+    let claim = native_paths::claim_for_task(owner, bytes, document)?;
     let (declared, configured) = claim
         .roots
         .split_at_checked(paths.len())

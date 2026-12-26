@@ -79,7 +79,7 @@ Admission and publication check both the logical bytes and the number
 of output records still promised, including a pending upload. A partial
 upload uses one slot and reserves its entire declared size.
 
-Physical 32 through 45 already have the compact proof list. For historical work
+Physical 32 through 46 already have the compact proof list. For historical work
 indexes, the converter compares the earlier projection with the saved
 one before asking runtime to derive current failure and obligation counts.
 An interruption after this step must preserve the new index byte for byte.
@@ -156,7 +156,7 @@ reader check each new entry against the preceding list and the actor, key
 and generation of its receipt. Older entries leave the list but retain
 their decisions and exact receipts for replay and conflict detection.
 
-Conversion from physical 41 through 45 preserves any pause, the collection
+Conversion from physical 41 through 46 preserves any pause, the collection
 period, approvals, parked tasks and queue position. Earlier formats
 require approval before collection starts.
 Through physical 41 the writer refuses steering and recent acceptance
@@ -198,12 +198,17 @@ tasks and outstanding reviews keep their detail until the last reference
 is released. The same transaction schedules released tasks for expiry review.
 
 Physical 45 added project registrations, command receipts and workflow associations.
-Physical 46 adds the method catalog, operation receipts, activation snapshots
+Physical 46 added the method catalog, operation receipts, activation snapshots
 and task origins. For a stopped physical 44 or 45 source the
 [copy procedure](src/offline/conversion.rs) adds only the missing tables,
 leaves them empty and changes both format markers in one transaction. It skips
 task reconstruction and compares all retained records with the source. Existing
 project associations stay intact. Earlier tasks acquire no method origin.
+
+Physical 47 checks an attached managed use against the frozen task or
+model step and the installed generation. The offline check of physical 46
+preserves each row. No existing managed use gains access to a project.
+The converter refuses earlier projects, methods or tasks that claim a Podman selection.
 
 During [scheduling](src/task/scheduling.rs) the adapter charges encoded
 values before decoding them, including the header used to guard a task
@@ -378,6 +383,13 @@ changes, physical fences, conflicting editors and removal guards remain enforced
 task state. Entered uses need physical stop evidence before release; an unentered accepted task can
 release its hold on settlement. Task workflows do not support legacy parent/child editing transfers.
 Independent candidate evaluation and protected deployment evidence remain owned by managed resources.
+
+For a Podman project, each [worker tool call](src/managed/project.rs) acquires the installation
+hold in the transaction that appends its step. Without proof of physical stop, neither another
+step nor parent settlement can pass that call. Verified cleanup lets a later tool call acquire
+the working volume. Final task entry links the native claim to the exact workflow, task and
+invocation. A release checks the frozen task for settlement before removing that claim.
+If the parent result remains uncertain, the project still blocks conflicting work after restart.
 
 Peer records retain their own durable admission and external-entry boundary. Eligible records become
 compact tombstones preserving acceptance and terminal disposition while detailed observations retire.

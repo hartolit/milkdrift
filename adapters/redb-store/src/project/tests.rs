@@ -32,6 +32,45 @@ fn request(root: &Path, id: u64, generation: u64) -> TestResult<ProjectOperation
     })
 }
 
+#[test]
+fn podman_project_requires_a_specific_workspace_worker_and_generation() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = RedbStore::open(dir.path())?;
+    let mut op = request(dir.path(), 1, 1)?;
+    for (capability, operation, generation) in [
+        ("managed.build.worker", "workspace.execute", 0),
+        ("managed.build.worker", "managed.remove", 1),
+        ("managed.build", "workspace.execute", 1),
+        ("process.build", "workspace.execute", 1),
+    ] {
+        op.project.settings.environment = ProjectEnvironment::Podman {
+            capability: capability.into(),
+            operation: operation.into(),
+            generation,
+        };
+        assert!(
+            store
+                .mutate_project(op.clone(), ProjectMutation::Attach(op.project.clone()))
+                .is_err()
+        );
+        assert!(store.project_operation(&op.actor, &op.key)?.is_none());
+    }
+    op.project.settings.environment = ProjectEnvironment::Podman {
+        capability: "managed.build.worker".into(),
+        operation: "workspace.execute".into(),
+        generation: 1,
+    };
+    store.mutate_project(op.clone(), ProjectMutation::Attach(op.project.clone()))?;
+    drop(store);
+    let store = RedbStore::open(dir.path())?;
+    assert_eq!(
+        store.project_operation(&op.actor, &op.key)?,
+        Some(op.clone())
+    );
+    assert_eq!(store.project(&op.project.id)?, Some(op.project));
+    Ok(())
+}
+
 fn seed(root: &Path, entries: impl Iterator<Item = (u64, u64)>) -> TestResult {
     let store = RedbStore::open(root)?;
     let write = store.database().begin_write()?;

@@ -280,6 +280,20 @@ pub(super) fn result(session: &CliSession, value: &TaskResultDto) -> Result<(), 
     if session.cli().json {
         return session.output("workflow.result", value);
     }
+    if let Some(worker) = &value.project_worker {
+        use milkdrift_control_protocol::task_execution::TaskProjectAccessDto;
+        let access = match worker.access {
+            TaskProjectAccessDto::Read => "read only",
+            TaskProjectAccessDto::Write => "read and write",
+            TaskProjectAccessDto::None => "no access",
+        };
+        line(format_args!(
+            "Selected Podman worker  {} · generation {} · {} · {access}",
+            worker.capability.escape_debug(),
+            worker.generation,
+            worker.directory.escape_debug()
+        ))?;
+    }
     if value.text_unavailable {
         line(format_args!(
             "Some output is unavailable as text. Inspect the retained artifacts."
@@ -316,8 +330,24 @@ pub(super) fn result(session: &CliSession, value: &TaskResultDto) -> Result<(), 
                 .collect::<String>()
         ))?;
     }
-    if value.text.is_empty() && !value.text_unavailable {
+    if value.text.is_empty() && value.outputs.is_empty() && !value.text_unavailable {
         line(format_args!("No text in this result."))?;
+    }
+    if value.text.is_empty() || value.text_unavailable {
+        for (name, output) in &value.outputs {
+            let name = name.escape_debug();
+            if output.available
+                && let Some(id) = &output.artifact_id
+            {
+                line(format_args!(
+                    "Output {name} ({} bytes)  milkdrift artifact get {} --output NEW_FILE",
+                    output.bytes,
+                    id.escape_debug()
+                ))?;
+            } else {
+                line(format_args!("Output {name} is unavailable."))?;
+            }
+        }
     }
     if answer.is_some_and(|text| text.len() < value.text.len() || value.text_truncated) {
         return line(format_args!(

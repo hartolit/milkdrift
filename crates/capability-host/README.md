@@ -41,8 +41,14 @@ An adapter that can modify a configured working directory declares it through
 `CapabilityAdapter::native_write_directories`. This includes process tools a model could choose
 later. For work without a project, the host claims those directories alongside the task's file
 permissions. Only the original task permissions reach file tools, even if a configured process
-can write to a directory the task can only read. Project processes require the selected project's
-whole writable scope and may not add another directory.
+can write to a directory the task can only read. A configured host process needs the selected
+project's whole writable scope and may not add another directory.
+
+A Podman project selects one local managed worker generation for `workspace.execute`.
+The worker receives the whole project as read-only or writable at `/project`. A model can
+call that same worker through its admitted process tool. Each call checks the parent task's
+native claim and the selected generation again before entry. The managed installation also
+protects the worker's own working volume, even for read-only project access.
 
 An overlapping writer blocks readers and writers, including callers using symlink aliases.
 Workflow tasks wait and retry the frozen start through bounded scheduling. Direct and peer

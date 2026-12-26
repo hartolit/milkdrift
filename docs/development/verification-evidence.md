@@ -11,6 +11,77 @@ physical-host containment.
 Raw logs, API inventories, timings and private fixture state belong under ignored `target/` or in
 CI artifacts. Preserve source identity, commands, environment, executed cases, failures and limits.
 
+## Podman project attachment
+
+The focused all-feature run on Rust 1.95 passed 1,285 tests including
+the [native project suites](#native-project-selection), managed Linux
+and 30 repository checks. Six physical cases ran separately. The two
+manual peer exercises remain outside that count. Both Slotbook initializer
+tests passed. The formatting, all-target workspace, Clippy, production
+dependency and warning-denying rustdoc checks passed. The 30 default and
+all-feature public API inventories cover the [method
+packages](#shared-method-activation) plus managed Linux. The new surfaces
+carry the environment, selected result, managed tool invocation and
+project pin across their owning crate boundaries.
+
+Windows GNU cross-target Clippy checked the daemon, CLI, capability host,
+redb and managed Linux with all targets and features. This checks compilation
+only. Managed Linux still refuses execution there.
+
+The [physical cases](../operations/managed-linux.md#platform-qualification)
+used an x86-64 Arch Linux user session on kernel 7.3.11-arch1-2, Podman
+6.2.1, runc 1.6.1 and systemd 263. The account had two disjoint ranges
+of 65,536 subordinate UIDs and GIDs and user lingering. The [Slotbook
+build](../../examples/managed-linux/Containerfile) used the official Rust
+1.95.0 Bookworm base at
+`sha256:4c2fd73ef19c5ef9d54bee03b06b2839a392604fbfcd578ed948b71b37c1d7fb`.
+The local image was
+`sha256:a94326942a13dd7f081188c9eb4fc42d8683801ea92b65e0aa0ca421c105483f`.
+No model service ran in that image.
+
+The owned-volume exercise reapplied and reopened the same installation,
+then verified the preserved volumes. A colliding container survived the
+failed unit start. The protected verifier exercised renewal, timeout,
+recovery and refusal before entry. Its first preparation refused a host
+with only one subordinate range. The successful run used the second
+range and lingering described above.
+
+The [mount checks](../../adapters/managed-linux/src/worker/project/tests.rs)
+observed `/project` as the working directory. Copying to an existing file
+returned a read-only filesystem error. The writable copy changed its bytes
+and preserved the UID, GID and mode. Real containers with a different
+source or user mapping and a replaced project root failed before the
+requested program could run.
+
+The [runtime exercise](../../adapters/managed-linux/tests/support/project.rs)
+observed a host writer wait for the worker and then write. A controlled
+model made one worker call in two rounds. Terminating a separate owner
+left an uncertain result and a blocked writer after reopen. Physical
+fencing closed the installation use. The task remained uncertain and
+the native directory stayed protected.
+Generation replacement, removal and collection of an eligible withdrawn
+task preserved the original and edited files. The managed start remained
+protected. Raw inspection, execution and recovery records are under the
+ignored `target/sprint09/physical` on the test machine.
+
+The [public daemon case](../../apps/daemon/tests/control_plane/binary/project_worker.rs)
+used separate installation and project actors. It checked the direct
+result, activated a saved method, replayed the activation, read the
+named output and removed the installation. In a separate CLI visit a
+read grant refused a writable selection. Correcting the mode accepted
+the worker at generation 1. The first result display hid the download
+behind an empty text message. The revised display gave the artifact
+command directly. The 147-byte result contained `paired measurement`.
+After removal and restart the original receipt and result remained
+readable. A new request for the removed worker failed.
+
+Web checking, lint, 218 unit tests and the production build passed.
+Two connected Chromium cases covered project and method return on
+a daemon without an offered worker. The worker controls used component
+fixtures. Physical execution was checked through the daemon and CLI.
+These observations establish neither physical-device usability nor
+compatibility with other OCI runtimes.
+
 ## Shared method activation
 
 The focused all-feature run passed 1,190 tests across the same packages as

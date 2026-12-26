@@ -8,6 +8,16 @@ use serde::{Deserialize, Serialize};
 pub enum ProjectEnvironmentDto {
     /// Bounded native file tools only.
     Host,
+    /// An installed, rootless worker using the selected directory at `/project`.
+    Podman {
+        /// Local worker capability.
+        capability: String,
+        /// Bounded worker operation.
+        operation: String,
+        /// Exact approved installation generation.
+        #[cfg_attr(feature = "web-codegen", ts(type = "number"))]
+        generation: u64,
+    },
     /// Configured project-aware trusted host process.
     Process {
         /// Capability identity.

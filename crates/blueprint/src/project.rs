@@ -7,6 +7,15 @@ use serde::{Deserialize, Serialize};
 pub enum ProjectEnvironment {
     /// Native bounded file tools without an additional process tool.
     Host,
+    /// An installed, bounded worker with the selected directory mounted at `/project`.
+    Podman {
+        /// Local generation-bound worker capability.
+        capability: String,
+        /// Worker operation, independent of lifecycle administration.
+        operation: String,
+        /// Exact approved installation generation.
+        generation: u64,
+    },
     /// A registered project-aware host process; this is trusted host execution.
     Process {
         /// Registered capability identity.

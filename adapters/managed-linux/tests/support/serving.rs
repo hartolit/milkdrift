@@ -107,6 +107,13 @@ pub(crate) fn entered_reference(
         revocation_generation: 0,
     };
     let catalog = CatalogSnapshot::new(1, 1, 1_000_000, Vec::new())?;
+    // The slotbook worker can spend five minutes in the command, plus
+    // fifteen bounded engine calls and their termination/reap allowances.
+    let duration_ms = if operation.as_str() == "workspace.execute" {
+        991_240
+    } else {
+        300_000
+    };
     let serving = ServingInvocationRequest::new(
         PeerRequestId::new(key)?,
         1,
@@ -116,7 +123,7 @@ pub(crate) fn entered_reference(
         ExecutionLimits {
             nested_invocations: None,
             artifact_bytes: 16_777_216,
-            duration_ms: 300_000,
+            duration_ms,
             cost_micros: 0,
             cost_currency: None,
             input_units: (*descriptor.category()
@@ -169,7 +176,7 @@ pub(crate) fn entered_reference(
         store.claim_peer_dispatch(&PeerDispatchClaimRequest {
             worker: &worker,
             claimed_at_unix_ms: 101,
-            lease_expires_at_unix_ms: 900_000,
+            lease_expires_at_unix_ms: 999_000,
         })?
     else {
         return Err("claim missing".into());

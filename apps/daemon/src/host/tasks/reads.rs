@@ -545,6 +545,7 @@ impl Owner {
                     .transpose()?
                     .unwrap_or_default();
                 Ok::<_, PublicFailure>(TaskResultDto {
+                    project_worker: None,
                     follow_up_output: content.follow_up_output(
                         task.state,
                         session
@@ -569,7 +570,7 @@ impl Owner {
                 })
             })
             .transpose();
-        let (result, result_restricted) = match result {
+        let (mut result, result_restricted) = match result {
             Ok(result) => (result, false),
             Err(error)
                 if matches!(
@@ -598,6 +599,22 @@ impl Owner {
                 milkdrift_control_protocol::task_execution::TaskExecutionDto::Restricted;
             definition.paths.clear();
             definition.tools.clear();
+        }
+        if let Some(result) = &mut result
+            && let milkdrift_control_protocol::task_execution::TaskExecutionDto::Bound { binding } =
+                &definition.execution
+            && let milkdrift_control_protocol::projects::ProjectEnvironmentDto::Podman {
+                capability,
+                generation,
+                ..
+            } = &binding.settings.environment
+        {
+            result.project_worker = Some(milkdrift_control_protocol::tasks::ProjectWorkerDto {
+                capability: capability.clone(),
+                generation: *generation,
+                access: binding.access,
+                directory: "/project".into(),
+            });
         }
         Ok(TaskReadDto {
             method_origin: self.method_origin(session, workflow, task)?,

@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { TaskDefinitionDto, TaskSessionDto } from '../lib/protocol.generated';
   import { authoring, capabilityKey, copy } from '../lib/canvas';
+  import { hasWorkerCommand } from '../lib/task-input';
   let { definition, session, onchange, onerror, native = true }: { definition: TaskDefinitionDto; session: TaskSessionDto; native?: boolean; onchange: (definition: TaskDefinitionDto) => void; onerror: (message: string) => void } = $props();
   const contract = $derived(authoring(session, definition.capability));
   let root = $state('');
@@ -53,6 +54,10 @@
   </details>
   {#if contract?.supports_tools || definition.tools.some((tool) => tool.kind === 'process')}
   <details><summary>Other tools</summary>
+    {#if session.authoring.some(item => hasWorkerCommand(item) && (process === capabilityKey(item.capability)
+      || definition.tools.some(tool => tool.kind === 'process' && capabilityKey(tool.capability) === capabilityKey(item.capability))))}
+      <p class="field-hint">A standalone Podman worker can change its installation’s volume at <code>/workspace</code>. Choose a project and use Task access to attach a project folder.</p>
+    {/if}
     {#each definition.tools.filter((tool) => tool.kind === 'process') as tool (capabilityKey(tool.capability))}<div class="permission-row"><span>{session.authoring?.find((item) => capabilityKey(item.capability) === capabilityKey(tool.capability))?.label ?? tool.capability.id}</span><button class="quiet" type="button" onclick={() => change((next) => { next.tools = next.tools.filter((entry) => entry.kind !== 'process' || capabilityKey(entry.capability) !== capabilityKey(tool.capability)); })}>Remove</button></div>{/each}
     {#if contract?.supports_tools}<label>Available tool<select bind:value={process}><option value="">Choose a tool</option>{#each session.authoring?.filter((item) => item.category === 'process') ?? [] as tool (capabilityKey(tool.capability))}<option value={capabilityKey(tool.capability)}>{tool.label}</option>{/each}</select></label><button type="button" disabled={!process || definition.tools.length >= 32} onclick={() => { const tool = session.authoring.find((item) => capabilityKey(item.capability) === process); if (tool && !definition.tools.some((entry) => entry.kind === 'process' && capabilityKey(entry.capability) === process)) change((next) => { next.tools = [...next.tools, { kind: 'process', capability: { ...tool.capability } }]; }); process = ''; }}>Allow tool</button>{/if}
   </details>

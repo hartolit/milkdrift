@@ -154,7 +154,9 @@ can attach existing daemon folders, group workflows, review effective access and
 defaults for future tasks. The CLI and browser also support standalone tasks. A project-aware
 host process needs explicit write permission and a pinned working directory. File-only tasks
 can use read-only scopes. Registration leaves files in place, including edits made outside
-Milkdrift. Podman workers still use installation-owned volumes.
+Milkdrift. Selecting an [installed Podman worker](../operations/managed-linux.md#use-a-project-folder)
+gives a bounded command read-only or writable access to the whole folder at
+`/project`. Ordinary worker invocations still use installation-owned volumes.
 
 The stopped-copy step from physical 44 preserves earlier work without associating it
 with a project. No earlier daemon or client runs against the new format.
@@ -194,7 +196,7 @@ The store is a development cutover. Earlier graph, revision, proposal, controlle
 prompt-sequence, workflow-publication and evaluated-learning product paths are retired, with no
 migration or compatibility reader in the current executable. Only offline inspection reads task documents 3–6.
 A version 3 question without an identified owner becomes an explicit pause. The current daemon opens
-physical 46 stores created fresh or activated after offline checks. Offline staging preserves the source and guards its copy.
+physical 47 stores created fresh or activated after offline checks. Offline staging preserves the source and guards its copy.
 For sources through physical 43, inline and addressed offline projections hold existing and late proposals from
 legacy planners for individual review. Newly created planners still use the checked proposal path.
 The offline check keeps the input values visible in physical 19, 20 and 25. Older

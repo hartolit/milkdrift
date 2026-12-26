@@ -22,6 +22,46 @@ fn address(workflow: &WorkflowId, task: &TaskId) -> String {
     format!("{}{}:{task}", prefix(workflow), task.as_str().len())
 }
 
+// Inspect the reopened copy before activation. Each version of the definition
+// and the accepted dispatch can select a project. Opaque inputs never do.
+pub(in crate::task) fn require_unattached(
+    read: &redb::ReadTransaction,
+) -> Result<(), PersistenceError> {
+    let table = read
+        .open_table(crate::schema::TASK_FACTS)
+        .map_err(error::redb)?;
+    for row in table.iter().map_err(error::redb)? {
+        let (key, bytes) = row.map_err(error::redb)?;
+        let pointers: &[&str] = if key.value().ends_with('s') {
+            &["/dispatch/project_binding/settings/environment/kind"]
+        } else if matches!(
+            key.value().as_bytes(),
+            [.., b'd', b'0'..=b'9', b'0'..=b'9', b'0'..=b'9']
+        ) {
+            &[
+                "/execution/settings/environment/kind",
+                "/execution/binding/settings/environment/kind",
+            ]
+        } else {
+            continue;
+        };
+        if bytes.value().len() > MAX_WORKFLOW_DOCUMENT_BYTES {
+            return Err(error::corruption("oversized retained task fact"));
+        }
+        let fact: Value = serde_json::from_slice(bytes.value())
+            .map_err(|_| error::corruption("invalid retained task fact"))?;
+        if pointers
+            .iter()
+            .any(|path| fact.pointer(path).and_then(Value::as_str) == Some("podman"))
+        {
+            return Err(error::corruption(
+                "unexpected historical Podman task selection",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn inventory(base: &str, records: &Records) -> Result<Option<Inventory>, PersistenceError> {
     if records.is_empty() {
         return Ok(None);

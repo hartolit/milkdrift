@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[cfg(test)]
 mod tests;
 
-fn acquire(
+pub(super) fn acquire(
     write: &redb::WriteTransaction,
     snapshot: &ResolvedCapabilitySnapshot,
     execution: ManagedExecution,
@@ -137,7 +137,7 @@ fn acquire(
     put_record(write, &record)
 }
 
-fn entry(write: &redb::WriteTransaction, id: &str) -> Result<(), PersistenceError> {
+pub(super) fn entry(write: &redb::WriteTransaction, id: &str) -> Result<(), PersistenceError> {
     let Some((mut record, i)) = locate(write, id)? else {
         return Ok(());
     };
@@ -162,7 +162,7 @@ fn entry(write: &redb::WriteTransaction, id: &str) -> Result<(), PersistenceErro
     bump(&mut record)?;
     put_record(write, &record)
 }
-fn terminal(write: &redb::WriteTransaction, id: &str) -> Result<(), PersistenceError> {
+pub(super) fn terminal(write: &redb::WriteTransaction, id: &str) -> Result<(), PersistenceError> {
     let Some((mut record, i)) = locate(write, id)? else {
         return Ok(());
     };

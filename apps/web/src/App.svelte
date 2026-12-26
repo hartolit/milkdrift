@@ -14,7 +14,7 @@
   import { emptyCatalog, projectDraft, type ProjectCatalog, type ProjectDraft } from './lib/projects';
   import { endpointUrl, loadProfiles, maxConnections, saveProfiles } from './lib/connections';
   import type { ConnectionProfile } from './lib/connections';
-  import type { ProjectDto, ProjectPageDto, RenameDaemonReceipt, TaskCapability, TaskSessionDto, WorkflowPageDto, WorkflowReadDto, WorkflowReceipt, WorkflowSummaryDto } from './lib/protocol.generated';
+  import type { ProjectDto, ProjectEnvironmentPageDto, ProjectPageDto, RenameDaemonReceipt, TaskCapability, TaskSessionDto, WorkflowPageDto, WorkflowReadDto, WorkflowReceipt, WorkflowSummaryDto } from './lib/protocol.generated';
   import { createCanvas, hasDraft, type CanvasState as TaskDraft, type CanvasTarget as TaskDraftTarget } from './lib/canvas';
   import { DaemonClient, DaemonError } from './lib/transport';
   import { taskCountLabel, timeLabel } from './lib/presentation';
@@ -394,7 +394,20 @@
         }
       }
       if (signal.aborted) return;
-      connection.projects = { ...page, items, cursor, loading: false, error: '' };
+      // Share one scoped offer list across the project editor, task drafts and method tasks.
+      // Revoking these choices must leave the visible project registrations readable.
+      const catalog = { ...emptyCatalog(), ...page, items, cursor };
+      if (items.length || connection.view === 'projects' && connection.session.can_manage_projects) {
+        try {
+          const choices = await connection.client.request<ProjectEnvironmentPageDto>('/v1/project-environments', undefined, signal);
+          catalog.environments = choices.items;
+        } catch (failure) {
+          if (failure instanceof DaemonError && (failure.status === 401 || failure.code === 'daemon_identity_mismatch')) throw failure;
+          catalog.environmentError = failure instanceof Error ? failure.message : 'Project environments are unavailable.';
+        }
+        if (signal.aborted) return;
+      }
+      connection.projects = catalog;
       if (connection.projectEdit.id && !items.some(item => item.id === connection.projectEdit.id) && !connection.projectEdit.pending) {
         connection.projectEdit = projectDraft();
       }
@@ -823,6 +836,7 @@
         {:else if active.view === 'methods' && (active.session.can_use_methods || active.session.can_edit_methods)}
           {@const connection = active}
           <MethodLibrary client={connection.client} session={connection.session} bind:library={connection.library}
+            projects={connection.projects}
             project={connection.projects.items.find(item => item.id === connection.selected?.project_id)}
             onerror={fail.bind(null, connection)} onworkflow={selectWorkflow.bind(null, connection)}
             onback={() => { connection.view = 'work'; rememberLocation(); }} />

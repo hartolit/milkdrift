@@ -2,7 +2,7 @@ use super::{bump, busy, conflict, invalid, put_record, read_record};
 use crate::{RedbStore, error, schema::MANAGED_USES};
 use milkdrift_persistence::{
     PersistenceError,
-    managed::{ManagedUse, ManagedUsePhase, QuiescenceEvidence},
+    managed::{ManagedExecution, ManagedUse, ManagedUsePhase, QuiescenceEvidence},
 };
 use redb::ReadableTable;
 
@@ -267,6 +267,7 @@ pub(super) fn quiesce(
         }
     }
     let fenced = matches!(u.phase, ManagedUsePhase::Fencing { .. });
+    let task_tool = matches!(u.execution, ManagedExecution::TaskTool { .. });
     u.phase = ManagedUsePhase::Quiescent {
         evidence: evidence.clone(),
     };
@@ -289,6 +290,11 @@ pub(super) fn quiesce(
     }
     bump(&mut record)?;
     put_record(&write, &record)?;
+    if task_tool {
+        // The parent can ask the same worker to run again. Close this one
+        // physical use at verified stop, without touching the parent claim.
+        super::execution::terminal(&write, id)?;
+    }
     write.commit().map_err(error::redb)
 }
 

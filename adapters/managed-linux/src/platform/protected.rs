@@ -310,6 +310,10 @@ fn immutable_executable(path: &Path, bytes: &[u8]) -> Result<(), ManagedError> {
     immutable_file(path, bytes, true)
 }
 fn immutable_file(path: &Path, bytes: &[u8], executable: bool) -> Result<(), ManagedError> {
+    #[cfg(not(unix))]
+    if executable {
+        return Err(rejected("protected executable permissions require Linux"));
+    }
     if path.exists() {
         regular_file(path, bytes.len() as u64)?;
         if fs::read(path).map_err(rejected)? != bytes {
@@ -342,13 +346,7 @@ fn immutable_file(path: &Path, bytes: &[u8], executable: bool) -> Result<(), Man
 }
 fn ensure_root(d: &Deployment) -> Result<(), ManagedError> {
     if !d.root.exists() {
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        builder.create(&d.root).map_err(rejected)?;
+        super::create_private_directory(&d.root).map_err(rejected)?;
     }
     private_directory(&d.root)
 }

@@ -28,6 +28,28 @@ manager files, credentials, units and configuration outside worker access. Verif
 and actual OS enforcement through the [managed qualification lane](../development/verification-evidence.md#managed-linux-installations);
 this design choice alone establishes no isolation or hardware qualification.
 
+## Project worker access
+
+The [project decision](0054-continuous-workflows.md) permits one more source
+for a bounded worker. An accepted task can select its whole project folder
+at `/project`. Merely having a working volume or using a managed capability
+gives no such permission. The installation still owns its volume. Removing
+or replacing it never transfers ownership of the selected directory.
+
+Passing the native path alone would let a rename change the source between
+inspection and start. Passing a foreign process's descriptor path directly
+also depends on the OCI runtime accepting that path. Hold the original
+descriptor open, check the device and inode in a private rootless mount
+namespace and bind the checked descriptor there. Inspect the specific
+created container and start only that ID. Map the calling user's identity
+to a non-root worker user for this attachment so an edit leaves existing
+ownership intact. Refuse an incompatible mapping or unavailable isolation.
+
+A model may ask for the worker more than once. Each call needs its own
+installation use tied to the frozen step and generation. Its parent holds
+the native paths across calls. A missing stop observation keeps both
+protections in force until recovery supplies it.
+
 ## Durable lifecycle
 
 An installation binds an owner, approved configuration revision, exact resource generations and

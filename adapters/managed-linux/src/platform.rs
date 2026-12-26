@@ -738,7 +738,7 @@ impl ManagedPlatform for LinuxManagedPlatform {
                     running =
                         value.pointer("/State/Running").and_then(|v| v.as_bool()) == Some(true);
                     if running {
-                        crate::worker::verify_container(&value, setup, false)?;
+                        crate::worker::verify_service_container(&value, setup)?;
                         let client = reqwest::blocking::Client::builder()
                             .timeout(Duration::from_millis(endpoint_limits.connect_timeout_ms))
                             .no_proxy()
@@ -926,6 +926,19 @@ fn owner_identity(root: &Path) -> Result<String, ManagedError> {
         Err(rejected("managed Linux setup is unsupported"))
     }
 }
+pub(crate) fn create_private_directory(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(path)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+}
+
 pub(crate) fn private_directory(path: &Path) -> Result<(), ManagedError> {
     let canonical = fs::canonicalize(path).map_err(|_| {
         rejected("bootstrap must create the declared private manager directories first")

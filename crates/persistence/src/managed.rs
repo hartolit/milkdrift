@@ -10,11 +10,59 @@ pub use state::{
     ApprovedSetup, InstallationRecord, ManagedChange, ManagedChangePhase, ManagedObservation,
     ManagedStep, ManagedTransition, ProtectedDeployment, ResourceReceipt,
 };
-pub use uses::{ManagedExecution, ManagedUse, ManagedUsePhase, QuiescenceEvidence, managed_use_id};
+pub use uses::{
+    ManagedExecution, ManagedUse, ManagedUsePhase, QuiescenceEvidence, managed_use_id,
+    task_tool_invocation,
+};
 
 use crate::{PageSize, PersistenceError};
 use milkdrift_authority::AuthorityDecisionSnapshot;
-use milkdrift_capability::managed::{ManagedName, ManagedRequest};
+use milkdrift_capability::managed::{
+    MANAGED_BINDING_EXTENSION, ManagedBinding, ManagedName, ManagedRequest,
+};
+use milkdrift_capability::{
+    CapabilityCategory, CapabilityDescriptor, ExecutionTrustClass, Locality, OperationId,
+};
+
+/// Identify a configured local worker from its registered descriptor. Both project
+/// selection and a managed tool's durable entry must identify the same installation.
+/// The owned working volume remains protected when a project is also mounted.
+///
+/// # Errors
+/// Rejects other processes, administrative operations and inconsistent generation
+/// or resource declarations.
+pub fn podman_worker(
+    descriptor: &CapabilityDescriptor,
+    operation: &OperationId,
+) -> Result<ManagedBinding, PersistenceError> {
+    let invalid = || {
+        PersistenceError::InvalidDocument(
+            "select workspace.execute on the exact local managed Podman worker generation".into(),
+        )
+    };
+    let binding = descriptor
+        .extensions()
+        .iter()
+        .find(|(key, _)| key.as_str() == MANAGED_BINDING_EXTENSION)
+        .ok_or_else(invalid)?
+        .1
+        .value();
+    let binding =
+        <ManagedBinding as serde::Deserialize>::deserialize(binding).map_err(|_| invalid())?;
+    binding.validate().map_err(|_| invalid())?;
+    if descriptor.category() != &CapabilityCategory::Process
+        || descriptor.locality() != Locality::Local
+        || descriptor.execution_trust() != ExecutionTrustClass::SandboxedProcess
+        || descriptor.identity().as_str() != format!("managed.{}.worker", binding.installation)
+        || descriptor.descriptor_revision() != binding.generation
+        || operation.as_str() != "workspace.execute"
+        || descriptor.operation(operation).is_none()
+        || !matches!(binding.resources.as_slice(), [working] if working.resource.as_str() == "working" && working.mutation)
+    {
+        return Err(invalid());
+    }
+    Ok(binding)
+}
 
 /// Narrow same-store resource port. Implementations commit all guards and mutations together.
 pub trait ManagedResourceStore: Send + Sync {
@@ -140,7 +188,9 @@ pub trait ManagedResourceStore: Send + Sync {
         request: &ManagedRequest,
         authorization: &AuthorityDecisionSnapshot,
     ) -> Result<ResourceReceipt, PersistenceError>;
-    /// Store adapter-verified physical stop evidence. This does not settle an invocation result.
+    /// Store adapter-verified physical stop evidence. A task tool's installation
+    /// hold ends here so the next call can enter. The parent task retains its
+    /// native claim and any uncertain result until separate settlement.
     ///
     /// # Errors
     /// Refuses missing uses, stale claims or stop evidence for another physical identity;

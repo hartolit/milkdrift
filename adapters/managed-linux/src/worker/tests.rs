@@ -1,9 +1,11 @@
-use super::private_id_mappings;
+use super::enforcement::private_id_mappings;
 
 #[test]
 fn worker_duration_reserves_task_and_every_cleanup_helper_without_overflow() {
-    assert_eq!(super::execution_duration_ms(1_000), Some(692_240));
-    assert_eq!(super::execution_duration_ms(u64::MAX), None);
+    assert_eq!(super::execution_duration_ms(1_000, false), Some(692_240));
+    assert_eq!(super::execution_duration_ms(1_000, true), Some(738_255));
+    assert_eq!(super::execution_duration_ms(u64::MAX, false), None);
+    assert_eq!(super::execution_duration_ms(u64::MAX, true), None);
 }
 
 #[test]

@@ -6,6 +6,8 @@ use milkdrift_capability::{
 };
 use milkdrift_persistence::WorkflowManagedExecution;
 use milkdrift_persistence::managed::*;
+#[path = "managed/project.rs"]
+mod project;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn digest() -> String {
@@ -118,7 +120,7 @@ fn setup(store: &RedbStore) -> TestResult<CapabilityDescriptor> {
                 disposition: DataDisposition::Preserve,
             },
         ],
-        capabilities: vec![descriptor.clone(), reader],
+        capabilities: vec![descriptor.clone(), reader, project::worker(&descriptor)?],
     };
     let request = command(store, "install", ManagedAction::Apply { recipe })?;
     store.begin_managed_change(

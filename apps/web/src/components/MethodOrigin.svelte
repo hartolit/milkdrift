@@ -1,7 +1,9 @@
 <script lang="ts">
-  import type { MethodOriginDto, WorkflowReadDto } from '../lib/protocol.generated';
+  import type { MethodOriginDto, TaskDefinitionDto, TaskSessionDto, WorkflowReadDto } from '../lib/protocol.generated';
+  import ExecutionDetails from './ExecutionDetails.svelte';
 
-  let { origin, workflow, onselect }: {
+  let { origin, workflow, definition, session, onselect }: {
+    definition: TaskDefinitionDto; session: TaskSessionDto;
     origin: MethodOriginDto; workflow: WorkflowReadDto; onselect: (id: string) => void;
   } = $props();
 </script>
@@ -19,6 +21,7 @@
   <p class="field-hint">From {origin.sources.map(source => `${source.name} · generation ${source.generation}`).join(' / ')}</p>
   <p>{origin.purpose}</p>
   {#if origin.local_changes}<p class="notice">Edited locally. The saved method is unchanged by this edit.</p>{/if}
+  <ExecutionDetails {definition} {session} />
   {#each Object.entries(origin.exports) as [name, result] (name)}
     <div>{@render member(result.task, name)} · <code>{result.output}</code></div>
   {/each}

@@ -134,6 +134,15 @@ pub(super) fn preview(
     ))?;
     let location = match &binding.settings.environment {
         ProjectEnvironmentDto::Host => "Host file tools".to_owned(),
+        ProjectEnvironmentDto::Podman {
+            capability,
+            operation,
+            generation,
+        } => format!(
+            "Rootless Podman · {} · {} · generation {generation} · /project",
+            capability.escape_debug(),
+            operation.escape_debug()
+        ),
         ProjectEnvironmentDto::Process {
             capability,
             operation,
@@ -200,7 +209,7 @@ fn environment_settings(args: &EnvironmentArgs) -> Result<ProjectSettingsDto, Cl
             }
             ProjectEnvironmentDto::Host
         }
-        EnvironmentKind::Process => {
+        EnvironmentKind::Process | EnvironmentKind::Podman => {
             let capability = args.capability.clone().ok_or_else(|| {
                 CliError::Invalid("configured environments require --capability".into())
             })?;
@@ -210,10 +219,18 @@ fn environment_settings(args: &EnvironmentArgs) -> Result<ProjectSettingsDto, Cl
             let generation = args.environment_generation.ok_or_else(|| {
                 CliError::Invalid("configured environments require --environment-generation".into())
             })?;
-            ProjectEnvironmentDto::Process {
-                capability,
-                operation,
-                generation,
+            if matches!(args.environment, EnvironmentKind::Podman) {
+                ProjectEnvironmentDto::Podman {
+                    capability,
+                    operation,
+                    generation,
+                }
+            } else {
+                ProjectEnvironmentDto::Process {
+                    capability,
+                    operation,
+                    generation,
+                }
             }
         }
     };

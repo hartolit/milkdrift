@@ -71,7 +71,10 @@ path. Runtime submits the reviewed generation with the task change. Redb checks
 the association and generation in the accepting transaction. A later rename or
 settings edit leaves the task binding untouched. Capability host checks native
 directory identities and claims for file tools and configured processes during
-preparation and entry. The browser and CLI only project this decision.
+preparation and entry. For a selected Podman worker, managed Linux pins the
+directory for the bounded start. Redb ties the managed use to the same frozen
+task or model tool step. An uncertain stop keeps the installation and the
+overlapping host paths protected. The browser and CLI only project this decision.
 
 The daemon keeps a shared method separate from the workflow that will use it.
 Blueprint resolves local names and nested exports within one library snapshot.

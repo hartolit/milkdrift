@@ -71,13 +71,7 @@ fn reserve(
         ));
     }
     let directory = root.join(format!("verification-{identity}"));
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(&directory).map_err(|_| {
+    crate::platform::create_private_directory(&directory).map_err(|_| {
         rejected("verification scratch already exists; prior observation requires inspection")
     })?;
     Ok(directory)

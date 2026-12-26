@@ -70,3 +70,7 @@ async fn failed_startup_retains_evidence_and_reaps_child() -> TestResult {
     assert!(started.elapsed() < Duration::from_secs(6));
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+#[path = "binary/project_worker.rs"]
+mod project_worker;

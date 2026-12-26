@@ -366,7 +366,7 @@ fn physical_27_indexes_only_the_workflow_and_preserves_every_original_fact() -> 
         RedbStore::open(root.path()),
         Err(PersistenceError::UnsupportedVersion {
             found: 27,
-            supported: 46,
+            supported: 47,
             ..
         })
     ));
@@ -408,7 +408,7 @@ fn physical_27_indexes_only_the_workflow_and_preserves_every_original_fact() -> 
                     .get(key)?
                     .ok_or("missing marker")?
                     .value(),
-                46
+                47
             );
         }
         let encoded = json::encode(&expected, "task workflow")?;

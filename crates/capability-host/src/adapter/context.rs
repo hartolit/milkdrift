@@ -215,6 +215,27 @@ impl AdapterExecutionContext {
         .map_err(|error| crate::AdapterError::rejected(error.to_string()))
     }
 
+    /// Return the exact root to pin at `/project` for this worker invocation.
+    /// Only a task without a project binding keeps the owned-volume-only mode.
+    ///
+    /// # Errors
+    /// Refuses other environments, stale worker generations, changed directory
+    /// identities, and missing or narrower access. A read claim requires an
+    /// enforced read-only mount even when the project normally allows edits.
+    pub fn podman_project(
+        &self,
+        descriptor: &milkdrift_capability::CapabilityDescriptor,
+        operation: &milkdrift_capability::OperationId,
+    ) -> Result<Option<milkdrift_persistence::NativePathRoot>, crate::AdapterError> {
+        let Some(binding) = self.project_binding() else {
+            return Ok(None);
+        };
+        self.verify_project()?;
+        crate::native_paths::validate_podman_project(binding, descriptor, operation)
+            .map(Some)
+            .map_err(|error| crate::AdapterError::rejected(error.to_string()))
+    }
+
     /// Recheck accepted paths immediately before spawning the prepared process.
     ///
     /// # Errors

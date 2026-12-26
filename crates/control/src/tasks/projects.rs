@@ -260,8 +260,13 @@ pub(super) fn resolve_definition(
             } else {
                 TaskProjectAccess::Read
             };
-            let mut tools = vec![TaskTool::ReadFile];
-            if settings.allow_changes {
+            let worker = matches!(settings.environment, ProjectEnvironment::Podman { .. });
+            let mut tools = if worker {
+                Vec::new()
+            } else {
+                vec![TaskTool::ReadFile]
+            };
+            if settings.allow_changes && !worker {
                 tools.push(TaskTool::WriteFile);
             }
             if let Some(tool) = process_tool(&settings.environment)? {
@@ -338,10 +343,20 @@ pub(super) fn resolve_definition(
             _ => {}
         }
     }
-    // A process selected as the task executor consumes the binding itself, without a model loop.
-    if process_tool(&settings.environment)?.as_ref().is_some_and(|tool| {
+    let direct=process_tool(&settings.environment)?.as_ref().is_some_and(|tool| {
         matches!(tool, TaskTool::Process { capability } if capability == &definition.capability)
-    }) {
+    });
+    if matches!(settings.environment, ProjectEnvironment::Podman { .. })
+        && (access == TaskProjectAccess::None
+            || !(direct && tools.is_empty()
+                || matches!(tools.as_slice(), [TaskTool::Process { .. }])))
+    {
+        return Err(invalid(
+            "Select the installed worker directly or as the only model tool. Choose read or write access for /project.",
+        ));
+    }
+    // A process selected as the task executor consumes the binding itself, without a model loop.
+    if direct {
         if matches!(definition.execution, TaskExecution::Explicit { .. }) && !tools.is_empty() {
             return Err(invalid(
                 "direct process tasks cannot use a model tool catalog; select an explicit empty tool list",
@@ -399,7 +414,15 @@ pub(super) fn resolve_definition(
 fn process_tool(environment: &ProjectEnvironment) -> Result<Option<TaskTool>, ControlError> {
     match environment {
         ProjectEnvironment::Host => Ok(None),
-        ProjectEnvironment::Process {
+        ProjectEnvironment::Podman { operation, .. } if operation != "workspace.execute" => {
+            Err(invalid("Only the installed worker can mount a project."))
+        }
+        ProjectEnvironment::Podman {
+            capability,
+            operation,
+            generation,
+        }
+        | ProjectEnvironment::Process {
             capability,
             operation,
             generation,
@@ -576,6 +599,75 @@ mod tests {
         );
         let mut standalone = definition(TaskExecution::Standalone)?;
         assert!(resolve_definition(&mut standalone, Some(&project), None).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn podman_pins_the_selected_worker_without_native_access_tools()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut project = project()?;
+        project.settings = ProjectSettings {
+            environment: ProjectEnvironment::Podman {
+                capability: "managed.fixture.worker".into(),
+                operation: "workspace.execute".into(),
+                generation: 2,
+            },
+            allow_changes: false,
+        };
+        let inherited = TaskExecution::Project {
+            expected_generation: 4,
+        };
+        let mut model = definition(inherited.clone())?;
+        resolve_definition(&mut model, Some(&project), None)?;
+        let [TaskTool::Process { capability }] = model.tools.as_slice() else {
+            return Err("expected only the chosen worker".into());
+        };
+        assert!(
+            matches!(model.paths.as_slice(),[path] if !path.write && path.path=="/projects/work")
+        );
+        let mut direct = definition(inherited.clone())?;
+        direct.capability = capability.clone();
+        resolve_definition(&mut direct, Some(&project), None)?;
+        assert!(direct.tools.is_empty());
+        assert_eq!(
+            direct
+                .execution
+                .binding()
+                .ok_or("missing worker binding")?
+                .access,
+            TaskProjectAccess::Read
+        );
+        let mut explicit = definition(TaskExecution::Explicit {
+            expected_generation: 4,
+            settings: project.settings.clone(),
+            access: TaskProjectAccess::Read,
+            tools: model.tools.clone(),
+        })?;
+        explicit.paths = vec![TaskPathAccess {
+            path: "/projects/work/narrow".into(),
+            write: false,
+        }];
+        assert!(resolve_definition(&mut explicit, Some(&project), None).is_err());
+        let mut mixed = definition(TaskExecution::Explicit {
+            expected_generation: 4,
+            settings: project.settings.clone(),
+            access: TaskProjectAccess::Read,
+            tools: model
+                .tools
+                .iter()
+                .cloned()
+                .chain([TaskTool::ReadFile])
+                .collect(),
+        })?;
+        assert!(resolve_definition(&mut mixed, Some(&project), None).is_err());
+        project.settings.allow_changes = true;
+        let mut writer = definition(inherited.clone())?;
+        resolve_definition(&mut writer, Some(&project), None)?;
+        assert!(matches!(writer.paths.as_slice(),[path] if path.write));
+        if let ProjectEnvironment::Podman { operation, .. } = &mut project.settings.environment {
+            *operation = "resource.manage".into();
+        }
+        assert!(resolve_definition(&mut definition(inherited)?, Some(&project), None).is_err());
         Ok(())
     }
 

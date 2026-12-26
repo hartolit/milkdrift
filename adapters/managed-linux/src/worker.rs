@@ -1,3 +1,8 @@
+mod enforcement;
+use enforcement::verify_enforcement;
+pub(crate) use enforcement::verify_limits;
+mod project;
+mod request;
 use crate::{
     LinuxManagedPlatform, WorkerNetwork, command, digest, platform_error, rejected, units,
 };
@@ -10,18 +15,20 @@ use milkdrift_capability::{
     CancellationBehavior, CancellationRequest, CapabilityCategory, CapabilityDescriptor,
     CapabilityId, CapabilityObservation, DescriptorBuilder, ErrorClass, ExecutionTrustClass,
     ExtensionKey, IdempotencyBehavior, InvocationAdmissionEnvelope, InvocationEvent,
-    InvocationEventKind, InvocationFailure, InvocationTerminal, InvocationValueReference, Locality,
-    OperationContract, OperationId, SchemaContract, SchemaId, SideEffectClass, StreamingMode,
-    TerminalStatus,
+    InvocationEventKind, InvocationFailure, InvocationTerminal, Locality, OperationContract,
+    OperationId, SchemaContract, SchemaId, SideEffectClass, StreamingMode, TerminalStatus,
 };
 use milkdrift_capability_host::{
     AdapterError, AdapterInvocation, AdapterReporter, CapabilityAdapter, InvocationDataAccess,
     MaterializationLimits, managed::ManagedError,
 };
+use milkdrift_capability_host::{PreparedAdapterExecution, TaskAuthoringContract};
 use milkdrift_persistence::managed::{
     ApprovedSetup, ManagedResourceStore, QuiescenceEvidence, managed_use_id,
 };
-use serde::Deserialize;
+use project::PinnedProject;
+pub use project::pin::run_project_pin_helper;
+use request::{WorkerRequest, parse};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -40,6 +47,8 @@ pub struct ManagedWorkerAdapter {
     setup: ApprovedSetup,
     data: Arc<dyn InvocationDataAccess>,
     active: Arc<Mutex<BTreeSet<String>>>,
+    project_pin_helper: Option<std::path::PathBuf>,
+    authoring: BTreeMap<OperationId, TaskAuthoringContract>,
 }
 impl ManagedWorkerAdapter {
     /// Construct only from a verified resource inventory in the daemon composition.
@@ -52,14 +61,53 @@ impl ManagedWorkerAdapter {
         setup: ApprovedSetup,
         data: Arc<dyn InvocationDataAccess>,
     ) -> Result<Self, ManagedError> {
-        platform.check_owner(&setup)?;
+        let d = platform.check_owner(&setup)?;
         Ok(Self {
             platform,
             store,
             setup,
             data,
             active: Arc::new(Mutex::new(BTreeSet::new())),
+            project_pin_helper: None,
+            authoring: request::authoring(&d)?,
         })
+    }
+
+    /// Configure the trusted daemon executable that performs the private rootless
+    /// start. Without this role the adapter refuses all project attachments.
+    #[must_use]
+    pub fn with_project_pin_helper(mut self, executable: std::path::PathBuf) -> Self {
+        self.project_pin_helper = Some(executable);
+        self
+    }
+
+    fn project_root(
+        &self,
+        invocation: &AdapterInvocation<'_>,
+    ) -> Result<Option<milkdrift_persistence::NativePathRoot>, AdapterError> {
+        let worker = descriptor(&self.setup).map_err(adapter_failure)?;
+        invocation
+            .resolution()
+            .validate_against(&worker)
+            .map_err(adapter_failure)?;
+        invocation
+            .resolution()
+            .validate_request(invocation.request())
+            .map_err(adapter_failure)?;
+        let Some(context) = invocation.context() else {
+            return Ok(None);
+        };
+        context.podman_project(&worker, invocation.request().operation())
+    }
+    fn capture(
+        &self,
+        invocation: &AdapterInvocation<'_>,
+    ) -> Result<Option<PinnedProject>, AdapterError> {
+        let d = units::deployment(&self.setup).map_err(adapter_failure)?;
+        self.project_root(invocation)?
+            .map(|root| PinnedProject::capture(root, &d, self.project_pin_helper.as_deref()))
+            .transpose()
+            .map_err(adapter_failure)
     }
 }
 
@@ -110,36 +158,6 @@ pub(crate) fn descriptor(setup: &ApprovedSetup) -> Result<CapabilityDescriptor, 
     .map_err(rejected)
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WorkerRequest {
-    argv: Vec<String>,
-    #[serde(default)]
-    stdout_artifact: bool,
-}
-fn parse(invocation: &AdapterInvocation<'_>) -> Result<WorkerRequest, AdapterError> {
-    let input = invocation
-        .request()
-        .inputs()
-        .iter()
-        .find(|i| i.name() == "command")
-        .ok_or_else(|| AdapterError::rejected("command input is required"))?;
-    let InvocationValueReference::Inline { value } = input.value() else {
-        return Err(AdapterError::rejected(
-            "command must be bounded inline JSON",
-        ));
-    };
-    let request: WorkerRequest =
-        serde_json::from_value(value.value().clone()).map_err(adapter_failure)?;
-    if request.argv.iter().any(|a| a.contains('\0'))
-        || !request.argv.first().is_some_and(|a| a.starts_with('/'))
-    {
-        return Err(AdapterError::rejected(
-            "worker command needs an absolute container executable and NUL-free arguments",
-        ));
-    }
-    Ok(request)
-}
 fn adapter_failure(e: impl std::fmt::Display) -> AdapterError {
     AdapterError::rejected(e.to_string())
 }
@@ -165,17 +183,21 @@ pub(crate) fn output_artifact_limit(raw: u64) -> Result<u64, ManagedError> {
         .ok_or_else(|| rejected("output_bytes cannot fit its encoded result allocation"))
 }
 
-fn execution_duration_ms(task_timeout_ms: u64) -> Option<u64> {
+fn execution_duration_ms(task_timeout_ms: u64, attached: bool) -> Option<u64> {
     // run_task performs three inspections (two helpers each), creation and image
     // verification. cleanup_task adds three inspections and removal. Every branch
-    // runs at most these fifteen administrative helpers, including failure cleanup.
+    // runs at most these fifteen helpers. Attached execution adds one engine
+    // inspection. The pin helper replaces start under the same deadline.
     let helper_timeout = u64::try_from(command::HELPER_TIMEOUT.as_millis()).ok()?;
     command::attempt_duration_ms(helper_timeout)?
-        .checked_mul(15)?
+        .checked_mul(if attached { 16 } else { 15 })?
         .checked_add(command::attempt_duration_ms(task_timeout_ms)?)
 }
 
 impl CapabilityAdapter for ManagedWorkerAdapter {
+    fn task_authoring(&self) -> BTreeMap<OperationId, TaskAuthoringContract> {
+        self.authoring.clone()
+    }
     fn accepts_direct_inputs(&self) -> bool {
         true
     }
@@ -183,9 +205,13 @@ impl CapabilityAdapter for ManagedWorkerAdapter {
         &self,
         invocation: &AdapterInvocation<'_>,
     ) -> Result<InvocationAdmissionEnvelope, AdapterError> {
-        let request = parse(invocation)?;
+        // A model tool's catalog query reserves the largest command. A real
+        // invocation must still provide a valid command during preparation.
+        let catalog = invocation.request().inputs().is_empty();
+        let stdout_artifact = catalog || parse(invocation)?.stdout_artifact;
+        let attached = self.project_root(invocation)?.is_some();
         let d = units::deployment(&self.setup).map_err(adapter_failure)?;
-        let duration = execution_duration_ms(d.recipe.task_timeout_ms)
+        let duration = execution_duration_ms(d.recipe.task_timeout_ms, attached)
             .ok_or_else(|| AdapterError::rejected("worker attempt duration bound overflow"))?;
         Ok(InvocationAdmissionEnvelope::new(
             AdmissionUnit::Unknown,
@@ -194,7 +220,7 @@ impl CapabilityAdapter for ManagedWorkerAdapter {
             AdmissionBound::Bounded(
                 output_artifact_limit(d.recipe.output_bytes)
                     .map_err(adapter_failure)?
-                    .checked_add(if request.stdout_artifact {
+                    .checked_add(if stdout_artifact {
                         d.recipe.output_bytes
                     } else {
                         0
@@ -223,12 +249,103 @@ impl CapabilityAdapter for ManagedWorkerAdapter {
             .map(|_| ())
             .map_err(adapter_failure)
     }
+    fn prepare(
+        self: Arc<Self>,
+        invocation: &AdapterInvocation<'_>,
+    ) -> Result<PreparedAdapterExecution, AdapterError> {
+        let request = parse(invocation)?;
+        let envelope = self.admission_envelope(invocation)?;
+        let project = self.capture(invocation)?;
+        Ok(PreparedAdapterExecution::new(
+            envelope,
+            move |invocation, reporter| {
+                self.execute_prepared(invocation, reporter, request, project)
+            },
+        ))
+    }
     fn execute(
         &self,
         invocation: &AdapterInvocation<'_>,
         reporter: &dyn AdapterReporter,
     ) -> Result<(), AdapterError> {
-        let request = parse(invocation)?;
+        self.execute_prepared(
+            invocation,
+            reporter,
+            parse(invocation)?,
+            self.capture(invocation)?,
+        )
+    }
+    fn cancel(
+        &self,
+        request: &CancellationRequest,
+    ) -> Result<CancellationAcknowledgement, AdapterError> {
+        let active = self
+            .platform
+            .active
+            .lock()
+            .map_err(|_| AdapterError::unavailable("worker ownership unavailable"))?;
+        let found = active.get(&managed_use_id(request.invocation()));
+        if let Some(flag) = found {
+            flag.store(true, Ordering::Release);
+        }
+        CancellationAcknowledgement::new(request.invocation().clone(), request.request_sequence(), found.is_some(), false, Some("cancellation requested; container removal and durable stop evidence remain separate".to_owned())).map_err(adapter_failure)
+    }
+    fn health(&self, now: u64) -> Result<CapabilityObservation, AdapterError> {
+        let d = units::deployment(&self.setup).map_err(adapter_failure)?;
+        let available = self
+            .store
+            .managed_installation(&d.installation)
+            .map_err(adapter_failure)?
+            .is_some_and(|r| r.admission_open && r.generation == d.generation);
+        CapabilityObservation::new(
+            descriptor(&self.setup)
+                .map_err(adapter_failure)?
+                .identity()
+                .clone(),
+            now,
+            available,
+            0,
+            "managed worker generation admission observed",
+        )
+        .map_err(adapter_failure)
+    }
+    fn begin_drain(&self) -> Result<(), AdapterError> {
+        Ok(())
+    }
+    fn shutdown(&self) -> Result<(), AdapterError> {
+        let active = self
+            .platform
+            .active
+            .lock()
+            .map_err(|_| AdapterError::unavailable("worker ownership unavailable"))?;
+        let mine = self
+            .active
+            .lock()
+            .map_err(|_| AdapterError::unavailable("worker ownership unavailable"))?;
+        for id in mine.iter() {
+            if let Some(flag) = active.get(id) {
+                flag.store(true, Ordering::Release);
+            }
+        }
+        // Host generation permits retain this adapter until execution cleanup finishes. Persistent
+        // services belong to systemd and are deliberately unaffected by host shutdown.
+        Ok(())
+    }
+}
+
+impl ManagedWorkerAdapter {
+    fn execute_prepared(
+        &self,
+        invocation: &AdapterInvocation<'_>,
+        reporter: &dyn AdapterReporter,
+        request: WorkerRequest,
+        mut project: Option<PinnedProject>,
+    ) -> Result<(), AdapterError> {
+        if self.project_root(invocation)?.as_ref() != project.as_ref().map(PinnedProject::root) {
+            return Err(AdapterError::rejected(
+                "prepared project scope changed before entry",
+            ));
+        }
         let d = self
             .platform
             .check_owner(&self.setup)
@@ -249,6 +366,18 @@ impl CapabilityAdapter for ManagedWorkerAdapter {
             .managed_use(&id)
             .map_err(adapter_failure)?
             .ok_or_else(|| AdapterError::rejected("worker lacks durable generation hold"))?;
+        let binding = milkdrift_persistence::managed::podman_worker(
+            &descriptor(&self.setup).map_err(adapter_failure)?,
+            invocation.request().operation(),
+        )
+        .map_err(adapter_failure)?;
+        if usage.binding != binding
+            || usage.execution.invocation() != invocation.request().invocation()
+        {
+            return Err(AdapterError::rejected(
+                "worker hold differs from the accepted generation or invocation",
+            ));
+        }
         self.store
             .enter_managed_use(&id, usage.claim, &task.name)
             .map_err(adapter_failure)?;
@@ -261,10 +390,14 @@ impl CapabilityAdapter for ManagedWorkerAdapter {
             .map_err(|_| AdapterError::rejected("worker output bound exceeds this platform"))?;
         let stopped = run_and_remove_task(
             || {
+                if let Some(project) = &mut project {
+                    project.stage()?;
+                }
                 run_task(
                     &self.setup,
                     &task.name,
                     &request.argv,
+                    project.as_ref(),
                     Some(&cancel),
                     Duration::from_millis(d.recipe.task_timeout_ms),
                     output_limit,
@@ -375,7 +508,9 @@ impl CapabilityAdapter for ManagedWorkerAdapter {
                                 ErrorClass::Provider,
                                 false,
                                 "worker_exit",
-                                "contained worker returned nonzero exit",
+                                if project.is_some() && output.exit_code==Some(125) {
+                                    "Podman could not start the private project attachment. Inspect worker_result for the rootless runtime diagnostic"
+                                } else {"contained worker returned nonzero exit"},
                                 None,
                             )
                             .map_err(adapter_failure)?,
@@ -415,62 +550,6 @@ impl CapabilityAdapter for ManagedWorkerAdapter {
             )
             .map_err(adapter_failure)?,
         )
-    }
-    fn cancel(
-        &self,
-        request: &CancellationRequest,
-    ) -> Result<CancellationAcknowledgement, AdapterError> {
-        let active = self
-            .platform
-            .active
-            .lock()
-            .map_err(|_| AdapterError::unavailable("worker ownership unavailable"))?;
-        let found = active.get(&managed_use_id(request.invocation()));
-        if let Some(flag) = found {
-            flag.store(true, Ordering::Release);
-        }
-        CancellationAcknowledgement::new(request.invocation().clone(), request.request_sequence(), found.is_some(), false, Some("cancellation requested; container removal and durable stop evidence remain separate".to_owned())).map_err(adapter_failure)
-    }
-    fn health(&self, now: u64) -> Result<CapabilityObservation, AdapterError> {
-        let d = units::deployment(&self.setup).map_err(adapter_failure)?;
-        let available = self
-            .store
-            .managed_installation(&d.installation)
-            .map_err(adapter_failure)?
-            .is_some_and(|r| r.admission_open && r.generation == d.generation);
-        CapabilityObservation::new(
-            descriptor(&self.setup)
-                .map_err(adapter_failure)?
-                .identity()
-                .clone(),
-            now,
-            available,
-            0,
-            "managed worker generation admission observed",
-        )
-        .map_err(adapter_failure)
-    }
-    fn begin_drain(&self) -> Result<(), AdapterError> {
-        Ok(())
-    }
-    fn shutdown(&self) -> Result<(), AdapterError> {
-        let active = self
-            .platform
-            .active
-            .lock()
-            .map_err(|_| AdapterError::unavailable("worker ownership unavailable"))?;
-        let mine = self
-            .active
-            .lock()
-            .map_err(|_| AdapterError::unavailable("worker ownership unavailable"))?;
-        for id in mine.iter() {
-            if let Some(flag) = active.get(id) {
-                flag.store(true, Ordering::Release);
-            }
-        }
-        // Host generation permits retain this adapter until execution cleanup finishes. Persistent
-        // services belong to systemd and are deliberately unaffected by host shutdown.
-        Ok(())
     }
 }
 
@@ -549,16 +628,12 @@ fn task_arguments(
     setup: &ApprovedSetup,
     name: &str,
     argv: &[String],
+    project: Option<&PinnedProject>,
 ) -> Result<Vec<String>, ManagedError> {
     let (executable, arguments) = argv
         .split_first()
         .ok_or_else(|| rejected("empty command"))?;
     let d = units::deployment(setup)?;
-    let volume = setup
-        .resources
-        .iter()
-        .find(|r| r.name.as_str() == "working")
-        .ok_or_else(|| rejected("working volume missing"))?;
     let mut args = vec![
         "create".to_owned(),
         "--name".to_owned(),
@@ -574,7 +649,6 @@ fn task_arguments(
         "--read-only-tmpfs=false".to_owned(),
         "--cap-drop=all".to_owned(),
         "--security-opt=no-new-privileges".to_owned(),
-        format!("--userns=auto:size={}", crate::recipe::PRIVATE_USER_IDS),
         format!("--memory={}", d.recipe.worker_limits.memory_bytes),
         format!("--memory-swap={}", d.recipe.worker_limits.memory_bytes),
         format!("--cpus={}", d.recipe.worker_limits.cpus()),
@@ -585,15 +659,30 @@ fn task_arguments(
             WorkerNetwork::Outbound => "pasta:--no-map-gw",
         }
         .to_owned(),
-        "--volume".to_owned(),
-        format!("{}:/workspace:rw,U", volume.identity),
-        "--workdir=/workspace".to_owned(),
-        "--env=HOME=/workspace/home".to_owned(),
         format!("--tmpfs={}", d.recipe.worker_limits.temporary_mount()),
+    ];
+    if let Some(project) = project {
+        args.extend(project.arguments(d.recipe.task_timeout_ms)?);
+    } else {
+        let volume = setup
+            .resources
+            .iter()
+            .find(|r| r.name.as_str() == "working")
+            .ok_or_else(|| rejected("working volume missing"))?;
+
+        args.extend([
+            format!("--userns=auto:size={}", crate::recipe::PRIVATE_USER_IDS),
+            "--volume".to_owned(),
+            format!("{}:/workspace:rw,U", volume.identity),
+            "--workdir=/workspace".to_owned(),
+            "--env=HOME=/workspace/home".to_owned(),
+        ]);
+    }
+    args.extend([
         "--entrypoint".to_owned(),
         executable.clone(),
         d.recipe.worker_image,
-    ];
+    ]);
     args.extend_from_slice(arguments);
     Ok(args)
 }
@@ -601,26 +690,44 @@ fn run_task(
     setup: &ApprovedSetup,
     name: &str,
     argv: &[String],
+    project: Option<&PinnedProject>,
     cancel: Option<&AtomicBool>,
     timeout: Duration,
     output_limit: usize,
 ) -> Result<command::CommandOutput, ManagedError> {
     let d = units::deployment(setup)?;
-    let working = format!("{}-working", d.volume_prefix);
-    let volume = LinuxManagedPlatform::inspect("volume", &working)?.ok_or_else(|| {
-        platform_error("owned working volume is missing; refusing implicit replacement")
-    })?;
-    LinuxManagedPlatform::verify_labels(&volume, setup, None)?;
+    if let Some(project) = project {
+        project.revalidate()?;
+    } else {
+        let working = format!("{}-working", d.volume_prefix);
+        let volume = LinuxManagedPlatform::inspect("volume", &working)?.ok_or_else(|| {
+            platform_error("owned working volume is missing; refusing implicit replacement")
+        })?;
+        LinuxManagedPlatform::verify_labels(&volume, setup, None)?;
+    }
     if LinuxManagedPlatform::inspect("container", name)?.is_some() {
         return Err(platform_error(
             "task identity already exists; recovery must inspect it before reuse",
         ));
     }
-    LinuxManagedPlatform::podman(&task_arguments(setup, name, argv)?)?;
+    let created = LinuxManagedPlatform::podman(&task_arguments(setup, name, argv, project)?)?;
     let value = LinuxManagedPlatform::inspect("container", name)?
         .ok_or_else(|| platform_error("created task identity missing"))?;
     let identity = task_identity(&value, setup, name)?;
-    verify_container(&value, setup, true)?;
+    if std::str::from_utf8(&created)
+        .map_err(platform_error)?
+        .trim()
+        != identity
+    {
+        return Err(platform_error(
+            "created worker ID changed before inspection",
+        ));
+    }
+    verify_container(&value, setup, true, project)?;
+    if let Some(project) = project {
+        project::verify_command(&value, argv)?;
+        return project.start(identity, timeout, output_limit, cancel);
+    }
     command::run(
         Path::new("/usr/bin/podman"),
         &[
@@ -661,12 +768,7 @@ fn task_identity<'a>(
 ) -> Result<&'a str, ManagedError> {
     LinuxManagedPlatform::verify_labels(value, setup, Some(&setup.recipe.digest))?;
     let identity = value.get("Id").and_then(|v| v.as_str()).unwrap_or("");
-    if value.get("Name").and_then(|v| v.as_str()) != Some(name)
-        || identity.len() != 64
-        || !identity
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
+    if value.get("Name").and_then(|v| v.as_str()) != Some(name) || !container_id(identity) {
         return Err(platform_error("task container identity differs"));
     }
     // Names can be reused between inspection and an engine command. Address only the inspected
@@ -674,10 +776,25 @@ fn task_identity<'a>(
     Ok(identity)
 }
 
-pub(crate) fn verify_container(
+fn container_id(identity: &str) -> bool {
+    identity.len() == 64
+        && identity
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+pub(crate) fn verify_service_container(
+    value: &serde_json::Value,
+    setup: &ApprovedSetup,
+) -> Result<(), ManagedError> {
+    verify_container(value, setup, false, None)
+}
+
+fn verify_container(
     value: &serde_json::Value,
     setup: &ApprovedSetup,
     worker: bool,
+    project: Option<&PinnedProject>,
 ) -> Result<(), ManagedError> {
     let d = units::deployment(setup)?;
     let limits = if worker {
@@ -697,7 +814,12 @@ pub(crate) fn verify_container(
         }
     };
     LinuxManagedPlatform::verify_image(value, image)?;
-    let host = verify_limits(value, limits)?;
+    let host = if let Some(project) = project {
+        project.verify(value, d.recipe.task_timeout_ms)?;
+        verify_enforcement(value, limits)?
+    } else {
+        verify_limits(value, limits)?
+    };
     if !worker {
         let crate::ModelService::Owned { port, .. } = d.recipe.model_service else {
             return Err(platform_error("owned service configuration missing"));
@@ -710,25 +832,6 @@ pub(crate) fn verify_container(
             ));
         }
     }
-    let mounts = value
-        .get("Mounts")
-        .and_then(|v| v.as_array())
-        .ok_or_else(|| platform_error("actual mounts missing"))?;
-    let expected_destination = if worker {
-        "/workspace"
-    } else {
-        "/models/model.gguf"
-    };
-    if mounts
-        .iter()
-        .filter(|m| m.get("Destination").and_then(|v| v.as_str()) == Some(expected_destination))
-        .count()
-        != 1
-    {
-        return Err(platform_error(
-            "exact required resource mount is absent or duplicated",
-        ));
-    }
     if worker
         && d.recipe.worker_network == WorkerNetwork::None
         && host.get("NetworkMode").and_then(|v| v.as_str()) != Some("none")
@@ -737,33 +840,54 @@ pub(crate) fn verify_container(
             "offline worker has an unexpected network attachment",
         ));
     }
-    for m in mounts {
-        let dest = m.get("Destination").and_then(|v| v.as_str()).unwrap_or("");
-        if dest == "/tmp" && m.get("Type").and_then(|v| v.as_str()) == Some("tmpfs") {
-            continue;
+    if project.is_none() {
+        let mounts = value
+            .get("Mounts")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| platform_error("actual mounts missing"))?;
+        let expected_destination = if worker {
+            "/workspace"
+        } else {
+            "/models/model.gguf"
+        };
+        if mounts
+            .iter()
+            .filter(|m| m.get("Destination").and_then(|v| v.as_str()) == Some(expected_destination))
+            .count()
+            != 1
+        {
+            return Err(platform_error(
+                "exact required resource mount is absent or duplicated",
+            ));
         }
-        if worker {
-            if dest != "/workspace"
-                || m.get("Name").and_then(|v| v.as_str())
-                    != Some(format!("{}-working", d.volume_prefix).as_str())
-                || m.get("RW").and_then(|v| v.as_bool()) != Some(true)
-            {
-                return Err(platform_error("worker has an unexpected host mount"));
+        for m in mounts {
+            let dest = m.get("Destination").and_then(|v| v.as_str()).unwrap_or("");
+            if dest == "/tmp" && m.get("Type").and_then(|v| v.as_str()) == Some("tmpfs") {
+                continue;
             }
-        } else if dest != "/models/model.gguf"
-            || m.get("RW").and_then(|v| v.as_bool()) != Some(false)
-        {
-            return Err(platform_error(
-                "service has an unexpected writable or host mount",
-            ));
-        }
-        if !worker
-            && let crate::ModelService::Owned { model, .. } = &d.recipe.model_service
-            && m.get("Source").and_then(|v| v.as_str()) != model.to_str()
-        {
-            return Err(platform_error(
-                "service model mount is not the exact approved shared input",
-            ));
+            if worker {
+                if dest != "/workspace"
+                    || m.get("Name").and_then(|v| v.as_str())
+                        != Some(format!("{}-working", d.volume_prefix).as_str())
+                    || m.get("RW").and_then(|v| v.as_bool()) != Some(true)
+                {
+                    return Err(platform_error("worker has an unexpected host mount"));
+                }
+            } else if dest != "/models/model.gguf"
+                || m.get("RW").and_then(|v| v.as_bool()) != Some(false)
+            {
+                return Err(platform_error(
+                    "service has an unexpected writable or host mount",
+                ));
+            }
+            if !worker
+                && let crate::ModelService::Owned { model, .. } = &d.recipe.model_service
+                && m.get("Source").and_then(|v| v.as_str()) != model.to_str()
+            {
+                return Err(platform_error(
+                    "service model mount is not the exact approved shared input",
+                ));
+            }
         }
     }
     let devices = host.get("Devices").and_then(|v| v.as_array());
@@ -791,119 +915,6 @@ pub(crate) fn verify_container(
         return Err(platform_error("container has unapproved devices"));
     }
     Ok(())
-}
-
-// Shared observed kernel contract for worker, model and protected application containers.
-pub(crate) fn verify_limits<'a>(
-    value: &'a serde_json::Value,
-    limits: &crate::ContainerLimits,
-) -> Result<&'a serde_json::Value, ManagedError> {
-    let host = value
-        .get("HostConfig")
-        .ok_or_else(|| platform_error("container enforcement inspection missing"))?;
-    let temporary = host.get("Tmpfs").and_then(|v| v.as_object());
-    let options = temporary
-        .and_then(|v| v.get("/tmp"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .split(',')
-        .collect::<BTreeSet<_>>();
-    let size = format!("size={}", limits.temporary_bytes);
-    if temporary.is_none_or(|v| v.len() != 1)
-        || !["rw", "nodev", "nosuid", size.as_str()]
-            .into_iter()
-            .all(|v| options.contains(v))
-    {
-        return Err(platform_error(
-            "actual temporary filesystem differs from its independent configured limit",
-        ));
-    }
-    let has_no_new_privileges = host
-        .get("SecurityOpt")
-        .and_then(|v| v.as_array())
-        .is_some_and(|a| {
-            let mut settings = a
-                .iter()
-                .filter_map(|v| v.as_str())
-                .filter(|s| s.starts_with("no-new-privileges"));
-            matches!(
-                settings.next(),
-                Some("no-new-privileges" | "no-new-privileges=true")
-            ) && settings.next().is_none()
-        });
-    if host.get("Privileged").and_then(|v| v.as_bool()) != Some(false)
-        || host.get("ReadonlyRootfs").and_then(|v| v.as_bool()) != Some(true)
-        || host.get("Memory").and_then(|v| v.as_u64()) != Some(limits.memory_bytes)
-        || host.get("PidsLimit").and_then(|v| v.as_u64()) != Some(u64::from(limits.pids))
-        || host
-            .get("CpuQuota")
-            .and_then(|v| v.as_u64())
-            .zip(host.get("CpuPeriod").and_then(|v| v.as_u64()))
-            .is_none_or(|(quota, period)| {
-                quota == 0
-                    || period == 0
-                    || u128::from(quota) * 100
-                        != u128::from(period) * u128::from(limits.cpu_percent)
-            })
-        || !has_no_new_privileges
-        || host
-            .get("NetworkMode")
-            .and_then(|v| v.as_str())
-            .is_none_or(|n| n == "host")
-        || !private_id_mappings(host.get("IDMappings"))
-    {
-        return Err(platform_error(
-            "actual container namespace/resource enforcement differs from approved profile",
-        ));
-    }
-    // Podman serializes an empty capability set as either null or []; absence is not evidence.
-    if host.get("MemorySwap").and_then(|v| v.as_u64()) != Some(limits.memory_bytes)
-        || !value
-            .get("EffectiveCaps")
-            .is_some_and(|v| v.is_null() || v.as_array().is_some_and(Vec::is_empty))
-    {
-        return Err(platform_error(
-            "actual swap or effective capabilities differ from the protected profile",
-        ));
-    }
-    Ok(host)
-}
-
-fn private_id_mappings(value: Option<&serde_json::Value>) -> bool {
-    // Inspect reports mappings in the rootless parent namespace. Offset zero is the manager's
-    // identity; every container ID must instead map into subordinate IDs. UsernsMode is empty
-    // in Podman 6 even for --userns=auto, so verify the realized maps rather than that hint.
-    ["UidMap", "GidMap"].into_iter().all(|key| {
-        value
-            .and_then(|v| v.get(key))
-            .and_then(|v| v.as_array())
-            .is_some_and(|ranges| {
-                let mut next = 0_u64;
-                !ranges.is_empty()
-                    && ranges.iter().all(|range| {
-                        let Some(range) = range.as_str() else {
-                            return false;
-                        };
-                        let parts: Vec<_> = range.split(':').map(str::parse::<u64>).collect();
-                        let [Ok(container), Ok(host), Ok(size)] = parts.as_slice() else {
-                            return false;
-                        };
-                        if *container != next
-                            || *host == 0
-                            || *size == 0
-                            || host.checked_add(*size).is_none()
-                        {
-                            return false;
-                        }
-                        let Some(end) = next.checked_add(*size) else {
-                            return false;
-                        };
-                        next = end;
-                        true
-                    })
-                    && next >= crate::recipe::PRIVATE_USER_IDS
-            })
-    })
 }
 
 #[cfg(test)]
@@ -959,6 +970,7 @@ pub(crate) fn verify_setup(
         setup,
         &name,
         &["/bin/sh".to_owned(), "-c".to_owned(), script],
+        None,
         None,
         command::HELPER_TIMEOUT,
         command::HELPER_OUTPUT_BYTES,

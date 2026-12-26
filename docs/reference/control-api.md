@@ -1,4 +1,4 @@
-# Local control API 3.20
+# Local control API 3.21
 
 Use this API to submit ordinary tasks, discover permitted workflows and inspect retained results.
 All clients use the daemon's owner queue. The standalone [Svelte client](../../apps/web/README.md),
@@ -13,7 +13,7 @@ maps that credential to an immutable actor/grant revision. JSON cannot choose an
 Negotiate the exact version before use. The daemon refuses earlier versions, including 3.18.
 
 ```json
-{"protocol":{"major":3,"minor":20}}
+{"protocol":{"major":3,"minor":21}}
 ```
 
 Send this to `POST /v1/version`. `GET /v1/session` returns `daemon_id`, `daemon_name`,
@@ -47,13 +47,13 @@ collection sizes before dispatch.
 Success bodies use the common envelope:
 
 ```json
-{"protocol":{"major":3,"minor":20},"request_id":"req-1","value":{}}
+{"protocol":{"major":3,"minor":21},"request_id":"req-1","value":{}}
 ```
 
 Errors use a stable code and redacted explanation. They never include credentials or task content:
 
 ```json
-{"protocol":{"major":3,"minor":20},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
+{"protocol":{"major":3,"minor":21},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
 ```
 
 `unauthenticated` means the credential failed, `unauthorized` means the current grant does not
@@ -198,6 +198,17 @@ Submit the original selection with the reviewed executor generation. A fresh tas
 cannot assert the preview's `bound` result. A text revision may retain its own accepted
 binding unchanged. A `restricted` projection cannot be resubmitted.
 
+Select an available `podman` environment with its exact `capability`,
+`operation` and `generation`. A read or write covers the whole folder at
+`/project`. A write also requires `allow_changes`. A direct task selects
+that worker as executor with no tools. Supply the named input `command` as
+inline text containing JSON such as `{"argv":["/usr/bin/cat","brief"]}`.
+For a model, select only that worker as a process tool. No host file tools
+are implied. An installation or project change requires a new review for
+new work. A readable result can include `project_worker` with the selected
+capability, generation, access and working directory. This shows what the
+task could use. Check the execution record to see whether a model used it.
+
 ## Ordinary task routes
 
 | Method and route | Purpose |
@@ -259,7 +270,7 @@ For example, send the original JSON body to
 `POST /v1/workflow-requests/supply-manifest-1/verify?major=3&minor=3&workflow=WORKFLOW_ID`.
 Supply the original destination for edits and omit `workflow` for creates. Use the current
 daemon protocol for transport. The query selects a supported public request format
-(3.1–3.3 or 3.7–3.20). Earlier receipts did not record the sender's version, so a match
+(3.1–3.3 or 3.7–3.21). Earlier receipts did not record the sender's version, so a match
 establishes the destination and canonical request only.
 
 The daemon checks the actor's current inspection permission on the recorded workflow before

@@ -5,12 +5,13 @@ use crate::{
     store::{ARTIFACT_DIRECTORY, TEMP_DIRECTORY},
 };
 use milkdrift_authority::ActorRef;
-use milkdrift_capability::PeerId;
+use milkdrift_blueprint::{NewTask, ProjectEnvironment, method::MethodTemplate};
+use milkdrift_capability::{CapabilityId, CapabilityRequirement, OperationId, PeerId};
 use milkdrift_persistence::{
     DaemonDisplayName, DaemonMetadataStore, NativePathRoot, ProjectMutation, ProjectOperation,
     ProjectRecord, ProjectStore, WorkflowCommitOutcome, WorkflowStorageIncrease,
     WorkflowStorageLimits, WorkflowStorageManagement,
-    method::{MethodCatalog, MethodStore},
+    method::{MethodCatalog, MethodMutation, MethodOperation, MethodRecord, MethodStore},
 };
 use redb::backends::FileBackend;
 use std::fs;
@@ -139,9 +140,25 @@ fn edit_after_activation(destination: &Path, format: u64) -> TestResult {
     assert_eq!(store.workflow_storage_usage()?.active, ENTERED);
     check_replay(&store)?;
     let id = WorkflowId::new("waiting")?;
-    assert_eq!(store.method_catalog()?, MethodCatalog::default());
+    if format == 46 {
+        let (receipt, method) = prior_method()?;
+        assert_eq!(
+            store.method_operation(&receipt.actor, &receipt.key)?,
+            Some(receipt.clone())
+        );
+        assert_eq!(
+            store.method_catalog()?.templates.get(&receipt.id),
+            Some(&method)
+        );
+        assert_eq!(
+            store.mutate_method(0, receipt.clone(), MethodMutation::Save(method))?,
+            receipt
+        );
+    } else {
+        assert_eq!(store.method_catalog()?, MethodCatalog::default());
+    }
     assert!(store.method_origin(&id, &TaskId::new("draft")?)?.is_none());
-    if format == 45 {
+    if format >= 45 {
         let project = store
             .project_for_workflow(&id)?
             .ok_or("lost project association")?;
@@ -238,7 +255,49 @@ fn edit_after_activation(destination: &Path, format: u64) -> TestResult {
     check_replay(&reopened)
 }
 
-fn associate_project(store: &RedbStore, root: &Path, workflow: WorkflowId) -> TestResult {
+fn prior_method() -> TestResult<(MethodOperation, MethodRecord)> {
+    let receipt = MethodOperation {
+        actor: ActorRef::new("editor")?,
+        key: "save".into(),
+        canonical_request: serde_json::to_vec("save")?,
+        id: "reading".into(),
+        generation: 1,
+        workflow: None,
+        workflow_generation: None,
+    };
+    let alias = TaskId::new("read")?;
+    let capability = CapabilityRequirement::new(OperationId::new("measure.read")?)
+        .exact(CapabilityId::new("local")?);
+    let record = MethodRecord {
+        id: receipt.id.clone(),
+        owner: receipt.actor.clone(),
+        generation: 1,
+        generations: BTreeMap::from([(alias.clone(), 1)]),
+        template: MethodTemplate {
+            name: "Read a measurement".into(),
+            parameters: BTreeMap::new(),
+            instructions: BTreeMap::new(),
+            tasks: vec![NewTask {
+                alias,
+                definition: serde_json::from_value(json!({
+                    "title": "Read", "instructions": "Read the measurement.",
+                    "capability": capability, "required": false,
+                }))?,
+            }],
+            apply_instructions: BTreeMap::new(),
+            calls: Vec::new(),
+            exports: BTreeMap::new(),
+        },
+    };
+    Ok((receipt, record))
+}
+
+fn associate_project(
+    store: &RedbStore,
+    root: &Path,
+    workflow: WorkflowId,
+    environment: ProjectEnvironment,
+) -> TestResult {
     let project = ProjectRecord {
         id: "pinned".into(),
         generation: 1,
@@ -250,7 +309,7 @@ fn associate_project(store: &RedbStore, root: &Path, workflow: WorkflowId) -> Te
             write: false,
         },
         settings: milkdrift_blueprint::ProjectSettings {
-            environment: milkdrift_blueprint::ProjectEnvironment::Host,
+            environment,
             allow_changes: false,
         },
     };
@@ -296,8 +355,12 @@ fn resume_after_each_commit(format: u64) -> TestResult {
         if format >= 34 {
             let store = RedbStore::open(root)?;
             let snapshot = create_with_document(&store, &task(), &current_document()?)?;
-            if format == 45 {
-                associate_project(&store, root, snapshot.workflow)?;
+            if format >= 45 {
+                associate_project(&store, root, snapshot.workflow, ProjectEnvironment::Host)?;
+            }
+            if format == 46 {
+                let (receipt, method) = prior_method()?;
+                store.mutate_method(0, receipt, MethodMutation::Save(method))?;
             }
         } else {
             create(root)?;
@@ -485,6 +548,88 @@ fn physical_45_preserves_project_and_workflow_receipts_without_creating_origins(
 }
 
 #[test]
+fn physical_46_preserves_methods_and_projects_without_worker_attachments() -> TestResult {
+    resume_after_each_commit(46)
+}
+
+#[test]
+fn physical_46_refuses_worker_settings_in_an_earlier_task_definition() -> TestResult {
+    let root = private_test_directory()?;
+    let mut row = task();
+    *row.get_mut("version").ok_or("missing version")? = json!(2);
+    *row.get_mut("previous_definitions")
+        .ok_or("missing history")? = json!([{
+        "title":"Earlier draft",
+        "execution":{"kind":"bound","binding":{"settings":{"environment":{"kind":"podman"}}}},
+    }]);
+    create_with_document(&RedbStore::open(root.path())?, &row, &current_document()?)?;
+    refuse_worker_selection(root.path(), "unexpected historical Podman task selection")
+}
+
+fn worker_environment() -> ProjectEnvironment {
+    ProjectEnvironment::Podman {
+        capability: "managed.build.worker".into(),
+        operation: "workspace.execute".into(),
+        generation: 1,
+    }
+}
+
+#[test]
+fn physical_46_refuses_worker_settings_in_a_saved_method() -> TestResult {
+    use milkdrift_blueprint::{ProjectSettings, TaskExecution, TaskProjectAccess};
+    let root = private_test_directory()?;
+    let (receipt, mut method) = prior_method()?;
+    let task = method.template.tasks.first_mut().ok_or("missing task")?;
+    task.definition.capability = CapabilityRequirement::new(OperationId::new("workspace.execute")?)
+        .exact(CapabilityId::new("managed.build.worker")?);
+    task.definition.execution = TaskExecution::Explicit {
+        expected_generation: 1,
+        settings: ProjectSettings {
+            environment: worker_environment(),
+            allow_changes: false,
+        },
+        access: TaskProjectAccess::Read,
+        tools: Vec::new(),
+    };
+    RedbStore::open(root.path())?.mutate_method(0, receipt, MethodMutation::Save(method))?;
+    refuse_worker_selection(root.path(), "unexpected historical Podman method selection")
+}
+
+#[test]
+fn physical_46_cannot_introduce_a_worker_attachment_on_conversion() -> TestResult {
+    let root = private_test_directory()?;
+    let store = RedbStore::open(root.path())?;
+    let snapshot = create_with_document(&store, &task(), &current_document()?)?;
+    associate_project(&store, root.path(), snapshot.workflow, worker_environment())?;
+    drop(store);
+    refuse_worker_selection(
+        root.path(),
+        "unexpected historical Podman project registration",
+    )
+}
+
+fn refuse_worker_selection(root: &Path, expected: &str) -> TestResult {
+    let scratch = private_test_directory()?;
+    let source = root.join(DATABASE_FILENAME);
+    previous_format(&Database::open(&source)?, 46)?;
+    let original = fs::read(&source)?;
+    assert!(matches!(
+        RedbStore::open(root),
+        Err(PersistenceError::UnsupportedVersion {
+            found: 46,
+            supported: 47,
+            ..
+        })
+    ));
+    let config = RedbStoreConfig::new(root);
+    assert!(matches!(inspect(&config, scratch.path(), |_, _| Ok(())),
+        Err(PersistenceError::Storage { class: StorageFailureClass::Corruption, message })
+            if message == expected));
+    assert_eq!(fs::read(source)?, original);
+    Ok(())
+}
+
+#[test]
 fn physical_39_cannot_claim_a_prior_expiry_even_with_a_matching_header_and_balance() -> TestResult {
     let root = private_test_directory()?;
     let scratch = private_test_directory()?;
@@ -653,7 +798,7 @@ fn physical_39_keeps_approved_limits_exact_receipts_and_the_successor_slot() -> 
         RedbStore::open(root.path()),
         Err(PersistenceError::UnsupportedVersion {
             found: 39,
-            supported: 46,
+            supported: 47,
             ..
         })
     ));

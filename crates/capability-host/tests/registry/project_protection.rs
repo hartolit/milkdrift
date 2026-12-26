@@ -177,3 +177,142 @@ fn retained_project_binding_is_refused_by_current_operator_protection_before_ada
     assert_eq!(std::fs::read(operator_file)?, b"protected bytes");
     Ok(())
 }
+
+#[test]
+fn podman_selection_requires_the_reviewed_local_worker_and_whole_folder() -> TestResult {
+    use milkdrift_capability::{
+        BoundedJson, CapabilityCategory, ExecutionTrustClass, ExtensionKey,
+        managed::MANAGED_BINDING_EXTENSION,
+    };
+    use serde_json::json;
+    let project = tempfile::tempdir()?;
+    let folder = project.path().join("source");
+    std::fs::create_dir(&folder)?;
+    let mut binding = read_binding(&folder)?;
+    let worker_id = CapabilityId::new("managed.build.worker")?;
+    let operation = OperationId::new("workspace.execute")?;
+    let model = descriptor("model", 1, "fixture", 1)?;
+    let contract = model
+        .operations()
+        .values()
+        .next()
+        .ok_or("operation missing")?
+        .clone();
+    let worker = |generation, resource, mutation, locality, trust| -> TestResult<_> {
+        let binding = BoundedJson::new(json!({
+            "installation":"build","generation":generation,"recipe_digest":format!("b3_{}", "1".repeat(64)),
+            "resources":[{"resource":resource,"mutation":mutation}]
+        }))?;
+        Ok(DescriptorBuilder::new(
+            worker_id.clone(),
+            7,
+            CapabilityCategory::Process,
+            AdmissionConstraints::new(1, 0)?,
+            locality,
+        )
+        .execution_trust(trust)
+        .operations(BTreeMap::from([(operation.clone(), contract.clone())]))
+        .extensions(BTreeMap::from([(
+            ExtensionKey::new(MANAGED_BINDING_EXTENSION)?,
+            binding,
+        )]))
+        .build()?)
+    };
+    let sandboxed = ExecutionTrustClass::SandboxedProcess;
+    let descriptor = worker(7, "working", true, Locality::Local, sandboxed)?;
+    let snapshot = ResolvedCapabilitySnapshot::from_descriptor(&descriptor, &operation)?;
+    let request = request(&snapshot, "podman-project")?;
+    let context = AdapterExecutionContext::direct(DirectInputSelection::new(&request, 1024)?);
+    let select = |binding: &TaskProjectBinding, descriptor: &CapabilityDescriptor| {
+        context
+            .clone()
+            .with_project_binding_for_test(binding.clone())
+            .podman_project(descriptor, &operation)
+    };
+    assert!(context.podman_project(&descriptor, &operation)?.is_none());
+    assert!(select(&binding, &descriptor).is_err());
+    binding.settings.environment = ProjectEnvironment::Podman {
+        capability: worker_id.to_string(),
+        operation: operation.to_string(),
+        generation: 7,
+    };
+    assert_eq!(
+        select(&binding, &descriptor)?,
+        Some(capture_native_project_root(&folder, false)?)
+    );
+    for wrong in [
+        worker(8, "working", true, Locality::Local, sandboxed)?,
+        worker(7, "other", true, Locality::Local, sandboxed)?,
+        worker(7, "working", false, Locality::Local, sandboxed)?,
+        worker(7, "working", true, Locality::Remote, sandboxed)?,
+        worker(
+            7,
+            "working",
+            true,
+            Locality::Local,
+            ExecutionTrustClass::TrustedHostProcess,
+        )?,
+        milkdrift_capability_host::managed::managed_lifecycle_descriptor()?,
+    ] {
+        assert!(select(&binding, &wrong).is_err());
+    }
+    let registry = host(BTreeMap::new(), 1)?;
+    registry.register(
+        descriptor.clone(),
+        Arc::new(FakeAdapter::new(worker_id.clone())),
+        Some(observation(&descriptor, 100, true)?),
+    )?;
+    let (evaluator, authority) = selection::exact_authority(
+        CapabilityAuthorityScope::allow_any(SideEffectClass::Unknown),
+        BTreeSet::new(),
+    )?;
+    let resolve = |binding: &TaskProjectBinding, requirement: &CapabilityRequirement| {
+        registry.resolve_authorized_at(
+            requirement,
+            &authority
+                .clone()
+                .with_project_binding(Some(binding.clone())),
+            &evaluator,
+            150,
+        )
+    };
+    let requirement = CapabilityRequirement::new(operation.clone());
+    assert!(resolve(&binding, &requirement).is_err());
+    let exact = requirement.exact(worker_id.clone());
+    assert_eq!(resolve(&binding, &exact)?.snapshot(), &snapshot);
+    let mut changed = binding.clone();
+    changed.settings.environment = ProjectEnvironment::Podman {
+        capability: worker_id.to_string(),
+        operation: operation.to_string(),
+        generation: 6,
+    };
+    assert!(resolve(&changed, &exact).is_err());
+    assert!(select(&changed, &descriptor).is_err());
+    changed = binding.clone();
+    changed.access = TaskProjectAccess::None;
+    changed.paths.clear();
+    changed.scopes.clear();
+    assert!(select(&changed, &descriptor).is_err());
+    let nested = folder.join("narrow");
+    std::fs::create_dir(&nested)?;
+    let mut narrowed = read_binding(&nested)?;
+    narrowed.folder = binding.folder.clone();
+    narrowed.settings = binding.settings.clone();
+    assert!(select(&narrowed, &descriptor).is_err());
+    binding.access = TaskProjectAccess::Write;
+    binding.settings.allow_changes = true;
+    assert!(select(&binding, &descriptor).is_err());
+    binding.paths.first_mut().ok_or("missing scope")?.write = true;
+    assert_eq!(
+        select(&binding, &descriptor)?,
+        Some(capture_native_project_root(&folder, true)?)
+    );
+    binding.settings.allow_changes = false;
+    assert!(select(&binding, &descriptor).is_err());
+    binding.settings.allow_changes = true;
+    std::fs::rename(&folder, project.path().join("original"))?;
+    std::fs::create_dir(&folder)?;
+    assert!(select(&binding, &descriptor).is_err());
+    assert!(resolve(&binding, &exact).is_err());
+    Ok(())
+}

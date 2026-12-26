@@ -1,8 +1,8 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, expect, it, vi } from 'vitest';
 import App from '../App.svelte';
-import { acceptedTask, delayedRead, session, workflow } from '../lib/canvas.test-fixtures';
-import type { MethodCommandRequest, MethodDto, MethodPreviewDto, MethodQueuedDto, MethodReceiptDto, TaskReadDto } from '../lib/protocol.generated';
+import { acceptedTask, delayedRead, session, worker, workerEnvironment, workerOffer, workflow } from '../lib/canvas.test-fixtures';
+import type { MethodCommandRequest, MethodDto, MethodPreviewDto, MethodQueuedDto, MethodReceiptDto, ProjectDto, TaskReadDto } from '../lib/protocol.generated';
 import { copy } from '../lib/canvas';
 import { DaemonClient, DaemonError } from '../lib/transport';
 
@@ -34,13 +34,20 @@ function receipt(request: MethodCommandRequest, id: string, generation = 1): Met
   return { request_id: request.request_id, id, generation, workflow_id: request.command.kind === 'save' ? null : 'workflow-a', aliases: {}, exports: {} };
 }
 
-async function connect(handle: (path: string, request: MethodCommandRequest) => unknown, canEdit = true, tasks: TaskReadDto[] = []) {
-  const grant = { ...session(), can_use_methods: true, can_edit_methods: canEdit };
+async function connect(handle: (path: string, request: MethodCommandRequest) => unknown, canEdit = true, tasks: TaskReadDto[] = [], project?: ProjectDto) {
+  const grant = { ...session(), can_use_methods: true, can_edit_methods: canEdit, can_inspect_projects: !!project };
   const existing = workflow(tasks);
+  if (project) {
+    existing.project_id = project.id;
+    grant.authoring.push(worker);
+    grant.capabilities.push(worker.capability);
+  }
   const stream = vi.spyOn(DaemonClient.prototype, 'stream').mockImplementation(async (_path, _event, signal) =>
     new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true })));
   const request = vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string, body?: unknown) => {
     if (path === '/v1/session') return grant as T;
+    if (path.startsWith('/v1/projects?')) return { items: [project], next_cursor: null } as T;
+    if (path === '/v1/project-environments') return { items: [workerOffer] } as T;
     if (path.startsWith('/v1/workflows?')) return { items: [existing], next_cursor: null, truncated: false } as T;
     if (path === '/v1/workflows/workflow-a') return existing as T;
     if (path.includes('/tasks/')) return tasks.find(task => path.endsWith(task.id)) as T;
@@ -69,6 +76,94 @@ async function openUses() {
   await click('Use method');
   await screen.findByRole('combobox', { name: 'Choose method' });
 }
+
+const project: ProjectDto = {
+  id: 'lab', generation: 4, name: 'Lab', folder: '/work/research', availability: 'available', can_manage: false,
+  settings: { environment: { kind: 'host' }, allow_changes: false },
+};
+
+it('keeps an explicit worker selection visible while editing a method outside a project', async () => {
+  const saved = copy(calibration);
+  saved.template.tasks[0].definition.execution = {
+    kind: 'explicit', expected_generation: 4, access: 'write', settings: { environment: workerEnvironment, allow_changes: true },
+    tools: [{ kind: 'process', capability: worker.capability }],
+  };
+  await connect(path => path === '/v1/methods/m-calibrate' ? saved : undefined);
+  await click('Methods');
+  await change('Saved method', calibration.id);
+  await screen.findByText(/Project generation 4 · Read & write · Podman worker/);
+  await click('Edit method');
+  expect(screen.getByText('/project')).toBeTruthy();
+  expect(screen.getByText(/Tool · managed.lab.worker · workspace.execute/)).toBeTruthy();
+  expect(screen.queryByLabelText('Task access')).toBeNull();
+  await click('Remove project access and use without a project');
+  expect(screen.queryByText('/project')).toBeNull();
+});
+
+it('saves a method with explicit read-only worker access without adopting another project’s defaults', async () => {
+  const { request } = await connect(path => {
+    if (path === '/v1/method-commands') throw new Error('Review request');
+  }, true, [], project);
+  await fireEvent.click(screen.getByRole('heading', { name: 'Research workflow' }).closest('button')!);
+  await screen.findByText(/Lab/, { selector: '.eyebrow' });
+  await click('Methods');
+  await click('New method');
+  await input('Method name', 'Check folder');
+  await click('Add method task');
+  await input('Task title', 'Worker cwd');
+  await input('Instructions', 'Print current folder');
+  const executors = within(screen.getByLabelText('Model or agent'));
+  await change('Model or agent', (executors.getByRole('option', { name: /Podman worker lab/ }) as HTMLOptionElement).value);
+  await input('Worker command', '/usr/bin/pwd');
+  await change('Task access', (screen.getByRole('option', { name: /Read only · Podman worker/ }) as HTMLOptionElement).value);
+  expect(screen.queryByRole('option', { name: /Read & write · Podman worker/ })).toBeNull();
+  await click('Save method');
+  await screen.findByText('Review request');
+  expect(request.mock.calls.find(([path]) => path === '/v1/method-commands')?.[1]).toMatchObject({
+    command: { kind: 'save', template: { tasks: [{ definition: { capability: worker.capability, authoring_generation: 7,
+      outputs: { worker_result: { required: true } }, paths: [], tools: [],
+      inputs: { command: { kind: 'inline', value: { kind: 'text', text: '{"argv":["/usr/bin/pwd"]}' } } },
+      execution: { kind: 'explicit', expected_generation: 4, access: 'read', settings: { environment: workerEnvironment, allow_changes: false }, tools: [] },
+    } }] } },
+  });
+});
+
+it('shows the resolved worker in a method expansion and the accepted generation beside its retained result', async () => {
+  const folder = { requested: project.folder, physical: '/physical/research', identity: 'fixture' };
+  const task = acceptedTask('local');
+  const paths = [{ path: project.folder, write: false }];
+  const tools = [{ kind: 'process' as const, capability: worker.capability }];
+  const settings = { environment: workerEnvironment, allow_changes: false };
+  task.definition = { ...definition, paths, tools, execution: { kind: 'bound', binding: {
+    paths, scopes: [folder], folder, project_id: project.id, tools, settings, access: 'read', generation: 4,
+  } } };
+  task.method_origin = { alias: 'clock', use_id: queued.id, purpose: queued.selection.purpose, sources: [summary],
+    aliases: { clock: task.id }, exports: {}, local_changes: false };
+  task.state = 'completed';
+  task.result = { text: 'Measurements complete', text_truncated: false, text_unavailable: false, digest: 'digest',
+    follow_up_output: null, outputs: {}, artifacts: [], input_digests: {},
+    project_worker: { capability: worker.capability.id, generation: 7, directory: '/project', access: 'read' } };
+  await connect(path => {
+    if (path.startsWith('/v1/method-uses?workflow_id=')) return { items: [{ ...queued, blocked: null }] };
+    if (path === '/v1/method-preview') return { ...preview, tasks: [{ alias: 'clock', definition: task.definition }] };
+  }, false, [task], { ...project, generation: 5 });
+  await openUses();
+  await click('Preview queued use');
+  await screen.findByText('Effective access · Read only · Podman worker');
+  expect(screen.getByText('/work/research · project generation 4')).toBeTruthy();
+  expect(screen.getByText(/generation 7 on Studio A/)).toBeTruthy();
+  expect(screen.getByText('/project')).toBeTruthy();
+  await click('Back to queue');
+  await click('Open Measure clock · completed');
+  const origin = await screen.findByRole('region', { name: 'Method origin' });
+  expect(origin.textContent).toContain('Accepted project access · Read only · Podman worker');
+  expect(origin.textContent).toContain('project generation 4');
+  await fireEvent.click(within(screen.getByRole('complementary', { name: 'Selected item' })).getByRole('button', { name: 'Read result' }));
+  expect(screen.getByTestId('result-output').textContent).toBe('Measurements complete');
+  const workerSelection = screen.getByText(/Selected Podman worker/);
+  expect(workerSelection.textContent).toContain('generation 7 · Read only at /project on Studio A');
+  expect(workerSelection.textContent).toContain('does not confirm a call');
+});
 
 it('uses real executor generations and connects a nested export without copying its tasks into the parent', async () => {
   const { request } = await connect(path => {

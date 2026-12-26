@@ -1,4 +1,7 @@
 //! Opt-in physical lane. This invokes real Podman/systemd and never substitutes fake isolation.
+#[cfg(target_os = "linux")]
+#[path = "support/project.rs"]
+mod project;
 #[path = "support/serving.rs"]
 mod support;
 use milkdrift_authority::*;

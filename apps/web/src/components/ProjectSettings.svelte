@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy } from 'svelte';
   import { SvelteURLSearchParams } from 'svelte/reactivity';
-  import type { ProjectCommandDto, ProjectDirectoryPageDto, ProjectEnvironmentPageDto, ProjectReceiptDto, TaskSessionDto, WorkflowReadDto } from '../lib/protocol.generated';
+  import type { ProjectCommandDto, ProjectDirectoryPageDto, ProjectReceiptDto, TaskSessionDto, WorkflowReadDto } from '../lib/protocol.generated';
   import { copy } from '../lib/canvas';
-  import { environmentLabel, projectDraft, type ProjectCatalog, type ProjectDraft } from '../lib/projects';
+  import { environmentKey, environmentLabel, projectDraft, type ProjectCatalog, type ProjectDraft } from '../lib/projects';
   import { DaemonClient, DaemonError } from '../lib/transport';
   import ProjectChooser from './ProjectChooser.svelte';
 
@@ -14,7 +14,6 @@
   } = $props();
 
   let directories = $state<ProjectDirectoryPageDto | null>(null);
-  let environments = $state<ProjectEnvironmentPageDto | null>(null);
   let trail = $state<string[]>([]);
   let error = $state('');
   let notice = $state('');
@@ -25,7 +24,9 @@
   const project = $derived(catalog.items.find(item => item.id === draft.id));
   const locked = $derived(busy || !!draft.pending || !session.can_manage_projects || !!draft.id && !project?.can_manage);
   const stale = $derived(!!project && draft.generation !== project.generation);
-  const environment = $derived(environments?.items.find(choice => JSON.stringify(choice.environment) === JSON.stringify(draft.settings.environment)));
+  const selected = $derived(draft.settings.environment);
+  const environment = $derived(catalog.environments.find(choice => environmentKey(choice.environment) === environmentKey(selected)));
+  const canSave = $derived(!locked && !stale && environment?.available && (selected.kind !== 'process' || draft.settings.allow_changes));
 
   $effect(() => {
     if (project && !draft.dirty && !draft.pending && stale) draft = projectDraft(project);
@@ -37,16 +38,6 @@
     if (lifetime.signal.aborted) return;
     error = failure instanceof Error ? failure.message : 'The daemon request failed.';
     if (failure instanceof DaemonError && (failure.status === 401 || failure.code === 'daemon_identity_mismatch')) onerror(failure);
-  }
-
-  onMount(() => {
-    if (session.can_manage_projects) void loadEnvironments();
-  });
-
-  async function loadEnvironments() {
-    try {
-      environments = await client.request<ProjectEnvironmentPageDto>('/v1/project-environments', undefined, lifetime.signal);
-    } catch (failure) { report(failure); }
   }
 
   async function browse(parent?: string, cursor?: string) {
@@ -137,8 +128,9 @@
   {#if project}
     <dl class="facts">
       <dt>Folder</dt><dd>{project.folder}</dd>
-      <dt>Availability</dt><dd>{project.availability}</dd>
-      <dt>Defaults</dt><dd>{environmentLabel(project.settings.environment)} · {project.settings.allow_changes ? 'Read & write' : 'Read only'} · generation {project.generation}</dd>
+      <dt>Folder availability</dt><dd>{project.availability}</dd>
+      <dt>Defaults</dt><dd>{environmentLabel(project.settings.environment)} · {project.settings.allow_changes ? 'Read & write' : 'Read only'} · project generation {project.generation}</dd>
+      {#if project.settings.environment.kind === 'podman'}<dt>Worker folder</dt><dd><code>/project</code> on {session.daemon_name}</dd>{/if}
     </dl>
     {#if stale && draft.dirty}
       <p class="notice warning">This project changed while you were editing. Check the current defaults above before using your choices.</p>
@@ -190,27 +182,41 @@
   {/if}
 
   {#if session.can_manage_projects && (!draft.id || project?.can_manage)}
-    <label>Execution environment<select disabled={locked || !environments} value={JSON.stringify(draft.settings.environment)} onchange={(event) => {
-      const choice = environments?.items.find(item => JSON.stringify(item.environment) === event.currentTarget.value);
-      if (choice) { draft.settings.environment = copy(choice.environment); draft.dirty = true; }
+    <label>Execution environment<select disabled={locked || !catalog.environments.length} value={environmentKey(selected)} onchange={(event) => {
+      const choice = catalog.environments.find(item => environmentKey(item.environment) === event.currentTarget.value);
+      if (choice?.available) { draft.settings.environment = copy(choice.environment); draft.dirty = true; }
     }}>
-      {#if !environment}<option value={JSON.stringify(draft.settings.environment)}>Environment unavailable</option>{/if}
-      {#each environments?.items ?? [] as item (JSON.stringify(item.environment))}
-        <option value={JSON.stringify(item.environment)} disabled={!item.available}>{item.label}{item.environment.kind === 'process' ? ` · generation ${item.environment.generation}` : ''}{item.available ? '' : ' · unavailable'}</option>
+      {#if !environment}<option disabled value={environmentKey(selected)}>{environmentLabel(selected)} · {catalog.loading ? 'Checking availability…' : 'Unavailable'}</option>{/if}
+      {#each catalog.environments as item (environmentKey(item.environment))}
+        <option value={environmentKey(item.environment)} disabled={!item.available}>{environmentLabel(item.environment, item.label)}{item.available ? '' : ' · unavailable'}</option>
       {/each}
     </select></label>
-    {#if environment?.reason}<p class="notice">{environment.reason}</p>{/if}
+    {#if catalog.environmentError}<p class="notice warning" role="alert">{catalog.environmentError}</p>
+    {:else if !environment && !catalog.loading}
+      <p class="notice warning">This environment generation is no longer offered. Refresh the choices or select a current environment.</p>
+    {/if}
+    {#each catalog.environments.filter(item => !item.available) as item (environmentKey(item.environment))}
+      <p class="notice warning">{environmentLabel(item.environment, item.label)} · {item.reason ?? 'Unavailable. Ask the daemon operator to check this environment.'}</p>
+    {/each}
+    {#if environment?.available && environment.reason}<p class="notice">{environment.reason}</p>{/if}
     <label class="checkbox-label"><input type="checkbox" disabled={locked} bind:checked={draft.settings.allow_changes} onchange={() => draft.dirty = true} /> Allow project changes</label>
-    <p class="field-hint">New tasks can inherit these choices. Choose a model separately for each task. Trusted host processes require permission to change files. Claims do not sandbox a process or block your editor.</p>
+    {#if selected.kind === 'podman'}
+      <p class="field-hint" role="status">The worker starts in <code>/project</code> with the whole folder on {session.daemon_name} mounted {draft.settings.allow_changes ? 'read and write' : 'read only'}. The daemon must verify the mount before execution.</p>
+    {:else if selected.kind === 'process'}
+      <p class="notice">Trusted host processes require permission to change files. Claims do not sandbox a process or block your editor.</p>
+    {:else if !catalog.loading && !catalog.environmentError && !catalog.environments.some(item => item.environment.kind === 'podman')}
+      <p class="field-hint">No Podman worker is offered for project folders on this connection.</p>
+    {/if}
+    <p class="field-hint">New tasks can inherit these choices. Choose a model or agent separately for each task.</p>
     {#if draft.settings.allow_changes}<p class="notice warning">Tasks using these defaults can change real files on {session.daemon_name}.</p>{/if}
     {#if project}
-      <button class="primary" disabled={locked || stale || !environment?.available || JSON.stringify(draft.settings) === JSON.stringify(project.settings)} onclick={() => submit({ kind: 'settings', project_id: draft.id, expected_generation: draft.generation!, settings: draft.settings })}>Save project settings</button>
+      <button class="primary" disabled={!canSave || JSON.stringify(draft.settings) === JSON.stringify(project.settings)} onclick={() => submit({ kind: 'settings', project_id: draft.id, expected_generation: draft.generation!, settings: draft.settings })}>Save project settings</button>
       <details><summary>Unregister project</summary>
         <p>Only an unused project can be unregistered. Its folder and files stay in place.</p>
         <button class="danger" disabled={locked || draft.dirty || stale} onclick={() => submit({ kind: 'remove', project_id: draft.id, expected_generation: draft.generation! })}>Unregister unused project</button>
       </details>
     {:else}
-      <button class="primary" disabled={locked || !environment?.available || !draft.folder || !draft.name.trim()} onclick={() => submit({ kind: 'attach', folder: draft.folder, name: draft.name, settings: draft.settings })}>Attach project</button>
+      <button class="primary" disabled={!canSave || !draft.folder || !draft.name.trim()} onclick={() => submit({ kind: 'attach', folder: draft.folder, name: draft.name, settings: draft.settings })}>Attach project</button>
     {/if}
   {/if}
   {#if draft.dirty && !draft.pending}<button class="quiet" disabled={busy} onclick={() => select(draft.id)}>Discard project draft</button>{/if}
@@ -220,5 +226,5 @@
     <div class="form-actions"><button onclick={() => send('lookup')}>Find project receipt</button><button onclick={() => send('replay')}>Replay exact project request</button></div>
   {/if}
   {#if notice}<p class="notice" role="status">{notice}</p>{/if}
-  <button class="quiet" disabled={loading || busy} onclick={() => { void onrefresh(); if (session.can_manage_projects) void loadEnvironments(); }}>Refresh project choices</button>
+  <button class="quiet" disabled={loading || busy} onclick={onrefresh}>Refresh project choices</button>
 </section>

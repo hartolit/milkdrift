@@ -78,13 +78,7 @@ pub(crate) fn install_cleanup(setup: &ApprovedSetup) -> Result<(), ManagedError>
     verify_cleanup(setup)?;
     let directory = d.systemd_directory.join(format!("{}.service.d", d.unit));
     if !directory.exists() {
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        builder.create(&directory).map_err(platform_error)?;
+        crate::platform::create_private_directory(&directory).map_err(platform_error)?;
     }
     let path = directory.join("50-milkdrift.conf");
     if !path.exists() {

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import type { TaskSessionDto } from '../lib/protocol.generated';
+  import { hasWorkerCommand } from '../lib/task-input';
   import type { DaemonClient } from '../lib/transport';
 
   let { session, client, onrefresh, onerror, onback }: {
@@ -66,6 +67,8 @@
                 <p class="muted">{item.contract.inputs.filter((input) => input.required).length ? `${item.contract.inputs.filter((input) => input.required).length} required input${item.contract.inputs.filter((input) => input.required).length === 1 ? '' : 's'}` : 'No required file or text input'}{item.contract.allows_additional_inputs ? ' · Accepts connected context' : ''}</p>
                 {#if item.contract.category === 'model'}
                   <p class="muted">{item.contract.supports_actions ? 'Can propose follow-up tasks' : 'Manual follow-up only'} · {item.contract.supports_tools ? item.contract.supports_file_tools ? 'Process and file tools supported' : 'Process tools supported' : 'No tools'}</p>
+                {:else if hasWorkerCommand(item.contract)}
+                  <p class="muted">Podman worker · generation {item.contract.generation}. Standalone work uses <code>/workspace</code>. To use a registered folder at <code>/project</code>, choose an available worker under Task access.</p>
                 {/if}
               {:else}
                 <p class="notice warning">Connection details are unavailable. Refresh before adding new work.</p>
