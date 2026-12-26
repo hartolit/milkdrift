@@ -1197,6 +1197,153 @@ inventories exposed the new expiry port, counts and runtime operation
 without changing the public daemon or control surface. Logs are under
 `target/revival-03/expire-*` and `check40-*`.
 
+### Rolling collection under load
+
+Three release runs at `3d223cfa` used the
+[active driver](../../tools/evidence/src/bin/connected-tasks/growth/active.rs),
+production daemon, loopback clients and redb on Windows 11 10.0.26300,
+Core i9-13905H, 20 logical processors, Rust 1.95.0 x86_64 MSVC.
+The private `target/revival-03/cycles-verified/build.txt` records the build
+and binary hashes. Each of `cycles-b`, `cycles-c` and `cycles-d` beside it
+has its own `active.json`, checkpoints and `workflow-cost.json`.
+The [01 measurements](#snapshot-growth-with-one-outstanding-obligation)
+remain separate. They used a paused workflow without starts.
+
+Each repetition kept one workflow through both renewals and four
+collection cycles. The controlled model received 501 input bytes and
+returned 450 answer bytes per timing probe. Times below are milliseconds.
+Delay runs from admission to start for immediately ready tasks. The
+first row uses creation. Later rows use four additions per run. The two
+delay values are the pooled median by nearest rank and the longest wait.
+Recovery includes launch and polling for authenticated readiness. Other
+ranges show the observed minimum and maximum across runs. Logical history
+and receipts exclude their separate reservations.
+
+| Admissions | Retained | Samples | Delay median / max | Recovery | Work index bytes | History bytes | Receipts | Receipt bytes | redb file bytes |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 3 | 3 / 4 | 509–554 | 165 | 27,080 | 2 | 7,362 | 3,686,400 |
+| 5 | 5 | 12 | 4 / 5 | 515–543 | 165 | 104,132 | 7 | 23,431–23,487 | 4,210,688–4,476,928 |
+| 257 | 15 | 12 | 4 / 5 | 508–538 | 202 | 497,862–497,864 | 37 | 671,430–672,406 | 5,533,696–6,197,248 |
+| 481 | 20 | 12 | 4 / 6 | 511–537 | 202 | 788,769–788,771 | 61 | 1,246,816–1,247,514 | 9,027,584–10,530,816 |
+| 4,096 | 25 | 12 | 4 / 5 | 518–554 | 204 | 4,063,961–4,063,963 | 297 | 10,334,345–10,348,295 | 40,513,536–68,464,640 |
+| 8,192 | 30 | 12 | 4 / 6 | 507–552 | 204 | 7,763,998–7,764,000 | 565 | 20,634,270–20,658,520 | 80,490,496–102,428,672 |
+
+The table below gives the maximum for each measure in the trace interval
+ending at each checkpoint. The maxima can come from different transitions.
+[File counters](../../adapters/redb-store/src/store/traffic.rs) include all
+redb transfers since the previous workflow commit, including concurrent
+reads and other store traffic. Cache hits, file resizing, sync and separate
+artifact files contribute no bytes. These observations cannot isolate a
+single command's physical disk traffic.
+
+| Admissions | Selected rows | Selection bytes | Changed task rows | Bytes read | Bytes written |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 4 | 8,753 | 1 | 0 | 1,342,528 |
+| 5 | 5 | 41,507 | 1 | 217,088 | 1,636,224 |
+| 257 | 5 | 41,321 | 1 | 487,424 | 2,149,056 |
+| 481 | 5 | 41,325 | 1 | 712,704 | 2,250,816 |
+| 4,096 | 5 | 41,344 | 1 | 974,848 | 2,195,648 |
+| 8,192 | 5 | 41,348 | 1 | 1,175,552 | 2,191,872 |
+
+Across all phases, including withdrawals and receipt pressure, selection
+peaked at 7 rows and 44,800 bytes within 200 rows and 516 MiB.
+A commit changed at most 32 task rows. Peak transfers were
+8,499,200–8,511,488 bytes read and 5,466,304–5,487,104 written.
+The [bounded selection tests](#bounded-selection-across-workflows) cover
+read limits and continuations. The samples alone cannot prove complexity.
+
+#### Space returned to the workflow
+
+Each cycle kept a consumer pinned to earlier evidence during a pause.
+A separate operator previewed and approved one second, then restored
+30 days. The first collection stopped after 11–17 of 242 withdrawals.
+Restart finished the same set. All four cycles checked exact identities,
+earlier receipts and changed-request conflicts. The history columns below
+include reserved space. Protected detail comes from a complete preview
+after each cycle. Eligible detail bytes in the original partial sample
+would overstate savings for those rows because compact records survive.
+
+| Admissions | Expired this cycle | History before | History after | Protected detail bytes | Protected history bytes | Collection ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 253 | 242 | 5,516,166–5,516,168 | 5,201,729–5,201,731 | 150,686–150,688 | 4,779,894 | 729–780 |
+| 477 | 219 | 5,791,098–5,791,100 | 5,506,397–5,506,399 | 227,911–227,913 | 4,779,893 | 570–682 |
+| 4,092 | 3,610 | 13,484,766–13,484,768 | 8,795,334–8,795,336 | 305,136–305,138 | 4,779,886 | 9,211–9,375 |
+| 8,188 | 4,091 | 17,827,444–17,827,446 | 12,509,142–12,509,144 | 382,372–382,374 | 4,779,884 | 10,123–11,242 |
+
+The host carried two active rows, one edge, five checks,
+4,153,971 active bytes and one 2 MiB output reservation. Each
+completed workflow kept 30 entered tasks, including two failed processes,
+and 8,162 compact records. The failed correction could not be adopted.
+The successful correction and its neighbor overlapped for 5,032–5,045 ms.
+The sum of entered intervals matched the charged 13,251–13,385 ms.
+Independent artifact publications stayed readable. These runs released
+withdrawn task detail. They establish neither artifact deletion nor
+physical file shrinkage.
+
+In twelve separate client-idle gaps of 2,002–2,012 ms, the owner woke
+33–69 times per gap including 4–19 timer returns. Host maintenance
+was configured for 100 ms. There were no workflow turns,
+selections or commits during these gaps. The waiting consumer's delay until an
+input arrived is outside the timing table. When two processes held the
+available resource, an unrelated ready neighbor started in 3–4 ms.
+Cancellation kept 288–303 ms of charges, released the worker and let the
+waiting process complete.
+
+At 268,434,067–268,435,357 of 268,435,456 receipt bytes charged including protected
+space, a mixed edit failed. A standalone reserved stop succeeded.
+An underfunded increase failed before an independent operator added
+65,536 bytes while protecting its successor. The refused edit then
+succeeded. Replay after restart retained the original decision and
+changed reuse conflicted. These results describe local runs with
+controlled executors. The machine was shared with offline verification.
+
+### Retention decisions and recovery
+
+The [reader race](../../adapters/redb-store/tests/task_workflows/retention.rs)
+held the writer just before commit. An overlapping reader saw intact detail
+and no compact record. Old reads and a stale dependency failed afterward.
+A fresh read verified the compact digest and cutoff. Separate fault tests
+interrupted publication on each side of commit. Full evidence stayed
+protected when a compact record could not fit. The next workflow stayed due.
+Clock rollback delayed expiry. Missing queue positions or altered
+references blocked collection.
+The release interruption was a graceful stop between turns. These checks
+do not establish power-loss durability.
+
+The physical 41 offline reader inspected 23 stopped sources through
+physical 40 with 376 workflows and 2,637 receipts. The 720,121,856-byte
+pressure fixture took more than 25 minutes in a debug build before
+interruption. A release inspection in fresh scratch space completed
+and verified its six workflows and 693 receipts. The database hash and
+modification time matched before and after each successful inspection.
+Converted stores start with collection off. No live store was migrated.
+
+Control 3.14 tests checked independent permission, both resource scopes,
+explicit null, stale previews, restart and credential changes. In direct
+Chrome on Studio A a zero-day period blocked preview. A missing reason
+blocked approval. After approving 31 days and restarting, a fresh preview
+matched the policy and still protected two tasks. The CLI restored 30 days
+and recovered the exact approval after another restart. Changing the reason
+conflicted. All 46 connected Chromium cases passed, including lost-response
+recovery. After hardening the wire reader, all four affected browser
+checks passed again. The web checks passed lint, Svelte diagnostics,
+146 unit tests and the production build. These checks used a local desktop browser.
+
+Ten focused packages passed 711 tests and doctests. After the final
+protocol and size checks, five affected packages passed 319 cases,
+including explicit null decoding and redacted diagnostics. The daemon
+passed 131 cases with manual peer longevity excluded. The connected
+CLI and 16 fixture tests passed. Formatting, workspace check, focused
+Clippy, strict rustdoc and 30 repository contracts passed. Default and
+all-feature inventories under `target/public-api/03-retention` covered
+eight packages. The new operation and preset, storage and runtime ports,
+client methods and wire fields require coordinated upgrades. Logs are
+under `target/revival-03/` with prefixes `check41-`, `check41release-`,
+`period-`, `final-` and `review-`. The debug build used a separate output directory after
+Windows locked the executable inspecting an older store. The browser
+retry waited for the private fixture configuration after a startup race.
+The full sprint gate and combined journey remain open.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.

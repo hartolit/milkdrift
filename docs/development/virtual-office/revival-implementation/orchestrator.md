@@ -1,9 +1,9 @@
 # Run Sprint 2 with parallel agents
 
-Use this in a fresh chat from the repository root. The owner can start with this instruction.
+When the owner resumes sprint implementation, start from the repository root.
 
 > Act as orchestrator. Follow `docs/development/virtual-office/revival-implementation/orchestrator.md`.
-> Delegate the first unfinished part of 02 to parallel agents on the current branch, integrate
+> Delegate the first unfinished assignment from the current handoff to parallel agents on the current branch, integrate
 > their work and verify it. Continue the authorized sprint in dependency order. Report how
 > well the collaboration worked.
 
@@ -11,9 +11,10 @@ Use this in a fresh chat from the repository root. The owner can start with this
 
 1. Follow [AGENTS.md](../../../../AGENTS.md) in its reading order. Use the
    [practice guide](../../practices/README.md), [workflow](../../workflow.md) and
-   [sprint rules](README.md#rules-for-each-prompt). Read [02](02-storage.md) and its
-   [current handoff](02-handoff.md) before assigning work. The accepted architecture and
-   [authorization](../../../product/roadmap.md) stand. Proceed directly to implementation.
+   [sprint rules](README.md#rules-for-each-prompt). Find the current handoff in
+   the [sprint index](README.md) and read the assignment it points to before
+   allocating files. Respect the owner's current scope and the
+   [authorization](../../../product/roadmap.md).
 2. Run `git status --short --branch`, `git log -5 --oneline` and inspect staged and unstaged
    changes. Expect `codex/revival-implementation`. Reconcile any newer work with the handoff.
    Preserve existing edits. Keep everyone on the same branch and in the same working tree.
@@ -24,10 +25,9 @@ Use this in a fresh chat from the repository root. The owner can start with this
 
 ## First experiment in 02
 
-Try preserving supplied input history from cutover. In `crates/runtime/src/tasks/admission.rs`,
-`TaskChange::BindInput` currently replaces the value by name. Trace creation and the write to
-`WorkflowCommit` as well. Confirm this gap still exists. If it has closed, take the next unmet
-02 requirement from the handoff and partition it the same way.
+The [completed storage assignment](02-handoff.md) used supplied input history
+to test the split below. Use it as an example when tracing another change
+from its author through `WorkflowCommit`, restart and later reads.
 
 The orchestrator owns the contract in `crates/persistence/src/task.rs`. Agree on the meaning
 of an accepted binding, its order within a generation, bounds, failure behavior and the
@@ -72,8 +72,8 @@ supply it, storage how to consume it and the test owner which observation must h
 
 ## Verify and commit
 
-1. Workers format only owned files and run only assigned package checks once shared types
-   are ready. Examples for the split above are
+1. Workers format only owned files and send test targets to the orchestrator.
+   The orchestrator runs Cargo serially. Examples for the split above are
    `cargo test -p milkdrift-runtime --all-features --test durable_runtime`,
    `cargo test -p milkdrift-redb-store --all-features --test task_workflows` and
    `cargo test -p milkdrift-control --all-features --test task_authority`.
@@ -89,10 +89,9 @@ supply it, storage how to consume it and the test owner which observation must h
    documentation contracts and `git diff --check`. Check the actual results before accepting
    a change. Stage reviewed paths explicitly. Only the orchestrator commits. Keep coherent
    changes in regular local commits. Avoid global staging, resets, stashes and cleanup.
-4. Update the [current handoff](02-handoff.md) in place with the tested revision, evidence,
-   limitations and next dependency. Finish all [02 exit checks](02-storage.md) before 03.
+4. Update the current handoff in place with the tested revision, evidence,
+   limitations and next dependency. Finish the assignment's exit checks before advancing.
    Keep the [full gate and integrated journey in 10](10-acceptance.md) on the final revision.
 
-For the first experiment, report elapsed time from delegation to verified commit, time spent
-waiting on shared builds or contracts, overlapping edits and failures caught only at integration.
-Use that evidence to adjust the next split. Claim a speedup only with a comparable serial run.
+Use integration failures and time waiting on shared builds or contracts to adjust the
+next split. Claim a speedup only with a comparable serial run.
