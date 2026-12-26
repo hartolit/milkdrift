@@ -159,6 +159,8 @@ Several conditions can apply at once. Resuming leaves other holds in place.
 
 With detailed health access, open **Daemon capacity** in daemon settings
 and choose **Refresh capacity** for current totals across workflows.
+If a live update arrives during the check, the confirmation waits for
+the newer session read. Losing access removes the totals.
 Each total includes the amount protected for accepted work. Receipts
 can keep submitted text even after the command finishes.
 

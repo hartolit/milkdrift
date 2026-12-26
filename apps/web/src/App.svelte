@@ -43,6 +43,7 @@
     reading: boolean;
     pending: 'observed' | 'page' | null;
     sessionGeneration: number;
+    sessionRead?: Promise<boolean>;
     recent: WorkflowSummaryDto[];
     drafts: TaskDraft[];
     visibleDraftId: string;
@@ -257,7 +258,19 @@
     cacheName(connection, receipt.name);
   }
 
-  async function refreshSession(connection: Connection, signal?: AbortSignal) {
+  function refreshSession(connection: Connection, signal?: AbortSignal) {
+    const read = readSession(connection, signal);
+    connection.sessionRead = read;
+    if (signal) return read;
+    // A live hint started a newer check. A manual refresh can confirm only
+    // the session that actually supplies the displayed data.
+    return read.then(accepted => {
+      if (connection.stream.signal.aborted) return false;
+      return connection.sessionRead ?? accepted;
+    });
+  }
+
+  async function readSession(connection: Connection, signal?: AbortSignal) {
     const generation = ++connection.sessionGeneration;
     try {
       const session = await connection.client.request<TaskSessionDto>('/v1/session', undefined, signal);

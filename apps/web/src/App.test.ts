@@ -486,6 +486,41 @@ const capacity: HostCapacityDto = {
   exhausted: ['reservations', 'receipt_bytes'],
 };
 
+it.each(['new totals', 'access removed', 'read failed'])('reports the current session when a stream hint overtakes a manual capacity read with %s', async outcome => {
+  const emit = observedStream();
+  const manual = delayedRead<unknown>();
+  const next = delayedRead<unknown>();
+  const observed = { ...fixture.value, host_capacity: capacity };
+  let reads = 0;
+  vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string): Promise<T> => {
+    if (path !== '/v1/session') return { items: [], next_cursor: null, truncated: false } as T;
+    if (++reads === 1) return observed as T;
+    return await (reads === 2 ? manual : next).promise as T;
+  });
+  await connectApp();
+  await fireEvent.click(screen.getByRole('button', { name: 'Daemon settings' }));
+  const summary = screen.getByText('Daemon capacity', { exact: false, selector: 'summary' });
+  await fireEvent.click(summary);
+  const details = summary.closest('details')!;
+  await fireEvent.click(within(details).getByRole('button', { name: 'Refresh capacity' }));
+  await emit({ event: 'workflow_changed', data: '{}' });
+  expect(reads).toBe(3);
+  manual.resolve(observed);
+  await settleReplies();
+  expect(screen.queryByText('Capacity refreshed.')).toBeNull();
+  if (outcome === 'read failed') next.reject(new Error('Cannot read this session.'));
+  else if (outcome === 'access removed') next.resolve(fixture.value);
+  else next.resolve({ ...observed, host_capacity: { ...capacity, active: { ...capacity.active, rows: 7 } } });
+  await settleReplies();
+  if (outcome === 'new totals') {
+    expect(details.textContent).toContain('7 of 200');
+    expect(within(details).getByText('Capacity refreshed.')).toBeTruthy();
+  } else {
+    expect(screen.queryByText('Capacity refreshed.')).toBeNull();
+    if (outcome === 'access removed') expect(details.isConnected).toBe(false);
+  }
+});
+
 it('refreshes independent daemon totals and removes them when the next authorized session omits them', async () => {
   idleStream();
   const observed = { ...fixture.value, host_capacity: capacity, can_rename_daemon: false };
