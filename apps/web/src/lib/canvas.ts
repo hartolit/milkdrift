@@ -10,11 +10,14 @@ export const byteLength = (value: string): number => new TextEncoder().encode(va
 export type CanvasTarget = { kind: 'new'; projectId?: string } | { kind: 'existing'; workflowId: string; title: string; generation: number };
 export interface Point { x: number; y: number }
 export function positionCapacity(canvas: CanvasState): void { if (Object.keys(canvas.positions).length >= 600) throw new Error('The canvas has reached its 600-card layout bound. Clear cached details from Workflow to free old layout entries; drafts remain intact.'); }
+function occupiedAt(occupied: Point[], x: number, y: number) {
+  return occupied.some(point => Math.abs(point.x - x) < 270 && Math.abs(point.y - y) < 175);
+}
 function freePosition(canvas: CanvasState, source: boolean): Point {
   const occupied = Object.values(canvas.positions);
   for (let index = 0; index <= occupied.length; index++) {
     const candidate = { x: source ? 0 : 310 + index % 2 * 310, y: (source ? index : Math.floor(index / 2)) * 195 + 80 };
-    if (!occupied.some((point) => Math.abs(point.x - candidate.x) < 270 && Math.abs(point.y - candidate.y) < 175)) return candidate;
+    if (!occupiedAt(occupied, candidate.x, candidate.y)) return candidate;
   }
   return { x: source ? 0 : 310, y: (occupied.length + 1) * 195 + 80 };
 }
@@ -281,7 +284,6 @@ export function detailScope(workflow: WorkflowReadDto) {
     review?.can_steer, review?.can_amend, review?.can_attest, review?.can_assess, review?.is_owner, review?.direction?.version, review?.direction?.stopped]);
 }
 
-function position(canvas: CanvasState, id: string, proposed: Point): Point { return canvas.positions[id] ?? proposed; }
 export function sourceId(task: string, name: string, binding: InputBinding): string {
   return binding.kind === 'supplied' ? `supplied:${binding.name}` : binding.kind === 'task_output' || binding.kind === 'settled_outcome' ? binding.task : `inline:${task}:${name}`;
 }
@@ -290,23 +292,33 @@ export function projectGraph(canvas: CanvasState, workflow: WorkflowReadDto | nu
   const nodes: GraphNode[] = [], edges: GraphEdge[] = [];
   const accepted = workflow?.tasks ?? [];
   const allIds = new Set([...accepted.map((item) => item.id), ...canvas.tasks.map((item) => item.id)]);
-  const rowByColumn = new Map<number, number>();
+  // Details can arrive in a different order from their task summaries.
+  // Reserve saved positions first, including cards the user has moved.
+  const occupied = Object.values(canvas.positions);
+  const nextRow = new Map<number, number>();
+  function position(id: string, column: number): Point {
+    if (canvas.positions[id]) return canvas.positions[id];
+    const x = column * 310;
+    let y = nextRow.get(column) ?? 80;
+    while (occupiedAt(occupied, x, y)) y += 195;
+    nextRow.set(column, y + 195);
+    return { x, y };
+  }
   const columns = new Map<string, number>();
   for (let pass = 0; pass < accepted.length; pass++) for (const task of accepted) if (!columns.has(task.id) && task.dependencies.every((id) => !allIds.has(id) || columns.has(id))) columns.set(task.id, Math.max(1, ...task.dependencies.map((id) => (columns.get(id) ?? 0) + 1)));
   const definitions = accepted.map((summary) => ({ summary, draft: canvas.tasks.find((item) => item.id === summary.id), detail: canvas.details.find((item) => item.id === summary.id) }));
   for (const { summary, draft, detail } of definitions) {
-    const column = columns.get(summary.id) ?? 1, row = rowByColumn.get(column) ?? 0;
-    rowByColumn.set(column, row + 1);
+    const column = columns.get(summary.id) ?? 1;
     const review = workflow?.review;
     const origin = detail?.method_origin;
     const flags = [origin && `${origin.local_changes ? 'Edited locally' : 'Method'} · ${origin.sources.map(source => source.name).join(' / ')}`,
       review?.held.includes(summary.id) && 'Held', review?.carried.includes(summary.id) && 'Carried forward',
       review?.protected.includes(summary.id) && 'Protected', review?.outstanding.includes(summary.id) && 'Unsettled effects'];
     const description = workflow?.pause && summary.state === 'queued' ? 'Workflow paused' : readableReason(summary.reason) || (summary.started_at === null ? 'Ready when inputs arrive' : detail?.result?.text?.slice(0, 100) || summary.description || 'Inspect task');
-    nodes.push({ id: summary.id, kind: 'task', label: draft?.definition.title || summary.title, detail: [...flags, description].filter(Boolean).join(' · '), state: summary.state, status: stateLabel(summary).toLowerCase(), draft: !!draft, position: position(canvas, summary.id, { x: column * 310, y: row * 195 + 80 }) });
+    nodes.push({ id: summary.id, kind: 'task', label: draft?.definition.title || summary.title, detail: [...flags, description].filter(Boolean).join(' · '), state: summary.state, status: stateLabel(summary).toLowerCase(), draft: !!draft, position: position(summary.id, column) });
   }
-  for (const task of canvas.tasks.filter((item) => item.version === null)) nodes.push({ id: task.id, kind: 'task', label: task.definition.title || 'New task', detail: task.definition.instructions.slice(0, 100) || 'Describe the work', state: 'draft', draft: true, position: position(canvas, task.id, { x: 340, y: nodes.length * 195 + 80 }) });
-  for (const source of canvas.sources) nodes.push({ id: source.id, kind: 'source', label: source.label, detail: source.deferred ? 'Waiting for input' : source.value?.kind === 'uploaded' ? 'Captured file' : source.text.slice(0, 100) || 'Add text', state: source.deferred ? 'waiting' : 'source', draft: true, position: position(canvas, source.id, { x: 0, y: nodes.length * 150 }) });
+  for (const task of canvas.tasks.filter((item) => item.version === null)) nodes.push({ id: task.id, kind: 'task', label: task.definition.title || 'New task', detail: task.definition.instructions.slice(0, 100) || 'Describe the work', state: 'draft', draft: true, position: position(task.id, 1) });
+  for (const source of canvas.sources) nodes.push({ id: source.id, kind: 'source', label: source.label, detail: source.deferred ? 'Waiting for input' : source.value?.kind === 'uploaded' ? 'Captured file' : source.text.slice(0, 100) || 'Add text', state: source.deferred ? 'waiting' : 'source', draft: true, position: position(source.id, 0) });
   const taskDefinitions = [...definitions.map(({ summary, draft, detail }) => ({ id: summary.id, definition: draft?.definition ?? detail?.definition, draft: !!draft, dependencies: summary.dependencies, detail })), ...canvas.tasks.filter((item) => item.version === null).map((task) => ({ id: task.id, definition: task.definition, draft: true, dependencies: task.definition.dependencies, detail: undefined }))];
   for (const task of taskDefinitions) {
     const bound = new Set<string>();
@@ -322,13 +334,13 @@ export function projectGraph(canvas: CanvasState, workflow: WorkflowReadDto | nu
         const missing = task.detail?.method_origin && binding.kind === 'supplied' && !captured
           ? `Required input · ${methodInputLabel(binding.name)}` : 'Required input';
         const label = sourceTask ? `Task outside this page` : captured?.name || (binding.kind === 'inline' && binding.value.kind === 'uploaded' ? 'Captured file' : text ? deriveTaskTitle(text).slice(0, 48) : missing);
-        nodes.push({ id, kind: sourceTask ? 'boundary' : 'source', label, detail: sourceTask ? 'Load its task page to inspect' : unavailable || text?.slice(0, 100) || 'Text input', state: unavailable ? 'waiting' : 'source', draft: task.draft, position: position(canvas, id, { x: 0, y: nodes.filter((item) => item.kind !== 'task').length * 150 + 30 }) });
+        nodes.push({ id, kind: sourceTask ? 'boundary' : 'source', label, detail: sourceTask ? 'Load its task page to inspect' : unavailable || text?.slice(0, 100) || 'Text input', state: unavailable ? 'waiting' : 'source', draft: task.draft, position: position(id, 0) });
       }
       if (sourceTask) bound.add(binding.task);
       edges.push({ id: `edge:${task.id}:${name}`, source: id, target: task.id, input: name, binding, label: binding.kind === 'task_output' ? binding.optional ? 'Result, if available' : 'Successful result' : binding.kind === 'settled_outcome' ? 'Outcome, including failure' : 'Input', draft: task.draft });
     }
     for (const dependency of task.definition?.dependencies ?? task.dependencies) if (!bound.has(dependency)) {
-      if (!nodes.some((node) => node.id === dependency)) nodes.push({ id: dependency, kind: 'boundary', label: 'Task outside this page', detail: 'Ordering prerequisite', state: 'source', draft: false, position: position(canvas, dependency, { x: 0, y: nodes.filter((item) => item.kind !== 'task').length * 150 }) });
+      if (!nodes.some((node) => node.id === dependency)) nodes.push({ id: dependency, kind: 'boundary', label: 'Task outside this page', detail: 'Ordering prerequisite', state: 'source', draft: false, position: position(dependency, 0) });
       edges.push({ id: `order:${dependency}:${task.id}`, source: dependency, target: task.id, input: null, binding: null, label: 'Run after', draft: task.draft });
     }
   }

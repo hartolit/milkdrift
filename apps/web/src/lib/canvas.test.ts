@@ -168,6 +168,22 @@ describe('bounded canvas authoring', () => {
 });
 
 describe('authoritative canvas projections', () => {
+  it('keeps a late input clear of an earlier card even when its task comes first', () => {
+    const first = acceptedTask('a'), second = acceptedTask('b');
+    first.definition.inputs.fixture = { kind: 'supplied', name: 'fixture', optional: false };
+    second.definition.inputs.report = { kind: 'inline', value: { kind: 'text', text: 'Slow update' } };
+    const snapshot = workflow([first, second]);
+    const canvas = createCanvas(session(), { kind: 'existing', workflowId: snapshot.id, title: snapshot.title, generation: 5 });
+    cacheTask(canvas, second);
+    for (const node of projectGraph(canvas, snapshot).nodes) canvas.positions[node.id] = node.position;
+    const report = canvas.positions['inline:b:report'];
+    cacheTask(canvas, first);
+    const sources = projectGraph(canvas, snapshot).nodes.filter(node => node.kind === 'source');
+    expect(sources).toHaveLength(2);
+    expect(sources.find(node => node.id === 'inline:b:report')?.position).toEqual(report);
+    expect(Math.abs(sources[0].position.y - sources[1].position.y)).toBeGreaterThanOrEqual(150);
+  });
+
   it('shows current shared input separately from an older frozen start', () => {
     const task = acceptedTask(); task.definition.inputs.document = { kind: 'supplied', name: 'shared-document', optional: false };
     task.frozen = { capability_generation: 3, actor_id: 'actor-a', grant_id: 'grant', grant_revision: 1, entered: true, inputs: { document: { restricted: false, kind: 'text', name: null, text: 'Older frozen content', text_truncated: false, digest: 'old', artifact_id: null } } };

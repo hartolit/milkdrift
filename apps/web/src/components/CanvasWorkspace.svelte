@@ -5,7 +5,7 @@
   import type { InputBinding, TaskCapability, TaskChangeDto, TaskReadDto, TaskSessionDto, TaskUploadReceipt, WorkflowLimitsDto, WorkflowReadDto, WorkflowReceipt } from '../lib/protocol.generated';
   import { addCanvasTask, addSource, assertCapacity, assertEditable, authoring, cacheTask, capabilityKey, changeCount, chooseCapability, connectBinding, copy, detailScope, freezeCanvas, hasChanges, inputSlots, matchesSummary, projectGraph, removeConnection, reviseTask, sourceBinding, stageChange, synchronizeDependencies, updateDefinition, updateInstructions, updateSource, type CanvasState, type CanvasTask, type GraphEdge } from '../lib/canvas';
   import { DaemonClient, DaemonError } from '../lib/transport';
-  import { outputPlan as planOutputs } from '../lib/canvas';
+  import { canvasBounds, outputPlan as planOutputs } from '../lib/canvas';
   import { captureTextRequest, hasWorkerCommand } from '../lib/task-input';
   import { contextSource, executionLanes, readableReason, resultPreview, saveBlob, stateLabel, taskCountLabel, timeLabel } from '../lib/presentation';
   import WorkflowCanvas from './WorkflowCanvas.svelte';
@@ -598,11 +598,18 @@
   }
   function adoptCorrection() { if (!selectedTask || !correction) return; stage({ kind: 'adopt_correction', task: selectedTask.id, correction, redirects: redirectCandidates.filter((item) => redirectChoices.includes(`${item.consumer}:${item.input}`)).map(({ consumer, expected_version, input }) => ({ consumer, expected_version, input })) }); correctionOpen = false; }
 
+  const supplyWait = $derived.by(() => {
+    if (!workflow) return '';
+    if (workflow.task_count > canvasBounds.tasks) return `Shared input replacement needs a review of every task. This workflow exceeds the canvas limit of ${canvasBounds.tasks} tasks.`;
+    if (canvas.details.length >= workflow.task_count) return '';
+    if (loading) return 'Checking which tasks will use this input…';
+    return 'Load the remaining task details before replacing this input. Check the other pages if needed.';
+  });
+
   function supplyShared() {
     attempt(() => {
       if (!canvas.selected.startsWith('supplied:')) return;
-      if (workflow && workflow.task_count > 200) throw new Error('This workflow exceeds the canvas’s 200-task review bound. Shared input replacement is unavailable here because every affected future task must be reviewed. Its current value and all drafts are intact.');
-      if (workflow && canvas.details.length < workflow.task_count) throw new Error('Load the remaining task pages before replacing this shared input, so every affected future task can be shown.');
+      if (supplyWait) throw new Error(supplyWait);
       if (canvas.target.kind === 'existing' && !hasChanges(canvas) && workflow) canvas.target.generation = workflow.generation;
       stageChange(canvas, { kind: 'bind_input', name: canvas.selected.slice('supplied:'.length), value: { kind: 'text', text: supplyText } });
       canvas.notice = 'Input replacement added. Started tasks keep the input they already received.';
@@ -945,8 +952,13 @@
             <h3>Supply input</h3><p class="field-hint">Changes apply to future starts. Tasks that already started keep their captured input.</p>
             {@const suppliedName = canvas.selected.slice('supplied:'.length)}
             {@const consumers = canvas.details.filter((task) => task.started_at === null && task.state === 'queued' && Object.values(task.definition.inputs).some((input) => input.kind === 'supplied' && input.name === suppliedName))}
-            <p class="field-hint">Affected future tasks: {consumers.map((task) => task.definition.title).join(', ') || 'None on loaded pages'}.</p>
-            <label>Replacement text<textarea disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} bind:value={supplyText} maxlength={session.input_limit_bytes} rows="4"></textarea></label><button disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} onclick={supplyShared}>Supply input</button>
+            {#if supplyWait}
+              <p class="field-hint" role="status">{supplyWait}</p>
+            {:else}
+              <p class="field-hint">Affected future tasks: {consumers.map((task) => task.definition.title).join(', ') || 'None'}.</p>
+            {/if}
+            <label>Replacement text<textarea disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} bind:value={supplyText} maxlength={session.input_limit_bytes} rows="4"></textarea></label>
+            <button disabled={!!supplyWait || canvas.busy || !!canvas.pending || !!canvas.pendingUpload} onclick={supplyShared}>Supply input</button>
           {/if}
         {:else if selectedNode?.kind === 'boundary'}<h2>Task outside this page</h2><p class="field-hint">Check other task pages for this connection. The source may be outside retained history.</p>
         {:else if canvas.selected === 'methods' && workflow && session.can_use_methods}

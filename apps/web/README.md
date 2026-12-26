@@ -240,10 +240,12 @@ stay fixed. Accepted prerequisites do not record whether they originally came fr
 explicit order; removing a result wire therefore retains its **Run after** relationship until you
 deliberately remove that ordering connection too.
 
-Queued missing inputs appear as sources that can be supplied in place. A shared source names its
-affected future consumers before replacement. Started tasks keep their frozen versions. Missing,
-restricted, expired and outside-page sources are distinct; the client never substitutes empty text
-for unavailable content. Workflow and task discovery are paged, with explicit bounded loading.
+Queued missing inputs appear as sources that can be supplied in place.
+Before replacing a shared value, load all task pages and check the listed
+future consumers. **Supply input** waits for those details. Workflows with
+more than 200 retained tasks exceed the canvas review limit. Started tasks
+keep their frozen versions. The canvas distinguishes missing, restricted,
+expired and outside-page sources and leaves unavailable content absent.
 
 The rail keeps the daemon switcher, workflow creation, recent workflows and **All workflows**
 discovery. Browser Back/Forward restores location without submitting work. Each authenticated

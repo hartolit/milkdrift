@@ -276,6 +276,30 @@ it('refuses a stale control without automatic retry or discarding its unrelated 
   expect(screen.queryByRole('button', { name: 'Replay exact submission' })).toBeNull();
 });
 
+it('waits for the last task detail before allowing shared input replacement', async () => {
+  const first = acceptedTask(), next = acceptedTask('later');
+  next.definition.title = 'Later task';
+  for (const task of [first, next]) task.definition.inputs.document = { kind: 'supplied', name: 'source', optional: false };
+  const snapshot = workflow([first, next]);
+  const initial = createCanvas(session(), { kind: 'existing', workflowId: snapshot.id, title: snapshot.title, generation: snapshot.generation });
+  cacheTask(initial, first); initial.selected = 'supplied:source'; initial.inspector = true;
+  const { connection, request } = client();
+  const detail = delayedRead<TaskReadDto>();
+  request.mockReturnValueOnce(detail.promise);
+  let state!: CanvasState;
+  render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: snapshot, initial, onstate: (canvas) => state = canvas });
+  const supply = screen.getByRole('button', { name: 'Supply input' }) as HTMLButtonElement;
+  await fireEvent.input(screen.getByLabelText('Replacement text'), { target: { value: 'Revised' } });
+  expect(supply.disabled).toBe(true);
+  expect(screen.getByText('Checking which tasks will use this input…')).toBeTruthy();
+  expect(screen.queryByText(/^Affected future tasks:/)).toBeNull();
+  detail.resolve(next);
+  await waitFor(() => expect(supply.disabled).toBe(false));
+  expect(screen.getByText(/^Affected future tasks:/).textContent).toContain('Later task');
+  await fireEvent.click(supply);
+  expect(state.changes).toEqual([{ kind: 'bind_input', name: 'source', value: { kind: 'text', text: 'Revised' } }]);
+});
+
 it('keeps supplying input unavailable until an uncertain control receipt is recovered', async () => {
   const task = acceptedTask(); task.definition.inputs.document = { kind: 'supplied', name: 'source', optional: false };
   const snapshot = workflow([task]); snapshot.pause = { generation: 4, question: 'Choose when to continue.' };
