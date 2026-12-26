@@ -355,6 +355,7 @@ pub(super) fn collect(
         WorkflowCommit {
             project_id: None,
             project_guard: None,
+            method_activation: None,
             snapshot,
             expected_generation: Some(generation),
             command: None,

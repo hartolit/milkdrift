@@ -18,10 +18,12 @@ mod additions;
 mod correction;
 use correction::adopt_correction;
 pub(super) use correction::correction_result;
+mod method;
 mod rebind;
 
 #[derive(Clone, Copy)]
 pub(super) enum EditOrigin<'a> {
+    Method(&'a milkdrift_persistence::method::MethodActivation),
     Launch(&'a super::AssessmentRequest),
     Assessment(&'a TaskId, &'a super::AssessmentProposal),
     Direct,
@@ -409,7 +411,7 @@ impl TaskRuntime {
         let (model_source, claim) = match origin {
             EditOrigin::Model(id, repair) => (Some((id, repair)), None),
             EditOrigin::Assessment(id, _) => (Some((id, false)), None),
-            EditOrigin::Launch(_) | EditOrigin::Direct => (None, None),
+            EditOrigin::Launch(_) | EditOrigin::Direct | EditOrigin::Method(_) => (None, None),
             EditOrigin::Reviewed(claim) => (None, Some(claim)),
         };
         let _guard = self
@@ -507,6 +509,9 @@ impl TaskRuntime {
                 }
             },
         };
+        if let EditOrigin::Method(use_record) = origin {
+            method::check(&record, use_record, &batch)?;
+        }
         if let EditOrigin::Assessment(source, proposal) = origin {
             record.check_proposal(source, proposal)?;
         } else if let Some((source, repair)) = model_source {
@@ -839,7 +844,22 @@ impl TaskRuntime {
                 .ok_or_else(|| invalid("workflow command result must be an object"))?
                 .insert("renewal".into(), renewal);
         }
-        receipt(self.save(&record, Some(expected), Some((acceptance, input_bindings)))?)
+        let activation = if let EditOrigin::Method(selection) = origin {
+            Some(method::bind(
+                selection,
+                &aliases,
+                record.generation,
+                &mut acceptance,
+            )?)
+        } else {
+            None
+        };
+        receipt(self.save_transition(
+            &record,
+            Some(expected),
+            Some((acceptance, input_bindings)),
+            activation,
+        )?)
     }
 
     pub(super) fn replay(

@@ -167,8 +167,14 @@ are memory-only and disappear on reload or disconnect. A new workflow requires i
 Rename receipts have a fixed capacity of 1,024; at capacity new renames refuse while reads and exact
 replay remain available.
 
-Saved method templates/expansion and persistent execution-host connection administration
-are absent. Search scans a finite window with explicit continuation and has no
+[Shared methods](../reference/control-api.md#shared-methods) support nested procedures
+on one daemon. A queued use can pick up new wording until activation. A changed
+interface or broader effects require review. The CLI and browser expose source
+generations, pending uses and local edits. Activated tasks share the workflow's
+existing account and pass their actual outputs to later tasks.
+
+Persistent execution-host connection administration is absent.
+Search scans a finite window with explicit continuation and has no
 advanced index. These gaps do not authorize the former sprint's remaining features automatically.
 
 A separate actor can [renew the approved workflow account](../reference/control-api.md#renew-a-workflow)
@@ -188,7 +194,7 @@ The store is a development cutover. Earlier graph, revision, proposal, controlle
 prompt-sequence, workflow-publication and evaluated-learning product paths are retired, with no
 migration or compatibility reader in the current executable. Only offline inspection reads task documents 3–6.
 A version 3 question without an identified owner becomes an explicit pause. The current daemon opens
-physical 45 stores created fresh or activated after offline checks. Offline staging preserves the source and guards its copy.
+physical 46 stores created fresh or activated after offline checks. Offline staging preserves the source and guards its copy.
 For sources through physical 43, inline and addressed offline projections hold existing and late proposals from
 legacy planners for individual review. Newly created planners still use the checked proposal path.
 The offline check keeps the input values visible in physical 19, 20 and 25. Older

@@ -26,6 +26,7 @@ mod health;
 mod maintenance;
 mod managed;
 mod metadata;
+mod methods;
 mod peer_store;
 mod peers;
 mod projects;
@@ -38,6 +39,7 @@ mod storage_ports;
 mod tasks;
 mod uploads;
 pub(crate) use metadata::DaemonMetadataRequest;
+pub(crate) use methods::MethodRequest;
 pub(crate) use projects::ProjectRequest;
 pub(crate) use tasks::TaskRequest;
 
@@ -187,6 +189,7 @@ struct Owner {
 }
 
 struct WorkflowServices {
+    methods: methods::AutomaticUses,
     observation_slot: Arc<tokio::sync::Semaphore>,
     retention_key: [u8; 32],
     issued_grants: Arc<Vec<milkdrift_authority::AuthorityGrant>>,

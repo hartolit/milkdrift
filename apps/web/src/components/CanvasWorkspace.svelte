@@ -5,10 +5,13 @@
   import type { InputBinding, TaskCapability, TaskChangeDto, TaskReadDto, TaskSessionDto, TaskUploadReceipt, WorkflowLimitsDto, WorkflowReadDto, WorkflowReceipt } from '../lib/protocol.generated';
   import { addCanvasTask, addSource, assertCapacity, assertEditable, authoring, cacheTask, capabilityKey, changeCount, chooseCapability, connectBinding, copy, detailScope, freezeCanvas, hasChanges, inputSlots, matchesSummary, projectGraph, removeConnection, reviseTask, sourceBinding, stageChange, synchronizeDependencies, updateDefinition, updateInstructions, updateSource, type CanvasState, type CanvasTask, type GraphEdge } from '../lib/canvas';
   import { DaemonClient, DaemonError } from '../lib/transport';
+  import { outputPlan as planOutputs } from '../lib/canvas';
   import { captureTextRequest } from '../lib/task-input';
   import { contextSource, executionLanes, readableReason, resultPreview, saveBlob, stateLabel, taskCountLabel, timeLabel } from '../lib/presentation';
   import WorkflowCanvas from './WorkflowCanvas.svelte';
   import WorkflowReview from './WorkflowReview.svelte';
+  import MethodUses from './MethodUses.svelte';
+  import MethodOrigin from './MethodOrigin.svelte';
   import OutputDownloads from './OutputDownloads.svelte';
   import PeerRecovery from './PeerRecovery.svelte';
   import { canGuide, decisionLabels } from '../lib/review';
@@ -22,13 +25,13 @@
   import '../canvas.css';
 
   let { canvas = $bindable(), workflow, session, client, preferredCapability, onaccepted, onreviewed, onrefresh, onpage, onerror, oncapabilitychoice, onmodels, ondiscard,
-    catalog = emptyCatalog(), onprojectpage = () => {}, onprojects = () => {} }: {
+    catalog = emptyCatalog(), onprojectpage = () => {}, onprojects = () => {}, onmethods = () => {} }: {
     canvas: CanvasState; workflow: WorkflowReadDto | null; session: TaskSessionDto; client: DaemonClient;
     preferredCapability?: TaskCapability; onaccepted: (receipt: WorkflowReceipt) => Promise<void>;
     onreviewed: (workflow: WorkflowReadDto) => void; onrefresh: () => Promise<void>;
     onpage: (cursor?: string) => Promise<void>; onerror: (failure: unknown) => void;
     oncapabilitychoice: (capability: TaskCapability) => void; onmodels: () => void; ondiscard: () => void;
-    catalog?: ProjectCatalog; onprojectpage?: (cursor?: string) => void; onprojects?: () => void;
+    catalog?: ProjectCatalog; onprojectpage?: (cursor?: string) => void; onprojects?: () => void; onmethods?: () => void;
   } = $props();
   const canAuthor = $derived(canvas.target.kind === 'new' ? session.can_create : !!workflow?.can_edit);
   const projectId = $derived(canvas.target.kind === 'new' ? canvas.target.projectId : workflow?.project_id);
@@ -265,15 +268,7 @@
   function draftOutputPlan(id: string, name: string) {
     const producer = canvas.tasks.find((task) => task.id === id && task.version === null);
     if (!producer || !name) return null;
-    const metadata = authoring(session, producer.definition.capability);
-    const names = [...new Set([...Object.keys(producer.definition.outputs), name])];
-    if (!metadata || !session.task_output_limit_bytes) return null;
-    const share = Math.floor(session.task_output_limit_bytes / names.length);
-    if (share < 1 || names.some((key) => !metadata.outputs.some((port) => port.name === key))) return null;
-    return Object.fromEntries(names.map((key) => {
-      const port = metadata.outputs.find((item) => item.name === key)!;
-      return [key, { required: producer.definition.outputs[key]?.required ?? port.required, media_type: port.media_type, max_bytes: Math.min(share, port.max_bytes, producer.definition.outputs[key]?.max_bytes ?? port.max_bytes) }];
-    }));
+    return planOutputs(session, producer.definition, name);
   }
 
   function beginConnection(source: string, target = '', order = false) {
@@ -680,6 +675,9 @@
     </div>
     <div class="canvas-toolbar-actions">
       <button class="quiet" onclick={() => select('workflow')}>Workflow</button>
+      {#if workflow && session.can_use_methods}
+        <button onclick={() => select('methods')}>Use method{canvas.pendingMethod ? ' · Reply unconfirmed' : canvas.methodDraft ? ' · Draft' : ''}</button>
+      {/if}
       {#if workflow?.can_edit && !workflow.pause}
         <button onclick={() => control({ kind: 'wait', question: 'Paused by you.' })} disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} aria-label="Pause workflow">Pause<span class="pause-suffix"> workflow</span></button>
       {/if}
@@ -751,6 +749,9 @@
           <p class="field-hint">This draft is retained. Editing is unavailable.</p>
           <pre>{draftTask?.definition.instructions ?? selectedSource?.text}</pre>
         {:else if draftTask}
+          {#if selectedTask?.method_origin}
+            <p class="field-hint">Only this workflow’s task will change. The shared method stays as saved.</p>
+          {/if}
           <form onsubmit={(event) => { event.preventDefault(); void submit(); }}>
             <fieldset disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload}>
               <label>What should this task do?<textarea bind:this={instructionsElement} value={draftTask.definition.instructions} required maxlength="16384" rows="5" placeholder="Describe the work and what a useful result looks like." oninput={(event) => attempt(() => updateInstructions(canvas, draftTask!, event.currentTarget.value))}></textarea></label>
@@ -802,6 +803,9 @@
             <span class="assigned-model">{selectedTask.state === 'completed' && selectedTask.frozen?.entered ? 'Run by ' : ''}{executor && (!selectedTask.frozen || selectedTask.frozen.capability_generation === executor.generation) ? executor.label : selectedTask.definition.capability.id}</span>
           </div>
           <ExecutionDetails definition={selectedTask.definition} {session} />
+          {#if selectedTask.method_origin && workflow}
+            <MethodOrigin origin={selectedTask.method_origin} {workflow} onselect={select} />
+          {/if}
           {#if reading}
             {@const source = contextSource(selectedTask, workflow?.tasks ?? [])}
             {#if source}
@@ -929,6 +933,10 @@
             <label>Replacement text<textarea disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} bind:value={supplyText} maxlength={session.input_limit_bytes} rows="4"></textarea></label><button disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} onclick={supplyShared}>Supply input</button>
           {/if}
         {:else if selectedNode?.kind === 'boundary'}<h2>Task outside this page</h2><p class="field-hint">Check other task pages for this connection. The source may be outside retained history.</p>
+        {:else if canvas.selected === 'methods' && workflow && session.can_use_methods}
+          <MethodUses {client} {session} {workflow} details={canvas.details} {onerror} {onrefresh} onlibrary={onmethods} onselect={select}
+            disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload || canvas.capacityBlocked}
+            bind:draft={canvas.methodDraft} bind:pending={canvas.pendingMethod} />
         {:else if canvas.selected === 'workflow'}
           <h2>{workflow?.title ?? 'New workflow'}</h2>
           {#if canvas.target.kind === 'new' && canAuthor}

@@ -43,7 +43,7 @@ fn every_initialized_table_is_required_and_type_checked_on_reopen()
         .map(|table| table.name().to_owned())
         .collect();
     // Independent physical-format expectation, never generated from the declaration macro.
-    assert_eq!(names.len(), 65);
+    assert_eq!(names.len(), 69);
     drop(database);
     for name in names {
         for malformed in [false, true] {
@@ -88,7 +88,7 @@ fn extra_physical_tables_are_refused_without_repair() -> Result<(), Box<dyn std:
         assert_corruption(validate(directory.path()));
         let database = Database::open(directory.path().join(DATABASE_FILENAME))?;
         let read = database.begin_read()?;
-        assert_eq!(read.list_tables()?.count(), 65 + usize::from(!multimap));
+        assert_eq!(read.list_tables()?.count(), 69 + usize::from(!multimap));
         assert_eq!(read.list_multimap_tables()?.count(), usize::from(multimap));
     }
     Ok(())
@@ -105,8 +105,8 @@ fn digest(db: &Database) -> Result<super::Preserved, Box<dyn std::error::Error>>
 fn retention_digest_includes_task_facts_and_storage_approvals_only_when_present_at_cutover()
 -> Result<(), Box<dyn std::error::Error>> {
     use super::ConversionSource::{
-        WithClosedLineages, WithExpiryQueue, WithFacts, WithInputs, WithRetention,
-        WithStorageApprovals,
+        WithAssessments, WithClosedLineages, WithExpiryQueue, WithFacts, WithInputs, WithProjects,
+        WithRetention, WithStorageApprovals,
     };
     let directory = TempDir::new()?;
     let db = initialize(directory.path())?;
@@ -127,6 +127,9 @@ fn retention_digest_includes_task_facts_and_storage_approvals_only_when_present_
         (super::TASK_HEADERS, WithRetention, WithExpiryQueue),
         (super::TASK_RETENTION, WithRetention, WithExpiryQueue),
         (super::TASK_EXPIRY_QUEUE, WithRetention, WithExpiryQueue),
+        (super::PROJECTS, WithAssessments, WithProjects),
+        (super::PROJECT_OPERATIONS, WithAssessments, WithProjects),
+        (super::WORKFLOW_PROJECTS, WithAssessments, WithProjects),
     ] {
         let projected = digest(earlier)?;
         let preserved = digest(introduced)?;
@@ -146,6 +149,14 @@ fn physical_40_excludes_the_expiry_queue_and_39_both_retention_tables()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = TempDir::new()?;
     let db = initialize(directory.path())?;
+    assert_corruption(super::validate_project_tables(&db.begin_read()?));
+    let write = db.begin_write()?;
+    for table in super::METHOD_TABLES {
+        assert!(write.delete_table(table)?);
+    }
+    write.commit()?;
+    super::validate_project_tables(&db.begin_read()?)?;
+    assert_corruption(super::validate_tables(&db.begin_read()?));
     assert_corruption(super::validate_expiry_tables(&db.begin_read()?));
     let write = db.begin_write()?;
     for table in super::PROJECT_TABLES {

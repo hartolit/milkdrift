@@ -317,6 +317,8 @@ fn operation_uses_workflow_scope(operation: crate::AuthorityOperation) -> bool {
         operation,
         crate::AuthorityOperation::ListCapabilities
             | crate::AuthorityOperation::InspectProject
+            | crate::AuthorityOperation::UseMethod
+            | crate::AuthorityOperation::EditMethod
             | crate::AuthorityOperation::ManageProject
             | crate::AuthorityOperation::InspectCapabilityHealth
             | crate::AuthorityOperation::InspectProviderProfile

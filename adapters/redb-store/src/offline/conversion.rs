@@ -111,8 +111,8 @@ impl LegacyCopy {
     /// also keeps steering decisions and recent acceptances. Physical 43
     /// retains peer bindings and pending lookups. Earlier sources cannot
     /// supply peer bindings for their starts. Physical 44 retains review grants,
-    /// active reviewers and pending planner replies. No source has a project
-    /// registration or association. All sources must
+    /// active reviewers and pending planner replies. Physical 45 also preserves
+    /// project registrations, receipts and associations. All sources must
     /// fit the queue and the reserve for the next storage increase.
     /// An index returned by either earlier projection must also match the rows.
     /// Once the copy reopens, `verify_workflow` must check each snapshot against
@@ -228,7 +228,7 @@ fn prepare_copy(
 ) -> Result<(u64, u64), PersistenceError> {
     use crate::task::{addressed, conversion};
     let projected = match format {
-        ConversionSource::WithAssessments => {
+        ConversionSource::WithAssessments | ConversionSource::WithProjects => {
             // This layout needs no task changes, including to pending reviews.
             let count = |table| {
                 source
@@ -245,6 +245,7 @@ fn prepare_copy(
                 database,
                 config,
                 database.begin_write().map_err(error::redb)?,
+                format as u64,
                 bind,
             )?;
             return Ok(counts);
@@ -280,13 +281,13 @@ fn verify_preserved(
     converted: &redb::ReadTransaction,
     format: ConversionSource,
 ) -> Result<crate::schema::Preserved, PersistenceError> {
-    if format != ConversionSource::WithAssessments {
+    if format < ConversionSource::WithAssessments {
         return crate::task::conversion::verify_preserved(source, converted, format);
     }
     let expected = crate::schema::preserved_digest(source, format)?;
     if expected != crate::schema::preserved_digest(converted, format)? {
         return Err(error::corruption(
-            "project table adoption changed retained evidence",
+            "adding empty tables changed retained evidence",
         ));
     }
     Ok(expected)

@@ -155,13 +155,26 @@ pub(super) fn read_page(
     Ok(Ready(inputs))
 }
 
+pub(super) fn current_value(
+    write: &WriteTransaction,
+    snapshot: &WorkflowSnapshot,
+    name: &str,
+) -> Result<Option<TaskInputValue>, PersistenceError> {
+    let Some(&position) = snapshot.input_heads.get(name) else {
+        return Ok(None);
+    };
+    let table = write.open_table(TASK_INPUTS).map_err(error::redb)?;
+    let row = get(&table, &snapshot.workflow, position)?;
+    value(row, name).map(Some)
+}
+
 pub(super) fn apply(
     write: &WriteTransaction,
     old: Option<&WorkflowSnapshot>,
     snapshot: &mut WorkflowSnapshot,
     bindings: Vec<WorkflowInputBinding>,
     receipt: Option<&str>,
-) -> Result<u64, PersistenceError> {
+) -> Result<(u64, std::collections::BTreeSet<String>), PersistenceError> {
     if !snapshot.input_heads.is_empty()
         && old.is_none_or(|old| old.input_heads != snapshot.input_heads)
     {
@@ -185,11 +198,23 @@ pub(super) fn apply(
         }
     }
     if bindings.is_empty() {
-        return Ok(0);
+        return Ok((0, Default::default()));
     }
     let receipt = receipt
         .ok_or_else(|| bounds("workflow input changes require an ordinary command receipt"))?;
-    append(write, snapshot, bindings.into_iter(), Some(receipt))
+    let mut non_text = std::collections::BTreeSet::new();
+    let rows = bindings.into_iter().inspect(|binding| {
+        if old.is_some()
+            && matches!(
+                binding.value,
+                TaskInputValue::Json { .. } | TaskInputValue::Artifact { .. }
+            )
+        {
+            non_text.insert(binding.name.clone());
+        }
+    });
+    let charge = append(write, snapshot, rows, Some(receipt))?;
+    Ok((charge, non_text))
 }
 
 /// Record only observed values at the cutover generation. Old receipt bytes

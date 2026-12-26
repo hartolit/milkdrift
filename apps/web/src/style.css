@@ -167,6 +167,18 @@ main { grid-column: 2; grid-row: 2; padding: 24px; min-width: 0; width: 100%; }
 .project-settings { max-width: 46rem; overflow-wrap: anywhere; }
 .project-settings h2 { margin-top: 24px; }
 .project-settings > button { margin: 0 6px 12px 0; }
+.method-library { max-width: 46rem; overflow-wrap: anywhere; }
+.method-library h2 { margin-top: 24px; }
+.method-library textarea, .method-uses textarea { min-height: 4.5rem; }
+.method-tools { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; margin-block: 12px; }
+.method-tools label { flex: 1 1 12rem; min-width: 0; margin-bottom: 0; }
+.method-tools > span { flex: 1 1 auto; font-size: .85rem; align-self: center; }
+.method-step { padding: 14px; margin-block: 12px; border: 1px solid var(--line); background: var(--surface); border-radius: 8px; }
+.method-step .task-instructions { white-space: pre-wrap; }
+.method-step .facts dt { overflow-wrap: anywhere; }
+.method-uses { font-size: .85rem; }
+.method-uses .method-step h3 { margin-top: 0; }
+.method-uses button { margin: 0 4px 8px 0; }
 .project-chooser { max-width: 34rem; margin-bottom: 12px; }
 .project-chooser label { margin-bottom: 4px; }
 .folder-chooser { background: var(--surface); padding: 10px 12px; border: 1px solid var(--line); border-radius: 7px; margin-bottom: 16px; }

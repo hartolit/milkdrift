@@ -1,4 +1,4 @@
-# Local control API 3.19
+# Local control API 3.20
 
 Use this API to submit ordinary tasks, discover permitted workflows and inspect retained results.
 All clients use the daemon's owner queue. The standalone [Svelte client](../../apps/web/README.md),
@@ -13,7 +13,7 @@ maps that credential to an immutable actor/grant revision. JSON cannot choose an
 Negotiate the exact version before use. The daemon refuses earlier versions, including 3.18.
 
 ```json
-{"protocol":{"major":3,"minor":19}}
+{"protocol":{"major":3,"minor":20}}
 ```
 
 Send this to `POST /v1/version`. `GET /v1/session` returns `daemon_id`, `daemon_name`,
@@ -47,13 +47,13 @@ collection sizes before dispatch.
 Success bodies use the common envelope:
 
 ```json
-{"protocol":{"major":3,"minor":19},"request_id":"req-1","value":{}}
+{"protocol":{"major":3,"minor":20},"request_id":"req-1","value":{}}
 ```
 
 Errors use a stable code and redacted explanation. They never include credentials or task content:
 
 ```json
-{"protocol":{"major":3,"minor":19},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
+{"protocol":{"major":3,"minor":20},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
 ```
 
 `unauthenticated` means the credential failed, `unauthorized` means the current grant does not
@@ -112,6 +112,58 @@ request and saved result data per receipt. A full receipt family refuses new ren
 nonretryable `overload`; name reads, receipt reads and exact replay remain available. Accepted keys
 are never evicted. Another actor cannot retrieve this actor's receipt, even with the same request
 identity. A generation conflict leaves the client's draft available for a deliberate new request.
+
+## Shared methods
+
+Use the [method contracts](../../crates/control-protocol/src/methods.rs) on the
+workflow daemon. A template can refer to another source by ID. Its tasks use the
+current authoring generation and real input and result ports. A named instruction
+is text. Keep a required verification on the workflow.
+
+| Route | Request or result |
+| --- | --- |
+| `GET /v1/methods` | Read summaries, versions and editing permission. |
+| `GET /v1/methods/{id}` | Read a complete shared template with its owner and generation. |
+| `GET /v1/method-uses` | Supply one of `workflow_id` and `method_id`. The latter includes affected parents within current access. |
+| `POST /v1/method-preview` | Send a selection to review the current tasks, sources, effects, exported producers and waits. |
+| `POST /v1/method-commands` | Submit a `request_id` and one tagged `command`. |
+| `GET /v1/method-receipts/{request}` | Recover this actor's acceptance. For activation use the queued use ID. |
+
+Use `save` with no method ID and generation zero to create. To edit, send the
+whole replacement with its ID and current generation. Each task has a local
+alias. A nested call maps the child's parameter names to parent parameters.
+Bind an input to a named output of that call and declare its dependency
+predicate. The preview qualifies a nested producer such as `calibrate:clock`.
+The receipt maps that alias and the exported output to a real workflow task.
+Remove calls and withdraw waiting uses before deleting the referenced source.
+
+A selection names `workflow_id`, `method_id`, `purpose`, `bindings`,
+`prerequisites` and `automatic`. Supply inline text or a required workflow
+input for each parameter. A missing `text` value blocks activation. A
+`late_text` input can keep only its consuming tasks waiting. Choose up to
+32 existing task IDs with `success` or `settled` conditions. Set `automatic`
+only when the daemon should activate the use without a connected client.
+
+Submit `queue` with the selection, its reviewed `interface` and `envelope`,
+no use ID and expected version zero. Before activation, a new preview lets
+the consumer repair bindings or replace the source using the same use ID
+and current version. Use `withdraw` to cancel the waiting use. For manual
+`activate`, set both `request_id` and `use_id` to its stable ID and include
+`expected_version`. The prefix `use:` is reserved for activation.
+
+Shared wording can change before activation. A change to the interface,
+direction, grant or effects requires another review. The entire expansion
+must fit the remaining workflow limits and the traversal limits of eight
+levels, 256 visits including the root, 1 MiB combined and 32 tasks. The
+daemon accepts up to 128 templates and 128 outstanding uses within 8 MiB,
+including at most 512 KiB of queued rows. It retains up to 4,096 library
+and queue commands within 64 MiB shared with retained origin snapshots.
+At capacity, a refused change creates no partial copy. Exact accepted
+activation requests remain workflow receipts after task collection.
+
+Inspect `method_origin` on a task for the selected generations, purpose,
+alias map, exports and local changes. Use ordinary workflow edits for
+unstarted copies. A later source edit leaves the copy unchanged.
 
 ## Project folders
 
@@ -207,7 +259,7 @@ For example, send the original JSON body to
 `POST /v1/workflow-requests/supply-manifest-1/verify?major=3&minor=3&workflow=WORKFLOW_ID`.
 Supply the original destination for edits and omit `workflow` for creates. Use the current
 daemon protocol for transport. The query selects a supported public request format
-(3.1–3.3 or 3.7–3.19). Earlier receipts did not record the sender's version, so a match
+(3.1–3.3 or 3.7–3.20). Earlier receipts did not record the sender's version, so a match
 establishes the destination and canonical request only.
 
 The daemon checks the actor's current inspection permission on the recorded workflow before

@@ -112,6 +112,14 @@ impl WorkflowTurns {
         }
         tracing::debug!(target: "milkdrift::workflow_cost", kind = "turn");
         self.next = sampled + SAFETY_INTERVAL;
+        match workflow.methods.advance(owner, changed) {
+            Ok(Some(at)) => self.next = self.next.min(at),
+            Ok(None) => {}
+            Err(error) => {
+                warn!(code = "method_activation", "{}", bounded(&error.message));
+                self.next = sampled + RETRY_DELAY;
+            }
+        }
         let mut clock = None;
         let mut wait = |due: Option<TimestampMillis>| -> Result<Option<Wait>, String> {
             let Some(due) = due else {

@@ -502,6 +502,7 @@ fn source_preflight_checks_only_the_requested_producer_at_the_observed_generatio
         .remove("state")
         .ok_or("missing state")?;
     store.commit_workflow(WorkflowCommit {
+        method_activation: None,
         project_guard: None,
         project_id: None,
         expected_generation: Some(created.generation),

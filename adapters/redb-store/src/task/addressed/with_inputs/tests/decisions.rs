@@ -120,7 +120,7 @@ fn physical_41_keeps_a_pause_manual_and_rejects_later_control_fields() -> TestRe
         RedbStore::open(source.path()),
         Err(PersistenceError::UnsupportedVersion {
             found: 41,
-            supported: 45,
+            supported: 46,
             ..
         })
     ));
@@ -208,6 +208,7 @@ fn source(root: &Path) -> TestResult<(WorkflowSnapshot, WorkflowCommandReceipt, 
         store.commit_workflow(WorkflowCommit {
             project_id: None,
             project_guard: None,
+            method_activation: None,
             lineage_changes: Default::default(),
             snapshot: snapshot.clone(),
             task_rows,
@@ -404,6 +405,7 @@ fn physical_29_resume_requires_the_observed_decisions_and_keeps_the_earlier_rece
         store.commit_workflow(WorkflowCommit {
             project_id: None,
             project_guard: None,
+            method_activation: None,
             lineage_changes: Default::default(),
             snapshot,
             expected_generation: Some(3),

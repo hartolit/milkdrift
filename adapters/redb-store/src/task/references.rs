@@ -313,11 +313,21 @@ pub(super) fn dependents(
 ) -> Result<Vec<TaskId>, PersistenceError> {
     let base = guard(read, workflow, generation, limit)?;
     let table = read.open_table(TASK_REFERENCES).map_err(error::redb)?;
+    dependent_page(&table, &base, target, after, limit)
+}
+
+pub(super) fn dependent_page(
+    table: &impl ReadableTable<&'static str, &'static [u8]>,
+    base: &str,
+    target: WorkflowDependency<'_>,
+    after: Option<&TaskId>,
+    limit: u16,
+) -> Result<Vec<TaskId>, PersistenceError> {
     let (token, identity) = dependency(target)?;
     let prefix = format!("{base}r{token}");
     let items = links::page(
-        &table,
-        &base,
+        table,
+        base,
         &prefix,
         after.map(TaskId::as_str),
         usize::from(limit),
@@ -329,9 +339,9 @@ pub(super) fn dependents(
         }
         let task = TaskId::new(suffix).map_err(|_| invalid())?;
         links::require(
-            &table,
-            &base,
-            &format!("{}{token}", forward(&base, &task)),
+            table,
+            base,
+            &format!("{}{token}", forward(base, &task)),
             identity,
         )?;
         tasks.push(task);

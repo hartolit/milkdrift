@@ -109,6 +109,8 @@ impl Owner {
         Ok(TaskSessionDto {
             can_inspect_projects: operations.contains(&AuthorityOperation::InspectProject),
             can_manage_projects: operations.contains(&AuthorityOperation::ManageProject),
+            can_use_methods: operations.contains(&AuthorityOperation::UseMethod),
+            can_edit_methods: operations.contains(&AuthorityOperation::EditMethod),
             host_capacity: self.host_capacity(session)?,
             can_inspect_workflows: operations.contains(&AuthorityOperation::InspectRun),
             can_create: operations.contains(&AuthorityOperation::CreateRun)
@@ -598,6 +600,7 @@ impl Owner {
             definition.tools.clear();
         }
         Ok(TaskReadDto {
+            method_origin: self.method_origin(session, workflow, task)?,
             peer_recovery: self.peer_recovery(session, workflow, task),
             inline_inputs: self.supplied_input_reads(
                 session,

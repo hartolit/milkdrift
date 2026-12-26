@@ -5,6 +5,7 @@
 //! start freezing, execution and results; clients share these contracts without scheduling.
 
 mod identity;
+pub mod method;
 mod project;
 mod task;
 mod task_project;

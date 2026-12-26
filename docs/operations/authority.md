@@ -53,6 +53,21 @@ intended daemon directories and authorize the selected capabilities separately.
 Both the requested and resolved paths must be permitted. Grouping existing work
 also requires workflow edit permission.
 
+## Method access
+
+Use `method_user` to give a project user access to the shared library.
+`method_owner` adds library editing and use to the project owner preset.
+Only the actor who saved a source can change it. Share only instructions
+and data intended for everyone with library access. Bind private parameters
+on the workflow. A source owner with workflow inspection can also see uses
+affected by a change. Only the consumer can replace or withdraw one.
+
+Keep the consumer's capability, file and workflow scopes narrow. Activation
+checks the current consumer grant and the workflow execution grant. A changed
+grant leaves an automatic use waiting for review. After restoring appropriate
+access, review the [current expansion](../reference/control-api.md#shared-methods)
+and replace the waiting use or withdraw it.
+
 ## Storage management
 
 Issue a separate actor `preset = "storage_manager"` with `configuration = true`

@@ -7,6 +7,7 @@ mod capability;
 mod daemon;
 mod input;
 mod invocation;
+mod method;
 mod peer;
 mod project;
 mod resource;
@@ -37,6 +38,7 @@ impl Cli {
     pub(crate) fn operation(&self) -> &'static str {
         use crate::{ArtifactCommand, CapabilityCommand, DaemonCommand, PeerCommand};
         match &self.command {
+            TopCommand::Method(_) => "method",
             TopCommand::Project(_) => "project",
             TopCommand::Workflow(args) => match args.command {
                 crate::workflow_args::WorkflowCommand::Start { preview: true, .. } => {
@@ -143,6 +145,7 @@ pub(crate) async fn execute(cli: Cli) -> Result<(), CliError> {
     }
     let session = CliSession::connect(cli).await?;
     match &session.cli().command {
+        TopCommand::Method(args) => method::execute(&session, args).await,
         TopCommand::Project(args) => project::execute(&session, args).await,
         TopCommand::Workflow(args) => workflow::execute(&session, args).await,
         TopCommand::Resource(args) => resource::execute(&session, args).await,

@@ -465,6 +465,15 @@ correction or repeated wiring.
   distribution and a shared service are unnecessary here. Future sharing would require an explicit
   authorized copy with fresh local references and no grants or secrets.
 
+The [local method contract](../reference/control-api.md#shared-methods) fixes
+the effect envelope at preview. Requiring another review when a task changes
+its input wiring, operation, tool, access or project selection costs flexibility
+but keeps the consumer in control. Wording remains editable until activation.
+The daemon rechecks the consumer and the workflow execution grant separately.
+Retention can release the shared snapshot after its last inspectable member
+is collected. The compact activation receipt still identifies the accepted
+producers without consulting the current library.
+
 ## Project files and tools
 
 One daemon owns the workflow. A text investigation can start without a folder. For continuing

@@ -560,7 +560,7 @@ impl WorkflowReceiptQuery {
     /// the sending client's version, which was absent from historical request bytes.
     #[must_use]
     pub fn supported(&self) -> bool {
-        self.major == 3 && matches!(self.minor, 1..=3 | 7..=19)
+        self.major == 3 && matches!(self.minor, 1..=3 | 7..=20)
     }
 }
 
@@ -673,6 +673,10 @@ pub struct TaskReadDto {
     pub supplied_inputs: BTreeMap<String, TaskSuppliedInputDto>,
     /// Source response that admitted this task, available independently of workflow task paging.
     pub origin: Option<ModelAdmissionDto>,
+    /// Frozen origin of a method copy, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "web-codegen", ts(optional))]
+    pub method_origin: Option<crate::methods::MethodOriginDto>,
     /// Stable workflow-local task identity.
     pub id: String,
     /// Last accepted definition generation.
@@ -984,6 +988,10 @@ pub struct TaskSessionDto {
     pub can_inspect_projects: bool,
     /// Actor may change registrations within filesystem scope.
     pub can_manage_projects: bool,
+    /// May read templates and request expansion with workflow permission.
+    pub can_use_methods: bool,
+    /// May create and revise owned templates.
+    pub can_edit_methods: bool,
     /// Whether this actor can request workflow discovery. Each workflow
     /// still requires its own access check.
     pub can_inspect_workflows: bool,

@@ -19,6 +19,13 @@ A workspace consumer can justify visibility without promising a stable third-par
 re-exports make an intentional entry point or returned type nameable. Private implementation
 modules stay private. Do not preserve a retired owner solely to keep an old API inventory unchanged.
 
+The method graph and expansion are shared by Control and the store to check
+the same alias and export contracts at review and commit. The persistence
+port keeps library changes separate from workflow acceptance. Runtime's
+selection and activation entry points let Control validate both grants and
+admit the resolved tasks once. The public clients exchange selections and
+receipts through [Control](control-api.md#shared-methods).
+
 The model profile file reader and execution requirements are shared by daemon setup and runtime registration. The runtime exposes its ordinary task output allowance so setup can reject an incompatible profile using the scheduler's actual value.
 
 ## Surface ownership

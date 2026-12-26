@@ -1,5 +1,10 @@
 # milkdrift-runtime
 
+A [method activation](src/tasks/admission/method.rs) adds a reviewed batch
+to an existing workflow. It uses ordinary task admission and scheduling.
+The commit includes the use, selected sources, alias map and named exports.
+Local revisions preserve the original mapping and cannot alter a frozen start.
+
 When a task selects a [project](../../docs/reference/control-api.md#project-folders),
 check its resolved selection before committing the task. The workflow write guards
 the reviewed project generation. Scheduling freezes the accepted binding in the

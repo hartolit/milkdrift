@@ -187,6 +187,10 @@ fn emit_error(
                 "conflict",
                 "Check workflow receipt REQUEST_ID first. If the workflow changed, read workflow show WORKFLOW and review a new workflow preview-direction before submitting a fresh request ID.",
             ),
+            ErrorCode::Conflict if operation == "method" => (
+                "conflict",
+                "Check method receipt REQUEST_ID first. For activation use the queued use ID. Refresh method uses --workflow WORKFLOW and review the current preview before replacing a waiting use.",
+            ),
             ErrorCode::Conflict => (
                 "conflict",
                 "exact request, generation or runtime policy conflict",
@@ -223,6 +227,10 @@ fn emit_error(
             ErrorCode::Unavailable | ErrorCode::Timeout => (
                 "unavailable",
                 "control endpoint unavailable; submitted work may still be running",
+            ),
+            ErrorCode::InvalidInput if operation == "method" => (
+                "daemon_api",
+                "Check method show METHOD and the current workflow. Review parameter names, task choices and prerequisites. For a queued use, see method uses --workflow WORKFLOW for the reason it is waiting.",
             ),
             ErrorCode::InvalidInput | ErrorCode::UnsupportedVersion => (
                 "daemon_api",

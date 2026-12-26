@@ -3,7 +3,7 @@ use super::support::*;
 use serde_json::{Value, json};
 
 fn protocol() -> Value {
-    json!({"major":3,"minor":19})
+    json!({"major":3,"minor":20})
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -180,7 +180,7 @@ async fn independent_client_negotiates_capacity_and_observes_scoped_disclosure()
     let old = client
         .post(daemon.endpoint.join("v1/version")?)
         .bearer_auth(CONTROLLER_TOKEN)
-        .json(&json!({"protocol":{"major":3,"minor":18}}))
+        .json(&json!({"protocol":{"major":3,"minor":19}}))
         .send()
         .await?;
     assert_eq!(old.status(), reqwest::StatusCode::UPGRADE_REQUIRED);

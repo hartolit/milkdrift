@@ -84,6 +84,7 @@ fn insert_workflow(store: &RedbStore, index: u8, task_rows: BTreeMap<TaskId, Val
     store.commit_workflow(WorkflowCommit {
         project_id: None,
         project_guard: None,
+        method_activation: None,
         lineage_changes: Default::default(),
         expected_generation: None,
         snapshot: snapshot.clone(),
@@ -101,6 +102,7 @@ fn insert_workflow(store: &RedbStore, index: u8, task_rows: BTreeMap<TaskId, Val
     store.commit_workflow(WorkflowCommit {
         project_id: None,
         project_guard: None,
+        method_activation: None,
         lineage_changes: Default::default(),
         expected_generation: Some(1),
         snapshot: WorkflowSnapshot {
@@ -127,13 +129,13 @@ fn seed(root: &Path, count: u8, tasks: BTreeMap<TaskId, Value>) -> TestResult {
 
 pub(super) fn previous_format(db: &Database, format: u64) -> TestResult {
     let write = db.begin_write()?;
-    for table in crate::schema::PROJECT_TABLES {
+    for table in crate::schema::offline_additions(format) {
         assert!(write.delete_table(table)?);
     }
     for key in [SCHEMA_VERSION_KEY, INTERNAL_DOCUMENT_FORMAT_VERSION_KEY] {
         write.open_table(METADATA)?.insert(key, format)?;
     }
-    if matches!(format, 41..=44) {
+    if matches!(format, 41..=45) {
         // The layout already includes parked entries in the expiry queue.
         write.commit()?;
         return Ok(());

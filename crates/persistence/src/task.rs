@@ -409,6 +409,8 @@ pub struct WorkflowCommandReceipt {
 /// All durable facts of a task transition, committed atomically.
 #[derive(Clone, Debug)]
 pub struct WorkflowCommit {
+    /// Present only on the ordinary edit that consumes one queued method use.
+    pub method_activation: Option<crate::method::MethodActivation>,
     /// Reviewed project generation for newly resolved task bindings, checked in this transaction.
     pub project_guard: Option<(String, u64)>,
     /// Initial project association, committed with a new workflow and never inferred from paths.

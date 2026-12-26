@@ -500,6 +500,12 @@ fn write_rows(
             })
             .transpose()?;
         if let WriteKind::Online(pending) = &mut kind {
+            if let Some(previous) = &previous
+                && (previous.document.get("version") != next.document.get("version")
+                    || previous.document.get("removed") != next.document.get("removed"))
+            {
+                super::method::guard_revision(write, &key, snapshot, &next.task, &next.document)?;
+            }
             if next.document.pointer("/frozen/entered") == Some(&serde_json::Value::Bool(true))
                 && matches!(
                     next.document

@@ -114,6 +114,7 @@ fn live_and_retained_limits_refuse_independently_before_the_first_start() -> Tes
     store.commit_workflow(WorkflowCommit {
         project_id: None,
         project_guard: None,
+        method_activation: None,
         lineage_changes: Default::default(),
         expected_generation: None,
         snapshot: first,
@@ -143,6 +144,7 @@ fn live_and_retained_limits_refuse_independently_before_the_first_start() -> Tes
         let result = store.commit_workflow(WorkflowCommit {
             project_id: None,
             project_guard: None,
+            method_activation: None,
             lineage_changes: Default::default(),
             expected_generation: Some(1),
             snapshot: next,
@@ -332,6 +334,7 @@ fn a_pending_task_output_uses_its_own_reservation_exactly_once() -> TestResult {
     store.commit_workflow(WorkflowCommit {
         project_id: None,
         project_guard: None,
+        method_activation: None,
         lineage_changes: Default::default(),
         expected_generation: None,
         snapshot: first.clone(),
@@ -357,6 +360,7 @@ fn a_pending_task_output_uses_its_own_reservation_exactly_once() -> TestResult {
     store.commit_workflow(WorkflowCommit {
         project_id: None,
         project_guard: None,
+        method_activation: None,
         lineage_changes: Default::default(),
         expected_generation: Some(1),
         snapshot: second,

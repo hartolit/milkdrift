@@ -55,7 +55,7 @@ impl Owner {
         }
     }
 
-    pub(super) fn task_definition(
+    pub(in crate::host) fn task_definition(
         &self,
         session: &ActorSession,
         definition: TaskDefinitionDto,
@@ -266,7 +266,9 @@ pub(super) fn domain_limits(value: WorkflowLimitsDto) -> WorkflowLimits {
     }
 }
 
-pub(super) fn definition(value: &TaskDefinition) -> Result<TaskDefinitionDto, PublicFailure> {
+pub(in crate::host) fn definition(
+    value: &TaskDefinition,
+) -> Result<TaskDefinitionDto, PublicFailure> {
     let inputs = value
         .inputs
         .iter()

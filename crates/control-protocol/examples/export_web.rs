@@ -1,4 +1,9 @@
 //! Regenerate the standalone client's transport types from their Rust owner.
+use milkdrift_control_protocol::methods::{
+    MethodCallDto, MethodCommandDto, MethodCommandRequest, MethodDto, MethodExportDto,
+    MethodOriginDto, MethodPageDto, MethodParameterDto, MethodPreviewDto, MethodQueuedDto,
+    MethodReceiptDto, MethodSelectionDto, MethodSummaryDto, MethodTemplateDto, MethodUsesDto,
+};
 use milkdrift_control_protocol::projects::{
     ProjectCommandDto, ProjectCommandRequest, ProjectDirectoryDto, ProjectDirectoryPageDto,
     ProjectDto, ProjectEnvironmentChoiceDto, ProjectEnvironmentDto, ProjectEnvironmentPageDto,
@@ -31,6 +36,21 @@ use ts_rs::TS;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = ts_rs::Config::default();
     let declarations = [
+        MethodParameterDto::decl(&config),
+        MethodCallDto::decl(&config),
+        MethodExportDto::decl(&config),
+        MethodTemplateDto::decl(&config),
+        MethodSummaryDto::decl(&config),
+        MethodPageDto::decl(&config),
+        MethodDto::decl(&config),
+        MethodSelectionDto::decl(&config),
+        MethodQueuedDto::decl(&config),
+        MethodUsesDto::decl(&config),
+        MethodPreviewDto::decl(&config),
+        MethodCommandDto::decl(&config),
+        MethodCommandRequest::decl(&config),
+        MethodReceiptDto::decl(&config),
+        MethodOriginDto::decl(&config),
         ProjectEnvironmentDto::decl(&config),
         ProjectSettingsDto::decl(&config),
         ProjectDto::decl(&config),

@@ -277,7 +277,7 @@ pub(crate) fn check_current(
     if format < ConversionSource::WithExpiryQueue {
         super::collection::check_adopted(&read)?;
     }
-    for table in crate::schema::PROJECT_TABLES {
+    for table in crate::schema::offline_additions(format as u64) {
         if !read
             .open_table(table)
             .map_err(error::redb)?
@@ -285,7 +285,7 @@ pub(crate) fn check_current(
             .map_err(error::redb)?
         {
             return Err(error::corruption(
-                "conversion cannot supply project records",
+                "conversion cannot create project or method records",
             ));
         }
     }

@@ -97,6 +97,7 @@ fn create_with_document(
         store.commit_workflow(WorkflowCommit {
             project_id: None,
             project_guard: None,
+            method_activation: None,
             lineage_changes: Default::default(),
             expected_generation: (generation == 2).then_some(1),
             snapshot: WorkflowSnapshot {
@@ -156,7 +157,7 @@ fn seed(root: &Path) -> TestResult {
     let saved = create(root)?;
     let db = Database::open(root.join(DATABASE_FILENAME))?;
     let write = db.begin_write()?;
-    for table in crate::schema::PROJECT_TABLES {
+    for table in crate::schema::offline_additions(26) {
         assert!(write.delete_table(table)?);
     }
     let wakes = crate::task::wakes::check(&db.begin_read()?, &saved)?;
@@ -365,7 +366,7 @@ fn physical_27_indexes_only_the_workflow_and_preserves_every_original_fact() -> 
         RedbStore::open(root.path()),
         Err(PersistenceError::UnsupportedVersion {
             found: 27,
-            supported: 45,
+            supported: 46,
             ..
         })
     ));
@@ -407,7 +408,7 @@ fn physical_27_indexes_only_the_workflow_and_preserves_every_original_fact() -> 
                     .get(key)?
                     .ok_or("missing marker")?
                     .value(),
-                45
+                46
             );
         }
         let encoded = json::encode(&expected, "task workflow")?;

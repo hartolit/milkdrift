@@ -7,8 +7,10 @@ use crate::{
 use milkdrift_authority::ActorRef;
 use milkdrift_capability::PeerId;
 use milkdrift_persistence::{
-    DaemonMetadataStore, ProjectStore, WorkflowCommitOutcome, WorkflowStorageIncrease,
+    DaemonDisplayName, DaemonMetadataStore, NativePathRoot, ProjectMutation, ProjectOperation,
+    ProjectRecord, ProjectStore, WorkflowCommitOutcome, WorkflowStorageIncrease,
     WorkflowStorageLimits, WorkflowStorageManagement,
+    method::{MethodCatalog, MethodStore},
 };
 use redb::backends::FileBackend;
 use std::fs;
@@ -97,6 +99,7 @@ pub(super) fn check_replay(store: &RedbStore) -> TestResult {
         let mut retry = WorkflowCommit {
             project_id: None,
             project_guard: None,
+            method_activation: None,
             lineage_changes: Default::default(),
             expected_generation: None,
             snapshot: snapshot.clone(),
@@ -136,8 +139,26 @@ fn edit_after_activation(destination: &Path, format: u64) -> TestResult {
     assert_eq!(store.workflow_storage_usage()?.active, ENTERED);
     check_replay(&store)?;
     let id = WorkflowId::new("waiting")?;
-    assert!(store.projects(None, 1)?.is_empty());
-    assert!(store.project_for_workflow(&id)?.is_none());
+    assert_eq!(store.method_catalog()?, MethodCatalog::default());
+    assert!(store.method_origin(&id, &TaskId::new("draft")?)?.is_none());
+    if format == 45 {
+        let project = store
+            .project_for_workflow(&id)?
+            .ok_or("lost project association")?;
+        assert_eq!(project.id, "pinned");
+        let actor = ActorRef::new("actor")?;
+        for key in ["attach", "associate"] {
+            let operation = store
+                .project_operation(&actor, key)?
+                .ok_or("lost project receipt")?;
+            assert_eq!(operation.project, project);
+            assert_eq!(operation.canonical_request, serde_json::to_vec(key)?);
+            assert_eq!(operation.workflow, (key == "associate").then(|| id.clone()));
+        }
+    } else {
+        assert!(store.projects(None, 1)?.is_empty());
+        assert!(store.project_for_workflow(&id)?.is_none());
+    }
     let check_history = |store: &RedbStore, generation| -> TestResult {
         if format >= 41 {
             assert_eq!(
@@ -161,6 +182,7 @@ fn edit_after_activation(destination: &Path, format: u64) -> TestResult {
     let request = WorkflowCommit {
         project_id: None,
         project_guard: None,
+        method_activation: None,
         lineage_changes: Default::default(),
         expected_generation: Some(2),
         snapshot,
@@ -216,6 +238,47 @@ fn edit_after_activation(destination: &Path, format: u64) -> TestResult {
     check_replay(&reopened)
 }
 
+fn associate_project(store: &RedbStore, root: &Path, workflow: WorkflowId) -> TestResult {
+    let project = ProjectRecord {
+        id: "pinned".into(),
+        generation: 1,
+        name: DaemonDisplayName::new("Preserved project")?,
+        folder: NativePathRoot {
+            requested: root.into(),
+            physical: root.into(),
+            identity: "directory:pinned".into(),
+            write: false,
+        },
+        settings: milkdrift_blueprint::ProjectSettings {
+            environment: milkdrift_blueprint::ProjectEnvironment::Host,
+            allow_changes: false,
+        },
+    };
+    for (key, mutation) in [
+        ("attach", ProjectMutation::Attach(project.clone())),
+        (
+            "associate",
+            ProjectMutation::Associate {
+                id: project.id.clone(),
+                expected_generation: 1,
+                workflow: workflow.clone(),
+            },
+        ),
+    ] {
+        store.mutate_project(
+            ProjectOperation {
+                actor: ActorRef::new("actor")?,
+                key: key.into(),
+                canonical_request: serde_json::to_vec(key)?,
+                project: project.clone(),
+                workflow: (key == "associate").then(|| workflow.clone()),
+            },
+            mutation,
+        )?;
+    }
+    Ok(())
+}
+
 fn resume_after_each_commit(format: u64) -> TestResult {
     use FaultPoint::{
         AfterTaskFormatCommit, AfterTaskProjectionCommit, AfterWorkIndexCommit,
@@ -231,7 +294,11 @@ fn resume_after_each_commit(format: u64) -> TestResult {
         seed(root)?;
     } else {
         if format >= 34 {
-            create_with_document(&RedbStore::open(root)?, &task(), &current_document()?)?;
+            let store = RedbStore::open(root)?;
+            let snapshot = create_with_document(&store, &task(), &current_document()?)?;
+            if format == 45 {
+                associate_project(&store, root, snapshot.workflow)?;
+            }
         } else {
             create(root)?;
         }
@@ -250,7 +317,7 @@ fn resume_after_each_commit(format: u64) -> TestResult {
     ] {
         // Formats from physical 27 already store each execution fact separately.
         if format >= 27 && before == BeforeTaskProjectionCommit
-            || format == 44 && before == BeforeWorkIndexCommit
+            || format >= 44 && before == BeforeWorkIndexCommit
         {
             continue;
         }
@@ -410,6 +477,11 @@ fn physical_43_resumes_without_assigning_assessment_authority() -> TestResult {
 fn physical_44_resumes_without_associating_earlier_work_and_replays_both_acceptances() -> TestResult
 {
     resume_after_each_commit(44)
+}
+
+#[test]
+fn physical_45_preserves_project_and_workflow_receipts_without_creating_origins() -> TestResult {
+    resume_after_each_commit(45)
 }
 
 #[test]
@@ -581,7 +653,7 @@ fn physical_39_keeps_approved_limits_exact_receipts_and_the_successor_slot() -> 
         RedbStore::open(root.path()),
         Err(PersistenceError::UnsupportedVersion {
             found: 39,
-            supported: 45,
+            supported: 46,
             ..
         })
     ));

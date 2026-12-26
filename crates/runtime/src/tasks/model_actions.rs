@@ -281,6 +281,7 @@ impl TaskRuntime {
             record.steering.as_ref(),
             definition,
         )
+        .map(|_| ())
     }
 
     /// Check the task against a prospective start grant without reserving or starting work.
@@ -299,7 +300,23 @@ impl TaskRuntime {
             milkdrift_workspace::RunId::new(workflow.as_str()).map_err(invalid)?,
             super::admission::revision_identity(&serde_json::to_vec(definition)?)?,
         )?;
-        self.check_selection(&basis, None, definition)
+        self.check_selection(&basis, None, definition).map(|_| ())
+    }
+
+    /// Return the current executor generation and all resolved operation digests for a queued use.
+    ///
+    /// # Errors
+    /// Refuses choices outside the workflow's current direction or grant.
+    pub fn method_effects(
+        &self,
+        window: &super::TaskWindow,
+        definition: &milkdrift_blueprint::TaskDefinition,
+    ) -> Result<(u64, Vec<String>), RuntimeError> {
+        self.check_selection(
+            &window.execution_authority,
+            window.steering.as_ref(),
+            definition,
+        )
     }
 
     fn check_selection(
@@ -307,7 +324,7 @@ impl TaskRuntime {
         basis: &ExecutionAuthorityBasis,
         steering: Option<&super::Steering>,
         definition: &milkdrift_blueprint::TaskDefinition,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<(u64, Vec<String>), RuntimeError> {
         definition.validate().map_err(invalid)?;
         if matches!(
             definition.execution,
@@ -352,6 +369,7 @@ impl TaskRuntime {
                 "only model task capabilities may publish structured actions or request automatic feedback",
             ));
         }
+        let mut digests = vec![resolved.snapshot().digest().to_owned()];
         for tool in &definition.tools {
             if let milkdrift_blueprint::TaskTool::Process { capability } = tool {
                 let tool = self.executor.resolve_authorized(
@@ -360,6 +378,7 @@ impl TaskRuntime {
                     self.authority.as_ref(),
                     self.clock.now()?.get(),
                 )?;
+                digests.push(tool.snapshot().digest().to_owned());
                 if steering.is_some_and(|s| !s.matches(tool.snapshot())) {
                     return Err(invalid(
                         "tool generation or side effects exceed the reviewed direction",
@@ -374,7 +393,7 @@ impl TaskRuntime {
                 }
             }
         }
-        Ok(())
+        Ok((resolved.snapshot().descriptor_revision(), digests))
     }
 
     /// Applies already authorized model actions through the ordinary batch transaction.

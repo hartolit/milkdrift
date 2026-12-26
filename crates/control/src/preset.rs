@@ -48,6 +48,10 @@ pub enum AuthorityPreset {
     ProjectUser,
     /// Register and manage permitted folders alongside workflow assessment.
     ProjectOwner,
+    /// Project user able to inspect and use the local method library.
+    MethodUser,
+    /// Project owner able to use methods and edit their own templates.
+    MethodOwner,
 }
 
 impl AuthorityPreset {
@@ -174,6 +178,19 @@ impl AuthorityPreset {
                     SteerWorkflow,
                     AmendWorkflowCriteria,
                     ApproveWorkflowEvidence,
+                ]);
+                operations
+            }
+            Self::MethodUser => {
+                let mut operations = Self::ProjectUser.operations();
+                operations.insert(AuthorityOperation::UseMethod);
+                operations
+            }
+            Self::MethodOwner => {
+                let mut operations = Self::ProjectOwner.operations();
+                operations.extend([
+                    AuthorityOperation::UseMethod,
+                    AuthorityOperation::EditMethod,
                 ]);
                 operations
             }

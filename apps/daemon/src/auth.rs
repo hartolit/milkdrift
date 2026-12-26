@@ -169,6 +169,21 @@ impl AuthRegistry {
         self.grants.as_ref().clone()
     }
 
+    pub(crate) fn method_sessions(&self) -> BTreeMap<ActorRef, ActorSession> {
+        self.bindings
+            .iter()
+            .filter(|binding| {
+                binding.enabled
+                    && binding
+                        .session
+                        .grant
+                        .operations()
+                        .contains(&milkdrift_authority::AuthorityOperation::UseMethod)
+            })
+            .map(|binding| (binding.session.actor.clone(), binding.session.clone()))
+            .collect()
+    }
+
     // Compilation permits only one current binding per actor. Keep
     // credentials and the resolver out of workflow read projections.
     pub(crate) fn issued_grants(&self) -> Arc<Vec<AuthorityGrant>> {
@@ -222,6 +237,8 @@ fn grant(config: &ActorBindingConfig, actor: &ActorRef) -> Result<AuthorityGrant
         AuthorityPresetConfig::WorkflowAssessor => AuthorityPreset::WorkflowAssessor,
         AuthorityPresetConfig::ProjectUser => AuthorityPreset::ProjectUser,
         AuthorityPresetConfig::ProjectOwner => AuthorityPreset::ProjectOwner,
+        AuthorityPresetConfig::MethodUser => AuthorityPreset::MethodUser,
+        AuthorityPresetConfig::MethodOwner => AuthorityPreset::MethodOwner,
         AuthorityPresetConfig::WorkflowOwner => AuthorityPreset::WorkflowOwner,
         AuthorityPresetConfig::WorkflowSteward => AuthorityPreset::WorkflowSteward,
         AuthorityPresetConfig::CriteriaEditor => AuthorityPreset::CriteriaEditor,

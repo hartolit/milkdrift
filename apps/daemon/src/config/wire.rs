@@ -60,6 +60,10 @@ pub enum AuthorityPresetConfig {
     ProjectUser,
     /// Manage scoped projects and perform workflow assessments.
     ProjectOwner,
+    /// Project user able to inspect and use the local method library.
+    MethodUser,
+    /// Project owner able to use methods and edit their own templates.
+    MethodOwner,
     /// Edit, cancel and steer tasks while keeping protected checks and approval separate.
     WorkflowSteward,
     /// Observe the original execution for an uncertain workflow task on a scoped peer.

@@ -435,6 +435,10 @@ impl Owner {
                     observation_slot: Arc::new(tokio::sync::Semaphore::new(1)),
                     retention_key,
                     issued_grants: auth.issued_grants(),
+                    methods: super::methods::AutomaticUses::new(
+                        auth.method_sessions(),
+                        wake.clone(),
+                    ),
                     claim_page: runtime_plan.maximum_effect_claim.min(200),
                     task_control: milkdrift_control::TaskControlService::new(
                         tasks.clone(),

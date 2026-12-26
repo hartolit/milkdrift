@@ -30,6 +30,7 @@ fn stopped(root: &Path, format: u64) -> TestResult<(WorkflowSettlement, Vec<u8>)
     store.commit_workflow(WorkflowCommit {
         project_id: None,
         project_guard: None,
+        method_activation: None,
         lineage_changes: Default::default(),
         expected_generation: Some(2),
         snapshot,

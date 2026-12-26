@@ -443,19 +443,20 @@ pub(crate) fn finish(
         .insert("global", bytes.as_slice())
         .map_err(error::redb)?;
     Progress::clear(&write)?;
-    publish(db, config, write, bind)?;
+    publish(db, config, write, version, bind)?;
     Ok((workflows, receipts))
 }
 
 // The final format commit also serves a copy whose task records already
-// have their current layout. Only new, empty project tables may be added.
+// have their current layout. Only new, empty tables may be added.
 pub(crate) fn publish(
     db: &Database,
     config: &RedbStoreConfig,
     write: redb::WriteTransaction,
+    version: u64,
     bind: impl FnOnce(blake3::Hash) -> Result<(), PersistenceError>,
 ) -> Result<(), PersistenceError> {
-    for table in schema::PROJECT_TABLES {
+    for table in schema::offline_additions(version) {
         if !write
             .open_table(table)
             .map_err(error::redb)?
@@ -463,7 +464,7 @@ pub(crate) fn publish(
             .map_err(error::redb)?
         {
             return Err(error::corruption(
-                "conversion cannot supply project records",
+                "conversion cannot create project or method records",
             ));
         }
     }
@@ -892,6 +893,7 @@ fn digest_tables(
     ]
     .into_iter()
     .chain(schema::PROJECT_TABLES)
+    .chain(schema::METHOD_TABLES)
     {
         hash.update(b"table");
         schema::frame(&mut hash, table.name().as_bytes());

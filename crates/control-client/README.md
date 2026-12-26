@@ -1,5 +1,9 @@
 # Control client
 
+Use `preview_method` to review the selection before `method_command`.
+Keep the queue receipt's ID. After losing an activation reply, pass that ID
+to `method_receipt` to find the accepted tasks and named outputs.
+
 Use `ControlClient` to operate a daemon from Rust. It sends authenticated HTTP requests, decodes
 the [control protocol](../control-protocol/README.md), and exposes bounded reads. The CLI adds
 arguments, deadlines and output presentation; neither client owns workflow execution or persistence.

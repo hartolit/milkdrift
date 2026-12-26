@@ -397,6 +397,7 @@ fn seed_invocation(
         }
     });
     store.commit_workflow(WorkflowCommit {
+        method_activation: None,
         project_guard: None,
         project_id: None,
         lineage_changes: Default::default(),

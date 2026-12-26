@@ -123,9 +123,12 @@ pub(super) fn public_control(error: ControlError) -> PublicFailure {
         ControlError::Runtime(milkdrift_runtime::RuntimeError::Persistence(error)) => {
             public_persistence(error)
         }
-        ControlError::Runtime(milkdrift_runtime::RuntimeError::AuthorizationDenied { .. }) => {
-            unauthorized()
-        }
+        ControlError::Runtime(
+            milkdrift_runtime::RuntimeError::AuthorizationDenied { .. }
+            | milkdrift_runtime::RuntimeError::Executor(
+                milkdrift_runtime::ExecutorError::AuthorityDenied { .. },
+            ),
+        ) => unauthorized(),
         ControlError::Runtime(error @ milkdrift_runtime::RuntimeError::InvalidTransition(_)) => {
             conflict(&bounded(&error.to_string()))
         }
@@ -197,6 +200,9 @@ pub(super) fn public_persistence(error: PersistenceError) -> PublicFailure {
                     .insert("actual_generation".into(), actual.to_string());
             }
             failure
+        }
+        PersistenceError::MethodConflict => {
+            conflict("Method selection changed. Review the current use and template.")
         }
         PersistenceError::DaemonGenerationConflict { .. }
         | PersistenceError::ProjectGenerationConflict { .. }

@@ -445,6 +445,7 @@ fn reject_with_unreadable_neighbor(open: bool) -> TestResult {
         .ok_or("missing metadata")?
         .insert("generation".into(), snapshot.generation.into());
     fixture.store.commit_workflow(WorkflowCommit {
+        method_activation: None,
         project_guard: None,
         project_id: None,
         expected_generation: Some(record.generation),

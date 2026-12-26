@@ -139,6 +139,7 @@ pub(super) fn protected(
         Some("completed" | "stopped" | "failed")
     ) || document.get("legacy_planner") == Some(&Value::Bool(true))
         || decisions::assessment_pins(old)?.contains(task)
+        || crate::task::method::pinned(read, workflow, task)?
         || [
             "/definition/corrective_of",
             "/adopted_correction",

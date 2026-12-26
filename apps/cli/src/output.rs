@@ -249,7 +249,10 @@ pub(crate) fn success<T: Serialize>(cli: &Cli, kind: &str, value: &T) -> Result<
         ))?;
     } else {
         crate::output::line(format_args!("{kind}"))?;
-        if kind.starts_with("learning.") || kind.starts_with("project.") || kind == "workflow.task"
+        if kind.starts_with("learning.")
+            || kind.starts_with("project.")
+            || kind.starts_with("method.")
+            || kind == "workflow.task"
         {
             // Preserve nested diagnostics and the complete reviewed execution choice.
             crate::output::line(format_args!(

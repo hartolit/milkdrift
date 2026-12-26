@@ -2,9 +2,9 @@ use crate::store::schema::ConversionSource;
 use milkdrift_persistence::PersistenceError;
 use redb::{ReadTransaction, ReadableTable, TableDefinition, TableHandle as _};
 
-pub(crate) const STORAGE_SCHEMA_VERSION: u64 = 45;
+pub(crate) const STORAGE_SCHEMA_VERSION: u64 = 46;
 pub(crate) const SCHEMA_VERSION_KEY: &str = "storage_schema_version";
-pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION: u64 = 45;
+pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION: u64 = 46;
 pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION_KEY: &str = "internal_document_format_version";
 pub(crate) const CLOCK_WATERMARK_UNIX_MS_KEY: &str = "boundary_clock_high_water_unix_ms";
 pub(crate) const SECURITY_AUDIT_NEXT_SEQUENCE_KEY: &str = "security_audit_next_sequence";
@@ -28,6 +28,7 @@ enum TaskTables {
     WithRetention,
     WithExpiryQueue,
     WithProjects,
+    WithMethods,
 }
 
 // Adopting older planners can change the live flag, pending index,
@@ -49,7 +50,7 @@ macro_rules! physical_tables {
         pub(crate) fn initialize_tables(write: &redb::WriteTransaction) -> Result<(), milkdrift_persistence::PersistenceError> {
             $(drop(write.open_table($table).map_err(crate::error::redb)?);)*
             initialize_daemon_tables(write)?;
-            for table in PROJECT_TABLES {
+            for table in PROJECT_TABLES.into_iter().chain(METHOD_TABLES) {
                 drop(write.open_table(table).map_err(crate::error::redb)?);
             }
             drop(write.open_table(TASK_HEADERS).map_err(crate::error::redb)?);
@@ -72,6 +73,10 @@ macro_rules! physical_tables {
         }
 
         pub(crate) fn validate_tables(read: &redb::ReadTransaction) -> Result<(), milkdrift_persistence::PersistenceError> {
+            validate_table_membership(read, true, TaskTables::WithMethods)
+        }
+
+        pub(crate) fn validate_project_tables(read: &ReadTransaction) -> Result<(), PersistenceError> {
             validate_table_membership(read, true, TaskTables::WithProjects)
         }
 
@@ -179,12 +184,18 @@ macro_rules! physical_tables {
             if source >= ConversionSource::WithSettlements {
                 digest_preserved_table(read, &mut hash, TASK_SETTLEMENTS)?;
             }
+            if source >= ConversionSource::WithProjects {
+                for table in PROJECT_TABLES {
+                    digest_preserved_table(read, &mut hash, table)?;
+                }
+            }
             Ok(Preserved { fixed: hash.finalize(), planners: planners.finalize() })
         }
 
         fn validate_table_membership(read: &redb::ReadTransaction, daemon_metadata: bool, tasks: TaskTables) -> Result<(), milkdrift_persistence::PersistenceError> {
             let addressed = !matches!(tasks, TaskTables::Legacy);
-            let projects = matches!(tasks, TaskTables::WithProjects);
+            let methods = matches!(tasks, TaskTables::WithMethods);
+            let projects = methods || matches!(tasks, TaskTables::WithProjects);
             let expiry_queue = projects || matches!(tasks, TaskTables::WithExpiryQueue);
             let retention = expiry_queue || matches!(tasks, TaskTables::WithRetention);
             let approvals = retention || matches!(tasks, TaskTables::WithStorageApprovals);
@@ -199,6 +210,11 @@ macro_rules! physical_tables {
             $(drop(read.open_table($table).map_err(crate::error::redb)?);)*
             if projects {
                 for table in PROJECT_TABLES {
+                    drop(read.open_table(table).map_err(crate::error::redb)?);
+                }
+            }
+            if methods {
+                for table in METHOD_TABLES {
                     drop(read.open_table(table).map_err(crate::error::redb)?);
                 }
             }
@@ -247,6 +263,7 @@ macro_rules! physical_tables {
             for table in read.list_tables().map_err(crate::error::redb)? {
                 if !matches!(table.name(), $($name)|*)
                     && !(projects && PROJECT_TABLES.iter().any(|definition| definition.name() == table.name()))
+                    && !(methods && METHOD_TABLES.iter().any(|definition| definition.name() == table.name()))
                     && !(addressed && matches!(table.name(), TASK_HEADERS_NAME | TASK_PROOFS_NAME | TASK_ROWS_NAME))
                     && !(inputs && table.name() == TASK_INPUTS_NAME)
                     && !(facts && table.name() == TASK_FACTS_NAME)
@@ -372,6 +389,32 @@ pub(crate) const WORKFLOW_PROJECTS: TableDefinition<'static, &'static str, &'sta
     TableDefinition::new("milkdrift.v1.projects.workflow_associations");
 pub(crate) const PROJECT_TABLES: [TableDefinition<'static, &'static str, &'static [u8]>; 3] =
     [PROJECTS, PROJECT_OPERATIONS, WORKFLOW_PROJECTS];
+
+pub(crate) const METHOD_CATALOG: TableDefinition<'static, &'static str, &'static [u8]> =
+    TableDefinition::new("milkdrift.v1.methods.catalog");
+pub(crate) const METHOD_OPERATIONS: TableDefinition<'static, &'static str, &'static [u8]> =
+    TableDefinition::new("milkdrift.v1.methods.operations");
+pub(crate) const METHOD_ACTIVATIONS: TableDefinition<'static, &'static str, &'static [u8]> =
+    TableDefinition::new("milkdrift.v1.methods.activations");
+pub(crate) const METHOD_ORIGINS: TableDefinition<'static, &'static str, &'static [u8]> =
+    TableDefinition::new("milkdrift.v1.methods.origins");
+pub(crate) const METHOD_TABLES: [TableDefinition<'static, &'static str, &'static [u8]>; 4] = [
+    METHOD_CATALOG,
+    METHOD_OPERATIONS,
+    METHOD_ACTIVATIONS,
+    METHOD_ORIGINS,
+];
+
+// Conversion must leave every family absent from the stopped source empty.
+pub(crate) fn offline_additions(
+    version: u64,
+) -> impl Iterator<Item = TableDefinition<'static, &'static str, &'static [u8]>> {
+    METHOD_TABLES.into_iter().chain(
+        PROJECT_TABLES
+            .into_iter()
+            .filter(move |_| version < ConversionSource::WithProjects as u64),
+    )
+}
 
 pub(crate) fn initialize_daemon_tables(
     write: &redb::WriteTransaction,

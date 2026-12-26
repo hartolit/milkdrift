@@ -15,7 +15,7 @@ use milkdrift_workspace::ArtifactId;
 use std::collections::BTreeMap;
 
 impl Owner {
-    pub(super) fn task_authoring(
+    pub(in crate::host) fn task_authoring(
         &self,
         session: &ActorSession,
     ) -> Result<Vec<TaskCapabilityAuthoringDto>, PublicFailure> {

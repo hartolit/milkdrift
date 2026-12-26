@@ -86,6 +86,46 @@ Each connection retains one unfinished project edit in memory. If a reply goes m
 **Find project receipt** checks the original request. **Replay exact project request** can
 submit it if the daemon did not receive it. Keep the request ID before disconnecting.
 
+## Reuse a method
+
+Open **Methods** in the sidebar to inspect saved procedures on this daemon.
+With permission to edit the library, choose **New method** to create one.
+Only the owner can change a saved method. To build **Compare delivery**,
+first save a calibration method with a **fixture** parameter. Choose
+**Can arrive after activation** if the measurement can wait for that input.
+Add a task, choose a model, connect the parameter and apply a shared instruction
+such as “Report clock error.” Choose **Export result** to give a declared
+output a name the parent can use. Instructions guide the task. Protected
+verification still needs a workflow check.
+
+In the parent, add a **report** parameter and a **fixture** parameter with the
+same timing as calibration. Add the nested method and forward the fixture.
+Connect its exported result and the report to two measurement tasks. Connect
+both named measurements to a review task and export its result. For tasks
+that need project settings, open the editor from a workflow with a project
+and choose **Task access**. The daemon checks the actual project and
+permissions of each destination workflow.
+
+Open the destination workflow and choose **Use method**. Give a purpose,
+choose how to supply each parameter, and select any tasks that must succeed
+or settle first. **Preview method** shows the daemon’s current instructions,
+connections, permissions and blocking conditions. **Queue method** keeps a
+reference. Choose automatic activation only if the daemon should add the
+tasks while you are away. Otherwise choose **Preview queued use** and
+**Activate method** when ready. The daemon resolves the latest saved content,
+including edits to nested methods. A changed interface or effect can require
+another review. Use **Repair or replace** to update the choices or
+**Withdraw use** to remove a waiting reference. A queued use or saved parent
+can prevent deletion.
+
+After activation, open a task on the canvas or list to see the purpose,
+source generations and actual producers of named results. Supply missing
+late inputs on the canvas. **Edit task** changes an unstarted local task.
+Later library edits leave the accepted copy alone. After a lost reply,
+**Find method receipt** checks the original request. **Replay exact method
+request** can submit it if the daemon never received it. Drafts and pending
+requests stay in this authenticated browser session only.
+
 ## Check capacity
 
 Open **Capacity & waits** in the workflow to see missing inputs,
@@ -377,6 +417,9 @@ For the complete canvas suite, start a fresh fixture with **serve --canvas-cases
 in the [Rust harness guide](../../tools/evidence/README.md). That fixture
 also supplies independent renewal credentials to test a second actor's
 approval without giving the author additional permissions.
+The method owner case uses the fixture’s separate method credential. It
+changes a nested instruction before and after activation, reconnects in a
+new browser context and uses an exported publication downstream.
 On Linux the fixture supplies a separate project owner and disposable folders.
 The project case recovers a lost registration reply, unregisters an unused folder,
 checks a changed default from a second browser and reads a brief through a real file tool.

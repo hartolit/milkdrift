@@ -73,6 +73,15 @@ settings edit leaves the task binding untouched. Capability host checks native
 directory identities and claims for file tools and configured processes during
 preparation and entry. The browser and CLI only project this decision.
 
+The daemon keeps a shared method separate from the workflow that will use it.
+Blueprint resolves local names and nested exports within one library snapshot.
+Control checks the consumer and the workflow execution grant, resolves project
+choices and compares the effects with those reviewed at queue time. Runtime
+admits the resulting tasks in an ordinary edit. The store consumes the use only
+if its revision still matches and the whole edit, receipt and source snapshot
+commit together. Each task then follows the ordinary scheduler and retains its
+original source even when someone revises the local instructions.
+
 A person can enroll an existing workflow in manual steering. Blueprint owns
 the decision and predicate vocabulary. Control checks the direct grant and
 reads the selected evidence under the actor's current scope. Runtime selects
@@ -100,7 +109,7 @@ streaks, corrective lineages, concurrency and tool calls have their own bounded 
 Runtime advances one cumulative elapsed-time account across simultaneous open attempts and
 reserves each adapter's enforced duration before entry. Unknown outcomes retain their reservation
 and clock; a limit stop is not terminal proof. Task documents retain those watermarks and model admission linkage.
-The [version rules](reference/versions.md) distinguish the runtime reader from the physical store. Saved method expansion is not implemented.
+The [version rules](reference/versions.md) distinguish the runtime reader from the physical store.
 
 An opted-in model task's accepted response output and pending admission are one durable transition.
 Control reads the immutable structured batch after successful settlement and uses the same checked

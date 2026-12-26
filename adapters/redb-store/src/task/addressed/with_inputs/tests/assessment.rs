@@ -76,6 +76,7 @@ fn pending_source(root: &Path, physical: u64) -> TestResult<(WorkflowSnapshot, V
         store.commit_workflow(WorkflowCommit {
             project_id: None,
             project_guard: None,
+            method_activation: None,
             expected_generation: generation.checked_sub(1),
             snapshot: snapshot.clone(),
             task_rows,
@@ -124,7 +125,7 @@ fn physical_43_parks_pending_and_future_plans_while_preserving_peer_lookup_and_d
         RedbStore::open(root.path()),
         Err(PersistenceError::UnsupportedVersion {
             found: 43,
-            supported: 45,
+            supported: 46,
             ..
         })
     ));
@@ -195,6 +196,7 @@ fn physical_43_parks_pending_and_future_plans_while_preserving_peer_lookup_and_d
     let rejected = store.commit_workflow(WorkflowCommit {
         project_id: None,
         project_guard: None,
+        method_activation: None,
         expected_generation: Some(4),
         snapshot,
         task_rows: BTreeMap::from([(TaskId::new("draft")?, remote)]),
@@ -423,6 +425,7 @@ fn a_typed_review_is_frozen_only_for_its_assigned_source_and_cannot_predate_phys
     let rejected = store.commit_workflow(WorkflowCommit {
         project_id: None,
         project_guard: None,
+        method_activation: None,
         expected_generation: Some(2),
         snapshot: snapshot.clone(),
         task_rows: BTreeMap::from([(task_id, task())]),

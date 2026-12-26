@@ -22,6 +22,7 @@ pub(super) struct Configured {
     pub token: String,
     pub limited_token: Option<String>,
     pub project: Option<(String, PathBuf)>,
+    pub method: Option<String>,
     pub renewer_token: Option<String>,
     pub manager_token: Option<String>,
     pub retention_token: Option<String>,
@@ -254,6 +255,22 @@ pub(super) fn configure(
     fs::create_dir(&credentials)?;
     private_directory(&credentials)?;
     let token = credential(&mut validated, &credentials, "operator")?;
+    let method = if canvas_cases {
+        let mut actor = validated
+            .actors
+            .first()
+            .cloned()
+            .ok_or("missing method actor")?;
+        actor.actor = format!("human:browser-{name}-method");
+        actor.grant_id = format!("grant:browser-{name}-method");
+        actor.credential_ref = "credential:method".into();
+        actor.preset = AuthorityPresetConfig::MethodOwner;
+        actor.authority.resources.daemon.configuration = false;
+        validated.actors.push(actor);
+        Some(credential(&mut validated, &credentials, "method")?)
+    } else {
+        None
+    };
     let project = if canvas_cases && cfg!(target_os = "linux") {
         let folder = root.join(format!("project-{name}"));
         fs::create_dir(&folder)?;
@@ -324,6 +341,7 @@ pub(super) fn configure(
         token,
         limited_token,
         project,
+        method,
         renewer_token,
         manager_token,
         retention_token,

@@ -705,12 +705,23 @@ impl TaskRuntime {
         expected_generation: Option<u64>,
         admission: Option<(WorkflowCommandAcceptance, Vec<WorkflowInputBinding>)>,
     ) -> Result<WorkflowCommitOutcome, RuntimeError> {
+        self.save_transition(record, expected_generation, admission, None)
+    }
+
+    fn save_transition(
+        &self,
+        record: &WorkflowRecord,
+        expected_generation: Option<u64>,
+        admission: Option<(WorkflowCommandAcceptance, Vec<WorkflowInputBinding>)>,
+        method_activation: Option<milkdrift_persistence::method::MethodActivation>,
+    ) -> Result<WorkflowCommitOutcome, RuntimeError> {
         let (command, input_bindings) = match admission {
             Some((command, bindings)) => (Some(command), bindings),
             None => (None, Vec::new()),
         };
         let (snapshot, closed) = project(record, ProofScope::Open)?;
         self.commit(WorkflowCommit {
+            method_activation,
             project_id: if expected_generation.is_none() {
                 record
                     .admission_project_guard

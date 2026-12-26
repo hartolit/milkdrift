@@ -1,5 +1,7 @@
 //! Shared scoped admission for human, CLI, browser and model-proposed ordinary task changes.
 mod direction;
+mod methods;
+pub use methods::MethodPreview;
 mod model_actions;
 mod projects;
 mod sources;

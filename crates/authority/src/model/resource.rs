@@ -36,6 +36,10 @@ impl BoundaryTimeMillis {
 pub enum AuthorityOperation {
     /// Discover/read project registrations under current filesystem scope.
     InspectProject,
+    /// Inspect and queue a local method within the caller’s existing workflow authority.
+    UseMethod,
+    /// Create shared templates and edit only those owned by the caller.
+    EditMethod,
     /// Register, edit or remove a project under current filesystem scope.
     ManageProject,
     /// Inspect durable run or registry facts.

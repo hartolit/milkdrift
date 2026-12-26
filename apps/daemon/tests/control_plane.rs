@@ -18,6 +18,8 @@ mod direct_preparation;
 mod independent_client;
 #[path = "control_plane/metadata.rs"]
 mod metadata;
+#[path = "control_plane/methods.rs"]
+mod methods;
 #[path = "control_plane/model.rs"]
 mod model;
 #[path = "control_plane/operations.rs"]

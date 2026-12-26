@@ -1,0 +1,340 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { afterEach, expect, it, vi } from 'vitest';
+import App from '../App.svelte';
+import { acceptedTask, delayedRead, session, workflow } from '../lib/canvas.test-fixtures';
+import type { MethodCommandRequest, MethodDto, MethodPreviewDto, MethodQueuedDto, MethodReceiptDto, TaskReadDto } from '../lib/protocol.generated';
+import { copy } from '../lib/canvas';
+import { DaemonClient, DaemonError } from '../lib/transport';
+
+afterEach(() => {
+  cleanup(); vi.restoreAllMocks(); window.localStorage.clear(); window.history.replaceState(null, '');
+});
+const click = async (name: string | RegExp) => fireEvent.click(await screen.findByRole('button', { name }));
+const change = async (label: string | RegExp, value: string) => fireEvent.change(await screen.findByLabelText(label), { target: { value } });
+const input = async (label: string, value: string) => fireEvent.input(await screen.findByLabelText(label), { target: { value } });
+const definition = { ...acceptedTask().definition, authoring_generation: 3, title: 'Measure clock', instructions: 'Calibrate now.',
+  outputs: { model_response: { required: true, media_type: 'application/json', max_bytes: 1048576 } } };
+const calibration: MethodDto = {
+  id: 'm-calibrate', generation: 1, owner: 'actor-a', can_edit: true,
+  template: { name: 'Calibration', parameters: { fixture: 'late_text' }, instructions: { clock: 'Report clock error.' },
+    tasks: [{ alias: 'clock', definition }], apply_instructions: { clock: ['clock'] }, calls: [],
+    exports: { time: { task: 'clock', output: 'model_response' } } },
+};
+const compare: MethodDto = { ...calibration, id: 'm-compare', template: {
+  ...calibration.template, name: 'Compare delivery', parameters: { report: 'text', fixture: 'late_text' },
+} };
+const summary = { id: calibration.id, name: calibration.template.name, generation: 1, can_edit: false };
+const queued: MethodQueuedDto = { id: 'use-1', version: 3, blocked: 'Missing report', interface: 'i1', envelope: 'e1',
+  selection: { workflow_id: 'workflow-a', method_id: compare.id, purpose: 'Recheck delivery', automatic: false, prerequisites: {},
+    bindings: { report: { kind: 'supplied', name: 'missing', optional: false }, fixture: { kind: 'supplied', name: 'clock', optional: false } } } };
+const preview: MethodPreviewDto = { interface: 'i1', envelope: 'e1', blocked: null, sources: [summary],
+  tasks: [{ alias: 'clock', definition: { ...definition, instructions: 'Latest instruction from the daemon.' } }],
+  exports: calibration.template.exports };
+function receipt(request: MethodCommandRequest, id: string, generation = 1): MethodReceiptDto {
+  return { request_id: request.request_id, id, generation, workflow_id: request.command.kind === 'save' ? null : 'workflow-a', aliases: {}, exports: {} };
+}
+
+async function connect(handle: (path: string, request: MethodCommandRequest) => unknown, canEdit = true, tasks: TaskReadDto[] = []) {
+  const grant = { ...session(), can_use_methods: true, can_edit_methods: canEdit };
+  const existing = workflow(tasks);
+  const stream = vi.spyOn(DaemonClient.prototype, 'stream').mockImplementation(async (_path, _event, signal) =>
+    new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true })));
+  const request = vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string, body?: unknown) => {
+    if (path === '/v1/session') return grant as T;
+    if (path.startsWith('/v1/workflows?')) return { items: [existing], next_cursor: null, truncated: false } as T;
+    if (path === '/v1/workflows/workflow-a') return existing as T;
+    if (path.includes('/tasks/')) return tasks.find(task => path.endsWith(task.id)) as T;
+    const value = handle(path, body as MethodCommandRequest);
+    if (value !== undefined) return value as T;
+    if (path === '/v1/methods') return { items: [compare, calibration].map(method => ({ ...summary, id: method.id, name: method.template.name, can_edit: canEdit })) } as T;
+    if (path === '/v1/methods/m-calibrate') return { ...copy(calibration), can_edit: canEdit } as T;
+    if (path === '/v1/methods/m-compare') return { ...copy(compare), can_edit: canEdit } as T;
+    if (path === '/v1/method-preview') return copy(preview) as T;
+    return { items: [] } as T;
+  });
+  render(App);
+  await click('Connect a daemon');
+  await input('Daemon URL', 'http://127.0.0.1:10001');
+  await input('Bearer credential', 'local-test');
+  await click('Connect');
+  await screen.findByRole('heading', { name: 'Your workflows' });
+  return { grant, request, refresh: async () => {
+    stream.mock.calls[0][1]({ event: 'workflow_changed', data: '{}' });
+    await new Promise(resolve => setTimeout(resolve, 0));
+  } };
+}
+
+async function openUses() {
+  await fireEvent.click(screen.getByRole('heading', { name: 'Research workflow' }).closest('button')!);
+  await click('Use method');
+  await screen.findByRole('combobox', { name: 'Choose method' });
+}
+
+it('uses real executor generations and connects a nested export without copying its tasks into the parent', async () => {
+  const { request } = await connect(path => {
+    if (path === '/v1/method-commands') throw new Error('Reply lost');
+    if (path.startsWith('/v1/method-receipts/')) throw new DaemonError('not_found', 'Receipt unavailable', 404);
+  });
+  await click('Methods');
+  await click('New method');
+  await input('Method name', 'Compare delivery');
+  await input('Parameter name', 'fixture');
+  await click('Add parameter');
+  await change('fixture', 'late_text');
+  await change('Nested method', calibration.id);
+  await click('Add nested method');
+  await change('Forward to fixture', 'fixture');
+  await click('Add method task');
+  await input('Task title', 'Review');
+  await input('Instructions', 'Review the measurements');
+  await change('Connect input', JSON.stringify(['nested_1', 'time']));
+  await input('Result name', 'review');
+  await change('Result source', JSON.stringify(['task_1', 'model_response']));
+  await click('Export result');
+  await click('Save method');
+  await screen.findByText('Reply lost');
+  await click('Back to work');
+  await click('Methods · Reply unconfirmed');
+  await click('Find method receipt');
+  await screen.findByText('Receipt unavailable');
+  await click('Replay exact method request');
+  await screen.findByText('Reply lost');
+  const sent = request.mock.calls.filter(([, body]) => body).map(([, body]) => body as MethodCommandRequest);
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).toEqual(sent[0]);
+  expect(sent[0].command).toMatchObject({
+    kind: 'save', method_id: null, expected_generation: 0, template: {
+      name: 'Compare delivery', parameters: { fixture: 'late_text' },
+      calls: [{ alias: 'nested_1', method_id: calibration.id, bindings: { fixture: 'fixture' } }],
+      tasks: [{ alias: 'task_1', definition: {
+        title: 'Review', instructions: 'Review the measurements', authoring_generation: 3,
+        capability: definition.capability, outputs: definition.outputs,
+        inputs: { input_1: { kind: 'task_output', task: 'nested_1', output: 'time', optional: false } },
+        dependencies: ['nested_1'], dependency_predicates: { nested_1: 'success' },
+      } }],
+      exports: { review: { task: 'task_1', output: 'model_response' } },
+    },
+  });
+});
+
+it('guards a shared edit against concurrent changes and retains both versions for review', async () => {
+  const saved = copy(calibration);
+  const { request } = await connect((path, body) => {
+    if (path === '/v1/methods/m-calibrate') return copy(saved);
+    if (path === '/v1/method-commands' && body.command.kind === 'save') {
+      if (saved.generation === 1) {
+        saved.generation = 2;
+        saved.template.instructions.clock = 'Change by another owner session.';
+        throw new DaemonError('conflict', 'Changed elsewhere', 409);
+      }
+      saved.template = body.command.template;
+      return receipt(body, saved.id, ++saved.generation);
+    }
+    if (path.startsWith('/v1/method-uses?method_id=')) return { items: [queued] };
+  });
+  await click('Methods');
+  await change('Saved method', calibration.id);
+  expect(await screen.findByText('Queued uses you can inspect (1)')).toBeTruthy();
+  await click('Edit method');
+  await input('clock', 'Include clock uncertainty.');
+  await click('Save method');
+  await screen.findByText(/Change by another owner session/);
+  expect(screen.getByLabelText('clock')).toHaveProperty('value', 'Include clock uncertainty.');
+  expect(screen.getByRole('button', { name: 'Save method' })).toHaveProperty('disabled', true);
+  await click('Keep my draft against generation 2');
+  await click('Save method');
+  await screen.findByText('Method saved at generation 3.');
+  const writes = request.mock.calls.filter(([, body]) => body);
+  expect(writes[1][1]).toMatchObject({ command: { method_id: calibration.id, expected_generation: 2,
+    template: { instructions: { clock: 'Include clock uncertainty.' } } } });
+  expect((writes[0][1] as MethodCommandRequest).request_id).not.toEqual((writes[1][1] as MethodCommandRequest).request_id);
+});
+
+it('keeps queue permissions separate and submits only the reviewed intent and daemon digests', async () => {
+  let saved: MethodCommandRequest | undefined;
+  const { request } = await connect((path, body) => {
+    if (path === '/v1/method-commands') {
+      saved = body;
+      throw new Error('Lost queue response');
+    }
+    if (path.startsWith('/v1/method-receipts/')) return receipt(saved!, 'q');
+  }, false, [acceptedTask()]);
+  await click('Methods');
+  await change('Saved method', compare.id);
+  await screen.findByRole('heading', { name: 'Compare delivery' });
+  expect(screen.queryByRole('button', { name: /New method|Edit method|Delete unused/ })).toBeNull();
+  await click('Back to work');
+  await openUses();
+  await change('Choose method', compare.id);
+  await input('Purpose', 'Review both clocks');
+  await change(/report · Needed/, 'text');
+  await input('Text for report', 'a measured gap');
+  await change(/fixture · Can arrive/, 'later');
+  await change('Prerequisite · Accepted task · queued', 'success');
+  await fireEvent.click(screen.getByLabelText(/Activate automatically/));
+  await click('Preview method');
+  await screen.findByText('Latest instruction from the daemon.');
+  expect(saved).toBeUndefined();
+  await click('Queue method');
+  await screen.findByText('Lost queue response');
+  await click('Close details');
+  await click('Use method · Reply unconfirmed');
+  await click('Find method receipt');
+  await screen.findByText('Method queued.');
+  const expected = { method_id: compare.id, workflow_id: 'workflow-a', automatic: true, purpose: 'Review both clocks',
+    bindings: { report: { kind: 'inline', value: { kind: 'text', text: 'a measured gap' } },
+      fixture: { kind: 'supplied', name: expect.stringMatching(/^input_/), optional: false } },
+    prerequisites: { 'accepted-task': 'success' } };
+  const writes = request.mock.calls.filter(([, body]) => body);
+  expect(writes).toHaveLength(2);
+  expect(writes[0][1]).toEqual(expected);
+  expect(writes[1][1]).toEqual({ request_id: expect.any(String), command: {
+    kind: 'queue', expected_version: 0, use_id: null, selection: expected,
+    interface: preview.interface, envelope: preview.envelope,
+  } });
+});
+
+it('repairs a blocked parameter and withdraws the correct queued version', async () => {
+  const use = copy(queued);
+  const { request } = await connect((path, body) => {
+    if (path.startsWith('/v1/method-uses?workflow_id=')) return { items: [copy(use)] };
+    if (path === '/v1/method-commands') {
+      if (body.command.kind === 'queue') {
+        use.selection = body.command.selection;
+        use.version++;
+        use.blocked = null;
+      }
+      return receipt(body, queued.id, use.version);
+    }
+  }, false);
+  await openUses();
+  await screen.findByText('Missing report');
+  await click('Repair or replace');
+  expect(await screen.findByLabelText('Purpose')).toHaveProperty('value', queued.selection.purpose);
+  await change(/report · Needed/, 'text');
+  await input('Text for report', 'repaired');
+  await click('Preview method');
+  await click('Update queued use');
+  await screen.findByText('Updated the queued use.');
+  await click('Withdraw use');
+  await screen.findByText('Withdrew the queued use.');
+  const writes = request.mock.calls.filter(([path]) => path === '/v1/method-commands').map(([, body]) => (body as MethodCommandRequest).command);
+  expect(writes).toEqual([
+    { kind: 'queue', use_id: queued.id, expected_version: 3, envelope: 'e1', interface: 'i1',
+      selection: { ...queued.selection, bindings: { ...queued.selection.bindings, report: { kind: 'inline', value: { kind: 'text', text: 'repaired' } } } } },
+    { kind: 'withdraw', use_id: queued.id, expected_version: 4 },
+  ]);
+});
+
+it('prevents use of changed permissions until repair and retries activation with the same use identity', async () => {
+  let envelope = 'new-effects';
+  let tries = 0;
+  const { request } = await connect((path, body) => {
+    if (path.startsWith('/v1/method-uses?workflow_id=')) return { items: [{ ...queued, blocked: null }] };
+    if (path === '/v1/method-preview') return { ...preview, envelope };
+    if (path === '/v1/method-commands') {
+      if (++tries === 1) throw new Error('Activation reply missing');
+      return { ...receipt(body, queued.id, 9), aliases: { clock: 'local' } };
+    }
+  }, false);
+  await openUses();
+  await click('Preview queued use');
+  await screen.findByText(/permissions changed/);
+  expect(screen.queryByRole('button', { name: 'Activate method' })).toBeNull();
+  await click('Back to queue');
+  envelope = queued.envelope;
+  await click('Preview queued use');
+  await click('Activate method');
+  await screen.findByText('Activation reply missing');
+  await click('Replay exact method request');
+  await screen.findByText(/Activation accepted/);
+  const writes = request.mock.calls.filter(([path]) => path === '/v1/method-commands').map(([, body]) => body);
+  const expected = { request_id: queued.id, command: { kind: 'activate', use_id: queued.id, expected_version: 3 } };
+  expect(writes).toEqual([expected, expected]);
+});
+
+it('opens an accepted producer by export and submits local work only through the ordinary version guard', async () => {
+  const original = acceptedTask('local');
+  original.method_origin = { alias: 'clock', use_id: queued.id, purpose: queued.selection.purpose, sources: [summary],
+    aliases: { clock: 'local', review: 'review' }, exports: { comparison: { task: 'review', output: 'model_response' } }, local_changes: false };
+  const edited = acceptedTask('review');
+  edited.definition.title = 'Local review';
+  edited.method_origin = { ...original.method_origin, local_changes: true, alias: 'review' };
+  const { request } = await connect(path => {
+    if (path.endsWith('/changes')) throw new Error('Lost task edit');
+  }, false, [original, edited]);
+  await openUses();
+  await click('Open Accepted task · queued');
+  const origin = await screen.findByRole('region', { name: 'Method origin' });
+  expect(origin.textContent).toContain('Calibration · generation 1');
+  await fireEvent.click(within(origin).getByRole('button', { name: 'comparison · Local review · queued' }));
+  await screen.findByText(/Edited locally\. The saved/);
+  await click('Edit task');
+  await input('What should this task do?', 'Only this workflow');
+  await click('Apply changes');
+  await screen.findByText('Lost task edit');
+  const writes = request.mock.calls.filter(([, body]) => body);
+  expect(writes).toHaveLength(1);
+  expect(writes[0][0]).toBe('/v1/workflows/workflow-a/changes');
+  expect(writes[0][1]).toMatchObject({ expected_generation: 5, changes: [{ kind: 'revise', task: 'review', expected_version: 1,
+    definition: { instructions: 'Only this workflow' } }] });
+});
+
+it('drops method drafts on loss of authority and ignores a late reply', async () => {
+  const late = delayedRead<unknown>();
+  const { grant, refresh } = await connect(path => path === '/v1/method-commands' ? late.promise : undefined);
+  await click('Methods');
+  await click('New method');
+  await input('Method name', 'Private calibration');
+  await click('Save method');
+  grant.can_use_methods = false;
+  grant.can_edit_methods = false;
+  await refresh();
+  await waitFor(() => expect(screen.queryByRole('heading', { name: 'Methods' })).toBeNull());
+  late.resolve({});
+  expect(screen.queryByText(/Private calibration/)).toBeNull();
+  expect(window.localStorage.getItem('milkdrift.connections.v1')).not.toContain('Private calibration');
+});
+
+it('replaces a queued method deliberately and never treats a different workflow receipt as confirmation', async () => {
+  const { request } = await connect((path, body) => {
+    if (path.startsWith('/v1/method-uses?workflow_id=')) return { items: [copy(queued)] };
+    if (path === '/v1/method-commands') return { ...receipt(body, queued.id, 4), workflow_id: 'workflow-b' };
+  }, false);
+  await openUses();
+  await click('Repair or replace');
+  await change('Use or replace method', calibration.id);
+  await click('Remove obsolete parameter · report');
+  await click('Preview method');
+  await click('Update queued use');
+  await screen.findByText(/did not confirm this method request/);
+  expect(screen.queryByText('Updated the queued use.')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Find method receipt' })).toBeTruthy();
+  expect(request.mock.calls.find(([path]) => path === '/v1/method-commands')?.[1]).toMatchObject({
+    command: { kind: 'queue', expected_version: queued.version, use_id: queued.id, selection: {
+      workflow_id: 'workflow-a', method_id: calibration.id, purpose: queued.selection.purpose,
+      bindings: { fixture: queued.selection.bindings.fixture },
+    } },
+  });
+});
+
+it('preserves a draft across a refusal and refuses to overwrite a newer queued use', async () => {
+  let version = queued.version;
+  await connect((path) => {
+    if (path.startsWith('/v1/method-uses?workflow_id=')) return { items: [{ ...copy(queued), version }] };
+    if (path === '/v1/method-commands') {
+      version++;
+      throw new DaemonError('conflict', 'Another client changed the queue.', 409);
+    }
+  }, false);
+  await openUses();
+  await click('Repair or replace');
+  await input('Purpose', 'Keep this decision');
+  await click('Preview method');
+  await click('Update queued use');
+  await screen.findByText(/This use changed or left the queue/);
+  expect(screen.getByRole('button', { name: 'Preview method' })).toHaveProperty('disabled', true);
+  expect(screen.getByLabelText('Purpose')).toHaveProperty('value', 'Keep this decision');
+  await click('Discard use draft');
+  expect(await screen.findByText('Compare delivery · version 4')).toBeTruthy();
+});

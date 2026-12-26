@@ -120,6 +120,7 @@ pub(crate) enum ConversionSource {
     WithSteering = 42,
     WithPeerRequests = 43,
     WithAssessments = 44,
+    WithProjects = 45,
 }
 
 /// Only a private offline copy enters this reader. Physical 19 first gains the
@@ -164,7 +165,7 @@ pub(crate) fn prepare_conversion(
                 ConversionSource::WithWorkIndex
             }
         }
-        29..=44 => {
+        29..=45 => {
             require_format(&read, physical, physical)?;
             let source = match physical {
                 29 => {
@@ -191,15 +192,21 @@ pub(crate) fn prepare_conversion(
                     crate::schema::validate_retention_tables(&read)?;
                     ConversionSource::WithRetention
                 }
-                41..=44 => {
-                    crate::schema::validate_expiry_tables(&read)?;
+                41..=45 => {
+                    if physical == 45 {
+                        crate::schema::validate_project_tables(&read)?;
+                        crate::project::validate(&read)?;
+                    } else {
+                        crate::schema::validate_expiry_tables(&read)?;
+                    }
                     crate::task::collection::validate(&read)?;
                     crate::task::expiry_queue::validate(&read)?;
                     match physical {
                         41 => ConversionSource::WithExpiryQueue,
                         42 => ConversionSource::WithSteering,
                         43 => ConversionSource::WithPeerRequests,
-                        _ => ConversionSource::WithAssessments,
+                        44 => ConversionSource::WithAssessments,
+                        _ => ConversionSource::WithProjects,
                     }
                 }
                 30 => {
@@ -222,7 +229,7 @@ pub(crate) fn prepare_conversion(
         }
         _ => {
             return Err(PersistenceError::InvalidDocument(
-                "offline conversion requires physical 19, 20 or 25 through 44".into(),
+                "offline conversion requires physical 19, 20 or 25 through 45".into(),
             ));
         }
     };
@@ -300,7 +307,8 @@ pub(crate) fn validate_schema(database: &Database) -> Result<(), PersistenceErro
     validate_shared_state(database)?;
     let read = database.begin_read().map_err(error::redb)?;
     crate::daemon::validate(&read)?;
-    crate::project::validate(&read)
+    crate::project::validate(&read)?;
+    crate::task::method::validate(&read)
 }
 
 fn validate_shared_state(database: &Database) -> Result<(), PersistenceError> {

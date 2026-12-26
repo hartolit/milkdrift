@@ -79,7 +79,7 @@ Admission and publication check both the logical bytes and the number
 of output records still promised, including a pending upload. A partial
 upload uses one slot and reserves its entire declared size.
 
-Physical 32 through 44 already have the compact proof list. For historical work
+Physical 32 through 45 already have the compact proof list. For historical work
 indexes, the converter compares the earlier projection with the saved
 one before asking runtime to derive current failure and obligation counts.
 An interruption after this step must preserve the new index byte for byte.
@@ -156,7 +156,7 @@ reader check each new entry against the preceding list and the actor, key
 and generation of its receipt. Older entries leave the list but retain
 their decisions and exact receipts for replay and conflict detection.
 
-Conversion from physical 41 through 44 preserves any pause, the collection
+Conversion from physical 41 through 45 preserves any pause, the collection
 period, approvals, parked tasks and queue position. Earlier formats
 require approval before collection starts.
 Through physical 41 the writer refuses steering and recent acceptance
@@ -197,12 +197,13 @@ check and compares them with the saved workflow. Selected evidence, observed
 tasks and outstanding reviews keep their detail until the last reference
 is released. The same transaction schedules released tasks for expiry review.
 
-Physical 45 adds project registrations, command receipts and workflow associations.
-For a stopped physical 44 source the [copy procedure](src/offline/conversion.rs)
-creates these empty tables and changes both format markers in a single transaction.
-It skips task reconstruction and compares the retained records with the source.
-Earlier workflows stay unassociated. Existing review grants, pending replies,
-delayed retries and claims keep their original values.
+Physical 45 added project registrations, command receipts and workflow associations.
+Physical 46 adds the method catalog, operation receipts, activation snapshots
+and task origins. For a stopped physical 44 or 45 source the
+[copy procedure](src/offline/conversion.rs) adds only the missing tables,
+leaves them empty and changes both format markers in one transaction. It skips
+task reconstruction and compares all retained records with the source. Existing
+project associations stay intact. Earlier tasks acquire no method origin.
 
 During [scheduling](src/task/scheduling.rs) the adapter charges encoded
 values before decoding them, including the header used to guard a task
@@ -287,6 +288,29 @@ command receipts. The canonical request and result together may occupy 32 KiB.
 At capacity the store refuses new commands that would exceed the limit. Reads
 and exact replay still work. Startup checks the registration history and workflow
 links against the receipts and retained workflow headers.
+
+The [method catalog](src/task/method.rs) reads the library and pending uses at
+one revision. A saved parent or pending use prevents deletion of its source.
+A pending use also keeps its workflow prerequisites available. Replacing,
+withdrawing or activating the last use of a settled prerequisite returns it
+to expiry review.
+
+[Activation](src/task/method/activation.rs) checks the selected sources and
+workflow generation before committing the new tasks, removing the pending
+use and saving the workflow receipt together. Each new task points to the
+same copy of the selected templates, their content digests and the parameter
+bindings. Local edits keep the original exports, and late text parameters
+still require text when their input arrives. Collection releases the copy
+when the final member expires. The receipt still identifies the assigned
+tasks and exports for exact replay.
+
+The [method limits](../../crates/persistence/src/method.rs) allow up to 128
+templates and 128 pending uses in 8 MiB combined. Pending uses must also fit
+512 KiB so the whole queue can be inspected. Up to 4,096 library and queue
+receipts share 64 MiB with retained snapshots, origin links and closed
+identities. At either limit the store refuses changes that would exceed it.
+Exact replay remains available. Reopening checks the charges, generations
+and links against the retained receipts.
 
 [`task.rs`](src/task.rs) commits workflow metadata, changed task rows, discovery fields, the exact
 command result, managed-execution holds and capacity counters together. The writer accounts for

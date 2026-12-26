@@ -31,6 +31,9 @@ pub enum StorageFailureClass {
 /// explains how to recover a result when an error may have arrived after commit.
 #[derive(Debug, Error)]
 pub enum PersistenceError {
+    /// The reviewed method library, use or workflow changed.
+    #[error("Method selection changed. Refresh the preview before submitting again.")]
+    MethodConflict,
     /// Project settings changed before the guarded registration or task acceptance.
     #[error("project generation conflict: expected {expected}, actual {actual}")]
     ProjectGenerationConflict {

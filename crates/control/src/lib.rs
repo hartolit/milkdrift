@@ -11,4 +11,4 @@ mod tasks;
 pub use command::ActorAuthorityContext;
 pub use error::ControlError;
 pub use preset::{AuthorityPreset, GrantTemplate};
-pub use tasks::TaskControlService;
+pub use tasks::{MethodPreview, TaskControlService};

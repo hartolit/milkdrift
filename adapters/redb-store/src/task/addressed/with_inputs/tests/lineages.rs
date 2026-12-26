@@ -59,6 +59,7 @@ fn seed(root: &Path, physical: u64) -> TestResult<(WorkflowSnapshot, WorkflowSto
     store.commit_workflow(WorkflowCommit {
         project_id: None,
         project_guard: None,
+        method_activation: None,
         expected_generation: Some(2),
         snapshot: snapshot.clone(),
         lineage_changes,

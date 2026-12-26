@@ -1,5 +1,9 @@
 # milkdrift-authority
 
+`UseMethod` opens the daemon's shared library. Editing a shared source also
+requires `EditMethod` and ownership. Workflow inspection, editing and execution
+remain independent checks on the consumer and the selected workflow.
+
 `InspectProject` permits scoped folder discovery and selection. `ManageProject`
 permits registration changes. Neither grants capability invocation. Check the
 [project presets](../../docs/operations/authority.md#project-folders) before issuing a new grant.

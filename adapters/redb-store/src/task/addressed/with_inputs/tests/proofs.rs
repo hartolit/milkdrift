@@ -176,6 +176,7 @@ fn settle(root: &Path) -> TestResult<WorkflowSnapshot> {
     store.commit_workflow(WorkflowCommit {
         project_id: None,
         project_guard: None,
+        method_activation: None,
         lineage_changes: Default::default(),
         expected_generation: Some(2),
         snapshot: snapshot.clone(),
@@ -364,6 +365,7 @@ fn physical_31_cannot_resume_without_the_original_closed_proof() -> TestResult {
     store.commit_workflow(WorkflowCommit {
         project_id: None,
         project_guard: None,
+        method_activation: None,
         lineage_changes: Default::default(),
         snapshot: snapshot.clone(),
         expected_generation: Some(3),

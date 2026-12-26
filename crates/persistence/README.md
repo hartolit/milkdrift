@@ -1,5 +1,10 @@
 # milkdrift-persistence
 
+[`MethodStore`](src/method.rs) reads the bounded source library and waiting
+uses under one revision. Only a workflow commit can consume a use. It retains
+the selected sources and the mapping to real tasks alongside the receipt.
+A later library edit cannot change those facts.
+
 `ProjectStore` owns registration changes, workflow associations and their command
 receipts. A workflow commit checks the project generation in the same transaction
 as its tasks and receipt. Native claims retain a separate identity for each

@@ -349,6 +349,9 @@ async fn run_fixture(
         }
         let connection = |token: &str| json!({"url":instance.endpoint,"identity":format!("host:browser-{name}"),"token":token});
         connections.insert(name.to_owned(), connection(&instance.token));
+        if let Some(token) = configured.method {
+            connections.insert(format!("{name}_method"), connection(&token));
+        }
         if let Some((token, folder)) = configured.project {
             let mut project = connection(&token);
             project

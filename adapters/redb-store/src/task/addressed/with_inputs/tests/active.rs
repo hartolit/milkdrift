@@ -37,6 +37,7 @@ fn lowering_the_limit_after_indexing_blocks_publication_without_repeating_the_ch
     store.commit_workflow(WorkflowCommit {
         project_id: None,
         project_guard: None,
+        method_activation: None,
         lineage_changes: Default::default(),
         expected_generation: Some(2),
         snapshot,

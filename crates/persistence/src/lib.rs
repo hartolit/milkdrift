@@ -7,6 +7,7 @@ mod clock;
 mod daemon;
 mod error;
 mod identity;
+pub mod method;
 mod native_paths;
 mod peer;
 mod project;

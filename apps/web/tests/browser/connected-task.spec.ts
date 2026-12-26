@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import type { StorageIncreaseReceipt, TaskSessionDto, WorkflowGrantDto, WorkflowPauseDto, WorkflowReadDto, WorkflowReceipt } from '../../src/lib/protocol.generated';
+import type { MethodReceiptDto, StorageIncreaseReceipt, TaskSessionDto, WorkflowGrantDto, WorkflowPauseDto, WorkflowReadDto, WorkflowReceipt } from '../../src/lib/protocol.generated';
 import { findWorkflow } from './discovery';
 
 interface DaemonFixture { url: string; identity: string; token: string }
@@ -12,6 +12,7 @@ interface BrowserFixture {
   b_renewer?: DaemonFixture;
   a_storage?: DaemonFixture;
   a_project?: DaemonFixture & { folder: string };
+  a_method: DaemonFixture;
   b_retention?: DaemonFixture;
   grant_review?: {
     workflow: string;
@@ -1507,4 +1508,140 @@ test('a start racing an edit refuses the drawing while retaining instructions an
     await second.getByText('Timing & history', { exact: true }).click(); await expect(inspector(second)).not.toContainText('Not started');
     await expect(page.locator('.graph-node.task')).toHaveCount(1);
   } finally { await other.close(); }
+});
+
+test('a method owner queues Compare delivery, changes calibration and returns to a local copy with named results', async ({ page, browser }, testInfo) => {
+  const owner = config.a_method;
+  if (!owner || !config.model_capability) throw new Error('Use a fresh --canvas-cases fixture with a method owner and controlled model.');
+  const button = (client: Page, name: string) => client.getByRole('button', { name, exact: true });
+  const click = async (name: string) => button(page, name).click();
+  const task = async (index: number, title: string, inputs: string[]) => {
+    await click('Add method task');
+    const card = page.getByRole('article', { name: `Method task ${index}` });
+    await card.getByLabel('Task title').fill(title);
+    await card.getByLabel('Instructions', { exact: true }).fill(title);
+    await card.getByRole('combobox', { name: 'Model or agent' }).selectOption(JSON.stringify([config.model_capability, 'model.generate']));
+    for (const label of inputs) await card.getByRole('combobox', { name: 'Connect input' }).selectOption({ label });
+    return card;
+  };
+  const publish = async (name: string, title: string) => {
+    await page.getByLabel('Result name').fill(name);
+    await page.getByRole('combobox', { name: 'Result source' }).selectOption({ label: `${title} · model_response` });
+    await click('Export result');
+  };
+  const addParameter = async (name: string, late = false) => {
+    await page.getByLabel('Parameter name').fill(name);
+    await click('Add parameter');
+    if (late) await page.getByRole('combobox', { name, exact: true }).selectOption('late_text');
+  };
+  const calibration = 'Measure reference clock';
+  const review = 'Review both delivery measurements';
+  const title = 'Investigate the second client';
+  const changed = 'Report clock error and sample count.';
+  await page.goto('/');
+  await connect(page, owner);
+  await click('Methods');
+  await click('New method');
+  await page.getByLabel('Method name').fill('Calibration');
+  await addParameter('fixture', true);
+  await page.getByLabel('Instruction name').fill('clock-error');
+  await click('Add instruction');
+  await page.getByLabel('clock-error', { exact: true }).fill('Report clock error.');
+  const clock = await task(1, calibration, ['Parameter · fixture']);
+  await clock.getByLabel('Apply clock-error').check();
+  await publish('clock', calibration);
+  await page.route('**/v1/method-commands', async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    expect((await route.fetch()).ok()).toBe(true);
+    await route.abort('failed');
+  });
+  await click('Save method');
+  await click('Find method receipt');
+  await expect(page.getByText('Method saved at generation 1.')).toBeVisible();
+  await page.unroute('**/v1/method-commands');
+
+  await click('New method');
+  await page.getByLabel('Method name').fill('Compare delivery');
+  await addParameter('report');
+  await addParameter('fixture', true);
+  await page.getByRole('combobox', { name: 'Nested method', exact: true }).selectOption({ label: 'Calibration · generation 1' });
+  await click('Add nested method');
+  await page.getByRole('combobox', { name: 'Forward to fixture' }).selectOption('fixture');
+  const sources = ['Parameter · report', 'Calibration · nested_1 · clock'];
+  await task(1, 'Measure A', sources);
+  await task(2, 'Measure B', sources);
+  await task(3, review, ['Measure A · model_response', 'Measure B · model_response']);
+  await publish('comparison', review);
+  await click('Save method');
+  await expect(page.getByText('Method saved at generation 1.')).toBeVisible();
+  await createSimpleWorkflow(page, title);
+  const changes: string[] = [];
+  page.on('request', request => {
+    if (request.method() === 'POST' && request.url().endsWith('/changes')) changes.push(request.url());
+  });
+  await click('Use method');
+  await page.getByRole('combobox', { name: 'Choose method' }).selectOption({ label: 'Compare delivery' });
+  await page.getByLabel('Purpose').fill('Measure both clients against the same report.');
+  await page.getByLabel(/fixture · Can arrive/).selectOption('later');
+  await page.getByLabel(/report · Needed/).selectOption('text');
+  await page.getByLabel('Text for report').fill('The second client updated later.');
+  await click('Preview method');
+  await expect(inspector(page)).toContainText('Report clock error.');
+  await click('Queue method');
+  await expect(button(page, 'Preview queued use')).toBeVisible();
+
+  const editCalibration = async (text: string, generation: number) => {
+    await click('Methods');
+    await page.getByRole('combobox', { name: 'Saved method', exact: true }).selectOption({ label: 'Calibration' });
+    await click('Edit method');
+    await page.getByLabel('clock-error', { exact: true }).fill(text);
+    await click('Save method');
+    await expect(page.getByText(`Method saved at generation ${generation}.`)).toBeVisible();
+    await click('Back to work');
+  };
+  await editCalibration(changed, 2);
+  await click('Preview queued use');
+  await expect(inspector(page)).toContainText(changed);
+  const sent = page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/method-commands'));
+  await click('Activate method');
+  const activation = await sent;
+  expect(activation.ok()).toBe(true);
+  const receipt = (await activation.json()).value as MethodReceiptDto;
+  expect(activation.request().postDataJSON()).toEqual({ request_id: receipt.id, command: { kind: 'activate', expected_version: 1, use_id: receipt.id } });
+  expect(Object.keys(receipt.aliases)).toHaveLength(4);
+  expect(receipt.exports.comparison).toEqual({ task: receipt.aliases.task_3, output: 'model_response' });
+  await waitState(page, calibration, 'queued');
+  await editCalibration('An instruction for a later use only.', 3);
+  expect(changes).toEqual([]);
+
+  const fresh = await browser.newPage();
+  try {
+    await fresh.goto('/');
+    await connect(fresh, owner);
+    await discoverWorkflow(fresh, title);
+    await selectTask(fresh, calibration);
+    await expect(inspector(fresh)).toContainText('Calibration · generation 2');
+    await expect(inspector(fresh)).toContainText(changed);
+    await expect(inspector(fresh)).not.toContainText('An instruction for a later use only.');
+    await button(fresh, 'Edit task').click();
+    await instructions(fresh).fill('Local clock check. ' + changed);
+    await apply(fresh).click();
+    await selectTask(fresh, calibration);
+    await expect(inspector(fresh)).toContainText('Edited locally.');
+    await expect(fresh.locator('.graph-node.source')).not.toHaveCount(0);
+    await expect(fresh.getByText('Required input · fixture', { exact: true }).first()).toBeVisible();
+    await button(fresh, 'Fit').click();
+    await fresh.screenshot({ path: testInfo.outputPath('method-local-edit.png'), fullPage: true });
+    await supply(fresh, config.input_a);
+    await apply(fresh).click();
+    await expect(await result(fresh, review)).toContainText('Controlled analysis');
+    const follow = 'Check the published comparison';
+    await addTask(fresh, follow);
+    await connectNodes(fresh, review, follow);
+    const downstream = fresh.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/changes'));
+    await apply(fresh).click();
+    const definition = (await downstream).postDataJSON().changes[0].definition;
+    expect(Object.values(definition.inputs)).toEqual([{ kind: 'task_output', ...receipt.exports.comparison, optional: false }]);
+    await waitState(fresh, follow, 'completed');
+  } finally { await fresh.close(); }
 });

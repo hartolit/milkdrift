@@ -127,6 +127,7 @@ pub(super) fn expire(
         return Err(invalid());
     }
     let (document, bytes) = rows::remove(write, old, task)?;
+    super::method::release(write, &old.workflow, task)?;
     index::verify(task, &document, compact, next)?;
     references::lineages::require_closed(
         write,

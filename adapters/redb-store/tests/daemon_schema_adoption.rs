@@ -24,6 +24,7 @@ fn task_commit() -> Result<WorkflowCommit, Box<dyn std::error::Error>> {
     Ok(WorkflowCommit {
         project_id: None,
         project_guard: None,
+        method_activation: None,
         lineage_changes: Default::default(),
         input_bindings: Vec::new(),
         task_rows: Default::default(),
@@ -66,6 +67,10 @@ fn create_previous(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let db = Database::open(root.join("milkdrift.redb"))?;
     let write = db.begin_write()?;
     for table in [
+        "milkdrift.v1.methods.catalog",
+        "milkdrift.v1.methods.operations",
+        "milkdrift.v1.methods.activations",
+        "milkdrift.v1.methods.origins",
         "milkdrift.v1.projects.registrations",
         "milkdrift.v1.projects.operations",
         "milkdrift.v1.projects.workflow_associations",

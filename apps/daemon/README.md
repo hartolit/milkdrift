@@ -1,5 +1,10 @@
 # Daemon
 
+Give [method access](../../docs/operations/authority.md#method-access) to
+actors sharing a library. A consumer can opt into activation without a
+connected client. Restart rechecks outstanding uses against current grants
+and workflow state. A blocked use can be repaired, replaced or withdrawn.
+
 To attach a prepared folder on Linux, follow the [project setup](../../docs/operations/daemon.md#attach-an-existing-folder).
 The daemon filters choices using the authenticated grant, protects operator inputs
 and pins each selected directory. A project change affects future submissions only.

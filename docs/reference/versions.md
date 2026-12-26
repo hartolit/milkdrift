@@ -14,17 +14,17 @@ version and redb format below.
 | Authority grant / authorization decision | 5 / 3 | Exact owning reader; incompatible input refused. |
 | Administrative integrity cursor | 11 | Checks ownership of task records, invocation proofs, workflow decisions, dependencies, timestamps, supplied artifact links, expiry queue entries and both storage and retention approvals. A position can occupy 1,062 bytes to accommodate the longest stored receipt key. Restart older scans from the beginning. |
 | Peer hot record / compact tombstone | 5 / 3 | Exact owning reader; incompatible input refused. |
-| Redb internal document format / physical schema | 45 / 45 | Project registrations, receipts and workflow associations share the task transaction. |
+| Redb internal document format / physical schema | 46 / 46 | Shared templates and waiting uses are guarded with task admission. |
 | Runtime task workflow document | 8 | Manual documents at 7 stay readable. Only offline conversion reads versions 3 through 6. |
 | Local-process profile / host materialization | 2 / 1 | Exact owning reader; incompatible input refused. |
 | Daemon configuration | 14 | Existing version-14 files remain valid; optional `name` seeds absent metadata and defaults to `Milkdrift`. |
 | CLI JSON output | 2 | Exact owning reader; incompatible input refused. |
 | Managed resource request / inventory | 3 | Exact owning reader; incompatible input refused. |
-| External control / authenticated cursor | 3.19 / 2 | Exact negotiation. Earlier workflow request formats are available only for receipt comparison. |
+| External control / authenticated cursor | 3.20 / 2 | Exact negotiation. Earlier workflow request formats are available only for receipt comparison. |
 | Peer protocol and catalog messages | 1.6 | Exact owning reader; incompatible input refused. |
 
 The daemon refuses earlier formats, including project branch stores. The offline staging
-reader accepts physical 19 or 20 with internal format 22, physical 25 through 44 with
+reader accepts physical 19 or 20 with internal format 22, physical 25 through 45 with
 the matching internal format.
 It locks the stopped source,
 copies a bounded inventory to a new private destination and checks file digests. Only on
@@ -144,6 +144,10 @@ charges. Paged integrity inspection also checks earlier transitions and
 index entries. Earlier physical 41 readers refuse a policy with approvals.
 Conversion from an earlier physical format cannot introduce an approval.
 
+Physical 46 adds the method library, outstanding uses, receipts and accepted
+source snapshots. The offline step from physical 45 adds empty tables and
+compares existing rows byte for byte. Existing tasks have no method origin.
+
 Physical 45 stores each registration, its guarded commands and the workflow association
 in separate tables. A task may carry a pinned project selection. An absent selection
 means the task uses its own paths and tools. The stopped-copy step from physical 44 adds
@@ -185,7 +189,7 @@ covers the work index, pending releases and observed decisions. Restart checks
 the records against the staged task rows and restores closed proposals for the
 comparison with the earlier projection. It also checks the task and input
 indexes and each workflow's proof digest before reusing a completed step.
-Publishing physical 45 removes both tables. An external seal retains the expected digest of the converted records
+Publishing physical 46 removes both tables. An external seal retains the expected digest of the converted records
 and their balance for reopen and activation. These files belong only to the
 named conversion. They cannot authorize a different generation or a backup.
 
@@ -194,6 +198,9 @@ mismatch code; daemon and clients upgrade together. Grant schema 5 is unchanged,
 `RenameDaemon` changes the Controller preset's grant content. Existing immutable grant claims are
 not rewritten by store adoption. Follow the [authority upgrade guidance](../operations/daemon.md#configuration-and-startup)
 before changing configured grant revisions or continuing work with an older frozen claim.
+
+Control 3.20 adds [shared methods](control-api.md#shared-methods), independent
+library permissions and the optional method origin on a task read.
 
 Control 3.19 adds [project registration and task preview](control-api.md#project-folders).
 The session exposes permitted native paths as `filesystem_roots`. Both clients require

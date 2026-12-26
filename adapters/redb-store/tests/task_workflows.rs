@@ -26,6 +26,8 @@ mod facts;
 mod lineages;
 #[path = "task_workflows/management.rs"]
 mod management;
+#[path = "task_workflows/methods.rs"]
+mod methods;
 #[path = "task_workflows/peer.rs"]
 mod peer;
 #[path = "task_workflows/projects.rs"]
@@ -70,6 +72,7 @@ fn commit(
     Ok(WorkflowCommit {
         project_id: None,
         project_guard: None,
+        method_activation: None,
         lineage_changes: Default::default(),
         input_bindings: Vec::new(),
         task_rows: Default::default(),
@@ -454,7 +457,7 @@ fn old_schema_refusal_preserves_database_bytes_and_modification_time()
         Err(PersistenceError::UnsupportedVersion {
             document: "storage",
             found: 17,
-            supported: 45
+            supported: 46
         })
     ));
     assert_eq!(std::fs::read(&path)?, before);

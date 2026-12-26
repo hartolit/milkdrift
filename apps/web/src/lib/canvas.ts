@@ -1,6 +1,7 @@
 import { readableReason, stateLabel } from './presentation';
 import type { DecisionDraft } from './review';
-import type { ChangeWorkflowRequest, CreateWorkflowRequest, InputBinding, InputValue, TaskCapability, TaskChangeDto, TaskDefinitionDto, TaskReadDto, TaskSessionDto, TaskSummaryDto, TaskUploadRequest, WorkflowLimitsDto, WorkflowReadDto, WorkflowRenewalDto, WorkflowRenewalReceiptDto } from './protocol.generated';
+import { methodInputLabel, type MethodUseDraft } from './methods';
+import type { ChangeWorkflowRequest, CreateWorkflowRequest, InputBinding, InputValue, MethodCommandRequest, TaskCapability, TaskChangeDto, TaskDefinitionDto, TaskReadDto, TaskSessionDto, TaskSummaryDto, TaskUploadRequest, WorkflowLimitsDto, WorkflowReadDto, WorkflowRenewalDto, WorkflowRenewalReceiptDto } from './protocol.generated';
 
 export const canvasBounds = { changes: 32, tasks: 200, sources: 400, edges: 1024, draftBytes: 2 * 1024 * 1024, cacheBytes: 8 * 1024 * 1024 } as const;
 export const capabilityKey = (capability: TaskCapability): string => JSON.stringify([capability.id, capability.operation]);
@@ -27,6 +28,8 @@ export interface CanvasState {
   title: string; tasks: CanvasTask[]; sources: CanvasSource[]; changes: DrawingChange[];
   renewal: RenewalDraft | null; renewalReceipt: WorkflowRenewalReceiptDto | null;
   guide?: DecisionDraft;
+  methodDraft?: MethodUseDraft;
+  pendingMethod: MethodCommandRequest | null;
   details: TaskReadDto[]; observedExpiryCount: number; detailScope?: string;
   positions: Record<string, Point>; bindings: Record<string, string>; camera: Point & { zoom: number; automatic?: boolean };
   selected: string; inspector: boolean; presentation: 'canvas' | 'list' | 'timeline';
@@ -40,11 +43,11 @@ export interface GraphNode { id: string; kind: 'task' | 'source' | 'boundary'; l
 export interface GraphEdge { id: string; source: string; target: string; label: string; input: string | null; binding: InputBinding | null; draft: boolean }
 
 export function createCanvas(session: TaskSessionDto, target: CanvasTarget): CanvasState {
-  return { id: crypto.randomUUID(), daemonId: session.daemon_id, actorId: session.actor_id, target: { ...target }, disposed: false, capacityBlocked: false, title: '', tasks: [], sources: [], changes: [], details: [], observedExpiryCount: 0, positions: {}, bindings: {}, camera: { x: 50, y: 60, zoom: 1, automatic: true }, selected: '', inspector: false, presentation: 'canvas', finishWhenSettled: true, limits: null, renewal: null, renewalReceipt: null, pending: null, pendingUpload: null, busy: false, error: '', conflict: false, notice: '' };
+  return { id: crypto.randomUUID(), daemonId: session.daemon_id, actorId: session.actor_id, target: { ...target }, disposed: false, capacityBlocked: false, title: '', tasks: [], sources: [], changes: [], details: [], observedExpiryCount: 0, positions: {}, bindings: {}, camera: { x: 50, y: 60, zoom: 1, automatic: true }, selected: '', inspector: false, presentation: 'canvas', finishWhenSettled: true, limits: null, renewal: null, renewalReceipt: null, pending: null, pendingUpload: null, pendingMethod: null, busy: false, error: '', conflict: false, notice: '' };
 }
 
 export function hasChanges(canvas: CanvasState): boolean { return !!(canvas.tasks.length || canvas.sources.length || canvas.changes.length || canvas.pending || canvas.pendingUpload); }
-export function hasDraft(canvas: CanvasState): boolean { return !!canvas.guide || !!canvas.renewal || hasChanges(canvas); }
+export function hasDraft(canvas: CanvasState): boolean { return !!canvas.guide || !!canvas.renewal || !!canvas.methodDraft || !!canvas.pendingMethod || hasChanges(canvas); }
 export function changeCount(canvas: CanvasState): number { return canvas.tasks.length + canvas.changes.length; }
 
 export function deriveTaskTitle(instructions: string): string {
@@ -65,6 +68,10 @@ export function assertCapacity(canvas: CanvasState, extraChanges = 0): void {
   if (byteLength(JSON.stringify({ tasks: canvas.tasks, sources: canvas.sources, changes: canvas.changes })) > canvasBounds.draftBytes) throw new Error('This drawing has reached its 2 MiB draft limit. Shorten or discard an input before adding more.');
 }
 
+export function emptyDefinition(capability?: TaskCapability): TaskDefinitionDto {
+  return { title: '', description: '', instructions: '', capability: copy(capability ?? { id: '', operation: '' }), inputs: {}, outputs: {}, dependencies: [], dependency_predicates: {}, required: true, corrective_of: null, paths: [], actions: null, tools: [] };
+}
+
 export function addCanvasTask(canvas: CanvasState, session: TaskSessionDto, preferred?: TaskCapability, execution?: TaskDefinitionDto['execution']): CanvasTask {
   assertEditable(canvas); assertCapacity(canvas, 1);
   positionCapacity(canvas);
@@ -73,7 +80,7 @@ export function addCanvasTask(canvas: CanvasState, session: TaskSessionDto, pref
     ? available.find((item) => capabilityKey(item) === capabilityKey(preferred))
     : available.length === 1 ? available[0] : undefined;
   const id = `draft_${crypto.randomUUID().replaceAll('-', '')}`;
-  const task: CanvasTask = { id, version: null, titleEdited: false, contractGeneration: capability ? authoring(session, capability)?.generation ?? null : null, explicitDependencies: [], definition: { title: '', description: '', instructions: '', capability: copy(capability ?? { id: '', operation: '' }), inputs: {}, outputs: {}, dependencies: [], dependency_predicates: {}, required: true, corrective_of: null, paths: [], actions: null, tools: [] } };
+  const task: CanvasTask = { id, version: null, titleEdited: false, contractGeneration: capability ? authoring(session, capability)?.generation ?? null : null, explicitDependencies: [], definition: emptyDefinition(capability) };
   if (execution) task.definition.execution = execution;
   const before = canvas.tasks;
   canvas.tasks = [...canvas.tasks, task];
@@ -100,6 +107,19 @@ export function reviseTask(canvas: CanvasState, task: TaskReadDto, session: Task
 
 export function authoring(session: TaskSessionDto, capability: TaskCapability) {
   return session.authoring?.find((item) => capabilityKey(item.capability) === capabilityKey(capability));
+}
+
+/** Show the proposed share before adding an output to a task or a saved template. */
+export function outputPlan(session: TaskSessionDto, definition: TaskDefinitionDto, name: string) {
+  const metadata = authoring(session, definition.capability);
+  const names = [...new Set([...Object.keys(definition.outputs), name])];
+  if (!metadata || !session.task_output_limit_bytes) return null;
+  const share = Math.floor(session.task_output_limit_bytes / names.length);
+  if (share < 1 || names.some((key) => !metadata.outputs.some((port) => port.name === key))) return null;
+  return Object.fromEntries(names.map((key) => {
+    const port = metadata.outputs.find((item) => item.name === key)!;
+    return [key, { required: definition.outputs[key]?.required ?? port.required, media_type: port.media_type, max_bytes: Math.min(share, port.max_bytes, definition.outputs[key]?.max_bytes ?? port.max_bytes) }];
+  }));
 }
 
 export function chooseCapability(task: CanvasTask, session: TaskSessionDto, key: string): void {
@@ -278,7 +298,9 @@ export function projectGraph(canvas: CanvasState, workflow: WorkflowReadDto | nu
     const column = columns.get(summary.id) ?? 1, row = rowByColumn.get(column) ?? 0;
     rowByColumn.set(column, row + 1);
     const review = workflow?.review;
-    const flags = [review?.held.includes(summary.id) && 'Held', review?.carried.includes(summary.id) && 'Carried forward',
+    const origin = detail?.method_origin;
+    const flags = [origin && `${origin.local_changes ? 'Edited locally' : 'Method'} · ${origin.sources.map(source => source.name).join(' / ')}`,
+      review?.held.includes(summary.id) && 'Held', review?.carried.includes(summary.id) && 'Carried forward',
       review?.protected.includes(summary.id) && 'Protected', review?.outstanding.includes(summary.id) && 'Unsettled effects'];
     const description = workflow?.pause && summary.state === 'queued' ? 'Workflow paused' : readableReason(summary.reason) || (summary.started_at === null ? 'Ready when inputs arrive' : detail?.result?.text?.slice(0, 100) || summary.description || 'Inspect task');
     nodes.push({ id: summary.id, kind: 'task', label: draft?.definition.title || summary.title, detail: [...flags, description].filter(Boolean).join(' · '), state: summary.state, status: stateLabel(summary).toLowerCase(), draft: !!draft, position: position(canvas, summary.id, { x: column * 310, y: row * 195 + 80 }) });
@@ -297,7 +319,9 @@ export function projectGraph(canvas: CanvasState, workflow: WorkflowReadDto | nu
         const captured = supplied?.value;
         const text = binding.kind === 'inline' && binding.value.kind === 'text' ? binding.value.text : captured?.text;
         const unavailable = captured?.restricted || supplied?.availability === 'restricted' ? 'Access restricted' : supplied?.availability === 'expired' ? 'Input expired' : binding.kind === 'supplied' && !captured ? 'Missing required input' : captured?.kind === 'absent' ? 'Explicitly absent' : captured?.text_truncated ? 'Bounded preview' : '';
-        const label = sourceTask ? `Task outside this page` : captured?.name || (binding.kind === 'inline' && binding.value.kind === 'uploaded' ? 'Captured file' : text ? deriveTaskTitle(text).slice(0, 48) : 'Required input');
+        const missing = task.detail?.method_origin && binding.kind === 'supplied' && !captured
+          ? `Required input · ${methodInputLabel(binding.name)}` : 'Required input';
+        const label = sourceTask ? `Task outside this page` : captured?.name || (binding.kind === 'inline' && binding.value.kind === 'uploaded' ? 'Captured file' : text ? deriveTaskTitle(text).slice(0, 48) : missing);
         nodes.push({ id, kind: sourceTask ? 'boundary' : 'source', label, detail: sourceTask ? 'Load its task page to inspect' : unavailable || text?.slice(0, 100) || 'Text input', state: unavailable ? 'waiting' : 'source', draft: task.draft, position: position(canvas, id, { x: 0, y: nodes.filter((item) => item.kind !== 'task').length * 150 + 30 }) });
       }
       if (sourceTask) bound.add(binding.task);

@@ -1,5 +1,10 @@
 # milkdrift-control-protocol
 
+The [method routes](../../docs/reference/control-api.md#shared-methods)
+distinguish a source, a preview, a waiting use and a committed copy.
+Recover the copy by its use ID. The task read names the original versions
+and indicates subsequent local edits.
+
 Use `projects` and `task_execution` for [folder registration and preview](../../docs/reference/control-api.md#project-folders).
 A restricted execution projection omits private folder facts and cannot be submitted
 as an edit. Send the original selection, keeping the reviewed generation.

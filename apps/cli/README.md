@@ -79,6 +79,29 @@ the wait question and task IDs. Read the result after settlement. Human output s
 model's answer from the rest of the response. JSON keeps the combined preview, truncation flag,
 digest and artifact identities.
 
+## Use a shared method
+
+Start with `milkdrift method list` and `milkdrift method show METHOD`.
+Prepare a [selection](../../docs/reference/control-api.md#shared-methods)
+for an existing workflow. Preview it before committing a use.
+
+```text
+milkdrift method preview selection.json
+milkdrift --command-id compare-one method submit queue.json
+milkdrift method receipt compare-one
+milkdrift method uses --workflow WORKFLOW
+milkdrift method activate USE_ID --expected-version 1
+milkdrift method receipt USE_ID
+```
+
+`submit` reads the command object alone. For a new queue entry, include
+`kind` set to `queue`, `expected_version` zero, the `selection` object and
+the preview's `interface` and `envelope`. Keep the request ID for recovery.
+The activation uses the returned use ID. Review its exported task IDs
+before connecting later work. Use `method withdraw USE_ID --expected-version 1`
+to discard a waiting first version. A library owner can inspect
+`method uses --method METHOD` before submitting a `save` or `delete`.
+
 ## Work in a project
 
 Look up a permitted directory on the selected daemon. Attach it once and use

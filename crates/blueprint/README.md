@@ -10,6 +10,25 @@ explicit inputs, dependencies, output promises, and optional native filesystem a
 no scheduler and grants no authority. [ADR 0051](../../docs/decisions/0051-daemon-task-workflows.md)
 owns the task-workflow replacement.
 
+For a [reusable comparison](../../docs/decisions/0054-continuous-workflows.md),
+save the calibration tasks once and call them from the comparison. If a call
+named `clock` exports `offset` from its task `read` and output `trace`, a
+measurement requests `clock/offset` and states its dependency predicate on
+`clock`. [Expansion](src/method.rs) rewrites both the input and the predicate
+to use the real producer `clock:read` and its `trace`. A call has no separate
+completion state. A named instruction can tell the reviewer to report clock
+error. Enforcing a verification requirement still needs a protected check.
+
+Use `method::validate_template` with the proposed save visible to its own
+lookup. Use `method::expand` with a single library snapshot for each preview
+or activation. Calls forward parameters by name and must preserve their kind.
+Bind each parameter to inline text or a required supplied name. The daemon
+checks `Text` at activation. A `LateText` binding may still be waiting for
+its first value when the children join the workflow. Control and runtime
+admit the expanded tasks under the same checks as other additions. The
+[method tests](tests/methods.rs) follow a comparison through two measurements
+and a review and exercise the limits on references, content and tasks.
+
 New task requests name a predicate for each dependency. A required
 publication still needs success. `TaskDefinition::predicate` also reads the
 effective outcome for definitions accepted before explicit predicates.

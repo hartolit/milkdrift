@@ -38,6 +38,7 @@ mod headers;
 mod inputs;
 pub(crate) mod legacy;
 pub(crate) mod management;
+pub(crate) mod method;
 mod proofs;
 mod reader;
 use reader::TaskRead;
@@ -456,6 +457,11 @@ impl RedbStore {
             });
         }
         crate::project::guard_workflow(&write, &commit)?;
+        if let Some(activation) = &commit.method_activation {
+            method::activate(&write, &commit, activation)?;
+        } else if let Some(command) = &commit.command {
+            method::guard_command(&write, command)?;
+        }
         if old
             .as_ref()
             .is_some_and(|old| old.owner_actor != commit.snapshot.owner_actor)
@@ -486,7 +492,7 @@ impl RedbStore {
             receipt_key.as_deref(),
         )?;
         let input_count = commit.input_bindings.len() as u64;
-        let input_bytes = inputs::apply(
+        let (input_bytes, non_text) = inputs::apply(
             &write,
             old.as_ref(),
             &mut commit.snapshot,
@@ -565,6 +571,7 @@ impl RedbStore {
         } else {
             (rows::reserve::Change::default(), 1)
         };
+        method::guard_bindings(&write, &commit.snapshot.workflow, &non_text)?;
         let decision_bytes = decisions::apply(
             &write,
             old.as_ref(),
@@ -925,6 +932,7 @@ fn validate_snapshot(
     validate(&WorkflowCommit {
         project_id: None,
         project_guard: None,
+        method_activation: None,
         lineage_changes: Default::default(),
         input_bindings: Vec::new(),
         task_rows: Default::default(),

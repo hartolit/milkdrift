@@ -225,6 +225,7 @@ fn change(store: &RedbStore, workflow: &WorkflowId) -> TestResult<WorkflowCommit
     Ok(WorkflowCommit {
         project_id: None,
         project_guard: None,
+        method_activation: None,
         lineage_changes: Default::default(),
         input_bindings: Vec::new(),
         task_rows: Default::default(),

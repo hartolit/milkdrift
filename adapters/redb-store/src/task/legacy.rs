@@ -184,7 +184,7 @@ mod tests {
         drop(RedbStore::open(root)?);
         let db = redb::Database::open(root.join(crate::store::DATABASE_FILENAME))?;
         let write = db.begin_write()?;
-        for table in schema::PROJECT_TABLES {
+        for table in schema::offline_additions(20) {
             assert!(write.delete_table(table)?);
         }
         assert!(write.delete_table(schema::TASK_HEADERS)?);

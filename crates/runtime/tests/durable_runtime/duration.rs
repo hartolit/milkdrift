@@ -991,6 +991,7 @@ fn refuse_unknown_document(count: usize) -> TestResult {
         fixture
             .store
             .commit_workflow(milkdrift_persistence::WorkflowCommit {
+                method_activation: None,
                 project_guard: None,
                 project_id: None,
                 lineage_changes: Default::default(),

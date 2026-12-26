@@ -22,6 +22,7 @@ pub const MAX_LIVE_WORKFLOW_TASKS: u32 = 4096;
 pub const MAX_TASK_BATCH_ACTIONS: usize = 32;
 /// Number of input slots in one task definition.
 pub const MAX_TASK_INPUTS: usize = 64;
+pub(crate) const MAX_TASK_OUTPUTS: usize = 64;
 /// Maximum number of future connections a single correction can redirect.
 pub const MAX_CORRECTION_REDIRECTS: usize = 64;
 /// Maximum number of distinct supplied names available for future starts.
@@ -411,7 +412,7 @@ impl TaskDefinition {
         if self.instructions.trim().is_empty()
             || self.instructions.len() > MAX_TASK_TEXT_BYTES
             || self.inputs.len() > MAX_TASK_INPUTS
-            || self.outputs.len() > 64
+            || self.outputs.len() > MAX_TASK_OUTPUTS
             || self.dependencies.len() > 256
             || self.paths.len() > 32
             || self.tools.len() > 32
@@ -537,7 +538,7 @@ impl TaskDefinition {
     }
 }
 
-fn validate_name(name: &str) -> Result<(), TaskDefinitionError> {
+pub(crate) fn validate_name(name: &str) -> Result<(), TaskDefinitionError> {
     if name.is_empty()
         || name.len() > 128
         || !name

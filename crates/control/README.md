@@ -1,5 +1,10 @@
 # milkdrift-control
 
+For a [method](../../docs/reference/control-api.md#shared-methods), call
+`preview_method` before queuing. A preview allocates no tasks. Activation
+resolves current instructions, checks the reviewed interface and effects
+under both grants and passes the complete batch to runtime.
+
 Connect `TaskControlService::with_projects` to the same store as runtime.
 The service resolves new project choices for edits, automatic proposals and
 previews. An assessment uses captured evidence with no file tools. A proposed

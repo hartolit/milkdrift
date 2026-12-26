@@ -25,11 +25,11 @@ impl StoreClock for At {
     }
 }
 
-fn aged(root: &Path) -> RedbStoreConfig {
+pub(super) fn aged(root: &Path) -> RedbStoreConfig {
     config(root).with_clock(Arc::new(At(DUE)))
 }
 
-fn stopped(id: &str, dependencies: &[&str]) -> Value {
+pub(super) fn stopped(id: &str, dependencies: &[&str]) -> Value {
     json!({
         "id":id, "version":2, "previous_definitions":[{"instructions":"old detail ".repeat(512)}],
         "definition":{"dependencies":dependencies, "required":false},
@@ -38,7 +38,7 @@ fn stopped(id: &str, dependencies: &[&str]) -> Value {
     })
 }
 
-fn create(rows: impl IntoIterator<Item = Value>) -> TestResult<WorkflowCommit> {
+pub(super) fn create(rows: impl IntoIterator<Item = Value>) -> TestResult<WorkflowCommit> {
     let mut request = commit("brief", 1, Some("original"))?;
     let mut failed = 0;
     for row in rows {
@@ -61,7 +61,7 @@ fn create(rows: impl IntoIterator<Item = Value>) -> TestResult<WorkflowCommit> {
 
 // The storage fixture proposes only the fields needed to compare the
 // selected immutable task, generation, retained count and closed accounts.
-fn project(
+pub(super) fn project(
     candidate: WorkflowExpiryCandidate,
 ) -> Result<Option<WorkflowExpiryProjection>, PersistenceError> {
     let WorkflowExpiryCandidate {
@@ -106,7 +106,7 @@ fn project(
     Ok(Some(WorkflowExpiryProjection { snapshot, compact }))
 }
 
-fn unexpected(
+pub(super) fn unexpected(
     _: WorkflowExpiryCandidate,
 ) -> Result<Option<WorkflowExpiryProjection>, PersistenceError> {
     Err(PersistenceError::InvalidDocument(

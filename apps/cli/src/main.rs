@@ -12,6 +12,7 @@ use url::Url;
 mod command;
 mod error;
 mod input;
+mod method_args;
 mod output;
 mod project_args;
 mod session;
@@ -70,6 +71,8 @@ struct Cli {
 enum TopCommand {
     /// Register daemon folders and choose execution defaults for new work.
     Project(project_args::ProjectArgs),
+    /// Review reusable procedures and queue or activate one workflow copy.
+    Method(method_args::MethodArgs),
     /// Create, edit and inspect daemon-owned task workflows through the daemon.
     Workflow(workflow_args::WorkflowArgs),
     /// Approved persistent installation lifecycle, shared with workflow capabilities.

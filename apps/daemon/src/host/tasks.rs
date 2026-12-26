@@ -5,7 +5,7 @@ mod commands;
 mod direction;
 mod execution_mapping;
 mod grants;
-mod mapping;
+pub(in crate::host) mod mapping;
 mod peer;
 mod reads;
 

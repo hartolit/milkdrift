@@ -21,6 +21,7 @@ pub(super) fn receipt(
     Ok(WorkflowCommit {
         project_id: None,
         project_guard: None,
+        method_activation: None,
         lineage_changes: Default::default(),
         input_bindings: vec![milkdrift_persistence::WorkflowInputBinding {
             name: "brief".into(),

@@ -49,6 +49,7 @@ fn seed_maximum_receipts(root: &Path) -> TestResult<(String, [String; 2])> {
     let writer = RedbStore::open(root)?;
     for (generation, key) in [1, 2].into_iter().zip(&keys) {
         let outcome = writer.commit_workflow(WorkflowCommit {
+            method_activation: None,
             project_guard: None,
             project_id: None,
             expected_generation: (generation == 2).then_some(1),

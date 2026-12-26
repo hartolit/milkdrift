@@ -7,6 +7,8 @@
   import type { RetentionAction } from './components/WorkflowRetention.svelte';
   import CanvasWorkspace from './components/CanvasWorkspace.svelte';
   import ModelsAgents from './components/ModelsAgents.svelte';
+  import MethodLibrary from './components/MethodLibrary.svelte';
+  import type { LibraryState } from './lib/methods';
   import ProjectSettings from './components/ProjectSettings.svelte';
   import ProjectChooser from './components/ProjectChooser.svelte';
   import { emptyCatalog, projectDraft, type ProjectCatalog, type ProjectDraft } from './lib/projects';
@@ -28,6 +30,7 @@
     projectEdit: ProjectDraft;
     projectFilter: string;
     projectRead?: AbortController;
+    library: LibraryState;
     workflows: WorkflowSummaryDto[];
     nextCursor: string | null;
     pageCursor: string | undefined;
@@ -44,7 +47,7 @@
     drafts: TaskDraft[];
     visibleDraftId: string;
     preferredCapability?: TaskCapability;
-    view: 'work' | 'settings' | 'models' | 'projects';
+    view: 'work' | 'settings' | 'models' | 'projects' | 'methods';
     loading: boolean;
     discoveryKey: string | undefined;
     taskCursor: string | undefined;
@@ -87,6 +90,7 @@
     const { drafts, rename, storage, retention, projectEdit } = connection;
     return drafts.some(hasDraft) || rename.dirty || !!rename.pending
       || projectEdit.dirty || !!projectEdit.pending
+      || !!connection.library.draft || !!connection.library.pending
       || (storage && storage.step !== 'accepted')
       || (retention && retention.step !== 'accepted' && (retention.step !== 'edit' || retention.dirty));
   }
@@ -128,6 +132,10 @@
     activeId = connection.profile.id;
     if (location.view === 'projects' && connection.session.can_inspect_projects) {
       showProjects(false);
+      return;
+    }
+    if (location.view === 'methods' && (connection.session.can_use_methods || connection.session.can_edit_methods)) {
+      showMethods(false);
       return;
     }
     if (!connection.session.can_inspect_workflows) {
@@ -180,6 +188,14 @@
     if (history) rememberLocation();
     closeNavigation();
     void readProjects(active, active.projects.cursor);
+  }
+
+  function showMethods(history = true) {
+    if (!mayLeaveWork() || !active || !(active.session.can_use_methods || active.session.can_edit_methods)) return;
+    closeConnectionForm();
+    active.view = 'methods';
+    if (history) rememberLocation();
+    closeNavigation();
   }
 
   function fail(connection: Connection, failure: unknown) {
@@ -258,6 +274,16 @@
       if (!session.host_capacity?.can_manage_retention) connection.retention = null;
       if (!session.can_rename_daemon) connection.rename = { name: session.daemon_name, pending: null, dirty: false };
       const scopeChanged = session.can_inspect_workflows && sessionScope(session) !== sessionScope(connection.session);
+      if (session.can_edit_methods !== connection.session.can_edit_methods || session.can_use_methods !== connection.session.can_use_methods) {
+        connection.library = { id: '', pending: null };
+        if (!session.can_use_methods) for (const draft of connection.drafts) {
+          draft.methodDraft = undefined;
+          draft.pendingMethod = null;
+        }
+        if (connection.view === 'methods' && !session.can_edit_methods && !session.can_use_methods) {
+          connection.view = session.can_inspect_workflows ? 'work' : 'settings';
+        }
+      }
       if (!session.can_inspect_projects || session.can_manage_projects !== connection.session.can_manage_projects ||
           JSON.stringify(session.filesystem_roots) !== JSON.stringify(connection.session.filesystem_roots)) {
         connection.projectRead?.abort();
@@ -285,7 +311,8 @@
   }
 
   function sessionScope(session: TaskSessionDto) {
-    return JSON.stringify([session.can_inspect_workflows, session.can_create, session.capabilities, session.authoring, session.filesystem_roots, session.can_inspect_projects, session.can_manage_projects]);
+    return JSON.stringify([session.can_inspect_workflows, session.can_create, session.capabilities, session.authoring, session.filesystem_roots,
+      session.can_inspect_projects, session.can_manage_projects, session.can_use_methods, session.can_edit_methods]);
   }
 
   function cancelSnapshot(connection: Connection) {
@@ -532,6 +559,7 @@
       const connection: Connection = {
         profile, client, session, rename: { name: session.daemon_name, dirty: false, pending: null }, storage: null, retention: null,
         projects: emptyCatalog(), projectFilter: '', projectEdit: projectDraft(),
+        library: { id: '', pending: null },
         workflows: [], nextCursor: null, pageCursor: undefined, truncated: false, search: '', appliedSearch: '', selected: null, taskCursor: undefined,
         selectedId: '', sessionGeneration: 0, recent: [], drafts: [], visibleDraftId: '', view: session.can_inspect_workflows ? 'work' : 'settings', loading: session.can_inspect_workflows, discoveryKey: undefined,
         error: '', observation: 'Connecting live updates', stream: new AbortController(), cursor: undefined,
@@ -546,7 +574,8 @@
       const installed = connections.find((item) => item.profile.id === profile.id)!;
       const restored = window.history.state?.milkdrift as Location | undefined;
       if (session.can_inspect_workflows && restored?.connection === profile.id && restored.daemon === session.daemon_id) {
-        installed.view = restored.view === 'projects' && !session.can_inspect_projects ? 'work' : restored.view;
+        installed.view = (restored.view === 'projects' && !session.can_inspect_projects)
+          || (restored.view === 'methods' && !session.can_use_methods && !session.can_edit_methods) ? 'work' : restored.view;
         installed.selectedId = restored.workflow;
       }
       rememberLocation();
@@ -688,6 +717,7 @@
   async function resumeDraft(connection: Connection, draft: TaskDraft) {
     if (draft.disposed || !mayLeaveWork()) return;
     if (draft.guide && !draft.tasks.length) { draft.selected = 'workflow'; draft.inspector = true; }
+    if (draft.methodDraft || draft.pendingMethod) { draft.selected = 'methods'; draft.inspector = true; }
     const read = draft.target.kind === 'existing' ? selectWorkflow(connection, draft.target.workflowId, undefined, false, false) : selectWorkflow(connection, '', undefined, false, false);
     connection.view = 'work';
     connection.visibleDraftId = draft.id;
@@ -737,7 +767,7 @@
   <header class="app-header">
     <img class="mobile-logo" src="/milkdrift-logo.svg" alt="" width="34" height="32" />
     <button class="navigation-toggle" bind:this={navigationButton} aria-label="Workspace navigation" aria-expanded={navigationOpen} aria-controls="daemon-navigation" onclick={() => navigationOpen = !navigationOpen}><span aria-hidden="true">☰</span> Navigate</button>
-    <div class="workspace-context"><span class="eyebrow">{active ? active.session.daemon_name : 'Milkdrift workspace'}</span><span class="context-title">{connectionForm ? 'Connection' : active?.view === 'settings' ? 'Daemon settings' : active?.view === 'projects' ? 'Projects' : active?.view === 'models' ? 'Models & agents' : visibleDraft?.target.kind === 'new' ? 'Unsaved workflow' : active?.selected?.title ?? (active?.selectedId ? 'Loading workflow…' : 'All workflows')}</span></div>
+    <div class="workspace-context"><span class="eyebrow">{active ? active.session.daemon_name : 'Milkdrift workspace'}</span><span class="context-title">{connectionForm ? 'Connection' : active?.view === 'settings' ? 'Daemon settings' : active?.view === 'projects' ? 'Projects' : active?.view === 'methods' ? 'Methods' : active?.view === 'models' ? 'Models & agents' : visibleDraft?.target.kind === 'new' ? 'Unsaved workflow' : active?.selected?.title ?? (active?.selectedId ? 'Loading workflow…' : 'All workflows')}</span></div>
     <div class="header-status"><span class="status-dot" class:connected={!!active} aria-hidden="true"></span>{active ? 'Connected' : 'Not connected'}</div>
   </header>
   <aside id="daemon-navigation" class="sidebar" class:navigation-open={navigationOpen} aria-label="Workspace navigation">
@@ -763,10 +793,13 @@
           <button class:active={active.view === 'work' && !active.selectedId} onclick={showWorkflows}><span aria-hidden="true">▦</span> All workflows</button>
         {/if}
         {#if active.session.can_inspect_projects}<button class:active={active.view === 'projects'} onclick={() => showProjects()}><span aria-hidden="true">▤</span> Projects{active.projectEdit.pending ? ' · Reply unconfirmed' : active.projectEdit.dirty ? ' · Draft' : ''}</button>{/if}
+        {#if active.session.can_use_methods || active.session.can_edit_methods}
+          <button class:active={active.view === 'methods'} onclick={() => showMethods()}><span aria-hidden="true">▥</span> Methods{active.library.pending ? ' · Reply unconfirmed' : active.library.draft ? ' · Draft' : ''}</button>
+        {/if}
         {#if active.session.can_inspect_workflows}<button class:active={active.view === 'models'} onclick={showModels}><span aria-hidden="true">✦</span> Models & agents</button>{/if}
         <button class:active={active.view === 'settings'} onclick={showSettings}><span aria-hidden="true">⚙</span> Daemon settings</button>
       </nav>
-      {#if active.drafts.some(hasDraft)}<details class="workspace-drafts"><summary>Drafts ({active.drafts.filter(hasDraft).length}/{maxDrafts})</summary><p class="field-hint">Drafts stay in this authenticated browser session.</p>{#each active.drafts.filter(hasDraft) as draft (draft.id)}<button onclick={() => resumeDraft(active!, draft)}>{draft.title || draft.tasks[0]?.definition.title || (draft.guide ? 'Workflow decision' : draft.renewal ? 'Renew allowance' : 'Unsaved changes')}<small>{draft.target.kind === 'new' ? 'New workflow' : draft.target.title}{draft.busy ? ' · Sending' : draft.pending ? ' · Reply unconfirmed' : ''}</small></button>{/each}</details>{/if}
+      {#if active.drafts.some(hasDraft)}<details class="workspace-drafts"><summary>Drafts ({active.drafts.filter(hasDraft).length}/{maxDrafts})</summary><p class="field-hint">Drafts stay in this authenticated browser session.</p>{#each active.drafts.filter(hasDraft) as draft (draft.id)}<button onclick={() => resumeDraft(active!, draft)}>{draft.title || draft.tasks[0]?.definition.title || (draft.guide ? 'Workflow decision' : draft.renewal ? 'Renew allowance' : draft.methodDraft || draft.pendingMethod ? 'Method use' : 'Unsaved changes')}<small>{draft.target.kind === 'new' ? 'New workflow' : draft.target.title}{draft.busy ? ' · Sending' : draft.pending || draft.pendingMethod ? ' · Reply unconfirmed' : ''}</small></button>{/each}</details>{/if}
       <div class="connection-detail"><p class="eyebrow">Connected daemon</p><strong>{active.session.daemon_name}</strong><p class="connection-address">{active.profile.endpoint}</p><p aria-live="polite"><span class="status-dot connected" aria-hidden="true"></span> {active.observation}</p><button class="quiet" onclick={() => { if (confirmDeparture(active!)) { disconnect(active!); closeNavigation(); } }}>Disconnect</button></div>
     {/if}
     <p class="sidebar-footer">Closing this client leaves your daemon running.</p>
@@ -787,11 +820,17 @@
             onerror={fail.bind(null, connection)} onback={() => { connection.view = 'work'; rememberLocation(); }} />
         {:else if active.view === 'models'}
           <ModelsAgents client={active.client} session={active.session} onrefresh={refreshSession.bind(null, active)} onerror={fail.bind(null, active)} onback={() => { active!.view = 'work'; rememberLocation(); }} />
+        {:else if active.view === 'methods' && (active.session.can_use_methods || active.session.can_edit_methods)}
+          {@const connection = active}
+          <MethodLibrary client={connection.client} session={connection.session} bind:library={connection.library}
+            project={connection.projects.items.find(item => item.id === connection.selected?.project_id)}
+            onerror={fail.bind(null, connection)} onworkflow={selectWorkflow.bind(null, connection)}
+            onback={() => { connection.view = 'work'; rememberLocation(); }} />
         {:else}
           {#if visibleDraft && (visibleDraft.target.kind === 'new' || active.selected?.id === visibleDraft.target.workflowId)}
             {@const connection = active}{@const draft = visibleDraft}
             {#key draft.id}<CanvasWorkspace bind:this={workflowView} bind:canvas={connection.drafts[visibleDraftIndex]} workflow={draft.target.kind === 'existing' && connection.selected?.id === draft.target.workflowId ? connection.selected : null} client={connection.client} session={connection.session} preferredCapability={connection.preferredCapability}
-              catalog={connection.projects} onprojectpage={readProjects.bind(null, connection)} onprojects={showProjects}
+              catalog={connection.projects} onprojectpage={readProjects.bind(null, connection)} onprojects={showProjects} onmethods={showMethods}
               onaccepted={accepted.bind(null, connection, draft)} onreviewed={reviewed.bind(null, connection, draft)} onrefresh={() => refresh(connection)} onpage={(cursor) => selectWorkflow(connection, connection.selectedId, cursor, false, false)} onerror={composerError.bind(null, connection)} oncapabilitychoice={(capability) => connection.preferredCapability = capability} onmodels={showModels} ondiscard={() => discardDrawing(connection, draft)} />{/key}
           {:else if active.selectedId}
             <div class="panel" role="status">{active.reading ? 'Loading workflow…' : 'This workflow could not be loaded.'}<button onclick={() => refresh(active!)}>Retry workflow</button></div>

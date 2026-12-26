@@ -1,5 +1,6 @@
 mod browser;
 mod metadata;
+mod methods;
 mod projects;
 mod response;
 mod tasks;
@@ -110,6 +111,12 @@ pub(crate) fn router(host: DaemonHost) -> Result<Router, HostError> {
     let router = authorized_routes! { Router::new();
         "/v1/session" => get(tasks::session), RouteAuthorityMapping::QueryDerived, RouteResourceMapping::Daemon;
         "/v1/daemon/metadata" => get(metadata::read), RouteAuthorityMapping::Exact(AuthorityOperation::NegotiateControlProtocol), RouteResourceMapping::Daemon;
+        "/v1/methods" => get(methods::list), RouteAuthorityMapping::Exact(AuthorityOperation::UseMethod), RouteResourceMapping::Daemon;
+        "/v1/methods/{id}" => get(methods::read), RouteAuthorityMapping::Exact(AuthorityOperation::UseMethod), RouteResourceMapping::Daemon;
+        "/v1/method-uses" => get(methods::uses), RouteAuthorityMapping::Exact(AuthorityOperation::UseMethod), RouteResourceMapping::Daemon;
+        "/v1/method-preview" => post(methods::preview), RouteAuthorityMapping::Exact(AuthorityOperation::UseMethod), RouteResourceMapping::Daemon;
+        "/v1/method-commands" => post(methods::command), RouteAuthorityMapping::CommandDerived, RouteResourceMapping::Daemon;
+        "/v1/method-receipts/{request}" => get(methods::receipt), RouteAuthorityMapping::Exact(AuthorityOperation::UseMethod), RouteResourceMapping::Daemon;
         "/v1/projects" => get(projects::list), RouteAuthorityMapping::Exact(AuthorityOperation::InspectProject), RouteResourceMapping::Daemon;
         "/v1/projects/{project}" => get(projects::read), RouteAuthorityMapping::Exact(AuthorityOperation::InspectProject), RouteResourceMapping::Daemon;
         "/v1/project-directories" => get(projects::directories), RouteAuthorityMapping::Exact(AuthorityOperation::InspectProject), RouteResourceMapping::Daemon;

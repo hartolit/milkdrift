@@ -11,6 +11,44 @@ physical-host containment.
 Raw logs, API inventories, timings and private fixture state belong under ignored `target/` or in
 CI artifacts. Preserve source identity, commands, environment, executed cases, failures and limits.
 
+## Shared method activation
+
+The focused all-feature run passed 1,190 tests across the same packages as
+[native projects](#native-project-selection). The two manual peer cases remain
+separate. Formatting, workspace all-target checking, warning-denying Clippy
+on the changed backend and 30 repository checks passed. Public API review
+compares both feature selections under `target/public-api/08/` with the project
+checkpoint, including the new workflow commit field and matching client contracts.
+
+On Linux with Rust 1.95, [blueprint tests](../../crates/blueprint/tests/methods.rs)
+exercised recursion, repeated empty references, qualified aliases, export
+rewrites, expansion size including the last usable byte and the task limit.
+The [store cases](../../adapters/redb-store/tests/task_workflows/methods.rs)
+raced an edit with activation and injected failures before and after commit.
+Reopening found either the waiting use or one acceptance. Refused changes
+left no partial copy. Collection released the last snapshot while the
+receipt still replayed. A stopped physical 45 copy retained the existing
+workflow and project receipts without adding origins.
+
+The [daemon cases](../../apps/daemon/tests/control_plane/methods.rs) used
+a controlled loopback endpoint. They covered two actors, a changed grant
+after restart, direction and account changes, a failed child and a lost
+reply. Another workflow held the last permit. After release the waiting use
+advanced without a client editing the target. An unauthorized consumer
+could not borrow the execution owner's capability grant.
+
+In Chromium, **Compare delivery** selected calibration generation 2 before
+the library reached generation 3. A fresh client edited the queued local
+clock check, supplied its missing fixture and passed the review's named
+publication to later work. From a separate CLI invocation the workflow
+read led to the activation receipt, its four task IDs and the selected
+generations. Changed reuse conflicted. In another disposable workflow a
+stale binding edit was refused. Reading the current generation and resubmitting
+the binding let the clock task run with the captured text. The web checks
+included static analysis, lint, 212 unit tests, a production build and the
+project and method cases on one fresh fixture. These were agent observations
+on one machine. They establish neither model quality nor a physical device test.
+
 ## Native project selection
 
 On Linux with Rust 1.95, the focused all-feature suites for blueprint, authority,
