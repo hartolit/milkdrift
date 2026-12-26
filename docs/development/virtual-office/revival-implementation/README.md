@@ -8,7 +8,8 @@ checks. The [04 handoff](04-handoff.md) records the manual return and
 comparison. The [05 handoff](05-handoff.md) records late proof after restart.
 The [06 handoff](06-handoff.md) records unattended review and the Linux pickup.
 The [07 handoff](07-handoff.md) records the verified native project boundary.
-[08](08-method.md) follows. The owner deferred the broader
+The [08 handoff](08-handoff.md) records method activation and recovery.
+[09](09-podman.md) follows. The owner deferred the broader
 architecture review until after this sprint. The
 [accepted design](../../../decisions/0054-continuous-workflows.md) permits novel approaches
 within authorized capabilities, environment, resources and budget. Keep the paired trace and
