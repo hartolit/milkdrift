@@ -114,11 +114,20 @@ pub(super) fn reservation(task: &TaskRecord, step_accounts: bool) -> Result<u64,
             .unwrap_or(0);
         super::steps::MAX_STEP_BYTES.saturating_sub(used)
     };
+    let peer = if let Some(binding) = &frozen.peer {
+        let bytes = u64::try_from(serde_json::to_vec(binding)?.len()).map_err(invalid)?;
+        super::peer::RESERVE
+            .checked_sub(bytes)
+            .ok_or_else(|| invalid("peer recovery reservation exhausted"))?
+    } else {
+        0
+    };
     let used = u64::try_from(serde_json::to_vec(&frozen.reports)?.len()).map_err(invalid)?;
     REPORT_BYTES
         .saturating_sub(used)
         .checked_add(TERMINAL_BYTES)
         .and_then(|bytes| bytes.checked_add(steps))
+        .and_then(|bytes| bytes.checked_add(peer))
         .ok_or_else(|| invalid("step reservation overflow"))
 }
 

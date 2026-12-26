@@ -60,7 +60,7 @@ async fn direct_process_upload_replay_and_restart_have_no_workflow_records() -> 
         .resources
         .filesystem = vec![
         milkdrift_authority::FilesystemScope::from_canonical_host_path(
-            super::process::executable()?
+            super::process::executable_for(&directory)?
                 .parent()
                 .ok_or("executable parent missing")?,
             std::collections::BTreeSet::from([milkdrift_authority::AccessMode::Execute]),

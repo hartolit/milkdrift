@@ -69,6 +69,11 @@ impl TaskCharge {
         let bytes = sum([
             definitions,
             future,
+            if task.frozen.as_ref().is_some_and(|s| s.peer.is_some()) {
+                crate::tasks::peer::RESERVE
+            } else {
+                0
+            },
             TASK_OUTPUT_BYTES,
             WorkflowLoad::RELEASE_BYTES,
             capacity::scheduling::REASON,

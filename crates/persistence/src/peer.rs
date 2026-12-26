@@ -856,7 +856,12 @@ impl PeerExecutionTombstone {
     }
 }
 
-fn serving_invocation_identity(
+/// Resolve the serving host's immutable invocation for matching a transferred
+/// artifact to its original execution, including after archival.
+///
+/// # Errors
+/// Returns an error when the identity cannot be encoded or represented.
+pub fn serving_invocation_identity(
     host: &milkdrift_capability::PeerId,
     caller: &milkdrift_peer_protocol::ServingCaller,
     execution: &PeerExecutionId,

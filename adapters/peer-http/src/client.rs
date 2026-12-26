@@ -20,6 +20,38 @@ use url::Url;
 
 use crate::{PeerClientConfig, PeerCredentialSource, PeerHttpError, StaticPeerCredential};
 
+/// Preserve the identity of a decoded but contradictory reply for durable disputes.
+/// A timeout or unreadable response supplies no such evidence.
+pub(crate) enum ObservationError {
+    Read(PeerHttpError),
+    Conflict { detail: String, digest: String },
+}
+
+impl From<PeerHttpError> for ObservationError {
+    fn from(error: PeerHttpError) -> Self {
+        Self::Read(error)
+    }
+}
+
+impl ObservationError {
+    pub(crate) fn conflict(reply: &impl Serialize, detail: impl Into<String>) -> Self {
+        match serde_json::to_vec(reply) {
+            Ok(bytes) => Self::Conflict {
+                detail: detail.into(),
+                digest: blake3::hash(&bytes).to_hex().to_string(),
+            },
+            Err(error) => Self::Read(PeerHttpError::Protocol(error.to_string())),
+        }
+    }
+
+    pub(crate) fn transport(self) -> PeerHttpError {
+        match self {
+            Self::Read(error) => error,
+            Self::Conflict { detail, .. } => PeerHttpError::Protocol(detail),
+        }
+    }
+}
+
 /// Blocking peer client used by the origin's remote capability adapter.
 ///
 /// Handshake cross-checks the configured identity/version. Submission retries preserve exact
@@ -249,11 +281,19 @@ impl PeerHttpClient {
     /// Returns credential, transport or protocol failures, including a response bound to a
     /// different request key.
     pub fn lookup(&self, request: &PeerRequestId) -> Result<InvocationLookup, PeerHttpError> {
+        self.checked_lookup(request)
+            .map_err(ObservationError::transport)
+    }
+
+    pub(crate) fn checked_lookup(
+        &self,
+        request: &PeerRequestId,
+    ) -> Result<InvocationLookup, ObservationError> {
         let lookup: InvocationLookup =
             self.get(&["peer", "v1", "requests", request.as_str()], &[])?;
         lookup
             .validate_for(request)
-            .map_err(|error| PeerHttpError::Protocol(error.to_string()))?;
+            .map_err(|error| ObservationError::conflict(&lookup, error.to_string()))?;
         Ok(lookup)
     }
 
@@ -268,6 +308,16 @@ impl PeerHttpClient {
         after: u64,
         limit: usize,
     ) -> Result<ObservationPage, PeerHttpError> {
+        self.checked_observations(execution, after, limit)
+            .map_err(ObservationError::transport)
+    }
+
+    pub(crate) fn checked_observations(
+        &self,
+        execution: &PeerExecutionId,
+        after: u64,
+        limit: usize,
+    ) -> Result<ObservationPage, ObservationError> {
         let query = [
             ("after", after.to_string()),
             ("limit", limit.min(256).to_string()),
@@ -283,10 +333,11 @@ impl PeerHttpClient {
             &query,
         )?;
         page.validate(limit.min(256))
-            .map_err(|error| PeerHttpError::Protocol(error.to_string()))?;
+            .map_err(|error| ObservationError::conflict(&page, error.to_string()))?;
         if page.execution != *execution || page.after_sequence != after {
-            return Err(PeerHttpError::Protocol(
-                "observation page is not bound to the requested path/cursor".to_owned(),
+            return Err(ObservationError::conflict(
+                &page,
+                "observation page is not bound to the requested path/cursor",
             ));
         }
         Ok(page)
@@ -327,6 +378,15 @@ impl PeerHttpClient {
         execution: &PeerExecutionId,
         sequence: u64,
     ) -> Result<ArtifactMetadataOffer, PeerHttpError> {
+        self.checked_output_artifact_offer(execution, sequence)
+            .map_err(ObservationError::transport)
+    }
+
+    pub(crate) fn checked_output_artifact_offer(
+        &self,
+        execution: &PeerExecutionId,
+        sequence: u64,
+    ) -> Result<ArtifactMetadataOffer, ObservationError> {
         let offer: ArtifactMetadataOffer = self.get(
             &[
                 "peer",
@@ -341,13 +401,14 @@ impl PeerHttpClient {
         )?;
         offer
             .validate()
-            .map_err(|error| PeerHttpError::Protocol(error.to_string()))?;
+            .map_err(|error| ObservationError::conflict(&offer, error.to_string()))?;
         if offer.binding.execution() != Some(execution)
             || &offer.source_peer != self.remote_peer()
             || offer.direction != milkdrift_peer_protocol::ArtifactTransferDirection::Download
         {
-            return Err(PeerHttpError::Protocol(
-                "output metadata does not bind the requested execution host".to_owned(),
+            return Err(ObservationError::conflict(
+                &offer,
+                "output metadata does not bind the requested execution host",
             ));
         }
         Ok(offer)
@@ -489,6 +550,10 @@ impl PeerHttpClient {
     #[must_use]
     pub const fn observation_poll_interval(&self) -> std::time::Duration {
         self.config.observation_poll_interval
+    }
+
+    pub(crate) const fn request_timeout(&self) -> std::time::Duration {
+        self.config.request_timeout
     }
 
     // Remote work shares one deadline with staging and observation. A request already in

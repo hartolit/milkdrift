@@ -158,7 +158,8 @@ Startup validates the compiled plan, acquires the store lock, checks the exact
 [current formats](../reference/versions.md), establishes the durable clock, restores accepted
 execution state and registers configured adapters. An interrupted task with durable entry intent
 and no terminal evidence becomes uncertain; it is not blindly sent again. Claims and reservations
-remain owned until durable settlement or an authorized prospective decision resolves them.
+remain owned until durable settlement or physical proof from the responsible owner.
+For an interrupted remote task, [check the original peer request](peers.md#check-an-interrupted-workflow-task).
 Use a fresh private directory for this development build. It refuses earlier storage formats,
 including the separate project branch. Keep each existing generation with its matching binary
 and configuration for use, inspection and backup. Do not copy data over a live store or remove
@@ -250,7 +251,7 @@ choice. A receipt position includes the actor and command key. A truncated posit
 can lose the final distinguishing bytes. Use the same binary for the whole scan.
 
 For a stopped physical 19 or 20 task store with internal format 22, or physical
-25 through 41 with the matching internal format, use a private scratch directory outside the
+25 through 42 with the matching internal format, use a private scratch directory outside the
 data root with space for the complete store, the new task rows and an additional database
 copy for verification. Run
 `milkdrift-daemon storage-admin --root DATA --scratch PRIVATE check-legacy-tasks`.
@@ -280,7 +281,7 @@ that proposal in one authorized edit. Reviewing one proposal leaves the others h
 The disposable check itself submits no decisions.
 
 Those generations retain only the supplied values still visible in the workflow.
-They receive a cutover marker. Physical 26 through 41 preserve accepted replacements
+They receive a cutover marker. Physical 26 through 42 preserve accepted replacements
 and individual review flags. The check keeps both, including the distinction between
 held planners and new ones. Existing frozen starts keep their own captured values.
 Allow space for open attempts, queued work, control decisions and outstanding releases. The check
@@ -290,10 +291,10 @@ the previous owner and its data in place. Through physical 28 the first restart
 after activation can take longer as it retries releases for settled starts.
 From physical 29 onward, acknowledgments carry over. Unresolved work stays on hold.
 The copy retains each observed model decision and checks its saved acceptance.
-Physical 30 through 41 retain earlier changes to these decisions. The new copy
+Physical 30 through 42 retain earlier changes to these decisions. The new copy
 indexes the tasks that use each producer or supplied name and the artifacts
 referenced by stored inputs and task evidence. It reserves space for future
-links before activation. Physical 31 through 41 carry over their existing links and reserves.
+links before activation. Physical 31 through 42 carry over their existing links and reserves.
 Conversion verifies each invocation against its frozen dispatch. Completed
 entries leave the list of open work, but the proof still identifies the producer
 of a stored artifact. The copy also checks the previous work index before
@@ -301,16 +302,16 @@ rebuilding each correction account, including failures from work that has
 already ended. Conversion does not schedule any deletion.
 For physical 33 and earlier, review the policy before conversion. Its current
 cumulative limits become the initial approved account, even if an earlier
-policy allowed more. Physical 34 through 41 preserve the existing account and any
+policy allowed more. Physical 34 through 42 preserve the existing account and any
 renewals. Allow space for wake records, retries and pending decisions in
 the destination. A proposal can require its own dismissal receipt in
 addition to a task stop. When the check refuses for lack of space, keep
 the source stopped and repeat with sufficient destination capacity.
-Conversion preserves original retry times from physical 35 through 41.
+Conversion preserves original retry times from physical 35 through 42.
 The check needs an additional receipt slot and 8,192 receipt bytes for
-storage management through physical 38. Physical 39 through 41 already have that
+storage management through physical 38. Physical 39 through 42 already have that
 reservation. Their approved limits and original receipts carry forward.
-The check verifies previously closed roots in physical 38 through 41.
+The check verifies previously closed roots in physical 38 through 42.
 The check reconstructs closed corrective chains and reserves space for
 a failure count when each live chain closes. This can require additional
 history space even when a workflow is paused. The conversion preserves

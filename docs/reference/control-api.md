@@ -1,4 +1,4 @@
-# Local control API 3.16
+# Local control API 3.17
 
 Use this API to submit ordinary tasks, discover permitted workflows and inspect retained results.
 All clients use the daemon's owner queue. The standalone [Svelte client](../../apps/web/README.md),
@@ -10,10 +10,10 @@ remote hosts use the [peer protocol](peer-protocol.md).
 
 Every route requires `Authorization: Bearer …`, including negotiation and health. Configuration
 maps that credential to an immutable actor/grant revision. JSON cannot choose an actor.
-Negotiate the exact version before use. The daemon refuses earlier versions, including 3.15.
+Negotiate the exact version before use. The daemon refuses earlier versions, including 3.16.
 
 ```json
-{"protocol":{"major":3,"minor":16}}
+{"protocol":{"major":3,"minor":17}}
 ```
 
 Send this to `POST /v1/version`. `GET /v1/session` returns `daemon_id`, `daemon_name`,
@@ -47,13 +47,13 @@ collection sizes before dispatch.
 Success bodies use the common envelope:
 
 ```json
-{"protocol":{"major":3,"minor":16},"request_id":"req-1","value":{}}
+{"protocol":{"major":3,"minor":17},"request_id":"req-1","value":{}}
 ```
 
 Errors use a stable code and redacted explanation. They never include credentials or task content:
 
 ```json
-{"protocol":{"major":3,"minor":16},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
+{"protocol":{"major":3,"minor":17},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
 ```
 
 `unauthenticated` means the credential failed, `unauthorized` means the current grant does not
@@ -174,7 +174,7 @@ For example, send the original JSON body to
 `POST /v1/workflow-requests/supply-manifest-1/verify?major=3&minor=3&workflow=WORKFLOW_ID`.
 Supply the original destination for edits and omit `workflow` for creates. Use the current
 daemon protocol for transport. The query selects a supported public request format
-(3.1–3.3 or 3.7–3.16). Earlier receipts did not record the sender's version, so a match
+(3.1–3.3 or 3.7–3.17). Earlier receipts did not record the sender's version, so a match
 establishes the destination and canonical request only.
 
 The daemon checks the actor's current inspection permission on the recorded workflow before
@@ -304,6 +304,33 @@ Even disabling collection consumes ordinary receipt space. A full account
 can refuse the change with HTTP 429 while protecting the next storage
 increase. [Review the consequences of expiry](../operations/daemon.md#review-workflow-retention)
 before shortening the period. A later change cannot restore expired detail.
+
+## Peer reconciliation
+
+On an uncertain peer task, inspect `peer_recovery` on the task detail. It
+requires workflow and peer read scope. A null value discloses no binding.
+Its `generation` is the original descriptor revision as a decimal string.
+Keep every digit even on clients with limited integer precision. The
+workflow edit generation remains a separate number.
+`pending` means the daemon still has a scheduled observation. `waiting`
+means automatic attempts have ended. An earlier `unbound` start lacks an
+exact request to query. A `disputed` response identifies a conflicting
+proof and blocks further automatic settlement. `resolved` records the
+terminal status and execution ID. When `missing_content` is true the
+terminal still closes the account, but no output is offered.
+
+If `can_reconcile` is true, submit one change to the existing workflow.
+Use the task ID and latest generation from the same daemon.
+
+```json
+{"request_id":"observe-7","expected_generation":17,"changes":[{"kind":"reconcile","task":"measurement"}]}
+```
+
+This checks the original operation under current authority. The receipt
+confirms the observation request. Read the task again to learn whether the
+peer proved a terminal outcome. Replaying the same command returns the
+same receipt. A new request may verify a prior resolution but cannot
+replace it or enter the operation again.
 
 ## Manual steering
 

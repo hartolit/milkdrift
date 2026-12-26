@@ -43,6 +43,10 @@ pub(super) fn check_task(record: &WorkflowRecord, task: &TaskRecord) -> Result<(
         }
         return Ok(());
     };
+    if let Some(peer) = &start.peer {
+        peer.check(task, start)
+            .map_err(|e| invalid(&e.to_string()))?;
+    }
     if task.removed {
         return Err(invalid("removed task has a frozen start"));
     }
@@ -101,24 +105,28 @@ fn check_reports(
         }
         terminal = report.kind().terminal();
     }
+    let resolved = start.peer.as_ref().is_some_and(|p| p.resolution.is_some());
     let Some(result) = &task.result else {
-        if terminal.is_some() || !matches!(task.state, TaskState::Running | TaskState::Uncertain) {
+        if terminal.is_some()
+            || !resolved && !matches!(task.state, TaskState::Running | TaskState::Uncertain)
+        {
             return Err(invalid("task lost its terminal result"));
         }
         return Ok(());
     };
     if terminal != Some(&result.terminal)
         || names.len() != result.outputs.len()
-        || task.state != effects::terminal_outcome(&start.definition, result).0
+        || !resolved && task.state != effects::terminal_outcome(&start.definition, result).0
     {
         return Err(invalid("task result contradicts its reports"));
     }
     // An uncertain terminal leaves the clock open through later observations.
     if result.recorded_at < clock.started_at
         || result.recorded_at > clock.accounted_at
-        || task
-            .ended_at
-            .is_some_and(|end| end != result.recorded_at || end != clock.accounted_at)
+        || !resolved
+            && task
+                .ended_at
+                .is_some_and(|end| end != result.recorded_at || end != clock.accounted_at)
     {
         return Err(invalid("task result contradicts its execution clock"));
     }

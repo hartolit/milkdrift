@@ -235,7 +235,7 @@ fn follow_up_fixture(answer: &str) -> TestResult<(Value, Value)> {
 }
 
 #[test]
-fn pause_and_resume_pin_the_daemon_and_submit_only_the_named_decision() -> TestResult {
+fn standalone_controls_pin_the_daemon_and_submit_only_the_named_decision() -> TestResult {
     for (command, value, change) in [
         (
             "pause",
@@ -243,6 +243,7 @@ fn pause_and_resume_pin_the_daemon_and_submit_only_the_named_decision() -> TestR
             json!({"kind":"wait","question":"Check the report"}),
         ),
         ("resume", "1", json!({"kind":"resume","pause_generation":1})),
+        ("reconcile", "m", json!({"kind":"reconcile","task":"m"})),
     ] {
         let mut workflow = workflow_page(1, false)?;
         if command == "resume" {

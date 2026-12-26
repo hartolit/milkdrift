@@ -79,7 +79,7 @@ Admission and publication check both the logical bytes and the number
 of output records still promised, including a pending upload. A partial
 upload uses one slot and reserves its entire declared size.
 
-Physical 32 through 41 already have the compact proof list. For historical work
+Physical 32 through 42 already have the compact proof list. For historical work
 indexes, the converter compares the earlier projection with the saved
 one before asking runtime to derive current failure and obligation counts.
 An interruption after this step must preserve the new index byte for byte.
@@ -156,12 +156,27 @@ reader check each new entry against the preceding list and the actor, key
 and generation of its receipt. Older entries leave the list but retain
 their decisions and exact receipts for replay and conflict detection.
 
-Conversion from physical 41 preserves workflow bytes, including any pause.
-It carries forward the existing collection period, approvals, parked tasks
-and queue position. Earlier formats require approval before collection
-starts. Conversion refuses new control fields in any historical workflow.
-The first ordinary edit starts the list without inferring earlier entries
-or enrolling the workflow in steering.
+Conversion from physical 41 or 42 preserves workflow bytes, including any
+pause, and keeps the collection period, approvals, parked tasks and queue
+position. Earlier formats require approval before collection starts.
+Through physical 41 the writer refuses steering and recent acceptance
+fields on the stopped source. The first ordinary edit starts the list
+without inferring earlier entries or enrolling the workflow in steering.
+
+Physical 43 protects the [peer request](src/task/rows/peer.rs) between
+entry and staging. Only a fresh entry can bind a request before the first
+report. Conversion leaves earlier dispatches without a binding, even when
+they have no reports. Each bound request reserves space for 64 late output
+links and a wake. Only an uncertain task with a scheduled lookup needs
+the additional wake key, so earlier workflows keep their original charge.
+
+A late observation keeps the first result and reports intact. Before a
+resolution can expose output, the writer matches its references to
+committed transfers from the original serving invocation. A status alone
+cannot supply missing content. Settlement releases the open allowance
+and records one executor release. The first competing digest stays with
+the task and cannot replace a resolution. Collection preserves this
+detail for investigation.
 
 During [scheduling](src/task/scheduling.rs) the adapter charges encoded
 values before decoding them, including the header used to guard a task

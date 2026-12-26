@@ -108,7 +108,9 @@ fn join(saved: &mut Row, records: Records) -> Result<(), PersistenceError> {
             Ok((suffix, value))
         })
         .collect::<Result<_, PersistenceError>>()?;
-    facts::join(&mut saved.document, values)
+    facts::join(&mut saved.document, values)?;
+    super::peer::validate(saved)
+        .map_err(|_| error::corruption("peer evidence differs from its entered task"))
 }
 
 pub(super) fn append(

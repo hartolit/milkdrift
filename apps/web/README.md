@@ -113,7 +113,10 @@ For one task, choose
 **View task** to inspect progress or **Read result** when a result arrives. With several tasks,
 open the one you want. The reader shows the answer once. For a model answer, expand **Response
 details** for other retained text. **Download result** includes all retained text, even when the
-reader can show only a preview.
+reader can show only a preview. To save one output as its original bytes,
+expand **Individual outputs** and choose its name. For a binary result the
+named downloads appear directly. The daemon checks access again when
+you request the bytes.
 
 **Follow up** starts a draft with the completed answer linked as an input. The shortcut appears
 when you can edit, the daemon identifies a readable answer to reuse and a model accepts it as
@@ -215,6 +218,14 @@ support your conclusion. **Finish workflow** asks the daemon to recheck the evid
 approvals and remaining work. **Stop workflow** withdraws future work and requests cancellation
 of outstanding effects. After reconnecting, open **Your recent acceptances** to check a personal
 receipt by request ID and generation without sending the decision again.
+
+## Check a lost peer reply
+
+Select the uncertain task from the list or canvas. Open **Original operation**
+to check its identity. An authorized reviewer can choose **Check original
+peer request** after automatic checks stop. Read the updated task to see if
+the peer proved an outcome and whether its output is available. See
+[peer recovery](../../docs/operations/peers.md#check-an-interrupted-workflow-task).
 
 ## Run locally
 

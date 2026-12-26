@@ -477,6 +477,12 @@ fn entered_peer_execution_owns_output_budget_and_metadata_requires_live_download
     let peer = PeerId::new("peer-output-owner")?;
     let target = PeerId::new("peer-output-host")?;
     let mut config = server_config(peer.clone(), target.clone(), 1, 4)?;
+    config.limits.observation_items = 1;
+    config
+        .relationships
+        .first_mut()
+        .ok_or("missing relationship")?
+        .maximum_artifact_bytes = 4;
     let descriptor = descriptor()?;
     let catalog =
         milkdrift_peer_protocol::CatalogSnapshot::new(1, now(), now() + 60_000, Vec::new())?;
@@ -511,7 +517,7 @@ fn entered_peer_execution_owns_output_budget_and_metadata_requires_live_download
         &descriptor,
         1,
         catalog.digest,
-        "bounded-output-request",
+        "request:bounded-output-invocation",
         "bounded-output-invocation",
         1,
     )?;
@@ -631,13 +637,19 @@ fn entered_peer_execution_owns_output_budget_and_metadata_requires_live_download
     core.append_peer_observation(
         &milkdrift_peer_protocol::ServingCaller::peer(&target, &peer),
         &execution,
-        &terminal_observation(&request, &execution, 2, TerminalStatus::Success)?,
+        &progress_observation(&request, &execution, 2)?,
     )?;
+    core.append_peer_observation(
+        &milkdrift_peer_protocol::ServingCaller::peer(&target, &peer),
+        &execution,
+        &terminal_observation(&request, &execution, 3, TerminalStatus::Success)?,
+    )?;
+    let clock = Arc::new(ControlledPeerClock::new(now()));
     let artifacts = Arc::new(CorePeerArtifactStore::new(
         core.clone(),
         1024,
         2048,
-        system_peer_clock(),
+        clock.clone(),
     )?);
     let (host, _) = host_with_adapter(Arc::new(TerminalAdapter {
         capability: descriptor.identity().clone(),
@@ -652,7 +664,7 @@ fn entered_peer_execution_owns_output_budget_and_metadata_requires_live_download
         host.clone(),
         core.clone(),
         artifacts.clone(),
-        system_peer_clock(),
+        clock.clone(),
     )?;
     let offer = service.output_artifact_offer(&peer, &execution, 1)?;
     assert_eq!(offer.artifact.digest().to_hex(), reference.digest());
@@ -669,11 +681,79 @@ fn entered_peer_execution_owns_output_budget_and_metadata_requires_live_download
         core.peer_observation_artifact(&execution, 1)?,
         Some(reference.clone())
     );
-    core.archive_peer_executions(&PeerRetentionRequest {
-        terminal_before_or_at: TimestampMillis::new(now()),
-        archived_at: TimestampMillis::new(now()),
+    clock.set(request.deadline_unix_ms + 1)?;
+    assert!(service.negotiate_artifact(&peer, &offer).is_err());
+    let renewed = service.output_artifact_offer(&peer, &execution, 1)?;
+    assert_eq!(renewed.transfer, offer.transfer);
+    assert_eq!(
+        renewed.expires_at_unix_ms,
+        clock.now_unix_ms()? + config.lease.execution_lease_ms
+    );
+    let mut extended = renewed.clone();
+    extended.expires_at_unix_ms += 1;
+    assert!(service.negotiate_artifact(&peer, &extended).is_err());
+    service.negotiate_artifact(&peer, &renewed)?;
+    clock.set(request.deadline_unix_ms + 2)?;
+    assert_eq!(
+        service.output_artifact_offer(&peer, &execution, 1)?,
+        renewed
+    );
+    let binding = super::recovery::saved_binding(&request)?;
+    let check_import = |router, archived, permit_content| {
+        super::recovery::with_origin(
+            router,
+            &binding,
+            clock.clone(),
+            permit_content,
+            |registry, origin| {
+                for _ in 0..2 {
+                    let proof = registry.lookup_operation(&binding)?;
+                    let milkdrift_runtime::PeerObservationProof::Terminal {
+                        execution: observed,
+                        events,
+                        archived: compacted,
+                        missing,
+                        binding: confirmed,
+                    } = proof
+                    else {
+                        return Err("peer did not confirm the retained terminal".into());
+                    };
+                    assert_eq!(observed, execution.as_str());
+                    assert_eq!(confirmed, binding);
+                    assert_eq!(compacted, archived);
+                    assert_eq!(missing, !permit_content);
+                    let sequences: Vec<_> = events.iter().map(InvocationEvent::sequence).collect();
+                    assert_eq!(sequences, if archived { vec![1, 3] } else { vec![1, 2, 3] });
+                    assert_eq!(origin.is_committed(&offer.artifact)?, permit_content);
+                }
+                Ok(())
+            },
+        )
+    };
+    let router = milkdrift_peer_http::peer_router(service.clone());
+    check_import(router.clone(), false, true)?;
+    // Archive immediately before the second observation page. The first
+    // page carries an output that must survive the change to sparse history.
+    let archive = Arc::new(PeerRetentionRequest {
+        terminal_before_or_at: TimestampMillis::new(clock.now_unix_ms()?),
+        archived_at: TimestampMillis::new(clock.now_unix_ms()?),
         limit: PageSize::new(8)?,
-    })?;
+    });
+    let serving_store = core.clone();
+    let racing = router.clone().layer(axum::middleware::from_fn(
+        move |request: axum::extract::Request, next: axum::middleware::Next| {
+            if request.uri().path().ends_with("/observations")
+                && request
+                    .uri()
+                    .query()
+                    .is_some_and(|query| query.starts_with("after=1&"))
+            {
+                assert!(serving_store.archive_peer_executions(&archive).is_ok());
+            }
+            next.run(request)
+        },
+    ));
+    check_import(racing, true, true)?;
     assert!(matches!(
         core.peer_execution(
             &milkdrift_peer_protocol::ServingCaller::peer(&target, &peer),
@@ -688,9 +768,18 @@ fn entered_peer_execution_owns_output_budget_and_metadata_requires_live_download
     );
     assert_eq!(core.peer_observation_artifact(&execution, 2)?, None);
     assert_eq!(core.peer_observation_artifact(&execution, 3)?, None);
+    assert_eq!(core.peer_observation_artifact(&execution, 4)?, None);
     assert!(core.peer_observation_artifact(&execution, 0).is_err());
+    check_import(router.clone(), true, true)?;
+    check_import(router, true, false)?;
     let archived_offer = service.output_artifact_offer(&peer, &execution, 1)?;
-    assert_eq!(archived_offer, offer);
+    assert_eq!(
+        archived_offer,
+        ArtifactMetadataOffer {
+            expires_at_unix_ms: clock.now_unix_ms()? + config.lease.execution_lease_ms,
+            ..offer.clone()
+        }
+    );
     service.negotiate_artifact(&peer, &archived_offer)?;
     assert_eq!(
         service

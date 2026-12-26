@@ -56,6 +56,8 @@ pub enum AuthorityPresetConfig {
     WorkflowOwner,
     /// Edit, cancel and steer tasks while keeping protected checks and approval separate.
     WorkflowSteward,
+    /// Observe the original execution for an uncertain workflow task on a scoped peer.
+    WorkflowReconciler,
     /// Inspect work and amend protected checks without editing tasks.
     CriteriaEditor,
     /// Inspect work and approve evidence without editing tasks or checks.

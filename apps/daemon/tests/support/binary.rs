@@ -1,0 +1,181 @@
+//! Own and reap an isolated daemon even if a test fails during startup.
+use milkdrift_control_client::{ClientError, ControlClient};
+use std::{
+    fs, io,
+    path::Path,
+    process::Child,
+    time::{Duration, Instant},
+};
+use url::Url;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+pub(super) struct ChildOwner(pub(super) Option<Child>);
+impl ChildOwner {
+    pub(super) fn finish(&mut self) -> io::Result<()> {
+        let Some(child) = self.0.as_mut() else {
+            return Ok(());
+        };
+        if child.try_wait()?.is_some() {
+            self.0 = None;
+            return Ok(());
+        }
+        // Always attempt to reap, including when kill reports an error racing with exit.
+        let killed = child.kill();
+        let started = Instant::now();
+        loop {
+            if child.try_wait()?.is_some() {
+                self.0 = None;
+                return Ok(());
+            }
+            if started.elapsed() >= Duration::from_secs(5) {
+                return Err(io::Error::other(format!(
+                    "fixture child exit unconfirmed; kill: {killed:?}"
+                )));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+impl Drop for ChildOwner {
+    fn drop(&mut self) {
+        if let Err(error) = self.finish() {
+            if std::thread::panicking() {
+                #[expect(
+                    clippy::print_stderr,
+                    reason = "Report unconfirmed fixture cleanup without a second panic during test unwinding."
+                )]
+                {
+                    eprintln!("fixture child cleanup: {error}");
+                }
+            } else {
+                #[expect(
+                    clippy::panic,
+                    reason = "A fixture destructor must fail the test if ordinary cleanup did not prove the child exited; unwinding uses diagnostics instead."
+                )]
+                {
+                    panic!("fixture child cleanup: {error}");
+                }
+            }
+        }
+    }
+}
+
+pub(super) struct BinaryDaemon {
+    child: ChildOwner,
+    pub(super) endpoint: Url,
+    pub(super) client: ControlClient,
+}
+
+impl BinaryDaemon {
+    pub(super) fn stop(mut self) -> TestResult {
+        self.child.finish()?;
+        Ok(())
+    }
+    pub(super) async fn start(
+        config: &Path,
+        mut endpoint: Url,
+        directory: &Path,
+        client: impl Fn(&Url) -> Result<ControlClient, ClientError>,
+        startup_failure: fn(&Path) -> String,
+    ) -> TestResult<Self> {
+        let executable = Path::new(env!("CARGO_BIN_EXE_milkdrift-daemon"));
+        #[cfg(windows)]
+        let executable = {
+            // A running Windows process locks its executable against a concurrent build.
+            let copy = directory.join("fixture-daemon.exe");
+            fs::copy(executable, &copy)?;
+            copy
+        };
+        let child = std::process::Command::new(executable)
+            .args(["--config"])
+            .arg(config)
+            .env("RUST_LOG", "info")
+            .stdout(fs::File::create(directory.join("daemon.stdout"))?)
+            .stderr(fs::File::create(directory.join("daemon.stderr"))?)
+            .spawn()?;
+        let mut owner = ChildOwner(Some(child));
+        let mut control = if endpoint.port() == Some(0) {
+            None
+        } else {
+            Some(client(&endpoint)?)
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline {
+            if let Some(status) = owner.0.as_mut().ok_or("child absent")?.try_wait()? {
+                let cleanup = owner.finish();
+                return Err(format!(
+                    "daemon exited before readiness ({status}); {}; cleanup: {cleanup:?}",
+                    startup_failure(directory)
+                )
+                .into());
+            }
+            if control.is_none() {
+                match listening_endpoint(directory) {
+                    Ok(Some(bound)) => {
+                        endpoint = bound;
+                        control = Some(client(&endpoint)?);
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        let cleanup = owner.finish();
+                        return Err(format!(
+                            "daemon listener discovery failed: {error}; {}; cleanup: {cleanup:?}",
+                            startup_failure(directory)
+                        )
+                        .into());
+                    }
+                }
+            }
+            if let Some(client) = &control
+                && matches!(
+                    tokio::time::timeout_at(deadline, client.readiness()).await,
+                    Ok(Ok(_))
+                )
+            {
+                return Ok(Self {
+                    child: owner,
+                    endpoint,
+                    client: control.take().ok_or("ready client absent")?,
+                });
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let cleanup = owner.finish();
+        Err(format!(
+            "daemon readiness deadline; {}; cleanup: {cleanup:?}",
+            startup_failure(directory)
+        )
+        .into())
+    }
+}
+
+fn listening_endpoint(directory: &Path) -> TestResult<Option<Url>> {
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    fs::File::open(directory.join("daemon.stdout"))?
+        .take(65_536)
+        .read_to_end(&mut bytes)?;
+    for line in bytes.split(|byte| *byte == b'\n') {
+        let Ok(value) = serde_json::from_slice::<serde_json::Value>(line) else {
+            continue;
+        };
+        if value
+            .pointer("/fields/phase")
+            .and_then(serde_json::Value::as_str)
+            != Some("listening")
+        {
+            continue;
+        }
+        let address: std::net::SocketAddr = value
+            .pointer("/fields/address")
+            .and_then(serde_json::Value::as_str)
+            .ok_or("listener address absent")?
+            .parse()?;
+        if !address.ip().is_loopback() || address.port() == 0 {
+            return Err("invalid fixture listener address".into());
+        }
+        return Ok(Some(Url::parse(&format!("http://{address}/"))?));
+    }
+    Ok(None)
+}

@@ -116,6 +116,8 @@ enum Stage {
         state: TaskState,
         stop_requested: bool,
         accounted_at: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        peer_due: Option<milkdrift_persistence::TimestampMillis>,
     },
 }
 
@@ -373,6 +375,7 @@ fn stage(
             invocation: start.dispatch.request().invocation().clone(),
             state: task.state,
             stop_requested: task.stop_requested,
+            peer_due: task.peer_due(),
             accounted_at: start
                 .execution_duration
                 .as_ref()
@@ -756,6 +759,7 @@ fn live_limit_includes_unselected_work_but_excludes_settled_rows()
                     state: TaskState::Uncertain,
                     stop_requested: true,
                     accounted_at: Some(1),
+                    peer_due: None,
                 },
             },
         )]),
@@ -812,6 +816,7 @@ fn publication_and_settlement_share_the_source_slot_until_a_decision_closes_it()
                         state: TaskState::Uncertain,
                         stop_requested: false,
                         accounted_at: Some(1),
+                        peer_due: None,
                     },
                 },
             ),

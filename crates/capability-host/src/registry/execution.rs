@@ -400,6 +400,12 @@ struct ReporterBridge<'a> {
 }
 
 impl AdapterReporter for ReporterBridge<'_> {
+    fn bind_peer(&self, binding: milkdrift_runtime::PeerBinding) -> Result<(), AdapterError> {
+        self.reporter
+            .bind_peer(binding)
+            .map_err(|error| AdapterError::reporter_failure(bounded_summary(&error.to_string())))
+    }
+
     fn enter_step(&self, step: &milkdrift_runtime::StepRequest<'_>) -> Result<bool, AdapterError> {
         self.reporter
             .enter_step(step)

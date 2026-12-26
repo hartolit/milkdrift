@@ -61,6 +61,18 @@ pub struct ModelAdmission {
 }
 
 impl ModelAdmission {
+    pub(super) fn pending(expected_generation: u64, response: Option<ArtifactReference>) -> Self {
+        Self {
+            response,
+            expected_generation,
+            status: ModelAdmissionStatus::Pending,
+            reason: None,
+            repair_allowed: false,
+            receipt_key: None,
+            aliases: BTreeMap::new(),
+        }
+    }
+
     fn pending_decision(&self) -> bool {
         self.status == ModelAdmissionStatus::Pending
             || self.status == ModelAdmissionStatus::Rejected && self.repair_allowed

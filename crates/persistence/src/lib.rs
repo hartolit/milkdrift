@@ -65,7 +65,7 @@ pub use peer::{
     PeerExecutionStatus, PeerExecutionStore, PeerExecutionTombstone, PeerObservationAppend,
     PeerObservationPage, PeerRecoveryResult, PeerRetentionPage, PeerRetentionRequest,
     SERVING_EXECUTION_RECORD_SCHEMA_VERSION, SERVING_EXECUTION_TOMBSTONE_SCHEMA_VERSION,
-    ServingCallerState, ServingCatalogState,
+    ServingCallerState, ServingCatalogState, serving_invocation_identity,
 };
 
 /// Managed resource inventory and atomic lifetime/editing ownership ports.

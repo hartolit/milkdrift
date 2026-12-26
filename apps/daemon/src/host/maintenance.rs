@@ -52,6 +52,7 @@ fn update_worker_health(workers: &EffectWorkerHost, health: &SharedHealth) {
 
 #[derive(Clone, Copy, Debug)]
 enum Turn {
+    Peer,
     Wake(WorkflowWakeReason),
     Expiry,
 }
@@ -59,9 +60,10 @@ enum Turn {
 // Check clocks and cancellations first so a full execution pool cannot delay
 // a stop. Give each wake one page and expiry one settlement, then yield to
 // the request queue. Recovery runs at startup before these turns begin.
-const TURNS: [Turn; 6] = [
+const TURNS: [Turn; 7] = [
     Turn::Wake(WorkflowWakeReason::Deadline),
     Turn::Wake(WorkflowWakeReason::Cancel),
+    Turn::Peer,
     Turn::Wake(WorkflowWakeReason::Release),
     Turn::Wake(WorkflowWakeReason::Assess),
     Turn::Wake(WorkflowWakeReason::Schedule),
@@ -70,7 +72,13 @@ const TURNS: [Turn; 6] = [
 const SAFETY_INTERVAL: Duration = Duration::from_secs(30);
 const RETRY_DELAY: Duration = Duration::from_millis(100);
 
+type Observation = std::thread::JoinHandle<(
+    milkdrift_runtime::PeerLookup,
+    milkdrift_runtime::PeerObservationProof,
+)>;
+
 pub(super) struct WorkflowTurns {
+    observation: Option<Observation>,
     next: Instant,
     retry: [Option<Instant>; TURNS.len()],
 }
@@ -84,6 +92,7 @@ enum Wait {
 impl WorkflowTurns {
     pub(super) fn new() -> Self {
         Self {
+            observation: None,
             next: Instant::now(),
             retry: [None; TURNS.len()],
         }
@@ -127,6 +136,7 @@ impl WorkflowTurns {
             *retry = None;
             let result = match reason {
                 Turn::Wake(wake) => workflow.check_due(owner, workers, wake, &mut wait),
+                Turn::Peer => workflow.observe_peer(owner, &mut self.observation, &mut wait),
                 Turn::Expiry => workflow.check_expiry(owner, &mut wait),
             };
             match result {
@@ -154,6 +164,56 @@ impl WorkflowTurns {
 }
 
 impl WorkflowServices {
+    // At most one authenticated lookup runs. The owner remains available for
+    // workflow controls and artifact reads while the peer is unreachable.
+    fn observe_peer(
+        &self,
+        owner: &Owner,
+        active: &mut Option<Observation>,
+        wait: impl FnOnce(Option<TimestampMillis>) -> Result<Option<Wait>, String>,
+    ) -> Result<Wait, String> {
+        use milkdrift_runtime::PeerObservationProof;
+        if active.as_ref().is_some_and(|job| !job.is_finished()) {
+            return Ok(Wait::Retry);
+        }
+        if let Some(job) = active.take() {
+            let (target, mut proof) = job
+                .join()
+                .map_err(|_| "peer observation worker failed".to_owned())?;
+            if owner.observation_registry(&target).is_none() {
+                proof = PeerObservationProof::Pending;
+            }
+            self.tasks
+                .observe_peer(&target, proof)
+                .map_err(|e| e.to_string())?;
+        }
+        let due = owner
+            .store
+            .next_workflow_wake(WorkflowWakeReason::Peer)
+            .map_err(|e| e.to_string())?;
+        if let Some(wait) = wait(due)? {
+            return Ok(wait);
+        }
+        if let Some(target) = self.tasks.next_peer_lookup().map_err(|e| e.to_string())? {
+            if let Some(registry) = owner.observation_registry(&target) {
+                let Ok(lookup) = owner.begin_observation(target, registry) else {
+                    return Ok(Wait::Retry);
+                };
+                *active = Some(
+                    std::thread::Builder::new()
+                        .name("peer-observation".into())
+                        .spawn(move || lookup.observe())
+                        .map_err(|e| e.to_string())?,
+                );
+            } else {
+                self.tasks
+                    .observe_peer(&target, PeerObservationProof::Pending)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(Wait::Retry)
+    }
+
     fn check_expiry(
         &self,
         owner: &Owner,
@@ -249,7 +309,7 @@ impl WorkflowServices {
                     return Ok(Wait::Change);
                 }
             }
-            WorkflowWakeReason::Recovery => return Ok(Wait::Change),
+            WorkflowWakeReason::Peer | WorkflowWakeReason::Recovery => return Ok(Wait::Change),
         }
         // A commit wakes the next page immediately. Otherwise allow time
         // for contention or generation races to clear before checking again.

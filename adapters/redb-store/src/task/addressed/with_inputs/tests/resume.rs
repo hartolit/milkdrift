@@ -135,7 +135,7 @@ fn edit_after_activation(destination: &Path, format: u64) -> TestResult {
     check_replay(&store)?;
     let id = WorkflowId::new("waiting")?;
     let check_history = |store: &RedbStore, generation| -> TestResult {
-        if format == 41 {
+        if format >= 41 {
             assert_eq!(
                 crate::task::collection::period_ms(&store.database().begin_read()?)?,
                 Some(2_592_000_000)
@@ -389,6 +389,11 @@ fn physical_41_resumes_without_replacing_the_existing_queue_or_receipts() -> Tes
 }
 
 #[test]
+fn physical_42_resumes_without_assigning_peer_evidence_to_an_entered_task() -> TestResult {
+    resume_after_each_commit(42)
+}
+
+#[test]
 fn physical_39_cannot_claim_a_prior_expiry_even_with_a_matching_header_and_balance() -> TestResult {
     let root = private_test_directory()?;
     let scratch = private_test_directory()?;
@@ -557,7 +562,7 @@ fn physical_39_keeps_approved_limits_exact_receipts_and_the_successor_slot() -> 
         RedbStore::open(root.path()),
         Err(PersistenceError::UnsupportedVersion {
             found: 39,
-            supported: 42,
+            supported: 43,
             ..
         })
     ));

@@ -39,11 +39,18 @@ pub(super) fn fixture(
 
 type ReadHook = Box<dyn Fn(&WorkflowId, u64) -> TestResult + Send + Sync>;
 
+#[derive(Clone, Copy, Default)]
+enum HeaderVersion {
+    #[default]
+    Stored,
+    Replace(Option<u64>),
+}
+
 pub(in super::super) struct ReadFaults {
     store: Arc<RedbStore>,
     fault: Mutex<Option<(WorkflowId, TaskId, Value)>>,
     document: Mutex<Option<Value>>,
-    pub(super) header_version: Mutex<Option<Option<u64>>>,
+    header_version: Mutex<HeaderVersion>,
     hide_output_credit: AtomicBool,
     decisions: Mutex<Option<BTreeMap<TaskId, Value>>>,
     decision_reads: Mutex<Vec<Vec<TaskId>>>,
@@ -62,6 +69,14 @@ pub(in super::super) struct ReadFaults {
 }
 
 impl ReadFaults {
+    pub(super) fn replace_header_version(&self, version: Option<u64>) -> TestResult {
+        *self
+            .header_version
+            .lock()
+            .map_err(|_| "header fault poisoned")? = HeaderVersion::Replace(version);
+        Ok(())
+    }
+
     pub(in super::super) fn new(store: Arc<RedbStore>) -> Self {
         Self {
             store,
@@ -644,7 +659,7 @@ impl WorkflowStore for ReadFaults {
     fn workflow_header(&self, id: &WorkflowId) -> Result<Option<WorkflowHeader>, PersistenceError> {
         let mut header = self.store.workflow_header(id)?;
         if let Some(header) = &mut header
-            && let Some(version) = *self
+            && let HeaderVersion::Replace(version) = *self
                 .header_version
                 .lock()
                 .map_err(|_| PersistenceError::Corruption("header fault poisoned".into()))?

@@ -47,7 +47,6 @@ mod rows;
 mod scheduling;
 mod settlements;
 mod wakes;
-pub(crate) use wakes::validate_count as validate_wake_count;
 mod workspace;
 pub(crate) use capacity::validate_output_usage;
 pub(crate) use capacity::{begin_artifact, commit_artifact, release_artifact};
@@ -64,6 +63,8 @@ struct Accounting {
     input_count: u64,
     #[serde(default, skip_serializing_if = "is_zero")]
     active_starts: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    peer_wakes: u64,
     // Missing only on pre-37 offline sources. Current stores must carry an
     // explicit balance, including when there are no active workflows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1012,6 +1013,12 @@ pub(crate) fn validate_accounting(
     }
     if physical >= 26 {
         inputs::validate_input_count(read, totals.input_count)?;
+    }
+    if physical < 43 && totals.peer_wakes != 0 {
+        return Err(error::corruption("unexpected historical peer wake count"));
+    }
+    if physical >= 35 {
+        wakes::validate_count(read, totals.peer_wakes)?;
     }
     if physical >= 39 {
         management::read(

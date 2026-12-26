@@ -6,6 +6,10 @@ independent invocations, managed resources and peer administration. They do not 
 validate a second copy of workflow semantics. [Control API](../../docs/reference/control-api.md)
 explains the exact routes and recovery behavior.
 
+A [peer reconciliation](../../docs/reference/control-api.md#peer-reconciliation)
+is a single change. `TaskReadDto::peer_recovery` reports the status,
+available action and whether terminal evidence lacks usable content.
+
 A [direction preview](../../docs/reference/control-api.md#manual-steering)
 is a read. Submit a single `TaskChangeDto::Guide` only after review.
 The workflow page returns current criteria and permissions. When adding

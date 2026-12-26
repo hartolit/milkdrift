@@ -36,6 +36,8 @@ pub enum AuthorityPreset {
     WorkflowOwner,
     /// Edit and steer future work without changing requirements or approving evidence.
     WorkflowSteward,
+    /// Read workflow facts and observe the original peer request without editing tasks.
+    WorkflowReconciler,
     /// Inspect work and amend protected requirements without editing tasks.
     CriteriaEditor,
     /// Inspect work and attest to evidence without changing requirements or tasks.
@@ -174,6 +176,10 @@ impl AuthorityPreset {
                 operations.insert(SteerWorkflow);
                 operations
             }
+            Self::WorkflowReconciler => reads
+                .into_iter()
+                .chain([AuthorityOperation::ReconcileWorkflowPeer])
+                .collect(),
             Self::CriteriaEditor => reads.into_iter().chain([AmendWorkflowCriteria]).collect(),
             Self::EvidenceApprover => reads.into_iter().chain([ApproveWorkflowEvidence]).collect(),
         }

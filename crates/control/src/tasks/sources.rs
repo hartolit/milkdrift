@@ -42,8 +42,8 @@ impl SourceSelection<'_> {
                 .cloned()
                 .collect(),
             published: task
-                .result
-                .iter()
+                .effective_result()
+                .into_iter()
                 .flat_map(|result| &result.outputs)
                 .filter(|(name, _)| wanted(name))
                 .map(|(name, value)| (name.clone(), value.clone()))

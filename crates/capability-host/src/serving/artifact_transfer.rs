@@ -14,6 +14,8 @@ use super::{PeerService, ServingError, map_execution_persistence};
 impl PeerService {
     /// Offers the exact artifact at one durable output observation to its authenticated owner.
     /// Metadata requires the same download authority as subsequent chunks.
+    /// Once the original deadline passes, a terminal execution can still supply its
+    /// retained output under a fresh, bounded download lease. This never renews entry.
     ///
     /// # Errors
     /// Rejects unavailable relationships, missing output observations, or insufficient inspection
@@ -35,27 +37,10 @@ impl PeerService {
             &snapshot,
             AuthorityOperation::InspectPeerExecution,
         )?;
-        let (reference, deadline) = match &snapshot {
-            PeerExecutionSnapshot::Hot(record) => (
-                self.executions
-                    .peer_observation_artifact(execution, sequence)
-                    .map_err(map_execution_persistence)?,
-                record.request.deadline_unix_ms,
-            ),
-            PeerExecutionSnapshot::Archived(record) => (
-                record
-                    .output_observations
-                    .iter()
-                    .find(|output| output.sequence == sequence)
-                    .and_then(|output| output.event.kind().output())
-                    .map(|(_, reference)| reference.clone()),
-                record
-                    .authorization
-                    .delegation()
-                    .map_or(0, |authorization| authorization.expires_at_unix_ms),
-            ),
-        };
-        let reference = reference
+        let reference = self
+            .executions
+            .peer_observation_artifact(execution, sequence)
+            .map_err(map_execution_persistence)?
             .ok_or_else(|| ServingError::NotFound("execution output unavailable".to_owned()))?;
         let metadata = self.artifacts.metadata(&reference)?;
         self.require_operation(
@@ -70,9 +55,11 @@ impl PeerService {
         self.check_rate(&relationship, "artifact_metadata")?;
         let identity = serde_json::to_vec(&(authenticated_peer, execution, sequence))
             .map_err(|error| ServingError::Protocol(error.to_string()))?;
+        let transfer = TransferId::new(format!("transfer:{}", blake3::hash(&identity)))
+            .map_err(|error| ServingError::Protocol(error.to_string()))?;
+        let expiry = self.download_expiry(authenticated_peer, &snapshot, &transfer)?;
         Ok(ArtifactMetadataOffer {
-            transfer: TransferId::new(format!("transfer:{}", blake3::hash(&identity)))
-                .map_err(|error| ServingError::Protocol(error.to_string()))?,
+            transfer,
             direction: ArtifactTransferDirection::Download,
             artifact: metadata.reference().clone(),
             sensitivity: metadata.sensitivity(),
@@ -82,8 +69,48 @@ impl PeerService {
             binding: milkdrift_peer_protocol::ArtifactTransferBinding::Execution {
                 execution: execution.clone(),
             },
-            expires_at_unix_ms: deadline.min(relationship.expires_at_unix_ms),
+            expires_at_unix_ms: expiry.min(relationship.expires_at_unix_ms),
         })
+    }
+
+    fn download_expiry(
+        &self,
+        peer: &PeerId,
+        snapshot: &PeerExecutionSnapshot,
+        transfer: &TransferId,
+    ) -> Result<u64, ServingError> {
+        let deadline = match snapshot {
+            PeerExecutionSnapshot::Hot(record) => record.request.deadline_unix_ms,
+            PeerExecutionSnapshot::Archived(record) => {
+                record
+                    .authorization
+                    .delegation()
+                    .ok_or(ServingError::Unauthenticated)?
+                    .expires_at_unix_ms
+            }
+        };
+        let now = self.now()?;
+        if now <= deadline {
+            return Ok(deadline);
+        }
+        if super::store::snapshot_status(snapshot)
+            != milkdrift_peer_protocol::RemoteExecutionStatus::Terminal
+        {
+            return Err(ServingError::Unauthorized(
+                "an expired operation has no terminal download evidence".to_owned(),
+            ));
+        }
+        // A retry must reuse an active offer exactly. Expired staging is reaped by
+        // negotiation, which also compares the full immutable artifact metadata.
+        match self.artifacts.transfer_facts(peer, transfer) {
+            Ok(facts) if facts.expires_at_unix_ms >= now => Ok(facts.expires_at_unix_ms),
+            Ok(_) | Err(PeerArtifactError::Conflict(_)) => now
+                .checked_add(self.config.lease.execution_lease_ms)
+                .ok_or_else(|| {
+                    ServingError::Unavailable("peer download lease overflow".to_owned())
+                }),
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// Negotiates a metadata-first authorized upload or download.
@@ -177,9 +204,13 @@ impl PeerService {
             AuthorityOperation::InspectPeerExecution,
         )?;
         if offer.direction == ArtifactTransferDirection::Download {
-            if offer.source_peer != self.config.local_peer {
+            if offer.source_peer != self.config.local_peer
+                || offer.expires_at_unix_ms > relationship.expires_at_unix_ms
+                || offer.expires_at_unix_ms
+                    > self.download_expiry(authenticated_peer, &snapshot, &offer.transfer)?
+            {
                 return Err(ServingError::Unauthorized(
-                    "download source is not the serving peer".to_owned(),
+                    "download source or expiry exceeds the serving peer's offer".to_owned(),
                 ));
             }
             let produced = match &snapshot {

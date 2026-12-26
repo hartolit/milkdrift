@@ -100,10 +100,20 @@ fn remaining(document: &Value, full: &Value) -> Result<u64, PersistenceError> {
                 .count();
         }
     }
+    // The original terminal can be uncertain and still name every output.
+    // Protect the independent resolution and the initial wake at binding,
+    // before staging. Existing entries have no such authority or debit.
+    let peer = if document.pointer("/frozen/peer").is_some() {
+        let wake = usize::from(document.get("state").and_then(Value::as_str) == Some("running"));
+        MAX_TASK_INPUTS.checked_add(wake).ok_or_else(invalid)?
+    } else {
+        0
+    };
     let slots = NAMED_OUTPUTS
         .checked_sub(published)
         .and_then(|n| n.checked_add(captured))
         .and_then(|n| n.checked_add(terminal))
+        .and_then(|n| n.checked_add(peer))
         .and_then(|n| n.checked_add(1))
         .ok_or_else(invalid)?;
     u64::try_from(slots)
@@ -128,6 +138,11 @@ fn task_counters(row: &Row) -> Result<u64, PersistenceError> {
         return Ok(0);
     }
     let mut room = digits(row.generation);
+    // Runtime pays for the growing request itself. The live work index
+    // also stores this task's retry time, including non-earliest retries.
+    if let Some(time) = super::peer::due(row) {
+        room = add(room, digits(time))?;
+    }
     if let Some(facts) = &row.facts {
         room = add(room, digits(facts.bytes))?;
     }
@@ -145,6 +160,13 @@ fn task_counters(row: &Row) -> Result<u64, PersistenceError> {
 pub(in crate::task) fn workflow_counters(
     snapshot: &WorkflowSnapshot,
 ) -> Result<u64, PersistenceError> {
+    // The same due time appears in the snapshot and the discovery header.
+    let peer = snapshot
+        .activity
+        .wakes
+        .and_then(|times| times.peer)
+        .map_or(0, |time| digits(time.get()));
+    let mut room = add(peer, peer)?;
     if snapshot
         .work_index
         .as_ref()
@@ -152,11 +174,10 @@ pub(in crate::task) fn workflow_counters(
         .and_then(Value::as_object)
         .is_none_or(serde_json::Map::is_empty)
     {
-        return Ok(0);
+        return Ok(room);
     }
     // Generation is present on the header, workflow, runtime document and
     // release index. The first three also record the last update time.
-    let mut room = 0;
     for value in [
         snapshot.generation,
         snapshot.generation,

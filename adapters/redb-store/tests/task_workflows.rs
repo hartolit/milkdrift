@@ -24,6 +24,8 @@ mod facts;
 mod lineages;
 #[path = "task_workflows/management.rs"]
 mod management;
+#[path = "task_workflows/peer.rs"]
+mod peer;
 #[path = "task_workflows/proofs.rs"]
 mod proofs;
 use proofs::{producer, settle};
@@ -446,7 +448,7 @@ fn old_schema_refusal_preserves_database_bytes_and_modification_time()
         Err(PersistenceError::UnsupportedVersion {
             document: "storage",
             found: 17,
-            supported: 42
+            supported: 43
         })
     ));
     assert_eq!(std::fs::read(&path)?, before);

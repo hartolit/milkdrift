@@ -120,6 +120,8 @@ pub enum AuthorityOperation {
     ManageWorkflowRetention,
     /// Set or change the direction of an existing task workflow.
     SteerWorkflow,
+    /// Ask for the existing peer operation's outcome without re-entering it.
+    ReconcileWorkflowPeer,
     /// Change a protected requirement on an existing task workflow.
     AmendWorkflowCriteria,
     /// Attest to the evidence for a protected requirement in a direct request.
@@ -131,7 +133,10 @@ impl AuthorityOperation {
     pub(crate) const fn requires_direct_workflow_command(self) -> bool {
         matches!(
             self,
-            Self::SteerWorkflow | Self::AmendWorkflowCriteria | Self::ApproveWorkflowEvidence
+            Self::SteerWorkflow
+                | Self::ReconcileWorkflowPeer
+                | Self::AmendWorkflowCriteria
+                | Self::ApproveWorkflowEvidence
         )
     }
 }

@@ -260,7 +260,11 @@ fn protected(task: &TaskRecord, snapshot: &super::WorkflowSnapshot) -> bool {
         return false;
     };
     let invocation = start.dispatch.request().invocation();
-    start.steps.is_some()
+    start
+        .peer
+        .as_ref()
+        .is_some_and(|peer| peer.resolution.is_some() || peer.dispute.is_some())
+        || start.steps.is_some()
         || start.is_managed()
         || !start.dispatch.native_path_claims().is_empty()
         || start.inputs.values().any(artifact)

@@ -45,7 +45,7 @@ pub(super) fn settle(change: &mut WorkflowCommit, name: &str) -> TestResult {
     Ok(())
 }
 
-fn refused(store: &RedbStore, mut change: WorkflowCommit, reason: &str) -> TestResult {
+pub(super) fn refused(store: &RedbStore, mut change: WorkflowCommit, reason: &str) -> TestResult {
     let before = store.workflow_storage_usage()?;
     let workflow = change.snapshot.workflow.clone();
     let snapshot = store.workflow(&workflow)?;

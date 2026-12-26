@@ -9,7 +9,7 @@ use std::{
 
 type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
 
-pub(crate) fn executable() -> TestResult<PathBuf> {
+fn executable() -> TestResult<PathBuf> {
     let current = std::env::current_exe()?;
     let profile = current
         .parent()
@@ -25,8 +25,24 @@ pub(crate) fn executable() -> TestResult<PathBuf> {
     Ok(path.canonicalize()?)
 }
 
-pub(crate) fn configured_process_profile(directory: &tempfile::TempDir) -> TestResult<PathBuf> {
+// A running Windows process locks its executable against a concurrent build.
+// The profile, grants and restart all refer to the same private copy.
+pub(crate) fn executable_for(directory: &tempfile::TempDir) -> TestResult<PathBuf> {
     let executable = executable()?;
+    if cfg!(windows) {
+        let bin = directory.path().join("bin");
+        fs::create_dir_all(&bin)?;
+        let copy = bin.join("fixture-process.exe");
+        if !copy.try_exists()? {
+            fs::copy(executable, &copy)?;
+        }
+        return Ok(copy.canonicalize()?);
+    }
+    Ok(executable)
+}
+
+pub(crate) fn configured_process_profile(directory: &tempfile::TempDir) -> TestResult<PathBuf> {
+    let executable = executable_for(directory)?;
     let bytes = fs::read(&executable)?;
     let mut profile: serde_json::Value = serde_json::from_slice(include_bytes!(
         "../../../../adapters/local-process/tests/fixtures/process-profile-v2.json"
@@ -46,7 +62,7 @@ pub(crate) fn configured_process_profile(directory: &tempfile::TempDir) -> TestR
         .pointer_mut("/profile/filesystem_roots")
         .ok_or("fixture field /profile/filesystem_roots absent")? = json!([
         {"path": executable.parent().ok_or("fixture executable parent absent")?, "access":"execute"},
-        {"path": std::env::temp_dir().canonicalize()?, "access":"read_write"}
+        {"path": directory.path().canonicalize()?, "access":"read_write"}
     ]);
     *profile
         .pointer_mut("/profile/platform")

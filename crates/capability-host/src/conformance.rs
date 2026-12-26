@@ -558,6 +558,10 @@ impl RecordingReporter {
 }
 
 impl AdapterReporter for RecordingReporter {
+    fn bind_peer(&self, _binding: milkdrift_runtime::PeerBinding) -> Result<(), AdapterError> {
+        Ok(())
+    }
+
     fn invocation(&self, event: InvocationEvent) -> Result<(), AdapterError> {
         let mut events = self
             .events
@@ -580,6 +584,12 @@ impl AdapterReporter for RecordingReporter {
 struct RejectingReporter;
 
 impl AdapterReporter for RejectingReporter {
+    fn bind_peer(&self, _binding: milkdrift_runtime::PeerBinding) -> Result<(), AdapterError> {
+        Err(AdapterError::external_failure(
+            "injected durable reporter rejection",
+        ))
+    }
+
     fn invocation(&self, _event: InvocationEvent) -> Result<(), AdapterError> {
         Err(AdapterError::external_failure(
             "injected durable reporter rejection",

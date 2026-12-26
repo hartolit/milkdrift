@@ -88,6 +88,15 @@ next to the question. A later pause has a different number. Supplying input leav
 force. A pending stop or policy hold can still prevent entry. After a lost reply look up the
 original command identity before sending a fresh request.
 
+## Check an existing peer execution
+
+Use `milkdrift workflow task WORKFLOW TASK` to see the peer request.
+With the [reconciliation grant](../../docs/operations/authority.md), run
+`milkdrift workflow reconcile WORKFLOW TASK` to ask the peer about that
+same operation. Read the task again after the receipt. An unreadable or
+unconfirmed outcome keeps its holds. Even a confirmed success can lack
+usable content.
+
 ## Review a change of direction
 
 Ordinary tasks and follow-ups need no enrollment. When a workflow needs a shared objective,

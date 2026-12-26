@@ -261,8 +261,17 @@ pub(crate) async fn execute(session: &CliSession, args: &WorkflowArgs) -> Result
         WorkflowCommand::Result { workflow, task } => {
             read_result(session, workflow, task.as_deref()).await
         }
+        WorkflowCommand::Reconcile { workflow, task } => {
+            submit_control(
+                session,
+                workflow,
+                "workflow.reconcile",
+                TaskChangeDto::Reconcile { task: task.clone() },
+            )
+            .await
+        }
         WorkflowCommand::Pause { workflow, question } => {
-            hold(
+            submit_control(
                 session,
                 workflow,
                 "workflow.pause",
@@ -276,7 +285,7 @@ pub(crate) async fn execute(session: &CliSession, args: &WorkflowArgs) -> Result
             workflow,
             pause_generation,
         } => {
-            hold(
+            submit_control(
                 session,
                 workflow,
                 "workflow.resume",
@@ -337,7 +346,7 @@ pub(crate) async fn execute(session: &CliSession, args: &WorkflowArgs) -> Result
     }
 }
 
-async fn hold(
+async fn submit_control(
     session: &CliSession,
     workflow: &str,
     kind: &str,

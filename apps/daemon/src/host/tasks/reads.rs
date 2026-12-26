@@ -468,8 +468,7 @@ impl Owner {
         task: &TaskRecord,
     ) -> Result<TaskReadDto, PublicFailure> {
         let result = task
-            .result
-            .as_ref()
+            .effective_result()
             .map(|result| {
                 let content = self.task_content(session, result)?;
                 let digest = format!("b3_{}", blake3::hash(&content.bytes));
@@ -548,6 +547,7 @@ impl Owner {
             Err(error) => return Err(error),
         };
         Ok(TaskReadDto {
+            peer_recovery: self.peer_recovery(session, workflow, task),
             inline_inputs: self.supplied_input_reads(
                 session,
                 task.definition
@@ -855,7 +855,7 @@ fn task_summary(workflow: &str, task: &TaskRecord) -> TaskSummaryDto {
         ended_at: task.ended_at.map(|t| t.get()),
         stop_requested: task.stop_requested,
         stop_request_id: format!("stop:{workflow}:{}", task.id),
-        has_result: task.result.is_some(),
+        has_result: task.effective_result().is_some(),
     }
 }
 fn workflow_summary(header: milkdrift_persistence::WorkflowHeader) -> WorkflowSummaryDto {

@@ -1,13 +1,23 @@
 //! Materialize only observed outputs through authorized, bounded core transfers.
 use std::collections::BTreeSet;
 
-use milkdrift_capability::InvocationEventKind;
-use milkdrift_capability_host::{AdapterError, AdapterReporter};
+use milkdrift_capability::{ArtifactReference, InvocationEventKind};
+use milkdrift_capability_host::{
+    AdapterError, AdapterReporter, PeerArtifactStore, PeerRelationship,
+};
 use milkdrift_peer_protocol::{
-    ArtifactTransferDecision, ArtifactTransferDirection, PeerExecutionId, PeerObservation,
+    ArtifactMetadataOffer, ArtifactTransferDecision, ArtifactTransferDirection, PeerExecutionId,
+    PeerObservation,
 };
 
 use super::{Lifecycle, Ordering, RemoteCapabilityAdapter};
+use crate::{PeerHttpClient, PeerHttpError, client::ObservationError};
+
+pub(super) struct OutputTransfer<'a> {
+    pub(super) client: &'a PeerHttpClient,
+    pub(super) relationship: &'a PeerRelationship,
+    pub(super) artifacts: &'a dyn PeerArtifactStore,
+}
 
 impl RemoteCapabilityAdapter {
     pub(super) fn import_output(
@@ -43,32 +53,81 @@ impl RemoteCapabilityAdapter {
             ));
         }
         reporter.heartbeat()?;
-        let download = self
-            .client
-            .output_artifact_offer(execution, observation.sequence)
-            .map_err(|error| AdapterError::external_failure(error.to_string()))?;
-        if download.artifact.artifact().as_str() != reference.identity()
-            || download.artifact.digest().to_hex() != reference.digest()
-            || download.artifact.size_bytes() != size
-            || Some(download.artifact.media_type().as_str()) != reference.media_type()
-            || !self
-                .relationship
-                .artifact_sensitivities
-                .contains(&download.sensitivity)
-            || download.expires_at_unix_ms > deadline
-        {
+        let transfer = OutputTransfer {
+            client: &self.client,
+            relationship: &self.relationship,
+            artifacts: self.artifacts.as_ref(),
+        };
+        let download = transfer
+            .offer(execution, observation.sequence, reference)
+            .map_err(|error| AdapterError::external_failure(error.transport().to_string()))?;
+        if download.expires_at_unix_ms > deadline {
             return Err(AdapterError::external_failure(
-                "peer output metadata contradicts the exact observation or transfer scope",
+                "peer transfer exceeds the attempt deadline",
             ));
         }
+        transfer.download(&download, || {
+            if self.lifecycle.load(Ordering::SeqCst) == Lifecycle::Stopped as u8 {
+                return Err(AdapterError::external_failure(
+                    "remote adapter shutdown interrupted output transfer",
+                ));
+            }
+            self.require_before_deadline(deadline)?;
+            reporter.heartbeat()
+        })?;
+        imported.insert(reference.identity().to_owned());
+        *total_bytes = next_total;
+        Ok(())
+    }
+}
+
+impl OutputTransfer<'_> {
+    pub(super) fn offer(
+        &self,
+        execution: &PeerExecutionId,
+        sequence: u64,
+        reference: &ArtifactReference,
+    ) -> Result<ArtifactMetadataOffer, ObservationError> {
+        let download = self
+            .client
+            .checked_output_artifact_offer(execution, sequence)?;
+        if download.artifact.artifact().as_str() != reference.identity()
+            || download.artifact.digest().to_hex() != reference.digest()
+            || Some(download.artifact.size_bytes()) != reference.size_bytes()
+            || Some(download.artifact.media_type().as_str()) != reference.media_type()
+        {
+            return Err(ObservationError::conflict(
+                &download,
+                "peer output metadata contradicts the exact observation",
+            ));
+        }
+        if !self
+            .relationship
+            .artifact_sensitivities
+            .contains(&download.sensitivity)
+            || download.artifact.size_bytes() > self.relationship.maximum_artifact_bytes
+        {
+            return Err(PeerHttpError::Unauthorized(
+                "peer output exceeds the current transfer scope".to_owned(),
+            )
+            .into());
+        }
+        Ok(download)
+    }
+
+    pub(super) fn download(
+        &self,
+        download: &ArtifactMetadataOffer,
+        renew: impl Fn() -> Result<(), AdapterError>,
+    ) -> Result<(), AdapterError> {
+        let size = download.artifact.size_bytes();
         let peer = self.client.remote_peer();
         let transfer = download.transfer.clone();
         let result = (|| {
-            self.require_before_deadline(deadline)?;
-            reporter.heartbeat()?;
+            renew()?;
             let remote_limit = match self
                 .client
-                .negotiate_artifact(&download)
+                .negotiate_artifact(download)
                 .map_err(|error| AdapterError::external_failure(error.to_string()))?
             {
                 ArtifactTransferDecision::Transfer {
@@ -83,6 +142,9 @@ impl RemoteCapabilityAdapter {
             };
             let mut upload = download.clone();
             upload.direction = ArtifactTransferDirection::Upload;
+            upload.expires_at_unix_ms = upload
+                .expires_at_unix_ms
+                .min(self.relationship.expires_at_unix_ms);
             let (mut offset, local_limit) = match self
                 .artifacts
                 .negotiate(peer, &upload, self.relationship.maximum_artifact_bytes)
@@ -92,7 +154,9 @@ impl RemoteCapabilityAdapter {
                 ArtifactTransferDecision::Transfer {
                     next_offset,
                     maximum_chunk_bytes,
-                } if maximum_chunk_bytes > 0 => (next_offset, maximum_chunk_bytes),
+                } if maximum_chunk_bytes > 0 && next_offset < size => {
+                    (next_offset, maximum_chunk_bytes)
+                }
                 _ => {
                     return Err(AdapterError::external_failure(
                         "core peer output publication was refused",
@@ -103,27 +167,13 @@ impl RemoteCapabilityAdapter {
                 .min(local_limit)
                 .min(milkdrift_peer_protocol::MAX_ARTIFACT_CHUNK_BYTES);
             while offset < size {
-                if self.lifecycle.load(Ordering::SeqCst) == Lifecycle::Stopped as u8 {
-                    return Err(AdapterError::external_failure(
-                        "remote adapter shutdown interrupted output transfer",
-                    ));
-                }
-                if self
-                    .clock
-                    .now_unix_ms()
-                    .map_err(|error| AdapterError::external_failure(error.to_string()))?
-                    > deadline
-                {
-                    return Err(AdapterError::external_failure(
-                        "peer output transfer deadline elapsed",
-                    ));
-                }
-                // Large outputs can span many bounded HTTP requests. Keep the runtime
-                // lease alive and stop transferring if its durable owner refuses renewal.
-                reporter.heartbeat()?;
+                renew()?;
+                // The serving grant checks the requested range before reading.
+                // A three-byte output must not require a full chunk of authority.
+                let maximum = chunk_limit.min(u32::try_from(size - offset).unwrap_or(u32::MAX));
                 let chunk = self
                     .client
-                    .read_artifact_chunk(&transfer, offset, chunk_limit)
+                    .read_artifact_chunk(&transfer, offset, maximum)
                     .map_err(|error| AdapterError::external_failure(error.to_string()))?;
                 if chunk.transfer != transfer || chunk.offset != offset || chunk.bytes.is_empty() {
                     return Err(AdapterError::external_failure(
@@ -159,21 +209,13 @@ impl RemoteCapabilityAdapter {
             }
             Ok(())
         })();
-        let renewal = if result.is_ok() {
-            reporter.heartbeat()
-        } else {
-            Ok(())
-        };
         // Attempt both cleanups even if one fails. A completed durable artifact survives
         // abort, while failed staging cleanup remains owned for retry or expiry.
         finish_transfer(
-            result.and(renewal),
+            result.and_then(|()| renew()),
             self.client.abort_artifact(&transfer),
             self.artifacts.abort(peer, &transfer),
-        )?;
-        imported.insert(reference.identity().to_owned());
-        *total_bytes = next_total;
-        Ok(())
+        )
     }
 }
 

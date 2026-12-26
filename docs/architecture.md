@@ -243,6 +243,16 @@ evidence becomes uncertain. After entry, release of native or managed resource h
 the owning terminal or physical stop proof. A timeout or cancellation acknowledgement cannot
 establish settlement.
 
+The peer adapter must receive a durable acknowledgement for the exact
+outbound request before staging inputs. Runtime binds the caller, peer,
+capability revision, catalog generation, invocation, key and digest including
+the original deadline. A separate due time selects uncertain operations.
+The daemon runs one peer lookup at a time outside its control queue and
+rechecks the relationship when the response arrives. Authenticated terminal
+proof can append a resolution and close that clock. Earlier uncertainty and
+the original reports remain available. Direct invocation recovery and
+physical release stay with their existing owners.
+
 The worker checks its frozen start and workflow metadata at one generation before
 preparing local resources and when it returns. A failed worker uses the same read
 to determine whether its original attempt can release a claim. A terminal state

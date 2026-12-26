@@ -376,7 +376,16 @@ fn check_accounts(
     for row in workflows.iter().map_err(error::redb)? {
         let (key, value) = row.map_err(error::redb)?;
         let saved: WorkflowSnapshot = json::decode(value.value(), "task workflow")?;
-        conversion::require_manual(&saved.document)?;
+        if source.is_some_and(|format| format < ConversionSource::WithSteering) {
+            conversion::require_manual(&saved.document)?;
+        }
+        if saved
+            .activity
+            .wakes
+            .is_some_and(|times| times.peer.is_some())
+        {
+            return Err(error::corruption("unexpected historical peer wake"));
+        }
         headers::check(&header, key.value(), Some(&saved))?;
         if retention {
             history = add(history, super::retention::check(read, &saved)?)?;
@@ -467,7 +476,8 @@ fn check_accounts(
             history = add(history, bytes.value().len() as u64)?;
         }
     }
-    if totals.active != active
+    if totals.peer_wakes != 0
+        || totals.active != active
         || totals.active_starts != active_starts
         || totals.input_count != input_count
         || totals.history_bytes != history

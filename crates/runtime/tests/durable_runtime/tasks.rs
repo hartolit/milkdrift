@@ -1,6 +1,8 @@
 //! Ordinary-task admission and entry use the production redb owner and executor boundary.
 #[path = "direction_entry.rs"]
 mod direction_entry;
+#[path = "peer_proof.rs"]
+mod peer_proof;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{
     Arc,

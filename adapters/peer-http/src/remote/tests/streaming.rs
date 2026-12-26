@@ -3,6 +3,7 @@ use super::*;
 use milkdrift_peer_protocol::{InvocationLookup, ObservationHistory, ObservationPage};
 
 struct LeaseReporter {
+    binding: Arc<Mutex<Option<milkdrift_runtime::PeerBinding>>>,
     clock: Arc<ControlledClock>,
     expires: Arc<AtomicU64>,
     seen: AtomicU64,
@@ -10,6 +11,19 @@ struct LeaseReporter {
 }
 
 impl AdapterReporter for LeaseReporter {
+    fn bind_peer(&self, binding: milkdrift_runtime::PeerBinding) -> Result<(), AdapterError> {
+        let mut saved = self
+            .binding
+            .lock()
+            .map_err(|_| AdapterError::external_failure("binding unavailable"))?;
+        if saved.replace(binding).is_some() {
+            return Err(AdapterError::external_failure(
+                "attempt rebound a peer request",
+            ));
+        }
+        Ok(())
+    }
+
     fn invocation(&self, event: InvocationEvent) -> Result<(), AdapterError> {
         if self.clock.now.load(Ordering::SeqCst) >= self.expires.load(Ordering::SeqCst) {
             return Err(AdapterError::external_failure("origin lease expired"));
@@ -61,9 +75,13 @@ fn streaming_case(
     let clock = Arc::new(ControlledClock::new(100));
     adapter.clock = clock.clone();
     let remote = adapter.client.remote_peer().clone();
+    let origin = adapter.client.local_peer().clone();
+    let revision = fixture.descriptor.descriptor_revision();
+    let binding = Arc::new(Mutex::new(None));
     // Input cleanup may have consumed most of the current lease before submission starts.
     let expires = Arc::new(AtomicU64::new(if delayed_submission { 110 } else { 200 }));
     let reporter = LeaseReporter {
+        binding: binding.clone(),
         clock: clock.clone(),
         expires: expires.clone(),
         seen: AtomicU64::new(0),
@@ -90,6 +108,17 @@ fn streaming_case(
         };
         let mut stream = accept()?;
         read_request_body(&mut stream)?;
+        let saved = binding
+            .lock()
+            .map_err(|_| "binding unavailable")?
+            .clone()
+            .ok_or("adapter contacted the peer before binding the request")?;
+        if saved.peer != remote.as_str()
+            || saved.caller != origin.as_str()
+            || saved.registration_generation != revision
+        {
+            return Err("binding names another peer, caller or generation".to_owned());
+        }
         write_response(
             &mut stream,
             HandshakeResponse {
@@ -116,6 +145,14 @@ fn streaming_case(
         let envelope: ProtocolEnvelope<ServingInvocationRequest> =
             decode_envelope(&bytes, DecodeLimits::default()).map_err(|e| e.to_string())?;
         let request = envelope.message;
+        if saved.request != request.request_id.as_str()
+            || saved.request_digest != request.request_digest
+            || saved.invocation != request.request.invocation().as_str()
+            || saved.deadline_unix_ms != request.deadline_unix_ms
+            || saved.catalog_generation != request.catalog_generation
+        {
+            return Err("binding differs from the submitted request".to_owned());
+        }
         if lost_submission_replies {
             for attempt in 0..3 {
                 let now = clock.now.fetch_add(90, Ordering::SeqCst) + 90;

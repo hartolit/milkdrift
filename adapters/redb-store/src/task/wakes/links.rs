@@ -8,7 +8,7 @@ use milkdrift_persistence::PersistenceError;
 use redb::ReadableTable;
 use std::ops::Bound::{Excluded, Included, Unbounded};
 
-// All six reason prefixes sort before the reverse lookup rows.
+// All reason prefixes sort before the reverse lookup rows.
 const END: &str = "w";
 pub(super) const BYTES: usize = 32;
 

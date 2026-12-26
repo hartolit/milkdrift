@@ -1149,7 +1149,9 @@ it('keeps the workflow inspector and pause question open when a pending addition
   await fireEvent.click(await screen.findByRole('button', { name: '+ Add task' }));
   await fireEvent.input(screen.getByLabelText('What should this task do?'), { target: { value: 'Compare the reports' } });
   await submitCanvas();
-  await screen.findByRole('button', { name: 'Find submission receipt' });
+  await screen.findByText('Waiting for the daemon’s reply…');
+  expect(screen.queryByRole('button', { name: 'Find submission receipt' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Replay exact submission' })).toBeNull();
   const open = screen.getByRole('button', { name: 'Workflow' });
   open.focus();
   await fireEvent.click(open);

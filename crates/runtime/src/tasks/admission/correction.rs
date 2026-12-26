@@ -20,8 +20,7 @@ pub(in crate::tasks) fn correction_result<'a>(
         ));
     }
     let result = replacement
-        .result
-        .as_ref()
+        .effective_result()
         .ok_or_else(|| invalid("successful correction lacks immutable result"))?;
     if let Some(reason) =
         crate::tasks::output_contract_failure(&original.definition, &result.outputs)
@@ -61,8 +60,7 @@ pub(super) fn adopt_correction(
         .clone();
     let original_declarations = original.definition.outputs.clone();
     let original_outputs = original
-        .result
-        .as_ref()
+        .effective_result()
         .map(|result| result.outputs.clone())
         .unwrap_or_default();
     let mut changed = BTreeSet::new();

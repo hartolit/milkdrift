@@ -138,6 +138,7 @@ async fn scoped_session(
         preset,
         AuthorityPresetConfig::WorkflowOwner
             | AuthorityPresetConfig::WorkflowSteward
+            | AuthorityPresetConfig::WorkflowReconciler
             | AuthorityPresetConfig::CriteriaEditor
             | AuthorityPresetConfig::EvidenceApprover
     ) {
@@ -155,6 +156,11 @@ async fn configured_workflow_decisions_are_separate_from_daemon_administration()
     for (preset, name, operation) in [
         (WorkflowOwner, "workflow_owner", "approve_workflow_evidence"),
         (WorkflowSteward, "workflow_steward", "steer_workflow"),
+        (
+            AuthorityPresetConfig::WorkflowReconciler,
+            "workflow_reconciler",
+            "reconcile_workflow_peer",
+        ),
         (CriteriaEditor, "criteria_editor", "amend_workflow_criteria"),
         (
             EvidenceApprover,

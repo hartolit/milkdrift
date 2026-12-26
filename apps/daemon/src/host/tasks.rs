@@ -5,6 +5,7 @@ mod commands;
 mod direction;
 mod grants;
 mod mapping;
+mod peer;
 mod reads;
 
 use super::{Owner, PublicFailure};
@@ -122,6 +123,26 @@ impl super::DaemonHost {
                 "daemon is draining",
                 true,
             ));
+        }
+        if let TaskRequest::Change {
+            workflow,
+            request,
+            canonical_request,
+        } = &request
+            && let [milkdrift_control_protocol::tasks::TaskChangeDto::Reconcile { task }] =
+                request.changes.as_slice()
+        {
+            return self
+                .reconcile(peer::ObservationRequest {
+                    host: expected_host,
+                    session,
+                    workflow: WorkflowId::new(workflow).map_err(failure)?,
+                    generation: request.expected_generation,
+                    task: milkdrift_blueprint::TaskId::new(task).map_err(failure)?,
+                    key: request.request_id.clone(),
+                    bytes: canonical_request.clone(),
+                })
+                .await;
         }
         self.dispatch(false, move |owner| {
             owner.check_daemon_identity(expected_host.as_deref())?;

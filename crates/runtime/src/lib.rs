@@ -29,9 +29,10 @@ pub use executor::{
     ResolvedCapability, TaskExecutor,
 };
 pub use tasks::{
-    CheckApproval, DirectionImpact, DirectionPreview, FrozenTaskStart, ModelAdmission,
-    ModelAdmissionStatus, ModelResponseSource, ReviewedChange, Steering, StepAccount, StepEntry,
-    StepKind, StepRequest, TaskExecutionDuration, TaskRecord, TaskResult, TaskRows, TaskRuntime,
-    TaskSelection, TaskState, TaskWindow, WorkflowCapacity, WorkflowPause, WorkflowRecord,
-    WorkflowState, WorkflowTasks,
+    CheckApproval, DirectionImpact, DirectionPreview, FrozenTaskStart, MAX_PEER_PROOF_BYTES,
+    MAX_PEER_PROOF_EVENTS, ModelAdmission, ModelAdmissionStatus, ModelResponseSource, PeerBinding,
+    PeerLookup, PeerObservationProof, PeerRecovery, PeerResolution, ReviewedChange, Steering,
+    StepAccount, StepEntry, StepKind, StepRequest, TaskExecutionDuration, TaskRecord, TaskResult,
+    TaskRows, TaskRuntime, TaskSelection, TaskState, TaskWindow, WorkflowCapacity, WorkflowPause,
+    WorkflowRecord, WorkflowState, WorkflowTasks,
 };

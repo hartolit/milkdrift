@@ -142,6 +142,7 @@ pub(crate) mod domain;
 pub(crate) mod owner;
 mod path;
 mod publication;
+pub(crate) use publication::metadata_in_transaction;
 
 pub(crate) use accounting::validate_artifact_state;
 pub(crate) use path::verify_blob;

@@ -81,6 +81,11 @@ by configured priority, capability identity, then revision. Missing, unavailable
 prevents new selection. The daemon periodically refreshes current generations using its boundary
 clock; adapters must return that supplied timestamp.
 
+A workflow peer adapter must first call `AdapterReporter::bind_peer`.
+A refusal prevents staging and submission. Subsequent
+[observation](../../docs/operations/peers.md#check-an-interrupted-workflow-task)
+does not need a new execution permit.
+
 ## Implement an adapter
 
 `ModelToolLoopAdapter` composes the configured provider adapter with the task's explicit `tools`

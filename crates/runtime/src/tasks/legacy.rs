@@ -76,9 +76,10 @@ impl WorkflowRecord {
         mut snapshot: WorkflowSnapshot,
         physical: u32,
     ) -> Result<WorkflowIndexUpgrade, RuntimeError> {
-        if !matches!(physical, 19 | 20 | 25..=41)
-            || snapshot.document.get("steering").is_some()
-            || snapshot.document.get("recent_acceptances").is_some()
+        if !matches!(physical, 19 | 20 | 25..=42)
+            || physical < 42
+                && (snapshot.document.get("steering").is_some()
+                    || snapshot.document.get("recent_acceptances").is_some())
             || snapshot.load.is_some() != (physical >= 37)
             || physical >= 28 && snapshot.work_index.is_none()
         {
@@ -91,6 +92,15 @@ impl WorkflowRecord {
         } else {
             Self::projection_record(store, &mut snapshot)?
         };
+        if record
+            .tasks
+            .values()
+            .any(|t| t.frozen.as_ref().is_some_and(|s| s.peer.is_some()))
+        {
+            return Err(RuntimeError::InvalidHistory(
+                "legacy task contains peer binding evidence".into(),
+            ));
+        }
         let reservations = if physical >= 36 {
             (
                 index::remaining_for_check(&record, &snapshot, physical >= 38)?,

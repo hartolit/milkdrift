@@ -105,7 +105,9 @@ impl LegacyCopy {
     /// 40 already records compact settlements. Keep their evidence intact
     /// and queue only the remaining settled detail for review. Keep expiry
     /// disabled through physical 40 pending an authorized review. Physical
-    /// 41 keeps its original queue, period and approvals. All sources must
+    /// 41 keeps its original queue, period and approvals. Physical 42
+    /// also keeps steering decisions and recent acceptances. No source
+    /// can supply a peer binding for an earlier start. All sources must
     /// fit the queue and the reserve for the next storage increase.
     /// An index returned by either earlier projection must also match the rows.
     /// Once the copy reopens, `verify_workflow` must check each snapshot against
@@ -233,7 +235,8 @@ fn project_tasks(
         | ConversionSource::WithClosedLineages
         | ConversionSource::WithStorageApprovals
         | ConversionSource::WithRetention
-        | ConversionSource::WithExpiryQueue => addressed::with_facts(source, format),
+        | ConversionSource::WithExpiryQueue
+        | ConversionSource::WithSteering => addressed::with_facts(source, format),
     }
 }
 

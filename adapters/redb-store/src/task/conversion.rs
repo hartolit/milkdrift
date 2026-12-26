@@ -36,8 +36,8 @@ use std::collections::BTreeSet;
 
 const ACCOUNT_DOCUMENT: u64 = 7;
 
-// Historical receipts prove edits. None of those formats recorded steering
-// or maintained a list of recent direct acceptances.
+// Through physical 41 receipts prove edits but the workflow didn't record
+// steering or maintain a list of recent direct acceptances.
 pub(super) fn require_manual(document: &Value) -> Result<(), PersistenceError> {
     if document.get("steering").is_some() || document.get("recent_acceptances").is_some() {
         return Err(error::corruption(
@@ -83,7 +83,10 @@ pub(super) fn adopt_account(document: &mut Value, version: u64) -> Result<(), Pe
 // a renewal. The decision chain binds it to the original approved changes.
 pub(super) fn check_account(document: &Value) -> Result<(), PersistenceError> {
     let invalid = || error::corruption("missing or invalid accepted workflow account");
-    if document.get("schema_version").and_then(Value::as_u64) != Some(ACCOUNT_DOCUMENT) {
+    if !matches!(
+        document.get("schema_version").and_then(Value::as_u64),
+        Some(ACCOUNT_DOCUMENT | 8)
+    ) {
         return Err(invalid());
     }
     let limits = WorkflowLimits::deserialize(document.get("limits").ok_or_else(invalid)?)

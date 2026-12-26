@@ -79,6 +79,12 @@ impl PeerService {
         )
     }
 
+    /// Recheck the configured relationship before admitting a delayed peer observation.
+    #[must_use]
+    pub fn observation_permitted(&self, peer: &PeerId) -> bool {
+        self.relationship(peer).is_ok()
+    }
+
     pub(super) fn relationship(&self, peer: &PeerId) -> Result<PeerRelationship, ServingError> {
         let relationship = self
             .relationships

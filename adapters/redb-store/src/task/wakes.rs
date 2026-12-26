@@ -21,15 +21,19 @@ use std::ops::Bound::{Excluded, Included};
 
 type Table<'a> = redb::Table<'a, &'static str, &'static [u8]>;
 
-const REASONS: [Reason; 6] = [
+const REASONS: [Reason; 7] = [
     Reason::Schedule,
     Reason::Deadline,
     Reason::Cancel,
     Reason::Assess,
     Reason::Release,
     Reason::Recovery,
+    // The last time is present only while a lookup is due. Earlier
+    // workflows keep their exact reverse row and six ordered keys.
+    Reason::Peer,
 ];
-const ROWS: u64 = 1 + REASONS.len() as u64;
+// One reverse lookup and all reasons except the sparse peer key.
+const FIXED_ROWS: u64 = REASONS.len() as u64;
 // Match the ordinary receipt inventory even on stores with enlarged
 // byte budgets. An already larger offline source keeps every obligation.
 const MAX_WORKFLOWS: u64 = 100_000;
@@ -59,6 +63,7 @@ impl Index {
         let times = activity.wakes.unwrap_or(WorkflowWakeTimes {
             schedule: activity.schedule.then_some(updated_at),
             deadline: (active > 0).then_some(updated_at),
+            peer: None,
         });
         Self {
             generation,
@@ -73,6 +78,7 @@ impl Index {
                 // Recovery advances by identity while recovering a workflow
                 // can itself change the workflow's last update time.
                 Reason::Recovery => (pending > 0 || active > 0).then_some(TimestampMillis::new(0)),
+                Reason::Peer => times.peer,
             }),
         }
     }
@@ -130,7 +136,7 @@ fn may_delay(
     proposed: Option<TimestampMillis>,
     activity: &WorkflowActivity,
 ) -> bool {
-    if matches!(reason, Reason::Deadline | Reason::Recovery) {
+    if matches!(reason, Reason::Deadline | Reason::Recovery | Reason::Peer) {
         return false;
     }
     match (initial, proposed) {
@@ -153,7 +159,7 @@ pub(super) fn pending(
     u32::try_from(releases.len()).map_err(|_| invalid())
 }
 
-pub(crate) fn validate_count(read: &ReadTransaction) -> Result<(), PersistenceError> {
+pub(super) fn validate_count(read: &ReadTransaction, peers: u64) -> Result<(), PersistenceError> {
     let workflows = read
         .open_table(TASK_WORKFLOWS)
         .map_err(error::redb)?
@@ -161,7 +167,12 @@ pub(crate) fn validate_count(read: &ReadTransaction) -> Result<(), PersistenceEr
         .map_err(error::redb)?;
     let table = read.open_table(TASK_WAKES).map_err(error::redb)?;
     let keys = table.len().map_err(error::redb)?;
-    if workflows.checked_mul(ROWS) != Some(keys) {
+    if peers > workflows
+        || workflows
+            .checked_mul(FIXED_ROWS)
+            .and_then(|n| n.checked_add(peers))
+            != Some(keys)
+    {
         return Err(invalid());
     }
     if workflows > 0 {
@@ -189,7 +200,12 @@ pub(super) fn apply(
         }
         Some(saved)
     } else {
-        if table.len().map_err(error::redb)? >= MAX_WORKFLOWS * ROWS {
+        let fixed = table
+            .len()
+            .map_err(error::redb)?
+            .checked_sub(totals.peer_wakes)
+            .ok_or_else(invalid)?;
+        if fixed >= MAX_WORKFLOWS * FIXED_ROWS {
             return Err(bounds(&format!(
                 "The store has reached its limit of {MAX_WORKFLOWS} workflows. Existing workflows can still advance"
             )));
@@ -237,10 +253,13 @@ fn publish(
     totals: &mut Accounting,
 ) -> Result<(), PersistenceError> {
     let next = Index::from_snapshot(snapshot, pending);
-    let bytes = next.save(table, &snapshot.workflow, prior.as_ref())?;
-    if prior.is_none() {
-        totals.history_bytes = add(totals.history_bytes, bytes)?;
-    }
+    let (before, after) = next.save(table, &snapshot.workflow, prior.as_ref())?;
+    totals.history_bytes = replace(totals.history_bytes, before, after)?;
+    totals.peer_wakes = replace(
+        totals.peer_wakes,
+        u64::from(prior.and_then(|row| row.due(Reason::Peer)).is_some()),
+        u64::from(next.due(Reason::Peer).is_some()),
+    )?;
     totals.active_starts = replace(
         totals.active_starts,
         prior.map_or(0, |row| u64::from(row.active)),

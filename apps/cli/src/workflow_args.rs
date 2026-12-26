@@ -188,6 +188,8 @@ pub(crate) enum WorkflowCommand {
     },
     /// Request cancellation; a request alone does not prove stopped.
     Stop { workflow: String, task: String },
+    /// Ask the original peer about an uncertain task without submitting it again.
+    Reconcile { workflow: String, task: String },
     /// Prevent new entry. An already entered operation can still finish.
     Pause { workflow: String, question: String },
     /// Answer the specific pause shown by workflow show. Other holds remain in force.

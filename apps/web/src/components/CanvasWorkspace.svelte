@@ -9,6 +9,8 @@
   import { contextSource, executionLanes, readableReason, resultPreview, saveBlob, stateLabel, taskCountLabel, timeLabel } from '../lib/presentation';
   import WorkflowCanvas from './WorkflowCanvas.svelte';
   import WorkflowReview from './WorkflowReview.svelte';
+  import OutputDownloads from './OutputDownloads.svelte';
+  import PeerRecovery from './PeerRecovery.svelte';
   import { canGuide, decisionLabels } from '../lib/review';
   import WorkflowSpending, { confirmsRenewal } from './WorkflowSpending.svelte';
   import TaskPermissions from './TaskPermissions.svelte';
@@ -46,7 +48,7 @@
   let resultOpen = $state(false);
   const onlyTask = $derived(workflow?.task_count === 1 && workflow.tasks.length === 1 && !workflow.next_task_cursor ? workflow.tasks[0] : undefined);
   const canReadOnlyResult = $derived(!!onlyTask?.has_result && !canvas.details.find((task) => task.id === onlyTask?.id)?.result_restricted);
-  const result = $derived(selectedTask?.result ? resultPreview(selectedTask.result) : null);
+  const result = $derived(selectedTask?.result && !selectedTask.result_restricted ? resultPreview(selectedTask.result) : null);
   const reading = $derived(resultOpen && !!result && !draftTask && !connection && !edge);
   const composing = $derived(canvas.target.kind === 'new' && canvas.tasks.length === 1 && !!draftTask && !connection && !edge);
   const followUpOutput = $derived(selectedTask?.result?.follow_up_output);
@@ -70,9 +72,12 @@
   let mounted = true;
   let detailReads = new AbortController();
   let pendingPage = false;
+  let peerGeneration: number | undefined;
+  let downloading = $state(false);
   const pendingControl = $derived(canvas.pending?.control && 'changes' in canvas.pending.request ? canvas.pending.request.changes[0] : null);
   function canSend(change: TaskChangeDto | null) {
     if (change?.kind === 'guide') return canGuide(workflow, change.decision);
+    if (change?.kind === 'reconcile') return canvas.details.find(task => task.id === change.task)?.peer_recovery?.can_reconcile;
     if (change?.kind === 'renew') return workflow?.can_renew;
     if (change?.kind === 'stop') return workflow?.can_stop;
     return canAuthor;
@@ -94,6 +99,7 @@
   function cancelDetails() {
     detailReads.abort();
     detailReads = new AbortController();
+    downloading = false;
     pendingPage = false;
     loading = false;
   }
@@ -118,7 +124,11 @@
     // A changed total cannot identify which off-page results are still retained.
     const expired = canvas.observedExpiryCount !== snapshot.expired_tasks;
     canvas.observedExpiryCount = snapshot.expired_tasks;
+    // Checks can stop or find a dispute without changing the task summary.
+    const peerChanged = peerGeneration !== snapshot.generation;
+    peerGeneration = snapshot.generation;
     const valid = canvas.details.filter(detail => {
+      if (peerChanged && detail.peer_recovery) return false;
       const current = snapshot.tasks.find(task => task.id === detail.id);
       return current ? matchesSummary(detail, current) : !expired;
     });
@@ -137,7 +147,9 @@
           const detail = await client.request<TaskReadDto>(`/v1/workflows/${encodeURIComponent(snapshot.id)}/tasks/${encodeURIComponent(task.id)}`, undefined, signal);
           if (signal.aborted || canvas.disposed) return;
           const current = workflow?.tasks.find(item => item.id === task.id);
-          if (current && matchesSummary(detail, current)) cacheTask(canvas, detail);
+          if (!current || !matchesSummary(detail, current)) continue;
+          if (detail.peer_recovery && workflow?.generation !== snapshot.generation) pendingPage = true;
+          else cacheTask(canvas, detail);
         }
       }));
     } catch (failure) {
@@ -386,13 +398,13 @@
       }
       const receipt = await connectionClient.request<WorkflowReceipt>(path, pending.request);
       if (current.disposed) return;
-      if (control?.kind === 'guide') {
+      if (control?.kind === 'guide' || control?.kind === 'reconcile') {
         if (receipt.request_id !== pending.request.request_id || current.target.kind !== 'existing'
           || receipt.workflow_id !== current.target.workflowId || !('changes' in pending.request)
           || receipt.generation !== pending.request.expected_generation + 1) {
           throw new Error('The reply did not confirm this decision. Find its receipt before making another decision.');
         }
-        current.guide = undefined;
+        if (control.kind === 'guide') current.guide = undefined;
       }
       if (control?.kind === 'renew') {
         if (!receipt.renewal || !confirmsRenewal(receipt.renewal, control.renewal)
@@ -410,6 +422,7 @@
         if (current.target.kind === 'existing' && current.target.generation === pending.request.expected_generation
           && (control.kind !== 'renew' && control.kind !== 'guide' || !hasChanges(current))) current.target.generation = receipt.generation;
         current.notice = control.kind === 'guide' ? `${decisionLabels[control.decision.kind]} accepted at generation ${receipt.generation}. ${control.decision.kind === 'stop' ? 'Entered work may still settle and incur charges.' : ''}`
+          : control.kind === 'reconcile' ? 'Observation recorded. Check the task for the confirmed outcome or any remaining hold.'
           : control.kind === 'renew' ? 'Renewal accepted. Pauses and holds remain in place.'
           : control.kind === 'wait' ? 'Pause accepted. Work that has already entered may continue.'
           : control.kind === 'resume' || control.kind === 'continue' ? 'Resume accepted. Eligible work can continue.'
@@ -420,7 +433,7 @@
       if (current.disposed) return;
       current.error = failure instanceof Error ? failure.message : 'The daemon reply could not be confirmed.';
       // Scope and queue checks can refuse a replay before receipt lookup.
-      if (control?.kind === 'guide' && failure instanceof DaemonError && failure.status === 403) {
+      if ((control?.kind === 'guide' || control?.kind === 'reconcile') && failure instanceof DaemonError && failure.status === 403) {
         if (mode === 'send' && failure.code !== 'uncertain') current.pending = null;
         if (mounted) await refreshReview(true);
         else current.details = [];
@@ -440,7 +453,7 @@
     } finally { if (!current.disposed) current.busy = false; }
   }
 
-  async function control(change: Extract<TaskChangeDto, { kind: 'wait' | 'resume' | 'continue' | 'stop' | 'renew' | 'guide' }>, generation = workflow?.generation) {
+  async function control(change: Extract<TaskChangeDto, { kind: 'wait' | 'resume' | 'continue' | 'stop' | 'renew' | 'guide' | 'reconcile' }>, generation = workflow?.generation) {
     if (!workflow || generation === undefined || canvas.target.kind !== 'existing' || canvas.target.workflowId !== workflow.id
       || canvas.disposed || canvas.busy || canvas.pending || canvas.pendingUpload) return;
     if (!canSend(change) || generation !== workflow.generation) return;
@@ -545,14 +558,31 @@
     canvas.notice = 'Cached details and their layout cleared. Select a task to reload it. Drafts and accepted connections are unchanged.';
   }
 
-  async function downloadResult(task: TaskReadDto) {
+  async function downloadResult(publication?: { id: string; bytes: number; name: string }) {
+    const task = selectedTask;
+    if (downloading || !reading || !task || !workflow) return;
     const { signal } = detailReads;
+    downloading = true;
+    canvas.error = '';
     try {
-      const data = await client.download(`/v1/workflows/${encodeURIComponent(workflow!.id)}/tasks/${encodeURIComponent(task.id)}/result/content`);
-      if (!signal.aborted && !canvas.disposed && canvas.details.includes(task)) saveBlob(`${task.definition.title}-result.txt`, data);
+      const data = publication
+        ? await client.downloadPublication(publication.id, publication.bytes, session.task_output_limit_bytes, signal)
+        : await client.download(`/v1/workflows/${encodeURIComponent(workflow.id)}/tasks/${encodeURIComponent(task.id)}/result/content`, signal);
+      if (signal.aborted || canvas.disposed || !reading || task !== selectedTask) return;
+      const filename = publication
+        ? `output-${publication.name.replace(/[^a-zA-Z0-9_-]/g, '_')}.bin`
+        : `${task.definition.title}-result.txt`;
+      saveBlob(filename, data);
     } catch (failure) {
-      if (!signal.aborted && !canvas.disposed) report(failure);
-    }
+      if (signal.aborted || canvas.disposed) return;
+      if (failure instanceof DaemonError && (failure.status === 403 || failure.status === 404)) {
+        canvas.error = failure.message;
+        await refreshReview(true);
+      } else report(failure);
+    } finally { if (!signal.aborted) downloading = false; }
+  }
+  function downloadOutput(id: string, bytes: number, name: string) {
+    void downloadResult({ id, bytes, name });
   }
   const submitLabel = $derived(canvas.target.kind === 'new' ? 'Start workflow' : canvas.tasks.length === 1 && canvas.tasks[0].version === null && !canvas.changes.length ? 'Add task' : 'Apply changes');
   const lanes = $derived(executionLanes(workflow?.tasks ?? [], workflow?.updated_at ?? Date.now()));
@@ -692,21 +722,26 @@
             <p class="notice warning">This model cannot propose tasks. Choose Create correction, then turn off proposals in Tools & autonomy or choose another model. The failed task stays in the history.</p>
           {/if}
           {#if selectedTask.reason}<p class="notice {selectedTask.state === 'failed' ? 'error' : 'warning'}">{readableReason(selectedTask.reason)}</p>{/if}
+          {#if selectedTask.peer_recovery}
+            <PeerRecovery evidence={selectedTask.peer_recovery} busy={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} onobserve={() => control({ kind: 'reconcile', task: selectedTask!.id })} />
+          {/if}
           {#if selectedTask.stop_requested && selectedTask.state !== 'stopped'}<p class="field-hint">Stop requested. The daemon has not reported that this task stopped.</p>{/if}
           {#if !reading}
             <p class="task-instructions">{selectedTask.definition.instructions.slice(0, 700)}</p>
             {#if selectedTask.definition.instructions.length > 700}<details><summary>All instructions</summary><pre>{selectedTask.definition.instructions}</pre></details>{/if}
           {/if}
           {#if selectedTask.result && result}
+            {@const hasText = !selectedTask.result.text_unavailable && !!result.text}
+            {@const outputs = selectedTask.result.outputs}
             <div class="input-actions">
               <button onclick={() => { resultOpen = !resultOpen; if (inspector) inspector.scrollTop = 0; }}>{resultOpen ? 'Hide result' : 'Read result'}</button>
-              {#if reading && !selectedTask.result.text_unavailable}<button onclick={() => downloadResult(selectedTask!)}>Download result</button>{/if}
+              {#if reading && hasText}<button disabled={downloading} onclick={() => downloadResult()}>Download result</button>{/if}
               {#if canAuthor && hasDestination}<button onclick={() => beginConnection(selectedTask!.id)}>Use result</button>{/if}
             </div>
             {#if selectedTask.result.text_unavailable}
               <p class="notice warning">This result contains bytes that cannot be displayed as text.</p>
             {:else if !result.text}
-              <p class="field-hint">No displayable text was retained.</p>
+              {#if !Object.keys(outputs).length}<p class="field-hint">No output is available to read or download.</p>{/if}
             {:else if reading}
               <pre class="result-content" data-testid="result-output">{result.text}</pre>
               {#if result.truncated}<p class="notice">Preview only. Download the result to read the remaining text.</p>{/if}
@@ -728,6 +763,15 @@
                   {/if}
                 </div>
               {/if}
+              {#if Object.keys(outputs).length}
+                {#if hasText}
+                  <details><summary>Individual outputs</summary>
+                    <OutputDownloads {outputs} disabled={downloading} ondownload={downloadOutput} />
+                  </details>
+                {:else}
+                  <OutputDownloads {outputs} disabled={downloading} ondownload={downloadOutput} />
+                {/if}
+              {/if}
               <details><summary>Instructions</summary><p class="task-instructions">{selectedTask.definition.instructions}</p></details>
               {#if result.evidence || selectedTask.result.text_truncated && !result.truncated}
                 <details><summary>Response details</summary>
@@ -736,7 +780,7 @@
                 </details>
               {/if}
             {/if}
-          {:else if selectedTask.result_restricted}<p class="notice warning">This connection cannot read the retained result.</p>{:else}<p class="field-hint">No result has been retained yet.</p>{/if}
+          {:else if selectedTask.result_restricted}<p class="notice warning">This connection cannot read the retained result.</p>{:else if !selectedTask.peer_recovery?.missing_content}<p class="field-hint">No result has been retained yet.</p>{/if}
           {#if selectedEdges.length}<h3>Inputs & prerequisites</h3><ul class="inspector-connections">{#each selectedEdges as input (input.id)}<li><button onclick={() => inspectEdge(input)}>{graph.nodes.find((node) => node.id === input.source)?.label}<small>{input.label}</small></button></li>{/each}</ul>{/if}
           {#if fixedByReview(selectedTask.id)}
             <p class="field-hint">This task is protected or was carried forward. Review the direction before changing it.</p>
@@ -875,7 +919,9 @@
   {#if canvas.changes.length}<details class="drawing-review"><summary>Changes to apply ({changeCount(canvas)})</summary><ul>{#each canvas.tasks as task (task.id)}<li>{task.version === null ? 'Add' : 'Edit'} {task.definition.title || 'New task'} · {Object.keys(task.definition.inputs).length} inputs</li>{/each}{#each canvas.changes as change, index (index)}<li>{change.kind === 'bind_input' ? 'Supply input for future tasks' : change.kind === 'adopt_correction' ? `Use ${taskLabel(change.correction)} for ${taskLabel(change.task)}` : change.kind.replaceAll('_', ' ')}{'task' in change && change.kind !== 'adopt_correction' ? `: ${taskLabel(change.task)}` : ''}<button class="quiet" disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} onclick={() => canvas.changes = canvas.changes.filter((_, at) => at !== index)}>Undo</button></li>{/each}</ul></details>{/if}
   {#if canvas.error}<p class="notice error canvas-message" role="alert">{canvas.error}</p>{/if}
   {#if canvas.conflict}<div class="notice warning canvas-message">The workflow changed. Your drawing is intact. Review the current tasks before another submission. <button disabled={canvas.busy} onclick={refreshConflict}>Refresh workflow for review</button></div>{/if}
-  {#if canvas.pending}
+  {#if canvas.pending && canvas.busy}
+    <p class="notice canvas-message" role="status">Waiting for the daemon’s reply…</p>
+  {:else if canvas.pending}
     <div class="notice warning canvas-message">
       {#if pendingControl?.kind === 'guide'}
         <p>Decision unconfirmed · {decisionLabels[pendingControl.decision.kind]}. Find the receipt for {canvas.pending.request.request_id}. Only this reviewed decision will be replayed.</p>
@@ -890,7 +936,7 @@
       {/if}
     </div>
   {/if}
-  {#if canvas.pendingUpload}
+  {#if canvas.pendingUpload && !canvas.busy}
     <div class="notice warning canvas-message">
       <p>The file capture reply is unconfirmed.</p>
       {#if canAuthor}<button disabled={canvas.busy} onclick={() => captureFile()}>Retry exact upload</button>{/if}

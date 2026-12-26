@@ -220,7 +220,16 @@ impl Targets {
         if let Some(frozen) = frozen {
             start(&mut targets, frozen)?;
         }
-        if let Some(result) = document.get("result").filter(|result| !result.is_null()) {
+        // A late observation cannot withdraw artifacts from the first report.
+        // A status-only resolution introduces no new artifact references.
+        for result in [
+            document.get("result"),
+            document.pointer("/frozen/peer/resolution/result"),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|result| !result.is_null())
+        {
             terminal(&mut targets, result)?;
             if let Some(outputs) = result.get("outputs") {
                 let outputs = outputs.as_object().ok_or_else(invalid)?;

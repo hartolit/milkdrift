@@ -40,7 +40,10 @@ makes no progress is refused instead of looping indefinitely.
 The origin's remote adapter remaps its local capability identity to the pinned remote descriptor
 and constructs one `ServingInvocationRequest` with a peer delegation and real workflow origin.
 It freezes the task's explicit artifact inputs before entry, then stages those exact references
-against the final request before submission. The origin owns its cumulative task account; the
+against the final request before submission. Before staging, the adapter asks the runtime
+reporter to save the peer, caller, invocation, catalog and selected local revision together
+with the request key, deadline and digest. A refusal stops the handoff before any input
+leaves the origin. The origin owns its cumulative task account. The
 serving host independently enforces its accepted execution allowance. The server
 first checks for exact replay. Fresh requests
 must pass catalog and authority checks, then one store transaction binds acceptance, request digest,
@@ -70,6 +73,27 @@ Serving preparation checks that the adapter's enforced attempt duration fits the
 `duration_ms`. The origin reserves that delegated duration plus bounded transport cleanup and
 polling waits. Staging, submission retries and output transfer share the existing deadline;
 progress does not extend it. Expiry preserves uncertainty and does not prove remote termination.
+
+## Check an uncertain handoff
+
+After a worker or daemon exits, the runtime can ask `PeerRegistry::lookup_operation` about
+that saved request. The registry authenticates again and looks up the original key, even
+when no execution ID arrived. It needs a configured, enabled relationship. It can read
+without registering the remote catalog or having a live cancellation handle. Recovery sends
+no execution request. A miss can race an earlier submission, so a miss, an unfinished call
+or an unknown outcome leaves the hold in place.
+
+The registry checks the accepted digest before reading the execution. It follows contiguous
+observation pages or uses the archived outputs and terminal event at their original sequence
+numbers. If compaction happens between pages, retained outputs must agree with the pages
+already read. A contradictory reply supplies a digest for investigation. The runtime compares
+the proof with its own dispatch and earlier observations before accepting any resolution.
+
+An expired execution deadline can no longer admit work. A terminal operation can still
+offer retained output for one download lease under current inspection and artifact grants.
+Each recovered output goes through the same metadata, range and core publication checks as
+live delivery. If observation is authorized but the bytes are unavailable, the origin can
+record the terminal evidence without making that result available to another task.
 
 ## Artifacts, cancellation, and retained history
 

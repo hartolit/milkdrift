@@ -70,7 +70,7 @@ pub(super) fn validate(
                 .filter(|task| !task.removed && !definitions.contains_key(id))
                 .map(|task| &task.definition)
         },
-        |id, name| record.tasks.get(id)?.result.as_ref()?.outputs.get(name),
+        |id, name| record.tasks.get(id)?.effective_result()?.outputs.get(name),
     )
     .map_err(invalid)?;
     for definition in definitions.values() {

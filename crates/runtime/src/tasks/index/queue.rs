@@ -216,6 +216,14 @@ impl WorkIndex {
         Ok(WorkflowWakeTimes {
             schedule: self.schedule(record, active),
             deadline: duration::deadline(record)?,
+            peer: self
+                .live
+                .values()
+                .filter_map(|work| match work.stage {
+                    Stage::Frozen { peer_due, .. } => peer_due,
+                    Stage::Queued { .. } => None,
+                })
+                .min(),
         })
     }
 }

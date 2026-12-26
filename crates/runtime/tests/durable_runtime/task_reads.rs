@@ -655,10 +655,7 @@ fn task_rows_distinguish_missing_workflow_and_task_and_refuse_unknown_headers() 
         }
         faults.next_document(commit.snapshot.document.clone())?;
         assert!(store.commit_workflow(commit).is_err());
-        *faults
-            .header_version
-            .lock()
-            .map_err(|_| "header fault poisoned")? = Some(version);
+        faults.replace_header_version(version)?;
         assert!(matches!(
             runtime.cancellation_actions(1),
             Err(RuntimeError::InvalidHistory(_))

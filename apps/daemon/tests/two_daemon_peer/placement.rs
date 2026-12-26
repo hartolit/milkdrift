@@ -8,7 +8,7 @@ use milkdrift_persistence::WorkflowStore;
 use milkdrift_runtime::WorkflowRecord;
 use serde_json::json;
 
-fn reopened_workflow(root: &TempDir, id: &str) -> TestResult<WorkflowRecord> {
+pub(super) fn reopened_workflow(root: &TempDir, id: &str) -> TestResult<WorkflowRecord> {
     let store = milkdrift_redb_store::RedbStore::open(root.path().join("data"))?;
     let snapshot = store
         .workflow(&milkdrift_blueprint::WorkflowId::new(id)?)?
@@ -46,7 +46,7 @@ fn placement_profile(
     Ok(path)
 }
 
-fn placement_config(
+pub(super) fn placement_config(
     root: &TempDir,
     host: &str,
     remote: &str,

@@ -5,6 +5,11 @@ capability executor, authority evaluator, clock, and identity generator. Runtime
 freezes starts, accepts observations and preserves uncertainty. It has no inference engine and owns
 no worker threads.
 
+An [uncertain peer operation](src/tasks/peer.rs) can receive late terminal
+proof for its original request. Use `TaskRecord::effective_result` for current
+input selection. The original reports and result preserve what was known at
+the loss of contact. The task stays unresolved without a verified terminal.
+
 A command checks its exact actor-local request identity before applying a generation-guarded change.
 Storage commits the workflow document, discovery fields, resource reservations and exact response in
 one transaction. Changed reuse conflicts; retrying the original request recovers its accepted result.

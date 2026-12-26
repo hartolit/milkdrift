@@ -10,6 +10,99 @@ use milkdrift_persistence::{
 const KEY: &str = "model:actions:waiting:plan";
 
 #[test]
+fn physical_42_preserves_steering_and_receipts_without_backfilling_an_entered_peer() -> TestResult {
+    let source = private_test_directory()?;
+    let scratch = private_test_directory()?;
+    let path = source.path().join(DATABASE_FILENAME);
+    let mut document = current_document()?;
+    let fields = document.as_object_mut().ok_or("missing workflow")?;
+    fields.insert("schema_version".into(), json!(8));
+    fields.insert("steering".into(), json!({"direction":"redirect"}));
+    fields.insert(
+        "recent_acceptances".into(),
+        json!([{"actor":"actor","key":"create","generation":1}]),
+    );
+    let mut remote = task();
+    remote
+        .pointer_mut("/frozen/dispatch")
+        .and_then(Value::as_object_mut)
+        .ok_or("missing dispatch")?
+        .insert(
+            "resolution".into(),
+            json!({"peer":"server","descriptor_revision":7}),
+        );
+    let store = RedbStore::open(source.path())?;
+    let saved = create_with_document(&store, &remote, &document)?;
+    let receipt = store
+        .workflow_receipt("actor", "create")?
+        .ok_or("missing control receipt")?;
+    drop(store);
+    previous_format(&Database::open(&path)?, 42)?;
+    let config = RedbStoreConfig::new(source.path());
+    let original = std::fs::read(&path)?;
+    let (_, workflows, receipts) = LegacyCopy::inspect_tasks(
+        &config,
+        scratch.path(),
+        |_| Err(error::corruption("unexpected inline reader")),
+        |_, _| Err(error::corruption("unexpected input cutover")),
+        |_, snapshot, physical| {
+            assert_eq!(physical, 42);
+            assert_eq!(snapshot, saved);
+            Ok(projected(&snapshot, snapshot.work_index.clone()))
+        },
+        |reader, snapshot| {
+            assert_eq!(snapshot, saved);
+            assert_eq!(
+                reader.workflow_receipt("actor", "create")?.as_ref(),
+                Some(&receipt)
+            );
+            let page = reader.workflow_tasks(&snapshot.workflow, snapshot.generation, None, 1)?;
+            assert_eq!(page.items.first().map(|(_, row)| row), Some(&remote));
+            Ok(())
+        },
+    )?;
+    assert_eq!((workflows, receipts), (1, 2));
+    assert_eq!(std::fs::read(&path)?, original);
+    Ok(())
+}
+
+#[test]
+fn physical_42_refuses_a_later_unfinished_handoff() -> TestResult {
+    let source = private_test_directory()?;
+    let scratch = private_test_directory()?;
+    let path = source.path().join(DATABASE_FILENAME);
+    let mut remote = task();
+    *remote
+        .pointer_mut("/frozen/reports")
+        .ok_or("missing reports")? = json!([]);
+    remote
+        .pointer_mut("/frozen/dispatch")
+        .and_then(Value::as_object_mut)
+        .ok_or("missing dispatch")?
+        .insert(
+            "resolution".into(),
+            json!({"peer":"server","descriptor_revision":7}),
+        );
+    create_with_document(
+        &RedbStore::open(source.path())?,
+        &remote,
+        &current_document()?,
+    )?;
+    previous_format(&Database::open(&path)?, 42)?;
+    let config = RedbStoreConfig::new(source.path());
+    let original = std::fs::read(&path)?;
+    let rejected = inspect(&config, scratch.path(), |_, _| Ok(()));
+    assert!(
+        matches!(&rejected, Err(PersistenceError::Storage {
+        class: StorageFailureClass::Corruption, message
+    }) if message.contains("historical peer evidence")),
+        "{rejected:?}"
+    );
+    assert_eq!(std::fs::read(&path)?, original);
+    Ok(())
+}
+
+#[test]
 fn physical_41_keeps_a_pause_manual_and_rejects_later_control_fields() -> TestResult {
     let source = private_test_directory()?;
     let scratch = private_test_directory()?;
@@ -27,7 +120,7 @@ fn physical_41_keeps_a_pause_manual_and_rejects_later_control_fields() -> TestRe
         RedbStore::open(source.path()),
         Err(PersistenceError::UnsupportedVersion {
             found: 41,
-            supported: 42,
+            supported: 43,
             ..
         })
     ));

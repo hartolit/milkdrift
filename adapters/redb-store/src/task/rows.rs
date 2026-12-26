@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 
 mod facts;
 mod history;
+mod peer;
 pub(super) mod reserve;
 
 pub(super) use milkdrift_persistence::MAX_RETAINED_TASK_ROWS;
@@ -33,6 +34,11 @@ struct Row {
     document: serde_json::Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     facts: Option<history::Inventory>,
+    // A pre-upgrade entry without reports cannot be distinguished from
+    // a current one by dispatch bytes alone. Only an online entry here
+    // can open this one-use window before the adapter starts staging.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    awaiting_peer: bool,
 }
 
 impl Row {
@@ -382,6 +388,8 @@ fn write_rows(
     mut kind: WriteKind<'_>,
 ) -> Result<(reserve::Change, u64), PersistenceError> {
     let mut reserve = reserve::Change::default();
+    let mut peer_wake = peer::WakeChange::default();
+    let all_tasks = u32::try_from(changes.len()).ok() == Some(snapshot.activity.task_count);
     let mut written = 0;
     let mut table = write.open_table(TASK_ROWS).map_err(error::redb)?;
     let mut history = match kind {
@@ -406,6 +414,7 @@ fn write_rows(
             generation: snapshot.generation,
             document,
             facts: None,
+            awaiting_peer: false,
         };
         let previous = prior
             .as_ref()
@@ -419,6 +428,8 @@ fn write_rows(
             })
             .transpose()?;
         if let WriteKind::Online(pending) = &mut kind {
+            peer::transition(write, previous.as_ref(), &mut next)?;
+            peer_wake.observe(previous.as_ref(), &next);
             if let Some(basis) = snapshot.document.get("execution_authority")
                 && let Some(start) = next.document.get("frozen").filter(|value| !value.is_null())
                 && previous
@@ -444,6 +455,8 @@ fn write_rows(
                 previous.as_ref().map(|saved| &saved.document),
                 &next.document,
             )?;
+        } else {
+            peer::require_unbound(&next)?;
         }
         if matches!(kind, WriteKind::Convert) {
             let saved = previous
@@ -457,7 +470,10 @@ fn write_rows(
             history::append(history, previous.as_ref(), &mut next)?;
         }
         let old_len = if let (Some(value), Some(previous)) = (&prior, previous.as_ref()) {
-            if previous.document == next.document && previous.facts == next.facts {
+            if previous.document == next.document
+                && previous.facts == next.facts
+                && previous.awaiting_peer == next.awaiting_peer
+            {
                 continue;
             }
             if matches!(kind, WriteKind::Online(_))
@@ -491,6 +507,9 @@ fn write_rows(
     }
     if count != snapshot.activity.task_count {
         return Err(bounds("workflow task count differs from retained rows"));
+    }
+    if matches!(kind, WriteKind::Online(_)) && !peer_wake.matches(old, snapshot, all_tasks) {
+        return Err(bounds("workflow peer wake differs from the changed tasks"));
     }
     snapshot.task_bytes = bytes;
     require_size(snapshot)?;
@@ -546,6 +565,15 @@ fn check_inventory(
     let mut count = 0;
     let mut total = 0;
     let mut budget = super::workspace::budget(read, &snapshot.workflow)?;
+    let mut peer_wake = peer::WakeChange::default();
+    let historical = read
+        .open_table(crate::schema::METADATA)
+        .map_err(error::redb)?
+        .get(crate::schema::SCHEMA_VERSION_KEY)
+        .map_err(error::redb)?
+        .ok_or_else(|| error::corruption("missing task storage format"))?
+        .value()
+        < 43;
     for entry in table.range(prefix.as_str()..).map_err(error::redb)? {
         let (key, bytes) = entry.map_err(error::redb)?;
         let Some(id) = key.value().strip_prefix(&prefix) else {
@@ -553,12 +581,21 @@ fn check_inventory(
         };
         count = add(count, 1)?;
         let mut saved = row(bytes.value(), &snapshot.workflow, snapshot.generation, id)?;
+        if historical {
+            peer::require_unbound(&saved)?;
+        }
         total = add(total, saved.charge(bytes.value().len())?)?;
         if count > u64::from(snapshot.activity.task_count) || total > snapshot.task_bytes {
             return Err(error::corruption("unexpected task row"));
         }
         complete(saved.restore(read, &mut mode, None)?)?;
+        peer_wake.observe(None, &saved);
         super::workspace::observe(&mut budget, &saved.document)?;
+    }
+    if !peer_wake.matches(None, snapshot, true) {
+        return Err(error::corruption(
+            "task peer wake differs from its uncertain starts",
+        ));
     }
     if count != u64::from(snapshot.activity.task_count) || total != snapshot.task_bytes {
         return Err(error::corruption("workflow task row inventory mismatch"));

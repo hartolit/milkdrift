@@ -19,6 +19,7 @@ fn scheduled(id: &str, generation: u64, due: u64) -> TestResult<WorkflowCommit> 
     change.snapshot.activity.wakes = Some(WorkflowWakeTimes {
         schedule: Some(TimestampMillis::new(due)),
         deadline: None,
+        peer: None,
     });
     Ok(change)
 }
@@ -199,6 +200,7 @@ fn occupied_slots_and_cleanup_share_recovery_until_both_have_finished() -> TestR
     work.snapshot.activity.wakes = Some(WorkflowWakeTimes {
         schedule: None,
         deadline: Some(TimestampMillis::new(500)),
+        peer: None,
     });
     let mut closing = work.clone();
     closing.task_rows.remove(&TaskId::new("task-right")?);

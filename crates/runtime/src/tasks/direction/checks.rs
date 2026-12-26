@@ -131,8 +131,7 @@ impl Steering {
             .ok_or_else(|| invalid("wait for a successful verifier result"))?;
         self.check_task(task)?;
         let verdict = task
-            .result
-            .as_ref()
+            .effective_result()
             .and_then(|r| r.outputs.get(&check.output))
             .ok_or_else(|| invalid("the verifier did not publish the required verdict"))?;
         if verdict.media_type() != Some("text/plain")
@@ -165,8 +164,7 @@ impl Steering {
                 })
                 .ok_or_else(|| invalid("an evidence source has not succeeded in this direction"))?;
             let reference = producer
-                .result
-                .as_ref()
+                .effective_result()
                 .and_then(|r| r.outputs.get(output))
                 .ok_or_else(|| invalid("a required publication is unavailable"))?;
             if !matches!(start.inputs.get(slot),Some(TaskInputValue::Artifact{reference:actual}) if actual==reference)

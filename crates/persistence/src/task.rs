@@ -279,6 +279,9 @@ pub struct WorkflowExpiryProjection {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowWakeTimes {
+    /// Earliest bounded observation of an uncertain peer operation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer: Option<TimestampMillis>,
     /// Earliest turn that can select or explain work.
     pub schedule: Option<TimestampMillis>,
     /// First entered-task or shared elapsed-time limit requiring observation.
@@ -289,6 +292,8 @@ pub struct WorkflowWakeTimes {
 /// wake of each kind regardless of the number of requests or reports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkflowWakeReason {
+    /// Observe an accepted peer operation without entering it again.
+    Peer,
     /// Check readiness for new or deferred starts.
     Schedule,
     /// Account for execution time even when all workers are occupied.

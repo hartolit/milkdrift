@@ -184,6 +184,7 @@ struct Owner {
 }
 
 struct WorkflowServices {
+    observation_slot: Arc<tokio::sync::Semaphore>,
     retention_key: [u8; 32],
     issued_grants: Arc<Vec<milkdrift_authority::AuthorityGrant>>,
     claim_page: u16,

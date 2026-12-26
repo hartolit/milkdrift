@@ -234,6 +234,14 @@ Treat a missing worker as a reason to inspect the exact dispatch.
   unresolved holds visible. Merely declaring success cannot release them. Terminal proof may
   close an account even when the result bytes have expired. Missing bytes cannot satisfy an input.
 
+For peer work, physical format 43 stores the binding alongside the frozen start. The
+daemon can therefore look up an accepted request after losing the reply and restarting.
+It makes at most three scheduled checks per operation. An operator with both the workflow
+and peer in scope can request another observation through Control 3.17. Conflicts park
+recovery for independent review. An older unbound start has no trustworthy query target.
+Keep its hold even if a person supplies independent evidence for a new planning decision.
+Neither that decision nor a lookup miss proves physical cleanup.
+
 ### A pause inside an invocation
 
 The [model loop](../../crates/capability-host/src/model_loop.rs) checks stop and authority.

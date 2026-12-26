@@ -15,6 +15,11 @@ mod index;
 mod inputs;
 mod legacy;
 mod model_actions;
+mod peer;
+pub use peer::{
+    MAX_PEER_PROOF_BYTES, MAX_PEER_PROOF_EVENTS, PeerBinding, PeerLookup, PeerObservationProof,
+    PeerRecovery, PeerResolution,
+};
 mod policy;
 mod proofs;
 mod recent;
@@ -115,6 +120,9 @@ pub struct FrozenTaskStart {
     /// Subentries of a locally mediated conversation. Older starts have no such evidence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steps: Option<StepAccount>,
+    /// Original peer handoff and any later observation, absent for local or unbound starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer: Option<PeerRecovery>,
     /// Bounded append-only adapter observations, including exact sequence replay evidence.
     pub reports: Vec<InvocationEvent>,
 }

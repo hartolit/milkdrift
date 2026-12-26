@@ -658,6 +658,16 @@ pub enum ObservationDisposition {
 /// already durable; adapters must not treat merely writing to an in-memory channel as
 /// completion.
 pub trait ExecutionReporter: Send + Sync {
+    /// Record the exact request before any staging or submission to a peer.
+    ///
+    /// # Errors
+    /// Without durable acknowledgement the caller must not contact the peer for execution.
+    fn bind_peer(&self, _binding: crate::PeerBinding) -> Result<(), ExecutorError> {
+        Err(ExecutorError::BoundaryAfterEntry(
+            "no peer binding owner".into(),
+        ))
+    }
+
     /// Commit one local provider or tool entry before the external call. A false result
     /// ends this conversation without entering the proposed step.
     ///

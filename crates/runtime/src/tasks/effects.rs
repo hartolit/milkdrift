@@ -594,6 +594,12 @@ impl Drop for ExecutionClaim<'_> {
 }
 
 impl ExecutionReporter for TaskReporter<'_> {
+    fn bind_peer(&self, binding: crate::PeerBinding) -> Result<(), ExecutorError> {
+        self.runtime
+            .bind_peer(&self.workflow, &self.task, &self.dispatch, binding)
+            .map_err(|error| ExecutorError::BoundaryAfterEntry(error.to_string()))
+    }
+
     fn enter_step(&self, step: &crate::StepRequest<'_>) -> Result<bool, ExecutorError> {
         self.runtime
             .enter_step(&self.workflow, &self.task, &self.dispatch, step)
@@ -679,6 +685,7 @@ impl TaskReporter<'_> {
             };
         }
         if task.state.is_settled()
+            || (task.state == TaskState::Uncertain && frozen.peer.is_some())
             || task.result.is_some()
             || frozen.reports.len() >= crate::MAX_REPORTS_PER_DISPATCH
             || report.sequence()
@@ -711,15 +718,7 @@ impl TaskReporter<'_> {
         {
             workflow.admissions.insert(
                 self.task.clone(),
-                super::ModelAdmission {
-                    response: Some(reference.clone()),
-                    expected_generation: frozen.accepted_generation,
-                    status: super::ModelAdmissionStatus::Pending,
-                    reason: None,
-                    repair_allowed: false,
-                    receipt_key: None,
-                    aliases: std::collections::BTreeMap::new(),
-                },
+                super::ModelAdmission::pending(frozen.accepted_generation, Some(reference.clone())),
             );
         }
         if let Some(terminal) = report.kind().terminal() {
@@ -745,18 +744,14 @@ impl TaskReporter<'_> {
                 workflow
                     .admissions
                     .entry(self.task.clone())
-                    .or_insert(super::ModelAdmission {
-                        response: task
-                            .result
-                            .as_ref()
-                            .and_then(|result| result.outputs.get("model_response"))
-                            .cloned(),
-                        expected_generation: frozen.accepted_generation,
-                        status: super::ModelAdmissionStatus::Pending,
-                        reason: None,
-                        repair_allowed: false,
-                        receipt_key: None,
-                        aliases: std::collections::BTreeMap::new(),
+                    .or_insert_with(|| {
+                        super::ModelAdmission::pending(
+                            frozen.accepted_generation,
+                            task.result
+                                .as_ref()
+                                .and_then(|result| result.outputs.get("model_response"))
+                                .cloned(),
+                        )
                     });
             }
         }

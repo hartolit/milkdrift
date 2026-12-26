@@ -323,6 +323,7 @@ impl TaskRuntime {
                             entered: false,
                             execution_duration: None,
                             steps: None,
+                            peer: None,
                             reports: Vec::new(),
                         });
                         let expected = self.advance(&mut workflow)?;

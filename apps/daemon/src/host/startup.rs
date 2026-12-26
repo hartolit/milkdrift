@@ -423,6 +423,7 @@ impl Owner {
                 getrandom::fill(&mut retention_key)
                     .map_err(|_| "retention preview key unavailable".to_owned())?;
                 Some(WorkflowServices {
+                    observation_slot: Arc::new(tokio::sync::Semaphore::new(1)),
                     retention_key,
                     issued_grants: auth.issued_grants(),
                     claim_page: runtime_plan.maximum_effect_claim.min(200),

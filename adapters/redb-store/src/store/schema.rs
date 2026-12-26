@@ -25,7 +25,6 @@ pub(crate) fn validate_format(database: &Database) -> Result<(), PersistenceErro
     crate::task::collection::validate(&read)?;
     crate::task::expiry_queue::validate(&read)?;
     check_headers(&read)?;
-    crate::task::validate_wake_count(&read)?;
     check_settlement_count(&read)
 }
 
@@ -118,6 +117,7 @@ pub(crate) enum ConversionSource {
     WithStorageApprovals = 39,
     WithRetention = 40,
     WithExpiryQueue = 41,
+    WithSteering = 42,
 }
 
 /// Only a private offline copy enters this reader. Physical 19 first gains the
@@ -162,7 +162,7 @@ pub(crate) fn prepare_conversion(
                 ConversionSource::WithWorkIndex
             }
         }
-        29..=41 => {
+        29..=42 => {
             require_format(&read, physical, physical)?;
             let source = match physical {
                 29 => {
@@ -171,7 +171,6 @@ pub(crate) fn prepare_conversion(
                 }
                 35..=37 => {
                     crate::schema::validate_wake_tables(&read)?;
-                    crate::task::validate_wake_count(&read)?;
                     match physical {
                         35 => ConversionSource::WithWakes,
                         36 => ConversionSource::WithFanout,
@@ -180,25 +179,25 @@ pub(crate) fn prepare_conversion(
                 }
                 38 => {
                     crate::schema::validate_lineage_tables(&read)?;
-                    crate::task::validate_wake_count(&read)?;
                     ConversionSource::WithClosedLineages
                 }
                 39 => {
                     crate::schema::validate_approval_tables(&read)?;
-                    crate::task::validate_wake_count(&read)?;
                     ConversionSource::WithStorageApprovals
                 }
                 40 => {
                     crate::schema::validate_retention_tables(&read)?;
-                    crate::task::validate_wake_count(&read)?;
                     ConversionSource::WithRetention
                 }
-                41 => {
+                41 | 42 => {
                     crate::schema::validate_tables(&read)?;
-                    crate::task::validate_wake_count(&read)?;
                     crate::task::collection::validate(&read)?;
                     crate::task::expiry_queue::validate(&read)?;
-                    ConversionSource::WithExpiryQueue
+                    if physical == 41 {
+                        ConversionSource::WithExpiryQueue
+                    } else {
+                        ConversionSource::WithSteering
+                    }
                 }
                 30 => {
                     crate::schema::validate_decision_tables(&read)?;
@@ -220,7 +219,7 @@ pub(crate) fn prepare_conversion(
         }
         _ => {
             return Err(PersistenceError::InvalidDocument(
-                "offline conversion requires physical 19, 20 or 25 through 41".into(),
+                "offline conversion requires physical 19, 20 or 25 through 42".into(),
             ));
         }
     };

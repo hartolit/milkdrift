@@ -1,5 +1,8 @@
 mod artifacts;
 mod inputs;
+mod recovery;
+mod reporting;
+use reporting::{report_archived_summary, report_uncertainty};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
@@ -21,9 +24,9 @@ use milkdrift_capability_host::{
     AdapterError, AdapterInvocation, AdapterReporter, CapabilityAdapter, CapabilityHost,
 };
 use milkdrift_peer_protocol::{
-    ArchivedExecutionSummary, CancellationDisposition, CatalogDigest, CatalogSnapshot,
-    DelegatedAuthorization, InvocationAcceptance, ObservationHistory, PeerCancellationRequest,
-    PeerExecutionId, PeerExecutionProvenance, PeerRequestId, ServingInvocationRequest, SessionId,
+    CancellationDisposition, CatalogDigest, CatalogSnapshot, DelegatedAuthorization,
+    InvocationAcceptance, ObservationHistory, PeerCancellationRequest, PeerExecutionId,
+    PeerExecutionProvenance, PeerRequestId, ServingInvocationRequest, SessionId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -176,6 +179,11 @@ impl PeerRegistry {
     }
 
     fn require_relationship_live(&self, now: u64) -> Result<(), PeerHttpError> {
+        if !self.relationship.enabled {
+            return Err(PeerHttpError::Unauthorized(
+                "remote peer relationship disabled".to_owned(),
+            ));
+        }
         if now > self.relationship.expires_at_unix_ms {
             return Err(PeerHttpError::Unavailable(
                 "remote peer relationship expired".to_owned(),
@@ -698,71 +706,6 @@ fn mapped_revision(provenance: &RemoteCapabilityProvenance) -> u64 {
     u64::from_le_bytes(array).max(1)
 }
 
-fn report_uncertainty(
-    invocation: &InvocationId,
-    sequence: u64,
-    side_effect: milkdrift_capability::SideEffectClass,
-    message: &str,
-    reporter: &dyn AdapterReporter,
-) -> Result<(), AdapterError> {
-    let failure = InvocationFailure::new(
-        ErrorClass::Unknown,
-        false,
-        "remote_outcome_uncertain",
-        message,
-        None,
-    )
-    .map_err(|error| AdapterError::external_failure(error.to_string()))?;
-    let terminal = InvocationTerminal::new(
-        TerminalStatus::Uncertain,
-        Vec::new(),
-        Some(failure),
-        None,
-        side_effect,
-    )
-    .map_err(|error| AdapterError::external_failure(error.to_string()))?;
-    reporter.invocation(
-        InvocationEvent::new(
-            invocation.clone(),
-            sequence,
-            InvocationEventKind::Terminal { terminal },
-        )
-        .map_err(|error| AdapterError::external_failure(error.to_string()))?,
-    )
-}
-
-fn report_archived_summary(
-    invocation: &InvocationId,
-    sequence: u64,
-    side_effect: milkdrift_capability::SideEffectClass,
-    summary: &ArchivedExecutionSummary,
-    reporter: &dyn AdapterReporter,
-) -> Result<(), AdapterError> {
-    if let Some(observation) = &summary.final_observation
-        && let Some(terminal) = observation.event.kind().terminal()
-    {
-        let event = InvocationEvent::new(
-            invocation.clone(),
-            sequence,
-            InvocationEventKind::Terminal {
-                terminal: terminal.clone(),
-            },
-        )
-        .map_err(|error| AdapterError::external_failure(error.to_string()))?;
-        return reporter.invocation(event);
-    }
-    report_uncertainty(
-        invocation,
-        sequence,
-        side_effect,
-        summary
-            .uncertainty_reason
-            .as_deref()
-            .unwrap_or("remote execution history was archived without terminal evidence"),
-        reporter,
-    )
-}
-
 fn error_class(error: &PeerHttpError) -> &'static str {
     match error {
         PeerHttpError::Configuration(_) => "configuration",
@@ -877,6 +820,19 @@ impl RemoteCapabilityAdapter {
             delegation,
         )
         .map_err(|error| AdapterError::rejected(error.to_string()))?;
+        // Even a staging request exposes inputs and can outlive this worker. Save the
+        // exact deadline-bound request key before the first outbound request.
+        self.require_before_deadline(deadline)?;
+        reporter.bind_peer(milkdrift_runtime::PeerBinding {
+            peer: self.client.remote_peer().as_str().to_owned(),
+            caller: self.client.local_peer().as_str().to_owned(),
+            request: request.request_id.as_str().to_owned(),
+            request_digest: request.request_digest.clone(),
+            invocation: request.request.invocation().as_str().to_owned(),
+            deadline_unix_ms: request.deadline_unix_ms,
+            catalog_generation: request.catalog_generation,
+            registration_generation: invocation.resolution().descriptor_revision(),
+        })?;
         self.stage_inputs(&request, inputs, reporter)?;
         reporter.heartbeat()?;
         let mut imported = BTreeSet::new();

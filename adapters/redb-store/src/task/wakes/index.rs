@@ -1,6 +1,6 @@
-//! Each workflow pays once for a checked reverse lookup and six time-ordered
-//! keys. A parked key sorts after every real timestamp, including u64::MAX.
-//! Moving a key never changes its width, even on a full store.
+//! Each workflow pays for one reverse lookup and six ordered keys. A parked
+//! key sorts after every real timestamp, including u64::MAX. Peer retries
+//! alone have a seventh time and key, funded when the peer request is bound.
 
 use super::{Index, REASONS, Table, add, invalid, links};
 use crate::{error, schema::frame};
@@ -11,6 +11,7 @@ use redb::ReadableTable;
 const PARKED: &str = "____________________";
 // Generation, active starts, pending releases, a tag and time per reason, checksum.
 pub(super) const INDEX_BYTES: usize = 8 + 4 + 4 + REASONS.len() * 9 + 32;
+const BASE_BYTES: usize = INDEX_BYTES - 9;
 
 fn prefix(reason: Reason) -> char {
     match reason {
@@ -20,6 +21,7 @@ fn prefix(reason: Reason) -> char {
         Reason::Assess => 'a',
         Reason::Release => 'l',
         Reason::Recovery => 'r',
+        Reason::Peer => 'p',
     }
 }
 
@@ -76,12 +78,19 @@ fn take<const N: usize>(input: &mut &[u8]) -> Result<[u8; N], PersistenceError> 
 }
 
 impl Index {
+    fn slots(&self) -> impl Iterator<Item = (Reason, Option<TimestampMillis>)> {
+        REASONS
+            .into_iter()
+            .zip(self.times)
+            .filter(|(reason, at)| *reason != Reason::Peer || at.is_some())
+    }
+
     fn encode(&self, workflow: &WorkflowId) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(INDEX_BYTES);
         bytes.extend(self.generation.to_be_bytes());
         bytes.extend(self.active.to_be_bytes());
         bytes.extend(self.pending.to_be_bytes());
-        for time in self.times {
+        for (_, time) in self.slots() {
             bytes.push(u8::from(time.is_some()));
             bytes.extend(time.map_or(0, TimestampMillis::get).to_be_bytes());
         }
@@ -102,16 +111,18 @@ impl Index {
             .map_err(error::redb)?
             .ok_or_else(invalid)?;
         let mut bytes = raw.value();
-        if bytes.len() != INDEX_BYTES {
-            return Err(invalid());
-        }
+        let fields = match bytes.len() {
+            BASE_BYTES => REASONS.len().checked_sub(1).ok_or_else(invalid)?,
+            INDEX_BYTES => REASONS.len(),
+            _ => return Err(invalid()),
+        };
         let mut index = Self {
             generation: u64::from_be_bytes(take(&mut bytes)?),
             active: u32::from_be_bytes(take(&mut bytes)?),
             pending: u32::from_be_bytes(take(&mut bytes)?),
             times: [None; REASONS.len()],
         };
-        for slot in &mut index.times {
+        for slot in index.times.iter_mut().take(fields) {
             let [present] = take(&mut bytes)?;
             let millis = u64::from_be_bytes(take(&mut bytes)?);
             *slot = (present == 1).then_some(TimestampMillis::new(millis));
@@ -129,8 +140,13 @@ impl Index {
         table: &impl ReadableTable<&'static str, &'static [u8]>,
         workflow: &WorkflowId,
     ) -> Result<u64, PersistenceError> {
-        let mut bytes = add(format!("w{workflow}").len() as u64, INDEX_BYTES as u64)?;
-        for (reason, at) in REASONS.into_iter().zip(self.times) {
+        let width = if self.due(Reason::Peer).is_some() {
+            INDEX_BYTES
+        } else {
+            BASE_BYTES
+        };
+        let mut bytes = add(format!("w{workflow}").len() as u64, width as u64)?;
+        for (reason, at) in self.slots() {
             let address = key(workflow, reason, at);
             let saved = table
                 .get(address.as_str())
@@ -151,10 +167,11 @@ impl Index {
         table: &mut Table<'_>,
         workflow: &WorkflowId,
         old: Option<&Self>,
-    ) -> Result<u64, PersistenceError> {
-        if let Some(previous) = old {
-            previous.verify_keys(table, workflow)?;
-        }
+    ) -> Result<(u64, u64), PersistenceError> {
+        let prior = old
+            .map(|previous| previous.verify_keys(table, workflow))
+            .transpose()?
+            .unwrap_or(0);
         let address = format!("w{workflow}");
         let bytes = self.encode(workflow);
         if table
@@ -166,18 +183,21 @@ impl Index {
             return Err(invalid());
         }
         let mut charge = add(address.len() as u64, bytes.len() as u64)?;
-        for (reason, at) in REASONS.into_iter().zip(self.times) {
+        if let Some(previous) = old {
+            for (reason, before) in previous.slots() {
+                if self.due(reason) != before {
+                    links::remove(table, &key(workflow, reason, before))?;
+                }
+            }
+        }
+        for (reason, at) in self.slots() {
             let address = key(workflow, reason, at);
             charge = add(charge, add(address.len() as u64, links::BYTES as u64)?)?;
-            if let Some(previous) = old {
-                let before = previous.due(reason);
-                if before == at {
-                    continue;
-                }
-                links::remove(table, &key(workflow, reason, before))?;
+            if old.is_some_and(|previous| previous.due(reason) == at) {
+                continue;
             }
             links::insert(table, &address)?;
         }
-        Ok(charge)
+        Ok((prior, charge))
     }
 }

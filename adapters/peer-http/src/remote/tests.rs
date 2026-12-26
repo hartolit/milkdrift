@@ -1,4 +1,5 @@
 mod artifacts;
+mod recovery;
 mod streaming;
 
 use std::{
@@ -415,6 +416,10 @@ fn catalog_retirement_keeps_the_exact_active_permit_until_reporting_finishes()
         release: Mutex<mpsc::Receiver<()>>,
     }
     impl AdapterReporter for HeldTerminal {
+        fn bind_peer(&self, _binding: milkdrift_runtime::PeerBinding) -> Result<(), AdapterError> {
+            Ok(())
+        }
+
         fn invocation(&self, event: InvocationEvent) -> Result<(), AdapterError> {
             if matches!(event.kind(), InvocationEventKind::Terminal { .. }) {
                 self.entered

@@ -20,6 +20,7 @@ permissions. Issuing another preset requires a new grant revision.
 | Preset | Permitted work within the selected workflows |
 | --- | --- |
 | `workflow_owner` | Create and execute tasks, edit and cancel work, set the direction, change protected checks and approve evidence. |
+| `workflow_reconciler` | Check an uncertain task's original request on a permitted peer. This cannot submit work, change the direction or grant a manual success. |
 | `workflow_steward` | Inspect, edit and cancel tasks and redirect work. Protected checks and approval remain separate. |
 | `criteria_editor` | Inspect work and change the protected checks. |
 | `evidence_approver` | Inspect work and approve evidence where the workflow permits that actor to attest. |
@@ -29,6 +30,11 @@ three decisions. The preset does not transfer ownership of existing work.
 For an owner-only attestation the original owner needs current approval
 permission and access to the evidence. A task running under that person's
 grant cannot make the decision. Submit it directly under the person's credential.
+
+For a lost remote reply, select the workflow and allow the original peer
+under `workflow_reconciler`. Check for `reconcile_workflow_peer` and
+`inspect_peer`. Existing owners and controllers do not inherit this permission.
+See [peer recovery](peers.md#check-an-interrupted-workflow-task).
 
 Use `milkdrift daemon authority` to check for `steer_workflow`,
 `amend_workflow_criteria` and `approve_workflow_evidence`. Each command still

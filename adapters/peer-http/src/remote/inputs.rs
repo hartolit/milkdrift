@@ -10,8 +10,8 @@ use milkdrift_workspace::{ArtifactMetadata, ContentDigest};
 use super::RemoteCapabilityAdapter;
 
 pub(super) struct PreparedInput {
-    metadata: ArtifactMetadata,
-    bytes: Vec<u8>,
+    pub(super) metadata: ArtifactMetadata,
+    pub(super) bytes: Vec<u8>,
 }
 
 impl RemoteCapabilityAdapter {

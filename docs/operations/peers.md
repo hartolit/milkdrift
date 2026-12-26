@@ -80,6 +80,38 @@ execution permits are held and are reclaimed on later reload/disconnect after th
 The host's generation bounds still apply when old work has not drained. Plan a bounded invocation
 inside the catalog's remaining lifetime; expiry during execution may preserve uncertainty.
 
+## Check an interrupted workflow task
+
+Read the task in the inspector or run `milkdrift workflow task WORKFLOW TASK`.
+A stop acknowledgement, a failed connection and even a lookup miss leave the
+operation unresolved. A submission can still be in flight. The daemon checks
+the original key on the authenticated peer, first when uncertainty becomes
+visible and then after delays of one and five seconds. A missing relationship
+or unavailable peer also consumes a check. After three inconclusive attempts
+it waits for a decision. A contradictory digest or observation stops automatic
+checks immediately. Keep both records for investigation.
+
+For a waiting task, restore the original peer relationship and use a
+[workflow reconciler](authority.md) with that peer in scope. Choose
+**Check original peer request** or run
+`milkdrift workflow reconcile WORKFLOW TASK`. Read the task again.
+A receipt confirms the check. The task shows the terminal status separately
+from content availability. A verified outcome ends the old clock and lets
+the responsible owner process its release. A missing artifact cannot be
+used as input. A redirect stays in force. Stopping further planning leaves
+unproven effects visible and charged.
+
+When an old start has no request binding, preserve the original installation,
+invocation and host records for independent verification. Never reconstruct
+a submission using a new deadline. A person cannot substitute a declaration
+of success for an authenticated observation or release physical resources
+through this command.
+
+If a planner returned a proposal while the outcome was unknown, review it
+on the original task. A later successful observation makes the response
+available for inspection. It cannot authorize the proposal or ask for an
+automatic repair. Submit any permitted future change as a fresh decision.
+
 ## Retain and recover accepted work
 
 Serving work uses the schema-14 top-level `serving` policy in both roles. `worker_threads`,

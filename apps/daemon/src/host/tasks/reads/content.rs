@@ -39,7 +39,7 @@ impl Owner {
         task: &TaskRecord,
         search: &str,
     ) -> Result<bool, PublicFailure> {
-        let Some(result) = &task.result else {
+        let Some(result) = task.effective_result() else {
             return Ok(false);
         };
         match self.task_content(session, result) {
@@ -165,7 +165,7 @@ impl Owner {
         let result = record
             .tasks
             .get(&task_id)
-            .and_then(|task| task.result.as_ref())
+            .and_then(TaskRecord::effective_result)
             .ok_or_else(crate::host::read_model::not_found)?;
         String::from_utf8(self.task_content(session, result)?.bytes).map_err(|_| {
             failure("declared text output is not UTF-8; download individual artifacts")

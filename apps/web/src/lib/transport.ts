@@ -152,15 +152,15 @@ export class DaemonClient {
     return decodeResponse<T>(await response.json());
   }
 
-  async download(path: string): Promise<Blob> {
-    return (await this.#fetch(path, { signal: AbortSignal.timeout(30_000) })).blob();
+  async download(path: string, signal: AbortSignal): Promise<Blob> {
+    return (await this.#fetch(path, { signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]) })).blob();
   }
 
   // Artifact GET returns a bounded range, even without a Range header.
   // Only release a download when all the named publication's bytes arrived.
   async downloadPublication(id: string, bytes: number, limit: number, signal: AbortSignal): Promise<Blob> {
-    if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes > limit) throw new Error('This publication exceeds the task output limit.');
-    const parts: Blob[] = [];
+    if (!Number.isSafeInteger(limit) || !Number.isSafeInteger(bytes) || bytes < 0 || bytes > limit) throw new Error('This publication exceeds the task output limit.');
+    const data = new Uint8Array(bytes);
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
     let offset = 0;
     do {
@@ -169,14 +169,28 @@ export class DaemonClient {
         headers: { Range: `bytes=${offset}-${end}` }, signal: deadline,
       });
       if (response.status !== 206 || response.headers.get('Content-Range') !== `bytes ${offset}-${end}/${bytes}`) {
+        await response.body?.cancel();
         throw new Error('This range does not match the reviewed publication. Refresh its evidence.');
       }
-      const part = await response.blob();
-      if (part.size !== (bytes ? end - offset + 1 : 0)) throw new Error('The publication download was incomplete.');
-      parts.push(part);
-      offset = end + 1;
+      const reader = response.body?.getReader();
+      const next = bytes ? end + 1 : 0;
+      if (reader) {
+        try {
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            if (value.length > next - offset) throw new Error('The response exceeded the requested publication range.');
+            data.set(value, offset);
+            offset += value.length;
+          }
+        } finally {
+          await reader.cancel().catch(() => undefined);
+          reader.releaseLock();
+        }
+      }
+      if (offset !== next) throw new Error('The publication download was incomplete.');
     } while (offset < bytes);
-    return new Blob(parts);
+    return new Blob([data], { type: 'application/octet-stream' });
   }
 
   async stream(path: string, onEvent: (event: StreamEvent) => void, signal: AbortSignal, cursor?: string): Promise<void> {

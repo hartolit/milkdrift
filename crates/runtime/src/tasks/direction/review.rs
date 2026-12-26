@@ -57,7 +57,7 @@ impl TaskRuntime {
                 paths: task.definition.paths.clone(),
             });
             if (next.pins(id) || roots.contains(id))
-                && let Some(result) = &task.result
+                && let Some(result) = task.effective_result()
             {
                 for (name, reference) in &result.outputs {
                     evidence.push((id.clone(), name.clone(), reference.clone()));
@@ -200,7 +200,8 @@ impl WorkflowRecord {
                         action = "redirect";
                         if dissent.as_ref().is_some_and(|id| {
                             self.tasks.get(id).is_none_or(|task| {
-                                task.result.is_none() || task.state != TaskState::Completed
+                                task.effective_result().is_none()
+                                    || task.state != TaskState::Completed
                             })
                         }) {
                             return Err(invalid("select a completed review as the challenge"));

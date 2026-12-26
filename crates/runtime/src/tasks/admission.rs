@@ -737,7 +737,7 @@ impl TaskRuntime {
         receipt(self.save(&record, Some(expected), Some((acceptance, input_bindings)))?)
     }
 
-    fn replay(
+    pub(super) fn replay(
         &self,
         actor: &str,
         key: &str,
@@ -800,8 +800,7 @@ fn validate_selected(
             record
                 .tasks
                 .get(producer)?
-                .result
-                .as_ref()?
+                .effective_result()?
                 .outputs
                 .get(output)
         },
@@ -822,7 +821,7 @@ fn stale_generation(expected: u64, actual: u64) -> RuntimeError {
     ))
 }
 
-fn canonical_transport_value(bytes: &[u8]) -> Result<serde_json::Value, RuntimeError> {
+pub(super) fn canonical_transport_value(bytes: &[u8]) -> Result<serde_json::Value, RuntimeError> {
     if bytes.is_empty() || bytes.len() > 1_000_000 {
         return Err(invalid(
             "canonical public request exceeds its bounded receipt allowance",
@@ -835,7 +834,7 @@ fn canonical_transport_value(bytes: &[u8]) -> Result<serde_json::Value, RuntimeE
     Ok(value)
 }
 
-fn canonical_request(
+pub(super) fn canonical_request(
     workflow: Option<&WorkflowId>,
     request: serde_json::Value,
 ) -> Result<Vec<u8>, RuntimeError> {
@@ -847,7 +846,9 @@ fn canonical_request(
     })?)
 }
 
-fn receipt(outcome: WorkflowCommitOutcome) -> Result<WorkflowCommandReceipt, RuntimeError> {
+pub(super) fn receipt(
+    outcome: WorkflowCommitOutcome,
+) -> Result<WorkflowCommandReceipt, RuntimeError> {
     match outcome {
         WorkflowCommitOutcome::Applied(Some(receipt)) | WorkflowCommitOutcome::Replay(receipt) => {
             Ok(receipt)

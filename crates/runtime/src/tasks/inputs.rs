@@ -135,8 +135,7 @@ impl Readiness {
                 *state = Some(task.state);
                 task.state != TaskState::Completed
                     || task
-                        .result
-                        .as_ref()
+                        .effective_result()
                         .is_none_or(|result| !result.outputs.contains_key(output))
             }
             Need::Supplied(..) => true,
@@ -220,8 +219,7 @@ pub(super) fn resolve_inputs(
                         .get(task)
                         .ok_or_else(|| format!("producer {task} is absent"))?;
                     match producer
-                        .result
-                        .as_ref()
+                        .effective_result()
                         .and_then(|result| result.outputs.get(output))
                     {
                         Some(reference) => TaskInputValue::Artifact {
@@ -239,7 +237,7 @@ pub(super) fn resolve_inputs(
                         return Err(format!("producer {task} is not settled"));
                     }
                     TaskInputValue::Json {
-                        value: serde_json::json!({"task":task,"state":producer.state,"result":producer.result}),
+                        value: serde_json::json!({"task":task,"state":producer.state,"result":producer.effective_result()}),
                     }
                 }
             };

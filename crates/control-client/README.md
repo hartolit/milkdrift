@@ -67,6 +67,10 @@ the reviewed period and generation with `set_workflow_retention`. Use
 `workflow_retention_receipt` to resolve a lost reply before obtaining
 another preview. A new approval requires a fresh preview after restart.
 
+A [peer reconciliation](../../docs/reference/control-api.md#peer-reconciliation)
+uses `change_workflow` with just `TaskChangeDto::Reconcile`. Read the task
+after acceptance to distinguish pending evidence, dispute and terminal status.
+
 ## Independent host operations
 
 `execution_discovery` and `prepare_invocation` expose configured independent capabilities in either

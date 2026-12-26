@@ -22,6 +22,7 @@ fn scope() -> Result<WorkflowRunScope, Box<dyn std::error::Error>> {
 fn even_a_wildcard_owner_must_name_one_task_workflow_and_decide_directly() -> TestResult {
     let decisions = [
         AuthorityOperation::SteerWorkflow,
+        AuthorityOperation::ReconcileWorkflowPeer,
         AuthorityOperation::AmendWorkflowCriteria,
         AuthorityOperation::ApproveWorkflowEvidence,
     ];

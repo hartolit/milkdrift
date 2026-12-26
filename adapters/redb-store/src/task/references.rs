@@ -108,9 +108,10 @@ impl Delta {
 
 // A task has up to 129 versions with 64 inline sources each, 256
 // dependencies, two correction links, 64 names, 64 captures, 64 named
-// outputs and 256 terminal references. A lease and settlement are exclusive.
+// outputs and 256 terminal references. A late peer result can have its
+// own named outputs. A lease and settlement are exclusive.
 const MAX_TARGETS: usize =
-    129 * MAX_TASK_INPUTS + 256 + 2 + 2 * MAX_TASK_INPUTS + 64 + InvocationRequest::MAX_INPUTS + 1;
+    129 * MAX_TASK_INPUTS + 256 + 2 + 3 * MAX_TASK_INPUTS + 64 + InvocationRequest::MAX_INPUTS + 1;
 
 fn update(
     table: &mut Table<'_>,

@@ -128,6 +128,16 @@ runtime edit transaction as humans. The host's `ModelToolLoopAdapter` consumes p
 messages and the configured adapter's maximum envelope; its loop cannot create workflow tasks.
 Frozen dispatch tool fields carry explicit permissions into that host boundary, never UI state.
 
+For remote task execution, the host and runtime reporting traits carry a
+`PeerBinding` before input transfer. Runtime issues a `PeerLookup` for one
+stored operation. The daemon checks access and calls `PeerRegistry::lookup_operation`
+outside the workflow lock. Its `PeerObservationProof` is internal evidence from
+the authenticated adapter. Public clients can request observation but cannot
+submit a proof. Runtime owns the retry decision and the appended `PeerResolution`.
+Use `TaskRecord::effective_result` for usable output and the original reports
+for what the worker knew at the time. The shared `serving_invocation_identity`
+lets storage verify that recovered output belongs to the original serving operation.
+
 `WorkflowPause` and the optional `StepAccount` with its ordered `StepEntry` records are durable
 evidence. `StepKind` also crosses the workspace boundary with `StepRequest` on both reporting
 traits. The host checks the same maximum tool count as runtime. Only runtime commits a step.

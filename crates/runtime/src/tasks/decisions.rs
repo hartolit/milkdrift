@@ -181,6 +181,17 @@ impl WorkflowRecord {
                 .iter()
                 .filter_map(|report| report.kind().output())
                 .find_map(|(name, reference)| (name == "model_response").then_some(reference))
+                .or_else(|| {
+                    start
+                        .peer
+                        .as_ref()?
+                        .resolution
+                        .as_ref()?
+                        .result
+                        .as_ref()?
+                        .outputs
+                        .get("model_response")
+                })
         });
         let published =
             planner.filter(|_| response.is_some() || task.state == TaskState::Completed);

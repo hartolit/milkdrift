@@ -3,7 +3,7 @@ use super::support::*;
 use serde_json::{Value, json};
 
 fn protocol() -> Value {
-    json!({"major":3,"minor":16})
+    json!({"major":3,"minor":17})
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -30,13 +30,15 @@ async fn raw_actor_can_return_review_and_fence_a_task_without_exposing_receipt_k
     let operation = session
         .pointer("/authoring/0")
         .ok_or("missing authoring choices")?;
+    let capability = operation.get("capability").ok_or("missing capability")?;
     let definition = json!({"title":"K","description":"Calibration","instructions":"Read the supplied file",
-        "capability":operation["capability"],"inputs":{"file":{"kind":"supplied","name":"file","optional":false}},
+        "capability":capability,"inputs":{"file":{"kind":"supplied","name":"file","optional":false}},
         "dependencies":[],"required":true,"corrective_of":null,"paths":[]});
     for predicates in [json!({}), json!({"k":"success","unrelated":"settled"})] {
         let mut malformed = definition.clone();
-        malformed["dependencies"] = json!(["k", "k"]);
-        malformed["dependency_predicates"] = predicates;
+        let fields = malformed.as_object_mut().ok_or("expected definition")?;
+        fields.insert("dependencies".into(), json!(["k", "k"]));
+        fields.insert("dependency_predicates".into(), predicates);
         let refusal = reqwest::Client::new()
             .post(daemon.endpoint.join("v1/workflows")?)
             .bearer_auth(CONTROLLER_TOKEN)
@@ -55,7 +57,10 @@ async fn raw_actor_can_return_review_and_fence_a_task_without_exposing_receipt_k
     }))).await?;
     let path = format!(
         "v1/workflows/{}",
-        accepted["workflow_id"].as_str().ok_or("missing workflow")?
+        accepted
+            .get("workflow_id")
+            .and_then(Value::as_str)
+            .ok_or("missing workflow")?
     );
     let before = raw(&daemon, reqwest::Method::GET, &path, None).await?;
     assert_eq!(before.pointer("/review/direction"), Some(&Value::Null));
@@ -63,13 +68,23 @@ async fn raw_actor_can_return_review_and_fence_a_task_without_exposing_receipt_k
         before.pointer("/review/recent/0/request_id"),
         Some(&json!("initial"))
     );
+    let id = capability.get("id").ok_or("missing capability id")?;
+    let name = capability.get("operation").ok_or("missing operation")?;
+    let revision = operation
+        .get("generation")
+        .ok_or("missing capability generation")?;
+    let generation = before
+        .get("generation")
+        .ok_or("missing workflow generation")?;
     let decision = json!({"kind":"enroll","objective":"Compare client clocks","reason":"Challenge a server-only explanation",
-        "operations":[{"capability":operation["capability"]["id"],"operation":operation["capability"]["operation"],
-        "generation":operation["generation"],"allow_tools":false,"allow_writes":false}],"checks":[],"carry":[]});
-    let proposed = json!({"decision":decision,"expected_generation":before["generation"]});
+        "operations":[{"capability":id,"operation":name,
+        "generation":revision,"allow_tools":false,"allow_writes":false}],"checks":[],"carry":[]});
+    let proposed = json!({"decision":decision,"expected_generation":generation});
     let preview_path = format!("{path}/direction-preview");
     let mut drift = proposed.clone();
-    drift["decision"]["operations"][0]["generation"] = json!(999999);
+    *drift
+        .pointer_mut("/decision/operations/0/generation")
+        .ok_or("missing revision")? = json!(999999);
     let client = reqwest::Client::new();
     let refused = client
         .post(daemon.endpoint.join(&preview_path)?)
@@ -90,8 +105,9 @@ async fn raw_actor_can_return_review_and_fence_a_task_without_exposing_receipt_k
         preview.pointer("/tasks/0/currently_permitted"),
         Some(&json!(true))
     );
-    let commit = json!({"request_id":"guide","expected_generation":before["generation"],
-        "changes":[{"kind":"guide","decision":decision,"preview":preview["proof"]}]});
+    let proof = preview.get("proof").ok_or("missing preview proof")?;
+    let commit = json!({"request_id":"guide","expected_generation":generation,
+        "changes":[{"kind":"guide","decision":decision,"preview":proof}]});
     let changes = format!("{path}/changes");
     let receipt = raw(
         &daemon,
@@ -164,7 +180,7 @@ async fn independent_client_negotiates_capacity_and_observes_scoped_disclosure()
     let old = client
         .post(daemon.endpoint.join("v1/version")?)
         .bearer_auth(CONTROLLER_TOKEN)
-        .json(&json!({"protocol":{"major":3,"minor":15}}))
+        .json(&json!({"protocol":{"major":3,"minor":16}}))
         .send()
         .await?;
     assert_eq!(old.status(), reqwest::StatusCode::UPGRADE_REQUIRED);

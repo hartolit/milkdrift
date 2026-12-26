@@ -96,6 +96,9 @@ impl Owner {
             .into_iter()
             .map(|change| {
                 Ok(match change {
+                    TaskChangeDto::Reconcile { .. } => {
+                        return Err(failure("submit peer reconciliation separately"));
+                    }
                     TaskChangeDto::Guide { decision, preview } => TaskChange::Guide {
                         decision: self.direction_decision(session, &workflow, decision)?,
                         preview,
@@ -271,7 +274,7 @@ impl Owner {
     }
 }
 
-fn public_receipt(
+pub(super) fn public_receipt(
     receipt: milkdrift_persistence::WorkflowCommandReceipt,
 ) -> Result<WorkflowReceipt, PublicFailure> {
     let aliases: BTreeMap<String, String> = serde_json::from_value(

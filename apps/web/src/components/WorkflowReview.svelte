@@ -6,6 +6,7 @@
   import { canGuide, confirmationLabels, decisionLabels, type DecisionDraft, type Guide } from '../lib/review';
   import { DaemonError, type DaemonClient } from '../lib/transport';
   import DecisionEditor from './DecisionEditor.svelte';
+  import OutputDownloads from './OutputDownloads.svelte';
 
   let { workflow, session, client, details, disabled, capacityBlocked, draft = $bindable(), onguide, onrefresh, onerror }: {
     workflow: WorkflowReadDto; session: TaskSessionDto; client: DaemonClient; details: TaskReadDto[];
@@ -220,16 +221,11 @@
     {#if evidence.result_restricted}
       <p>Access to this result is restricted.</p>
     {:else if evidence.result}
-      {#if !evidence.result.text_unavailable}
+      {#if !evidence.result.text_unavailable && evidence.result.text}
         <pre>{evidence.result.text}</pre>
         {#if evidence.result.text_truncated}<p>Only part of this result is shown.</p>{/if}
       {/if}
-      {#each Object.entries(evidence.result.outputs) as [name, output] (name)}
-        {#if output.available && output.artifact_id}
-          <button class="quiet" disabled={reading} onclick={() => download(output.artifact_id!, output.bytes)}>Download {name} · {output.bytes} bytes</button>
-          <small>{output.artifact_id}</small>
-        {:else}<p>{name} is unavailable.</p>{/if}
-      {/each}
+      <OutputDownloads outputs={evidence.result.outputs} disabled={reading} showIdentity ondownload={download} />
     {:else}<p>No retained result is available yet.</p>{/if}
     <button class="quiet" onclick={() => evidence = undefined}>Close evidence</button>
   {/if}

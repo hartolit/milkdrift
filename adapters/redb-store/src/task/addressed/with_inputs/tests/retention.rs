@@ -166,7 +166,7 @@ fn physical_40_keeps_compact_entries_and_only_queues_remaining_detail_on_resume(
         RedbStore::open(source.path()),
         Err(PersistenceError::UnsupportedVersion {
             found: 40,
-            supported: 42,
+            supported: 43,
             ..
         })
     ));

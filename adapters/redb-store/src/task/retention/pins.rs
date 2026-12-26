@@ -142,6 +142,8 @@ pub(super) fn protected(
             "/definition/corrective_of",
             "/adopted_correction",
             "/definition/actions",
+            "/frozen/peer/resolution",
+            "/frozen/peer/dispute",
         ]
         .iter()
         .any(|path| document.pointer(path).is_some_and(|v| !v.is_null()))

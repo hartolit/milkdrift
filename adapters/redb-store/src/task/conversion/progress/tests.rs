@@ -54,6 +54,11 @@ fn project(db: &Database, pass: &mut Progress, key: &str) -> TestResult<Workflow
         reserved_receipts: 0,
     };
     let write = db.begin_write()?;
+    // The projected rows still belong to the stopped physical generation.
+    // Checking a resumed prefix must use the same historical evidence rules.
+    write
+        .open_table(crate::schema::METADATA)?
+        .insert(crate::schema::SCHEMA_VERSION_KEY, 26)?;
     drop(write.open_table(crate::schema::WORKSPACE_BUDGETS)?);
     drop(write.open_table(crate::schema::WORKSPACE_USAGE)?);
     let rows = tasks("old")?;
@@ -105,9 +110,6 @@ fn retry_checks_both_snapshots_and_restores_each_account_once() -> TestResult {
     write
         .open_table(TASK_WORKFLOWS)?
         .insert("a", bytes.as_slice())?;
-    write
-        .open_table(crate::schema::METADATA)?
-        .insert(crate::schema::SCHEMA_VERSION_KEY, 26)?;
     crate::task::decisions::backfill(&write, &mut snapshot)?;
     crate::task::references::backfill(&write, &db.begin_read()?, &snapshot)?;
     let pins = crate::task::retention::backfill(&write, &db.begin_read()?, &snapshot)?;

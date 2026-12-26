@@ -4,6 +4,7 @@ import CanvasWorkspaceTestHarness from './CanvasWorkspaceTestHarness.svelte';
 import { acceptedTask, delayedRead, session, workflow } from '../lib/canvas.test-fixtures';
 import { addCanvasTask, cacheTask, copy, createCanvas, freezeCanvas, updateInstructions, type CanvasState } from '../lib/canvas';
 import { PROTOCOL, type ChangeWorkflowRequest, type TaskReadDto } from '../lib/protocol.generated';
+import * as presentation from '../lib/presentation';
 import { DaemonClient, DaemonError } from '../lib/transport';
 
 const version = `major=${PROTOCOL.major}&minor=${PROTOCOL.minor}`;
@@ -23,6 +24,82 @@ async function addTask(text: string) {
   await fireEvent.input(screen.getByLabelText('What should this task do?'), { target: { value: text } });
 }
 function inspector() { return screen.getByRole('complementary', { name: 'Selected item' }); }
+
+function uncertainPeer() {
+  const task = acceptedTask();
+  task.state = 'uncertain';
+  task.peer_recovery = {
+    peer: 'east', generation: '9007199254740993', invocation: 'm', request: 'request:m', request_digest: 'b3_measurement',
+    deadline_unix_ms: 100, attempts: 3, status: 'waiting', execution: null, terminal: null,
+    missing_content: false, dispute: null, can_reconcile: true,
+  };
+  return task;
+}
+
+it('lets the reconciler check a saved peer request without permission to edit or retry the operation', async () => {
+  const task = uncertainPeer();
+  const configured = { ...session(), can_create: false };
+  const snapshot = { ...workflow([task]), can_edit: false, can_stop: false };
+  const { connection, request } = client(configured, [task]);
+  render(CanvasWorkspaceTestHarness, { session: configured, client: connection, workflow: snapshot });
+  await fireEvent.click(await screen.findByRole('button', { name: /Accepted task ·/ }));
+  expect(screen.getByRole('region', { name: 'Peer evidence' }).textContent).toContain('Automatic checks have stopped');
+  await fireEvent.click(screen.getByText('Original operation'));
+  expect(screen.getByText('9007199254740993')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Request stop' })).toBeNull();
+  const check = delayedRead<unknown>();
+  request.mockReturnValueOnce(check.promise);
+  await fireEvent.click(screen.getByRole('button', { name: 'Check original peer request' }));
+  await waitFor(() => expect(request).toHaveBeenCalledWith('/v1/workflows/workflow-a/changes',
+    { request_id: expect.any(String), expected_generation: 5, changes: [{ kind: 'reconcile', task: task.id }] }));
+  expect(screen.getByText('Waiting for the daemon’s reply…')).toBeTruthy();
+  expect(screen.queryByText(/unconfirmed/)).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Replay exact submission' })).toBeNull();
+  const change = request.mock.calls.at(-1)![1] as ChangeWorkflowRequest;
+  check.resolve({ request_id: change.request_id, workflow_id: snapshot.id, generation: 6, aliases: {} });
+  await screen.findByText(/Observation recorded/);
+});
+
+it('drops peer detail on denied reconciliation and preserves the unrelated drawing for review', async () => {
+  const task = uncertainPeer(), snapshot = workflow([task]);
+  const { connection, request } = client(session(), [task]);
+  const initial = createCanvas(session(), { kind: 'existing', workflowId: snapshot.id, title: snapshot.title, generation: 5 });
+  const draft = addCanvasTask(initial, session());
+  updateInstructions(initial, draft, 'Independent calibration');
+  let state!: CanvasState;
+  const onerror = vi.fn();
+  render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: snapshot, initial, onerror, onstate: value => state = value });
+  await fireEvent.click(await screen.findByRole('button', { name: /Accepted task ·/ }));
+  request.mockRejectedValueOnce(new DaemonError('unauthorized', 'Observation access was removed.', 403));
+  await fireEvent.click(await screen.findByRole('button', { name: 'Check original peer request' }));
+  await screen.findByText('Observation access was removed.');
+  expect(screen.queryByRole('region', { name: 'Peer evidence' })).toBeNull();
+  expect(state.tasks[0].definition.instructions).toBe('Independent calibration');
+  expect(state.pending).toBeNull();
+  expect(onerror).not.toHaveBeenCalled();
+});
+
+it('refreshes checks and disputes even if the task summary is unchanged and a prior read arrives late', async () => {
+  const task = uncertainPeer();
+  const other = acceptedTask('other');
+  other.definition.title = 'Independent calibration';
+  const snapshot = workflow([task, other]);
+  const { connection, request } = client(session(), [task, other]);
+  const { rerender } = render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: snapshot });
+  await fireEvent.click(await screen.findByRole('button', { name: /Accepted task ·/ }));
+  await screen.findByRole('button', { name: 'Check original peer request' });
+  const late = delayedRead<TaskReadDto>();
+  request.mockReturnValueOnce(late.promise)
+    .mockResolvedValueOnce({ ...task, peer_recovery: { ...task.peer_recovery!, status: 'disputed', dispute: 'conflict', can_reconcile: false } });
+  await rerender({ workflow: { ...snapshot, generation: 6 } });
+  await rerender({ workflow: { ...snapshot, generation: 7 } });
+  late.resolve(task);
+  await screen.findByText(/peer returned conflicting evidence/);
+  expect(screen.queryByRole('button', { name: 'Check original peer request' })).toBeNull();
+  await rerender({ workflow: { ...snapshot, generation: 7 } });
+  expect(request.mock.calls.filter(([path]) => path.endsWith('/other'))).toHaveLength(1);
+  expect(request.mock.calls.filter(([path]) => path.endsWith('/accepted-task'))).toHaveLength(3);
+});
 
 it('lets a renewer inspect a paused task, its input and its connections without editing or resuming', async () => {
   const task = acceptedTask();
@@ -236,6 +313,121 @@ it('does not present a single visible page entry as the workflow result', async 
   render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: snapshot });
   expect(screen.queryByRole('button', { name: 'Read result' })).toBeNull();
   expect(screen.getByRole('button', { name: 'Next task page' })).toBeTruthy();
+});
+
+function measurement() {
+  const task = uncertainPeer();
+  task.state = 'completed';
+  task.peer_recovery = { ...task.peer_recovery!, status: 'resolved', terminal: 'success', execution: 'peer-execution' };
+  task.result = {
+    text: '', text_unavailable: false, text_truncated: false, digest: 'empty-text', follow_up_output: null,
+    artifacts: ['retained-measurement'], input_digests: {},
+    outputs: { host_result: { available: true, artifact_id: 'retained-measurement', bytes: 3, media_type: 'application/octet-stream' } },
+  };
+  return task;
+}
+
+it('shows the confirmed outcome without offering expired bytes as a result', async () => {
+  const task = measurement();
+  task.result = null;
+  task.peer_recovery!.missing_content = true;
+  const { connection } = client(session(), [task]);
+  render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: workflow([task]) });
+  await fireEvent.click(screen.getByRole('button', { name: 'View task' }));
+  const evidence = await screen.findByRole('region', { name: 'Peer evidence' });
+  expect(evidence.textContent).toContain('The peer confirmed success');
+  expect(evidence.textContent).toContain('The output could not be retrieved');
+  expect(screen.queryByText(/No result has been retained yet/)).toBeNull();
+  expect(screen.queryByRole('button', { name: /^(Read result|Download|Follow up)/ })).toBeNull();
+});
+
+it('offers the exact binary publication to a reader instead of an empty text export', async () => {
+  const task = measurement();
+  const { connection } = client(session(), [task]);
+  const bytes = new Blob([new Uint8Array([0xff, 0, 0x80])]);
+  const read = vi.spyOn(connection, 'downloadPublication').mockResolvedValue(bytes);
+  const combined = vi.spyOn(connection, 'download');
+  const save = vi.spyOn(presentation, 'saveBlob').mockImplementation(() => {});
+  render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: { ...workflow([task]), can_edit: false } });
+  await fireEvent.click(screen.getByRole('button', { name: 'Read result' }));
+  const button = await screen.findByRole('button', { name: 'Download host_result · 3 bytes' });
+  expect(screen.getByText('application/octet-stream')).toBeTruthy();
+  expect(screen.queryByTestId('result-output')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Download result' })).toBeNull();
+  expect(screen.queryByText(/Follow up/)).toBeNull();
+  await fireEvent.click(button);
+  expect(read).toHaveBeenCalledExactlyOnceWith('retained-measurement', 3, session().task_output_limit_bytes, expect.any(AbortSignal));
+  expect(save).toHaveBeenCalledExactlyOnceWith('output-host_result.bin', bytes);
+  expect(combined).not.toHaveBeenCalled();
+});
+
+it('withholds unavailable publications and offers raw bytes when declared text cannot be decoded', async () => {
+  const task = measurement();
+  task.result!.text_unavailable = true;
+  task.result!.outputs.host_result.media_type = 'text/plain';
+  task.result!.outputs.expired = { available: false, artifact_id: 'old', bytes: 1, media_type: null };
+  task.result!.outputs.restricted = { available: true, artifact_id: null, bytes: 1, media_type: null };
+  const { connection } = client(session(), [task]);
+  render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: workflow([task]) });
+  await fireEvent.click(screen.getByRole('button', { name: 'Read result' }));
+  await screen.findByText(/cannot be displayed as text/);
+  expect(screen.getByText('expired is unavailable.')).toBeTruthy();
+  expect(screen.getByText('restricted is unavailable.')).toBeTruthy();
+  expect(screen.getAllByRole('button', { name: /^Download / }).map(button => button.textContent?.trim())).toEqual(['Download host_result · 3 bytes']);
+});
+
+it('keeps the text preview and combined download ahead of individual outputs', async () => {
+  const task = measurement();
+  task.result!.text = 'Report';
+  task.result!.text_truncated = true;
+  task.result!.outputs.report = { available: true, artifact_id: 'report-id', bytes: 24, media_type: 'text/plain' };
+  const { connection } = client(session(), [task]);
+  const text = new Blob(['Report with more content']);
+  const combined = vi.spyOn(connection, 'download').mockResolvedValue(text);
+  const save = vi.spyOn(presentation, 'saveBlob').mockImplementation(() => {});
+  render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: workflow([task]) });
+  await fireEvent.click(screen.getByRole('button', { name: 'Read result' }));
+  expect((await screen.findByTestId('result-output')).textContent).toBe('Report');
+  await fireEvent.click(screen.getByRole('button', { name: 'Download result' }));
+  expect(combined).toHaveBeenCalledExactlyOnceWith('/v1/workflows/workflow-a/tasks/accepted-task/result/content', expect.any(AbortSignal));
+  expect(save).toHaveBeenCalledExactlyOnceWith('Accepted task-result.txt', text);
+  const details = screen.getByText('Individual outputs');
+  expect(details.closest('details')?.open).toBe(false);
+  await fireEvent.click(details);
+  expect(screen.getByRole('button', { name: 'Download report · 24 bytes' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Download host_result · 3 bytes' })).toBeTruthy();
+});
+
+it('aborts a publication read and ignores its late bytes when workflow access changes', async () => {
+  const task = measurement(), snapshot = workflow([task]);
+  const { connection, request } = client(session(), [task]);
+  const late = delayedRead<Blob>();
+  const download = vi.spyOn(connection, 'downloadPublication').mockReturnValue(late.promise);
+  const save = vi.spyOn(presentation, 'saveBlob').mockImplementation(() => {});
+  const { rerender } = render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: snapshot });
+  await fireEvent.click(screen.getByRole('button', { name: 'Read result' }));
+  await fireEvent.click(await screen.findByRole('button', { name: /^Download host_result/ }));
+  request.mockResolvedValueOnce({ ...task, result: null, result_restricted: true });
+  await rerender({ workflow: { ...snapshot, can_edit: false } });
+  await screen.findByText('This connection cannot read the retained result.');
+  expect(download.mock.calls[0][3].aborted).toBe(true);
+  late.resolve(new Blob(['private']));
+  await late.promise;
+  expect(save).not.toHaveBeenCalled();
+  expect(screen.queryByText(/host_result/)).toBeNull();
+});
+
+it.each([403, 404])('withdraws cached outputs on a %i during a named download', async status => {
+  const task = measurement();
+  const { connection } = client(session(), [task]);
+  vi.spyOn(connection, 'downloadPublication').mockRejectedValue(new DaemonError('unavailable', 'Output unavailable.', status));
+  const save = vi.spyOn(presentation, 'saveBlob').mockImplementation(() => {});
+  render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: workflow([task]) });
+  await fireEvent.click(screen.getByRole('button', { name: 'Read result' }));
+  await fireEvent.click(await screen.findByRole('button', { name: /^Download host_result/ }));
+  await screen.findByText('Output unavailable.');
+  expect(screen.queryByText(/host_result/)).toBeNull();
+  expect(save).not.toHaveBeenCalled();
 });
 
 it.each(['failed', 'unavailable', 'ambiguous', 'readable'] as const)('offers no follow-up when the daemon withholds the shortcut for a %s result', async (kind) => {

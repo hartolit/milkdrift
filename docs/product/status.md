@@ -85,6 +85,13 @@ Durable native path claims coordinate declared reads/writes, including aliases a
 Local artifact materialization checks the task actor's current read authority. Storage reserves
 settlement/control headroom before ordinary admission. Independent direct invocation, authenticated
 execution hosts and managed-resource generation/lifetime protections retain their own boundaries.
+For a bound peer execution the daemon can recover an interrupted observation
+after restart, even if it missed the acceptance reply. It can settle the old
+clock without retrieving expired output. An authorized reviewer can
+[check again](../operations/peers.md#check-an-interrupted-workflow-task)
+after automatic checks stop. Unbound historical operations and contradictory
+evidence still require independent investigation. There is no override that
+can declare success or release a physical hold.
 Execution time includes simultaneous open attempts; uncertainty and restart do not refund spending.
 
 An explicit pause survives supplying inputs, unrelated edits and restart. An authorized resume
@@ -175,11 +182,11 @@ The store is a development cutover. Earlier graph, revision, proposal, controlle
 prompt-sequence, workflow-publication and evaluated-learning product paths are retired, with no
 migration or compatibility reader in the current executable. Only offline inspection reads task documents 3–6.
 A version 3 question without an identified owner becomes an explicit pause. The current daemon opens
-physical 42 stores created fresh or activated after offline checks. Offline staging preserves the source and guards its copy.
+physical 43 stores created fresh or activated after offline checks. Offline staging preserves the source and guards its copy.
 Both inline and addressed offline projections hold existing and late proposals from
 legacy planners for individual review. Newly created planners still use the checked proposal path.
 The offline check keeps the input values visible in physical 19, 20 and 25. Older
-replacements are unavailable there. Physical 26 through 41 retain their binding
+replacements are unavailable there. Physical 26 through 42 retain their binding
 history and review flags. The check compares an existing work index with
 the copied tasks and builds one for earlier sources. It preserves executor
 release acknowledgments from physical 29 and decision history from physical 30. Conversion records the controls
@@ -188,7 +195,7 @@ dependencies, captured artifacts, supplied uploads, leases and settlement times.
 Once a corrective chain has no live work or unmet requirement,
 its failure count leaves routine scheduler reads. Reopening the chain
 requires that stored count, including when it was zero.
-Conversion preserves these links from physical 31 through 41.
+Conversion preserves these links from physical 31 through 42.
 Physical 36 also keeps a durable position for high fan-out updates. A consumer
 waits until its page has been checked and runtime has rechecked its inputs.
 Busy retries, time accounting, stops and proposal dismissals have protected

@@ -22,6 +22,50 @@ describe('authenticated observation transport', () => {
     fetchMock.mockRestore();
   });
 
+  it('preserves arbitrary bytes across chunks and stops reading as soon as the range is exceeded', async () => {
+    const client = new DaemonClient('http://127.0.0.1:10001', 'private-value');
+    const { signal } = new AbortController();
+    const cancel = vi.fn();
+    const response = (extra: boolean) => new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(Uint8Array.of(0xff, 0));
+        controller.enqueue(Uint8Array.of(0x80));
+        if (extra) controller.enqueue(Uint8Array.of(4));
+        else controller.close();
+      }, cancel,
+    }), { status: 206, headers: { 'Content-Range': 'bytes 0-2/3', 'Content-Type': 'text/html' } });
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(response(false)).mockResolvedValueOnce(response(true));
+    const file = await client.downloadPublication('output', 3, 3, signal);
+    expect(file.type).toBe('application/octet-stream');
+    const bytes = await new Promise<ArrayBuffer>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result as ArrayBuffer);
+      reader.onerror = () => reject(reader.error);
+      reader.readAsArrayBuffer(file);
+    });
+    expect(new Uint8Array(bytes)).toEqual(Uint8Array.of(0xff, 0, 0x80));
+    await expect(client.downloadPublication('output', 3, 3, signal)).rejects.toThrow('exceeded the requested publication range');
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it('checks access even for zero bytes and never returns a prefix if a later range is denied', async () => {
+    const client = new DaemonClient('http://127.0.0.1:10001', 'private-value');
+    client.bindIdentity('origin');
+    const { signal } = new AbortController();
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(null, { status: 206, headers: { 'Content-Range': 'bytes 0-0/0' } }))
+      .mockResolvedValueOnce(new Response(new Uint8Array(1048576), { status: 206, headers: { 'Content-Range': 'bytes 0-1048575/1048577' } }))
+      .mockResolvedValueOnce(Response.json({ code: 'unauthorized', message: 'Access removed.' }, { status: 403 }));
+    await expect(client.downloadPublication('output', 0, 0, signal)).resolves.toMatchObject({ size: 0 });
+    await expect(client.downloadPublication('output', 1048577, 2097152, signal)).rejects.toMatchObject({ status: 403 });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    for (const [url, options] of fetchMock.mock.calls) {
+      expect(url).toBe('http://127.0.0.1:10001/v1/artifacts/output/content');
+      expect(new Headers(options?.headers).get('Authorization')).toBe('Bearer private-value');
+      expect(new Headers(options?.headers).get('x-milkdrift-daemon')).toBe('origin');
+    }
+  });
+
   it('keeps credentials in headers and clears them on disconnect', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ protocol: PROTOCOL, value: { daemon_id: 'a' } })));
     const client = new DaemonClient('http://127.0.0.1:10001', 'private-value');

@@ -11,6 +11,13 @@ and tombstone contracts remain exact across restart.
 
 ## Authentication and session
 
+Workflow recovery uses the same lookup route after losing an acceptance reply.
+The origin compares the authenticated request digest against its saved binding
+before reading contiguous observations or a terminal summary. The execution
+deadline remains part of that digest. A later output transfer requires current
+permission and a bounded transfer window. The peer never starts the invocation
+to answer a lookup.
+
 For two-daemon configuration and diagnostics, follow [peer operations](../operations/peers.md).
 The [protocol package guide](../../crates/peer-protocol/README.md) follows a remote invocation;
 this reference owns its message and retention contract.

@@ -1,9 +1,15 @@
-//! Deterministic two-daemon authenticated catalog and local registration coverage.
+//! Authenticated peer execution, interruption and recovery through real daemon listeners.
 
+#[path = "support/binary.rs"]
+mod binary;
 #[path = "two_daemon_peer/placement.rs"]
 mod placement;
 #[path = "support/process.rs"]
 mod process;
+#[path = "two_daemon_peer/recovery.rs"]
+mod recovery;
+#[path = "two_daemon_peer/relay.rs"]
+mod relay;
 use process::configured_process_profile;
 
 use std::{
@@ -43,6 +49,7 @@ const DELEGATED_CALL_MS: u64 = 30_000;
 const RUN_OBSERVATION_TIMEOUT: Duration = Duration::from_millis(DELEGATED_CALL_MS + 10_000);
 
 struct RunningDaemon {
+    endpoint: Url,
     client: ControlClient,
     stop: oneshot::Sender<()>,
     task: JoinHandle<Result<(), milkdrift_daemon::HostError>>,
@@ -285,12 +292,24 @@ async fn start_plan(
             tracing::debug!("fixture caller exited; shutting down daemon");
         }
     }));
-    let client = ControlClient::new(
-        ClientConfig::new(endpoint),
-        BearerCredential::new(OPERATOR_TOKEN)?,
-    )?;
+    let client = control_client(&endpoint, OPERATOR_TOKEN)?;
     client.readiness().await?;
-    Ok(RunningDaemon { client, stop, task })
+    Ok(RunningDaemon {
+        endpoint,
+        client,
+        stop,
+        task,
+    })
+}
+
+fn control_client(
+    endpoint: &Url,
+    token: &str,
+) -> Result<ControlClient, milkdrift_control_client::ClientError> {
+    ControlClient::new(
+        ClientConfig::new(endpoint.clone()),
+        BearerCredential::new(token)?,
+    )
 }
 
 fn configuration(
@@ -325,11 +344,11 @@ fn configuration_document(
             .port_or_known_default()
             .ok_or("peer endpoint port absent")?
     );
-    let executable_root = process::executable()?
+    let executable_root = process::executable_for(root)?
         .parent()
         .ok_or("canonical test executable has no parent")?
         .to_owned();
-    let temporary_root = std::env::temp_dir().canonicalize()?;
+    let temporary_root = root.path().canonicalize()?;
     let mut operator_authority = ActorGrantConfig::dangerous_administrator();
     operator_authority.resources.network = NetworkScope::new(
         BTreeSet::from([NetworkProfileRef::new(format!("peer:{remote_peer}"))?]),
@@ -456,6 +475,15 @@ async fn submit_remote(
     key: &str,
     hosts: &[&str],
 ) -> TestResult<WorkflowReceipt> {
+    let request = remote_request(client, key, hosts).await?;
+    Ok(client.create_workflow(&request).await?)
+}
+
+async fn remote_request(
+    client: &ControlClient,
+    key: &str,
+    hosts: &[&str],
+) -> TestResult<CreateWorkflowRequest> {
     let capabilities = client.capabilities().await?;
     let tasks=hosts.iter().enumerate().map(|(index,host)| {
         let selected=capabilities.iter().find(|candidate|candidate.peer_id.as_deref()==Some(*host) && candidate.current && !candidate.draining && candidate.operations.iter().any(|operation|operation=="process.execute")).ok_or("requested peer has no authorized configured process")?;
@@ -469,7 +497,7 @@ async fn submit_remote(
     let request: CreateWorkflowRequest = serde_json::from_value(
         serde_json::json!({"request_id":key,"title":key,"description":"Authenticated peer execution", "tasks":tasks,"inputs":{},"finish_when_settled":true,"limits":null}),
     )?;
-    Ok(client.create_workflow(&request).await?)
+    Ok(request)
 }
 
 async fn completed_tasks(client: &ControlClient, workflow: &str) -> TestResult<Vec<TaskReadDto>> {

@@ -12,8 +12,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-const DECISIONS: [AuthorityOperation; 3] = [
+const DECISIONS: [AuthorityOperation; 4] = [
     AuthorityOperation::SteerWorkflow,
+    AuthorityOperation::ReconcileWorkflowPeer,
     AuthorityOperation::AmendWorkflowCriteria,
     AuthorityOperation::ApproveWorkflowEvidence,
 ];
@@ -106,7 +107,20 @@ fn each_role_adds_only_its_own_decisions_with_current_workflow_scope() -> TestRe
         WorkflowSteward,
     };
     for (preset, base, extra) in [
-        (WorkflowOwner, Autonomous, BTreeSet::from(DECISIONS)),
+        (
+            WorkflowOwner,
+            Autonomous,
+            BTreeSet::from([
+                SteerWorkflow,
+                AmendWorkflowCriteria,
+                ApproveWorkflowEvidence,
+            ]),
+        ),
+        (
+            AuthorityPreset::WorkflowReconciler,
+            Observer,
+            BTreeSet::from([AuthorityOperation::ReconcileWorkflowPeer]),
+        ),
         (WorkflowSteward, Supervisor, BTreeSet::from([SteerWorkflow])),
         (
             CriteriaEditor,

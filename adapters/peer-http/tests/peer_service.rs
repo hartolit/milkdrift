@@ -4,6 +4,8 @@
 mod artifact_transfer;
 #[path = "peer_service/lifecycle.rs"]
 mod lifecycle;
+#[path = "peer_service/recovery.rs"]
+mod recovery;
 #[path = "peer_service/storage.rs"]
 mod storage;
 #[path = "peer_service/support.rs"]

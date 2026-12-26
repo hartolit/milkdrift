@@ -193,6 +193,16 @@ impl<'a> AdapterInvocation<'a> {
 /// return from [`AdapterReporter::invocation`] means the observation crossed the owning durable
 /// boundary; it is not merely queued in adapter memory.
 pub trait AdapterReporter: Send + Sync {
+    /// Acknowledge the original request including its deadline before staging any inputs.
+    ///
+    /// # Errors
+    /// A missing workflow owner or failed commit forbids remote submission.
+    fn bind_peer(&self, _binding: milkdrift_runtime::PeerBinding) -> Result<(), AdapterError> {
+        Err(AdapterError::reporter_failure(
+            "no workflow peer binding owner".into(),
+        ))
+    }
+
     /// Obtain one durable entry decision for a locally mediated model or tool call.
     /// A refusal ends the conversation. The caller must not enter this step.
     ///
