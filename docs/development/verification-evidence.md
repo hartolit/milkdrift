@@ -54,6 +54,42 @@ authority and replies, without public HTTP, real effects or a repeat of the full
   receipt slots and left one use. Both stores replayed the first save. This isolated the
   count ceiling. The separate history byte ceiling was not exercised.
 
+### Rechecking the review cases
+
+The focused Linux run through `9d6738e1` used the same five starting
+failures, then the maintained runtime, control, store and client cases.
+The [growth harness](../../tools/evidence/README.md) ran in release mode
+with `--active`, once with `--steered` and once without it. Each used a
+fresh memory-backed directory and private copies of the daemon, CLI and
+harness. These runs check accounting and recovery. Their filesystem times
+do not estimate disk performance.
+
+Both runs accepted task 4,097, renewed a second time and reached 8,192
+admissions. Both expired 8,161 tasks and kept 31. Across the entire runs,
+including batches of 32 and pressure after restart, maximum workflow
+document sizes were 2,537 bytes for ordinary work and 3,325 for steered
+work. The largest index sizes were 8,360 and 8,822 bytes. No commit
+changed more than 32 task rows. See `target/sprint3/plain3/` and
+`target/sprint3/steered3/`. The automatic collection regression separately
+releases a previously parked settlement. The assessment cases distinguish
+different publications with the same outcome state and refuse a renamed
+repeat, including after restart.
+
+Three private stores made with the original format 47 writer reached
+4,095 receipts, 4,096 receipts or the byte ceiling at 1,056 receipts.
+The stopped-copy probe converted and activated a new copy of each,
+withdrew the pending use, restarted and checked both the original save
+and withdrawal against exact and changed requests. Repeating the probe
+after removal of the old readers gave the same results. Source bytes
+matched in both runs. The logs are `target/sprint3/logs/a-cut3.log` and
+`b-cut.log`. These local files supplement the maintained
+[method conversion tests](../../adapters/redb-store/src/task/addressed/with_inputs/tests/resume/methods.rs).
+Separate [managed](../../adapters/redb-store/tests/contracts/managed/adoption.rs)
+and [format](../../adapters/redb-store/tests/daemon_schema_adoption.rs)
+cases check an entered writer through activation and reject mismatched
+markers without touching the source. These are storage fixtures. A live
+container and a peer each require their own physical evidence.
+
 ## Integrated Linux verification
 
 On December 26, 2026, `c50eaeda` ran on the [qualified Linux host](#podman-project-attachment)

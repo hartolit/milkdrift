@@ -12,9 +12,8 @@ fn internal_edges(owner: &str) -> Option<&'static str> {
     Some(match owner.strip_prefix("milkdrift-")? {
         "contracts" => "",
         "capability" | "control-protocol" => "contracts",
-        "blueprint" | "workspace" => "capability contracts",
+        "blueprint" | "model" | "workspace" => "capability contracts",
         "authority" => "blueprint capability contracts workspace",
-        "model" => "blueprint capability contracts persistence workspace",
         "persistence" => "authority blueprint capability contracts peer-protocol workspace",
         "runtime" => "authority blueprint capability contracts model persistence workspace",
         "capability-host" => {
@@ -246,6 +245,17 @@ fn direction_policy_rejects_alias_optional_target_build_and_unknown_owner() -> T
             edge_errors("milkdrift-cli", &edges)
                 .iter()
                 .any(|e| e.contains("forbidden"))
+        );
+    }
+    for forbidden in ["blueprint", "persistence", "workspace"] {
+        let manifest = toml::from_str(&format!(
+            "[dependencies.history]\npackage = 'milkdrift-{forbidden}'\nversion = '1'\n"
+        ))?;
+        let edges = manifests::dependencies(&manifest, &toml::Value::Table(toml::Table::new()))?;
+        assert!(
+            edge_errors("milkdrift-model", &edges)
+                .iter()
+                .any(|error| error.contains("forbidden"))
         );
     }
     let manifest = toml::from_str("[dev-dependencies.storage]\npackage = 'redb'\nversion = '2'\n")?;

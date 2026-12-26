@@ -210,16 +210,6 @@ pub trait ManagedResourceStore: Send + Sync {
         use_id: &str,
         expected_claim: u64,
     ) -> Result<(), PersistenceError>;
-    /// Transfer editing atomically after physical quiescence and exact accepted lineage checks.
-    ///
-    /// # Errors
-    /// Refuses invalid authority, replay conflict, stale lineage/claims or unproved
-    /// quiescence; returns storage failures while lifetime dependencies remain retained.
-    fn transfer_managed_editing(
-        &self,
-        request: &ManagedRequest,
-        authorization: &AuthorityDecisionSnapshot,
-    ) -> Result<ResourceReceipt, PersistenceError>;
     /// Validate inventory, receipts, bindings and execution links with admission still closed.
     ///
     /// # Errors

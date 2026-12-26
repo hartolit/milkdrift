@@ -23,7 +23,7 @@ use milkdrift_capability_host::{
 };
 use milkdrift_model::{
     ContentPart, MAX_MODEL_OUTPUT_UNITS, MODEL_GENERATE_OPERATION, MODEL_TASK_INPUT_NAME,
-    ModelTaskRequest, ModelTaskRequestDocument, SessionSelection,
+    ModelTaskRequest, ModelTaskRequestDocument,
 };
 use milkdrift_workspace::ContentDigest;
 use reqwest::header::{HeaderName, HeaderValue};
@@ -253,16 +253,9 @@ impl ModelEndpointAdapter {
                 selection.canonical_json().to_owned()
             }
         };
+        let task = self.load_task(context, request, limits, &mut materialization)?;
         let context_parts =
             self.load_context_parts(context, request, limits, &mut materialization)?;
-        let task = self.load_task(context, request, limits, &mut materialization)?;
-        if context.direct_selection().is_some()
-            && !matches!(task.session(), SessionSelection::Fresh)
-        {
-            return Err(AdapterError::rejected(
-                "direct model execution supports fresh sessions only",
-            ));
-        }
         self.negotiate(&task, &context_parts)?;
         let materialization = RefCell::new(materialization);
         let load = |reference: &milkdrift_capability::ArtifactReference| {
@@ -590,7 +583,11 @@ impl ModelEndpointAdapter {
         };
         ModelTaskRequestDocument::from_json(&bytes)
             .map(|document| document.body().clone())
-            .map_err(|_| AdapterError::rejected("model task contract is malformed"))
+            .map_err(|_| {
+                AdapterError::rejected(
+                    "invalid model task document. Supply a fresh request with named inputs",
+                )
+            })
     }
 
     fn negotiate(
@@ -670,16 +667,6 @@ impl ModelEndpointAdapter {
                     }
                     ContentPart::Text { .. } => {}
                 }
-            }
-        }
-        // Runtime checks policy agreement before claiming the invocation. Agreement
-        // cannot supply a provider protocol mapping that this adapter does not support.
-        match task.session() {
-            SessionSelection::Fresh | SessionSelection::ExplicitContinuation { .. } => {}
-            SessionSelection::ProviderManaged { .. } => {
-                return Err(AdapterError::rejected(
-                    "provider-managed sessions have no configured protocol mapping",
-                ));
             }
         }
         Ok(())
@@ -913,7 +900,7 @@ pub fn descriptor_for_profile(
         "token_limits": profile.token_limits(),
     }))?;
     let input = SchemaContract::new(
-        SchemaId::new("milkdrift.model-task")?,
+        SchemaId::new(milkdrift_model::MODEL_TASK_SCHEMA_ID)?,
         1,
         BoundedJson::new(json!({"type":"object"}))?,
     )?;
@@ -939,7 +926,6 @@ pub fn descriptor_for_profile(
                 ModelFeature::Images => "model.images",
                 ModelFeature::Files => "model.files",
                 ModelFeature::Reasoning => "model.reasoning",
-                ModelFeature::ProviderSessions => "model.provider_sessions",
             })?;
             Ok((id.clone(), FeatureContract::new(id, None)))
         })

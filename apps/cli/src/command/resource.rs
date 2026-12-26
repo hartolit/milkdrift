@@ -35,16 +35,6 @@ impl ResourceArgs {
             ResourceCommand::Publish { evaluation } => ManagedAction::Publish {
                 evaluation: evaluation.clone(),
             },
-            ResourceCommand::Handoff(transfer) => ManagedAction::Handoff {
-                transfer: transfer.document(name(&self.installation)?),
-            },
-            ResourceCommand::Return {
-                transfer,
-                resume_parent,
-            } => ManagedAction::Return {
-                transfer: transfer.document(name(&self.installation)?),
-                resume_parent: *resume_parent,
-            },
             ResourceCommand::Prepare { recipe, digest } => ManagedAction::Prepare {
                 recipe: reference(recipe, digest)?,
             },
@@ -90,20 +80,6 @@ impl ResourceArgs {
             .validate()
             .map_err(|e| CliError::Invalid(e.to_string()))?;
         Ok(request)
-    }
-}
-
-impl crate::EditingArgs {
-    fn document(&self, installation: ManagedName) -> milkdrift_capability::managed::EditingHandoff {
-        milkdrift_capability::managed::EditingHandoff {
-            installation,
-            generation: self.generation,
-            parent: self.parent.clone(),
-            child: self.child.clone(),
-            parent_claim: self.parent_claim,
-            child_claim: self.child_claim,
-            association: self.association.clone(),
-        }
     }
 }
 

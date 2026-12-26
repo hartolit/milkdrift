@@ -72,7 +72,7 @@ Correct that exchange within the existing persistence port before considering cr
   that always refuses a new transfer. Remove those commands, new grant entries, dispatch and
   storage port together. Verify help, bootstrap and unsupported request refusal alongside
   resolution of uncertain uses and protection of existing installations.
-* The [conversation builder](../../../../../../crates/model/src/continuation.rs) binds five
+* At `008bc523` the conversation builder (`crates/model/src/continuation.rs`) bound five
   retired event coordinates per turn. Its tests are the only workspace callers I found.
   It accounts for the [model package's persistence dependency](../../../../../../crates/model/Cargo.toml).
   [Session documentation](../../../../../../crates/model/src/task.rs) still describes runtime

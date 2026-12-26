@@ -5,16 +5,16 @@ It does not run inference or choose workflow context. Runtime constructs ordinar
 frozen instructions and explicitly named inputs; the configured model-provider adapter owns endpoint
 transport and feature negotiation.
 
-`ModelTaskRequestDocument` wraps a bounded request with a verified canonical digest. Hosted invocations
+`ModelTaskRequestDocument` encodes a bounded, versioned request as canonical JSON. Hosted invocations
 supply that document as inline JSON or an immutable artifact under `MODEL_TASK_INPUT_NAME`. Explicit
 text and artifact inputs are materialized by the host with content integrity and source provenance;
 there is no implicit traversal of prior workflow history.
 
 The request's output allowance and the configured endpoint's supported token contract are distinct.
 The adapter must establish an enforceable bound before a task can enter. Unsupported roles, tools,
-images, reasoning, streaming or session modes refuse at the adapter boundary. Ordinary task execution
-uses fresh sessions. Typed continuation records remain available as data contracts, but they do not
-authorize an implicit workflow conversation or provider-managed session.
+images, reasoning or streaming refuse at the adapter boundary. Each request must carry the
+version 1 fresh session marker. Leaving it out or naming a previous session fails decoding.
+To continue from an earlier answer, bind its named output to a new task.
 
 `ModelResponse` retains text, structured content, returned tool calls, finish reason, reported usage
 and provider metadata. Tool calls are data until separately admitted through an authorized execution

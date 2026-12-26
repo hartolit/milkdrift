@@ -1,7 +1,8 @@
 # ADR 0036: Freeze explicit model continuation in context artifacts
 
-Status: Accepted for implementation; operational evidence is recorded in
-[verification evidence](../development/verification-evidence.md).
+The graph continuation design is retired. See [0055](0055-stopped-store-adoption.md)
+for the retained request bytes and [named follow-up](../guides/model-continuation.md)
+for the current operation.
 
 ## Context
 

@@ -100,18 +100,6 @@ pub enum ManagedAction {
     Remove {},
     /// Resume the exact recorded pending change after inspecting physical identities.
     Recover {},
-    /// Transfer exclusive editing after exact accepted lineage and physical quiescence.
-    Handoff {
-        /// Exact inspected parent and child claims.
-        transfer: EditingHandoff,
-    },
-    /// Settle a proven stopped child and optionally return parent editing eligibility.
-    Return {
-        /// Exact inspected claims after handoff.
-        transfer: EditingHandoff,
-        /// Current authority and cancellation must still permit resumption.
-        resume_parent: bool,
-    },
     /// Fence an exact retained use, keeping its execution outcome uncertain.
     Resolve {
         /// Use identity from authorized inspection.
@@ -142,7 +130,7 @@ impl ManagedRequest {
     ///
     /// # Errors
     /// Rejects unsupported schemas, malformed recipe/evaluation identities, unbounded
-    /// candidate sizes, or inconsistent use-resolution and editing-transfer claims.
+    /// candidate sizes, or invalid use-resolution claims.
     pub fn validate(&self) -> Result<(), ContractError> {
         if self.schema_version != MANAGED_SCHEMA_VERSION {
             return Err(invalid("unsupported managed request version"));
@@ -185,26 +173,6 @@ impl ManagedRequest {
                 "resolution requires an exact use and nonzero claim",
             ));
         }
-        if let ManagedAction::Handoff { transfer } | ManagedAction::Return { transfer, .. } =
-            &self.action
-            && (transfer.installation != self.installation
-                || transfer.generation == 0
-                || transfer.parent_claim == 0
-                || transfer.child_claim == 0
-                || transfer.parent == transfer.child
-                || !milkdrift_contracts::is_canonical_blake3_digest(&format!(
-                    "b3_{}",
-                    transfer.parent
-                ))
-                || !milkdrift_contracts::is_canonical_blake3_digest(&format!(
-                    "b3_{}",
-                    transfer.child
-                ))
-                || transfer.association.is_empty()
-                || transfer.association.len() > 256)
-        {
-            return Err(invalid("invalid exact editing transfer"));
-        }
         Ok(())
     }
 
@@ -225,8 +193,6 @@ impl ManagedRequest {
             ManagedAction::Remove {} => "resource.remove",
             ManagedAction::Recover {} => "resource.recover",
             ManagedAction::Resolve { .. } => "resource.resolve",
-            ManagedAction::Handoff { .. } => "resource.handoff",
-            ManagedAction::Return { .. } => "resource.return",
         }
     }
 }
@@ -338,7 +304,7 @@ pub struct ManagedBlocker {
     pub claim: u64,
     /// Resource names for which this use currently owns mutation.
     pub editing: Vec<ManagedName>,
-    /// Durable stage, including suspended or physically stopped states.
+    /// Durable stage, including fencing or proven physical stop.
     pub state: String,
 }
 
@@ -384,26 +350,6 @@ fn invalid(message: &str) -> ContractError {
         type_name: "managed resource contract",
         reason: message.to_owned(),
     }
-}
-
-/// Exact accepted parent/child relationship, checked against authoritative execution facts in store.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EditingHandoff {
-    /// Resource owner.
-    pub installation: ManagedName,
-    /// Lifetime generation both users require.
-    pub generation: u64,
-    /// Already accepted parent invocation.
-    pub parent: String,
-    /// Already accepted child invocation.
-    pub child: String,
-    /// Parent claim expected at transfer (or return after its increment).
-    pub parent_claim: u64,
-    /// Child claim expected at transfer/return.
-    pub child_claim: u64,
-    /// Exact runtime-owned parent/child association evidence; no actor-name reentrancy.
-    pub association: String,
 }
 
 impl ManagedResponse {

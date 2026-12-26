@@ -420,6 +420,20 @@ fn actor_grant_and_capability_identities_are_distinct_types() {
 }
 
 #[test]
+fn historical_managed_selectors_keep_their_grant_bytes_and_digest() -> TestResult {
+    let bytes = include_str!("fixtures/managed-grant-v5.json")
+        .trim_end()
+        .as_bytes();
+    let grant = AuthorityGrant::from_json(bytes)?;
+    assert_eq!(grant.to_canonical_json()?, bytes);
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"milkdrift.authority-grant.v1\0");
+    hash.update(bytes);
+    assert_eq!(grant.digest()?.as_str(), format!("b3_{}", hash.finalize()));
+    Ok(())
+}
+
+#[test]
 fn grant_schema_has_a_canonical_golden_fixture_and_hostile_bounds() -> TestResult {
     let grant = AuthorityGrantBuilder::new(
         GrantId::new("grant:golden")?,

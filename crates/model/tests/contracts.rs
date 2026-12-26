@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use milkdrift_capability::{BoundedJson, ExtensionKey};
 use milkdrift_model::{
     ContentPart, Message, MessageRole, ModelResponse, ModelResponseDocument, ModelTaskRequest,
-    ModelTaskRequestDocument, SessionSelection, ToolCall, ToolDefinition, Usage,
+    ModelTaskRequestDocument, ToolCall, ToolDefinition, Usage,
 };
 use serde_json::json;
 
@@ -37,7 +37,6 @@ fn request() -> TestResult<ModelTaskRequest> {
             )?,
         )?],
         None,
-        SessionSelection::Fresh,
         None,
         512,
         true,
@@ -67,7 +66,33 @@ fn model_task_document_is_canonical_and_rejects_hostile_shape() -> TestResult {
 }
 
 #[test]
-fn tool_results_and_sessions_are_explicit() -> TestResult {
+fn fresh_marker_is_required_and_cannot_carry_prior_state() -> TestResult {
+    let mut value = serde_json::to_value(ModelTaskRequestDocument::new(request()?))?;
+    let field = value
+        .get_mut("request")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or("missing request")?
+        .remove("session");
+    assert_eq!(field, Some(json!({"type":"fresh"})));
+    assert!(ModelTaskRequestDocument::from_json(&serde_json::to_vec(&value)?).is_err());
+    for session in [
+        json!(null),
+        json!({"type":"fresh","session_id":"previous"}),
+        json!({"type":"fresh","manifest":{}}),
+        json!({"type":"provider_managed","session_id":"previous"}),
+    ] {
+        value
+            .get_mut("request")
+            .and_then(serde_json::Value::as_object_mut)
+            .ok_or("missing request")?
+            .insert("session".into(), session);
+        assert!(ModelTaskRequestDocument::from_json(&serde_json::to_vec(&value)?).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn only_tool_results_require_a_call_id() {
     assert!(
         Message::new(
             MessageRole::ToolResult,
@@ -88,13 +113,6 @@ fn tool_results_and_sessions_are_explicit() -> TestResult {
         )
         .is_err()
     );
-    let mut value = serde_json::to_value(ModelTaskRequestDocument::new(request()?))?;
-    *value
-        .pointer_mut("/request/session")
-        .ok_or("missing request session")? =
-        json!({"type":"provider_managed","session_id":"bad session"});
-    assert!(ModelTaskRequestDocument::from_json(&serde_json::to_vec(&value)?).is_err());
-    Ok(())
 }
 
 #[test]

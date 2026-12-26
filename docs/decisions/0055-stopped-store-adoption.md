@@ -30,6 +30,31 @@ one withdrawal each. Retire that space on activation or bind it to the
 withdrawal receipt. A general increase would let another save take the last
 slot again.
 
+## What survives a removed operation
+
+Retain the bytes that explain an accepted result, including old grant
+selectors and opaque serving requests. Read authority on the saved
+workflow still applies when the supplied destination differs. Check it
+before reporting a conflict. An exact historical comparison requires
+neither an executable old command nor a new grant for it.
+
+The earliest supported installation already refused editing transfers.
+No accepted use from these stores could inherit a writer or suspend one.
+Keep the literal null parent field because the store checks the exact
+encoding. Require every editing claim in its original binding order and
+reject two simultaneous editors. Physical stop and generation checks remain
+independent. This retires the transfer part of
+[0039](0039-managed-resource-ownership.md).
+
+Keep the explicit fresh marker in model requests. Omitting it would change
+accepted digests and leave ambiguous input. The direct host can reject
+old inline and locally readable requests before admission. A peer can
+stage an artifact only after acceptance. In that case the host keeps the
+receipt and checks the document before provider entry. A new task can
+still select a named output and one invocation can still exchange tool
+messages. Neither requires the graph reconstruction in
+[0036](0036-explicit-model-continuation.md).
+
 ## Consequences
 
 Checking a stopped copy costs time and private disk space. Operators retain

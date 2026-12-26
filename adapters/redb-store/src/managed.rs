@@ -493,13 +493,6 @@ impl ManagedResourceStore for RedbStore {
     ) -> Result<(), PersistenceError> {
         uses::release(self, use_id, expected_claim)
     }
-    fn transfer_managed_editing(
-        &self,
-        request: &ManagedRequest,
-        authorization: &AuthorityDecisionSnapshot,
-    ) -> Result<ResourceReceipt, PersistenceError> {
-        uses::transfer(self, request, authorization)
-    }
     fn verify_managed_integrity(&self) -> Result<(), PersistenceError> {
         integrity::verify(self)
     }

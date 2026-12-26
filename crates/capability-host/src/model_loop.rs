@@ -776,7 +776,6 @@ fn task_with(
         messages,
         tools,
         task.structured_output().cloned(),
-        task.session().clone(),
         task.reasoning(),
         task.maximum_output_units(),
         task.streaming(),

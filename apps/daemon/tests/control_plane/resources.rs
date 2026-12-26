@@ -1,6 +1,40 @@
 //! The administrative client reaches the same configured resource owner with finite refused state.
 use super::support::*;
 use milkdrift_capability::managed::*;
+use serde_json::json;
+
+async fn refuse_retired_actions(
+    daemon: &RunningDaemon,
+    installation: &ManagedName,
+    version: u64,
+) -> TestResult {
+    let client = reqwest::Client::new();
+    let transfer = json!({
+        "installation": installation, "generation": 1,
+        "parent": "1".repeat(64), "child": "2".repeat(64),
+        "parent_claim": 1, "child_claim": 1, "association": "test"
+    });
+    for action in [
+        json!({"type": "handoff", "transfer": transfer}),
+        json!({"type": "return", "transfer": transfer, "resume_parent": true}),
+        json!({"type": "recover", "transfer": transfer}),
+    ] {
+        let response = client
+            .post(daemon.endpoint.join("v1/resources")?)
+            .bearer_auth(CONTROLLER_TOKEN)
+            .json(&json!({
+                "schema_version": MANAGED_SCHEMA_VERSION,
+                "command": "retired-edit", "installation": installation,
+                "expected_version": version, "action": action
+            }))
+            .send()
+            .await?;
+        assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
+        let refusal: serde_json::Value = response.json().await?;
+        assert_eq!(refusal.get("code"), Some(&json!("invalid_input")));
+    }
+    Ok(())
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn resource_client_roundtrip_requires_configuration_and_authentication() -> TestResult {
@@ -97,6 +131,13 @@ async fn configured_resource_owner_retains_exact_failed_platform_intent_across_r
     assert_eq!(state.state, "pending");
     assert!(!state.diagnostics.is_empty());
     assert!(state.capabilities.is_empty());
+    refuse_retired_actions(&daemon, &state.installation, state.version).await?;
+    let untouched = daemon.client.manage_resources(&inspect).await?;
+    assert_eq!(untouched.version, state.version);
+    assert_eq!(untouched.generation, state.generation);
+    assert_eq!(untouched.pending, state.pending);
+    assert_eq!(untouched.blockers, state.blockers);
+    assert_eq!(daemon.client.manage_resources(&request).await?, accepted);
     let observer = client(&daemon.endpoint, OBSERVER_TOKEN)?;
     assert!(
         matches!(observer.manage_resources(&request).await, Err(ClientError::Api(ref e)) if e.code == ErrorCode::Unauthorized)

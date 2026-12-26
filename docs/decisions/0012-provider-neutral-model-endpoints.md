@@ -1,6 +1,6 @@
 # ADR 0012: Provider-neutral model contracts with explicit endpoint mappings
 
-- Status: accepted
+- Accepted. [0055](0055-stopped-store-adoption.md) narrows session handling to fresh requests.
 - Date: 2026-08-26
 
 ## Context

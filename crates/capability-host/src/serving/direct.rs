@@ -84,7 +84,10 @@ impl PeerService {
         let bound = request
             .bind(self.client_authorization(actor)?)
             .map_err(|error| protocol(&error))?;
-        self.authorize_serving_request(&self.client_caller(actor), &bound)?;
+        let (decision, _) = self.authorize_serving_request(&self.client_caller(actor), &bound)?;
+        if let Some(refusal) = self.check_serving_input(&bound, &decision)? {
+            return Err(ServingError::Protocol(refusal.detail.into()));
+        }
         Ok(request)
     }
 

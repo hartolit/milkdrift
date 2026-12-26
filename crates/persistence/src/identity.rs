@@ -68,49 +68,6 @@ identity_type!(/// Stable identity of an artifact publication session.
 identity_type!(/// Stable reference to supporting evidence.
     EvidenceId);
 
-/// Ordered durable sequence used by explicit model continuation evidence. Zero means no prior fact.
-#[derive(
-    Clone, Copy, Debug, Default, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize,
-)]
-#[serde(transparent)]
-pub struct RunSequence(u64);
-
-impl RunSequence {
-    /// No prior durable fact.
-    pub const ZERO: Self = Self(0);
-    /// First durable fact.
-    pub const FIRST: Self = Self(1);
-
-    /// Constructs a sequence, including zero before the first fact.
-    #[must_use]
-    pub const fn new(value: u64) -> Self {
-        Self(value)
-    }
-
-    /// Returns the numeric sequence.
-    #[must_use]
-    pub const fn get(self) -> u64 {
-        self.0
-    }
-
-    /// Returns the next sequence, refusing overflow.
-    ///
-    /// # Errors
-    /// Returns [`PersistenceError::SequenceOverflow`] after the maximum `u64` sequence.
-    pub fn next(self) -> Result<Self, PersistenceError> {
-        self.0
-            .checked_add(1)
-            .map(Self)
-            .ok_or(PersistenceError::SequenceOverflow)
-    }
-}
-
-impl fmt::Display for RunSequence {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(formatter)
-    }
-}
-
 /// Portable timestamp fact as Unix epoch milliseconds.
 ///
 /// Records an observation supplied by the owning clock boundary. Constructing this value

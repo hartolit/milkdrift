@@ -100,6 +100,10 @@ pub(super) fn run(args: Arguments) -> Result<(), Box<dyn std::error::Error>> {
         .and_then(serde_json::Value::as_object_mut)
         .ok_or("bootstrap adapters absent")?
         .insert("managed_linux".into(), serde_json::to_value(&manager)?);
+    // Revision 2 included two operations absent from the current managed grant.
+    *config
+        .pointer_mut("/actors/0/grant_revision")
+        .ok_or("bootstrap grant revision absent")? = json!(3);
     let scope = config
         .pointer_mut("/actors/0/authority/resources")
         .ok_or("bootstrap template field absent")?;
@@ -130,8 +134,6 @@ pub(super) fn run(args: Arguments) -> Result<(), Box<dyn std::error::Error>> {
         "resource.remove",
         "resource.recover",
         "resource.resolve",
-        "resource.handoff",
-        "resource.return",
         "workspace.execute",
         "model.generate"
     ]);
@@ -313,6 +315,42 @@ mod tests {
         run(args(false))?;
         let token = fs::read(root.join("operator.token"))?;
         let config = fs::read(root.join("daemon.toml"))?;
+        let generated: milkdrift_daemon::DaemonConfig =
+            toml::from_str(std::str::from_utf8(&config)?)?;
+        let [operator] = generated.actors.as_slice() else {
+            return Err("expected one managed operator".into());
+        };
+        assert_eq!(operator.grant_revision, 3);
+        let operations = operator
+            .authority
+            .resources
+            .capability
+            .operation_selection()
+            .and_then(milkdrift_authority::Selection::only_values)
+            .ok_or("managed operator requires an explicit operation list")?;
+        assert_eq!(
+            operations.iter().map(|id| id.as_str()).collect::<Vec<_>>(),
+            [
+                "model.generate",
+                "resource.apply",
+                "resource.evaluate",
+                "resource.evaluate_candidate",
+                "resource.evidence",
+                "resource.inspect",
+                "resource.manage",
+                "resource.prepare",
+                "resource.preserve",
+                "resource.publish",
+                "resource.publish_candidate",
+                "resource.recover",
+                "resource.remove",
+                "resource.resolve",
+                "resource.start",
+                "resource.stop",
+                "resource.update",
+                "workspace.execute",
+            ]
+        );
         run(args(false))?;
         assert_eq!(fs::read(root.join("operator.token"))?, token);
         assert_eq!(fs::read(root.join("daemon.toml"))?, config);

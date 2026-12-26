@@ -145,7 +145,6 @@ fn attached_model_adapter_passes_shared_conformance_with_durable_holds() -> Resu
             )?],
             Vec::new(),
             None,
-            milkdrift_model::SessionSelection::Fresh,
             None,
             8,
             false,

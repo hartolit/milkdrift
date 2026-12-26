@@ -1,6 +1,7 @@
 # 0039 — Managed resources retain lifetime protection and transferable editing ownership
 
-- Status: accepted and implemented; physical qualification limits are recorded in product status
+- Lifetime protection remains in force. [0055](0055-stopped-store-adoption.md)
+  retires the editing transfer described here.
 - Date: 2026-09-18
 - Extends: [0010](0010-host-owned-materialization.md), [0022](0022-redb-owned-daemon-application-state.md), [0024](0024-peer-execution-hot-retention-and-tombstones.md)
 - Preserves: trusted-process limits in [0021](0021-byte-pinned-trusted-host-processes.md)

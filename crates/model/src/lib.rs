@@ -20,7 +20,7 @@
 //! use std::collections::BTreeMap;
 //! use milkdrift_model::{
 //!     ContentPart, Message, MessageRole, ModelContractError, ModelTaskRequest,
-//!     ModelTaskRequestDocument, SessionSelection,
+//!     ModelTaskRequestDocument,
 //! };
 //!
 //! let request = ModelTaskRequest::new(
@@ -29,7 +29,7 @@
 //!         vec![ContentPart::Text { text: "Summarize the supplied evidence.".to_owned() }],
 //!         None,
 //!     )?],
-//!     Vec::new(), None, SessionSelection::Fresh, None, 512, false, BTreeMap::new(),
+//!     Vec::new(), None, None, 512, false, BTreeMap::new(),
 //! )?;
 //! let document = ModelTaskRequestDocument::new(request);
 //! let bytes = document.to_canonical_json()?;
@@ -39,24 +39,21 @@
 //! # Ok::<(), ModelContractError>(())
 //! ```
 
-mod continuation;
-pub use continuation::{
-    CONTINUATION_MEDIA_TYPE, ContinuationHistory, ContinuationTurn, MAX_CONTINUATION_DEPTH,
-};
 mod document;
 mod task;
 
 pub use document::{
-    ContinuationHistoryDocument, MAX_MODEL_DOCUMENT_BYTES, ModelContractError,
-    ModelResponseDocument, ModelTaskRequestDocument,
+    MAX_MODEL_DOCUMENT_BYTES, ModelContractError, ModelResponseDocument, ModelTaskRequestDocument,
 };
 pub use task::{
     ContentPart, FinishReason, MAX_MODEL_OUTPUT_UNITS, Message, MessageRole, ModelResponse,
-    ModelStreamEvent, ModelTaskRequest, ReasoningControl, ReasoningEffort, SessionSelection,
-    StructuredOutput, ToolCall, ToolDefinition, Usage,
+    ModelStreamEvent, ModelTaskRequest, ReasoningControl, ReasoningEffort, StructuredOutput,
+    ToolCall, ToolDefinition, Usage,
 };
 
 /// Reserved invocation input containing the versioned model task request.
 pub const MODEL_TASK_INPUT_NAME: &str = "milkdrift.model_task";
+/// Input schema advertised by capabilities that consume a [`ModelTaskRequestDocument`].
+pub const MODEL_TASK_SCHEMA_ID: &str = "milkdrift.model-task";
 /// Capability operation implemented by model endpoint adapters.
 pub const MODEL_GENERATE_OPERATION: &str = "model.generate";

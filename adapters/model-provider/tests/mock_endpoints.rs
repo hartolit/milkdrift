@@ -31,7 +31,7 @@ use milkdrift_capability_host::{
 };
 use milkdrift_model::{
     ContentPart, MODEL_TASK_INPUT_NAME, Message, MessageRole, ModelTaskRequest,
-    ModelTaskRequestDocument, SessionSelection, StructuredOutput, ToolDefinition,
+    ModelTaskRequestDocument, StructuredOutput, ToolDefinition,
 };
 use milkdrift_model_provider::{
     AuthMode, EndpointLimits, EndpointProfile, ModelEndpointAdapter, ModelFeature,
@@ -463,7 +463,6 @@ fn model_conformance_case(scenario: ConformanceScenario) -> TestResult<AdapterCo
         )?],
         Vec::new(),
         None,
-        SessionSelection::Fresh,
         None,
         32,
         false,
@@ -537,31 +536,6 @@ fn endpoint_policy_rejects_remote_plaintext_and_cross_origin_redirects_by_defaul
         )
         .is_err()
     );
-    assert!(
-        EndpointProfile::new(
-            ProviderProfileRef::new("bad-session")?,
-            1,
-            ProviderProtocol::OpenAiCompatible {
-                path: "v1/chat/completions".to_owned()
-            },
-            "https://example.com",
-            "model",
-            AuthMode::NoAuth,
-            limits(),
-            RedirectPolicy::Deny,
-            TlsPolicy::WebPkiRoots,
-            ProxyPolicy::Disabled,
-            BTreeSet::from([ModelFeature::ProviderSessions]),
-            1,
-            false,
-            BTreeSet::from(["example.com".to_owned()]),
-            BTreeSet::new(),
-            BTreeMap::new(),
-            milkdrift_model_provider::BillingTerms::Unknown,
-            milkdrift_model_provider::ModelTokenLimits::Unknown,
-        )
-        .is_err()
-    );
     let canonical = profile(
         "127.0.0.1:8080",
         "canonical-local",
@@ -580,21 +554,18 @@ fn endpoint_policy_rejects_remote_plaintext_and_cross_origin_redirects_by_defaul
     assert_eq!(contract.cancellation(), CancellationBehavior::BestEffort);
     let bytes = canonical.to_canonical_json()?;
     assert_eq!(EndpointProfile::from_json(&bytes)?, canonical);
-    let mut hostile: Value = serde_json::from_slice(&bytes)?;
-    hostile
-        .as_object_mut()
-        .ok_or("fixture object absent")?
-        .insert("schema_version".to_owned(), json!(1));
-    assert!(EndpointProfile::from_json(&serde_json::to_vec(&hostile)?).is_err());
-    hostile
-        .as_object_mut()
-        .ok_or("fixture object absent")?
-        .insert("schema_version".to_owned(), json!(1));
-    hostile
-        .as_object_mut()
-        .ok_or("fixture object absent")?
-        .insert("surprise".to_owned(), json!(true));
-    assert!(EndpointProfile::from_json(&serde_json::to_vec(&hostile)?).is_err());
+    for (field, invalid) in [
+        ("schema_version", json!(1)),
+        ("surprise", json!(true)),
+        ("features", json!(["system_role", "provider_sessions"])),
+    ] {
+        let mut hostile: Value = serde_json::from_slice(&bytes)?;
+        hostile
+            .as_object_mut()
+            .ok_or("fixture object absent")?
+            .insert(field.to_owned(), invalid);
+        assert!(EndpointProfile::from_json(&serde_json::to_vec(&hostile)?).is_err());
+    }
 
     let mut tiny_limits = limits();
     tiny_limits.max_request_bytes = 1;
@@ -630,7 +601,6 @@ fn endpoint_policy_rejects_remote_plaintext_and_cross_origin_redirects_by_defaul
         )?],
         Vec::new(),
         None,
-        SessionSelection::Fresh,
         None,
         8,
         false,
@@ -675,7 +645,6 @@ fn unsupported_features_reject_before_entry_and_publication_failure_cannot_succe
             BoundedJson::new(json!({"type":"object"}))?,
         )?],
         None,
-        SessionSelection::Fresh,
         None,
         64,
         false,
@@ -719,7 +688,6 @@ fn unsupported_features_reject_before_entry_and_publication_failure_cannot_succe
         )?],
         Vec::new(),
         None,
-        SessionSelection::Fresh,
         None,
         64,
         false,

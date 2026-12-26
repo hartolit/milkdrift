@@ -20,12 +20,11 @@ The daemon checks the dependency and
 captures the selected artifact identity when the new task starts. A later correction does not rewrite
 that selection; redirect an unstarted consumer explicitly when adopting the correction.
 
-This is explicit evidence selection. It does not recover a provider session or silently copy prior
-conversation. The retired graph context-manifest continuation path is described historically in
-[ADR 0051](../decisions/0051-daemon-task-workflows.md); it is not an ordinary task operation.
-Independent direct model execution accepts fresh requests and refuses provider-managed or explicit
-continuation sessions before HTTP entry. The generic model request contract does not imply every
-variant has a maintained execution path.
+Only the selected evidence follows the task. Tool messages stay within one invocation.
+For independent execution, supply the inputs directly and include
+`"session": {"type":"fresh"}` in the request, as in the
+[direct example](../../examples/operator/direct-model-task.json). A missing or different
+session marker fails before provider entry.
 
 Use `milkdrift workflow task WORKFLOW TASK` to inspect frozen inputs and
 `milkdrift workflow result WORKFLOW TASK` to inspect the retained result. The

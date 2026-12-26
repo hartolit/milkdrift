@@ -1,11 +1,123 @@
 //! Preparation shared by serving acceptance and the runtime executor bridge.
 
-use milkdrift_capability::{IdempotencyKey, InvocationEvent, InvocationId, InvocationRequest};
-use milkdrift_persistence::{PeerExecutionPhase, PeerExecutionRecord};
+use milkdrift_capability::{
+    IdempotencyKey, InvocationEvent, InvocationId, InvocationRequest, InvocationValueReference,
+};
+use milkdrift_model::{MODEL_TASK_INPUT_NAME, MODEL_TASK_SCHEMA_ID, ModelTaskRequestDocument};
+use milkdrift_peer_protocol::{ServingAuthorization, ServingInvocationRequest};
+use milkdrift_persistence::{
+    ArtifactReadAuthority, EvidenceId, PeerExecutionPhase, PeerExecutionRecord,
+};
 use milkdrift_runtime::ExecutorError;
 
+use super::{PeerService, ServingError, map_execution_persistence};
 use crate::registry::PreparedHostInvocation;
 use crate::{AdapterError, AdapterExecutionContext, AdapterReporter, CapabilityHost};
+
+pub(super) struct InputRefusal {
+    pub(super) code: &'static str,
+    pub(super) detail: &'static str,
+}
+
+impl PeerService {
+    // Match the exact input contract. Other operations on the same descriptor,
+    // such as candidate evaluation, may consume a different shape.
+    pub(super) fn check_serving_input(
+        &self,
+        request: &ServingInvocationRequest,
+        decision: &milkdrift_authority::AuthorityDecisionSnapshot,
+    ) -> Result<Option<InputRefusal>, ServingError> {
+        let schema = request.selection.operation_contract().input();
+        match (schema.id().as_str(), request.selection.operation().as_str()) {
+            (MODEL_TASK_SCHEMA_ID, milkdrift_model::MODEL_GENERATE_OPERATION) => {
+                let valid = self.input_matches(
+                    request,
+                    decision,
+                    MODEL_TASK_INPUT_NAME,
+                    crate::model_loop::limits(),
+                    |bytes| {
+                        ModelTaskRequestDocument::from_json(bytes)
+                            .is_ok_and(|document| document.schema_version() == schema.version())
+                    },
+                )?;
+                Ok((!valid).then_some(InputRefusal {
+                    code: "invalid_model_input",
+                    detail: "Supply a fresh model task document with named inputs",
+                }))
+            }
+            (crate::managed::MANAGED_COMMAND_SCHEMA_ID, "resource.manage") => {
+                let valid = self.input_matches(
+                    request,
+                    decision,
+                    "request",
+                    crate::managed::managed_command_limits(),
+                    |bytes| {
+                        milkdrift_contracts::parse_json_without_duplicates(bytes)
+                            .is_ok_and(|value| crate::managed::parse_managed_request(value).is_ok())
+                    },
+                )?;
+                Ok((!valid).then_some(InputRefusal {
+                    code: "invalid_managed_input",
+                    detail: "Supply a supported resource management request",
+                }))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    // Both callers have authorized the selection and any local input reads. A peer can
+    // stage its artifacts only after acceptance, so the adapter still checks every
+    // document at preparation, before committing entry.
+    fn input_matches(
+        &self,
+        request: &ServingInvocationRequest,
+        decision: &milkdrift_authority::AuthorityDecisionSnapshot,
+        name: &str,
+        limits: crate::MaterializationLimits,
+        validate: impl FnOnce(&[u8]) -> bool,
+    ) -> Result<bool, ServingError> {
+        let Some(input) = request
+            .request
+            .inputs()
+            .iter()
+            .find(|input| input.name() == name)
+        else {
+            return Ok(false);
+        };
+        let bytes = match input.value() {
+            InvocationValueReference::Inline { value } => serde_json::to_vec(value.value())
+                .map_err(|_| ServingError::Protocol("invocation input cannot be encoded".into()))?,
+            InvocationValueReference::Artifact { reference } => {
+                let Ok(reference) = crate::materialization::durable_artifact_reference(reference)
+                else {
+                    return Ok(false);
+                };
+                if reference.size_bytes() > limits.max_file_bytes {
+                    return Ok(false);
+                }
+                let ServingAuthorization::Client(client) = &request.authorization else {
+                    return Ok(true);
+                };
+                let authority = ArtifactReadAuthority::Authorized {
+                    actor: client.actor.clone(),
+                    evidence: EvidenceId::new(decision.request().decision.as_str())
+                        .map_err(map_execution_persistence)?,
+                };
+                crate::materialization::read_verified_artifact(
+                    &reference,
+                    &authority,
+                    limits.max_file_bytes,
+                    limits.chunk_bytes,
+                    |range| self.artifacts.read_input_chunk(range),
+                )
+                .map_err(|_| {
+                    ServingError::Persistence("invocation input could not be verified".into())
+                })?
+            }
+        };
+        Ok(validate(&bytes))
+    }
+}
 
 /// Holds an exact generation while its serving owner commits the final entry decision.
 /// Dropping it before entry releases the permit and all prepared data without an effect.

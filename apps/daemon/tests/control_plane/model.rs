@@ -1,5 +1,13 @@
 //! A controlled Rust HTTP provider observes actual supplied text and captured file bytes.
 use super::support::*;
+use milkdrift_capability::{
+    ArtifactReference, BoundedJson, InputReference, InvocationRequest, InvocationValueReference,
+    TerminalStatus,
+};
+use milkdrift_control_protocol::{HostRole, InputUploadRequest};
+use milkdrift_peer_protocol::{
+    DirectInvocationDraft, InvocationAcceptance, InvocationLookup, PeerRequestId,
+};
 use serde_json::{Value, json};
 struct ModelFixture {
     address: SocketAddr,
@@ -35,7 +43,7 @@ impl Drop for ModelFixture {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn controlled_model_receives_selected_text_and_uploaded_file_and_retains_its_response()
+async fn controlled_model_uses_selected_text_and_file_then_only_the_named_answer_after_restart()
 -> TestResult {
     let directory = TempDir::new()?;
     let model = ModelFixture::start().await?;
@@ -77,6 +85,7 @@ async fn controlled_model_receives_selected_text_and_uploaded_file_and_retains_i
         })
         .await?;
     let mut request = create_request("controlled-model", true);
+    request.finish_when_settled = false;
     let task = request.tasks.first_mut().ok_or("model task missing")?;
     task.definition = task_definition("writing-model", "model.generate");
     task.definition.inputs.insert(
@@ -209,7 +218,191 @@ async fn controlled_model_receives_selected_text_and_uploaded_file_and_retains_i
             .len(),
         1
     );
+    let question = "Which project did the report describe?";
+    let receipt = cli_ok(
+        &restarted,
+        &directory,
+        "answer-follow-up",
+        &[
+            "workflow",
+            "follow-up",
+            &accepted.workflow_id,
+            question,
+            "--from",
+            task,
+        ],
+    )?;
+    let next = receipt
+        .pointer("/aliases/work")
+        .and_then(Value::as_str)
+        .ok_or("follow-up was not accepted")?;
+    let follow = wait_task(&fresh, &accepted.workflow_id, next, TaskStateDto::Completed).await?;
+    let answer = result
+        .outputs
+        .get("final_text")
+        .and_then(|output| output.artifact_id.as_deref())
+        .ok_or("answer unavailable")?;
+    let inputs = follow.frozen.ok_or("follow-up start absent")?.inputs;
+    assert_eq!(inputs.len(), 1);
+    assert_eq!(
+        inputs
+            .get("context")
+            .and_then(|input| input.artifact_id.as_deref()),
+        Some(answer)
+    );
+    let requests = model
+        .requests
+        .lock()
+        .map_err(|_| "fixture request lock poisoned")?
+        .clone();
+    assert_eq!(requests.len(), 2);
+    let request = requests.last().ok_or("follow-up absent")?;
+    let body = request.to_string();
+    assert!(body.contains(question) && body.contains("Harbor release notes"));
+    assert!(!body.contains("Harbor Host 1.4") && !body.contains("captured Cargo evidence"));
+    assert!(
+        request
+            .get("messages")
+            .and_then(Value::as_array)
+            .ok_or("messages absent")?
+            .iter()
+            .all(|message| matches!(
+                message.get("role").and_then(Value::as_str),
+                Some("user" | "system")
+            ))
+    );
     restarted.stop().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn direct_model_refuses_old_sessions_before_acceptance_and_preserves_exact_replay()
+-> TestResult {
+    let directory = TempDir::new()?;
+    let model = ModelFixture::start().await?;
+    let mut config = configuration_with_model(&directory, model.address, 1)?;
+    config.role = HostRole::ExecutionOnly;
+    let daemon = start(config.validate(directory.path())?, CONTROLLER_TOKEN).await?;
+    let client = &daemon.client;
+    let host = client.execution_discovery().await?.host;
+    let mut document: Value = serde_json::from_slice(include_bytes!(
+        "../../../../examples/operator/direct-model-task.json"
+    ))?;
+    *document
+        .pointer_mut("/request/streaming")
+        .ok_or("streaming absent")? = json!(false);
+    let inline = |value| -> TestResult<InputReference> {
+        Ok(InputReference::new(
+            "milkdrift.model_task",
+            InvocationValueReference::Inline {
+                value: BoundedJson::new(value)?,
+            },
+        )?)
+    };
+    let mut draft = DirectInvocationDraft {
+        host,
+        request_id: PeerRequestId::new("direct-model")?,
+        capability: CapabilityId::new("writing-model")?,
+        operation: OperationId::new("model.generate")?,
+        inputs: vec![inline(document.clone())?],
+        limits: None,
+    };
+    let fresh = client.prepare_invocation(&draft).await?;
+    *document
+        .pointer_mut("/request/session")
+        .ok_or("session absent")? = json!({"type":"provider_managed","session_id":"previous"});
+    let managed = inline(document.clone())?;
+    *document
+        .pointer_mut("/request/session")
+        .ok_or("session absent")? = json!({
+        "type":"explicit_continuation",
+        "manifest":{"identity":"manifest","digest":"0".repeat(64),"size_bytes":1,
+            "media_type":"application/vnd.milkdrift.context-manifest.v2+json"},
+        "response":{"identity":"response","digest":"1".repeat(64),"size_bytes":1,
+            "media_type":"application/vnd.milkdrift.model-response.v1+json"}
+    });
+    let metadata = client
+        .upload_input(&InputUploadRequest::from_content(
+            draft.host.to_string(),
+            "history-document".into(),
+            "application/json".into(),
+            "restricted".into(),
+            &serde_json::to_vec(&document)?,
+        )?)
+        .await?;
+    let uploaded = InputReference::new(
+        "milkdrift.model_task",
+        InvocationValueReference::Artifact {
+            reference: ArtifactReference::new(
+                metadata.artifact_id,
+                metadata.digest,
+                Some(metadata.content_type),
+                Some(metadata.size),
+            )?,
+        },
+    )?;
+    let mut stale = fresh.clone();
+    for input in [managed, inline(document)?, uploaded] {
+        draft.inputs = vec![input];
+        assert!(matches!(client.prepare_invocation(&draft).await,
+            Err(ClientError::Api(error)) if error.code == ErrorCode::InvalidInput
+                && error.message.contains("fresh model")));
+        // A caller can submit a saved request without first asking this daemon to prepare it.
+        stale.request = InvocationRequest::new(
+            fresh.request.invocation().clone(),
+            draft.capability.clone(),
+            draft.operation.clone(),
+            fresh.request.provider_profile().cloned(),
+            None,
+            draft.inputs.clone(),
+            BTreeMap::new(),
+        )?;
+        assert!(matches!(client.invoke(&stale).await?,
+            InvocationAcceptance::Rejected { code, retryable: false, known_execution: None, .. }
+                if code == "invalid_model_input"));
+        assert!(matches!(
+            client.invocation_lookup(&draft.request_id).await?,
+            InvocationLookup::NotAccepted { .. }
+        ));
+    }
+    assert!(
+        model
+            .requests
+            .lock()
+            .map_err(|_| "fixture lock")?
+            .is_empty()
+    );
+    let InvocationAcceptance::Accepted {
+        execution,
+        replayed: false,
+        ..
+    } = client.invoke(&fresh).await?
+    else {
+        return Err("corrected request did not retain the free key".into());
+    };
+    assert!(matches!(client.invoke(&fresh).await?,
+        InvocationAcceptance::Accepted { replayed: true, execution: same, .. } if same == execution));
+    assert!(matches!(client.invoke(&stale).await?,
+        InvocationAcceptance::Rejected { code, known_execution: Some(same), .. }
+            if code == "idempotency_conflict" && same == execution));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let page = client.invocation_observations(&execution, 0, 32).await?;
+        if page.closed {
+            let terminal = page
+                .observations
+                .iter()
+                .find_map(|item| item.event.kind().terminal())
+                .ok_or("model terminal missing")?;
+            assert_eq!(terminal.status(), TerminalStatus::Success, "{page:?}");
+            break;
+        }
+        if tokio::time::Instant::now() > deadline {
+            return Err("direct model did not finish".into());
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(model.requests.lock().map_err(|_| "fixture lock")?.len(), 1);
+    daemon.stop().await
 }
 pub(super) fn configuration_with_model(
     directory: &TempDir,

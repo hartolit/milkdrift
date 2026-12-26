@@ -2,7 +2,7 @@
 //!
 //! Read an [`EndpointProfile`], then construct [`ModelEndpointAdapter`] and register the matching
 //! [`descriptor_for_profile`] result with the capability host. Tasks use `milkdrift-model` request
-//! documents and runtime's frozen context manifest. [`ModelFeature`] determines which task and
+//! documents and explicitly selected inputs. [`ModelFeature`] determines which task and
 //! injected-context features this profile advertises; negotiation precedes HTTP entry.
 //! Health reports local lifecycle and load without probing endpoint availability.
 //!

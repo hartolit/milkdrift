@@ -87,8 +87,8 @@ files or environment sources in daemon configuration. Never place a credential i
 
 The adapter's direct invocation path exposes the provider-neutral model request. Tools, image parts,
 developer roles, reasoning controls, structured output and streaming require explicit support by
-the selected profile and mapping. Direct sessions must be fresh. Generic file parts and arbitrary
-provider-managed sessions are not implied by the model request type. Consult the
+the selected profile and mapping. Direct requests require the fresh session marker.
+Neither mapping accepts generic file parts. Consult the
 [adapter contract](../../adapters/model-provider/README.md) for supported mappings and refusals.
 
 Local preparation checks request encoding, selected content, feature support and bounds before

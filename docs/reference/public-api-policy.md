@@ -137,11 +137,15 @@ producer as a boundary after ruling out a path to a changed definition
 through dependencies and correction links. The caller must still check
 the full lineage of any correction whose account can change.
 Pass an empty boundary when checking the entire graph.
-Runtime and control's `replay_exact` methods recover
-the same canonical actor-scoped receipt before resolving today's authoring choices. Control checks
-current receipt-read authority; an absent receipt still follows ordinary mutation admission.
-Runtime's `replay_edit` gives native control callers the same receipt preflight for a typed batch,
-retaining the storage request bound without applying the smaller public transport envelope bound.
+
+`TaskControlService::workflow_receipt` checks current inspection authority
+on the stored destination. Control's `replay_exact` checks the submitted
+scope too. Runtime's `verify_exact`, `verify_edit` and `verify_create` compare
+the original bytes without reading the receipt a second time. Native batches
+retain the storage request bound. Public commands also have a smaller transport
+bound. Only an ordinary submission can admit work after a miss. The
+[verification route](control-api.md) reports the missing receipt.
+
 `StoreInvocationDataAccess::with_task_authority` lets the daemon install its existing evaluator and
 clock at local task materialization. The host checks actual stored artifact scope before releasing
 bytes; this does not replace independent direct/peer admission or change the accepted grant.
@@ -402,6 +406,14 @@ Independent `DirectInvocationDraft`, request preparation, serving invocation rec
 and artifacts remain their host/protocol owners. Managed-resource requests and durable holds remain
 independent of ordinary task definitions. No public graph, proposal, controller, prompt-sequence,
 published-workflow or evaluated-learning API survives solely for old product consumers.
+
+`ModelTaskRequest::new` always constructs a fresh request. The provider and
+serving host use `MODEL_TASK_SCHEMA_ID` to identify the same input document.
+The model crate has no persistence dependency. Bind a prior result explicitly
+using [named inputs](../guides/model-continuation.md). The managed store uses
+`ManagedUse::reserve` to capture every editing claim on acceptance. Only the
+original use can hold those claims. [0055](../decisions/0055-stopped-store-adoption.md)
+explains the remaining byte checks.
 
 Evidence library exports serve separate Rust fixture/measurement binaries. Product dependency
 resolution must not enable `test-support`, `test-admin` or `operational-evidence` helper features.

@@ -391,7 +391,7 @@ per-invocation ceiling; task provenance requires durable entry in the exact owni
 Managed task acceptance acquires frozen installation holds in the task transaction. Descriptor
 changes, physical fences, conflicting editors and removal guards remain enforced independently of
 task state. Entered uses need physical stop evidence before release; an unentered accepted task can
-release its hold on settlement. Task workflows do not support legacy parent/child editing transfers.
+release its hold on settlement. An editor holds its full claim until release.
 Independent candidate evaluation and protected deployment evidence remain owned by managed resources.
 
 For a Podman project, each [worker tool call](src/managed/project.rs) acquires the installation

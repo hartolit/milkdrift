@@ -10,8 +10,7 @@ use milkdrift_capability::{
     InvocationId, InvocationRequest, InvocationValueReference, ResolvedCapabilitySnapshot,
 };
 use milkdrift_model::{
-    ContentPart, Message, MessageRole, ModelTaskRequest, ModelTaskRequestDocument,
-    SessionSelection, StructuredOutput,
+    ContentPart, Message, MessageRole, ModelTaskRequest, ModelTaskRequestDocument, StructuredOutput,
 };
 use milkdrift_persistence::{
     AttemptId, LeaseId, NodeExecutionId, SchedulingBudget, SchedulingRead, TimestampMillis,
@@ -598,7 +597,6 @@ pub(super) fn invocation_request(
             messages,
             Vec::new(),
             structured_output,
-            SessionSelection::Fresh,
             None,
             crate::TASK_MODEL_OUTPUT_UNITS,
             false,

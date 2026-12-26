@@ -53,8 +53,27 @@ impl ManagedExecution {
     }
     /// Stable use key derived from the accepted invocation, without PID or lease reuse.
     #[must_use]
-    pub fn use_id(&self) -> String {
+    fn use_id(&self) -> String {
         managed_use_id(self.invocation())
+    }
+
+    fn validate_selection(&self, binding: &ManagedBinding) -> Result<(), crate::PersistenceError> {
+        binding
+            .validate()
+            .map_err(|error| crate::PersistenceError::InvalidDocument(error.to_string()))?;
+        if let Self::TaskTool {
+            parent_invocation,
+            invocation,
+            call,
+            ..
+        } = self
+            && (*call == 0 || &task_tool_invocation(parent_invocation, *call)? != invocation)
+        {
+            return Err(crate::PersistenceError::InvalidDocument(
+                "invalid managed tool identity".into(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -101,13 +120,6 @@ pub enum ManagedUsePhase {
         /// Verified physical evidence.
         evidence: QuiescenceEvidence,
     },
-    /// Parent cannot write while its exact child owns editing.
-    Suspended {
-        /// Exact child use identity.
-        child: String,
-        /// Physical proof preceding transfer.
-        evidence: QuiescenceEvidence,
-    },
 }
 
 /// Bound proof from an enforcing adapter, never from a caller's cancellation acknowledgement.
@@ -128,6 +140,10 @@ pub enum QuiescenceEvidence {
 /// A lifetime hold and zero or more exclusive editing claims acquired coherently.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::manual_non_exhaustive,
+    reason = "The schema 3 installation checksum covers the literal parent null tested on stopped copies. No supported store can assign a parent."
+)]
 pub struct ManagedUse {
     /// Stable exact accepted invocation key.
     pub id: String,
@@ -135,9 +151,9 @@ pub struct ManagedUse {
     pub execution: ManagedExecution,
     /// Exact frozen generation and complete resource set.
     pub binding: ManagedBinding,
-    /// Monotonic claim generation, compared by every entry, transfer and return.
+    /// Monotonic claim generation. Fencing invalidates earlier entry and stop evidence.
     pub claim: u64,
-    /// Current editing claims; lifetime dependencies remain in `binding` while suspended.
+    /// Every writable resource in the frozen binding, in selection order.
     pub editing: Vec<ManagedName>,
     /// The owning execution committed final entry; only its no-entry refusal may release an unentered reservation.
     pub entry_committed: bool,
@@ -145,50 +161,52 @@ pub struct ManagedUse {
     pub execution_terminal: bool,
     /// Physical use state.
     pub phase: ManagedUsePhase,
-    /// Exact parent use when mutation was inherited by guarded handoff.
-    pub parent: Option<String>,
+    parent: (),
+}
+
+fn editors(binding: &ManagedBinding) -> impl Iterator<Item = &ManagedName> {
+    binding
+        .resources
+        .iter()
+        .filter(|r| r.mutation)
+        .map(|r| &r.resource)
 }
 
 impl ManagedUse {
+    /// Prepare a hold with all editing claims from the selected generation.
+    /// The accepting transaction must still check conflicts before committing it.
+    ///
+    /// # Errors
+    /// Refuses invalid dependencies or a tool call with a different invocation identity.
+    pub fn reserve(
+        execution: ManagedExecution,
+        binding: ManagedBinding,
+    ) -> Result<Self, crate::PersistenceError> {
+        execution.validate_selection(&binding)?;
+        Ok(Self {
+            id: execution.use_id(),
+            execution,
+            editing: editors(&binding).cloned().collect(),
+            binding,
+            claim: 1,
+            entry_committed: false,
+            execution_terminal: false,
+            phase: ManagedUsePhase::Reserved {},
+            parent: (),
+        })
+    }
+
     /// Validate the exact accepted identity, finite claims and physical evidence.
     ///
     /// # Errors
-    /// Refuses invalid binding or execution identity, zero claims, duplicate or unauthorized
-    /// editing resources, invalid/self parent or child references, and malformed physical
-    /// identity or stop-evidence digest.
-    pub fn validate(&self) -> Result<(), crate::PersistenceError> {
+    /// Refuses invalid binding or execution identity, zero claims, missing or unexpected
+    /// editing resources, and malformed physical identity or stop-evidence digest.
+    pub(super) fn validate(&self) -> Result<(), crate::PersistenceError> {
         let invalid = || crate::PersistenceError::InvalidDocument("invalid managed use".to_owned());
-        self.binding.validate().map_err(|_| invalid())?;
-        if let ManagedExecution::TaskTool {
-            parent_invocation,
-            invocation,
-            call,
-            ..
-        } = &self.execution
-            && (*call == 0 || &task_tool_invocation(parent_invocation, *call)? != invocation)
-        {
-            return Err(invalid());
-        }
+        self.execution.validate_selection(&self.binding)?;
         if self.id != self.execution.use_id()
             || self.claim == 0
-            || self.editing.len() > self.binding.resources.len()
-            || self
-                .editing
-                .iter()
-                .collect::<std::collections::BTreeSet<_>>()
-                .len()
-                != self.editing.len()
-            || self.editing.iter().any(|name| {
-                !self
-                    .binding
-                    .resources
-                    .iter()
-                    .any(|r| &r.resource == name && r.mutation)
-            })
-            || self
-                .parent
-                .as_ref()
-                .is_some_and(|p| p == &self.id || !valid_use_id(p))
+            || self.editing.iter().ne(editors(&self.binding))
         {
             return Err(invalid());
         }
@@ -202,12 +220,6 @@ impl ManagedUse {
                 None
             }
             ManagedUsePhase::Quiescent { evidence } => Some(evidence),
-            ManagedUsePhase::Suspended { child, evidence } => {
-                if !valid_use_id(child) || child == &self.id {
-                    return Err(invalid());
-                }
-                Some(evidence)
-            }
         };
         if let Some(QuiescenceEvidence::PhysicalStop {
             physical_identity,
@@ -225,7 +237,7 @@ impl ManagedUse {
 
     /// Bounded blocker projection used by ordinary authorized inspection.
     #[must_use]
-    pub fn view(&self) -> ManagedBlocker {
+    pub(super) fn view(&self) -> ManagedBlocker {
         ManagedBlocker {
             use_id: self.id.clone(),
             execution: match &self.execution {
@@ -250,13 +262,8 @@ impl ManagedUse {
                 ManagedUsePhase::Entered { .. } => "entered",
                 ManagedUsePhase::Fencing { .. } => "fencing",
                 ManagedUsePhase::Quiescent { .. } => "quiescent",
-                ManagedUsePhase::Suspended { .. } => "suspended",
             }
             .to_owned(),
         }
     }
-}
-
-fn valid_use_id(value: &str) -> bool {
-    value.len() == 64 && milkdrift_contracts::is_canonical_blake3_digest(&format!("b3_{value}"))
 }

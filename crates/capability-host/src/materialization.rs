@@ -327,7 +327,7 @@ impl StoreInvocationDataAccess {
             }
             InvocationValueReference::Artifact { reference } => {
                 let durable = durable_artifact_reference(reference)?;
-                let bytes = self.read_artifact(context, durable.clone(), limits)?;
+                let bytes = self.read_artifact(context, &durable, limits)?;
                 Ok((bytes, CausalReference::Artifact { reference: durable }))
             }
         }
@@ -336,62 +336,17 @@ impl StoreInvocationDataAccess {
     fn read_artifact(
         &self,
         context: &AdapterExecutionContext,
-        reference: ArtifactReference,
+        reference: &ArtifactReference,
         limits: MaterializationLimits,
     ) -> Result<Vec<u8>, InvocationDataError> {
-        let read_authority = self.authorize_task_artifact(context, &reference)?;
-        if reference.size_bytes() > limits.max_file_bytes {
-            return Err(InvocationDataError::Rejected(
-                "artifact input exceeds the per-file materialization bound".to_owned(),
-            ));
-        }
-        let capacity = usize::try_from(reference.size_bytes()).map_err(|_error| {
-            InvocationDataError::Rejected("artifact size cannot fit this platform".to_owned())
-        })?;
-        let mut bytes = Vec::with_capacity(capacity);
-        let mut offset = 0_u64;
-        while offset < reference.size_bytes() {
-            let remaining = reference.size_bytes().saturating_sub(offset);
-            let maximum = u64::from(limits.chunk_bytes).min(remaining);
-            let maximum = u32::try_from(maximum).map_err(|_error| {
-                InvocationDataError::Rejected("artifact chunk bound overflow".to_owned())
-            })?;
-            let request = ArtifactReadRequest::new(
-                reference.clone(),
-                offset,
-                maximum,
-                read_authority.clone(),
-            )
-            .map_err(|error| InvocationDataError::Integrity(error.to_string()))?;
-            let chunk = self
-                .store
-                .read_chunk(&request)
-                .map_err(|error| InvocationDataError::Integrity(error.to_string()))?;
-            if chunk.offset != offset || chunk.bytes.is_empty() {
-                return Err(InvocationDataError::Integrity(
-                    "artifact reader made no exact progress".to_owned(),
-                ));
-            }
-            offset = offset
-                .checked_add(u64::try_from(chunk.bytes.len()).map_err(|_error| {
-                    InvocationDataError::Integrity("artifact chunk size overflow".to_owned())
-                })?)
-                .ok_or_else(|| {
-                    InvocationDataError::Integrity("artifact offset overflow".to_owned())
-                })?;
-            bytes.extend_from_slice(&chunk.bytes);
-            if chunk.end_of_artifact != (offset == reference.size_bytes()) {
-                return Err(InvocationDataError::Integrity(
-                    "artifact end marker contradicts exact size".to_owned(),
-                ));
-            }
-        }
-        if !reference.verifies(&bytes) {
-            return Err(InvocationDataError::Integrity(
-                "artifact bytes contradict their immutable reference".to_owned(),
-            ));
-        }
-        Ok(bytes)
+        let read_authority = self.authorize_task_artifact(context, reference)?;
+        read_verified_artifact(
+            reference,
+            &read_authority,
+            limits.max_file_bytes,
+            limits.chunk_bytes,
+            |request| self.store.read_chunk(request),
+        )
     }
 
     fn publish(
@@ -615,7 +570,7 @@ impl InvocationDataAccess for StoreInvocationDataAccess {
         }
         self.read_artifact(
             context,
-            durable_artifact_reference(reference)?,
+            &durable_artifact_reference(reference)?,
             limits.validate()?,
         )
     }
@@ -788,7 +743,61 @@ impl MaterializedExecution for StoreMaterializedExecution {
     }
 }
 
-fn durable_artifact_reference(
+pub(crate) fn read_verified_artifact<E: std::fmt::Display>(
+    reference: &ArtifactReference,
+    read_authority: &ArtifactReadAuthority,
+    max_file_bytes: u64,
+    chunk_bytes: u32,
+    read_chunk: impl Fn(&ArtifactReadRequest) -> Result<milkdrift_persistence::ArtifactReadChunk, E>,
+) -> Result<Vec<u8>, InvocationDataError> {
+    if reference.size_bytes() > max_file_bytes {
+        return Err(InvocationDataError::Rejected(
+            "artifact input exceeds the per-file materialization bound".to_owned(),
+        ));
+    }
+    let capacity = usize::try_from(reference.size_bytes()).map_err(|_error| {
+        InvocationDataError::Rejected("artifact size cannot fit this platform".to_owned())
+    })?;
+    let mut bytes = Vec::with_capacity(capacity);
+    let mut offset = 0_u64;
+    while offset < reference.size_bytes() {
+        let remaining = reference.size_bytes().saturating_sub(offset);
+        let maximum = u64::from(chunk_bytes).min(remaining);
+        let maximum = u32::try_from(maximum).map_err(|_error| {
+            InvocationDataError::Rejected("artifact chunk bound overflow".to_owned())
+        })?;
+        let request =
+            ArtifactReadRequest::new(reference.clone(), offset, maximum, read_authority.clone())
+                .map_err(|error| InvocationDataError::Integrity(error.to_string()))?;
+        let chunk = read_chunk(&request)
+            .map_err(|error| InvocationDataError::Integrity(error.to_string()))?;
+        let length = u64::try_from(chunk.bytes.len()).map_err(|_| {
+            InvocationDataError::Integrity("artifact chunk size overflow".to_owned())
+        })?;
+        if chunk.offset != offset || length == 0 || length > u64::from(maximum) {
+            return Err(InvocationDataError::Integrity(
+                "artifact reader made no exact progress".to_owned(),
+            ));
+        }
+        offset = offset
+            .checked_add(length)
+            .ok_or_else(|| InvocationDataError::Integrity("artifact offset overflow".to_owned()))?;
+        bytes.extend_from_slice(&chunk.bytes);
+        if chunk.end_of_artifact != (offset == reference.size_bytes()) {
+            return Err(InvocationDataError::Integrity(
+                "artifact end marker contradicts exact size".to_owned(),
+            ));
+        }
+    }
+    if !reference.verifies(&bytes) {
+        return Err(InvocationDataError::Integrity(
+            "artifact bytes contradict their immutable reference".to_owned(),
+        ));
+    }
+    Ok(bytes)
+}
+
+pub(crate) fn durable_artifact_reference(
     reference: &CapabilityArtifactReference,
 ) -> Result<ArtifactReference, InvocationDataError> {
     let media_type = reference.media_type().ok_or_else(|| {

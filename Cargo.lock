@@ -1249,8 +1249,6 @@ version = "0.1.0"
 dependencies = [
  "milkdrift-capability",
  "milkdrift-contracts",
- "milkdrift-persistence",
- "proptest",
  "serde",
  "serde_json",
  "thiserror",

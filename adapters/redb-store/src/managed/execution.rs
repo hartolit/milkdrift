@@ -30,7 +30,8 @@ pub(super) fn acquire(
     };
     let binding: ManagedBinding =
         serde_json::from_value(extension.value().clone()).map_err(|e| invalid(&e.to_string()))?;
-    binding.validate().map_err(|e| invalid(&e.to_string()))?;
+    let usage = ManagedUse::reserve(execution, binding)?;
+    let binding = &usage.binding;
     let mut record = read_record(write, binding.installation.as_str())?
         .ok_or_else(|| conflict("managed generation absent"))?;
     let current = record
@@ -58,16 +59,6 @@ pub(super) fn acquire(
             "managed capability is absent from its exact installed generation",
         ));
     }
-    if binding
-        .resources
-        .iter()
-        .map(|r| &r.resource)
-        .collect::<BTreeSet<_>>()
-        .len()
-        != binding.resources.len()
-    {
-        return Err(invalid("duplicate managed dependency"));
-    }
     for requirement in &binding.resources {
         if record.uses.iter().any(|usage| {
             matches!(usage.phase, ManagedUsePhase::Fencing { .. })
@@ -91,7 +82,7 @@ pub(super) fn acquire(
             return Err(busy("owned service is stopped"));
         }
     }
-    let id = execution.use_id();
+    let id = &usage.id;
     if write
         .open_table(MANAGED_USES)
         .map_err(error::redb)?
@@ -101,39 +92,20 @@ pub(super) fn acquire(
     {
         return Err(conflict("duplicate managed use acceptance"));
     }
-    let mut use_record = ManagedUse {
-        id: id.clone(),
-        execution,
-        binding,
-        claim: 1,
-        editing: Vec::new(),
-        entry_committed: false,
-        execution_terminal: false,
-        phase: ManagedUsePhase::Reserved {},
-        parent: None,
-    };
-    let editing: Vec<_> = use_record
-        .binding
-        .resources
-        .iter()
-        .filter(|r| r.mutation)
-        .map(|r| r.resource.clone())
-        .collect();
     if record
         .uses
         .iter()
-        .any(|u| u.editing.iter().any(|r| editing.contains(r)))
+        .any(|u| u.editing.iter().any(|r| usage.editing.contains(r)))
     {
         return Err(busy("working area already has an exclusive editor"));
     }
-    use_record.editing = editing;
-    record.uses.push(use_record);
     bump(&mut record)?;
     write
         .open_table(MANAGED_USES)
         .map_err(error::redb)?
         .insert(id.as_str(), record.name.as_str())
         .map_err(error::redb)?;
+    record.uses.push(usage);
     put_record(write, &record)
 }
 
@@ -149,13 +121,9 @@ pub(super) fn entry(write: &redb::WriteTransaction, id: &str) -> Result<(), Pers
         || record.pending.is_some()
         || u.execution_terminal
         || !matches!(u.phase, ManagedUsePhase::Reserved {})
-        || u.binding
-            .resources
-            .iter()
-            .any(|r| r.mutation && !u.editing.contains(&r.resource))
     {
         return Err(busy(
-            "resource editing transfer or maintenance blocks final entry",
+            "final entry requires an active reservation and open installation",
         ));
     }
     u.entry_committed = true;
@@ -166,25 +134,16 @@ pub(super) fn terminal(write: &redb::WriteTransaction, id: &str) -> Result<(), P
     let Some((mut record, i)) = locate(write, id)? else {
         return Ok(());
     };
-    let (before, after) = record
+    let u = record
         .uses
-        .split_at_mut_checked(i)
-        .ok_or_else(|| invalid("use index has no hold"))?;
-    let (u, after) = after
-        .split_first_mut()
+        .get_mut(i)
         .ok_or_else(|| invalid("use index has no hold"))?;
     u.execution_terminal = true;
     let stopped_or_never_entered = matches!(u.phase, ManagedUsePhase::Quiescent { .. })
         || (!u.entry_committed && matches!(u.phase, ManagedUsePhase::Reserved {}));
     // Terminal observations never stand in for physical stop. Adapters may prove stop before
     // reporting; uncertainty/reporting loss keeps the use for authorized recovery.
-    if u.parent.is_none()
-        && !before
-            .iter()
-            .chain(after.iter())
-            .any(|c| c.parent.as_deref() == Some(id))
-        && stopped_or_never_entered
-    {
+    if stopped_or_never_entered {
         record.uses.remove(i);
         write
             .open_table(MANAGED_USES)

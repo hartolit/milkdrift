@@ -201,6 +201,7 @@ impl InstallationRecord {
         if let Some(current) = &self.current {
             current.validate()?;
         }
+        let mut editors = std::collections::BTreeSet::new();
         for usage in &self.uses {
             usage.validate()?;
             if usage.binding.installation != self.name
@@ -208,6 +209,15 @@ impl InstallationRecord {
             {
                 return Err(PersistenceError::InvalidDocument(
                     "use names a different installation generation".to_owned(),
+                ));
+            }
+            if usage
+                .editing
+                .iter()
+                .any(|resource| !editors.insert(resource))
+            {
+                return Err(PersistenceError::InvalidDocument(
+                    "managed resource has more than one editor".to_owned(),
                 ));
             }
         }

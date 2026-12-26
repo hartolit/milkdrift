@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn injected_manifest_system_role_is_negotiated_before_network_entry() -> TestResult {
+fn injected_selection_system_role_is_negotiated_before_network_entry() -> TestResult {
     let profile = profile(
         "127.0.0.1:9",
         "missing-system-role",
@@ -21,7 +21,6 @@ fn injected_manifest_system_role_is_negotiated_before_network_entry() -> TestRes
         )?],
         Vec::new(),
         None,
-        SessionSelection::Fresh,
         None,
         32,
         false,

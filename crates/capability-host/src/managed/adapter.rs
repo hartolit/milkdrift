@@ -20,6 +20,28 @@ use std::{
 
 const CAPABILITY: &str = "milkdrift.resources";
 const MAX_RESULT: u64 = 1_048_576;
+pub(crate) const MANAGED_COMMAND_SCHEMA_ID: &str = "milkdrift.managed.command";
+
+pub(crate) const fn managed_command_limits() -> MaterializationLimits {
+    MaterializationLimits {
+        max_files: 1,
+        max_file_bytes: 65_536,
+        max_total_bytes: 65_536,
+        max_path_bytes: 256,
+        max_directory_depth: 8,
+        chunk_bytes: 16_384,
+    }
+}
+
+// Serving checks available bytes before acceptance. The adapter checks them
+// again on preparation, including artifacts staged by an accepted peer.
+pub(crate) fn parse_managed_request(
+    value: serde_json::Value,
+) -> Result<ManagedRequest, AdapterError> {
+    let request: ManagedRequest = serde_json::from_value(value).map_err(failure)?;
+    request.validate().map_err(failure)?;
+    Ok(request)
+}
 
 /// In-process adapter routing direct and workflow calls to the same resource owner as administration.
 pub struct ManagedLifecycleAdapter {
@@ -43,7 +65,7 @@ impl ManagedLifecycleAdapter {
 pub fn managed_lifecycle_descriptor()
 -> Result<CapabilityDescriptor, milkdrift_capability::ContractError> {
     let schema = SchemaContract::new(
-        SchemaId::new("milkdrift.managed.command")?,
+        SchemaId::new(MANAGED_COMMAND_SCHEMA_ID)?,
         2,
         BoundedJson::new(serde_json::json!({"type":"object"}))?,
     )?;
@@ -107,26 +129,13 @@ fn parse(
                 )
             })?;
             let bytes = data
-                .read_input_bytes(
-                    context,
-                    input(name)?,
-                    MaterializationLimits {
-                        max_files: 1,
-                        max_file_bytes: 65_536,
-                        max_total_bytes: 65_536,
-                        max_path_bytes: 256,
-                        max_directory_depth: 8,
-                        chunk_bytes: 16_384,
-                    },
-                )
+                .read_input_bytes(context, input(name)?, managed_command_limits())
                 .map_err(failure)?;
             milkdrift_contracts::parse_json_without_duplicates(&bytes).map_err(failure)?
         }
     };
     if operation == "resource.manage" {
-        let request: ManagedRequest = serde_json::from_value(value).map_err(failure)?;
-        request.validate().map_err(failure)?;
-        return Ok(Parsed::Ready(request));
+        return parse_managed_request(value).map(Parsed::Ready);
     }
     let target: ManagedTarget = serde_json::from_value(value).map_err(failure)?;
     target.request(ManagedAction::Inspect {}).map_err(failure)?;

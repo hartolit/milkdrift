@@ -106,8 +106,6 @@ pub enum ModelFeature {
     Files,
     /// Typed reasoning controls.
     Reasoning,
-    /// Explicit provider-managed opaque sessions.
-    ProviderSessions,
 }
 
 /// HTTP and stream ceilings for one endpoint profile, in bytes or milliseconds as named.
@@ -380,9 +378,7 @@ impl EndpointProfile {
             ProviderProtocol::Anthropic { .. }
                 if self.features.contains(&ModelFeature::DeveloperRole)
                     || self.features.contains(&ModelFeature::StructuredOutput)
-                    || self.features.contains(&ModelFeature::Files)
-                    || self.features.contains(&ModelFeature::Reasoning)
-                    || self.features.contains(&ModelFeature::ProviderSessions) =>
+                    || self.features.contains(&ModelFeature::Reasoning) =>
             {
                 return Err(ProfileError::Invalid(
                     "Anthropic profile advertises an unsupported native mapping".to_owned(),
@@ -390,12 +386,9 @@ impl EndpointProfile {
             }
             _ => {}
         }
-        if self.features.contains(&ModelFeature::Files)
-            || self.features.contains(&ModelFeature::ProviderSessions)
-        {
+        if self.features.contains(&ModelFeature::Files) {
             return Err(ProfileError::Invalid(
-                "this adapter has no protocol mapping for generic files or provider-managed sessions"
-                    .to_owned(),
+                "this adapter has no protocol mapping for generic files".to_owned(),
             ));
         }
         Ok(())

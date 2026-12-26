@@ -5,19 +5,20 @@ use milkdrift_authority::{
     CapabilityAuthorityScopeBuilder, GrantId,
 };
 use milkdrift_capability::{
-    BoundedJson, CapabilityObservation, InputReference, InvocationValueReference, OperationId,
-    PeerId, SideEffectClass, TerminalStatus, managed::ManagedAction,
+    BoundedJson, CapabilityObservation, InputReference, InvocationRequest,
+    InvocationValueReference, OperationId, PeerId, SideEffectClass, TerminalStatus,
+    managed::{ManagedAction, ManagedRequest},
 };
 use milkdrift_capability_host::{
     AdapterInvocation, CapabilityAdapter, CapabilityHost, CapabilitySelectionPolicy, HostConfig,
-    PeerClock, PeerServerConfig, PeerService, PeerWorkerConfig, ServingClientPolicy,
+    PeerClock, PeerServerConfig, PeerService, PeerWorkerConfig, ServingClientPolicy, ServingError,
     StoreInvocationDataAccess, SystemPeerClock,
     conformance::disabled_artifact_store,
     managed::{ManagedLifecycleAdapter, managed_lifecycle_descriptor},
 };
 use milkdrift_peer_protocol::{
-    DirectInvocationDraft, ExecutionLimits, HardLimits, HeartbeatLease, InvocationAcceptance,
-    PeerRequestId, ProtocolVersionRange, SessionId,
+    DirectInvocationDraft, DirectInvocationRequest, ExecutionLimits, HardLimits, HeartbeatLease,
+    InvocationAcceptance, InvocationLookup, PeerRequestId, ProtocolVersionRange, SessionId,
 };
 use milkdrift_persistence::{
     ArtifactReadAuthority, PageSize, PeerExecutionSnapshot, managed::ManagedResourceStore,
@@ -105,6 +106,78 @@ fn serving(
     )?)
 }
 
+fn refuse_retired_actions(
+    service: &PeerService,
+    actor: &ActorRef,
+    adapter: &ManagedLifecycleAdapter,
+    submission: &DirectInvocationRequest,
+    apply: &ManagedRequest,
+) -> Result<Vec<DirectInvocationRequest>> {
+    let mut refused = Vec::new();
+    let transfer = serde_json::json!({
+        "installation": apply.installation, "generation": 1,
+        "parent": "1".repeat(64), "child": "2".repeat(64),
+        "parent_claim": 1, "child_claim": 1, "association": "test"
+    });
+    for action in [
+        serde_json::json!({"type": "handoff", "transfer": transfer}),
+        serde_json::json!({"type": "return", "transfer": transfer, "resume_parent": true}),
+    ] {
+        let mut document = serde_json::to_value(apply)?;
+        *document.get_mut("action").ok_or("missing action")? = action;
+        let draft = DirectInvocationDraft {
+            host: submission.host.clone(),
+            request_id: submission.request_id.clone(),
+            capability: submission.request.capability().clone(),
+            operation: submission.request.operation().clone(),
+            inputs: vec![InputReference::new(
+                "request",
+                InvocationValueReference::Inline {
+                    value: BoundedJson::new(document)?,
+                },
+            )?],
+            limits: None,
+        };
+        assert!(matches!(
+            service.prepare_client_invocation(actor, &draft),
+            Err(ServingError::Protocol(_))
+        ));
+        // A direct client can send an independently constructed request.
+        // Refuse the changed bytes even if its catalog and grants still match.
+        let mut retired = submission.clone();
+        retired.request = InvocationRequest::new(
+            submission.request.invocation().clone(),
+            draft.capability,
+            draft.operation,
+            None,
+            submission.request.idempotency_key().cloned(),
+            draft.inputs,
+            BTreeMap::new(),
+        )?;
+        retired.selection.validate_request(&retired.request)?;
+        assert!(
+            adapter
+                .admission_envelope(&AdapterInvocation::new(
+                    &retired.selection,
+                    &retired.request
+                ))
+                .is_err()
+        );
+        assert!(matches!(
+            service.invoke_client(actor, &retired)?,
+            InvocationAcceptance::Rejected {
+                code, retryable: false, known_execution: None, ..
+            } if code == "invalid_managed_input"
+        ));
+        assert!(matches!(
+            service.client_lookup(actor, &submission.request_id)?,
+            InvocationLookup::NotAccepted { .. }
+        ));
+        refused.push(retired);
+    }
+    Ok(refused)
+}
+
 #[test]
 fn lifecycle_without_duration_bound_refuses_serving_entry_but_keeps_direct_administration() -> Result
 {
@@ -168,6 +241,7 @@ fn lifecycle_without_duration_bound_refuses_serving_entry_but_keeps_direct_admin
             },
         )
         .map_err(|error| format!("prepare lifecycle client invocation: {error}"))?;
+    let retired = refuse_retired_actions(&service, &actor, &adapter, &submission, &command)?;
     let envelope = adapter.admission_envelope(&AdapterInvocation::new(
         &submission.selection,
         &submission.request,
@@ -211,6 +285,20 @@ fn lifecycle_without_duration_bound_refuses_serving_entry_but_keeps_direct_admin
         return Err("fresh refusal was unexpectedly archived".into());
     };
     assert!(record.phase.entry_evidence().is_none());
+    // The independently accepted host request still owns this key.
+    // Replay and conflict must both precede validation of a new command.
+    assert!(matches!(
+        service.invoke_client(&actor, &submission)?,
+        InvocationAcceptance::Accepted { execution: saved, replayed: true, .. } if saved == execution
+    ));
+    for changed in retired {
+        assert!(matches!(
+            service.invoke_client(&actor, &changed)?,
+            InvocationAcceptance::Rejected {
+                code, known_execution: Some(saved), ..
+            } if code == "idempotency_conflict" && saved == execution
+        ));
+    }
     assert!(
         store
             .managed_installations(None, PageSize::new(1)?)?

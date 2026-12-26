@@ -25,6 +25,8 @@ mod direction;
 mod future_batch;
 #[path = "automation/methods.rs"]
 mod methods;
+#[path = "automation/resource.rs"]
+mod resource;
 #[path = "automation/retention.rs"]
 mod retention;
 #[path = "automation/start.rs"]

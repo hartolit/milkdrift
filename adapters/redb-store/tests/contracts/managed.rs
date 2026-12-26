@@ -6,6 +6,8 @@ use milkdrift_capability::{
 };
 use milkdrift_persistence::WorkflowManagedExecution;
 use milkdrift_persistence::managed::*;
+#[path = "managed/adoption.rs"]
+mod adoption;
 #[path = "managed/project.rs"]
 mod project;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -307,6 +309,7 @@ fn enter(
     fact.entered = true;
     next.task_rows
         .insert(fact.task.clone(), row(workflow, fact));
+    next.snapshot.unentered_output_bytes = 0;
     next.snapshot.open_outputs.insert(invocation, 1024);
     next.snapshot.entered_invocations = next.snapshot.open_outputs.keys().cloned().collect();
     store.commit_workflow(next)?;
@@ -339,6 +342,69 @@ fn stopped(id: &str) -> QuiescenceEvidence {
         observation_digest: digest(),
         disrupted: false,
     }
+}
+
+#[test]
+fn accepted_holds_keep_schema_three_bytes_and_all_frozen_editing_claims() -> TestResult {
+    let root = TempDir::new()?;
+    let store = RedbStore::open(root.path())?;
+    let descriptor = setup(&store)?;
+    let workflow = WorkflowId::new("managed-owner")?;
+    let id = schedule(&store, &workflow, "writer", &descriptor)?;
+    let mut record = store
+        .managed_installation(&name("installation")?)?
+        .ok_or("installation missing")?;
+    let usage = record.uses.first().ok_or("reservation missing")?;
+    assert_eq!(record.schema_version, 3);
+    assert_eq!(usage.id, id);
+    assert_eq!(usage.editing, [name("working")?]);
+    // This final null is covered by the original installation envelope checksum.
+    let bytes = serde_json::to_string(usage)?;
+    assert!(bytes.ends_with(r#","parent":null}"#));
+    assert_eq!(&serde_json::from_str::<ManagedUse>(&bytes)?, usage);
+    for (field, value) in [
+        ("parent", json!("1".repeat(64))),
+        (
+            "phase",
+            json!({
+                "type": "suspended", "child": "2".repeat(64), "evidence": stopped(&id)
+            }),
+        ),
+    ] {
+        let mut document = serde_json::to_value(usage)?;
+        *document.get_mut(field).ok_or("missing field")? = value;
+        assert!(serde_json::from_value::<ManagedUse>(document).is_err());
+    }
+
+    let other = ManagedUse::reserve(
+        ManagedExecution::Task {
+            workflow: workflow.clone(),
+            task: TaskId::new("another")?,
+            invocation: InvocationId::new("another")?,
+            accepted_generation: 1,
+        },
+        usage.binding.clone(),
+    )?;
+    for claims in [
+        vec![],
+        vec![name("attached")?],
+        vec![name("working")?, name("working")?],
+    ] {
+        let mut changed = record.clone();
+        changed.uses.first_mut().ok_or("missing hold")?.editing = claims;
+        assert!(changed.validate().is_err());
+    }
+    record.uses.push(other);
+    assert!(record.validate().is_err());
+    drop(store);
+    let store = RedbStore::open(root.path())?;
+    assert_eq!(
+        serde_json::to_string(&store.managed_use(&id)?.ok_or("lost hold")?)?,
+        bytes
+    );
+    assert!(schedule(&store, &workflow, "another", &descriptor).is_err());
+    store.verify_managed_integrity()?;
+    Ok(())
 }
 
 #[test]

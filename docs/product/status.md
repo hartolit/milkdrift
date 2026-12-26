@@ -67,6 +67,9 @@ have cumulative limits. Completion requires an explicit finish condition and sat
 
 Exact request replay and changed-request conflicts survive restart. An authorized client can
 also check the original JSON and destination against a receipt without resubmitting work.
+The current grant must allow inspection of the saved workflow before the daemon
+discloses a conflict. New model requests require the fresh marker. Use a named
+input to carry an answer to another task.
 Authorized discovery, paged task summaries, labelled text previews and bounded result downloads
 let a fresh client find retained work without a local recovery file. Discovery omits large
 input/result bodies. SSE messages tell clients to refresh authoritative snapshots.
@@ -94,6 +97,8 @@ Durable native path claims coordinate declared reads/writes, including aliases a
 Local artifact materialization checks the task actor's current read authority. Storage reserves
 settlement/control headroom before ordinary admission. Independent direct invocation, authenticated
 execution hosts and managed-resource generation/lifetime protections retain their own boundaries.
+Managed editing claims stay with the use that acquired them. A historic grant
+cannot transfer one to a second writer.
 For a bound peer execution the daemon can recover an interrupted observation
 after restart, even if it missed the acceptance reply. It can settle the old
 clock without retrieving expired output. An authorized reviewer can

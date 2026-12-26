@@ -55,18 +55,8 @@ pub(super) fn begin_resolution(
     {
         return Err(conflict("stale resolution guard"));
     }
-    if record
-        .uses
-        .iter()
-        .any(|u| u.parent.as_deref() == Some(use_id))
-    {
-        return Err(busy(
-            "settle exact child ownership before resolving this use",
-        ));
-    }
     if record.uses.iter().enumerate().any(|(other_index, other)| {
         other_index != i
-            && !matches!(&other.phase, ManagedUsePhase::Suspended { child, .. } if child == use_id)
             && other.binding.resources.iter().any(|r| {
                 usage
                     .binding
@@ -105,9 +95,6 @@ pub(super) fn begin_resolution(
                     physical_identity, ..
                 },
         } => physical_identity.clone(),
-        ManagedUsePhase::Suspended { .. } => {
-            return Err(busy("suspended use requires child settlement"));
-        }
     };
     usage.claim = usage
         .claim
@@ -212,10 +199,6 @@ pub(super) fn enter(
         || u.claim != claim
         || !u.entry_committed
         || u.execution_terminal
-        || u.binding
-            .resources
-            .iter()
-            .any(|r| r.mutation && !u.editing.contains(&r.resource))
     {
         return Err(busy("use does not own current entry and editing claims"));
     }
@@ -307,13 +290,9 @@ pub(super) fn release(store: &RedbStore, id: &str, claim: u64) -> Result<(), Per
         .uses
         .get(i)
         .ok_or_else(|| invalid("use index has no hold"))?;
-    if u.claim != claim
-        || !matches!(u.phase, ManagedUsePhase::Quiescent { .. })
-        || u.parent.is_some()
-        || record.uses.iter().any(|c| c.parent.as_deref() == Some(id))
-    {
+    if u.claim != claim || !matches!(u.phase, ManagedUsePhase::Quiescent { .. }) {
         return Err(busy(
-            "physical quiescence and settled child ownership are required",
+            "release requires the current claim and physical stop evidence",
         ));
     }
     record.uses.remove(i);
@@ -325,14 +304,4 @@ pub(super) fn release(store: &RedbStore, id: &str, claim: u64) -> Result<(), Per
     bump(&mut record)?;
     put_record(&write, &record)?;
     write.commit().map_err(error::redb)
-}
-
-pub(super) fn transfer(
-    _store: &RedbStore,
-    _request: &milkdrift_capability::managed::ManagedRequest,
-    _authorization: &milkdrift_authority::AuthorityDecisionSnapshot,
-) -> Result<milkdrift_persistence::managed::ResourceReceipt, PersistenceError> {
-    Err(conflict(
-        "editing transfer requires an accepted parent relationship; task workflows do not support this operation",
-    ))
 }

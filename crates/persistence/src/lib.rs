@@ -61,7 +61,7 @@ pub use daemon::{
 pub use error::{PersistenceError, StorageFailureClass};
 pub use identity::{
     ArtifactPublicationId, AttemptId, EvidenceId, IntegrityDigest, LeaseId, NodeExecutionId,
-    RunSequence, TimestampMillis, WorkerId,
+    TimestampMillis, WorkerId,
 };
 pub use peer::{
     PeerAcceptedAuthoritySummary, PeerAdmission, PeerAdmissionOutcome, PeerAdmissionRejection,

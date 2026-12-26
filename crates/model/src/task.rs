@@ -332,30 +332,12 @@ milkdrift_contracts::deserialize_via!(StructuredOutput, StructuredOutputWire, |w
     wire.strict
 ));
 
-/// Selects the model request's conversation state explicitly.
-///
-/// Runtime resolves `ExplicitContinuation` into a frozen conversation artifact for the
-/// existing model mappings. `Fresh` never discovers a conversation. Provider-managed
-/// and persistent process sessions remain unsupported.
-/// Runtime compares this request field with the governing blueprint context-session
-/// declaration before claiming the invocation, including on retry and recovery.
+// The v1 marker is part of each frozen request's canonical bytes. Require its exact
+// shape so a missing or different session cannot be interpreted as a fresh request.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case", tag = "type", deny_unknown_fields)]
-pub enum SessionSelection {
-    /// Complete selected context is sent for this invocation.
-    Fresh,
-    /// Exact Milkdrift artifacts define the continuation.
-    ExplicitContinuation {
-        /// Prior frozen context manifest.
-        manifest: ArtifactReference,
-        /// Prior canonical model response.
-        response: ArtifactReference,
-    },
-    /// Explicit provider-managed opaque session identity.
-    ProviderManaged {
-        /// Explicit opaque provider session identity.
-        session_id: String,
-    },
+enum Session {
+    Fresh {},
 }
 
 /// Requested reasoning effort, subject to the endpoint profile and protocol mapping.
@@ -385,15 +367,18 @@ pub struct ReasoningControl {
 /// Construct with [`Self::new`], then encode through [`crate::ModelTaskRequestDocument`]
 /// for the reserved [`crate::MODEL_TASK_INPUT_NAME`] invocation input. The resolved
 /// endpoint profile supplies the model identity. Its adapter checks whether it can map
-/// the requested roles, parts, tools, session, reasoning, and streaming choices before
+/// the requested roles, parts, tools, reasoning, and streaming choices before
 /// contacting the endpoint. Shared validation here does not prove endpoint support.
+///
+/// Every request is fresh. A follow-up task supplies an earlier answer as a named input.
+/// Within one task the host can send assistant calls and their tool results as messages.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelTaskRequest {
     messages: Vec<Message>,
     tools: Vec<ToolDefinition>,
     structured_output: Option<StructuredOutput>,
-    session: SessionSelection,
+    session: Session,
     reasoning: Option<ReasoningControl>,
     maximum_output_units: u64,
     streaming: bool,
@@ -404,10 +389,8 @@ impl ModelTaskRequest {
     /// Validates messages and generation choices without contacting a model endpoint.
     ///
     /// `maximum_output_units` is an inclusive output allowance in
-    /// `1..=MAX_MODEL_OUTPUT_UNITS`, sent as `max_tokens` by the current mappings. It
-    /// neither limits input size nor reserves that many bytes. Set `session` explicitly;
-    /// both current endpoint mappings support [`SessionSelection::Fresh`] and
-    /// runtime-prepared [`SessionSelection::ExplicitContinuation`].
+    /// `1..=MAX_MODEL_OUTPUT_UNITS`. It neither limits input size nor reserves that many
+    /// bytes. The endpoint profile determines how the adapter sends this allowance.
     ///
     /// # Errors
     ///
@@ -419,15 +402,10 @@ impl ModelTaskRequest {
     /// A valid allowance can still exceed an endpoint's own limit; the adapter does not
     /// discover numeric token ceilings. Encoded HTTP request/response limits are separate.
     /// See the [crate example](crate) for request construction and document encoding.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Messages, tools, output format, session and generation bounds are validated as one executable model request"
-    )]
     pub fn new(
         messages: Vec<Message>,
         tools: Vec<ToolDefinition>,
         structured_output: Option<StructuredOutput>,
-        session: SessionSelection,
         reasoning: Option<ReasoningControl>,
         maximum_output_units: u64,
         streaming: bool,
@@ -437,7 +415,7 @@ impl ModelTaskRequest {
             messages,
             tools,
             structured_output,
-            session,
+            session: Session::Fresh {},
             reasoning,
             maximum_output_units,
             streaming,
@@ -461,17 +439,12 @@ impl ModelTaskRequest {
     pub const fn structured_output(&self) -> Option<&StructuredOutput> {
         self.structured_output.as_ref()
     }
-    /// Explicit session behavior.
-    #[must_use]
-    pub const fn session(&self) -> &SessionSelection {
-        &self.session
-    }
     /// Optional reasoning controls.
     #[must_use]
     pub const fn reasoning(&self) -> Option<ReasoningControl> {
         self.reasoning
     }
-    /// Requested generated-output allowance, sent as `max_tokens` by current adapters.
+    /// Requested generated-output allowance.
     /// See [`Self::new`] for its bounds and distinction from byte limits and usage.
     #[must_use]
     pub const fn maximum_output_units(&self) -> u64 {
@@ -526,13 +499,6 @@ impl ModelTaskRequest {
                 ));
             }
         }
-        if let SessionSelection::ProviderManaged { session_id } = &self.session
-            && !safe_name(session_id, 512)
-        {
-            return Err(ModelContractError::Invalid(
-                "invalid provider session identity".to_owned(),
-            ));
-        }
         if self
             .reasoning
             .is_some_and(|control| control.maximum_units == Some(0))
@@ -551,7 +517,8 @@ struct ModelTaskRequestWire {
     messages: Vec<Message>,
     tools: Vec<ToolDefinition>,
     structured_output: Option<StructuredOutput>,
-    session: SessionSelection,
+    #[serde(rename = "session")]
+    _session: Session,
     reasoning: Option<ReasoningControl>,
     maximum_output_units: u64,
     streaming: bool,
@@ -562,7 +529,6 @@ milkdrift_contracts::deserialize_via!(ModelTaskRequest, ModelTaskRequestWire, |w
     w.messages,
     w.tools,
     w.structured_output,
-    w.session,
     w.reasoning,
     w.maximum_output_units,
     w.streaming,

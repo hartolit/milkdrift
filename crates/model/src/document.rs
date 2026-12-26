@@ -1,8 +1,7 @@
-//! Portable envelopes at the model/manifest boundary.
+//! Portable envelopes for model requests and responses.
 //!
 //! Readers combine shared JSON bounds and duplicate checks with the owning body's
-//! constructors. The outer version describes the document envelope; the context manifest
-//! also has its own body version and digest. Keep those checks separate when reading it.
+//! constructors.
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -14,7 +13,7 @@ use crate::{ModelResponse, ModelTaskRequest};
 
 /// Current provider-neutral model contract schema.
 const MODEL_CONTRACT_SCHEMA_VERSION_V1: u32 = 1;
-/// Maximum encoded bytes in a model request, response, or manifest document.
+/// Maximum encoded bytes in a model request or response document.
 /// Readers of artifact-backed documents must enforce this before allocating their buffer.
 pub const MAX_MODEL_DOCUMENT_BYTES: usize = 2_097_152;
 const LIMITS: JsonLimits = JsonLimits {
@@ -198,10 +197,4 @@ document!(
     ModelResponse,
     response,
     "model response"
-);
-document!(
-    ContinuationHistoryDocument,
-    crate::ContinuationHistory,
-    continuation,
-    "continuation history"
 );

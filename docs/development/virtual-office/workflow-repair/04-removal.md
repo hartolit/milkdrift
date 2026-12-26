@@ -34,7 +34,7 @@ supported stores requires an owner decision. Continue independent deletions mean
    Remove handoff and return from authoring, new grants, public dispatch, traits,
    implementations, examples and help. Preserve old grant bytes and all genuine editing,
    evaluation, resource, generation and physical protections.
-2. **Graph conversation history.** Remove the [builder](../../../../crates/model/src/continuation.rs),
+2. **Graph conversation history.** Remove the builder (`crates/model/src/continuation.rs` at `008bc523`),
    unused document and exports, stale session claims, event fixtures, `RunSequence` and the
    [model dependency on persistence](../../../../crates/model/Cargo.toml). Tighten the
    [dependency policy](../../../../tools/evidence/tests/repository_contracts/dependency_policy.rs).

@@ -70,18 +70,7 @@ pub(crate) fn record(
         ));
     }
     let uses = read.open_table(MANAGED_USES).map_err(error::redb)?;
-    let mut editors = std::collections::BTreeSet::new();
     for u in &record.uses {
-        if u.id != u.execution.use_id()
-            || u.binding.installation != record.name
-            || u.claim == 0
-            || u.binding.generation != record.generation
-            || u.editing.iter().any(|r| !editors.insert(r))
-        {
-            return Err(invalid(
-                "managed use identity, generation or exclusive editing conflict",
-            ));
-        }
         if uses
             .get(u.id.as_str())
             .map_err(error::redb)?
@@ -196,8 +185,6 @@ pub(crate) fn record(
                 }
             }
         }
-        if let Some(parent) = &u.parent
-            && !record.uses.iter().any(|p| p.id == *parent && matches!(&p.phase, milkdrift_persistence::managed::ManagedUsePhase::Suspended { child, .. } if child == &u.id)) { return Err(invalid("editing child lost exact suspended parent")); }
     }
     if let Some(pending) = &record.pending {
         let transitions = read.open_table(MANAGED_TRANSITIONS).map_err(error::redb)?;

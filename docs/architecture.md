@@ -183,9 +183,8 @@ provenance. Peer catalogs, authenticated delegation, exact selected generations,
 and cancellation acknowledgements remain independent of the task scheduler.
 
 Managed installations keep their own generation guards, editing claims, execution holds, platform
-verifiers and uncertainty. Retiring workflow publication does not remove an installation's
-protection. Obsolete graph-ancestry transfers are refused; the new task owner does not invent
-ancestry to bypass a managed guard.
+verifiers and uncertainty. An editing claim stays with the use that acquired it until
+the managed owner can release it. Task ancestry confers no right to take that claim.
 
 ## Scoped authority and disclosure
 

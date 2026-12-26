@@ -8,6 +8,9 @@
 
 mod adapter;
 mod protected;
+pub(crate) use adapter::{
+    MANAGED_COMMAND_SCHEMA_ID, managed_command_limits, parse_managed_request,
+};
 pub use adapter::{ManagedLifecycleAdapter, managed_lifecycle_descriptor};
 
 use milkdrift_authority::{
@@ -431,8 +434,6 @@ impl ManagedResources {
             | ManagedAction::Stop { .. }
             | ManagedAction::Preserve { .. }
             | ManagedAction::Remove { .. }
-            | ManagedAction::Handoff { .. }
-            | ManagedAction::Return { .. }
             | ManagedAction::Resolve { .. } => existing
                 .cloned()
                 .ok_or_else(|| ManagedError::Rejected("installation does not exist".to_owned()))?,
@@ -554,15 +555,6 @@ impl ManagedResources {
                 "expected installation version differs".to_owned(),
             ));
         }
-        if matches!(
-            request.action,
-            ManagedAction::Handoff { .. } | ManagedAction::Return { .. }
-        ) {
-            return Ok(self
-                .store
-                .transfer_managed_editing(request, &authorization)?
-                .response);
-        }
         if let ManagedAction::Resolve {
             use_id,
             expected_claim,
@@ -588,9 +580,7 @@ impl ManagedResources {
             let evidence = self.platform.fence(&candidate, &fenced)?;
             self.store
                 .quiesce_managed_use(use_id, fenced.claim, &evidence)?;
-            if fenced.parent.is_none() {
-                self.store.release_managed_use(use_id, fenced.claim)?;
-            }
+            self.store.release_managed_use(use_id, fenced.claim)?;
             return Ok(receipt.response);
         }
         let previous = record.as_ref().and_then(|r| r.current.as_ref());
@@ -701,8 +691,6 @@ impl ManagedResources {
             | ManagedAction::Evidence { .. }
             | ManagedAction::Prepare { .. }
             | ManagedAction::Inspect { .. }
-            | ManagedAction::Handoff { .. }
-            | ManagedAction::Return { .. }
             | ManagedAction::Resolve { .. } => {
                 return Err(ManagedError::Rejected(
                     "unsupported lifecycle action".to_owned(),

@@ -393,7 +393,7 @@ fn every_maintained_example_has_a_production_reader() -> TestResult {
             | "external-evidence/anthropic-profile.example.json" => {
                 milkdrift_model_provider::EndpointProfile::from_json(&bytes)?;
             }
-            "local-model/continuation-request.example.json" | "operator/direct-model-task.json" => {
+            "operator/direct-model-task.json" => {
                 milkdrift_model::ModelTaskRequestDocument::from_json(&bytes)?;
             }
             "operator/release-notes/draft.txt"

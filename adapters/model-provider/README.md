@@ -12,8 +12,8 @@ Anthropic Messages mappings. Milkdrift does not load a model or discover provide
 
 Task invocations carry their exact originating coordinates and frozen selected inputs, including
 when served through a peer. Task and independent requests use `DirectInputSelection`: only the supplied
-inputs and explicitly authorized artifact references, with no workflow-history lookup. Explicit
-continuation and provider-managed sessions refuse before provider entry. The serving owner binds
+inputs and explicitly authorized artifact references, with no workflow-history lookup. Requests
+must carry the fresh session marker before the adapter can prepare them. The serving owner binds
 output to its durable host invocation. Use the
 [direct recipe](../../examples/operator/README.md#independent-execution-hosts) to upload and call through the CLI.
 
@@ -58,8 +58,7 @@ then reject features they cannot encode rather than silently dropping them.
 | Developer role | Available when advertised | Refused |
 | Structured JSON output | Sends the requested schema; parses returned JSON | Refused |
 | Reasoning | Maps effort when advertised; reasoning-unit budget refused | Refused |
-| Sessions | Fresh only; explicit continuation refused | Fresh only; explicit continuation refused |
-| Generic files or managed sessions | Refused | Refused |
+| Generic files | Refused | Refused |
 
 These are Milkdrift mapping choices, not claims about every endpoint implementing either API.
 Anthropic and unqualified OpenAI-compatible profiles send `max_tokens`. A qualified text profile
@@ -141,10 +140,10 @@ durable elapsed time consumes the workflow's shared execution-time allowance. Th
 does not cap physical inference time. Lost or uncertain completion keeps its reservation until
 evidence resolves the attempt.
 
-`Fresh` uses current selected inputs without discovering a conversation. A task can explicitly
-bind a prior producer's named output as evidence for a new fresh request. The daemon freezes that
-artifact identity when the consumer starts; subsequent correction does not rewrite it. Neither
-`ExplicitContinuation` nor `ProviderManaged` has a maintained execution path through this adapter.
+Each task starts with the selected inputs. Bind a prior producer's named output as evidence
+for a follow-up. The daemon freezes that artifact identity when the consumer starts.
+A later correction leaves that choice intact. A tool loop can exchange messages during
+the current invocation only.
 The [continuation guide](../../docs/guides/model-continuation.md) explains those bindings.
 
 ## Prepare once before external entry

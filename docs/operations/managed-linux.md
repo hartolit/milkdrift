@@ -46,7 +46,10 @@ milkdrift-daemon --config /home/operator/milkdrift-slotbook/daemon.toml --check-
 milkdrift-daemon --config /home/operator/milkdrift-slotbook/daemon.toml
 ```
 
-The output names the generated config, credential file and canonical `b3_…` recipe digest. Bootstrap
+New bootstrap configurations use operator grant revision 3. Older grants still load with
+their original claims. An old permission cannot transfer an editor to another use.
+Keep existing configuration when upgrading. The output names the generated config,
+credential file and canonical `b3_…` recipe digest. Bootstrap
 replay preserves the credential and requires existing generated files to match exactly. It refuses
 conflicting files. Keep the recipe and manager directories private; symlinks, unsafe ownership,
 group/other-writable inputs and multiple managers for the same root refuse startup. Owned platform names and labels also bind
@@ -209,10 +212,10 @@ upload the model task, name its input `milkdrift.model_task`, and prepare
 `managed.slotbook.model model.generate` on `host:slotbook`. The same CLI preparation binds the
 advertised allowance; the provider's finite accounting contract is checked against it before entry.
 
-The process result artifact includes bounded output and exit status. Workflow tasks select the same
-operation and descriptor generation. Lifecycle calls themselves are also available through
-`milkdrift.resources` / `resource.manage`: supply the same managed request document as the inline
-input `request`. Inner installation permission checks run beneath both transports.
+The process result artifact includes bounded output and exit status. Workflow tasks select
+the same operation and descriptor generation. Use the resource commands for lifecycle
+changes. The generic `resource.manage` operation lacks an overall platform deadline,
+so a workflow or serving request with a finite time budget cannot enter it.
 
 ## Use a project folder
 
@@ -307,12 +310,10 @@ must settle first. An attachment resolution relinquishes only this host's depend
 request owner leaves; it cannot stop the remote server. Neither path manufactures an execution result.
 A lost fence reply leaves a retained blocker; inspect its new claim before another resolution.
 
-The retired graph child/publication editing-handoff routes are unavailable. Existing protected
-installations retain their generation checks, physical fencing, uncertain-use blockers and lifetime
-holds. Removing the workflow publication engine does not grant an unprotected writer or erase an
-old installation. Preserve old installations and inspect them with the matching executable; the
-new task store is an explicit fresh-root cutover. Ordinary task reservations and independent
-serving reservations use the same managed-resource owner before entry.
+Task and independent serving reservations use the same managed-resource owner before
+entry. A second writer must wait for release of the original claim. An uncertain use
+still blocks editing after restart. Follow the [stopped-copy procedure](daemon.md)
+when the store needs conversion. Check the original installation and holds before activation.
 
 ## Protection and retained state
 
@@ -352,7 +353,7 @@ resources; removing a guard by hand is outside the supported restore path.
 ## Platform qualification
 
 The deterministic suite covers lifecycle faults before/after platform effects and durable commits,
-shared adapter behavior, exact use transactions, handoff/cancellation/restart and guarded backups.
+shared adapter behavior, exact use transactions, cancellation, restart and guarded backups.
 Those tests establish no container or hardware isolation. Run the actual Linux lane only with an
 explicit private recipe and a private directory inside systemd's rootless Quadlet search path:
 

@@ -142,13 +142,6 @@ enum ResourceCommand {
         #[arg(long)]
         evaluation: String,
     },
-    Handoff(EditingArgs),
-    Return {
-        #[command(flatten)]
-        transfer: EditingArgs,
-        #[arg(long)]
-        resume_parent: bool,
-    },
     Prepare {
         #[arg(long)]
         recipe: String,
@@ -185,22 +178,6 @@ enum ResourceCommand {
         #[arg(long)]
         expected_claim: u64,
     },
-}
-
-#[derive(clap::Args)]
-struct EditingArgs {
-    #[arg(long)]
-    generation: u64,
-    #[arg(long)]
-    parent: String,
-    #[arg(long)]
-    child: String,
-    #[arg(long)]
-    parent_claim: u64,
-    #[arg(long)]
-    child_claim: u64,
-    #[arg(long)]
-    association: String,
 }
 
 #[derive(Subcommand)]

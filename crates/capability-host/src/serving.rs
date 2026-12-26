@@ -618,6 +618,17 @@ impl PeerService {
         authority_decision: milkdrift_authority::AuthorityDecisionSnapshot,
         authority_generation: u64,
     ) -> Result<InvocationAcceptance, ServingError> {
+        // Existing receipts have already won replay or conflict. Only a new
+        // acceptance depends on whether today's reader accepts the input.
+        if let Some(refusal) = self.check_serving_input(&request, &authority_decision)? {
+            return Ok(rejection(
+                &request,
+                refusal.code,
+                refusal.detail,
+                false,
+                None,
+            ));
+        }
         let caller = request.authorization.caller();
         let now = self.now()?;
         let execution = execution_identity(&caller, &request)?;
