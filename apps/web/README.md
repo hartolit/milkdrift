@@ -115,10 +115,11 @@ open the one you want. The reader shows the answer once. For a model answer, exp
 details** for other retained text. **Download result** includes all retained text, even when the
 reader can show only a preview.
 
-**Follow up** starts a draft with the completed answer linked as an input. It uses the same model
-if its configuration is still current. Otherwise **Follow up with** asks you to choose a model.
-This shortcut requires a published plain-text answer or a single named text result. It connects
-the whole artifact, even for long answers. Tools, project folders and automatic proposals start
+**Follow up** starts a draft with the completed answer linked as an input. The shortcut appears
+when you can edit, the daemon identifies a readable answer to reuse and a model accepts it as
+context. It uses the same model if its configuration is still current. Otherwise **Follow up with**
+asks you to choose a model. The link gives the model the whole named output, even when you see
+only a preview. Tools, project folders and automatic proposals start
 off. Review the instructions and model, then choose **Add task** to send the draft.
 After completion, **Read result** identifies the executor. It names the source task and output
 when the captured context is visible and the source is on this page.

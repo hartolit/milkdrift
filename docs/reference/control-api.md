@@ -1,4 +1,4 @@
-# Local control API 3.14
+# Local control API 3.15
 
 Use this API to submit ordinary tasks, discover permitted workflows and inspect retained results.
 All clients use the daemon's owner queue. The standalone [Svelte client](../../apps/web/README.md),
@@ -10,10 +10,10 @@ remote hosts use the [peer protocol](peer-protocol.md).
 
 Every route requires `Authorization: Bearer …`, including negotiation and health. Configuration
 maps that credential to an immutable actor/grant revision. JSON cannot choose an actor.
-Negotiate the exact version before use. The daemon refuses earlier versions, including 3.13.
+Negotiate the exact version before use. The daemon refuses earlier versions, including 3.14.
 
 ```json
-{"protocol":{"major":3,"minor":14}}
+{"protocol":{"major":3,"minor":15}}
 ```
 
 Send this to `POST /v1/version`. `GET /v1/session` returns `daemon_id`, `daemon_name`,
@@ -47,13 +47,13 @@ collection sizes before dispatch.
 Success bodies use the common envelope:
 
 ```json
-{"protocol":{"major":3,"minor":14},"request_id":"req-1","value":{}}
+{"protocol":{"major":3,"minor":15},"request_id":"req-1","value":{}}
 ```
 
 Errors use a stable code and redacted explanation. They never include credentials or task content:
 
 ```json
-{"protocol":{"major":3,"minor":14},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
+{"protocol":{"major":3,"minor":15},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
 ```
 
 `unauthenticated` means the credential failed, `unauthorized` means the current grant does not
@@ -173,7 +173,7 @@ For example, send the original JSON body to
 `POST /v1/workflow-requests/supply-manifest-1/verify?major=3&minor=3&workflow=WORKFLOW_ID`.
 Supply the original destination for edits and omit `workflow` for creates. Use the current
 daemon protocol for transport. The query selects a supported public request format
-(3.1–3.3 or 3.7–3.14). Earlier receipts did not record the sender's version, so a match
+(3.1–3.3 or 3.7–3.15). Earlier receipts did not record the sender's version, so a match
 establishes the destination and canonical request only.
 
 The daemon checks the actor's current inspection permission on the recorded workflow before
@@ -522,6 +522,14 @@ Each accessible entry includes the exact artifact, retained media type and byte 
 preview is presentation only and is never an input artifact. An output need not have been declared
 in the historical producer definition; future binding admission still validates the retained
 publication, outcome rule and current authority through the shared task path.
+
+Use the result's `follow_up_output` as the name in a required `task_output`
+binding for a manual follow-up. For an editor reading a completed result the daemon
+selects a plain-text `final_text` even alongside provider metadata. A sole named
+text output also qualifies. A null value means no shortcut is available, including
+when the combined text cannot be decoded. A restricted result stays hidden.
+The next task needs its own executor choice and permissions. Admission checks
+the binding again when the client submits the change.
 
 Each authoring choice advertises `supports_actions`, `supports_tools` and `supports_file_tools`.
 These describe technical support. The actor still needs a grant and the task must opt in.

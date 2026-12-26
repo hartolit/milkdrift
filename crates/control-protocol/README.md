@@ -31,7 +31,9 @@ and keep the preview proof out of logs.
 
 Session authoring metadata distinguishes manual follow-up from automatic proposals, process
 calls and native file tools. Unsupported or missing flags leave the corresponding controls
-unavailable. Current authority still applies when the task runs.
+unavailable. On a completed result, use `TaskResultDto::follow_up_output` to
+connect the answer without copying a preview or provider evidence into the
+next prompt. Current authority still applies when the task runs.
 
 Ordinary task create requests contain client-local aliases. Acceptance returns daemon IDs in one
 receipt. Generation/version-guarded edits affect only future work; replay binds exact canonical

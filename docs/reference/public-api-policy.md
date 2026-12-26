@@ -310,6 +310,8 @@ unsupported invocation-input variant are removed under
 Public task DTOs in `control-protocol::tasks` are transport contracts for CLI, Svelte and independent
 JSON consumers. Rust generates the TypeScript declarations and envelope decoder. Summary/read/result
 DTOs deliberately have different payload sizes: a discovery page never embeds all captured files.
+Use `TaskResultDto::follow_up_output` on an authorized task or result read
+to offer a shortcut. Null leaves explicit binding choices to the editor.
 `validate_response_capacity`, cursor binding and error status mapping remain pure wire helpers.
 
 `CapabilityAdapter::task_authoring`, `TaskAuthoringContract` and `TaskAuthoringPort` are workspace

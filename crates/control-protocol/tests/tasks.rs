@@ -70,12 +70,12 @@ fn browser_session_fixture_decodes_and_reencodes_exactly() -> Result<(), Box<dyn
 }
 
 #[test]
-fn older_workflow_snapshots_cannot_negotiate_a_capacity_read() {
+fn older_clients_can_compare_receipts_but_cannot_negotiate_result_reads() {
     use milkdrift_control_protocol::{ProtocolError, ProtocolVersion, tasks::WorkflowReceiptQuery};
 
     let previous = ProtocolVersion {
         major: 3,
-        minor: 13,
+        minor: 14,
     };
     assert!(matches!(
         previous.negotiate(),
@@ -88,7 +88,8 @@ fn older_workflow_snapshots_cannot_negotiate_a_capacity_read() {
         (12, true),
         (13, true),
         (14, true),
-        (15, false),
+        (15, true),
+        (16, false),
     ] {
         let query = WorkflowReceiptQuery {
             major: 3,

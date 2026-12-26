@@ -20,7 +20,7 @@ version and redb format below.
 | Daemon configuration | 14 | Existing version-14 files remain valid; optional `name` seeds absent metadata and defaults to `Milkdrift`. |
 | CLI JSON output | 2 | Exact owning reader; incompatible input refused. |
 | Managed resource request / inventory | 3 | Exact owning reader; incompatible input refused. |
-| External control / authenticated cursor | 3.14 / 2 | Exact negotiation. Earlier workflow request formats are available only for receipt comparison. |
+| External control / authenticated cursor | 3.15 / 2 | Exact negotiation. Earlier workflow request formats are available only for receipt comparison. |
 | Peer protocol and catalog messages | 1.6 | Exact owning reader; incompatible input refused. |
 
 The daemon refuses earlier formats, including project branch stores. The offline staging
@@ -160,6 +160,10 @@ mismatch code; daemon and clients upgrade together. Grant schema 5 is unchanged,
 `RenameDaemon` changes the Controller preset's grant content. Existing immutable grant claims are
 not rewritten by store adoption. Follow the [authority upgrade guidance](../operations/daemon.md#configuration-and-startup)
 before changing configured grant revisions or continuing work with an older frozen claim.
+
+Control 3.15 moves named answer selection to the daemon's result read.
+Upgrade both clients with the daemon. A 3.14 request remains eligible
+for receipt comparison.
 
 Control 3.14 adds [workflow retention](control-api.md#workflow-retention)
 and reports expired task counts alongside retained detail. Upgrade the

@@ -40,7 +40,8 @@ toward storage. Clients still read the current value and each start's captured i
 An operator can generate a first daemon configuration from a reviewed endpoint profile. The CLI
 can start one task from instructions and optional UTF-8 text using a sole or explicitly selected
 executor. Fresh clients can discover its state and read the result. Both the CLI and the browser
-can add a model task using a completed answer as its input. Configured external processes and
+can add a model task using a completed answer as its input. The daemon chooses the
+named answer for both clients after checking access. Configured external processes and
 models perform tasks. Opted-in model responses can propose typed
 future batches; control admits them through the ordinary transaction with durable response linkage
 and exact receipts. Invalid proposals remain inspectable and wait, or create a bounded feedback task

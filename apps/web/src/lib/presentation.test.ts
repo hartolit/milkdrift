@@ -24,7 +24,7 @@ it('shows only connected context supplied at entry and visible to this reader', 
 it('separates retained evidence at the named UTF-8 byte boundary, even for JSON answers', () => {
   const text = '{"city":"København"}\n🌍';
   const final_text = { available: true, bytes: new TextEncoder().encode(text).length, media_type: 'text/plain', artifact_id: 'answer' };
-  const result = { text: text + '\n{"usage":', text_truncated: true, text_unavailable: false, outputs: { final_text }, artifacts: [], input_digests: {}, digest: 'combined' };
+  const result = { text: text + '\n{"usage":', text_truncated: true, text_unavailable: false, follow_up_output: null, outputs: { final_text }, artifacts: [], input_digests: {}, digest: 'combined' };
   expect(resultPreview(result)).toEqual({ text, truncated: false, evidence: '{"usage":' });
   expect(resultPreview({ ...result, text: text.slice(0, 8) })).toEqual({ text: text.slice(0, 8), truncated: true, evidence: '' });
   expect(resultPreview({ ...result, outputs: {} }).text).toBe(result.text);

@@ -528,7 +528,7 @@ impl WorkflowReceiptQuery {
     /// the sending client's version, which was absent from historical request bytes.
     #[must_use]
     pub fn supported(&self) -> bool {
-        self.major == 3 && matches!(self.minor, 1..=3 | 7..=14)
+        self.major == 3 && matches!(self.minor, 1..=3 | 7..=15)
     }
 }
 
@@ -576,6 +576,9 @@ pub enum TaskStateDto {
 #[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct TaskResultDto {
+    /// Named publication to connect for a manual follow-up, if the caller can
+    /// edit and the daemon can select one readable answer without guessing.
+    pub follow_up_output: Option<String>,
     /// Actual named publications, independent of the producer's declaration map.
     #[serde(default)]
     pub outputs: BTreeMap<String, TaskPublishedOutputDto>,

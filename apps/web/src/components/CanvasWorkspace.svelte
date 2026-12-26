@@ -44,13 +44,7 @@
   const result = $derived(selectedTask?.result ? resultPreview(selectedTask.result) : null);
   const reading = $derived(resultOpen && !!result && !draftTask && !connection && !edge);
   const composing = $derived(canvas.target.kind === 'new' && canvas.tasks.length === 1 && !!draftTask && !connection && !edge);
-  const followUpOutput = $derived.by(() => {
-    if (selectedTask?.state !== 'completed' || !selectedTask.result || selectedTask.result_restricted) return;
-    const outputs = selectedTask.result.outputs;
-    if (outputs.final_text?.available && outputs.final_text.media_type === 'text/plain') return 'final_text';
-    const names = Object.keys(outputs);
-    if (names.length === 1 && outputs[names[0]].available && outputs[names[0]].media_type?.startsWith('text/')) return names[0];
-  });
+  const followUpOutput = $derived(selectedTask?.result?.follow_up_output);
   const models = $derived(session.capabilities.filter((capability) => {
     const choice = authoring(session, capability);
     return choice?.category === 'model' && choice.allows_additional_inputs && !choice.inputs.length;
@@ -637,12 +631,13 @@
             {/if}
             {#if reading}
               {#if canAuthor && followUpOutput && models.length}
+                {@const disabled = canvas.busy || !!canvas.pending || !!canvas.pendingUpload}
                 <div class="follow-up">
                   <p>Use {followUpOutput === 'final_text' ? 'the answer' : followUpOutput.replaceAll('_', ' ')} as input to a new task.</p>
                   {#if previousModel}
-                    <button class="primary" onclick={() => followUp(previousModel!)}>Follow up</button>
+                    <button class="primary" {disabled} onclick={() => followUp(previousModel!)}>Follow up</button>
                   {:else}
-                    <label>Follow up with<select value="" onchange={(event) => {
+                    <label>Follow up with<select {disabled} value="" onchange={(event) => {
                       const choice = models.find((model) => capabilityKey(model) === event.currentTarget.value);
                       if (choice) void followUp(choice);
                     }}><option value="">Choose a model</option>{#each models as model (capabilityKey(model))}<option value={capabilityKey(model)}>{capabilityLabel(model)}</option>{/each}</select></label>

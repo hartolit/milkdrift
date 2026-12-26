@@ -2,8 +2,7 @@
 use crate::{error::CliError, session::CliSession};
 use milkdrift_control_protocol::tasks::{
     ChangeWorkflowRequest, CreateWorkflowRequest, InputBinding, InputValue, NewTaskDto,
-    TaskCapabilityAuthoringDto, TaskChangeDto, TaskDefinitionDto, TaskReadDto, TaskSessionDto,
-    TaskStateDto,
+    TaskCapabilityAuthoringDto, TaskChangeDto, TaskDefinitionDto, TaskSessionDto, TaskStateDto,
 };
 use std::{collections::BTreeMap, path::Path};
 
@@ -69,7 +68,15 @@ pub(super) async fn follow_up(
         None => super::only_result(&snapshot)?,
     };
     let source = client.task(workflow, task).await?;
-    let output = follow_up_output(&source)?;
+    let Some(output) = source.result.and_then(|result| result.follow_up_output) else {
+        return Err(CliError::Guidance(if !snapshot.can_edit {
+            "Follow-up adds a task. Use an account with permission to edit this workflow."
+        } else if source.result_restricted || source.state != TaskStateDto::Completed {
+            "Follow-up requires a completed task with a readable result. Inspect the source with workflow task WORKFLOW TASK."
+        } else {
+            "The daemon offered no answer for follow-up. Inspect the source with workflow task WORKFLOW TASK. Use workflow edit to connect a specific named output."
+        }));
+    };
     let contract = if agent.is_some() {
         select(&choices, agent)?
     } else {
@@ -98,7 +105,7 @@ pub(super) async fn follow_up(
         "context".into(),
         InputBinding::TaskOutput {
             task: task.to_owned(),
-            output: output.to_owned(),
+            output,
             optional: false,
         },
     );
@@ -115,34 +122,6 @@ pub(super) async fn follow_up(
         "workflow.follow-up",
         &client.change_workflow(workflow, &request).await?,
     )
-}
-
-fn follow_up_output(source: &TaskReadDto) -> Result<&str, CliError> {
-    if source.state != TaskStateDto::Completed || source.result_restricted {
-        return Err(CliError::Guidance(
-            "Follow-up requires a completed task with a readable result. Inspect the source with workflow task.",
-        ));
-    }
-    if let Some(result) = &source.result {
-        if result.outputs.get("final_text").is_some_and(|answer| {
-            answer.available && answer.media_type.as_deref() == Some("text/plain")
-        }) {
-            return Ok("final_text");
-        }
-        if result.outputs.len() == 1
-            && let Some((name, output)) = result.outputs.first_key_value()
-            && output.available
-            && output
-                .media_type
-                .as_deref()
-                .is_some_and(|kind| kind.starts_with("text/"))
-        {
-            return Ok(name);
-        }
-    }
-    Err(CliError::Guidance(
-        "No unambiguous text output is available. Use workflow edit to connect a specific named output.",
-    ))
 }
 
 pub(super) fn request_id(session: &CliSession) -> Result<String, CliError> {

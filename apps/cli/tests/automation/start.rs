@@ -210,7 +210,7 @@ fn grant_only_renewal_retries_the_exact_offer_without_another_lookup() -> TestRe
     Ok(())
 }
 
-fn follow_up_fixture() -> TestResult<(Value, Value)> {
+fn follow_up_fixture(answer: &str) -> TestResult<(Value, Value)> {
     let mut available = choices()?;
     let model = json!({"id":"model","operation":"model.generate"});
     *available.get_mut("capabilities").ok_or("missing choices")? = json!([model]);
@@ -225,9 +225,10 @@ fn follow_up_fixture() -> TestResult<(Value, Value)> {
             "inputs":{},"dependencies":[],"paths":[],"actions":{"automatic_repair":true}},
         "frozen":{"inputs":{},"capability_generation":3,"actor_id":"operator","grant_id":"grant","grant_revision":1,"entered":true},
         "result":{"text":"answer plus metadata","text_truncated":true,"digest":"combined",
+            "follow_up_output":answer,
             "artifacts":["raw","answer"],"input_digests":{},"outputs":{
                 "model_response":{"artifact_id":"raw","media_type":"application/json","bytes":100,"available":true},
-                "final_text":{"artifact_id":"answer","media_type":"text/plain","bytes":6,"available":true}
+                (answer):{"artifact_id":"answer","media_type":"text/plain","bytes":6,"available":true}
             }}
     });
     Ok((available, task))
@@ -289,7 +290,12 @@ fn pause_and_resume_pin_the_daemon_and_submit_only_the_named_decision() -> TestR
 
 #[test]
 fn follow_up_connects_the_named_answer_without_inheriting_permissions() -> TestResult {
-    let (available, task) = follow_up_fixture()?;
+    assert_follow_up("final_text")?;
+    assert_follow_up("review_notes")
+}
+
+fn assert_follow_up(answer: &'static str) -> TestResult {
+    let (available, task) = follow_up_fixture(answer)?;
     let receipt = json!({"request_id":"command-fixture","workflow_id":"review","generation":3,"aliases":{"work":"next"}});
     let server = Server::with_request_hook(
         vec![
@@ -299,7 +305,7 @@ fn follow_up_connects_the_named_answer_without_inheriting_permissions() -> TestR
             response(task),
             response(receipt),
         ],
-        |index, bytes| {
+        move |index, bytes| {
             if index == 4 {
                 let request = std::str::from_utf8(bytes).map_err(std::io::Error::other)?;
                 assert!(request.starts_with("POST /v1/workflows/review/changes "));
@@ -319,7 +325,7 @@ fn follow_up_connects_the_named_answer_without_inheriting_permissions() -> TestR
                         "changes":[{"kind":"add","alias":"work","definition":{
                             "title":"Compare","description":"","instructions":"Compare",
                             "capability":{"id":"model","operation":"model.generate"},"authoring_generation":3,
-                            "inputs":{"context":{"kind":"task_output","task":"first","output":"final_text","optional":false}},
+                            "inputs":{"context":{"kind":"task_output","task":"first","output":answer,"optional":false}},
                             "dependencies":["first"],"outputs":{},"required":true,"corrective_of":null,
                             "actions":null,"tools":[],"paths":[]
                         }}]
@@ -337,7 +343,7 @@ fn follow_up_connects_the_named_answer_without_inheriting_permissions() -> TestR
 
 #[test]
 fn uncertain_follow_up_prints_the_receipt_identity_without_resubmitting() -> TestResult {
-    let (available, task) = follow_up_fixture()?;
+    let (available, task) = follow_up_fixture("final_text")?;
     let error = json!({
         "protocol":super::ProtocolVersion::CURRENT,"request_id":"unknown-result",
         "code":"uncertain","message":"private-fixture-token-do-not-echo","retryable":true,"details":{}
@@ -365,51 +371,90 @@ fn uncertain_follow_up_prints_the_receipt_identity_without_resubmitting() -> Tes
 #[test]
 fn follow_up_refuses_changed_executors_failures_and_unavailable_answers_before_writing()
 -> TestResult {
-    for (field, replacement, hint) in [
-        ("/frozen/capability_generation", json!(1), "--agent"),
-        ("/state", json!("failed"), "completed task"),
-        (
-            "/result/outputs/final_text/available",
-            json!(false),
-            "unambiguous",
-        ),
-        ("/result_restricted", json!(true), "readable result"),
-    ] {
-        let (available, mut task) = follow_up_fixture()?;
-        *task.pointer_mut(field).ok_or("fixture field missing")? = replacement;
-        let server = Server::new(vec![
+    let (available, task) = follow_up_fixture("final_text")?;
+    let page = workflow_page(2, true)?;
+    let mut changed = task.clone();
+    *changed
+        .pointer_mut("/frozen/capability_generation")
+        .ok_or("generation")? = json!(1);
+    assert_follow_up_refused(&available, &page, &changed, "--agent")?;
+
+    let mut restricted = task.clone();
+    *restricted
+        .get_mut("result_restricted")
+        .ok_or("restricted")? = json!(true);
+    *restricted.get_mut("result").ok_or("result")? = Value::Null;
+    assert_follow_up_refused(&available, &page, &restricted, "readable result")?;
+
+    let mut unavailable = task;
+    *unavailable
+        .pointer_mut("/result/follow_up_output")
+        .ok_or("answer")? = Value::Null;
+    *unavailable
+        .pointer_mut("/result/outputs/final_text/available")
+        .ok_or("available")? = json!(false);
+    assert_follow_up_refused(&available, &page, &unavailable, "workflow edit")?;
+    *unavailable.get_mut("state").ok_or("state")? = json!("failed");
+    assert_follow_up_refused(&available, &page, &unavailable, "completed task")
+}
+
+#[test]
+fn follow_up_never_infers_permission_from_a_readable_final_text() -> TestResult {
+    let (available, mut task) = follow_up_fixture("final_text")?;
+    *task
+        .pointer_mut("/result/follow_up_output")
+        .ok_or("answer")? = Value::Null;
+    let mut page = workflow_page(2, true)?;
+    assert_follow_up_refused(&available, &page, &task, "workflow edit")?;
+    *page.get_mut("can_edit").ok_or("edit permission")? = json!(false);
+    assert_follow_up_refused(&available, &page, &task, "permission to edit")
+}
+
+fn assert_follow_up_refused(
+    available: &Value,
+    page: &Value,
+    task: &Value,
+    hint: &str,
+) -> TestResult {
+    let server = Server::with_request_hook(
+        vec![
             negotiation(),
-            response(available),
-            response(workflow_page(2, true)?),
-            response(task),
-        ])?;
-        let (exit, records, _) = server.invoke(
-            &[
-                "workflow",
-                "follow-up",
-                "review",
-                "Compare",
-                "--from",
-                "first",
-            ],
-            false,
-        )?;
-        assert_eq!(exit, 2, "{records:?}");
-        assert!(
-            records
-                .first()
-                .and_then(|record| record.pointer("/error/detail"))
-                .and_then(Value::as_str)
-                .is_some_and(|text| text.contains(hint)),
-            "{records:?}"
-        );
-    }
+            response(available.clone()),
+            response(page.clone()),
+            response(task.clone()),
+        ],
+        |index, _| {
+            assert!(index < 4, "refused follow-up issued another request");
+            Ok(())
+        },
+    )?;
+    let (exit, records, _) = server.invoke(
+        &[
+            "workflow",
+            "follow-up",
+            "review",
+            "Compare",
+            "--from",
+            "first",
+        ],
+        false,
+    )?;
+    assert_eq!(exit, 2, "{records:?}");
+    assert!(
+        records
+            .first()
+            .and_then(|record| record.pointer("/error/detail"))
+            .and_then(Value::as_str)
+            .is_some_and(|text| text.contains(hint)),
+        "{records:?}"
+    );
     Ok(())
 }
 
 #[test]
 fn result_without_a_task_pins_the_daemon_and_preserves_the_combined_preview() -> TestResult {
     let value = json!({"text":"Å\n{}", "text_truncated":false,"text_unavailable":false,
+        "follow_up_output":"final_text",
         "digest":"combined","artifacts":["answer","response"],"input_digests":{},
         "outputs":{"final_text":{"artifact_id":"answer","media_type":"text/plain","bytes":2,"available":true}}});
     let server = Server::with_request_hook(

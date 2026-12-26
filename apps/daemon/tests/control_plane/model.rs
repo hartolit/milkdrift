@@ -151,6 +151,7 @@ async fn controlled_model_receives_selected_text_and_uploaded_file_and_retains_i
         result.text.contains("Harbor") && result.text.contains("captured_file"),
         "{result:?}"
     );
+    assert_eq!(result.follow_up_output.as_deref(), Some("final_text"));
     assert!(result.text.contains("true"));
     assert!(
         result.text.starts_with("{\"captured_file\":true,"),

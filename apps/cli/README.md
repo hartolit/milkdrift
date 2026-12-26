@@ -100,10 +100,12 @@ milkdrift --json workflow result WORKFLOW_ID SECOND_TASK_ID
 
 Use the second receipt's `work` ID for the result. For a workflow with several tasks, specify
 `--from TASK_ID` on a follow-up. A single visible task on a partial page is insufficient.
-Use `--agent ID` to choose another model or to continue from a process report. The new task
-requires the producer's published `final_text` or its sole text output. It receives that artifact
-directly. Tools, project folders and automatic proposals stay off. Failed, restricted and ambiguous
-outputs need explicit review. For other connections use `workflow edit`.
+Use `--agent ID` to choose another model or to continue from a process report. Follow-up
+requires permission to edit the workflow. The daemon identifies the answer available to
+your account in `follow_up_output` on the JSON result.
+The new task receives that named artifact directly. Tools, project folders and automatic
+proposals stay off. If the field is null, the shortcut submits nothing. Inspect the source with
+`workflow task WORKFLOW_ID TASK_ID`. For other permitted connections use `workflow edit`.
 
 Give each submission a stable command ID. Otherwise the CLI generates one and includes it in its
 JSON envelope. If a reply is lost, check `workflow receipt COMMAND_ID` first. Repeating an ID with

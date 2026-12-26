@@ -66,6 +66,26 @@ struct ResultContent {
     bytes: Vec<u8>,
 }
 
+impl ResultContent {
+    // Choose only among actual publications after all sibling access checks.
+    // A provider's response envelope can accompany its named answer.
+    fn follow_up_output(&self, state: TaskState, can_edit: bool) -> Option<String> {
+        if state != TaskState::Completed || !can_edit || std::str::from_utf8(&self.bytes).is_err() {
+            return None;
+        }
+        let (name, output) = match self.outputs.len() {
+            1 => self.outputs.first_key_value()?,
+            _ => self.outputs.get_key_value("final_text")?,
+        };
+        let media = output.media_type.as_deref()?;
+        (output.available
+            && output.artifact_id.is_some()
+            && output.bytes <= milkdrift_blueprint::MAX_TASK_OUTPUT_BYTES
+            && (media == "text/plain" || (self.outputs.len() == 1 && media.starts_with("text/"))))
+        .then(|| name.clone())
+    }
+}
+
 impl Owner {
     pub(in crate::host) fn task_session(
         &self,
@@ -462,7 +482,7 @@ impl Owner {
     fn task_read(
         &self,
         session: &ActorSession,
-        workflow: &str,
+        workflow: &WorkflowId,
         task: &TaskRecord,
     ) -> Result<TaskReadDto, PublicFailure> {
         let result = task
@@ -509,6 +529,20 @@ impl Owner {
                     .transpose()?
                     .unwrap_or_default();
                 Ok::<_, PublicFailure>(TaskResultDto {
+                    follow_up_output: content.follow_up_output(
+                        task.state,
+                        session
+                            .grant
+                            .operations()
+                            .contains(&AuthorityOperation::Apply)
+                            && self
+                                .authorize_task_workflow(
+                                    session,
+                                    workflow,
+                                    AuthorityOperation::Apply,
+                                )
+                                .is_ok(),
+                    ),
                     outputs: content.outputs,
                     digest,
                     text_unavailable,
@@ -779,7 +813,7 @@ impl Owner {
             .tasks
             .get(&task_id)
             .ok_or_else(super::super::read_model::not_found)?;
-        let mut read = self.task_read(session, workflow, task)?;
+        let mut read = self.task_read(session, &id, task)?;
         read.supplied_inputs = self.supplied_input_reads(session, record.inputs.iter().filter(|(name, _)| task.definition.inputs.values().any(|binding| matches!(binding, TaskInputBinding::Supplied { name: selected, .. } if selected == *name))), 65_536)?;
         read.origin = record
             .admissions
@@ -991,6 +1025,55 @@ fn preview(text: &str, maximum: usize) -> &str {
 #[cfg(test)]
 mod tests {
     use super::{PublicFailure, SearchPosition, TaskId, WorkflowId, failure};
+
+    #[test]
+    fn follow_up_requires_a_readable_unambiguous_publication_and_edit_scope() {
+        use super::{ResultContent, TaskPublishedOutputDto, TaskState};
+
+        let output = TaskPublishedOutputDto {
+            media_type: Some("text/markdown".into()),
+            artifact_id: Some("answer".into()),
+            bytes: 1,
+            available: true,
+        };
+        let mut content = ResultContent {
+            artifacts: vec!["answer".into()],
+            outputs: [("report".into(), output.clone())].into(),
+            bytes: vec![b'a'],
+        };
+        assert_eq!(
+            content
+                .follow_up_output(TaskState::Completed, true)
+                .as_deref(),
+            Some("report")
+        );
+        assert_eq!(content.follow_up_output(TaskState::Failed, true), None);
+        assert_eq!(content.follow_up_output(TaskState::Completed, false), None);
+        content.outputs.insert("another".into(), output.clone());
+        assert_eq!(content.follow_up_output(TaskState::Completed, true), None);
+        let answer = TaskPublishedOutputDto {
+            media_type: Some("text/plain".into()),
+            ..output
+        };
+        content.outputs.insert("final_text".into(), answer.clone());
+        assert_eq!(
+            content
+                .follow_up_output(TaskState::Completed, true)
+                .as_deref(),
+            Some("final_text")
+        );
+        content.bytes = vec![255];
+        assert_eq!(content.follow_up_output(TaskState::Completed, true), None);
+        content.bytes = vec![b'a'];
+        content.outputs.insert(
+            "final_text".into(),
+            TaskPublishedOutputDto {
+                available: false,
+                ..answer
+            },
+        );
+        assert_eq!(content.follow_up_output(TaskState::Completed, true), None);
+    }
 
     #[test]
     fn workflow_search_keys_distinguish_complete_and_partial_positions() -> Result<(), PublicFailure>

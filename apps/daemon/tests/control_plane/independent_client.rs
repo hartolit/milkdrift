@@ -3,7 +3,7 @@ use super::support::*;
 use serde_json::{Value, json};
 
 fn protocol() -> Value {
-    json!({"major":3,"minor":14})
+    json!({"major":3,"minor":15})
 }
 
 async fn raw(
@@ -34,7 +34,7 @@ async fn independent_client_negotiates_capacity_and_observes_scoped_disclosure()
     let old = client
         .post(daemon.endpoint.join("v1/version")?)
         .bearer_auth(CONTROLLER_TOKEN)
-        .json(&json!({"protocol":{"major":3,"minor":13}}))
+        .json(&json!({"protocol":{"major":3,"minor":14}}))
         .send()
         .await?;
     assert_eq!(old.status(), reqwest::StatusCode::UPGRADE_REQUIRED);
@@ -175,6 +175,7 @@ async fn independent_json_client_submits_edits_discovers_and_downloads_captured_
         .and_then(Value::as_str)
         .ok_or("result text absent")?;
     assert!(result_text.contains("Independent captured content"));
+    assert_eq!(result.get("follow_up_output"), Some(&json!("report")));
     let download = reqwest::Client::new()
         .get(daemon.endpoint.join(&format!(
             "v1/workflows/{workflow}/tasks/{task}/result/content"

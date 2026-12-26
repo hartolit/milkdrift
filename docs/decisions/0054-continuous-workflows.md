@@ -127,8 +127,9 @@ blocked and the smallest decision needed. Derive this scoped page from accepted 
 stable source links, remaining allowances, restricted or expired labels where authorized and
 a continuation when truncated. Offer a decision preview showing which work continues, stops
 or may still have effects. The list, optional canvas, CLI and accessible keyboard/touch actions
-use the same commands and consequences. Move the basic follow-up eligibility decision to the
-daemon's authorized result projection to remove duplicate client inference.
+use the same commands and consequences. Control 3.15 returns the eligible output name
+on the authorized result. The CLI and browser bind that publication directly so
+an ambiguous answer cannot become an implicit choice in one client.
 
 Keep session identity pins, memory-only credentials and unsent drafts. Warn before losing a draft.
 Offer bounded actor-scoped recent acceptances to recover a missing reply on another device. A title

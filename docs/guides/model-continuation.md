@@ -13,7 +13,8 @@ task failed before entry because the model could not propose work, create a corr
 with proposals turned off or choose a compatible model. The first attempt stays visible.
 
 Ordinary daemon model tasks create fresh requests from accepted instructions and explicitly named
-inputs. The shortcut binds a named text output using `task_output`. To choose a different output,
+inputs. The daemon offers the shortcut to editors when it can identify a readable
+answer. The shortcut binds that named text output using `task_output`. To choose a different output,
 connect it on the canvas or in a typed edit. To examine a failure, use `settled_outcome`.
 The daemon checks the dependency and
 captures the selected artifact identity when the new task starts. A later correction does not rewrite

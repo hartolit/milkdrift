@@ -238,12 +238,13 @@ it('does not present a single visible page entry as the workflow result', async 
   expect(screen.getByRole('button', { name: 'Next task page' })).toBeTruthy();
 });
 
-it.each(['failed', 'unavailable', 'ambiguous'] as const)('offers no follow-up shortcut for a %s output', async (kind) => {
+it.each(['failed', 'unavailable', 'ambiguous', 'readable'] as const)('offers no follow-up when the daemon withholds the shortcut for a %s result', async (kind) => {
   const task = acceptedTask();
   task.state = kind === 'failed' ? 'failed' : 'completed';
   const report = { available: kind !== 'unavailable', media_type: 'text/plain', bytes: 6, artifact_id: 'report' };
-  task.result = { text: 'report', text_unavailable: false, text_truncated: false, digest: 'digest',
-    outputs: kind === 'ambiguous' ? { report, notes: { ...report, artifact_id: 'notes' } } : { report },
+  task.result = { text: 'report', text_unavailable: false, text_truncated: false, digest: 'digest', follow_up_output: null,
+    outputs: kind === 'ambiguous' ? { report, notes: { ...report, artifact_id: 'notes' } }
+      : kind === 'readable' ? { final_text: report } : { report },
     artifacts: ['report'], input_digests: {} };
   const { connection, request } = client(session(), [task]);
   render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: workflow([task]) });
@@ -252,6 +253,41 @@ it.each(['failed', 'unavailable', 'ambiguous'] as const)('offers no follow-up sh
   expect(screen.queryByText(/Follow up/)).toBeNull();
   expect(screen.queryByRole('button', { name: 'Use result' })).toBeNull();
   expect(request.mock.calls.every(([, body]) => !body)).toBe(true);
+});
+
+it('binds the exact output named by the daemon only when the workflow is editable and a model accepts context', async () => {
+  const task = acceptedTask();
+  task.state = 'completed';
+  task.frozen = { inputs: {}, capability_generation: 3, actor_id: 'actor-a', grant_id: 'grant-a', grant_revision: 1, entered: true };
+  task.result = {
+    text: 'Report\nNotes', text_unavailable: false, text_truncated: false, digest: 'digest',
+    follow_up_output: 'review_notes', artifacts: ['report', 'notes'], input_digests: {},
+    outputs: {
+      report: { available: true, media_type: 'text/plain', bytes: 6, artifact_id: 'report' },
+      review_notes: { available: true, media_type: 'text/plain', bytes: 5, artifact_id: 'notes' },
+    },
+  };
+  const snapshot = workflow([task]), { connection, request } = client(session(), [task]);
+  const { rerender } = render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: { ...snapshot, can_edit: false } });
+  await fireEvent.click(screen.getByRole('button', { name: 'Read result' }));
+  await screen.findByTestId('result-output');
+  expect(screen.queryByText(/Follow up/)).toBeNull();
+  const incompatible = session();
+  incompatible.authoring[0].allows_additional_inputs = false;
+  await rerender({ workflow: snapshot, session: incompatible });
+  expect(screen.queryByText(/Follow up/)).toBeNull();
+  await rerender({ session: session() });
+  expect(screen.getByText('Use review notes as input to a new task.')).toBeTruthy();
+  await fireEvent.click(screen.getByRole('button', { name: 'Follow up' }));
+  expect(request.mock.calls.every(([, body]) => !body)).toBe(true);
+  await fireEvent.input(screen.getByLabelText('What should this task do?'), { target: { value: 'Compare the observations' } });
+  await submit();
+  expect(request.mock.calls.find(([, body]) => body)?.[1]).toMatchObject({
+    expected_generation: snapshot.generation, changes: [{ kind: 'add', definition: {
+      dependencies: [task.id], inputs: { context: { kind: 'task_output', task: task.id, output: 'review_notes', optional: false } },
+      actions: null, tools: [], paths: [],
+    } }],
+  });
 });
 
 it('keeps the empty workflow unsaved, then submits instructions with a visibly assigned model', async () => {
@@ -325,7 +361,7 @@ it('reuses an accepted queued file source after a fresh read', async () => {
 it('drops cached results when the last detail expires and keeps the spending and receipt explanation accessible', async () => {
   const task = acceptedTask();
   task.state = 'completed';
-  task.result = { text: 'Earlier answer', text_unavailable: false, text_truncated: false, digest: 'digest',
+  task.result = { text: 'Earlier answer', text_unavailable: false, text_truncated: false, digest: 'digest', follow_up_output: null,
     outputs: {}, artifacts: [], input_digests: {} };
   const { connection } = client(session(), [task]);
   const { rerender } = render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: workflow([task]) });
