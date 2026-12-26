@@ -1,7 +1,7 @@
 # From a brief to a follow-up
 
-Preserved from December 15, 2026. The [roadmap](../../product/roadmap.md) and
-[active assignments](revival-implementation/README.md) supersede the earlier work order below.
+Preserved from December 15, 2026. The [roadmap](../../product/roadmap.md)
+supersedes the earlier work order below.
 [Status](../../product/status.md) owns current capabilities and limits.
 
 ## What changed in the plan on December 15

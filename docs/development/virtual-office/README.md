@@ -7,23 +7,22 @@ The [whiteboard](whiteboard/README.md) retains broader issues and discussions ac
 [Practices](../practices/README.md) provide the development guidance selected for each assignment.
 [AGENTS.md](../../../AGENTS.md) identifies the owners of lasting product facts and decisions.
 
-The [first-workflow handoff](handoff.md) preserves earlier observations. The active sprint
-owns follow-up work.
+The [first-workflow handoff](handoff.md) preserves earlier observations.
 
 ## Current sprints
 
-[Revival implementation](revival-implementation/README.md) is assigned through 10.
-
-The user abandoned the daemon-workflows implementation sprint on November 17, 2026, retaining
-its implemented changes. Its unfinished review, project/environment work, methods, connection
-administration, retention and integrated verification are recorded in [status](../../product/status.md).
-The [roadmap](../../product/roadmap.md) owns current scope.
+None. The [roadmap](../../product/roadmap.md) owns current scope.
 
 ## Prepared assignments
 
 None.
 
 ## Preserved history
+
+Git checkpoint `3dc6b209` retains the completed revival implementation
+packet and its handoffs. The [integrated Linux checks](../verification-evidence.md#integrated-linux-verification)
+record the tested revision and limits. [Status](../../product/status.md)
+distinguishes local verification from user acceptance.
 
 The approved planning packet is preserved at `fd290c0a`. Its accepted design, with the
 owner's clarification on autonomy, is in [0054](../../decisions/0054-continuous-workflows.md).
