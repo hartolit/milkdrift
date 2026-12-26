@@ -1450,6 +1450,54 @@ test helpers. Clippy passed for the affected targets. A broader Windows
 probe still found unused receivers in the process adapter and warnings
 in managed Linux. This does not establish the full gate.
 
+### Unattended assessment and return
+
+On Windows, `e8b2a6e3` passed the [connected assessment cases](../../tools/evidence/README.md#leave-an-assessment-unattended)
+against two disposable daemons. Two separately authenticated terminal clients
+observed the same edit. A controlled Rust provider challenged the inference
+that a 40.7 second total measured daemon reads. The submitting client had
+already disconnected. Without a redirect, the daemon admitted one comparison
+of session setup and a direct read. It used two review rounds and returned
+a question. With a redirect, another client changed the objective while
+the provider held its first proposal. The CLI and JSON showed a conflict
+at generation 21, a single client trace at 30 and a question at 45. The
+fixture checked the trace against the stored alias and receipt. The two
+runs made four and five provider calls respectively.
+
+In a direct return to the production web build, an agent connected with a
+fresh profile, found the delay investigation and opened **Review direction**.
+The reason for the redirect, old conflict and trace were visible. The trace
+showed 52,310 and 30,789 µs from invalidation to refresh for two terminals
+observing generation 7. The outstanding question asked for the first visible
+browser frame for that edit. These intervals establish neither paint time
+nor cause. The controlled replies do not evaluate model quality.
+
+The connected Chromium checks repeated both returns after the UI separated
+answer text from response details. Reading the evidence sent no edits. A
+refused round limit preserved the draft and a higher limit previewed the
+original spending. The manual redirect and all 47 ordinary browser cases
+passed. The separate `connected-tasks check` recovered three accepted batches
+across restart with no client continuation. Its reviewer used the failed
+result and its correction to identify a blocked consumer without seeing
+the consumer's definition. On Windows this exercised the configured Cargo
+process. Native file access still needs Linux qualification.
+
+The 37 model admission cases covered lost commit replies, changed authority, stale
+proposals, equivalent operations, linked correction, unrelated work and a
+stalled check after restart. All 188 durable runtime cases passed, including
+four model fault cases. Authority, task control, persistence, redb, host,
+model contracts and mock endpoints, daemon, protocol, Rust client and CLI
+suites passed. The storage tests checked earlier planners at conversion,
+including replies arriving later. Web checks, lint, 195 unit tests and
+the production build passed.
+
+Workspace checks, affected Clippy targets, repository contracts and
+warning-denying rustdoc passed. Default and all-feature API review covered
+authority, blueprint, persistence, redb, runtime, control, protocol, client,
+host and daemon. The product feature trees excluded fault injection,
+test helpers and web code generation. The process and managed adapter
+findings on Windows still need follow-up.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.

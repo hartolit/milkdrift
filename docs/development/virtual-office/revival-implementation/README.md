@@ -6,7 +6,8 @@
 [03 handoff](03-handoff.md) records the verified continuation and collection
 checks. The [04 handoff](04-handoff.md) records the manual return and
 comparison. The [05 handoff](05-handoff.md) records late proof after restart.
-[06](06-assessment.md) follows. The owner deferred the broader
+The [06 handoff](06-handoff.md) records unattended review and the Linux pickup.
+[07](07-project.md) follows. The owner deferred the broader
 architecture review until after this sprint. The
 [accepted design](../../../decisions/0054-continuous-workflows.md) permits novel approaches
 within authorized capabilities, environment, resources and budget. Keep the paired trace and
