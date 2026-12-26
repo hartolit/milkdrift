@@ -321,6 +321,39 @@ it('repairs a blocked parameter and withdraws the correct queued version', async
   ]);
 });
 
+it('keeps withdrawal available in a refused preview and recovers the exact version after a lost reply', async () => {
+  let saved: MethodCommandRequest | undefined;
+  const { request } = await connect((path, body) => {
+    if (path.startsWith('/v1/method-uses?workflow_id=')) return { items: saved ? [] : [copy(queued)] };
+    if (path === '/v1/method-commands' && body.command.kind === 'activate') {
+      throw new DaemonError('overload', 'Method history is full. You can still withdraw this use.', 429, undefined, 'method.history_bytes');
+    }
+    if (path === '/v1/method-commands') {
+      if (!saved) {
+        saved = copy(body);
+        throw new Error('Lost withdrawal reply');
+      }
+      return receipt(body, queued.id, queued.version);
+    }
+    if (path.startsWith('/v1/method-receipts/')) return receipt(saved!, queued.id, queued.version + 1);
+  }, false);
+  await openUses();
+  await screen.findByText(/even when method history is full/);
+  await click('Preview queued use');
+  await click('Activate method');
+  await screen.findByText(/Method history is full/);
+  await click('Withdraw use');
+  await screen.findByText('Lost withdrawal reply');
+  await click('Find method receipt');
+  await screen.findByText(/did not confirm this method request/);
+  await click('Replay exact method request');
+  await screen.findByText('Withdrew the queued use.');
+  await screen.findByText('Queued uses (0)');
+  const writes = request.mock.calls.filter(([path]) => path === '/v1/method-commands').map(([, body]) => body);
+  expect(saved).toEqual({ request_id: expect.any(String), command: { kind: 'withdraw', expected_version: queued.version, use_id: queued.id } });
+  expect(writes.slice(1)).toEqual([saved, saved]);
+});
+
 it('prevents use of changed permissions until repair and retries activation with the same use identity', async () => {
   let envelope = 'new-effects';
   let tries = 0;
@@ -336,6 +369,7 @@ it('prevents use of changed permissions until repair and retries activation with
   await click('Preview queued use');
   await screen.findByText(/permissions changed/);
   expect(screen.queryByRole('button', { name: 'Activate method' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Withdraw use' })).toHaveProperty('disabled', false);
   await click('Back to queue');
   envelope = queued.envelope;
   await click('Preview queued use');

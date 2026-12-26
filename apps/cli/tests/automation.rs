@@ -23,6 +23,8 @@ mod daemon_name;
 mod direction;
 #[path = "automation/future_batch.rs"]
 mod future_batch;
+#[path = "automation/methods.rs"]
+mod methods;
 #[path = "automation/retention.rs"]
 mod retention;
 #[path = "automation/start.rs"]

@@ -125,6 +125,14 @@
   }
 </script>
 
+{#snippet withdrawal(use: MethodQueuedDto)}
+  {#if workflow.can_edit}
+    <button class="danger" disabled={locked} onclick={() => command?.submit({
+      kind: 'withdraw', use_id: use.id, expected_version: use.version,
+    })}>Withdraw use</button>
+  {/if}
+{/snippet}
+
 {#snippet summary(selection: MethodSelectionDto)}
   <p>{selection.purpose}</p>
   <p class="field-hint">{selection.automatic ? 'Activate automatically when ready' : 'Activate manually'}</p>
@@ -165,6 +173,7 @@
           kind: 'activate', use_id: queued.id, expected_version: queued.version,
         })}>Activate method</button>
       {/if}
+      {@render withdrawal(queued)}
     {:else if draft}
       <button class="primary" disabled={locked} onclick={() => command?.submit({
         kind: 'queue', use_id: draft!.id, expected_version: draft!.version, selection,
@@ -242,6 +251,9 @@
     {#if draft && !pending}<button class="quiet" disabled={loading} onclick={() => { draft = undefined; current = undefined; error = ''; }}>Discard use draft</button>{/if}
     {#if !draft}
       <h3>Queued uses ({uses.length})</h3>
+      {#if workflow.can_edit && uses.length}
+        <p class="field-hint">You can withdraw a waiting use even when method history is full. This releases its prerequisites without starting any tasks.</p>
+      {/if}
       {#each uses as use (use.id)}
         <article class="method-step">
           <h3>{methodName(use.selection.method_id)} · version {use.version}</h3>
@@ -250,8 +262,8 @@
           <button disabled={loading || !!pending} onclick={() => inspect(use.selection, use)}>Preview queued use</button>
           {#if workflow.can_edit}
             <button disabled={locked} onclick={() => edit(use.selection.method_id, use)}>Repair or replace</button>
-            <button class="danger" disabled={locked} onclick={() => command?.submit({ kind: 'withdraw', use_id: use.id, expected_version: use.version })}>Withdraw use</button>
           {/if}
+          {@render withdrawal(use)}
         </article>
       {/each}
       {#if local.length}

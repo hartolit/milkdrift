@@ -140,8 +140,10 @@ tasks while you are away. Otherwise choose **Preview queued use** and
 **Activate method** when ready. The daemon resolves the latest saved content,
 including edits to nested methods. A changed interface or effect can require
 another review. Use **Repair or replace** to update the choices or
-**Withdraw use** to remove a waiting reference. A queued use or saved parent
-can prevent deletion.
+**Withdraw use** to remove a waiting reference. This action stays available
+from the queue when a preview fails or method history fills up. It releases
+the prerequisites without starting a copy. A queued use or saved parent can
+prevent deletion.
 
 After activation, open a task on the canvas or list to see the purpose,
 source generations and actual producers of named results. Supply missing

@@ -1584,6 +1584,23 @@ test('a method owner queues Compare delivery, changes calibration and returns to
     if (request.method() === 'POST' && request.url().endsWith('/changes')) changes.push(request.url());
   });
   await click('Use method');
+  await page.getByRole('combobox', { name: 'Choose method' }).selectOption({ label: 'Calibration' });
+  await page.getByLabel('Purpose').fill('Withdraw this trial before running the comparison.');
+  await page.getByLabel(/fixture · Can arrive/).selectOption('later');
+  await click('Preview method');
+  await click('Queue method');
+  await click('Preview queued use');
+  await page.route('**/v1/method-commands', async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    expect(route.request().postDataJSON().command).toMatchObject({ kind: 'withdraw', expected_version: 1 });
+    expect((await route.fetch()).ok()).toBe(true);
+    await route.abort('failed');
+  });
+  await click('Withdraw use');
+  await click('Find method receipt');
+  await expect(page.getByText('Withdrew the queued use.')).toBeVisible();
+  await expect(page.getByText('Queued uses (0)')).toBeVisible();
+  await page.unroute('**/v1/method-commands');
   await page.getByRole('combobox', { name: 'Choose method' }).selectOption({ label: 'Compare delivery' });
   await page.getByLabel('Purpose').fill('Measure both clients against the same report.');
   await page.getByLabel(/fixture · Can arrive/).selectOption('later');

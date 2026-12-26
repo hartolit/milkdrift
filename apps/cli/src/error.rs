@@ -93,6 +93,12 @@ fn active_limit(error: &CliError) -> Option<&'static str> {
         return None;
     }
     match api.details.get("limit")?.as_str() {
+        "method.history_bytes" => Some(
+            "Method history is full. Try a smaller change. You can still run method uses --workflow WORKFLOW and method withdraw USE_ID --expected-version VERSION.",
+        ),
+        "method.receipt_entries" => Some(
+            "No method receipt slots are free. Recover a prior request with method receipt REQUEST_ID. For a waiting use, run method uses --workflow WORKFLOW and method withdraw USE_ID --expected-version VERSION.",
+        ),
         "workflow.storage.history_bytes" => {
             Some("retained history is full. Inspect workflow capacity before submitting more work")
         }

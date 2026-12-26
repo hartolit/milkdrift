@@ -28,7 +28,7 @@ pub(crate) enum MethodCommand {
         #[arg(long)]
         expected_version: u64,
     },
-    /// Withdraw this waiting use and release its references.
+    /// Withdraw a waiting use even when method history is full. Get the version with method uses.
     Withdraw {
         use_id: String,
         #[arg(long)]

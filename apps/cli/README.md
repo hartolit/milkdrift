@@ -102,6 +102,11 @@ before connecting later work. Use `method withdraw USE_ID --expected-version 1`
 to discard a waiting first version. A library owner can inspect
 `method uses --method METHOD` before submitting a `save` or `delete`.
 
+If a change hits `method.receipt_entries` or `method.history_bytes`, a
+waiting use still has room for withdrawal. Read its current version with
+`method uses --workflow WORKFLOW`. If the reply was lost, look up the
+withdrawal request ID with `method receipt` before trying another change.
+
 ## Work in a project
 
 Look up a permitted directory on the selected daemon. Attach it once and use

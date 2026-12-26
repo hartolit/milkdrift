@@ -298,6 +298,12 @@ async fn restart_revokes_the_queued_consumers_use_even_when_the_workflow_owner_c
         revoked.method_command(&activate(&denied)).await,
         ErrorCode::Unauthorized,
     );
+    refused(
+        revoked
+            .method_command(&capacity::withdraw("revoked", &denied))
+            .await,
+        ErrorCode::Unauthorized,
+    );
     let workflow = &case.selection.workflow_id;
     change(
         &daemon.client,

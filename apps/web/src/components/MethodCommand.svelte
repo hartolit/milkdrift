@@ -39,6 +39,7 @@
       if (reply.request_id !== request_id || !reply.id || (id && id !== reply.id)
         || workflowId !== reply.workflow_id || (command.kind === 'queue' && command.selection.workflow_id !== reply.workflow_id)
         || (command.kind === 'save' && command.expected_generation + 1 !== reply.generation)
+        || (command.kind === 'withdraw' && command.expected_version !== reply.generation)
         || (command.kind === 'queue' && command.expected_version + 1 !== reply.generation)) {
         throw new Error('The reply did not confirm this method request. Recover the original receipt.');
       }

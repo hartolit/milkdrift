@@ -161,6 +161,12 @@ pub(super) fn public_persistence(error: PersistenceError) -> PublicFailure {
                 "workflow.storage.successor" => {
                     "This increase would leave no room for the next approval. Cover the new receipt and reserve another receipt slot and 8192 bytes."
                 }
+                "method.receipt_entries" => {
+                    "No method receipt slots are free. You can still withdraw a queued use or recover an accepted request with its original ID."
+                }
+                "method.history_bytes" => {
+                    "Method history is full. Try a smaller change or withdraw an unwanted use. Its withdrawal space is reserved."
+                }
                 _ => return invalid(&error.to_string()),
             };
             let mut failure = PublicFailure::new(ErrorCode::Overload, message, false);

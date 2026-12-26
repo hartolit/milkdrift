@@ -1,6 +1,8 @@
 //! Shared method changes, ordinary local tasks and recovery through the public daemon.
 #[path = "methods/authority.rs"]
 mod authority;
+#[path = "methods/capacity.rs"]
+mod capacity;
 #[path = "methods/model.rs"]
 mod model;
 
