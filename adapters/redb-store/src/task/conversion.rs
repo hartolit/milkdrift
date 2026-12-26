@@ -337,6 +337,19 @@ pub(crate) fn finish(
         .map_err(error::redb)?
         .ok_or_else(|| error::corruption("missing conversion version"))?
         .value();
+    // Physical 44 already has the current work index and review authority.
+    // All addressed sources have passed the same inventory checks above.
+    // Never replay a review or reconstruct decisions just to change markers.
+    if version >= 44 {
+        publish(
+            db,
+            config,
+            db.begin_write().map_err(error::redb)?,
+            version,
+            bind,
+        )?;
+        return Ok((projected.workflows, projected.receipts));
+    }
     // Reconstruct the account from the stopped owner on every retry. A
     // changed configuration applies only until the first durable approval.
     let has_approvals = version >= 39;
@@ -448,8 +461,9 @@ pub(crate) fn finish(
 }
 
 // The final format commit also serves a copy whose task records already
-// have their current layout. Only new, empty tables may be added.
-pub(crate) fn publish(
+// have their current layout. Seed a single sweep of older settlements
+// without editing the order of work or the retention policy.
+fn publish(
     db: &Database,
     config: &RedbStoreConfig,
     write: redb::WriteTransaction,
@@ -467,6 +481,9 @@ pub(crate) fn publish(
                 "conversion cannot create project or method records",
             ));
         }
+    }
+    if version >= 42 {
+        super::expiry_queue::start_revisit(&write)?;
     }
     {
         let mut metadata = write.open_table(METADATA).map_err(error::redb)?;

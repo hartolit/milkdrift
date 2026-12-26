@@ -276,6 +276,8 @@ pub(crate) fn check_current(
     let read = db.begin_read().map_err(error::redb)?;
     if format < ConversionSource::WithExpiryQueue {
         super::collection::check_adopted(&read)?;
+    } else {
+        super::expiry_queue::check_adoption(&read, format >= ConversionSource::WithSteering)?;
     }
     for table in crate::schema::offline_additions(format as u64) {
         if !read
@@ -290,7 +292,9 @@ pub(crate) fn check_current(
         }
     }
     let totals = check_accounts(&read, format, true)?;
-    rows::require_unattached(&read)?;
+    if format < ConversionSource::WithWorkerAttachments {
+        rows::require_unattached(&read)?;
+    }
     totals
         .verified_load(
             &read
@@ -393,6 +397,9 @@ fn check_accounts(
     for row in workflows.iter().map_err(error::redb)? {
         let (key, value) = row.map_err(error::redb)?;
         let saved: WorkflowSnapshot = json::decode(value.value(), "task workflow")?;
+        if format >= ConversionSource::WithAssessments {
+            super::decisions::check_earlier_operations(&saved)?;
+        }
         if format < ConversionSource::WithAssessments {
             conversion::require_unenrolled(&saved.document, saved.work_index.as_ref())?;
             if converted {

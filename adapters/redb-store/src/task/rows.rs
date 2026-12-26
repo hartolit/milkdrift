@@ -29,8 +29,66 @@ pub(super) use milkdrift_persistence::MAX_RETAINED_TASK_ROWS;
 pub(super) fn require_historical_start(
     document: &serde_json::Value,
 ) -> Result<(), PersistenceError> {
+    if document.get("directions").is_some() {
+        return Err(error::corruption(
+            "unexpected historical definition direction",
+        ));
+    }
     if document.pointer("/frozen/assessment").is_some() {
         return Err(error::corruption("unexpected historical assessment start"));
+    }
+    Ok(())
+}
+
+// Only an appended definition can acquire the direction in force at
+// acceptance. history::append compares all earlier versions byte for byte.
+fn check_directions(
+    snapshot: &WorkflowSnapshot,
+    previous: Option<&Row>,
+    next: &Row,
+) -> Result<(), PersistenceError> {
+    use serde_json::Value;
+    let invalid = || bounds("definition does not match the accepting direction");
+    let directions = next.document.get("directions");
+    let (Some(steering), Some(version)) = (
+        snapshot.document.get("steering"),
+        next.document.get("version"),
+    ) else {
+        return if directions.is_some() {
+            Err(invalid())
+        } else {
+            Ok(())
+        };
+    };
+    let version = version
+        .as_u64()
+        .filter(|v| *v <= facts::MAX_DEFINITIONS as u64)
+        .ok_or_else(invalid)?;
+    let prior = previous
+        .and_then(|row| row.document.get("version"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if version > prior
+        && steering
+            .get("allowed")
+            .and_then(Value::as_array)
+            .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(next.task.as_str())))
+    {
+        return Err(invalid());
+    }
+    for index in prior.checked_add(1).ok_or_else(invalid)?..=version {
+        let expected = steering
+            .get("version")
+            .and_then(Value::as_u64)
+            .ok_or_else(invalid)?;
+        if expected > snapshot.generation
+            || directions
+                .and_then(|proofs| proofs.get(index.to_string()))
+                .and_then(Value::as_u64)
+                != Some(expected)
+        {
+            return Err(invalid());
+        }
     }
     Ok(())
 }
@@ -516,6 +574,7 @@ fn write_rows(
             })
             .transpose()?;
         if let WriteKind::Online(pending) = &mut kind {
+            check_directions(snapshot, previous.as_ref(), &next)?;
             crate::managed::check_project_entry(
                 write,
                 &next.workflow,
@@ -733,6 +792,9 @@ fn check_inventory(
         .map_err(error::redb)?
         .ok_or_else(|| error::corruption("missing task storage format"))?
         .value();
+    if physical < 48 {
+        require_prior_membership(&snapshot.document, snapshot.work_index.as_ref())?;
+    }
     for entry in table.range(prefix.as_str()..).map_err(error::redb)? {
         let (key, bytes) = entry.map_err(error::redb)?;
         let Some(id) = key.value().strip_prefix(&prefix) else {
@@ -748,6 +810,11 @@ fn check_inventory(
             return Err(error::corruption("unexpected task row"));
         }
         complete(saved.restore(read, &mut mode, None)?)?;
+        if physical < 48 && saved.document.get("directions").is_some() {
+            return Err(error::corruption(
+                "unexpected historical definition direction",
+            ));
+        }
         if physical < 44 {
             require_historical_start(&saved.document)?;
         }
@@ -763,4 +830,32 @@ fn check_inventory(
         return Err(error::corruption("workflow task row inventory mismatch"));
     }
     Ok(())
+}
+
+fn require_prior_membership(
+    document: &serde_json::Value,
+    work_index: Option<&serde_json::Value>,
+) -> Result<(), PersistenceError> {
+    if document.pointer("/steering/survivors").is_some()
+        || work_index
+            .and_then(|index| index.pointer("/0/live"))
+            .and_then(serde_json::Value::as_object)
+            .is_some_and(|live| live.values().any(|work| work.get("direction").is_some()))
+    {
+        return Err(error::corruption(
+            "unexpected historical direction membership",
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn earlier_formats_cannot_supply_new_membership() {
+    use serde_json::json;
+    let earlier = json!({"steering":{"allowed":["task"]}});
+    let survivors = json!({"steering":{"survivors":{"task":1}}});
+    let index = json!([{"live":{"task":{"direction":2}}},"digest"]);
+    assert!(require_prior_membership(&earlier, None).is_ok());
+    assert!(require_prior_membership(&survivors, None).is_err());
+    assert!(require_prior_membership(&earlier, Some(&index)).is_err());
 }

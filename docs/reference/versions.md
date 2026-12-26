@@ -14,7 +14,7 @@ version and redb format below.
 | Authority grant / authorization decision | 5 / 3 | Exact owning reader; incompatible input refused. |
 | Administrative integrity cursor | 11 | Checks ownership of task records, invocation proofs, workflow decisions, dependencies, timestamps, supplied artifact links, expiry queue entries and both storage and retention approvals. A position can occupy 1,062 bytes to accommodate the longest stored receipt key. Restart older scans from the beginning. |
 | Peer hot record / compact tombstone | 5 / 3 | Exact owning reader; incompatible input refused. |
-| Redb internal document format / physical schema | 47 / 47 | An attached worker can hold a project for a direct task or a specific model tool step. |
+| Redb internal document format / physical schema | 48 / 48 | Records task direction membership, effective assessment evidence and protected withdrawal space. |
 | Runtime task workflow document | 8 | Manual documents at 7 stay readable. Only offline conversion reads versions 3 through 6. |
 | Local-process profile / host materialization | 2 / 1 | Exact owning reader; incompatible input refused. |
 | Daemon configuration | 14 | Existing version-14 files remain valid; optional `name` seeds absent metadata and defaults to `Milkdrift`. |
@@ -24,7 +24,7 @@ version and redb format below.
 | Peer protocol and catalog messages | 1.6 | Exact owning reader; incompatible input refused. |
 
 The daemon refuses earlier formats, including project branch stores. The offline staging
-reader accepts physical 19 or 20 with internal format 22, physical 25 through 46 with
+reader accepts physical 19 or 20 with internal format 22, physical 25 through 47 with
 the matching internal format.
 It locks the stopped source,
 copies a bounded inventory to a new private destination and checks file digests. Only on
@@ -144,6 +144,15 @@ charges. Paged integrity inspection also checks earlier transitions and
 index entries. Earlier physical 41 readers refuse a policy with approvals.
 Conversion from an earlier physical format cannot introduce an approval.
 
+Physical 48 keeps the direction at which a definition was accepted. Existing
+permission lists prove only the entries they actually name. An older operation
+digest that cannot be compared safely puts the check on hold for review.
+Each waiting method use from physical 46 or 47 has room for one withdrawal
+even if the original receipt account is full. Existing receipts keep their
+original keys, bytes and charges. On copies from physical 42 through 47 the
+expiry cursor records a one-time pass over parked tasks. Each step commits
+at most 32 rechecks from one workflow and keeps the previous rotation position.
+
 Physical 47 permits a Podman selection in a project binding, a managed
 use for a specific task tool call and a native claim tied to the entered
 task. The stopped-copy step from physical 46 checks the existing rows
@@ -194,7 +203,7 @@ covers the work index, pending releases and observed decisions. Restart checks
 the records against the staged task rows and restores closed proposals for the
 comparison with the earlier projection. It also checks the task and input
 indexes and each workflow's proof digest before reusing a completed step.
-Publishing physical 47 removes both tables. An external seal retains the expected digest of the converted records
+Publishing physical 48 removes both tables. An external seal retains the expected digest of the converted records
 and their balance for reopen and activation. These files belong only to the
 named conversion. They cannot authorize a different generation or a backup.
 

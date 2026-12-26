@@ -728,10 +728,7 @@ impl Owner {
             .get(&task_id)
             .ok_or_else(super::super::read_model::not_found)?;
         let mut read = self.task_read(session, &id, task)?;
-        if record
-            .steering
-            .as_ref()
-            .is_some_and(|s| !s.permits(&task.id))
+        if record.steering.as_ref().is_some_and(|s| !s.permits(task))
             && let Some(result) = &mut read.result
         {
             result.follow_up_output = None;

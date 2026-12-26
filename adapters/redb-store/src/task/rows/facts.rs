@@ -7,7 +7,8 @@ use crate::error;
 use milkdrift_persistence::PersistenceError;
 use serde_json::{Map, Value};
 
-const MAX_DEFINITIONS: usize = 129;
+pub(super) const MAX_DEFINITIONS: usize = 129;
+const DIRECTION: &str = "accepted_direction";
 const MAX_REPORTS: usize = 256;
 // A started task can retain both authorizations, its frozen start and a result.
 pub(super) const MAX_FACTS: usize = MAX_DEFINITIONS + MAX_REPORTS + 4;
@@ -122,14 +123,37 @@ fn separate(document: &mut Value) -> Result<Vec<Fact>, &'static str> {
         .remove("definition")
         .filter(Value::is_object)
         .ok_or("missing task definition")?;
+    let mut directions = match task.remove("directions") {
+        Some(Value::Object(map)) if !map.is_empty() => map,
+        None => Fields::new(),
+        _ => return Err("invalid definition directions"),
+    };
     let frozen = task.get_mut("frozen").ok_or("missing frozen task field")?;
     if !frozen.is_null() && frozen.get("definition") != Some(&definition) {
         return Err("frozen definition differs from the accepted task version");
     }
-    let mut facts: Vec<_> = (1..=version)
-        .zip(previous.into_iter().chain([definition]))
-        .map(|(index, value)| (format!("d{index:03}"), value))
-        .collect();
+    // Keep permission in the same immutable fact as its definition.
+    // Earlier unsteered definitions keep their exact encoding.
+    let mut facts = Vec::new();
+    let mut prior = None;
+    for (index, mut value) in (1..=version).zip(previous.into_iter().chain([definition])) {
+        if value.get(DIRECTION).is_some() {
+            return Err("definition contains its own direction");
+        }
+        if let Some(direction) = directions.remove(&index.to_string()) {
+            prior = Some(check_direction(&direction, prior)?);
+            value
+                .as_object_mut()
+                .ok_or("invalid definition")?
+                .insert(DIRECTION.into(), direction);
+        } else if prior.is_some() {
+            return Err("missing definition direction");
+        }
+        facts.push((format!("d{index:03}"), value));
+    }
+    if !directions.is_empty() {
+        return Err("direction does not name an accepted definition");
+    }
     if !frozen.is_null() {
         let frozen = frozen.as_object_mut().ok_or("invalid frozen task")?;
         frozen.remove("definition");
@@ -171,6 +195,13 @@ fn separate(document: &mut Value) -> Result<Vec<Fact>, &'static str> {
     Ok(facts)
 }
 
+fn check_direction(value: &Value, prior: Option<u64>) -> Result<u64, &'static str> {
+    value
+        .as_u64()
+        .filter(|v| *v >= prior.unwrap_or(2))
+        .ok_or("invalid definition direction")
+}
+
 pub(super) fn join(
     document: &mut Value,
     facts: Vec<(String, Value)>,
@@ -197,13 +228,33 @@ fn restore(document: &mut Value, mut facts: std::vec::IntoIter<Fact>) -> Result<
             Err("task facts without a version")
         };
     };
-    if task.contains_key("definition") || task.contains_key("previous_definitions") {
+    if task.contains_key("definition")
+        || task.contains_key("previous_definitions")
+        || task.contains_key("directions")
+    {
         return Err("task row duplicates a definition");
     }
-    let previous = (1..version)
-        .map(|index| next(&mut facts, &format!("d{index:03}")))
-        .collect::<Result<Vec<_>, _>>()?;
-    let definition = next(&mut facts, &format!("d{version:03}"))?;
+    let mut previous = Vec::with_capacity(version);
+    let mut directions = Fields::new();
+    let mut prior = None;
+    for index in 1..=version {
+        let mut value = next(&mut facts, &format!("d{index:03}"))?;
+        if let Some(direction) = value
+            .as_object_mut()
+            .ok_or("invalid definition")?
+            .remove(DIRECTION)
+        {
+            prior = Some(check_direction(&direction, prior)?);
+            directions.insert(index.to_string(), direction);
+        } else if prior.is_some() {
+            return Err("missing definition direction");
+        }
+        previous.push(value);
+    }
+    if !directions.is_empty() {
+        task.insert("directions".into(), Value::Object(directions));
+    }
+    let definition = previous.pop().ok_or("missing definition")?;
     let frozen = task.get_mut("frozen").ok_or("missing frozen task field")?;
     if !frozen.is_null() {
         let frozen = frozen.as_object_mut().ok_or("invalid frozen task")?;
@@ -286,6 +337,47 @@ mod tests {
             },
             "result":{"terminal":{"status":"success"}, "outputs":{}, "recorded_at":100}
         })
+    }
+
+    #[test]
+    fn direction_belongs_to_the_exact_immutable_definition_version() -> TestResult {
+        let mut original = finished();
+        original
+            .as_object_mut()
+            .ok_or("task")?
+            .insert("directions".into(), json!({"2":3}));
+        assert!(super::super::require_historical_start(&original).is_err());
+        let mut row = original.clone();
+        let facts = split(&mut row)?;
+        assert!(row.get("directions").is_none());
+        let proof = |name| {
+            facts
+                .iter()
+                .find(|(key, _)| key == name)
+                .and_then(|(_, value)| value.get("accepted_direction"))
+        };
+        assert!(proof("d001").is_none());
+        assert_eq!(proof("d002"), Some(&json!(3)));
+        assert!(proof("s").is_none());
+        let mut forged = row.clone();
+        forged
+            .as_object_mut()
+            .ok_or("live row")?
+            .insert("directions".into(), json!({"2":4}));
+        assert!(join(&mut forged, facts.clone()).is_err());
+        join(&mut row, facts)?;
+        assert_eq!(row, original);
+        for invalid in [
+            json!({"2":1}),
+            json!({"3":4}),
+            json!({"1":2}),
+            json!({"1":4,"2":3}),
+        ] {
+            let mut row = original.clone();
+            *row.get_mut("directions").ok_or("proof")? = invalid;
+            assert!(split(&mut row).is_err());
+        }
+        Ok(())
     }
 
     #[test]

@@ -43,7 +43,8 @@ impl TaskRuntime {
         let next = record.review(actor, decision)?;
         let mut tasks = Vec::new();
         let mut evidence = Vec::new();
-        let roots = record.review_roots(decision);
+        let mut roots = record.review_roots(decision);
+        roots.extend(next.pins().cloned());
         for (id, task) in &record.tasks {
             tasks.push(DirectionImpact {
                 task: id.clone(),
@@ -53,10 +54,10 @@ impl TaskRuntime {
                 frozen: task.frozen.is_some(),
                 entered: task.frozen.as_ref().is_some_and(|s| s.entered),
                 currently_permitted: record.permits_task(id),
-                permitted: next.permits(id),
+                permitted: next.permits(task),
                 paths: task.definition.paths.clone(),
             });
-            if (next.pins(id) || roots.contains(id))
+            if roots.contains(id)
                 && let Some(result) = task.effective_result()
             {
                 for (name, reference) in &result.outputs {
@@ -81,6 +82,18 @@ impl TaskRuntime {
 }
 
 impl WorkflowRecord {
+    fn reviewed_versions(&self, ids: &[TaskId]) -> Result<BTreeMap<TaskId, u64>, RuntimeError> {
+        ids.iter()
+            .map(|id| {
+                let task = self
+                    .tasks
+                    .get(id)
+                    .ok_or_else(|| invalid("unknown reviewed task"))?;
+                Ok((id.clone(), task.version))
+            })
+            .collect()
+    }
+
     pub(in crate::tasks) fn review_roots(&self, decision: &WorkflowDecision) -> BTreeSet<TaskId> {
         let mut ids = BTreeSet::new();
         if let WorkflowDecision::Assess { sources, .. } = decision {
@@ -164,7 +177,8 @@ impl WorkflowRecord {
                     stopped: false,
                     changes: VecDeque::new(),
                     approvals: BTreeMap::new(),
-                    allowed: carry.iter().cloned().collect(),
+                    previous_permissions: None,
+                    survivors: Some(self.reviewed_versions(carry)?),
                     carried: BTreeSet::new(),
                     protected: BTreeSet::new(),
                     bindings: BTreeSet::new(),
@@ -174,7 +188,7 @@ impl WorkflowRecord {
                         .tasks
                         .get(id)
                         .ok_or_else(|| invalid("unknown initial task"))?;
-                    next.check_task(task)?;
+                    next.check_task(self, task)?;
                 }
                 next.protect(self)?;
             }
@@ -223,14 +237,15 @@ impl WorkflowRecord {
                         next.objective = objective.clone();
                         next.reason = reason.clone();
                         next.version = generation;
-                        next.allowed = carry.iter().cloned().collect();
-                        next.carried = next.allowed.clone();
+                        next.previous_permissions = None;
+                        next.survivors = Some(self.reviewed_versions(carry)?);
+                        next.carried = carry.iter().cloned().collect();
                         for id in carry {
                             let task = self
                                 .tasks
                                 .get(id)
                                 .ok_or_else(|| invalid("unknown survivor"))?;
-                            next.check_task(task)?;
+                            next.check_task(self, task)?;
                             Steering::check_carried_inputs(self, task)?;
                             if !task.definition.paths.is_empty()
                                 || !task.definition.tools.is_empty()
@@ -287,7 +302,6 @@ impl WorkflowRecord {
                     WorkflowDecision::Stop { .. } => {
                         action = "stop";
                         next.stopped = true;
-                        next.allowed.clear();
                     }
                     WorkflowDecision::Finish { .. } => {
                         action = "finish";
@@ -379,7 +393,7 @@ impl WorkflowRecord {
                 && task.frozen.as_ref().is_none_or(|start| !start.entered);
             let stop = !task.state.is_settled()
                 && (superseded
-                    || !next.permits(id)
+                    || !next.permits(task)
                         && (next.stopped
                             || task.frozen.as_ref().is_some_and(|start| !start.entered)));
             if planner || stop {

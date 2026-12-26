@@ -15,7 +15,7 @@ use milkdrift_persistence::{
     LegacyWorkflowSnapshot, PersistenceError, WorkflowImport, WorkflowPage, WorkflowReader,
     WorkflowSnapshot, WorkflowStore,
 };
-use redb::{Database, ReadableTableMetadata, StorageBackend, backends::FileBackend};
+use redb::{Database, StorageBackend, backends::FileBackend};
 use std::io;
 use std::{collections::BTreeMap, fs, path::Path};
 use tempfile::NamedTempFile;
@@ -113,7 +113,7 @@ impl LegacyCopy {
     /// supply peer bindings for their starts. Physical 44 retains review grants,
     /// active reviewers and pending planner replies. Physical 45 also preserves
     /// project registrations, receipts and associations. Physical 46 keeps
-    /// its catalog, method uses, receipts and source snapshots. No source
+    /// its catalog, method uses, receipts and source snapshots. Only physical 47
     /// can supply a project attachment to a worker. All sources must
     /// fit the queue and the reserve for the next storage increase.
     /// An index returned by either earlier projection must also match the rows.
@@ -230,30 +230,6 @@ fn prepare_copy(
 ) -> Result<(u64, u64), PersistenceError> {
     use crate::task::{addressed, conversion};
     let projected = match format {
-        ConversionSource::WithAssessments
-        | ConversionSource::WithProjects
-        | ConversionSource::WithMethods => {
-            // This layout needs no task changes, including to pending reviews.
-            let count = |table| {
-                source
-                    .open_table(table)
-                    .map_err(error::redb)?
-                    .len()
-                    .map_err(error::redb)
-            };
-            let counts = (
-                count(crate::schema::TASK_WORKFLOWS)?,
-                count(crate::schema::TASK_RECEIPTS)?,
-            );
-            conversion::publish(
-                database,
-                config,
-                database.begin_write().map_err(error::redb)?,
-                format as u64,
-                bind,
-            )?;
-            return Ok(counts);
-        }
         ConversionSource::InlineTasks => conversion::convert(database, source, config, project),
         ConversionSource::AddressedTasks => {
             addressed::convert(database, source, config, project_addressed)
@@ -275,7 +251,11 @@ fn prepare_copy(
         | ConversionSource::WithRetention
         | ConversionSource::WithExpiryQueue
         | ConversionSource::WithSteering
-        | ConversionSource::WithPeerRequests => addressed::with_facts(source, format),
+        | ConversionSource::WithPeerRequests
+        | ConversionSource::WithAssessments
+        | ConversionSource::WithProjects
+        | ConversionSource::WithMethods
+        | ConversionSource::WithWorkerAttachments => addressed::with_facts(source, format),
     }?;
     conversion::finish(database, config, projected, index, bind)
 }

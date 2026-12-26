@@ -27,10 +27,15 @@ one transaction. Changed reuse conflicts; retrying the original request recovers
 `create_exact` and `edit_exact` additionally preserve the canonical public envelope before transport
 mapping, so omitted defaults and different upload identities remain distinguishable.
 
-An enrolled workflow keeps a set of permitted task IDs. A redirect replaces
-that set. The scheduler checks it before freeze and again at entry and
-during tool use. The [manual review](../../docs/reference/control-api.md#manual-steering)
-covers the live work and selected evidence at one generation. An entered
+Enrollment approves the selected versions of existing tasks. Each later
+definition records the direction that accepted it, so a settled result
+can remain available after its live slot is free. A redirect keeps only
+the versions explicitly carried forward. Carry also protects those tasks
+from expiry. Releasing the last protection schedules another expiry check.
+
+The [manual review](../../docs/reference/control-api.md#manual-steering)
+covers live work and selected evidence at one generation. The scheduler
+checks permission before freeze, at entry and during tool use. An entered
 effect still needs its own terminal evidence after permission changes.
 
 For [ongoing assessment](src/tasks/assessment.rs), the workflow selects

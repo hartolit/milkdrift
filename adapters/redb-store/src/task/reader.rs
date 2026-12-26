@@ -14,6 +14,9 @@ impl WorkflowReader for RedbStore {
         generation: u64,
         task: &TaskId,
     ) -> Result<Option<serde_json::Value>, PersistenceError> {
+        if let Some(traffic) = &self.traffic {
+            traffic.tasks(1);
+        }
         TaskRead::new(self.database())?.workflow_expired_task(workflow, generation, task)
     }
 
@@ -24,7 +27,12 @@ impl WorkflowReader for RedbStore {
         after: Option<&TaskId>,
         limit: u16,
     ) -> Result<StoredTaskPage, PersistenceError> {
-        TaskRead::new(self.database())?.workflow_expired_tasks(workflow, generation, after, limit)
+        let page = TaskRead::new(self.database())?
+            .workflow_expired_tasks(workflow, generation, after, limit)?;
+        if let Some(traffic) = &self.traffic {
+            traffic.tasks(page.items.len());
+        }
+        Ok(page)
     }
 
     fn workflow_closed_lineage(
@@ -60,7 +68,12 @@ impl WorkflowReader for RedbStore {
         after: Option<&TaskId>,
         limit: u16,
     ) -> Result<StoredTaskPage, PersistenceError> {
-        TaskRead::new(self.database())?.workflow_tasks(workflow, generation, after, limit)
+        let page =
+            TaskRead::new(self.database())?.workflow_tasks(workflow, generation, after, limit)?;
+        if let Some(traffic) = &self.traffic {
+            traffic.tasks(page.items.len());
+        }
+        Ok(page)
     }
 
     fn workflow_receipt(

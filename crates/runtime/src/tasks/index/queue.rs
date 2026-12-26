@@ -88,7 +88,11 @@ impl WorkIndex {
     fn candidate(&self, record: &WorkflowRecord, id: &TaskId, work: &Work) -> Option<Candidate> {
         // Test the whole queue before assigning scarce slots. An old ready
         // task can otherwise keep winning ahead of its approved successor.
-        if !record.permits_task(id) {
+        if record
+            .steering
+            .as_ref()
+            .is_some_and(|s| !s.permits_indexed(id, work.direction))
+        {
             return None;
         }
         if work.ready() {

@@ -4,6 +4,7 @@
 //! Times here are settlements, so a period change needs no index rewrite.
 #![deny(clippy::arithmetic_side_effects)]
 
+mod revisit;
 mod rotation;
 #[cfg(test)]
 mod tests;
@@ -23,6 +24,8 @@ use redb::{ReadTransaction, ReadableTable, ReadableTableMetadata, WriteTransacti
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(super) use revisit::resume;
+pub(crate) use revisit::{check_adoption, original_cursor, start_revisit};
 pub(super) use rotation::{advance, oldest, select};
 
 pub(super) struct Selection {
@@ -41,7 +44,7 @@ type Table<'a> = redb::Table<'a, &'static str, &'static [u8]>;
 const GLOBAL: &str = "g";
 const PENDING: &str = "gd";
 const PARKED: &str = "gp";
-const CURSOR: &str = "gc";
+pub(crate) const CURSOR: &str = "gc";
 const METADATA_ROWS: u64 = 2;
 
 fn invalid() -> PersistenceError {

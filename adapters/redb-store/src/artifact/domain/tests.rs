@@ -20,6 +20,7 @@ fn commit(store: &RedbStore, workflow: &WorkflowId, generation: u64) -> TestResu
         project_id: None,
         project_guard: None,
         method_activation: None,
+        released_pins: Default::default(),
         lineage_changes: Default::default(),
         expected_generation: generation.checked_sub(1).filter(|n| *n != 0),
         snapshot: WorkflowSnapshot {

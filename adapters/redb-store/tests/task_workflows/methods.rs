@@ -1,4 +1,6 @@
 //! Exercise the same catalog and workflow transactions used by the daemon.
+#[path = "methods/capacity.rs"]
+mod capacity;
 use super::{commit, config, retention};
 use milkdrift_authority::ActorRef;
 use milkdrift_blueprint::{
@@ -186,7 +188,7 @@ fn activation(store: &RedbStore) -> TestResult<WorkflowCommit> {
     request.snapshot.activity.task_count = u32::try_from(aliases.len())?;
     let command = request.command.as_mut().ok_or("command")?;
     command.canonical_request = br#"{"activate":"use"}"#.to_vec();
-    command.result = json!({"workflow_id":"brief","generation":2,"aliases":aliases,"method":{"use_id":"use","version":1,"exports":exports}});
+    command.result = json!({"workflow_id":"brief","generation":2,"aliases":aliases,"method":{"use_id":"use","version":entry.version,"exports":exports}});
     request.method_activation = Some(MethodActivation {
         revision: catalog.revision,
         generation: 2,

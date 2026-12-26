@@ -2,7 +2,7 @@
 //! accepted generations. A nested edit may legitimately block its parent,
 //! so reopening checks links without reinterpreting prior approvals.
 use super::{
-    Closed, History, activation, catalog, charge, check_record, decoded_operation, invalid,
+    Closed, History, activation, catalog, charge, check_record, decoded_operation, history, invalid,
 };
 use crate::{
     error,
@@ -27,23 +27,30 @@ struct Proof {
     actor: ActorRef,
     workflow: Option<WorkflowId>,
     generations: Vec<u64>,
+    protected_withdrawal: Option<u64>,
+    reserved: bool,
 }
 
 fn receipts(
     read: &ReadTransaction,
     history: &History,
+    physical: u64,
     bytes: &mut u64,
 ) -> Result<BTreeMap<String, Proof>, PersistenceError> {
     let table = read.open_table(METHOD_OPERATIONS).map_err(error::redb)?;
-    if table.len().map_err(error::redb)? != history.operations {
+    if table.len().map_err(error::redb)? != add(history.operations, history.spent())? {
         return Err(invalid());
     }
     let heads = read.open_table(TASK_HEADERS).map_err(error::redb)?;
     let mut proofs = BTreeMap::new();
     for row in table.iter().map_err(error::redb)? {
         let (key, value) = row.map_err(error::redb)?;
-        *bytes = add(*bytes, charge(key.value(), value.value())?)?;
-        let op = decoded_operation(key.value(), value.value())?;
+        let size = charge(key.value(), value.value())?;
+        let receipt = decoded_operation(key.value(), value.value())?;
+        let op = receipt.operation;
+        if physical < 48 && receipt.withdrawal.is_some() {
+            return Err(invalid());
+        }
         if let (Some(workflow), Some(generation)) = (&op.workflow, op.workflow_generation) {
             let row = heads
                 .get(workflow.as_str())
@@ -53,15 +60,35 @@ fn receipts(
                 return Err(invalid());
             }
         }
+        let protected = history.protected_key(&op.id) == Some(op.key.as_str());
+        if protected != (receipt.withdrawal == Some(history::Withdrawal::Adopted)) {
+            return Err(invalid());
+        }
+        if protected {
+            history::check_withdrawal(&op, size)?;
+        } else {
+            *bytes = add(*bytes, size)?;
+        }
         let proof = proofs.entry(op.id).or_insert_with(|| Proof {
             actor: op.actor.clone(),
             workflow: op.workflow.clone(),
             generations: Vec::new(),
+            protected_withdrawal: None,
+            reserved: false,
         });
         if proof.actor != op.actor || proof.workflow != op.workflow {
             return Err(invalid());
         }
         proof.generations.push(op.generation);
+        if protected {
+            proof.protected_withdrawal = Some(op.generation);
+        }
+        if receipt.withdrawal == Some(history::Withdrawal::Reserved) {
+            if proof.reserved || op.workflow.is_none() || op.generation != 1 {
+                return Err(invalid());
+            }
+            proof.reserved = true;
+        }
     }
     Ok(proofs)
 }
@@ -233,16 +260,19 @@ fn check_environments(
 
 pub(crate) fn validate(read: &ReadTransaction, physical: u64) -> Result<(), PersistenceError> {
     let table = read.open_table(METHOD_CATALOG).map_err(error::redb)?;
+    if physical < 48 && History::load(&table)?.has_reservations() {
+        return Err(invalid());
+    }
     let (current, history) = catalog(&table)?;
     check_environments(physical, &current.templates)?;
     let mut inventory = Inventory {
         physical,
         ..Inventory::default()
     };
-    let proofs = receipts(read, &history, &mut inventory.bytes)?;
+    let proofs = receipts(read, &history, physical, &mut inventory.bytes)?;
     let expected = add(
         add(current.templates.len() as u64, current.queued.len() as u64)?,
-        history.closed.len() as u64,
+        add(history.closed.len() as u64, history.spent())?,
     )?;
     if proofs.len() as u64 != expected {
         return Err(invalid());
@@ -250,18 +280,26 @@ pub(crate) fn validate(read: &ReadTransaction, physical: u64) -> Result<(), Pers
     for (id, mut proof) in proofs {
         proof.generations.sort_unstable();
         let latest = proof.generations.last().copied().ok_or_else(invalid)?;
-        match history.closed.get(&id) {
-            None => check_open(read, &current, &id, &proof, latest)?,
-            Some(Closed::Removed) => {
+        if history.is_adopted(&id) && proof.reserved
+            || current.queued.contains_key(&id) && !history.is_adopted(&id) && !proof.reserved
+        {
+            return Err(invalid());
+        }
+        match (history.closed.get(&id), history.protected_key(&id)) {
+            (None, None) => check_open(read, &current, &id, &proof, latest)?,
+            (Some(Closed::Removed), None) | (None, Some(_)) => {
                 // A delete or withdrawal reports the generation it removed.
                 proof.generations.pop();
-                if proof.generations.last() != Some(&latest) {
+                if proof.generations.last() != Some(&latest)
+                    || proof.protected_withdrawal != history.protected_key(&id).map(|_| latest)
+                {
                     return Err(invalid());
                 }
             }
-            Some(Closed::Activated { generation }) => {
+            (Some(Closed::Activated { generation }), None) => {
                 inventory.check_use(read, &id, &proof, latest, *generation)?;
             }
+            (Some(_), Some(_)) => return Err(invalid()),
         }
         if !proof.generations.into_iter().eq(1..=latest) {
             return Err(invalid());

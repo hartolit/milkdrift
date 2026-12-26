@@ -7,6 +7,37 @@ use milkdrift_persistence::PersistenceError;
 use milkdrift_workspace::{ArtifactMetadata, ArtifactOwner, CausalReference};
 use redb::{ReadableTable, ReadableTableMetadata};
 
+pub(super) fn require_capacity(
+    write: &redb::WriteTransaction,
+    accounting: &Accounting,
+    account: management::Account,
+) -> Result<(), PersistenceError> {
+    require_history_capacity(write, accounting, account.limits.history_bytes)?;
+    require_receipts(accounting, accounting.reserved_receipts, account)
+}
+
+pub(super) fn require_receipts(
+    accounting: &Accounting,
+    reserved: u64,
+    account: management::Account,
+) -> Result<(), PersistenceError> {
+    let charges = accounting.receipt_charges(reserved, account)?;
+    if charges.charged_bytes > account.limits.receipt_bytes {
+        return Err(PersistenceError::Bounds {
+            location: "workflow.storage.receipt_bytes",
+            reason: "retained requests and protected control receipts fill the byte allowance"
+                .into(),
+        });
+    }
+    if charges.charged_entries > u64::from(account.limits.receipt_entries) {
+        return Err(PersistenceError::Bounds {
+            location: "workflow.storage.receipt_entries",
+            reason: "retained requests and protected controls fill the receipt slots".into(),
+        });
+    }
+    Ok(())
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TaskOutputUsage {

@@ -1,8 +1,8 @@
 //! Only facts explicitly named by this check or admitted for it can wake it.
 //! Progress text and changes to other branches leave the evidence epoch alone.
 use super::{
-    Assessment, MAX_CHECKS, Observation, TaskRecord, TaskState, WorkflowDecision, WorkflowRecord,
-    bounded, digest, invalid,
+    Assessment, MAX_CHECKS, Observation, TaskId, TaskRecord, TaskState, WorkflowDecision,
+    WorkflowRecord, bounded, digest, invalid,
 };
 use crate::{CommandAuthorityClaim, RuntimeError, Steering, tasks::grant};
 use std::collections::{BTreeMap, VecDeque};
@@ -43,7 +43,78 @@ fn gap(direction: &Steering, check: &str) -> Option<String> {
     })
 }
 
+// Approval and display labels are separate from the missing observation.
+// Changing either one leaves an earlier investigation's spending in force.
+fn requirement<'a>(direction: &'a Steering, check: &str) -> Option<(&'a TaskId, &'a str, &'a str)> {
+    direction
+        .checks
+        .iter()
+        .find(|c| c.name == check)
+        .map(|c| (&c.verifier, c.output.as_str(), c.positive.as_str()))
+}
+
+fn changed_gap(previous: &Steering, next: &Steering, check: &str) -> bool {
+    let words = |s: &str| {
+        s.split_whitespace()
+            .map(str::to_lowercase)
+            .collect::<Vec<_>>()
+    };
+    words(&previous.objective) != words(&next.objective)
+        || requirement(previous, check) != requirement(next, check)
+}
+
 impl WorkflowRecord {
+    fn spent(&self, direction: &Steering, check: &str) -> Result<(u16, u8), RuntimeError> {
+        let basis = requirement(direction, check)
+            .as_ref()
+            .map(digest)
+            .transpose()?;
+        // A later validated observation can clear the streak. Do not revive
+        // an old streak just because that check used a different name.
+        Ok(self
+            .assessment
+            .iter()
+            .filter(|(name, policy)| {
+                *name == check || basis.is_some() && basis == policy.retired_requirement
+            })
+            .max_by_key(|(name, p)| (p.rounds, p.enabled, p.epoch, *name == check))
+            .map_or((0, 0), |(_, p)| (p.rounds, p.streak)))
+    }
+
+    fn remember_entered(&mut self, next: &Steering) -> Result<(), RuntimeError> {
+        if self.assessment.is_empty() || self.assessment.values().any(|p| p.operations_truncated) {
+            return Ok(());
+        }
+        for task in self.tasks.values().filter(|t| {
+            t.definition.actions.is_none()
+                && !next.permits(t)
+                && next.dissent.as_ref() != Some(&t.id)
+                && t.frozen.as_ref().is_some_and(|start| start.entered)
+        }) {
+            let key = self.operation_identity(task)?;
+            // Every check consults all earlier work. Record a manual operation
+            // once, including while its originating review is disabled.
+            if self
+                .assessment
+                .values()
+                .any(|p| p.operations.contains(&key))
+            {
+                continue;
+            }
+            if let Some(policy) = self
+                .assessment
+                .values_mut()
+                .find(|p| p.operations.len() < super::MAX_OPERATIONS)
+            {
+                policy.operations.push(key);
+            } else if let Some(policy) = self.assessment.values_mut().next() {
+                policy.operations_truncated = true;
+                break;
+            }
+        }
+        Ok(())
+    }
+
     pub(in crate::tasks) fn check_assessment_command(
         &self,
         actor: &str,
@@ -71,20 +142,18 @@ impl WorkflowRecord {
                 {
                     return Err(invalid("select a reviewed model.generate capability"));
                 }
-                if let Some(policy) = self.assessment.get(check) {
-                    if policy.rounds >= *round_limit {
-                        return Err(invalid("allow for the rounds already spent"));
-                    }
-                } else if self.assessment.len() >= MAX_CHECKS {
+                if self.spent(direction, check)?.0 >= *round_limit {
+                    return Err(invalid("allow for the rounds already spent"));
+                }
+                if !self.assessment.contains_key(check) && self.assessment.len() >= MAX_CHECKS {
                     return Err(invalid("the workflow already has eight review accounts"));
                 }
                 for id in sources {
-                    if self
-                        .tasks
-                        .get(id)
-                        .is_none_or(|t| t.removed || t.definition.actions.is_some())
-                        || !direction.permits(id) && direction.dissent.as_ref() != Some(id)
-                    {
+                    if self.tasks.get(id).is_none_or(|t| {
+                        t.removed
+                            || t.definition.actions.is_some()
+                            || !direction.permits(t) && direction.dissent.as_ref() != Some(id)
+                    }) {
                         return Err(invalid(
                             "choose available source tasks within this direction",
                         ));
@@ -148,13 +217,14 @@ impl WorkflowRecord {
                     )?,
                 );
             }
+            let (rounds, streak) = self.spent(next, check)?;
             let prior = self.assessment.remove(check);
             let mut policy = Assessment {
                 reviewer: reviewer.clone(),
                 sources: sources.clone(),
-                rounds: 0,
+                rounds,
                 round_limit: *round_limit,
-                streak: 0,
+                streak,
                 stall_limit: *stall_limit,
                 reason: decision.reason().into(),
                 gap: gap(next, check).ok_or_else(|| invalid("check absent"))?,
@@ -170,30 +240,21 @@ impl WorkflowRecord {
                 launched: 0,
                 observed,
                 operations: Vec::new(),
+                operations_truncated: false,
+                retired_requirement: None,
             };
             if let Some(old) = prior {
-                policy.rounds = old.rounds;
-                policy.streak = old.streak;
                 policy.source = old.source;
                 policy.launched = old.launched;
                 policy.operations = old.operations;
+                policy.operations_truncated = old.operations_truncated;
                 policy.decisions = old.decisions;
             }
             self.assessment.insert(check.clone(), policy);
             return Ok(());
         }
-        let mut previous = Vec::new();
-        if matches!(decision, WorkflowDecision::Redirect { .. })
-            && self.assessment.values().any(|p| p.enabled)
-        {
-            for task in self.tasks.values().filter(|t| {
-                t.definition.actions.is_none()
-                    && !next.permits(&t.id)
-                    && next.dissent.as_ref() != Some(&t.id)
-                    && t.frozen.as_ref().is_some_and(|start| start.entered)
-            }) {
-                previous.push(self.operation_identity(&task.definition)?);
-            }
+        if matches!(decision, WorkflowDecision::Redirect { .. }) {
+            self.remember_entered(next)?;
         }
         for (check, p) in &mut self.assessment {
             p.version = next.version;
@@ -203,8 +264,16 @@ impl WorkflowRecord {
                 || gap(next, check).is_none()
                 || matches!(decision, WorkflowDecision::Finish { .. })
             {
+                if gap(next, check).is_none()
+                    && let Some(previous) = &self.steering
+                    && let Some(basis) = requirement(previous, check)
+                {
+                    p.retired_requirement = Some(digest(&basis)?);
+                }
                 p.enabled = false;
                 p.dirty = false;
+                p.sources.clear();
+                p.observed.clear();
                 p.epoch = generation;
                 p.reason = bounded(decision.reason());
                 continue;
@@ -219,27 +288,16 @@ impl WorkflowRecord {
                 if self
                     .steering
                     .as_ref()
-                    .is_some_and(|s| s.objective != next.objective || s.checks != next.checks)
+                    .is_some_and(|s| changed_gap(s, next, check))
                 {
                     p.streak = 0;
                 }
                 p.gap = gap(next, check).ok_or_else(|| invalid("check absent"))?;
-                p.sources
-                    .retain(|id| next.permits(id) || next.dissent.as_ref() == Some(id));
+                p.sources.retain(|id| {
+                    self.tasks.get(id).is_some_and(|task| next.permits(task))
+                        || next.dissent.as_ref() == Some(id)
+                });
                 p.observed.retain(|id, _| p.sources.contains(id));
-                for key in &previous {
-                    if !p.operations.contains(key) {
-                        if p.operations.len() >= 32 {
-                            p.enabled = false;
-                            p.reason = "Review operation memory is full. Continue manually.".into();
-                            break;
-                        }
-                        p.operations.push(key.clone());
-                    }
-                }
-                if !p.enabled {
-                    continue;
-                }
                 if let Some(id) = &next.dissent {
                     p.observed.insert(
                         id.clone(),
@@ -288,6 +346,9 @@ impl WorkflowRecord {
 
     pub(in crate::tasks) fn refresh_assessments(&mut self) -> Result<(), RuntimeError> {
         for (check, p) in &mut self.assessment {
+            for operation in &mut p.operations {
+                operation.observe_start(&self.tasks, &self.inputs)?;
+            }
             if let Some(id) = p.source.clone()
                 && let Some(task) = self.tasks.get(&id)
                 && task.state.is_settled()
@@ -321,7 +382,7 @@ impl WorkflowRecord {
                             && let Some(c) = s
                                 .checks
                                 .iter()
-                                .find(|c| &c.name == check && &c.verifier == id && s.permits(id))
+                                .find(|c| &c.name == check && &c.verifier == id && s.permits(task))
                             && let Some(verdict) = task
                                 .effective_result()
                                 .and_then(|r| r.outputs.get(&c.output))

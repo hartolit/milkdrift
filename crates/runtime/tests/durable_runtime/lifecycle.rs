@@ -1160,6 +1160,7 @@ fn offline_legacy_wait_keeps_a_pause_start_and_receipt_at_row_cutover() -> TestR
             method_activation: None,
             project_guard: None,
             project_id: None,
+            released_pins: Default::default(),
             lineage_changes: Default::default(),
             input_bindings: Vec::new(),
             task_rows: Default::default(),

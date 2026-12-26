@@ -16,6 +16,8 @@ use milkdrift_persistence::{
 use redb::backends::FileBackend;
 use std::fs;
 
+mod methods;
+
 struct StopAt {
     before: FaultPoint,
     stop: FaultPoint,
@@ -101,6 +103,7 @@ pub(super) fn check_replay(store: &RedbStore) -> TestResult {
             project_id: None,
             project_guard: None,
             method_activation: None,
+            released_pins: Default::default(),
             lineage_changes: Default::default(),
             expected_generation: None,
             snapshot: snapshot.clone(),
@@ -140,7 +143,7 @@ fn edit_after_activation(destination: &Path, format: u64) -> TestResult {
     assert_eq!(store.workflow_storage_usage()?.active, ENTERED);
     check_replay(&store)?;
     let id = WorkflowId::new("waiting")?;
-    if format == 46 {
+    if format >= 46 {
         let (receipt, method) = prior_method()?;
         assert_eq!(
             store.method_operation(&receipt.actor, &receipt.key)?,
@@ -163,6 +166,9 @@ fn edit_after_activation(destination: &Path, format: u64) -> TestResult {
             .project_for_workflow(&id)?
             .ok_or("lost project association")?;
         assert_eq!(project.id, "pinned");
+        if format == 47 {
+            assert_eq!(project.settings.environment, worker_environment());
+        }
         let actor = ActorRef::new("actor")?;
         for key in ["attach", "associate"] {
             let operation = store
@@ -200,6 +206,7 @@ fn edit_after_activation(destination: &Path, format: u64) -> TestResult {
         project_id: None,
         project_guard: None,
         method_activation: None,
+        released_pins: Default::default(),
         lineage_changes: Default::default(),
         expected_generation: Some(2),
         snapshot,
@@ -356,9 +363,14 @@ fn resume_after_each_commit(format: u64) -> TestResult {
             let store = RedbStore::open(root)?;
             let snapshot = create_with_document(&store, &task(), &current_document()?)?;
             if format >= 45 {
-                associate_project(&store, root, snapshot.workflow, ProjectEnvironment::Host)?;
+                let environment = if format == 47 {
+                    worker_environment()
+                } else {
+                    ProjectEnvironment::Host
+                };
+                associate_project(&store, root, snapshot.workflow, environment)?;
             }
-            if format == 46 {
+            if format >= 46 {
                 let (receipt, method) = prior_method()?;
                 store.mutate_method(0, receipt, MethodMutation::Save(method))?;
             }
@@ -553,6 +565,11 @@ fn physical_46_preserves_methods_and_projects_without_worker_attachments() -> Te
 }
 
 #[test]
+fn physical_47_preserves_entered_work_and_replays_receipts_across_cutover() -> TestResult {
+    resume_after_each_commit(47)
+}
+
+#[test]
 fn physical_46_refuses_worker_settings_in_an_earlier_task_definition() -> TestResult {
     let root = private_test_directory()?;
     let mut row = task();
@@ -617,7 +634,7 @@ fn refuse_worker_selection(root: &Path, expected: &str) -> TestResult {
         RedbStore::open(root),
         Err(PersistenceError::UnsupportedVersion {
             found: 46,
-            supported: 47,
+            supported: 48,
             ..
         })
     ));
@@ -798,7 +815,7 @@ fn physical_39_keeps_approved_limits_exact_receipts_and_the_successor_slot() -> 
         RedbStore::open(root.path()),
         Err(PersistenceError::UnsupportedVersion {
             found: 39,
-            supported: 47,
+            supported: 48,
             ..
         })
     ));

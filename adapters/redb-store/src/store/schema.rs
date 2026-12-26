@@ -122,6 +122,7 @@ pub(crate) enum ConversionSource {
     WithAssessments = 44,
     WithProjects = 45,
     WithMethods = 46,
+    WithWorkerAttachments = 47,
 }
 
 /// Only a private offline copy enters this reader. Physical 19 first gains the
@@ -166,7 +167,7 @@ pub(crate) fn prepare_conversion(
                 ConversionSource::WithWorkIndex
             }
         }
-        29..=46 => {
+        29..=47 => {
             require_format(&read, physical, physical)?;
             let source = match physical {
                 29 => {
@@ -193,8 +194,8 @@ pub(crate) fn prepare_conversion(
                     crate::schema::validate_retention_tables(&read)?;
                     ConversionSource::WithRetention
                 }
-                41..=46 => {
-                    if physical == 46 {
+                41..=47 => {
+                    if physical >= 46 {
                         crate::schema::validate_tables(&read)?;
                         crate::project::validate(&read, physical)?;
                         crate::task::method::validate(&read, physical)?;
@@ -212,7 +213,8 @@ pub(crate) fn prepare_conversion(
                         43 => ConversionSource::WithPeerRequests,
                         44 => ConversionSource::WithAssessments,
                         45 => ConversionSource::WithProjects,
-                        _ => ConversionSource::WithMethods,
+                        46 => ConversionSource::WithMethods,
+                        _ => ConversionSource::WithWorkerAttachments,
                     }
                 }
                 30 => {
@@ -235,7 +237,7 @@ pub(crate) fn prepare_conversion(
         }
         _ => {
             return Err(PersistenceError::InvalidDocument(
-                "offline conversion requires physical 19, 20 or 25 through 46".into(),
+                "offline conversion requires physical 19, 20 or 25 through 47".into(),
             ));
         }
     };

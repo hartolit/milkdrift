@@ -35,7 +35,7 @@ impl Steering {
                 .get(&check.verifier)
                 .ok_or_else(|| invalid("the verifier is unavailable"))?;
             let definition = &verifier.definition;
-            if !self.permits(&check.verifier)
+            if !self.permits(verifier)
                 || !definition.tools.is_empty()
                 || !definition.paths.is_empty()
                 || definition.inputs.is_empty()
@@ -72,7 +72,7 @@ impl Steering {
                 .tasks
                 .get(&id)
                 .ok_or_else(|| invalid("missing protected source"))?;
-            self.check_task(task)?;
+            self.check_task(record, task)?;
             Self::check_carried_inputs(record, task)?;
             let definition = &task.definition;
             if definition.corrective_of.is_some()
@@ -117,19 +117,19 @@ impl Steering {
         record: &WorkflowRecord,
         check: &ProtectedCheck,
     ) -> Result<String, RuntimeError> {
-        if !self.permits(&check.verifier) {
-            return Err(invalid("the verifier is held outside this direction"));
-        }
         let task = record
             .tasks
             .get(&check.verifier)
             .ok_or_else(|| invalid("missing verifier"))?;
+        if !self.permits(task) {
+            return Err(invalid("the verifier is held outside this direction"));
+        }
         let start = task
             .frozen
             .as_ref()
             .filter(|start| start.entered && task.state == TaskState::Completed)
             .ok_or_else(|| invalid("wait for a successful verifier result"))?;
-        self.check_task(task)?;
+        self.check_task(record, task)?;
         let verdict = task
             .effective_result()
             .and_then(|r| r.outputs.get(&check.output))
@@ -160,7 +160,7 @@ impl Steering {
                 .filter(|row| {
                     row.state == TaskState::Completed
                         && row.adopted_correction.is_none()
-                        && self.permits(source)
+                        && self.permits(row)
                 })
                 .ok_or_else(|| invalid("an evidence source has not succeeded in this direction"))?;
             let reference = producer

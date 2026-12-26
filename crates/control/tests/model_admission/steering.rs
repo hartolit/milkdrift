@@ -158,7 +158,7 @@ fn enrollment_holds_pending_and_late_planner_replies_for_separate_reviews_after_
         assert!(task.requires_review(pending));
         assert_eq!(pending.status, ModelAdmissionStatus::Pending);
         assert!(pending.response.is_some() && pending.receipt_key.is_none());
-        assert!(!steering.permits(source));
+        assert!(!steering.permits(task));
     }
     drop(fixture);
 

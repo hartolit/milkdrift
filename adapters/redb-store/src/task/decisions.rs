@@ -22,8 +22,9 @@ mod admissions;
 mod assessment;
 mod binding;
 mod integrity;
+mod steering;
 pub(super) use admissions::read;
-pub(super) use assessment::pins as assessment_pins;
+pub(crate) use assessment::check_earlier_operations;
 pub(super) use integrity::{check, check_backfill, check_owner, check_owners};
 
 const CONTROL_FIELDS: [&str; 10] = [
@@ -357,6 +358,7 @@ fn save(
         next.generation,
         receipt.map(|(key, _)| key),
     )?;
+    steering::compact(&prior.controls, &mut controls, next.generation)?;
     if saved.is_none() || !controls.is_empty() {
         changes.push(Change::Controls(controls));
     }

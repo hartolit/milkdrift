@@ -175,15 +175,11 @@ impl WorkflowRecord {
             return Ok(None);
         };
         if ended_at > cutoff
-            || record
-                .steering
-                .as_ref()
-                .is_some_and(|steering| steering.pins(&id))
+            || record.retention_pins().any(|pin| pin == &id)
             || expired_at < snapshot.updated_at
             || task.adopted_correction.is_some()
             || policy::unmet(&record, task)
             || record.admissions.contains_key(&id)
-            || record.assessment_pin(&id)
             || index.protects(&id)
             || protected(task, &snapshot)
         {

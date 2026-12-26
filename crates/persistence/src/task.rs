@@ -5,7 +5,7 @@ mod scheduling;
 pub use load::WorkflowLoad;
 pub use scheduling::{SchedulingBudget, SchedulingRead};
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use milkdrift_blueprint::{MAX_WORKFLOW_INPUT_NAME_BYTES, TaskId, TaskInputValue, WorkflowId};
 use milkdrift_capability::{InvocationId, ResolvedCapabilitySnapshot};
@@ -409,6 +409,11 @@ pub struct WorkflowCommandReceipt {
 /// All durable facts of a task transition, committed atomically.
 #[derive(Clone, Debug)]
 pub struct WorkflowCommit {
+    /// Tasks whose detail may no longer be needed by a runtime decision.
+    /// Requeue their settlements atomically with the decision. A candidate
+    /// still needs every ordinary collection check, including overlapping
+    /// references and the current generation. At most MAX_RETAINED_TASK_ROWS.
+    pub released_pins: BTreeSet<TaskId>,
     /// Present only on the ordinary edit that consumes one queued method use.
     pub method_activation: Option<crate::method::MethodActivation>,
     /// Reviewed project generation for newly resolved task bindings, checked in this transaction.

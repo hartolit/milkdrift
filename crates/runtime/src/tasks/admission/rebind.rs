@@ -147,6 +147,7 @@ impl TaskRuntime {
                 snapshot.task_bytes = 0;
             }
             Ok(WorkflowCommit {
+                released_pins: record.released_pins(),
                 method_activation: None,
                 project_guard: None,
                 project_id: None,

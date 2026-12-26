@@ -347,7 +347,7 @@ fn redirect_and_approval_contend_for_one_generation_and_leave_one_receipt() -> T
     );
     let direction = winner.steering.as_ref().ok_or("missing direction")?;
     if direction.approvals.is_empty() {
-        assert!(!direction.permits(&case.verify));
+        assert!(!direction.permits(winner.tasks.get(&case.verify).ok_or("missing verifier")?));
         assert!(case.preview("owner-approval", attest()).is_err());
     } else {
         case.submit("steward", "fresh-redirect", redirect())?;

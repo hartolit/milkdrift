@@ -156,8 +156,13 @@ direction, grant or effects requires another review. The entire expansion
 must fit the remaining workflow limits and the traversal limits of eight
 levels, 256 visits including the root, 1 MiB combined and 32 tasks. The
 daemon accepts up to 128 templates and 128 outstanding uses within 8 MiB,
-including at most 512 KiB of queued rows. It retains up to 4,096 library
-and queue commands within 64 MiB shared with retained origin snapshots.
+including at most 512 KiB of queued rows. The 4,096 receipts and 64 MiB
+shared with retained snapshots include one slot and 10 KiB reserved for
+each new waiting use. Each use waiting at adoption has its own one-time
+withdrawal allowance. No other change can consume it. If a save or activation
+reports `method.receipt_entries` or `method.history_bytes`, read the current
+use version and withdraw any unwanted use. A withdrawal releases its inputs
+but leaves its receipt, so another save can still hit the limit.
 At capacity, a refused change creates no partial copy. Exact accepted
 activation requests remain workflow receipts after task collection.
 
@@ -474,6 +479,11 @@ The preview shows up to 64 task rows within 400,000 encoded bytes.
 The `additional` counts describe permission transitions and outstanding
 entries beyond that window. Review the workflow pages for individual tasks.
 The proof covers the complete affected set even when only a page is displayed.
+New definitions admitted under the current direction can run without joining
+the list of survivors. Settling them frees live slots. Renewal preserves the
+objective and earlier spending. A redirect requires a new decision about which
+work may continue. Releasing the last hold on old work lets automatic collection
+check it again under the approved retention policy.
 
 ## Ongoing assessment
 
@@ -503,6 +513,12 @@ Use an empty change list for `keep`, `ask`, `stop` and `propose_finish`.
 These recommendations cannot issue owner commands. A new task may use
 observed dependencies or new aliases in the same batch. A workflow input
 outside the snapshot requires a separate authorized edit.
+
+Different published measurements can justify distinct investigations even
+when both producers succeeded. Selecting the same evidence by another name,
+reordering claims or renaming a gap cannot authorize the same work again.
+If an older decision lacks comparable evidence, read the reason for the
+hold and review the earlier work before directing another measurement.
 
 Read `review.assessments` to see each state, direction version, source, gap,
 reason, spending and up to eight decisions in newest-first order. Look up

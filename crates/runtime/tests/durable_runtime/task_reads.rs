@@ -43,6 +43,7 @@ pub(super) fn next_commit(store: &RedbStore, id: &WorkflowId) -> TestResult<Work
         method_activation: None,
         project_guard: None,
         project_id: None,
+        released_pins: Default::default(),
         lineage_changes: BTreeMap::new(),
         input_bindings: Vec::new(),
         task_rows: BTreeMap::new(),

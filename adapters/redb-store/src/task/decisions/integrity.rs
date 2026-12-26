@@ -85,6 +85,7 @@ fn inspect(
     let mut previous = None;
     let mut observed = None;
     let mut command = None;
+    let mut checked_layout = false;
     for item in decisions.range(base.as_str()..).map_err(error::redb)? {
         let (key, row) = item.map_err(error::redb)?;
         let key = key.value();
@@ -95,7 +96,7 @@ fn inspect(
         if key == base {
             continue;
         }
-        let decision = Decision::decode(workflow, snapshot.generation, key, row.value())?;
+        let mut decision = Decision::decode(workflow, snapshot.generation, key, row.value())?;
         if previous.is_none() {
             if !matches!(decision.change, Change::Controls(_)) {
                 return Err(invalid());
@@ -113,6 +114,22 @@ fn inspect(
             return Err(invalid());
         }
         let hash = digest(row.value());
+        if let Change::Controls(fields) = &mut decision.change {
+            if !checked_layout && fields.contains_key(super::steering::DELTA) {
+                let physical = read
+                    .open_table(crate::schema::METADATA)
+                    .map_err(error::redb)?
+                    .get(crate::schema::SCHEMA_VERSION_KEY)
+                    .map_err(error::redb)?
+                    .ok_or_else(invalid)?
+                    .value();
+                if physical < 48 {
+                    return Err(invalid());
+                }
+                checked_layout = true;
+            }
+            super::steering::restore(&projection.controls, fields, decision.generation)?;
+        }
         match &decision.change {
             Change::Controls(fields) => {
                 if previous.is_some() && fields.is_empty() {

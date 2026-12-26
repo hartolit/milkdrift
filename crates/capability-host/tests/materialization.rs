@@ -400,6 +400,7 @@ fn seed_invocation(
         method_activation: None,
         project_guard: None,
         project_id: None,
+        released_pins: Default::default(),
         lineage_changes: Default::default(),
         input_bindings: Vec::new(),
         task_rows: [(task, row)].into(),

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 
 const MAX_OBSERVED: usize = 32;
+const MAX_OPERATIONS: usize = 32;
 const MAX_CHECKS: usize = 8;
 const HISTORY: usize = 8;
 const MAX_REASON: usize = 1024;
@@ -111,7 +112,15 @@ pub struct Assessment {
     epoch: u64,
     launched: u64,
     observed: BTreeMap<TaskId, Observation>,
-    operations: Vec<String>,
+    operations: Vec<response::Operation>,
+    // Redirect must remain available when there are more entered operations
+    // than can be remembered. Future automation then needs a manual decision.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    operations_truncated: bool,
+    // A replacement name can preserve the same missing verifier result.
+    // Carry its spending forward only when the owner grants a new review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retired_requirement: Option<String>,
 }
 
 /// Prepared ordinary task. Control checks the execution grant and source access
@@ -234,6 +243,10 @@ fn digest(value: &impl Serialize) -> Result<String, RuntimeError> {
         .to_string())
 }
 
+fn valid_digest(key: &str) -> bool {
+    blake3::Hash::from_hex(key).is_ok() && !key.bytes().any(|b| b.is_ascii_uppercase())
+}
+
 impl WorkflowRecord {
     pub(super) fn assessment_roots(&self) -> impl Iterator<Item = &TaskId> {
         self.assessment
@@ -251,10 +264,9 @@ impl WorkflowRecord {
         !self.held() && self.assessment.values().any(Assessment::due)
     }
 
-    pub(super) fn assessment_pin(&self, id: &TaskId) -> bool {
-        self.assessment.values().any(|p| {
-            p.source.as_ref() == Some(id) || p.observed.contains_key(id) || p.sources.contains(id)
-        })
+    pub(super) fn assessment_pins(&self) -> impl Iterator<Item = &TaskId> {
+        self.assessment_roots()
+            .chain(self.assessment.values().flat_map(|p| &p.sources))
     }
 
     pub(super) fn check_assessments(&self) -> Result<(), RuntimeError> {
@@ -270,7 +282,12 @@ impl WorkflowRecord {
                     || p.reviewer.len() > 256
                     || p.sources.len() > 8
                     || p.observed.len() > MAX_OBSERVED
-                    || p.operations.len() > 32
+                    || p.operations.len() > MAX_OPERATIONS
+                    || p.operations_truncated && p.operations.len() != MAX_OPERATIONS
+                    || p.operations.iter().any(|op| !op.valid())
+                    || p.retired_requirement
+                        .as_ref()
+                        .is_some_and(|key| p.enabled || !valid_digest(key))
                     || p.rounds > p.round_limit
                     || !(1..=32).contains(&p.round_limit)
                     || !(1..=8).contains(&p.stall_limit)

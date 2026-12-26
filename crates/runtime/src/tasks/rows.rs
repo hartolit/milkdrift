@@ -12,6 +12,15 @@ impl TaskRecord {
         if id != &self.id
             || usize::try_from(self.version).ok() != self.previous_definitions.len().checked_add(1)
             || self.previous_definitions.len() > super::admission::MAX_PREVIOUS_DEFINITIONS
+            || self
+                .directions
+                .first_key_value()
+                .is_some_and(|(&first, _)| {
+                    first == 0
+                        || self.directions.keys().copied().ne(first..=self.version)
+                        || self.directions.values().any(|&v| v < 2)
+                        || !self.directions.values().is_sorted()
+                })
         {
             return Err(RuntimeError::InvalidHistory(
                 "task identity or definition history is inconsistent".into(),

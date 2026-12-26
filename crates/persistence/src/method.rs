@@ -16,10 +16,20 @@ pub const MAX_METHOD_USES: usize = 128;
 pub const MAX_METHOD_QUEUE_BYTES: usize = 524_288;
 /// Encoded bound on one consistent library and waiting-use snapshot.
 pub const MAX_METHOD_CATALOG_BYTES: usize = 8_388_608;
-/// Stop accepting new changes before losing an exact receipt.
+/// Ordinary receipt slots. A waiting use holds one until activation or withdrawal.
 pub const MAX_METHOD_OPERATIONS: usize = 4096;
-/// Receipts and retained origin snapshots share this byte ceiling.
+/// Ordinary receipts, retained origins, account and withdrawal reservations.
 pub const MAX_METHOD_HISTORY_BYTES: u64 = 67_108_864;
+/// The request key can contain 512 bytes of quotes. Escaping doubles that
+/// part of the command. The rest holds a 128-byte use ID, a version and
+/// the fixed JSON fields. Longer documents cannot spend the reservation.
+pub const MAX_METHOD_WITHDRAWAL_REQUEST_BYTES: usize = 1_280;
+/// Space per waiting use. In storage, each canonical byte needs at most
+/// four bytes in a JSON array. Another 5 KiB covers the receipt key,
+/// actor, workflow, escaped command ID, counters, envelope and closure.
+/// Up to [`MAX_METHOD_USES`] uses already waiting at adoption have this
+/// allowance outside ordinary history. New uses cannot take their place.
+pub const METHOD_WITHDRAWAL_BYTES: u64 = 10_240;
 
 /// Owner-editable source. Generation changes even when only instructions change.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -149,6 +159,8 @@ pub trait MethodStore: Send + Sync {
         key: &str,
     ) -> Result<Option<MethodOperation>, PersistenceError>;
     /// Commit the catalog mutation, references and exact response together.
+    /// Keep a withdrawal slot and [`METHOD_WITHDRAWAL_BYTES`] for each
+    /// waiting use through repairs and failed activation attempts.
     /// # Errors
     /// Refuses stale revisions, protected references, invalid graphs and capacity exhaustion.
     fn mutate_method(

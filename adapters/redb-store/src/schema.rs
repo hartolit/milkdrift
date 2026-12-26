@@ -2,9 +2,9 @@ use crate::store::schema::ConversionSource;
 use milkdrift_persistence::PersistenceError;
 use redb::{ReadTransaction, ReadableTable, TableDefinition, TableHandle as _};
 
-pub(crate) const STORAGE_SCHEMA_VERSION: u64 = 47;
+pub(crate) const STORAGE_SCHEMA_VERSION: u64 = 48;
 pub(crate) const SCHEMA_VERSION_KEY: &str = "storage_schema_version";
-pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION: u64 = 47;
+pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION: u64 = 48;
 pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION_KEY: &str = "internal_document_format_version";
 pub(crate) const CLOCK_WATERMARK_UNIX_MS_KEY: &str = "boundary_clock_high_water_unix_ms";
 pub(crate) const SECURITY_AUDIT_NEXT_SEQUENCE_KEY: &str = "security_audit_next_sequence";
@@ -316,7 +316,14 @@ fn digest_preserved_table<K: redb::Key, V: redb::Value>(
         }
         hash.update(b"row");
         frame(hash, bytes);
-        frame(hash, V::as_bytes(&value.value()).as_ref());
+        if name == TASK_EXPIRY_QUEUE_NAME && bytes == crate::task::expiry_queue::CURSOR.as_bytes() {
+            // The new sweep starts beside the original rotation coordinate.
+            // Verify its link and compare the entire original coordinate.
+            let cursor = crate::task::expiry_queue::original_cursor(read)?;
+            frame(hash, cursor.as_bytes());
+        } else {
+            frame(hash, V::as_bytes(&value.value()).as_ref());
+        }
     }
     Ok(())
 }

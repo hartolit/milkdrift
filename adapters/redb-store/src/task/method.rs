@@ -4,10 +4,12 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 mod activation;
+mod history;
 mod integrity;
 mod parameters;
 
 pub(super) use activation::{activate, guard_revision, release};
+use history::History;
 pub(crate) use integrity::validate;
 pub(super) use parameters::guard_bindings;
 
@@ -23,9 +25,9 @@ use milkdrift_blueprint::{TaskId, WorkflowId, method};
 use milkdrift_persistence::{
     MAX_WORKFLOW_REQUEST_BYTES, PersistenceError, StorageFailureClass,
     method::{
-        MAX_METHOD_CATALOG_BYTES, MAX_METHOD_HISTORY_BYTES, MAX_METHOD_OPERATIONS,
-        MAX_METHOD_QUEUE_BYTES, MAX_METHOD_USES, MAX_METHODS, MethodActivation, MethodCatalog,
-        MethodMutation, MethodOperation, MethodRecord, MethodStore, MethodUse,
+        MAX_METHOD_CATALOG_BYTES, MAX_METHOD_QUEUE_BYTES, MAX_METHOD_USES, MAX_METHODS,
+        MethodActivation, MethodCatalog, MethodMutation, MethodOperation, MethodRecord,
+        MethodStore, MethodUse,
     },
 };
 use redb::{ReadTransaction, ReadableTable, ReadableTableMetadata, WriteTransaction};
@@ -67,69 +69,6 @@ fn charge(key: &str, bytes: &[u8]) -> Result<u64, PersistenceError> {
 enum Closed {
     Removed,
     Activated { generation: u64 },
-}
-
-#[derive(Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct History {
-    revision: u64,
-    operations: u64,
-    bytes: u64,
-    closed: BTreeMap<String, Closed>,
-}
-
-impl History {
-    fn load(
-        table: &impl ReadableTable<&'static str, &'static [u8]>,
-    ) -> Result<Self, PersistenceError> {
-        if table.is_empty().map_err(error::redb)? {
-            return Ok(Self::default());
-        }
-        let row = table
-            .get(ACCOUNT)
-            .map_err(error::redb)?
-            .ok_or_else(invalid)?;
-        let saved: Self = json::decode(row.value(), "method history")?;
-        if table.len().map_err(error::redb)? > add(2, MAX_METHOD_USES as u64)?
-            || !(1..=MAX_METHOD_OPERATIONS as u64).contains(&saved.operations)
-            || saved.closed.len() as u64 > saved.operations
-            || add(saved.bytes, charge(ACCOUNT, row.value())?)? > MAX_METHOD_HISTORY_BYTES
-        {
-            return Err(invalid());
-        }
-        Ok(saved)
-    }
-
-    fn save(&self, table: &mut Table<'_>) -> Result<(), PersistenceError> {
-        let bytes = json::encode(self, "method history")?;
-        if add(self.bytes, charge(ACCOUNT, &bytes)?)? > MAX_METHOD_HISTORY_BYTES {
-            return Err(full(
-                "method receipts and retained copies fill the history allowance",
-            ));
-        }
-        table
-            .insert(ACCOUNT, bytes.as_slice())
-            .map_err(error::redb)?;
-        Ok(())
-    }
-
-    fn append(
-        &mut self,
-        table: &mut Table<'_>,
-        key: &str,
-        bytes: &[u8],
-    ) -> Result<(), PersistenceError> {
-        self.bytes = add(self.bytes, charge(key, bytes)?)?;
-        if self.bytes > MAX_METHOD_HISTORY_BYTES {
-            return Err(full(
-                "method receipts and retained copies fill the history allowance",
-            ));
-        }
-        if table.insert(key, bytes).map_err(error::redb)?.is_some() {
-            return Err(invalid());
-        }
-        Ok(())
-    }
 }
 
 fn queue_key(actor: &str, id: &str) -> Result<String, PersistenceError> {
@@ -193,16 +132,18 @@ pub(super) fn pinned(
 fn catalog(
     table: &impl ReadableTable<&'static str, &'static [u8]>,
 ) -> Result<(MethodCatalog, History), PersistenceError> {
-    let history = History::load(table)?;
+    let mut history = History::load(table)?;
     if history.operations == 0 {
-        return Ok((MethodCatalog::default(), history));
+        let current = MethodCatalog::default();
+        history.check_queue(&current.queued)?;
+        return Ok((current, history));
     }
     let bytes = table
         .get(LIBRARY)
         .map_err(error::redb)?
         .ok_or_else(invalid)?;
     let saved = MethodCatalog {
-        revision: history.revision,
+        revision: add(history.revision, history.spent())?,
         templates: json::decode(bytes.value(), "method library")?,
         queued: waiting(table, bytes.value().len())?,
     };
@@ -211,6 +152,7 @@ fn catalog(
     {
         return Err(invalid());
     }
+    history.check_queue(&saved.queued)?;
     Ok((saved, history))
 }
 
@@ -226,12 +168,10 @@ fn save(
         consumed = add(consumed, charge(key.value(), value.value())?)?;
     }
     catalog_room(consumed, library.len())?;
-    history.revision = add(catalog.revision, 1)?;
-    history.save(table)?;
     table
         .insert(LIBRARY, library.as_slice())
         .map_err(error::redb)?;
-    Ok(())
+    history.save(table)
 }
 
 impl MethodStore for RedbStore {
@@ -278,16 +218,14 @@ impl MethodStore for RedbStore {
         validate_operation(&request)?;
         let mut table = write.open_table(METHOD_CATALOG).map_err(error::redb)?;
         let (mut current, mut history) = catalog(&table)?;
-        if receipts.len().map_err(error::redb)? != history.operations {
+        if receipts.len().map_err(error::redb)? != add(history.operations, history.spent())? {
             return Err(invalid());
         }
-        if current.revision != revision || history.closed.contains_key(&request.id) {
+        if current.revision != revision
+            || history.closed.contains_key(&request.id)
+            || history.protected_key(&request.id).is_some()
+        {
             return Err(PersistenceError::MethodConflict);
-        }
-        if history.operations >= MAX_METHOD_OPERATIONS as u64 {
-            return Err(full(
-                "method receipt slots are full. Existing receipts remain available",
-            ));
         }
         if let (Some(workflow), Some(generation)) = (&request.workflow, request.workflow_generation)
         {
@@ -300,6 +238,7 @@ impl MethodStore for RedbStore {
                 return Err(PersistenceError::MethodConflict);
             }
         }
+        let new_use = matches!(&mutation, MethodMutation::Queue(entry) if entry.version == 1);
         apply(
             &write,
             &mut table,
@@ -308,9 +247,7 @@ impl MethodStore for RedbStore {
             &mut current,
             &mut history,
         )?;
-        let bytes = json::encode(&request, "method operation")?;
-        history.operations = add(history.operations, 1)?;
-        history.append(&mut receipts, &key, &bytes)?;
+        history.operation(&mut receipts, &request, &key, new_use)?;
         save(&mut table, &current, &mut history)?;
         drop(table);
         drop(receipts);
@@ -339,13 +276,17 @@ fn validate_operation(request: &MethodOperation) -> Result<(), PersistenceError>
     Ok(())
 }
 
-fn decoded_operation(key: &str, bytes: &[u8]) -> Result<MethodOperation, PersistenceError> {
-    let op: MethodOperation = json::decode(bytes, "method operation")?;
-    validate_operation(&op).map_err(|_| invalid())?;
+fn decoded_operation(
+    key: &str,
+    bytes: &[u8],
+) -> Result<history::Receipt<MethodOperation>, PersistenceError> {
+    let receipt: history::Receipt<MethodOperation> = json::decode(bytes, "method operation")?;
+    let op = &receipt.operation;
+    validate_operation(op).map_err(|_| invalid())?;
     if receipt_key(op.actor.as_str(), &op.key)? != key {
         return Err(invalid());
     }
-    Ok(op)
+    Ok(receipt)
 }
 
 fn operation(
@@ -355,7 +296,7 @@ fn operation(
     table
         .get(key)
         .map_err(error::redb)?
-        .map(|bytes| decoded_operation(key, bytes.value()))
+        .map(|bytes| decoded_operation(key, bytes.value()).map(|r| r.operation))
         .transpose()
 }
 
@@ -532,7 +473,7 @@ fn apply(
             {
                 return Err(conflict);
             }
-            history.closed.insert(id, Closed::Removed);
+            history.withdraw(request)?;
             dequeue(table, &prior)?;
             rearm(write, &prior, generation, &current.queued)?;
         }

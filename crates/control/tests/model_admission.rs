@@ -23,7 +23,7 @@ use milkdrift_blueprint::{
 use milkdrift_capability::{
     BoundedJson, CancellationAcknowledgement, CancellationRequest, CapabilityDescriptorDocument,
     CapabilityRequirement, InvocationAdmissionEnvelope, InvocationEvent, InvocationEventKind,
-    InvocationTerminal, OperationId, SideEffectClass, TerminalStatus,
+    InvocationFailure, InvocationTerminal, OperationId, SideEffectClass, TerminalStatus,
 };
 use milkdrift_capability_host::{
     AdapterExecutionContext, CapabilityHost, CapabilitySelectionPolicy, HostConfig,
@@ -61,8 +61,22 @@ impl AuthorityEvaluator for Scoped {
         &self,
         request: &AuthorityRequest,
     ) -> Result<AuthorityDecisionSnapshot, AuthorityError> {
+        FixturePaths(Vec::new()).evaluate(request)
+    }
+}
+
+struct FixturePaths(Vec<milkdrift_authority::FilesystemScope>);
+impl AuthorityEvaluator for FixturePaths {
+    fn evaluate(
+        &self,
+        request: &AuthorityRequest,
+    ) -> Result<AuthorityDecisionSnapshot, AuthorityError> {
         let deny = request.operation == AuthorityOperation::InvokeCapability
-            && !request.resources.filesystem.is_empty();
+            && request
+                .resources
+                .filesystem
+                .iter()
+                .any(|path| !self.0.contains(path));
         AuthorityDecisionSnapshot::from_evaluation(
             PolicyId::new("test.model-control")?,
             1,
@@ -110,6 +124,7 @@ struct ResponseExecutor {
     native: CapabilityHost,
     data: Arc<StoreInvocationDataAccess>,
     response: Mutex<Option<ModelResponse>>,
+    failure: Mutex<Option<InvocationFailure>>,
     uncertain: AtomicBool,
     after_entry: Mutex<Option<AfterEntry>>,
 }
@@ -151,6 +166,29 @@ impl TaskExecutor for ResponseExecutor {
                     .take();
                 if let Some(after_entry) = after_entry {
                     after_entry()?;
+                }
+                let failure = self
+                    .failure
+                    .lock()
+                    .map_err(|_| {
+                        ExecutorError::BoundaryAfterEntry("fixture failure unavailable".into())
+                    })?
+                    .take();
+                if let Some(failure) = failure {
+                    reporter.invocation(InvocationEvent::new(
+                        dispatch.request().invocation().clone(),
+                        1,
+                        InvocationEventKind::Terminal {
+                            terminal: InvocationTerminal::new(
+                                TerminalStatus::Failure,
+                                Vec::new(),
+                                Some(failure),
+                                None,
+                                SideEffectClass::None,
+                            )?,
+                        },
+                    )?)?;
+                    return Ok(());
                 }
                 let fail = |error: Box<dyn std::error::Error>| {
                     ExecutorError::BoundaryAfterEntry(error.to_string())
@@ -247,6 +285,16 @@ impl Fixture {
         config: RedbStoreConfig,
         instance: &str,
     ) -> TestResult<Self> {
+        Self::with_paths(path, clock, config, instance, FixturePaths(Vec::new()))
+    }
+
+    fn with_paths(
+        path: &Path,
+        clock: Arc<dyn milkdrift_runtime::BoundaryClock>,
+        config: RedbStoreConfig,
+        instance: &str,
+        paths: FixturePaths,
+    ) -> TestResult<Self> {
         let faults = Arc::new(Fault::default());
         let store = Arc::new(RedbStore::open_with_config(
             config.with_fault_injector(faults.clone()),
@@ -276,10 +324,11 @@ impl Fixture {
                 },
             )?),
             response: Mutex::new(None),
+            failure: Mutex::new(None),
             uncertain: AtomicBool::new(false),
             after_entry: Mutex::new(None),
         });
-        let authority = Arc::new(Scoped);
+        let authority = Arc::new(paths);
         let runtime = Arc::new(
             TaskRuntime::new(
                 store.clone(),
@@ -445,6 +494,7 @@ fn reject_with_unreadable_neighbor(open: bool) -> TestResult {
         .ok_or("missing metadata")?
         .insert("generation".into(), snapshot.generation.into());
     fixture.store.commit_workflow(WorkflowCommit {
+        released_pins: Default::default(),
         method_activation: None,
         project_guard: None,
         project_id: None,

@@ -17,14 +17,46 @@ const ADMISSIONS: Table = Table::new("milkdrift.v2.tasks.admissions");
 const ACCEPT: &str = "model:actions:brief:source";
 const REPAIR: &str = "model:repair:brief:review";
 
+fn explanation(enrolled: u64, generation: u64) -> Value {
+    let action = if enrolled == generation {
+        "enroll"
+    } else {
+        "redirect"
+    };
+    json!({"generation":generation, "actor":"alice", "action":action,
+           "reason":format!("Investigate sample {generation}"), "superseded":{}})
+}
+
+pub(super) fn steering(enrolled: u64, generation: u64) -> Value {
+    let changes = (generation.saturating_sub(7).max(enrolled)..=generation)
+        .map(|current| explanation(enrolled, current))
+        .collect::<Vec<_>>();
+    json!({
+        "version":generation,"survivors":{}, "changes":changes,
+        "operations":[{"capability":"review","operation":"model.generate","generation":3,
+                       "allow_tools":false,"allow_writes":false}],
+        "checks":[], "approvals":{}, "objective":format!("Inspect sample {generation}"),
+        "reason":"Check recorded observations", "carried":[], "bindings":[], "protected":[],
+        "stopped":false, "dissent":null
+    })
+}
+
 fn direction_change(generation: u64) -> TestResult<WorkflowCommit> {
     let mut request = commit("brief", generation, Some(&format!("edit-{generation}")))?;
     let recent: Vec<_> = (generation.saturating_sub(7).max(1)..=generation)
         .map(|sequence| json!({"actor":"alice","key":format!("edit-{sequence}"),"generation":sequence}))
         .collect();
     request.snapshot.document = json!({
-        "schema_version":8, "recent_acceptances":recent, "steering":{"direction":generation}
+        "schema_version":8, "recent_acceptances":recent
     });
+    if generation >= 2 {
+        request
+            .snapshot
+            .document
+            .as_object_mut()
+            .ok_or("workflow")?
+            .insert("steering".into(), steering(2, generation));
+    }
     request.snapshot.work_index = Some(json!({}));
     request.snapshot.load = Some(Default::default());
     Ok(request)
@@ -51,6 +83,7 @@ fn assessment(generation: u64) -> TestResult<WorkflowCommit> {
         .document
         .as_object_mut()
         .ok_or("workflow")?;
+    fields.insert("steering".into(), steering(1, 1));
     fields.insert("feedback_basis".into(), 1.into());
     fields.insert("assessment".into(),json!({
         "objective":{
@@ -291,7 +324,7 @@ fn a_manual_workflow_starts_its_recent_list_without_rewriting_past_decisions() -
     store.commit_workflow(manual)?;
     let mut enrolled = direction_change(4)?;
     enrolled.snapshot.document = json!({
-        "schema_version":8, "pause":null, "steering":{"direction":4},
+        "schema_version":8, "pause":null, "steering":steering(4,4),
         "recent_acceptances":[third, {"actor":"alice","key":"edit-4","generation":4}]
     });
     store.commit_workflow(enrolled.clone())?;
@@ -358,6 +391,30 @@ fn steering_decisions_survive_restart_and_recent_eviction_keeps_exact_receipts()
     assert_eq!(store.workflow_storage_usage()?, usage);
     drop(store);
     let db = Database::open(root.path().join("milkdrift.redb"))?;
+    {
+        let table = db.begin_read()?.open_table(DECISIONS)?;
+        for generation in 2u64..=10 {
+            let key = format!("5:brief:{generation:020}:");
+            let bytes = table.get(key.as_str())?.ok_or("lost decision")?;
+            let saved: Value = serde_json::from_slice(bytes.value())?;
+            let controls = saved
+                .pointer("/payload/change/controls")
+                .ok_or("controls")?;
+            if generation == 2 {
+                assert_eq!(controls.get("steering"), Some(&steering(2, 2)));
+                assert!(controls.get("steering_edit").is_none());
+            } else {
+                assert!(controls.get("steering").is_none());
+                assert_eq!(
+                    controls.get("steering_edit"),
+                    Some(&json!({
+                        "version":generation, "changes":explanation(2,generation),
+                        "objective":format!("Inspect sample {generation}")
+                    }))
+                );
+            }
+        }
+    }
     let write = db.begin_write()?;
     // The first decision remains essential even after it leaves the recent window.
     assert!(

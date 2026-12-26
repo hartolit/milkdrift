@@ -1,6 +1,6 @@
 //! A use and its new tasks must win the same transaction. Each retained
 //! member points to one shared immutable snapshot, even after local edits.
-use super::{Closed, History, bounds, catalog, charge, invalid, parameters::Origin, rearm, save};
+use super::{History, bounds, catalog, charge, invalid, parameters::Origin, rearm, save};
 use crate::{
     error, json,
     schema::{
@@ -219,12 +219,7 @@ pub(in crate::task) fn activate(
     }
     let bytes = json::encode(&(source_digests(saved)?, saved), "method activation")?;
     history.append(&mut snapshots, &entry.id, &bytes)?;
-    history.closed.insert(
-        entry.id.clone(),
-        Closed::Activated {
-            generation: saved.generation,
-        },
-    );
+    history.activate(&entry.id, saved.generation)?;
     super::dequeue(&mut table, entry)?;
     rearm(write, entry, generation, &current.queued)?;
     save(&mut table, &current, &mut history)

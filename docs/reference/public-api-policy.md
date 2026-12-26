@@ -4,6 +4,12 @@ Milkdrift is unreleased. Workspace libraries, daemon and clients upgrade togethe
 public protocols and durable development formats may change in one coherent revision; update
 producers, consumers, fixtures and documentation together and refuse unsupported versions.
 An incompatible upgrade must not reinterpret saved facts or silently give old requests authority.
+Before adding another reader, name the supported data or recovery operation
+that requires it. Include a fixture showing why the current reader cannot
+serve that need. A development checkpoint alone creates no compatibility
+obligation. Preserve the [supported sources](versions.md) until the owner
+explicitly changes that boundary. Follow [0055](../decisions/0055-stopped-store-adoption.md)
+for stopped copies and historical receipt checks.
 
 ## Classification
 
@@ -25,6 +31,9 @@ port keeps library changes separate from workflow acceptance. Runtime's
 selection and activation entry points let Control validate both grants and
 admit the resolved tasks once. The public clients exchange selections and
 receipts through [Control](control-api.md#shared-methods).
+The command reader and store use `MAX_METHOD_WITHDRAWAL_REQUEST_BYTES`
+and `METHOD_WITHDRAWAL_BYTES` to check the largest withdrawal and the space
+that each pending use must keep available for its result.
 
 The model profile file reader and execution requirements are shared by daemon setup and runtime registration. The runtime exposes its ordinary task output allowance so setup can reject an incompatible profile using the scheduler's actual value.
 
@@ -39,6 +48,8 @@ The daemon maps the public decision into blueprint's `WorkflowDecision`.
 Control uses runtime's `DirectionPreview` and `TaskRuntime::guide` to bind
 a direct grant to the selected evidence. The daemon projects the relevant
 part of `Steering` on a task window. Grant credentials stay internal.
+Pass the actual record to `Steering::permits` so projections check the
+accepted definition under the same direction as runtime.
 Storage and runtime share `MAX_RECENT_WORKFLOW_ACCEPTANCES` to check the
 same suffix against actor-scoped receipts.
 
@@ -239,6 +250,11 @@ releases in `WorkflowStorageUsage::active` until acknowledgment.
 `RedbStoreConfig::with_active_limits` sets the ceilings for this owner.
 Read them with `RedbStore::active_limits`. The zero default is an empty
 charge. Use `WorkflowLoad::DEFAULT_LIMITS` for host defaults.
+
+Publish `WorkflowCommit::released_pins` with the generation that released
+the references. The store requeues those settled tasks for an eligibility
+check. The set alone cannot authorize collection. Writers without releases
+submit an empty set.
 
 Publish `WorkflowCommit::lineage_changes` atomically with the work index.
 A present count records a closed corrective root. Removal restores the

@@ -79,7 +79,7 @@ Admission and publication check both the logical bytes and the number
 of output records still promised, including a pending upload. A partial
 upload uses one slot and reserves its entire declared size.
 
-Physical 32 through 46 already have the compact proof list. For historical work
+Physical 32 through 47 already have the compact proof list. For historical work
 indexes, the converter compares the earlier projection with the saved
 one before asking runtime to derive current failure and obligation counts.
 An interruption after this step must preserve the new index byte for byte.
@@ -156,7 +156,7 @@ reader check each new entry against the preceding list and the actor, key
 and generation of its receipt. Older entries leave the list but retain
 their decisions and exact receipts for replay and conflict detection.
 
-Conversion from physical 41 through 46 preserves any pause, the collection
+Conversion from physical 41 through 47 preserves any pause, the collection
 period, approvals, parked tasks and queue position. Earlier formats
 require approval before collection starts.
 Through physical 41 the writer refuses steering and recent acceptance
@@ -209,6 +209,13 @@ Physical 47 checks an attached managed use against the frozen task or
 model step and the installed generation. The offline check of physical 46
 preserves each row. No existing managed use gains access to a project.
 The converter refuses earlier projects, methods or tasks that claim a Podman selection.
+
+Physical 48 appends [changes to steering](src/task/decisions/steering.rs)
+alongside the existing decisions. Each new definition records the direction
+that admitted it. On a stopped copy with steering support, the expiry cursor
+also records a [single pass over parked tasks](src/task/expiry_queue/revisit.rs)
+so an earlier release cannot strand expired work. The next restart continues
+from the last committed page. Every candidate still needs its usual checks.
 
 During [scheduling](src/task/scheduling.rs) the adapter charges encoded
 values before decoding them, including the header used to guard a task
@@ -313,7 +320,10 @@ The [method limits](../../crates/persistence/src/method.rs) allow up to 128
 templates and 128 pending uses in 8 MiB combined. Pending uses must also fit
 512 KiB so the whole queue can be inspected. Up to 4,096 library and queue
 receipts share 64 MiB with retained snapshots, origin links and closed
-identities. At either limit the store refuses changes that would exceed it.
+identities. Each pending use reserves a withdrawal before the store accepts
+it. Uses waiting at adoption can spend a separate allowance exactly once.
+The [history account](src/task/method/history.rs) keeps their receipt keys
+even when the ordinary account is full. Activation retires the allowance.
 Exact replay remains available. Reopening checks the charges, generations
 and links against the retained receipts.
 

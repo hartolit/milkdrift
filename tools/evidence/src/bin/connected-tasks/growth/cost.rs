@@ -45,7 +45,11 @@ enum Event {
         read_bytes: u64,
         written_bytes: u64,
         task_rows: u64,
+        task_reads: u64,
         task_bytes: u64,
+        document_bytes: u64,
+        index_bytes: u64,
+        decision_bytes: u64,
         expired: bool,
     },
 }
@@ -154,10 +158,27 @@ impl Interval {
                 Event::Commit {
                     generation: next,
                     task_rows,
+                    task_reads,
                     task_bytes: bytes,
+                    document_bytes,
+                    index_bytes,
+                    decision_bytes,
                     expired,
                     ..
                 } => {
+                    // This fixture never has more than one batch of live
+                    // fillers. Even the largest batch must fit independently
+                    // of how many prior tasks have stopped or expired.
+                    ensure(
+                        (1..=16_384).contains(document_bytes)
+                            && (1..=65_536).contains(index_bytes)
+                            && *decision_bytes <= 16_384,
+                        "fixed-width work exceeded its document, work index or decision allowance",
+                    )?;
+                    ensure(
+                        matches!(self, Self::Expiry(_)) || *task_reads <= 512,
+                        "ordinary edit read beyond the fixed batch and concurrent client pages",
+                    )?;
                     ensure(
                         current.checked_add(1) == Some(*next),
                         "missing, repeated or out-of-order workflow commit",
@@ -309,6 +330,10 @@ struct Summary {
     selection_bytes_max: u64,
     commits: usize,
     changed_rows_max: u64,
+    task_reads_max: u64,
+    document_bytes_max: u64,
+    index_bytes_max: u64,
+    decision_bytes_max: u64,
     read_bytes_max: u64,
     written_bytes_max: u64,
     expirations: usize,
@@ -331,6 +356,10 @@ impl Summary {
                 }
                 Event::Commit {
                     task_rows,
+                    task_reads,
+                    document_bytes,
+                    index_bytes,
+                    decision_bytes,
                     read_bytes,
                     written_bytes,
                     expired,
@@ -338,6 +367,10 @@ impl Summary {
                 } => {
                     cost.commits += 1;
                     cost.changed_rows_max = cost.changed_rows_max.max(*task_rows);
+                    cost.task_reads_max = cost.task_reads_max.max(*task_reads);
+                    cost.document_bytes_max = cost.document_bytes_max.max(*document_bytes);
+                    cost.index_bytes_max = cost.index_bytes_max.max(*index_bytes);
+                    cost.decision_bytes_max = cost.decision_bytes_max.max(*decision_bytes);
                     cost.read_bytes_max = cost.read_bytes_max.max(*read_bytes);
                     cost.written_bytes_max = cost.written_bytes_max.max(*written_bytes);
                     cost.expirations += usize::from(*expired);
@@ -356,10 +389,37 @@ mod tests {
         Event::Commit {
             generation,
             task_rows,
+            task_reads: 1,
             expired,
             task_bytes: 4096,
+            document_bytes: 2048,
+            index_bytes: 1024,
+            decision_bytes: 256,
             read_bytes: 0,
             written_bytes: 4096,
+        }
+    }
+
+    #[test]
+    fn a_single_edit_cannot_republish_the_accumulated_permissions() {
+        for field in 0..4 {
+            let mut edit = commit(2, 1, false);
+            if let Event::Commit {
+                document_bytes,
+                index_bytes,
+                decision_bytes,
+                task_reads,
+                ..
+            } = &mut edit
+            {
+                match field {
+                    0 => *document_bytes = 96_037,
+                    1 => *index_bytes = 96_037,
+                    2 => *decision_bytes = 96_037,
+                    _ => *task_reads = 4096,
+                }
+            }
+            assert!(Interval::Growth.verify(&[edit], 1, 2, 4096).is_err());
         }
     }
 

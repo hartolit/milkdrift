@@ -138,11 +138,7 @@ pub(super) fn adopt_correction(
             consumer.definition.dependencies.remove(original_id);
             consumer.definition.dependency_predicates.remove(original_id);
         }
-        consumer.version = consumer
-            .version
-            .checked_add(1)
-            .ok_or_else(|| invalid("task version exhausted"))?;
-        consumer.reason = None;
+        consumer.advance_definition(record.steering.as_mut().map(|s| s.revise(&id)))?;
     }
     record
         .tasks

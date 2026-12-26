@@ -14,6 +14,7 @@ use crate::{
 };
 use milkdrift_blueprint::TaskChange;
 use milkdrift_persistence::WorkflowCommandReceipt;
+pub(super) use operation::Operation;
 use std::collections::{BTreeMap, BTreeSet};
 
 impl TaskRuntime {
@@ -145,6 +146,7 @@ impl WorkflowRecord {
         if !p.current()
             || p.waiting
             || p.dirty
+            || !self.permits_task(source)
             || self.held()
             || p.grant != grant::reference(&self.execution_authority)
             || !self.source_has_current_grant(source)?
@@ -259,7 +261,7 @@ impl WorkflowRecord {
             .values_mut()
             .find(|p| p.source.as_ref() == Some(source))
             .ok_or_else(|| invalid("missing assessment"))?;
-        if p.operations.len() + operations.len() > 32 {
+        if p.operations.len() + operations.len() > super::MAX_OPERATIONS {
             return Err(invalid("review operation allowance exhausted"));
         }
         for id in reviewed {

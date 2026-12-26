@@ -117,6 +117,9 @@ pub(super) fn unexpected(
 #[test]
 fn current_review_pins_park_settlements_and_releasing_the_last_reference_restores_expiry()
 -> TestResult {
+    use super::decisions::steering;
+    use std::sync::atomic::{AtomicU8, Ordering};
+    static VISITED: AtomicU8 = AtomicU8::new(0);
     let root = tempfile::tempdir()?;
     let open = || RedbStore::open_with_config(aged(root.path()));
     let store = open()?;
@@ -127,24 +130,59 @@ fn current_review_pins_park_settlements_and_releasing_the_last_reference_restore
     ])?;
     let workflow = request.snapshot.workflow.clone();
     request.snapshot.load = Some(Default::default());
+    let original = json!({"actor":"alice","key":"original","generation":1});
     request.snapshot.document = json!({
-        "generation":1, "schema_version":8, "admitted_tasks":3, "steering":{"direction":1},
-        "recent_acceptances":[{"actor":"alice","key":"original","generation":1}],
+        "generation":1, "schema_version":8, "admitted_tasks":3,
+        "recent_acceptances":[original]
+    });
+    store.commit_workflow(request)?;
+    let mut enroll = commit("brief", 2, Some("enroll"))?;
+    enroll.snapshot = store.workflow(&workflow)?.ok_or("workflow")?;
+    enroll.snapshot.generation = 2;
+    let mut direction = steering(2, 2);
+    *direction.get_mut("survivors").ok_or("survivors")? =
+        json!({"selected":2,"observed":2,"review":2});
+    enroll.snapshot.document = json!({
+        "generation":2, "schema_version":8, "admitted_tasks":3, "steering":direction,
+        "recent_acceptances":[original,{"actor":"alice","key":"enroll","generation":2}],
         "assessment":{"objective":{"reviewer":"model","grant":{"id":"g"},"round_limit":4,"stall_limit":2,
             "enabled":true, "sources":["selected"],"observed":{"observed":{}},"source":"review","decisions":[]}}
     });
-    store.commit_workflow(request)?;
+    store.commit_workflow(enroll)?;
     for _ in 0..3 {
-        assert!(store.collect_due_workflow_task(&[], unexpected)?);
+        assert!(store.collect_due_workflow_task(&[], |candidate| {
+            let pin = match candidate.task.as_str() {
+                "selected" => 1,
+                "observed" => 2,
+                "review" => 4,
+                _ => return unexpected(candidate),
+            };
+            assert_eq!(VISITED.fetch_or(pin, Ordering::Relaxed) & pin, 0);
+            Ok(None)
+        })?);
     }
+    assert_eq!(VISITED.load(Ordering::Relaxed), 7);
     assert_eq!(store.next_workflow_expiry()?, None);
+    assert!(failures(&store)?.is_empty());
     drop(store);
     let store = open()?;
-    let mut decision = commit("brief", 2, Some("redirect"))?;
+    let mut decision = commit("brief", 3, Some("redirect"))?;
+    decision.released_pins = [
+        TaskId::new("selected")?,
+        TaskId::new("observed")?,
+        TaskId::new("review")?,
+    ]
+    .into();
     decision.snapshot = store.workflow(&workflow)?.ok_or("workflow")?;
-    decision.snapshot.generation = 2;
+    decision.snapshot.generation = 3;
     let document = &mut decision.snapshot.document;
-    *document.get_mut("generation").ok_or("generation")? = 2.into();
+    *document.get_mut("generation").ok_or("generation")? = 3.into();
+    *document.get_mut("steering").ok_or("direction")? = steering(2, 3);
+    document
+        .get_mut("recent_acceptances")
+        .and_then(Value::as_array_mut)
+        .ok_or("receipts")?
+        .push(json!({"actor":"alice","key":"redirect","generation":3}));
     let check = document
         .pointer_mut("/assessment/objective")
         .and_then(Value::as_object_mut)
@@ -152,7 +190,7 @@ fn current_review_pins_park_settlements_and_releasing_the_last_reference_restore
     check.insert("sources".into(), json!([]));
     check.insert("observed".into(), json!({}));
     check.insert("source".into(), Value::Null);
-    check.insert("decisions".into(),json!([{"generation":2,"reason":"old direction","source":"review","disposition":"conflict","tasks":[]}]));
+    check.insert("decisions".into(),json!([{"generation":3,"reason":"old direction","source":"review","disposition":"conflict","tasks":[]}]));
     store.commit_workflow(decision)?;
     for _ in 0..3 {
         assert_eq!(
@@ -164,9 +202,14 @@ fn current_review_pins_park_settlements_and_releasing_the_last_reference_restore
     let saved = store.workflow(&workflow)?.ok_or("workflow")?;
     assert_eq!(saved.activity.expired_tasks, 3);
     assert!(failures(&store)?.is_empty());
-    let mut reuse = commit("brief", 6, Some("reuse"))?;
+    let mut reuse = commit("brief", 7, Some("reuse"))?;
     reuse.snapshot = saved;
-    reuse.snapshot.generation = 6;
+    reuse.snapshot.generation = 7;
+    *reuse
+        .snapshot
+        .document
+        .get_mut("generation")
+        .ok_or("generation")? = 7.into();
     *reuse
         .snapshot
         .document

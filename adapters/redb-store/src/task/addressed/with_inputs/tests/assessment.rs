@@ -82,6 +82,7 @@ fn pending_source(root: &Path, physical: u64) -> TestResult<(WorkflowSnapshot, V
             task_rows,
             input_bindings: vec![],
             command: None,
+            released_pins: Default::default(),
             lineage_changes: Default::default(),
         })?;
     }
@@ -125,7 +126,7 @@ fn physical_43_parks_pending_and_future_plans_while_preserving_peer_lookup_and_d
         RedbStore::open(root.path()),
         Err(PersistenceError::UnsupportedVersion {
             found: 43,
-            supported: 47,
+            supported: 48,
             ..
         })
     ));
@@ -202,6 +203,7 @@ fn physical_43_parks_pending_and_future_plans_while_preserving_peer_lookup_and_d
         task_rows: BTreeMap::from([(TaskId::new("draft")?, remote)]),
         input_bindings: vec![],
         command: None,
+        released_pins: Default::default(),
         lineage_changes: Default::default(),
     });
     assert!(
@@ -398,7 +400,11 @@ fn a_typed_review_is_frozen_only_for_its_assigned_source_and_cannot_predate_phys
     let root = private_test_directory()?;
     let scratch = private_test_directory()?;
     let store = RedbStore::open(root.path())?;
-    let mut row = task();
+    let mut ordinary = task();
+    *ordinary
+        .pointer_mut("/frozen/accepted_generation")
+        .ok_or("missing start")? = 2.into();
+    let mut row = ordinary.clone();
     row.get_mut("frozen")
         .and_then(Value::as_object_mut)
         .ok_or("start")?
@@ -412,7 +418,7 @@ fn a_typed_review_is_frozen_only_for_its_assigned_source_and_cannot_predate_phys
                      "observed":{},"source":"draft","decisions":[]}
     }));
     assert!(
-        matches!(create_with_document(&store, &task(), &workflow), Err(err) if err.to_string().contains("review start"))
+        matches!(create_with_document(&store, &ordinary, &workflow), Err(err) if err.to_string().contains("review start"))
     );
     let mut snapshot = create_with_document(&store, &row, &workflow)?;
     let task_id = TaskId::new("draft")?;
@@ -428,9 +434,10 @@ fn a_typed_review_is_frozen_only_for_its_assigned_source_and_cannot_predate_phys
         method_activation: None,
         expected_generation: Some(2),
         snapshot: snapshot.clone(),
-        task_rows: BTreeMap::from([(task_id, task())]),
+        task_rows: BTreeMap::from([(task_id, ordinary)]),
         input_bindings: vec![],
         command: None,
+        released_pins: Default::default(),
         lineage_changes: Default::default(),
     });
     assert!(
@@ -454,5 +461,50 @@ fn a_typed_review_is_frozen_only_for_its_assigned_source_and_cannot_predate_phys
         )
         .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn older_reviews_preserve_opaque_operation_keys_and_refuse_new_comparisons() -> TestResult {
+    for physical in 44..=47 {
+        for earlier in [true, false] {
+            let root = private_test_directory()?;
+            let scratch = private_test_directory()?;
+            let mut workflow = reviewed()?;
+            let operation = if earlier {
+                json!("a".repeat(64))
+            } else {
+                json!({"configuration":"a".repeat(64), "evidence":"empty"})
+            };
+            workflow.as_object_mut().ok_or("document")?.insert(
+                "assessment".into(),
+                json!({
+                    "objective":{"reviewer":"review","grant":{},"sources":["draft"],"enabled":true,
+                    "round_limit":2,"stall_limit":1,"observed":{"draft":{}},"source":null,
+                    "decisions":[],"operations":[operation]}
+                }),
+            );
+            let saved = create_with_document(&RedbStore::open(root.path())?, &task(), &workflow)?;
+            let path = root.path().join(DATABASE_FILENAME);
+            previous_format(&Database::open(&path)?, physical)?;
+            let source = fs::read(&path)?;
+            let result = inspect(
+                &RedbStoreConfig::new(root.path()),
+                scratch.path(),
+                |_, snapshot| {
+                    assert!(earlier);
+                    assert_eq!(snapshot, saved);
+                    Ok(())
+                },
+            );
+            if earlier {
+                let (_, count, receipts) = result?;
+                assert_eq!((count, receipts), (1, 2));
+            } else {
+                assert!(result.is_err());
+            }
+            assert_eq!(fs::read(path)?, source);
+        }
+    }
     Ok(())
 }

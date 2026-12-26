@@ -264,7 +264,7 @@ pub(super) fn review(
             continue;
         }
         if let Some(s) = steering {
-            if !s.permits(id) {
+            if !s.permits(task) {
                 held.push(id.to_string());
             }
             if s.protects(id) {

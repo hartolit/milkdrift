@@ -248,6 +248,10 @@ impl WorkflowRecord {
             task.check_history(id)?;
             if let Some(start) = &task.frozen
                 && (start.assessment
+                    && (self.assessment.is_empty()
+                        || start.definition.actions.is_none()
+                        || task.legacy_planner
+                        || !task.state.is_settled() && self.assessment_for(id).is_none())
                     || start.accepted_generation == 0
                     || start.accepted_generation > self.generation
                     || start.dispatch.run().as_str() != self.id.as_str()

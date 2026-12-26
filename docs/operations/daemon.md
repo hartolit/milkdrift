@@ -304,11 +304,13 @@ choice. A receipt position includes the actor and command key. A truncated posit
 can lose the final distinguishing bytes. Use the same binary for the whole scan.
 
 For a stopped physical 19 or 20 task store with internal format 22, or physical
-25 through 46 with the matching internal format, use a private scratch directory outside the
+25 through 47 with the matching internal format, use a private scratch directory outside the
 data root with space for the complete store, the new task rows and an additional database
 copy for verification. Run
 `milkdrift-daemon storage-admin --root DATA --scratch PRIVATE check-legacy-tasks`.
-For physical 46 the copy changes only the format markers. No existing task gains
+From physical 42 onward the copy schedules a bounded recheck of parked tasks.
+It preserves the expiry position and all earlier decisions. Physical 47 keeps
+existing worker selections. For physical 46 no existing task gains
 permission to mount a project in a worker. For physical 45 the copy also gains
 empty method tables. Tasks retain absent origin.
 For physical 44 the copy also gains empty project tables. The check compares existing

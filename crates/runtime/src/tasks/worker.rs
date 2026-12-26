@@ -27,7 +27,7 @@ impl WorkflowRecord {
             && self
                 .steering
                 .as_ref()
-                .is_none_or(|s| s.permits(id) && s.matches(selected))
+                .is_none_or(|s| self.permits_task(id) && s.matches(selected))
     }
 
     pub(super) fn check_worker(&self, task: &TaskRecord) -> Result<(), RuntimeError> {

@@ -82,9 +82,19 @@ fn create_with_document(
     ] {
         let mut task_rows = BTreeMap::new();
         let preparing = generation == 1;
+        // Historical definitions precede enrollment. A reviewer's first
+        // frozen start also needs the assessment granted by that edit.
+        let mut document = document.clone();
+        if preparing && let Some(fields) = document.as_object_mut() {
+            fields.remove("steering");
+            fields.remove("assessment");
+        }
         {
             let mut row = entered.clone();
-            if preparing {
+            if preparing && entered.pointer("/frozen/accepted_generation") == Some(&json!(2)) {
+                *row.get_mut("state").ok_or("missing state")? = "queued".into();
+                *row.get_mut("frozen").ok_or("missing start")? = Value::Null;
+            } else if preparing {
                 *row.get_mut("state").ok_or("missing state")? = "running".into();
                 *row.pointer_mut("/frozen/entered").ok_or("missing entry")? = false.into();
                 *row.pointer_mut("/frozen/reports")
@@ -98,6 +108,7 @@ fn create_with_document(
             project_id: None,
             project_guard: None,
             method_activation: None,
+            released_pins: Default::default(),
             lineage_changes: Default::default(),
             expected_generation: (generation == 2).then_some(1),
             snapshot: WorkflowSnapshot {
@@ -113,7 +124,7 @@ fn create_with_document(
                 description: String::new(),
                 owner_actor: "actor".into(),
                 updated_at: TimestampMillis::new(generation),
-                document: document.clone(),
+                document,
                 input_heads: BTreeMap::new(),
                 activity: milkdrift_persistence::WorkflowActivity {
                     task_count: 1,
@@ -366,7 +377,7 @@ fn physical_27_indexes_only_the_workflow_and_preserves_every_original_fact() -> 
         RedbStore::open(root.path()),
         Err(PersistenceError::UnsupportedVersion {
             found: 27,
-            supported: 47,
+            supported: 48,
             ..
         })
     ));
@@ -408,7 +419,7 @@ fn physical_27_indexes_only_the_workflow_and_preserves_every_original_fact() -> 
                     .get(key)?
                     .ok_or("missing marker")?
                     .value(),
-                47
+                48
             );
         }
         let encoded = json::encode(&expected, "task workflow")?;

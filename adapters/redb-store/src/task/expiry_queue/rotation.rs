@@ -23,8 +23,9 @@ pub(super) fn cursor(
     table: &impl ReadableTable<&'static str, &'static [u8]>,
 ) -> Result<String, PersistenceError> {
     let value = links::lookup(table, GLOBAL, CURSOR)?.ok_or_else(invalid)?;
-    if !value.is_empty() {
-        coordinate(&value)?;
+    let (_, rotation) = super::revisit::coordinate(&value)?;
+    if !rotation.is_empty() {
+        coordinate(rotation)?;
     }
     Ok(value)
 }
@@ -34,6 +35,9 @@ pub(in crate::task) fn oldest(
 ) -> Result<Option<TimestampMillis>, PersistenceError> {
     let table = read.open_table(TASK_EXPIRY_QUEUE).map_err(error::redb)?;
     size(&table)?;
+    if super::revisit::coordinate(&cursor(&table)?)?.0.is_some() {
+        return Ok(Some(TimestampMillis::new(0)));
+    }
     let page = links::page(&table, GLOBAL, PENDING, None, 1)?;
     let Some((suffix, _)) = page.first() else {
         return Ok(None);
@@ -94,6 +98,9 @@ pub(in crate::task) fn select(
     let table = read.open_table(TASK_EXPIRY_QUEUE).map_err(error::redb)?;
     size(&table)?;
     let cursor = cursor(&table)?;
+    if super::revisit::coordinate(&cursor)?.0.is_some() {
+        return Err(invalid());
+    }
     let mut due = due(&table, &cursor, cutoff)?.into_iter();
     while let Some(suffix) = due.next() {
         let (ended_at, workflow) = coordinate(&suffix)?;

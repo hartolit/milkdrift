@@ -24,6 +24,7 @@ fn seed(store: &RedbStore, id: &str, tasks: &[(&str, u64)]) -> TestResult<Workfl
         );
     }
     store.commit_workflow(WorkflowCommit {
+        released_pins: Default::default(),
         project_id: None,
         project_guard: None,
         method_activation: None,
@@ -211,6 +212,7 @@ fn unrelated_edits_leave_parked_siblings_in_place_and_only_named_releases_wake()
     changed.generation = 2;
     changed.title.push('!');
     store.commit_workflow(WorkflowCommit {
+        released_pins: Default::default(),
         project_id: None,
         project_guard: None,
         method_activation: None,
@@ -341,5 +343,72 @@ fn intact_links_cannot_hide_a_duplicate_or_unowned_settlement() -> TestResult {
         write.commit()?;
         assert!(check(&store.database().begin_read()?, &saved).is_err());
     }
+    Ok(())
+}
+
+#[test]
+fn adoption_revisits_parked_pages_once_across_restart_and_restores_rotation() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let store = RedbStore::open(root.path())?;
+    let names = (0..35).map(|id| format!("one-{id}")).collect::<Vec<_>>();
+    let tasks = names
+        .iter()
+        .map(|name| (name.as_str(), 2))
+        .collect::<Vec<_>>();
+    let first = seed(&store, "a:root", &tasks)?;
+    let second = seed(&store, "b", &[("later", 3)])?;
+    for _ in 0..36 {
+        park(&store, &next(&store)?)?;
+    }
+    let pending = seed(&store, "c", &[("ready", 5), ("protected", 6)])?;
+    let neighbor = seed(&store, "d", &[("next", 7)])?;
+    park(&store, &next(&store)?)?;
+    assert_eq!(next(&store)?.workflow, neighbor.workflow);
+    let snapshots = [&first, &second, &pending, &neighbor];
+    let charge = inspect(&store, &snapshots)?;
+    let cursor = super::original_cursor(&store.database().begin_read()?)?;
+    super::check_adoption(&store.database().begin_read()?, false)?;
+    assert!(super::check_adoption(&store.database().begin_read()?, true).is_err());
+    let write = store.database().begin_write()?;
+    super::start_revisit(&write)?;
+    assert!(super::start_revisit(&write).is_err());
+    write.commit()?;
+    super::check_adoption(&store.database().begin_read()?, true)?;
+    assert!(super::check_adoption(&store.database().begin_read()?, false).is_err());
+    assert_eq!(
+        super::original_cursor(&store.database().begin_read()?)?,
+        cursor
+    );
+    let write = store.database().begin_write()?;
+    assert!(super::resume(&store.database().begin_read()?, &write)?);
+    write.abort()?;
+    assert_eq!(
+        super::original_cursor(&store.database().begin_read()?)?,
+        cursor
+    );
+    assert!(store.collect_due_workflow_task(&[], |_| Err(super::invalid()))?);
+    assert!(super::original_cursor(&store.database().begin_read()?).is_err());
+    for expected in [false, true] {
+        assert!(super::check_adoption(&store.database().begin_read()?, expected).is_err());
+    }
+    assert_eq!(inspect(&store, &snapshots)?, charge);
+    drop(store);
+    let store = RedbStore::open(root.path())?;
+    for _ in 0..4 {
+        assert!(store.collect_due_workflow_task(&[], |_| Err(super::invalid()))?);
+    }
+    assert_eq!(
+        super::original_cursor(&store.database().begin_read()?)?,
+        cursor
+    );
+    let mut revisited = BTreeSet::new();
+    for _ in 0..39 {
+        let selection = next(&store)?;
+        assert!(revisited.insert(selection.task.clone()));
+        park(&store, &selection)?;
+    }
+    assert!(oldest(&store.database().begin_read()?)?.is_none());
+    assert!(!store.collect_due_workflow_task(&[], |_| Err(super::invalid()))?);
+    assert_eq!(inspect(&store, &snapshots)?, charge);
     Ok(())
 }

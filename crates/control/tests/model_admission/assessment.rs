@@ -1,5 +1,11 @@
 //! Control selects the immutable review response and admits its disposition.
 //! The fixture controls provider replies, authorization and storage faults.
+#[path = "assessment/history.rs"]
+mod history;
+#[path = "assessment/outcomes.rs"]
+mod outcomes;
+#[path = "assessment/scope.rs"]
+mod scope;
 use super::{
     Arc, AuthorityDecisionSnapshot, AuthorityError, AuthorityEvaluator, AuthorityOperation,
     AuthorityRequest, CapabilityRequirement, DecisionReasonCode, ExecutionDispatch, ExecutorError,

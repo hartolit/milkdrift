@@ -40,9 +40,36 @@ fn id(value: &Value) -> Result<TaskId, PersistenceError> {
     TaskId::new(value.as_str().ok_or_else(invalid)?).map_err(|_| invalid())
 }
 
-pub(in crate::task) fn pins(
+// Earlier physical formats committed only opaque digests. A newer comparison
+// cannot be presented as a decision made by one of those writers.
+pub(crate) fn check_earlier_operations(
     snapshot: &WorkflowSnapshot,
-) -> Result<BTreeSet<TaskId>, PersistenceError> {
+) -> Result<(), PersistenceError> {
+    let Some(entries) = checks(snapshot)? else {
+        return Ok(());
+    };
+    for policy in entries.values() {
+        if policy.get("retired_requirement").is_some()
+            || policy.get("operations_truncated").is_some()
+        {
+            return Err(invalid());
+        }
+        let operations = policy
+            .get("operations")
+            .and_then(Value::as_array)
+            .filter(|items| items.len() <= 32)
+            .ok_or_else(invalid)?;
+        for operation in operations {
+            let key = operation.as_str().ok_or_else(invalid)?;
+            if blake3::Hash::from_hex(key).is_err() || key.bytes().any(|b| b.is_ascii_uppercase()) {
+                return Err(invalid());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn pins(snapshot: &WorkflowSnapshot) -> Result<BTreeSet<TaskId>, PersistenceError> {
     let mut tasks = BTreeSet::new();
     let Some(entries) = checks(snapshot)? else {
         return Ok(tasks);

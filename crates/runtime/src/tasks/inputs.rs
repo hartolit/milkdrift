@@ -1,11 +1,11 @@
 //! Readiness keeps typed absence separate from empty, but supplied, values.
 
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 use milkdrift_blueprint::{TaskId, TaskInputBinding, TaskInputValue};
 use serde::{Deserialize, Serialize};
 
-use super::{TaskRecord, TaskState, WorkflowTasks};
+use super::{TaskRecord, TaskResult, TaskState, WorkflowTasks};
 
 /// Keep unresolved predicates in diagnostic order. A settled producer cannot
 /// lose an output, so its satisfied predicates leave the index. A supplied
@@ -212,45 +212,92 @@ pub(super) fn resolve_inputs(
         .inputs
         .iter()
         .map(|(name, binding)| {
-            let value = match binding {
-                TaskInputBinding::Inline { value } => value.clone(),
-                TaskInputBinding::Supplied { name, optional } => {
-                    supplied_input(supplied.get(name), name, *optional)?
-                }
-                TaskInputBinding::TaskOutput {
-                    task,
-                    output,
-                    optional,
-                } => {
-                    let producer = tasks
-                        .get(task)
-                        .ok_or_else(|| format!("producer {task} is absent"))?;
-                    match producer
-                        .effective_result()
-                        .and_then(|result| result.outputs.get(output))
-                    {
-                        Some(reference) => TaskInputValue::Artifact {
-                            reference: reference.clone(),
-                        },
-                        None if *optional && producer.state.is_settled() => TaskInputValue::Absent,
-                        None => return Err(format!("missing output {task}/{output}")),
-                    }
-                }
-                TaskInputBinding::SettledOutcome { task } => {
-                    let producer = tasks
-                        .get(task)
-                        .ok_or_else(|| format!("producer {task} is absent"))?;
-                    if !producer.state.is_settled() {
-                        return Err(format!("producer {task} is not settled"));
-                    }
-                    TaskInputValue::Json {
-                        value: serde_json::json!({"task":task,"state":producer.state,"result":producer.effective_result()}),
-                    }
-                }
+            let value = match select_input(tasks, supplied, binding)? {
+                Selection::Value(value) => value.into_owned(),
+                Selection::Outcome(outcome) => TaskInputValue::Json {
+                    value: serde_json::to_value(outcome).map_err(|error| error.to_string())?,
+                },
+                Selection::Pending => return Err(format!("input {name} has not settled")),
             };
             Ok((name.clone(), value))
         })
         .collect()
+}
+
+// Task execution keeps the complete outcome. Assessments compare its evidence
+// without treating a different producer identity or recording time as new work.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Outcome<'a> {
+    task: TaskId,
+    pub(super) state: TaskState,
+    pub(super) result: Option<Cow<'a, TaskResult>>,
+}
+
+pub(super) enum Selection<'a> {
+    Value(Cow<'a, TaskInputValue>),
+    Outcome(Box<Outcome<'a>>),
+    Pending,
+}
+
+impl<'a> Selection<'a> {
+    pub(super) fn frozen(
+        binding: &TaskInputBinding,
+        value: &'a TaskInputValue,
+    ) -> Result<Self, String> {
+        if let TaskInputBinding::SettledOutcome { task } = binding {
+            if let TaskInputValue::Json { value } = value
+                && let Ok(outcome) = Outcome::deserialize(value)
+                && &outcome.task == task
+                && outcome.state.is_settled()
+            {
+                return Ok(Self::Outcome(Box::new(outcome)));
+            }
+            return Err("the frozen outcome is unavailable for comparison".into());
+        }
+        Ok(Self::Value(Cow::Borrowed(value)))
+    }
+}
+
+pub(super) fn select_input<'a>(
+    tasks: &'a WorkflowTasks,
+    supplied: &BTreeMap<String, TaskInputValue>,
+    binding: &'a TaskInputBinding,
+) -> Result<Selection<'a>, String> {
+    let task = match binding {
+        TaskInputBinding::Inline { value } => return Ok(Selection::Value(Cow::Borrowed(value))),
+        TaskInputBinding::Supplied { name, optional } => {
+            let value = supplied_input(supplied.get(name), name, *optional)?;
+            return Ok(Selection::Value(Cow::Owned(value)));
+        }
+        TaskInputBinding::TaskOutput { task, .. } | TaskInputBinding::SettledOutcome { task } => {
+            task
+        }
+    };
+    let producer = tasks
+        .get(task)
+        .ok_or_else(|| format!("producer {task} is absent"))?;
+    if !producer.state.is_settled() {
+        return Ok(Selection::Pending);
+    }
+    let result = producer.effective_result();
+    if let TaskInputBinding::TaskOutput {
+        output, optional, ..
+    } = binding
+    {
+        return match result.and_then(|result| result.outputs.get(output)) {
+            Some(reference) => Ok(Selection::Value(Cow::Owned(TaskInputValue::Artifact {
+                reference: reference.clone(),
+            }))),
+            None if *optional => Ok(Selection::Value(Cow::Owned(TaskInputValue::Absent))),
+            None => Err(format!("missing output {task}/{output}")),
+        };
+    }
+    Ok(Selection::Outcome(Box::new(Outcome {
+        task: task.clone(),
+        state: producer.state,
+        result: result.map(Cow::Borrowed),
+    })))
 }
 
 fn missing(value: Option<&TaskInputValue>) -> bool {

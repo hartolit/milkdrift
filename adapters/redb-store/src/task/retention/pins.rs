@@ -138,7 +138,6 @@ pub(super) fn protected(
         document.get("state").and_then(Value::as_str),
         Some("completed" | "stopped" | "failed")
     ) || document.get("legacy_planner") == Some(&Value::Bool(true))
-        || decisions::assessment_pins(old)?.contains(task)
         || crate::task::method::pinned(read, workflow, task)?
         || [
             "/definition/corrective_of",

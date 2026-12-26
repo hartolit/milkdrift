@@ -201,7 +201,7 @@ impl TaskControlService {
             let task = rows
                 .tasks
                 .get(id)
-                .filter(|t| !t.removed && window.steering.as_ref().is_none_or(|s| s.permits(id)))
+                .filter(|t| !t.removed && window.steering.as_ref().is_none_or(|s| s.permits(t)))
                 .ok_or_else(|| invalid(format!("Replace the unavailable prerequisite {id}.")))?;
             if !task.state.is_settled()
                 || (*predicate == DependencyPredicate::Success

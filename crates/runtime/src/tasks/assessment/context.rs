@@ -29,11 +29,13 @@ impl Assessment {
                 .get(id)
                 .ok_or_else(|| invalid("a required observation is unavailable"))?;
             let result = task.effective_result();
-            let selected = self.sources.contains(id) || direction.dissent.as_ref() == Some(id);
-            if selected && (!task.state.is_settled() || task.removed) {
+            let dissent = direction.dissent.as_ref() == Some(id);
+            let permitted = direction.permits(task);
+            let selected = self.sources.contains(id) || dissent;
+            if selected && (!task.state.is_settled() || task.removed || !permitted && !dissent) {
                 return Err(invalid("a selected source is not available for assessment"));
             }
-            if task.state == TaskState::Completed && (selected || direction.permits(id)) {
+            if task.state == TaskState::Completed && (selected || permitted) {
                 let outputs = result.map(|r| &r.outputs);
                 if let Some(outputs) = outputs {
                     for (n, name) in outputs.keys().enumerate() {
@@ -51,7 +53,7 @@ impl Assessment {
                 if selected && result.is_none() {
                     return Err(invalid("selected result content is missing"));
                 }
-            } else if task.state.is_settled() && direction.permits(id) {
+            } else if task.state.is_settled() && permitted {
                 predicates.insert(id.clone(), DependencyPredicate::Settled);
                 inputs.insert(
                     format!("outcome_{index}"),
@@ -59,7 +61,7 @@ impl Assessment {
                 );
             }
             facts.push(json!({"task":id,"version":task.version,"state":task.state,"title":task.definition.title,
-                "selected":selected,"permitted":direction.permits(id),"entered":observation.entered,
+                "selected":selected,"permitted":permitted,"entered":observation.entered,
                 "operation": task.definition.capability,"outputs": result.filter(|_| predicates.contains_key(id)).map(|r|&r.outputs),
                 "claims":task.definition.paths,"corrective_of":task.definition.corrective_of,
                 "adopted":task.adopted_correction,"observation":observation.stamp}));

@@ -178,7 +178,8 @@ on one daemon. A queued use can pick up new wording until activation. A changed
 interface or broader effects require review. The CLI and browser expose source
 generations, pending uses and local edits. Activated tasks share the workflow's
 existing account and pass their actual outputs to later tasks.
-When all 4,096 method receipt slots are occupied, even withdrawing a waiting use can fail.
+Each waiting use keeps room for withdrawal, including at the receipt and
+byte ceilings. Receipt history still limits new saves and activations.
 
 Persistent execution-host connection administration is absent.
 Search scans a finite window with explicit continuation and has no
@@ -197,13 +198,13 @@ can also refuse an addition when another workflow has reserved the last
 slot. The refusal identifies the affected limit. A pending executor
 release still consumes a reservation.
 
-The [architecture review checks](../development/verification-evidence.md#architecture-review-checks)
-found additional limits. A direction with 4,096 permitted task IDs can block new work
-even after the tasks stop and the account is renewed. Automatic collection can miss a
-task released by a redirect. An assessment can also reject two different settled outcomes
-as a repeat when their states match.
+The same objective can continue across renewals. Definitions carry their
+accepted direction. Releasing a carry, protected check, dissent or assessment
+reference wakes collection after the last hold ends. A reviewer can compare
+distinct settled results. Earlier operations without comparable evidence can
+require manual review.
 
-The daemon opens fresh or verified physical 47 stores. Earlier graph and
+The daemon opens fresh or verified physical 48 stores. Earlier graph and
 controller implementations are retired. For supported [task store versions](../reference/versions.md),
 the [offline check](../operations/daemon.md#convert-a-stopped-task-store)
 preserves the source, guards a private copy and compares accepted records.

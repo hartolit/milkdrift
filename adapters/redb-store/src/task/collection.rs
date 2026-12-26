@@ -308,6 +308,11 @@ pub(super) fn collect(
             (id, generation, task)
         }
         Target::Due(preserve) => {
+            if expiry_queue::resume(&read, &write)? {
+                drop(read);
+                write.commit().map_err(error::redb)?;
+                return Ok(true);
+            }
             selection = expiry_queue::select(&read, cutoff, preserve)?;
             let Some(first) = &selection else {
                 return Ok(false);
@@ -353,6 +358,7 @@ pub(super) fn collect(
     store.publish_workflow(
         write,
         WorkflowCommit {
+            released_pins: Default::default(),
             project_id: None,
             project_guard: None,
             method_activation: None,

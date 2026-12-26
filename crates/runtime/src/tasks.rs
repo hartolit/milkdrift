@@ -171,6 +171,10 @@ pub struct TaskRecord {
     pub id: TaskId,
     /// Latest accepted future definition version.
     pub version: u64,
+    // Keyed by the definition version. A redirect never modifies these
+    // admissions, even when it explicitly keeps the task in scope.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    directions: BTreeMap<u64, u64>,
     /// Latest definition; a started task additionally retains the exact frozen copy.
     pub definition: TaskDefinition,
     /// Prior accepted future definitions, in increasing version order.
@@ -721,6 +725,7 @@ impl TaskRuntime {
         };
         let (snapshot, closed) = project(record, ProofScope::Open)?;
         self.commit(WorkflowCommit {
+            released_pins: record.released_pins(),
             method_activation,
             project_id: if expected_generation.is_none() {
                 record

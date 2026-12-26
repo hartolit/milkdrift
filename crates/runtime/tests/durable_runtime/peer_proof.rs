@@ -514,7 +514,7 @@ fn operator_replays_late_success_without_replacing_uncertainty_or_reopening_redi
             .steering
             .as_ref()
             .ok_or("lost redirect")?
-            .permits(&task_id)
+            .permits(new)
     );
     assert_eq!(peer.store.active_workflow_starts()?, 0);
     peer.store.claim_native_paths(&competitor)?;

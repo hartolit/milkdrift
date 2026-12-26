@@ -73,3 +73,4 @@ Git preserves its original identity.
 | [0052 — Complete authorized capability snapshots](0052-live-capability-snapshots.md) | Mixed; see current owner |
 | [0053 — Artifact contracts without a local workspace-value model](0053-artifact-contracts-without-local-value-workspaces.md) | Cleanup decision |
 | [0054 — Continuous work within one daemon-owned workflow](0054-continuous-workflows.md) | Accepted direction and transition |
+| [0055 — Adopt supported work on a stopped copy](0055-stopped-store-adoption.md) | Supported data and recovery boundary |

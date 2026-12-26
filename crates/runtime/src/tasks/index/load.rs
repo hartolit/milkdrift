@@ -68,6 +68,11 @@ impl TaskCharge {
             })?;
         let bytes = sum([
             definitions,
+            if task.directions.is_empty() {
+                0
+            } else {
+                encoded(&task.directions)?
+            },
             future,
             if task.frozen.as_ref().is_some_and(|s| s.peer.is_some()) {
                 crate::tasks::peer::RESERVE

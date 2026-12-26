@@ -228,6 +228,7 @@ impl TaskRuntime {
             tasks.insert(
                 id.clone(),
                 TaskRecord {
+                    directions: BTreeMap::new(),
                     legacy_planner: false,
                     id,
                     version: 1,
@@ -594,7 +595,7 @@ impl TaskRuntime {
                 TaskChange::Wait { .. } | TaskChange::Resume { .. } | TaskChange::Continue
             )
         });
-        record.guard_changes(&batch.changes, &aliases, launch)?;
+        record.guard_changes(&batch.changes, launch)?;
         let mut reviewed: Vec<_> = aliases.values().cloned().collect();
         for change in batch.changes {
             match change {
@@ -661,6 +662,7 @@ impl TaskRuntime {
                     record.tasks.insert(
                         id.clone(),
                         TaskRecord {
+                            directions: record.steering.iter().map(|s| (1, s.version)).collect(),
                             legacy_planner: false,
                             id,
                             version: 1,
@@ -695,6 +697,7 @@ impl TaskRuntime {
                     self.validate_future_definition(&record, &definition)?;
                     let definition = remap_definition(definition, &aliases, &record.tasks)?;
                     reviewed.push(task.clone());
+                    let version = record.steering.as_mut().map(|s| s.revise(&task));
                     let value = future_task(&mut record, &task, expected_version)?;
                     if value.previous_definitions.len() >= MAX_PREVIOUS_DEFINITIONS {
                         return Err(invalid(
@@ -703,11 +706,7 @@ impl TaskRuntime {
                     }
                     value.previous_definitions.push(value.definition.clone());
                     value.definition = definition;
-                    value.version = value
-                        .version
-                        .checked_add(1)
-                        .ok_or_else(|| invalid("task version exhausted"))?;
-                    value.reason = None;
+                    value.advance_definition(version)?;
                 }
                 TaskChange::Remove {
                     task,

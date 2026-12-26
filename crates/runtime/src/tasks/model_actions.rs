@@ -700,12 +700,12 @@ fn correction_targets(
             .baseline
             .as_ref()
             .ok_or_else(|| invalid("missing correction selection"))?;
-        for (consumer, version) in prior.blocked_consumers(original, output) {
-            if workflow.permits_task(consumer) {
-                targets.insert((original, output, consumer, version));
-                if targets.len() > milkdrift_blueprint::MAX_CORRECTION_REDIRECTS {
-                    return Err(invalid("too many blocked consumers to review together"));
-                }
+        for (consumer, version) in
+            prior.blocked_consumers(original, output, workflow.steering.as_ref())
+        {
+            targets.insert((original, output, consumer, version));
+            if targets.len() > milkdrift_blueprint::MAX_CORRECTION_REDIRECTS {
+                return Err(invalid("too many blocked consumers to review together"));
             }
         }
     }

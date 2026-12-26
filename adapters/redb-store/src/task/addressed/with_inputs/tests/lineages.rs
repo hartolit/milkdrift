@@ -62,6 +62,7 @@ fn seed(root: &Path, physical: u64) -> TestResult<(WorkflowSnapshot, WorkflowSto
         method_activation: None,
         expected_generation: Some(2),
         snapshot: snapshot.clone(),
+        released_pins: Default::default(),
         lineage_changes,
         task_rows: BTreeMap::from([
             (TaskId::new("left")?, json!({"id":"left"})),

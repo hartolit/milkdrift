@@ -120,6 +120,15 @@ impl TaskRuntime {
                     for task in index.live_ids().chain(record.admissions.keys()) {
                         self.select_one(&snapshot, &mut rows, task)?;
                     }
+                    if matches!(
+                        decision,
+                        milkdrift_blueprint::WorkflowDecision::Redirect { .. }
+                            | milkdrift_blueprint::WorkflowDecision::Amend { .. }
+                    ) {
+                        for task in record.assessment_pins() {
+                            self.select_one(&snapshot, &mut rows, task)?;
+                        }
+                    }
                     let mut pending = record.review_roots(decision);
                     let mut visited = BTreeSet::new();
                     while let Some(task) = pending.pop_first() {

@@ -22,6 +22,7 @@ pub(super) fn receipt(
         project_id: None,
         project_guard: None,
         method_activation: None,
+        released_pins: Default::default(),
         lineage_changes: Default::default(),
         input_bindings: vec![milkdrift_persistence::WorkflowInputBinding {
             name: "brief".into(),

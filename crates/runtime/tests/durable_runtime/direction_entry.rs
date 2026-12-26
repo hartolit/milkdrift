@@ -1,4 +1,7 @@
 //! Order a redirect on either side of freeze, external entry and a tool step.
+#[path = "direction_continuation.rs"]
+mod continuation;
+
 use super::{RevocableAuthority, TestResult, context, request, runtime_and_store, task_store};
 use milkdrift_blueprint::{
     TaskBatch, TaskChange, TaskId, TaskPathAccess, TaskTool, WorkflowCreate, WorkflowDecision,
@@ -528,7 +531,7 @@ fn redirect_during_preparation_requires_cleanup_and_before_a_tool_prevents_only_
             !row.steering
                 .as_ref()
                 .ok_or("missing direction")?
-                .permits(&task.id)
+                .permits(task)
         );
         let frozen = task.frozen.as_ref().ok_or("lost frozen start")?;
         let entered = matches!(moment, Moment::BeforeTool | Moment::AfterTool);

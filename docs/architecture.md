@@ -84,6 +84,9 @@ admits the resulting tasks in an ordinary edit. The store consumes the use only
 if its revision still matches and the whole edit, receipt and source snapshot
 commit together. Each task then follows the ordinary scheduler and retains its
 original source even when someone revises the local instructions.
+Accepting a waiting use also reserves one withdrawal. A failed activation
+leaves the use and that space intact. Only closing that use can spend or
+release its reservation.
 
 A person can enroll an existing workflow in manual steering. Blueprint owns
 the decision and predicate vocabulary. Control checks the direct grant and
@@ -91,7 +94,10 @@ reads the selected evidence under the actor's current scope. Runtime selects
 the affected tasks and checks the same review again under the admission lock.
 The resulting direction controls scheduler selection, final entry and each
 mediated step. An earlier start keeps its original evidence and spending.
-Storage binds changes to the accepting receipt. The daemon projects the
+The accepted definition records its direction. A redirect can separately
+carry specific versions across the boundary. Runtime uses the same evidence
+selection for a reader's inputs and for the decision to allow further
+investigation. Storage binds changes to the accepting receipt. The daemon projects the
 authorized return view for both clients.
 
 Missing required supplied inputs keep tasks queued. Task-output bindings require either a declared
@@ -245,6 +251,10 @@ Storage indexes references in both directions. A producer can still be
 needed after satisfying a dependency. Lease times and settlement times
 have separate orders. An uncertain terminal can already own retained
 artifacts while its settlement time remains unknown.
+Runtime reports which tasks lost their last direction or assessment hold
+in the workflow commit. Storage schedules them for another check alongside
+releases from its own reference indexes. The writer still checks the current
+generation, storage references and runtime eligibility before collecting detail.
 
 The storage owner reserves space for settlement and mandatory stop actions before ordinary
 admission can consume it. Artifact publication proves the entered task invocation in the same

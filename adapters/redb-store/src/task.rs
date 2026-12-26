@@ -30,6 +30,7 @@ pub(crate) mod actions;
 mod active;
 pub(crate) mod addressed;
 mod capacity;
+use capacity::{require_capacity, require_receipts};
 pub(crate) mod collection;
 pub(crate) mod conversion;
 mod decisions;
@@ -279,6 +280,9 @@ impl WorkflowStore for RedbStore {
         generation: u64,
         task: &milkdrift_blueprint::TaskId,
     ) -> Result<Option<serde_json::Value>, PersistenceError> {
+        if let Some(traffic) = &self.traffic {
+            traffic.tasks(1);
+        }
         rows::get(
             &self.database().begin_read().map_err(error::redb)?,
             workflow,
@@ -522,6 +526,7 @@ impl RedbStore {
             )
         };
         let mut rearm = references.released();
+        rearm.extend(commit.released_pins);
         rearm.extend(
             commit
                 .lineage_changes
@@ -530,11 +535,6 @@ impl RedbStore {
         );
         if let Some(prior) = &old {
             collection::released_pages(prior, &commit.snapshot, &mut rearm)?;
-            if prior.document.get("assessment") != commit.snapshot.document.get("assessment") {
-                let before = decisions::assessment_pins(prior)?;
-                let after = decisions::assessment_pins(&commit.snapshot)?;
-                rearm.extend(before.difference(&after).cloned());
-            }
         }
         let removed = expiry
             .map(|(task, compact)| {
@@ -721,43 +721,17 @@ impl RedbStore {
         let sample = self.traffic.as_ref().map(|traffic| traffic.begin_commit());
         write.commit().map_err(error::redb)?;
         if let Some(sample) = sample {
-            sample.finish(&commit.snapshot, task_rows, expiry.is_some());
+            sample.finish(
+                &commit.snapshot,
+                task_rows,
+                decision_bytes,
+                expiry.is_some(),
+            );
         }
         self.faults
             .check(crate::fault::FaultPoint::AfterCommandCommit)?;
         Ok(WorkflowCommitOutcome::Applied(receipt))
     }
-}
-
-fn require_capacity(
-    write: &redb::WriteTransaction,
-    accounting: &Accounting,
-    account: management::Account,
-) -> Result<(), PersistenceError> {
-    capacity::require_history_capacity(write, accounting, account.limits.history_bytes)?;
-    require_receipts(accounting, accounting.reserved_receipts, account)
-}
-
-fn require_receipts(
-    accounting: &Accounting,
-    reserved: u64,
-    account: management::Account,
-) -> Result<(), PersistenceError> {
-    let charges = accounting.receipt_charges(reserved, account)?;
-    if charges.charged_bytes > account.limits.receipt_bytes {
-        return Err(PersistenceError::Bounds {
-            location: "workflow.storage.receipt_bytes",
-            reason: "retained requests and protected control receipts fill the byte allowance"
-                .into(),
-        });
-    }
-    if charges.charged_entries > u64::from(account.limits.receipt_entries) {
-        return Err(PersistenceError::Bounds {
-            location: "workflow.storage.receipt_entries",
-            reason: "retained requests and protected controls fill the receipt slots".into(),
-        });
-    }
-    Ok(())
 }
 
 // A versioned workflow is a runtime record. Unversioned storage fixtures may
@@ -785,6 +759,12 @@ fn current_snapshot(bytes: &[u8]) -> Result<WorkflowSnapshot, PersistenceError> 
 }
 
 fn validate(commit: &WorkflowCommit) -> Result<(), PersistenceError> {
+    if u32::try_from(commit.released_pins.len())
+        .map_or(true, |count| count > rows::MAX_RETAINED_TASK_ROWS)
+        || commit.expected_generation.is_none() && !commit.released_pins.is_empty()
+    {
+        return Err(bounds("invalid set of released task references"));
+    }
     let invocations = &commit.snapshot.entered_invocations;
     let proof_limit = u64::from(rows::MAX_RETAINED_TASK_ROWS)
         .checked_add(commit.snapshot.activity.expired_tasks)
@@ -934,6 +914,7 @@ fn validate_snapshot(
         project_id: None,
         project_guard: None,
         method_activation: None,
+        released_pins: Default::default(),
         lineage_changes: Default::default(),
         input_bindings: Vec::new(),
         task_rows: Default::default(),

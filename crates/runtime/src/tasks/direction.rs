@@ -1,5 +1,5 @@
 //! Direction changes share admission's generation guard and receipt. The
-//! scheduler can test an identity without reopening its settled ancestors.
+//! scheduler checks the accepted version without reopening settled ancestors.
 mod checks;
 mod review;
 
@@ -16,8 +16,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 pub(super) const MAX_REVIEW_SOURCES: usize = 256;
 const RECENT_CHANGES: usize = 8;
 
-/// Accepted direction. The permission set is replaced at a redirect. Frozen
-/// dispatches and terminal observations retain their original identities.
+/// A task can participate through its accepted definition or an explicit
+/// decision to keep that version. A redirect replaces only the latter.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Steering {
@@ -39,9 +39,12 @@ pub struct Steering {
     pub stopped: bool,
     /// Recent explanations in acceptance order. Older control deltas remain in storage.
     pub changes: VecDeque<ReviewedChange>,
-    // Only reviewed survivors and new work have permission. This makes
-    // absence fail closed for off-page tasks and late earlier results.
-    allowed: BTreeSet<TaskId>,
+    // Copies of earlier stores have only the exact IDs on their last
+    // accepted direction. No subsequent admission can enlarge this proof.
+    #[serde(rename = "allowed", default, skip_serializing_if = "Option::is_none")]
+    previous_permissions: Option<BTreeSet<TaskId>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    survivors: Option<BTreeMap<TaskId, u64>>,
     protected: BTreeSet<TaskId>,
     bindings: BTreeSet<String>,
     carried: BTreeSet<TaskId>,
@@ -120,11 +123,60 @@ pub struct DirectionPreview {
     pub checks: Vec<ProtectedCheck>,
 }
 
+impl TaskRecord {
+    pub(super) fn advance_definition(
+        &mut self,
+        direction: Option<u64>,
+    ) -> Result<(), RuntimeError> {
+        self.version = self
+            .version
+            .checked_add(1)
+            .ok_or_else(|| invalid("task version exhausted"))?;
+        if let Some(version) = direction {
+            self.directions.insert(self.version, version);
+        }
+        self.reason = None;
+        Ok(())
+    }
+}
+
 impl Steering {
-    /// Whether a task can participate in this direction.
+    // Older stores proved an ID, without recording the accepted version.
+    // Retire that proof on the first revision. A missing stamp on the
+    // replacement must never fall back to the original permission.
+    pub(super) fn revise(&mut self, id: &TaskId) -> u64 {
+        if let Some(ids) = &mut self.previous_permissions {
+            ids.remove(id);
+        }
+        self.version
+    }
+
+    /// Whether the selected definition can participate in this direction.
+    /// Use the task read at the same workflow generation as this review.
     #[must_use]
-    pub fn permits(&self, id: &TaskId) -> bool {
-        !self.stopped && self.allowed.contains(id)
+    pub fn permits(&self, task: &TaskRecord) -> bool {
+        !task.removed && self.permits_indexed(&task.id, self.permission(task))
+    }
+
+    // A live index entry caches this same fact for off-page selection.
+    // The selected row must agree before it can freeze or cross entry.
+    pub(super) fn permission(&self, task: &TaskRecord) -> Option<u64> {
+        if self.survivors.as_ref().and_then(|map| map.get(&task.id)) == Some(&task.version) {
+            Some(self.version)
+        } else {
+            task.directions.get(&task.version).copied()
+        }
+    }
+
+    pub(super) fn permits_indexed(&self, id: &TaskId, direction: Option<u64>) -> bool {
+        !self.stopped
+            && match direction {
+                Some(version) => version == self.version,
+                None => self
+                    .previous_permissions
+                    .as_ref()
+                    .is_some_and(|ids| ids.contains(id)),
+            }
     }
 
     /// Whether a current requirement depends on this exact task.
@@ -139,8 +191,11 @@ impl Steering {
         self.carried.contains(id)
     }
 
-    pub(super) fn pins(&self, id: &TaskId) -> bool {
-        self.protects(id) || self.dissent.as_ref() == Some(id) || self.carried.contains(id)
+    fn pins(&self) -> impl Iterator<Item = &TaskId> {
+        self.protected
+            .iter()
+            .chain(&self.carried)
+            .chain(&self.dissent)
     }
 
     fn operation(&self, definition: &TaskDefinition) -> Result<&WorkflowOperation, RuntimeError> {
@@ -187,16 +242,21 @@ impl Steering {
         Ok(())
     }
 
-    fn check_task(&self, task: &TaskRecord) -> Result<(), RuntimeError> {
+    fn check_task(&self, record: &WorkflowRecord, task: &TaskRecord) -> Result<(), RuntimeError> {
         self.check_definition(&task.definition)?;
-        if task.removed
+        if !self.permits(task)
             || task.stop_requested
             || task
                 .definition
                 .dependencies
                 .iter()
                 .chain(&task.definition.corrective_of)
-                .any(|id| !self.permits(id))
+                .any(|id| {
+                    !record
+                        .tasks
+                        .get(id)
+                        .is_some_and(|source| self.permits(source))
+                })
         {
             return Err(invalid(
                 "review all prerequisites before using earlier work",
@@ -232,8 +292,17 @@ impl Steering {
 }
 
 impl WorkflowRecord {
+    pub(super) fn retention_pins(&self) -> impl Iterator<Item = &TaskId> {
+        self.steering
+            .iter()
+            .flat_map(Steering::pins)
+            .chain(self.assessment_pins())
+    }
+
     pub(super) fn permits_task(&self, id: &TaskId) -> bool {
-        self.steering.as_ref().is_none_or(|s| s.permits(id))
+        self.steering
+            .as_ref()
+            .is_none_or(|s| self.tasks.get(id).is_some_and(|task| s.permits(task)))
     }
 
     pub(super) fn check_direction(&self) -> Result<(), RuntimeError> {
@@ -245,9 +314,21 @@ impl WorkflowRecord {
             reason: s.reason.clone(),
             operations: s.operations.clone(),
             checks: s.checks.clone(),
-            carry: s.carried.iter().cloned().collect(),
+            carry: s.survivors.as_ref().map_or_else(
+                || s.carried.iter().cloned().collect(),
+                |ids| ids.keys().cloned().collect(),
+            ),
         };
         if decision.validate().is_err()
+            || s.previous_permissions.is_some() == s.survivors.is_some()
+            || s.previous_permissions.as_ref().is_some_and(|ids| {
+                u32::try_from(ids.len()).map_or(true, |n| n > MAX_LIVE_WORKFLOW_TASKS)
+                    || !s.stopped && !s.carried.is_subset(ids)
+            })
+            || s.survivors.as_ref().is_some_and(|ids| {
+                ids.values().any(|version| *version == 0)
+                    || !s.carried.is_empty() && s.carried.iter().ne(ids.keys())
+            })
             || !(2..=self.decision_generation).contains(&s.version)
             || s.changes.is_empty()
             || s.changes.len() > RECENT_CHANGES
@@ -283,9 +364,8 @@ impl WorkflowRecord {
     }
 
     pub(super) fn guard_changes(
-        &mut self,
+        &self,
         changes: &[TaskChange],
-        aliases: &BTreeMap<TaskId, TaskId>,
         review_launch: bool,
     ) -> Result<(), RuntimeError> {
         let Some(s) = &self.steering else {
@@ -325,11 +405,11 @@ impl WorkflowRecord {
                     redirects,
                 } if fixed(task)
                     || fixed(correction)
-                    || !s.permits(task)
-                    || !s.permits(correction)
+                    || !self.permits_task(task)
+                    || !self.permits_task(correction)
                     || redirects
                         .iter()
-                        .any(|r| fixed(&r.consumer) || !s.permits(&r.consumer)) =>
+                        .any(|r| fixed(&r.consumer) || !self.permits_task(&r.consumer)) =>
                 {
                     return Err(invalid(
                         "a correction cannot replace protected or superseded evidence",
@@ -344,26 +424,6 @@ impl WorkflowRecord {
                 _ => {}
             }
         }
-        let Some(s) = &mut self.steering else {
-            return Ok(());
-        };
-        s.allowed.extend(aliases.values().cloned());
-        for change in changes {
-            match change {
-                TaskChange::Revise { task, .. } => {
-                    s.allowed.insert(task.clone());
-                }
-                TaskChange::Remove { task, .. } => {
-                    s.allowed.remove(task);
-                }
-                _ => {}
-            }
-        }
-        if u32::try_from(s.allowed.len()).map_or(true, |count| count > MAX_LIVE_WORKFLOW_TASKS) {
-            return Err(invalid(
-                "review a new direction before authorizing more task identities",
-            ));
-        }
         Ok(())
     }
 
@@ -375,7 +435,7 @@ impl WorkflowRecord {
                     .get(id)
                     .ok_or_else(|| invalid("missing admitted task"))?;
                 if !task.removed {
-                    s.check_task(task)?;
+                    s.check_task(self, task)?;
                 }
             }
         }
@@ -385,4 +445,20 @@ impl WorkflowRecord {
 
 fn invalid(message: impl std::fmt::Display) -> RuntimeError {
     RuntimeError::InvalidTransition(message.to_string())
+}
+
+#[test]
+fn a_revision_cannot_reuse_an_old_id_only_permission() -> Result<(), Box<dyn std::error::Error>> {
+    let mut steering: Steering = serde_json::from_value(serde_json::json!({
+        "version":3,"objective":"review","reason":"check","dissent":null,
+        "operations":[],"checks":[],"approvals":{},"stopped":false,
+        "changes":[],"allowed":["first","second"],"protected":[],"bindings":[],"carried":[]
+    }))?;
+    let first = TaskId::new("first")?;
+    assert!(steering.permits_indexed(&first, None));
+    let version = steering.revise(&first);
+    assert!(!steering.permits_indexed(&first, None));
+    assert!(steering.permits_indexed(&first, Some(version)));
+    assert!(steering.permits_indexed(&TaskId::new("second")?, None));
+    Ok(())
 }

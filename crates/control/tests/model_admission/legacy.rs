@@ -264,6 +264,7 @@ fn project_fixture(fixture: &Fixture, workflow: &WorkflowId, source: Source) -> 
         method_activation: None,
         project_guard: None,
         project_id: None,
+        released_pins: Default::default(),
         lineage_changes: upgrade
             .closed_lineages
             .into_iter()

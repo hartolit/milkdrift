@@ -38,6 +38,9 @@ pub use window::WorkflowCapacity;
 #[derive(Clone, Debug)]
 pub(super) struct Baseline {
     index: WorkIndex,
+    // The metadata and selected rows came from this same generation.
+    // A task is released only after the last runtime pin disappears.
+    pins: BTreeSet<TaskId>,
     generation: u64,
     // Selected rows whose original lineage and settlement are still in the
     // index. An edit takes affected rows out before processing the batch.
@@ -58,8 +61,12 @@ impl Baseline {
         &'a self,
         original: &'a TaskId,
         output: &'a str,
+        direction: Option<&'a super::Steering>,
     ) -> impl Iterator<Item = (&'a TaskId, u64)> {
         self.index.live.iter().filter_map(move |(id, work)| {
+            if direction.is_some_and(|s| !s.permits_indexed(id, work.direction)) {
+                return None;
+            }
             let Stage::Queued {
                 version, readiness, ..
             } = &work.stage
@@ -103,6 +110,10 @@ pub(super) struct WorkIndex {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Work {
+    // A bounded projection over live tasks only. Older permissions remain
+    // attached to the original decision and need no queue rewrite.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    direction: Option<u64>,
     /// Omit the identity when the task itself begins its corrective lineage.
     #[serde(skip_serializing_if = "Option::is_none")]
     root: Option<TaskId>,
@@ -306,6 +317,7 @@ impl WorkIndex {
         }
         record.tasks.baseline = Some(Box::new(Baseline {
             index: self,
+            pins: record.retention_pins().cloned().collect(),
             generation: snapshot.generation,
             covered: record.tasks.keys().cloned().collect(),
             settled_origins: BTreeMap::new(),
@@ -341,6 +353,17 @@ impl WorkIndex {
 }
 
 impl WorkflowRecord {
+    pub(super) fn released_pins(&self) -> BTreeSet<TaskId> {
+        let Some(prior) = self.tasks.baseline.as_deref() else {
+            return BTreeSet::new();
+        };
+        let mut released = prior.pins.clone();
+        for id in self.retention_pins() {
+            released.remove(id);
+        }
+        released
+    }
+
     pub(super) fn accept_fanout(&mut self, updated: WorkIndex) -> Result<(), RuntimeError> {
         self.tasks.baseline.as_mut().ok_or_else(inconsistent)?.index = updated;
         Ok(())
@@ -532,6 +555,7 @@ fn build(record: &WorkflowRecord) -> Result<WorkIndex, RuntimeError> {
         };
         let stage = stage(record, task, prior)?;
         let mut work = Work {
+            direction: record.steering.as_ref().and_then(|s| s.permission(task)),
             root,
             charge: Some(load::TaskCharge::for_task(task, &stage)?),
             stage,
@@ -774,6 +798,7 @@ fn live_limit_includes_unselected_work_but_excludes_settled_rows()
         live: BTreeMap::from([(
             TaskId::new("unresolved")?,
             Work {
+                direction: None,
                 root: None,
                 charge: None,
                 reason_bytes: None,
@@ -811,6 +836,7 @@ fn publication_and_settlement_share_the_source_slot_until_a_decision_closes_it()
     use super::ModelAdmissionStatus::{Accepted, Dismissed, Pending, Rejected, Repaired};
 
     let queued = Work {
+        direction: None,
         root: None,
         charge: None,
         reason_bytes: None,
@@ -832,6 +858,7 @@ fn publication_and_settlement_share_the_source_slot_until_a_decision_closes_it()
             (
                 source.clone(),
                 Work {
+                    direction: None,
                     root: None,
                     charge: None,
                     reason_bytes: None,
@@ -856,6 +883,22 @@ fn publication_and_settlement_share_the_source_slot_until_a_decision_closes_it()
         assessment_due: false,
         fanout: None,
     };
+    // Test the row bound independently of the often tighter byte
+    // reservation for reports and frozen inputs.
+    let mut full = index.clone();
+    for number in 2..4096 {
+        full.live
+            .insert(TaskId::new(format!("task-{number}"))?, queued.clone());
+    }
+    full.check_capacity(&BTreeMap::new())?;
+    full.live.insert(TaskId::new("overflow")?, queued.clone());
+    assert!(matches!(
+        full.check_capacity(&BTreeMap::new()),
+        Err(RuntimeError::Persistence(PersistenceError::Bounds {
+            location: "workflow.live",
+            ..
+        }))
+    ));
     let pending = ModelAdmission {
         response: None,
         expected_generation: 1,
