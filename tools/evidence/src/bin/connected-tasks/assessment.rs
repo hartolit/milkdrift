@@ -26,7 +26,7 @@ const INITIAL: &str = "Test whether slow daemon reads explain the delay.";
 const REDIRECT: &str = "Measure browser refresh separately from notification delivery.";
 const QUESTION: &str = "Browser paint timing is missing. Capture the first visible frame for the same edit in a browser before assigning a cause.";
 
-async fn decide(
+pub(super) async fn decide(
     api: &ControlClient,
     workflow: &str,
     expected_generation: u64,

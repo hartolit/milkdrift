@@ -243,8 +243,9 @@ impl Exercise<'_> {
             )?;
             for (id, value) in page.items {
                 ensure(
-                    expected.next() == Some(&id)
-                        && super::expiry::Withdrawals::matches_compact(&value),
+                    expected.next().is_some_and(|(task, closure)| {
+                        task == &id && super::expiry::Withdrawals::matches_compact(&value, *closure)
+                    }),
                     "compact record did not match a withdrawal at the approved cutoff",
                 )?;
                 after = Some(id);
@@ -306,9 +307,11 @@ fn verify_execution(
     let mut elapsed = 0u64;
     let mut reports = Vec::new();
     for task in record.tasks.values() {
-        if task.removed {
+        if task.removed || task.stop_requested {
             ensure(
-                task.state == TaskState::Stopped && task.frozen.is_none(),
+                task.state == TaskState::Stopped
+                    && task.frozen.is_none()
+                    && !task.definition.required,
                 "filler entered execution",
             )?;
             withdrawn += 1;

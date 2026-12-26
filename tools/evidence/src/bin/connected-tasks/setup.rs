@@ -244,6 +244,11 @@ pub(super) fn configure(
         json!({"process_profiles":process_profiles,"model_profiles":model_profiles}),
     )?;
     let mut validated: DaemonConfig = serde_json::from_value(configuration)?;
+    if matches!(mode, Mode::Baseline { active: true, .. }) {
+        let actor = validated.actors.first_mut().ok_or("missing growth owner")?;
+        actor.preset = AuthorityPresetConfig::WorkflowOwner;
+        actor.authority.resources.daemon.configuration = false;
+    }
     if assessment {
         let actor = validated
             .actors
@@ -349,7 +354,8 @@ pub(super) fn configure(
     let renewer_token = (canvas_cases || matches!(mode, Mode::Baseline { .. }))
         .then(|| renewal_actor(&mut validated, &credentials, name))
         .transpose()?;
-    let management = canvas_cases || matches!(mode, Mode::Baseline { active: true }) && name == "a";
+    let management =
+        canvas_cases || matches!(mode, Mode::Baseline { active: true, .. }) && name == "a";
     let manager_token = management
         .then(|| {
             manager(
@@ -829,8 +835,30 @@ mod tests {
                 true,
             ),
             (Mode::Assessment, 1, false),
-            (Mode::Baseline { active: false }, 2, true),
-            (Mode::Baseline { active: true }, 2, true),
+            (
+                Mode::Baseline {
+                    active: false,
+                    steered: false,
+                },
+                2,
+                true,
+            ),
+            (
+                Mode::Baseline {
+                    active: true,
+                    steered: false,
+                },
+                2,
+                true,
+            ),
+            (
+                Mode::Baseline {
+                    active: true,
+                    steered: true,
+                },
+                2,
+                true,
+            ),
         ] {
             let root = tempfile::tempdir()?;
             let mut model = super::super::model::Model::start(root.path())?;

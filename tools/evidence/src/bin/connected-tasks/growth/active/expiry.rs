@@ -1,6 +1,6 @@
 //! Collect the unstarted withdrawals while one consumer still needs its
 //! predecessor. Restore the initial policy before resuming the measured work.
-use super::{Exercise, POLL, client, ready, renewal};
+use super::{Closure, Exercise, POLL, client, ready, renewal};
 use milkdrift_blueprint::{TaskId, WorkflowId};
 use milkdrift_control_client::{ClientError, ControlClient};
 use milkdrift_control_protocol::{
@@ -15,7 +15,7 @@ use milkdrift_persistence::WorkflowStore;
 use milkdrift_redb_store::RedbStore;
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeSet,
+    collections::BTreeMap,
     time::{Duration, Instant},
 };
 
@@ -25,7 +25,7 @@ const COLLECTION_TIMEOUT: Duration = Duration::from_secs(360);
 
 #[derive(Default)]
 pub(super) struct Withdrawals {
-    pub(super) ids: BTreeSet<TaskId>,
+    pub(super) ids: BTreeMap<TaskId, Closure>,
     first: Option<(ChangeWorkflowRequest, WorkflowReceipt)>,
 }
 
@@ -34,11 +34,19 @@ impl Withdrawals {
         Ok(u64::try_from(self.ids.len())?)
     }
 
-    pub(super) fn matches_compact(value: &Value) -> bool {
+    pub(super) fn stops(&self) -> usize {
+        self.ids
+            .values()
+            .filter(|c| matches!(c, Closure::Stop))
+            .count()
+    }
+
+    pub(super) fn matches_compact(value: &Value, closure: Closure) -> bool {
         let Some(expired_at) = value.get("expired_at").and_then(Value::as_u64) else {
             return false;
         };
-        value.get("removed") == Some(&Value::Bool(true))
+        value.get("removed") == Some(&Value::Bool(matches!(closure, Closure::Remove)))
+            && value.get("state").and_then(Value::as_str) == Some("stopped")
             && value.get("start") == Some(&Value::Null)
             && value
                 .get("cutoff")
@@ -57,14 +65,18 @@ impl Withdrawals {
             "wrong withdrawal receipt",
         )?;
         for change in &request.changes {
-            let TaskChangeDto::Remove {
-                task,
-                expected_version: 1,
-            } = change
-            else {
-                return Err("unexpected filler withdrawal".into());
+            let (task, closure) = match change {
+                TaskChangeDto::Remove {
+                    task,
+                    expected_version: 1,
+                } => (task, Closure::Remove),
+                TaskChangeDto::Stop { task } => (task, Closure::Stop),
+                _ => return Err("unexpected filler withdrawal".into()),
             };
-            ensure(self.ids.insert(TaskId::new(task)?), "duplicate withdrawal")?;
+            ensure(
+                self.ids.insert(TaskId::new(task)?, closure).is_none(),
+                "duplicate withdrawal",
+            )?;
         }
         if self.first.is_none() {
             self.first = Some((request, receipt.clone()));
@@ -357,9 +369,14 @@ impl Exercise<'_> {
 }
 
 #[test]
-fn only_unstarted_withdrawals_at_the_approved_cutoff_match() {
-    let compact = json!({"removed":true,"start":null,"cutoff":1250,"expired_at":2250});
-    assert!(Withdrawals::matches_compact(&compact));
+fn only_unstarted_withdrawals_at_the_approved_cutoff_match() -> EvidenceResult {
+    let compact =
+        json!({"removed":true,"state":"stopped","start":null,"cutoff":1250,"expired_at":2250});
+    assert!(Withdrawals::matches_compact(&compact, Closure::Remove));
+    assert!(!Withdrawals::matches_compact(&compact, Closure::Stop));
+    let mut stopped = compact.clone();
+    *stopped.get_mut("removed").ok_or("missing removal flag")? = json!(false);
+    assert!(Withdrawals::matches_compact(&stopped, Closure::Stop));
     for (field, replacement) in [
         ("removed", json!(false)),
         ("start", json!({"entered":false})),
@@ -368,9 +385,8 @@ fn only_unstarted_withdrawals_at_the_approved_cutoff_match() {
         ("expired_at", json!(null)),
     ] {
         let mut changed = compact.clone();
-        if let Some(value) = changed.get_mut(field) {
-            *value = replacement;
-        }
-        assert!(!Withdrawals::matches_compact(&changed));
+        *changed.get_mut(field).ok_or("missing fixture field")? = replacement;
+        assert!(!Withdrawals::matches_compact(&changed, Closure::Remove));
     }
+    Ok(())
 }

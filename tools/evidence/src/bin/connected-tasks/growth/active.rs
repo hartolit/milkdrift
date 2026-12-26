@@ -6,14 +6,14 @@ mod pressure;
 mod repair;
 mod storage;
 
-use super::{Daemon, client, edit, ready, renewal, verify_pages, withdraw_batch};
+use super::{Closure, Daemon, client, close_batch, edit, ready, renewal, verify_pages};
 use crate::model::delay_review;
 use milkdrift_blueprint::MAX_TASK_BATCH_ACTIONS;
 use milkdrift_control_client::ControlClient;
 use milkdrift_control_protocol::tasks::{
     ChangeWorkflowRequest, CreateWorkflowRequest, DependencyPredicateDto, InputBinding, InputValue,
     TaskChangeDto, TaskDefinitionDto, TaskReadDto, TaskStateDto, WorkflowAccountDto,
-    WorkflowReadDto, WorkflowReceipt,
+    WorkflowDecisionDto, WorkflowOperationDto, WorkflowReadDto, WorkflowReceipt,
 };
 use milkdrift_evidence::{
     EvidenceResult,
@@ -43,6 +43,7 @@ struct Exercise<'a> {
     instance: &'a mut Daemon,
     api: ControlClient,
     workflow: String,
+    direction: Option<u64>,
     account: WorkflowAccountDto,
     active_limits: WorkflowLoad,
     elapsed_ms: u64,
@@ -127,6 +128,7 @@ pub(super) async fn run(
     root: &Path,
     binary: &Path,
     instances: &mut [Daemon],
+    steered: bool,
 ) -> EvidenceResult<Value> {
     let instance = instances.first_mut().ok_or("missing fixture daemon")?;
     let api = client(instance)?;
@@ -166,6 +168,7 @@ pub(super) async fn run(
         instance,
         api,
         workflow: original.workflow_id.clone(),
+        direction: None,
         active_limits,
         account: WorkflowAccountDto {
             revision: 1,
@@ -183,14 +186,20 @@ pub(super) async fn run(
     };
     let mut observations = Vec::new();
     let mut samples = Vec::new();
-    let first = run.observe(first, &mut samples).await?;
+    let mut first = run.observe(first, &mut samples).await?;
+    if steered {
+        first = run.enroll(&first).await?;
+    }
     let mut receipt = run.checkpoint(&first, &samples, &mut observations).await?;
     let mut row = run.read(1).await?;
     // Four ordinary adds follow both the initial create and each later
     // supply. Each sample records its actual count rather than the group end.
-    for target in [5, 257, 481, 4096, 8192] {
+    for target in [5, 257, 481, 4096, 4097, 8192] {
         samples.clear();
-        if target != 5 {
+        if target == 4097 {
+            // The very first admission after renewal must be useful work.
+            row = run.read(4096).await?;
+        } else if target != 5 {
             let held = run
                 .grow(
                     receipt,
@@ -229,10 +238,23 @@ pub(super) async fn run(
         run.refused == [4096, 6144, 8192] && run.approvals.len() == 2,
         "missing exhausted account or independent approval",
     )?;
-    edit(&run.api, &mut receipt, vec![TaskChangeDto::Finish]).await?;
+    if steered {
+        crate::assessment::decide(
+            &run.api,
+            &run.workflow,
+            receipt.generation,
+            "growth-finish",
+            WorkflowDecisionDto::Finish {
+                reason: "All measured probes returned the expected answers".into(),
+            },
+        )
+        .await?;
+    } else {
+        edit(&run.api, &mut receipt, vec![TaskChangeDto::Finish]).await?;
+    }
     let before = run.read(8192).await?;
     ensure(
-        before.state == "completed" && before.task_count == 30 && before.expired_tasks == 8162,
+        before.state == "completed" && before.task_count == 31 && before.expired_tasks == 8161,
         "expected the completed chain and corrections, with only withdrawn fillers expired",
     )?;
     renewal::verify_create(&run.api, &create, &original).await?;
@@ -248,7 +270,7 @@ pub(super) async fn run(
     let captures = fs::read_dir(root.join("controlled-model"))?
         .try_fold(0_usize, |n, entry| entry.map(|_| n + 1))?;
     ensure(
-        run.calls == 26 && captures == 2 * usize::try_from(run.calls)?,
+        run.calls == 27 && captures == 2 * usize::try_from(run.calls)?,
         "restart or replay lost or duplicated a controlled request",
     )?;
     let fairness = Box::pin(fairness::run(run.instance)).await?;
@@ -265,7 +287,8 @@ pub(super) async fn run(
     Ok(json!({
         "pressure":pressure,
         "fairness":fairness,
-        "workflow_id":run.workflow,"admissions":before.admitted_tasks,
+        "workflow_id":run.workflow,"admissions":before.admitted_tasks,"direction":run.direction,
+        "stopped_before_entry":run.withdrawals.stops(),
         "retained_tasks":before.task_count,"expired_tasks":before.expired_tasks,
         "create_and_withdrawal_replayed_after_pressure":true,
         "active_execution_ms":before.active_execution_ms,"final_generation":before.generation,
@@ -336,10 +359,52 @@ impl Sample {
 }
 
 impl Exercise<'_> {
+    async fn enroll(&mut self, row: &WorkflowReadDto) -> EvidenceResult<WorkflowReadDto> {
+        let session = self.api.task_session().await?;
+        let mut operations = Vec::new();
+        for id in ["controlled-model", "cargo-report"] {
+            let selected = session
+                .authoring
+                .iter()
+                .find(|item| item.capability.id == id)
+                .ok_or("missing controlled selection")?;
+            operations.push(WorkflowOperationDto {
+                capability: id.into(),
+                operation: selected.capability.operation.clone(),
+                generation: selected.generation,
+                allow_tools: false,
+                allow_writes: true,
+            });
+        }
+        let first = self.previous.as_ref().ok_or("missing first measurement")?;
+        let enrolled = crate::assessment::decide(
+            &self.api,
+            &row.id,
+            row.generation,
+            "growth-enroll",
+            WorkflowDecisionDto::Enroll {
+                objective: "Compare delivery timing across renewals".into(),
+                reason: "Keep the first sample and the same two controlled executors".into(),
+                carry: vec![first.producer.clone()],
+                operations,
+                checks: Vec::new(),
+            },
+        )
+        .await?;
+        self.direction = Some(enrolled.generation);
+        self.read(1).await
+    }
+
     async fn read(&self, admissions: u32) -> EvidenceResult<WorkflowReadDto> {
         let row = self.api.workflow(&self.workflow).await?;
         ensure(
             row.id == self.workflow
+                && row
+                    .review
+                    .as_ref()
+                    .and_then(|r| r.direction.as_ref())
+                    .map(|d| d.version)
+                    == self.direction
                 && u64::from(row.task_count).checked_add(row.expired_tasks)
                     == Some(row.admitted_tasks)
                 && row.admitted_tasks == u64::from(admissions)
@@ -521,12 +586,18 @@ impl Exercise<'_> {
         let task = alias(&receipt, "compare")?;
         let pause_generation = receipt.generation;
         let batch = u32::try_from(MAX_TASK_BATCH_ACTIONS)?;
-        let filler = probe(None)?;
+        let mut filler = probe(None)?;
+        filler.required = false;
         while count < through {
             let stop = through.min(u32::try_from(self.account.tasks)?);
             let amount = batch.min(stop.checked_sub(count).ok_or("admissions passed ceiling")?);
             ensure(amount > 0, "cannot advance without a renewal")?;
-            let request = withdraw_batch(&self.api, &mut receipt, &filler, amount).await?;
+            let closure = if self.withdrawals.ids.is_empty() {
+                Closure::Remove
+            } else {
+                Closure::Stop
+            };
+            let request = close_batch(&self.api, &mut receipt, &filler, amount, closure).await?;
             self.withdrawals.record(request, &receipt)?;
             count += amount;
             if u64::from(count) == self.account.tasks {

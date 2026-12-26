@@ -78,11 +78,12 @@ pub(super) async fn run(
     binary: &Path,
     instances: &mut [Daemon],
     active: bool,
+    steered: bool,
 ) -> EvidenceResult<Value> {
     if active {
         // The correction scenario retains several task responses across awaits.
         // Keep its state off the fixture thread's stack in Windows debug builds.
-        return Box::pin(active::run(root, binary, instances)).await;
+        return Box::pin(active::run(root, binary, instances, steered)).await;
     }
     let instance = instances.first_mut().ok_or("missing fixture daemon")?;
     let api = client(instance)?;
@@ -125,11 +126,11 @@ pub(super) async fn run(
     let mut exhausted = Vec::new();
     let mut admissions = 1u32;
     let batch = u32::try_from(MAX_TASK_BATCH_ACTIONS)?;
-    for target in [1, 33, 257, 481, 513, 4096, 6144, 8192] {
+    for target in [1, 33, 257, 481, 513, 4096, 4097, 6144, 8192] {
         while admissions < target {
             // From 513 the last batch reaching 4,096 has only 31 additions.
             let count = batch.min(target - admissions);
-            withdraw_batch(&api, &mut receipt, definition, count).await?;
+            close_batch(&api, &mut receipt, definition, count, Closure::Remove).await?;
             admissions = admissions.checked_add(count).ok_or("admission overflow")?;
         }
         // The intermediate approval is separate from the timed samples.
@@ -184,11 +185,18 @@ pub(super) async fn run(
     }))
 }
 
-async fn withdraw_batch(
+#[derive(Clone, Copy)]
+enum Closure {
+    Remove,
+    Stop,
+}
+
+async fn close_batch(
     api: &ControlClient,
     receipt: &mut WorkflowReceipt,
     definition: &TaskDefinitionDto,
     count: u32,
+    closure: Closure,
 ) -> EvidenceResult<ChangeWorkflowRequest> {
     let adds = (0..count)
         .map(|i| TaskChangeDto::Add {
@@ -201,15 +209,18 @@ async fn withdraw_batch(
         receipt.aliases.len() == usize::try_from(count)?,
         "incomplete batch acceptance",
     )?;
-    let remove = receipt
+    let changes = receipt
         .aliases
         .values()
-        .map(|task| TaskChangeDto::Remove {
-            task: task.clone(),
-            expected_version: 1,
+        .map(|task| match closure {
+            Closure::Stop => TaskChangeDto::Stop { task: task.clone() },
+            Closure::Remove => TaskChangeDto::Remove {
+                task: task.clone(),
+                expected_version: 1,
+            },
         })
         .collect();
-    let request = change(receipt, remove);
+    let request = change(receipt, changes);
     *receipt = api.change_workflow(&receipt.workflow_id, &request).await?;
     Ok(request)
 }

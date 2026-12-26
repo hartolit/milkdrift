@@ -111,6 +111,9 @@ enum Action {
         /// Run controlled starts and results at each checkpoint.
         #[arg(long)]
         active: bool,
+        /// Repeat the active run under one unchanged enrolled direction.
+        #[arg(long, requires = "active")]
+        steered: bool,
         #[arg(long)]
         root: PathBuf,
         #[arg(long)]
@@ -197,7 +200,8 @@ async fn main() -> EvidenceResult {
             root,
             daemon,
             active,
-        } => run_fixture(&root, &daemon, 1200, Mode::Baseline { active }).await,
+            steered,
+        } => run_fixture(&root, &daemon, 1200, Mode::Baseline { active, steered }).await,
         Action::CargoReport { file, delay_ms } => report::run(&file, delay_ms),
         Action::Control { root, operation } => {
             let operation = match operation {
@@ -301,7 +305,7 @@ enum Mode<'a> {
     ReturnVisits(&'a Path),
     Assessment,
     Check(&'a Path),
-    Baseline { active: bool },
+    Baseline { active: bool, steered: bool },
 }
 
 impl Mode<'_> {
@@ -377,7 +381,7 @@ async fn run_fixture(
             .grant_review
             .as_ref()
             .map_or(&configured.config, |review| &review.initial_config);
-        let mut cost = (name == "a" && matches!(mode, Mode::Baseline { active: true }))
+        let mut cost = (name == "a" && matches!(mode, Mode::Baseline { active: true, .. }))
             .then(growth::cost::Capture::default);
         let child = spawn(&daemon, launch, &log, cost.as_mut())?;
         let mut instance = Daemon {
@@ -529,10 +533,10 @@ async fn run_fixture(
             root.join("browser.json").display()
         );
     }
-    let outcome = if let Mode::Baseline { active } = mode {
+    let outcome = if let Mode::Baseline { active, steered } = mode {
         match tokio::time::timeout(
             Duration::from_secs(lifetime_secs),
-            Box::pin(growth::run(&root, &daemon, &mut instances, active)),
+            Box::pin(growth::run(&root, &daemon, &mut instances, active, steered)),
         )
         .await
         {
@@ -583,8 +587,9 @@ async fn run_fixture(
     };
     let report_name = match mode {
         Mode::Check(_) => "check.json",
-        Mode::Baseline { active: true } => "active.json",
-        Mode::Baseline { active: false } => "baseline.json",
+        Mode::Baseline { steered: true, .. } => "steered.json",
+        Mode::Baseline { active: true, .. } => "active.json",
+        Mode::Baseline { active: false, .. } => "baseline.json",
         Mode::Serve { .. } | Mode::Comparison(_) | Mode::ReturnVisits(_) | Mode::Assessment => {
             return Ok(());
         }

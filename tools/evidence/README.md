@@ -45,8 +45,12 @@ receipts, amount spent and pause. Recovery time includes
 the session readiness poll. Workflow document sizes exclude the separate task rows. Both sizes
 are logical bytes and do not measure disk traffic.
 
-For a run with actual starts, use the same command with `baseline --active`
-and a fresh root. The controlled model receives the preceding published
+For runs with actual starts, use the same command with `baseline --active`
+and again with `baseline --active --steered`, each in a fresh root.
+The second run enrolls after the first result and keeps one objective through
+both renewals. Compare 1, 257, 481, 4,096, 4,097 and 8,192 admissions. The
+first batch tests withdrawals. Later optional tasks stop before entry.
+The controlled model receives the preceding published
 answer. A separate pair of concurrent processes supplies a repair and a
 neighboring result. The driver checks rejection of a failed correction,
 adoption of the successful correction and the reader's frozen input.
@@ -73,7 +77,11 @@ measures scheduling delay. Input waits are separate. The time from local
 submission to first observation includes transport and polling. The driver
 checks that the idle generation stays fixed. The private `workflow-cost.json`
 separates owner wakeups, workflow turns and selections. Commit events
-count redb file transfers since the previous workflow commit. These include
+measure the encoded document, work index and appended decision separately.
+They count task lookups and rows returned by online pages, including cache
+hits and intervening client reads. In this fixed-width exercise, over 512 such
+reads between ordinary commits fails the check. Expiry has separate intervals.
+They count redb file transfers since the previous workflow commit. These include
 other store traffic and exclude cache hits, resizing, sync and separate files.
 The stopped-store inventory verifies the sum of
 execution clocks, including overlap and failed attempts, outside the
