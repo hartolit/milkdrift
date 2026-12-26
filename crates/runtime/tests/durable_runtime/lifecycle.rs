@@ -883,11 +883,12 @@ fn continuing_an_early_retry_cannot_authorize_another_page_of_busy_attempts() ->
         Ok(())
     };
     for key in ["left", "right"] {
-        fixture.control.create(&actor, key, wide_inputs()?)?;
+        let receipt = fixture.control.create(&actor, key, wide_inputs()?)?;
         refuse_once()?;
         assert!(runtime.tick_due(1)?.is_empty());
         assert!(runtime.tick_due(1)?.is_empty());
         assert!(!runtime.has_released_resources());
+        assert_eq!(capacity(runtime, &receipt.workflow)?.busy, 1);
     }
     fixture.control.create(&actor, "neighbor", ready()?)?;
     runtime.execute(runtime.tick_due(1)?.pop().ok_or("missing neighbor")?)?;

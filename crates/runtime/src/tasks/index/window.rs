@@ -91,6 +91,18 @@ impl WorkIndex {
         };
         let mut starts = 0;
         for work in self.live.values() {
+            if work.busy.is_some()
+                && matches!(
+                    work.stage,
+                    Stage::Queued { .. }
+                        | Stage::Frozen {
+                            state: TaskState::Queued,
+                            ..
+                        }
+                )
+            {
+                increment(&mut capacity.busy)?;
+            }
             match &work.stage {
                 Stage::Queued { readiness, .. } => {
                     if readiness.missing_input() {
@@ -109,11 +121,7 @@ impl WorkIndex {
                         increment(&mut capacity.stopping)?;
                     }
                     match state {
-                        TaskState::Queued => {
-                            if work.busy.is_some() {
-                                increment(&mut capacity.busy)?;
-                            }
-                        }
+                        TaskState::Queued => {}
                         TaskState::Running => increment(&mut starts)?,
                         TaskState::Uncertain => {
                             increment(&mut starts)?;
