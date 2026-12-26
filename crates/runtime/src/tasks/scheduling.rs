@@ -242,14 +242,22 @@ impl TaskRuntime {
                         let mut request = dispatch.entry_authorization().request().clone();
                         request.evaluated_at = BoundaryTimeMillis::new(now.get());
                         let decision = self.authority.evaluate(&request)?;
+                        let permitted =
+                            workflow.permits_descriptor(&task_id, dispatch.resolution());
                         let selected = workflow
                             .tasks
                             .get_mut(&task_id)
                             .ok_or_else(|| invalid("retained start disappeared"))?;
-                        if !decision.is_allowed() || decision.request() != &request {
+                        if !permitted || !decision.is_allowed() || decision.request() != &request {
                             selected.state = TaskState::Failed;
-                            selected.reason =
-                                Some("Authority refused redispatch before preparation".into());
+                            selected.reason = Some(
+                                if permitted {
+                                    "Authority refused redispatch before preparation"
+                                } else {
+                                    "Current direction excludes the frozen executor generation"
+                                }
+                                .into(),
+                            );
                             selected.ended_at = Some(now);
                             let expected = self.advance(&mut workflow)?;
                             // No preparation worker will receive this dispatch.
@@ -424,6 +432,11 @@ impl TaskRuntime {
             self.authority.as_ref(),
             now.get(),
         )?;
+        if !workflow.permits_descriptor(&task.id, resolved.snapshot()) {
+            return Err(invalid(
+                "current direction excludes the selected executor generation",
+            ));
+        }
         let authorization = resolved
             .authorization()
             .ok_or_else(|| invalid("executor omitted exact selection authorization"))?

@@ -135,7 +135,39 @@ impl Owner {
                 Ok((name, value))
             })
             .collect::<Result<BTreeMap<_, _>, PublicFailure>>()?;
+        if definition.dependencies.len() != definition.dependency_predicates.len()
+            || definition
+                .dependencies
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                != definition.dependencies.len()
+            || definition
+                .dependencies
+                .iter()
+                .any(|id| !definition.dependency_predicates.contains_key(id))
+        {
+            return Err(failure("choose success or settled for every dependency"));
+        }
         Ok(TaskDefinition {
+            dependency_predicates: definition
+                .dependency_predicates
+                .into_iter()
+                .map(|(id, value)| {
+                    use milkdrift_control_protocol::tasks::DependencyPredicateDto;
+                    Ok((
+                        TaskId::new(id).map_err(failure)?,
+                        match value {
+                            DependencyPredicateDto::Success => {
+                                milkdrift_blueprint::DependencyPredicate::Success
+                            }
+                            DependencyPredicateDto::Settled => {
+                                milkdrift_blueprint::DependencyPredicate::Settled
+                            }
+                        },
+                    ))
+                })
+                .collect::<Result<_, PublicFailure>>()?,
             actions: definition
                 .actions
                 .map(|policy| milkdrift_blueprint::TaskActionPolicy {
@@ -263,6 +295,13 @@ pub(super) fn definition(value: &TaskDefinition) -> Result<TaskDefinitionDto, Pu
         })
         .collect::<Result<_, PublicFailure>>()?;
     Ok(TaskDefinitionDto {
+        dependency_predicates:value.dependencies.iter().map(|id|{
+            use milkdrift_control_protocol::tasks::DependencyPredicateDto;
+            (id.to_string(),match value.predicate(id) {
+                milkdrift_blueprint::DependencyPredicate::Success=>DependencyPredicateDto::Success,
+                milkdrift_blueprint::DependencyPredicate::Settled=>DependencyPredicateDto::Settled,
+            })
+        }).collect(),
         authoring_generation: None,
         actions: value.actions.as_ref().map(|policy| milkdrift_control_protocol::tasks::TaskActionPolicyDto { automatic_repair:policy.automatic_repair }),
         tools: value.tools.iter().map(|tool| Ok(match tool {

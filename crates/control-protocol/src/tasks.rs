@@ -4,6 +4,13 @@
 //! browser types are projections of these Rust declarations, never another semantic validator.
 
 mod capacity;
+mod direction;
+pub use direction::{
+    AdditionalImpactsDto, CheckApprovalDto, DependencyPredicateDto, DirectionDto,
+    DirectionEvidenceDto, DirectionImpactDto, DirectionPreviewDto, DirectionPreviewRequest,
+    ProtectedCheckDto, RecentAcceptanceDto, ReviewedChangeDto, WorkflowDecisionDto,
+    WorkflowOperationDto, WorkflowReviewDto,
+};
 mod retention;
 mod storage;
 pub use capacity::{
@@ -237,6 +244,9 @@ pub struct TaskDefinitionDto {
     pub outputs: BTreeMap<String, TaskOutputDeclarationDto>,
     /// Explicit producer IDs or batch aliases.
     pub dependencies: Vec<String>,
+    /// One required outcome for each producer, independent of bindings.
+    #[serde(default)]
+    pub dependency_predicates: BTreeMap<String, DependencyPredicateDto>,
     /// Whether completion requires success or adopted correction.
     #[serde(default = "required_by_default")]
     pub required: bool,
@@ -417,6 +427,13 @@ pub struct WorkflowRenewalReceiptDto {
 #[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TaskChangeDto {
+    /// Commit an individually previewed decision.
+    Guide {
+        /// Same typed action supplied to the preview.
+        decision: WorkflowDecisionDto,
+        /// Proof returned to this actor.
+        preview: String,
+    },
     /// Close a rejected response decision, optionally alongside reviewed future edits.
     DismissAdmission {
         /// Source task whose response was reviewed.
@@ -528,7 +545,7 @@ impl WorkflowReceiptQuery {
     /// the sending client's version, which was absent from historical request bytes.
     #[must_use]
     pub fn supported(&self) -> bool {
-        self.major == 3 && matches!(self.minor, 1..=3 | 7..=15)
+        self.major == 3 && matches!(self.minor, 1..=3 | 7..=16)
     }
 }
 
@@ -790,6 +807,10 @@ pub struct WorkflowPauseDto {
 #[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowReadDto {
+    /// Bounded return information for this actor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "web-codegen", ts(optional))]
+    pub review: Option<WorkflowReviewDto>,
     /// Capacity and waits for this workflow across all its pages.
     pub capacity: WorkflowCapacityDto,
     /// Current basis for future starts, visible to the owner or a reviewer.

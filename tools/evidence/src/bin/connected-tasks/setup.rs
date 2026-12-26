@@ -93,7 +93,7 @@ pub(super) fn configure(
     )?;
     let serving_default = serde_json::to_value(milkdrift_daemon::ServingHostConfig::default())?;
     let mut browser_origins = vec!["http://127.0.0.1:5173", "http://127.0.0.1:4173"];
-    if canvas_cases {
+    if canvas_cases || matches!(mode, Mode::Comparison(_)) {
         browser_origins.push("http://127.0.0.1:6173");
     }
     configuration
@@ -124,7 +124,11 @@ pub(super) fn configure(
         "/actors/0/authority/resources/daemon/configuration",
         json!(true),
     )?;
-    let mut identities = vec!["cargo-report", "controlled-model", "controlled-planner"];
+    let mut identities = if matches!(mode, Mode::Comparison(_)) {
+        super::comparison::capabilities(name).to_vec()
+    } else {
+        vec!["cargo-report", "controlled-model", "controlled-planner"]
+    };
     if canvas_cases {
         identities.extend([
             "canvas-source",
@@ -195,6 +199,11 @@ pub(super) fn configure(
         json!(64_000_000),
     )?;
     let mut process_profiles = vec![profile.clone()];
+    if let Mode::Comparison(verifier) = mode {
+        process_profiles.extend(super::comparison::profiles(
+            &directory, &profile, name, verifier,
+        )?);
+    }
     if canvas_cases {
         process_profiles.extend(canvas_profiles(&directory, &profile)?);
     }
@@ -204,6 +213,17 @@ pub(super) fn configure(
         json!({"process_profiles":process_profiles,"model_profiles":[{"capability_id":"controlled-model","profile":model.profile(&directory)?},{"capability_id":"controlled-planner","profile":model.planning_profile(&directory,name)?}]}),
     )?;
     let mut validated: DaemonConfig = serde_json::from_value(configuration)?;
+    if matches!(mode, Mode::Comparison(_)) {
+        let actor = validated
+            .actors
+            .first_mut()
+            .ok_or("missing comparison owner")?;
+        if name == "a" {
+            actor.preset = AuthorityPresetConfig::WorkflowOwner;
+        }
+        actor.authority.resources.network = NetworkScope::empty();
+        actor.authority.resources.daemon.configuration = false;
+    }
     validated.secret_sources.clear();
     // The operator's process fixtures have a read/write scope rooted at
     // the daemon directory. Keep every actor's credential outside it.
@@ -533,6 +553,52 @@ mod tests {
         assert_eq!(work.root(), "D:/work");
         assert_eq!(work.access(), &[AccessMode::Read, AccessMode::Write].into());
         assert!(fixture_scopes(Path::new(r"C:\"), Path::new(r"\\host\share")).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn comparison_adds_one_owner_and_pins_the_verifier_inputs_and_output() -> EvidenceResult {
+        let root = tempfile::tempdir()?;
+        let executable = std::env::current_exe()?.canonicalize()?;
+        let mut model = super::super::model::Model::start(root.path())?;
+        let configured = configure(
+            root.path(),
+            &executable,
+            "a",
+            &model,
+            Mode::Comparison(&executable),
+        )?;
+        model.finish()?;
+        let configuration: DaemonConfig = toml::from_str(&fs::read_to_string(configured.config)?)?;
+        let [owner] = configuration.actors.as_slice() else {
+            return Err("comparison must have one actor".into());
+        };
+        assert_eq!(owner.preset, AuthorityPresetConfig::WorkflowOwner);
+        assert!(!owner.authority.resources.daemon.configuration);
+        assert_eq!(owner.authority.resources.network, NetworkScope::empty());
+        let document: Value = serde_json::from_slice(&fs::read(
+            root.path().join("daemon-a/compare-delivery-profile.json"),
+        )?)?;
+        let profile = document.get("profile").ok_or("missing profile")?;
+        assert_eq!(profile.get("executable"), Some(&json!(executable)));
+        assert_eq!(
+            profile.pointer("/implementation/content_digest"),
+            Some(&json!(hash_file(&executable)?.0))
+        );
+        assert_eq!(profile.get("arguments"), Some(&json!(["verify"])));
+        assert_eq!(
+            profile.get("inputs"),
+            Some(&json!([
+                {"input":"first","relative_path":"first.json"},
+                {"input":"second","relative_path":"second.json"}
+            ]))
+        );
+        assert_eq!(
+            profile.get("outputs"),
+            Some(&json!([
+                {"name":"verdict","relative_path":"verdict.txt","media_type":"text/plain","required":true}
+            ]))
+        );
         Ok(())
     }
 

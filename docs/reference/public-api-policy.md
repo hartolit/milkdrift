@@ -28,6 +28,13 @@ serialized in frozen starts. Runtime's task records expose immutable starts/resu
 and authorized daemon projections. Construction and transition ownership remain in runtime;
 clients never write those records directly.
 
+The daemon maps the public decision into blueprint's `WorkflowDecision`.
+Control uses runtime's `DirectionPreview` and `TaskRuntime::guide` to bind
+a direct grant to the selected evidence. The daemon projects the relevant
+part of `Steering` on a task window. Grant credentials stay internal.
+Storage and runtime share `MAX_RECENT_WORKFLOW_ACCEPTANCES` to check the
+same suffix against actor-scoped receipts.
+
 Cumulative task and model-batch counts use `u64` in the blueprint, runtime
 and client contracts. The retained row count stays `u32`. Read a guarded
 page against that count, since the total ever admitted measures spending.
@@ -272,7 +279,7 @@ starts a worker or grants a workflow permission.
 `WorkflowRecord::project_legacy` for inline tasks and `WorkflowRecord::project_addressed`
 for physical 25. Both receive the complete inventory of one workflow
 so they can identify planners whose replies require individual review, even before a
-reply exists. Physical 26 through 40 keep their previously recorded bindings and review
+reply exists. Physical 26 through 41 keep their previously recorded bindings and review
 flags without calling either historical projector. Supply
 `WorkflowRecord::upgrade_work_index` and then `WorkflowRecord::verify_import`
 for every source format. Pass the source physical version to the upgrade

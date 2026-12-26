@@ -76,7 +76,9 @@ impl WorkflowRecord {
         mut snapshot: WorkflowSnapshot,
         physical: u32,
     ) -> Result<WorkflowIndexUpgrade, RuntimeError> {
-        if !matches!(physical, 19 | 20 | 25..=40)
+        if !matches!(physical, 19 | 20 | 25..=41)
+            || snapshot.document.get("steering").is_some()
+            || snapshot.document.get("recent_acceptances").is_some()
             || snapshot.load.is_some() != (physical >= 37)
             || physical >= 28 && snapshot.work_index.is_none()
         {
@@ -84,7 +86,7 @@ impl WorkflowRecord {
                 "unsupported source format for work index conversion".into(),
             ));
         }
-        let record = if physical == 40 {
+        let record = if physical >= 40 {
             Self::read_graph(store, &mut snapshot)?
         } else {
             Self::projection_record(store, &mut snapshot)?

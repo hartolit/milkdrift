@@ -1,0 +1,383 @@
+//! Direction changes share admission's generation guard and receipt. The
+//! scheduler can test an identity without reopening its settled ancestors.
+mod checks;
+mod review;
+
+use super::{TaskId, TaskRecord, TaskRuntime, TaskState, WorkflowId, WorkflowRecord};
+use crate::RuntimeError;
+use milkdrift_blueprint::{
+    MAX_LIVE_WORKFLOW_TASKS, ProtectedCheck, TaskChange, TaskDefinition, TaskInputBinding,
+    TaskTool, WorkflowDecision, WorkflowOperation,
+};
+use milkdrift_persistence::TimestampMillis;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+pub(super) const MAX_REVIEW_SOURCES: usize = 256;
+const RECENT_CHANGES: usize = 8;
+
+/// Accepted direction. The permission set is replaced at a redirect. Frozen
+/// dispatches and terminal observations retain their original identities.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Steering {
+    /// Generation of enrollment or the most recent change of objective.
+    pub version: u64,
+    /// Current purpose.
+    pub objective: String,
+    /// Why the owner chose the current direction.
+    pub reason: String,
+    /// Earlier observation challenging the preceding direction.
+    pub dissent: Option<TaskId>,
+    /// Exact permitted selections and their effect limits.
+    pub operations: Vec<WorkflowOperation>,
+    /// Contracts protected against direct and indirect edits.
+    pub checks: Vec<ProtectedCheck>,
+    /// Decisions on the current contracts, keyed by check name.
+    pub approvals: BTreeMap<String, CheckApproval>,
+    /// A stop fences all further work, including planning.
+    pub stopped: bool,
+    /// Recent explanations in acceptance order. Older control deltas remain in storage.
+    pub changes: VecDeque<ReviewedChange>,
+    // Only reviewed survivors and new work have permission. This makes
+    // absence fail closed for off-page tasks and late earlier results.
+    allowed: BTreeSet<TaskId>,
+    protected: BTreeSet<TaskId>,
+    bindings: BTreeSet<String>,
+    carried: BTreeSet<TaskId>,
+}
+
+/// One manual decision and the outcome it superseded.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewedChange {
+    /// Workflow generation accepting the decision.
+    pub generation: u64,
+    /// Authenticated decision maker.
+    pub actor: String,
+    /// Decision kind for display.
+    pub action: String,
+    /// Reason given by this actor.
+    pub reason: String,
+    /// Earlier dispositions retained when the criteria or direction changed.
+    pub superseded: BTreeMap<String, CheckApproval>,
+}
+
+/// Exact evidence closed by a direct, authorized decision.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckApproval {
+    /// Grant approved by Control. Required for every persisted disposition.
+    pub authority: Option<crate::CommandAuthorityClaim>,
+    /// Actor who reviewed the observation.
+    pub actor: String,
+    /// Acceptance generation.
+    pub generation: u64,
+    /// Identity of the check, direction, frozen inputs and verifier result.
+    pub evidence: String,
+    /// Explanation supplied alongside the attestation.
+    pub reason: String,
+}
+
+/// The effect of one proposed decision on a specific accepted task.
+pub struct DirectionImpact {
+    /// Stable identity.
+    pub task: TaskId,
+    /// Accepted definition version.
+    pub version: u64,
+    /// Short human-readable label.
+    pub title: String,
+    /// Execution outcome before this change.
+    pub state: TaskState,
+    /// A recorded start can no longer be revised.
+    pub frozen: bool,
+    /// Entry may have effects even after permission is lost.
+    pub entered: bool,
+    /// Would this task have permission in the reviewed direction?
+    pub permitted: bool,
+    /// Permission before the proposed decision.
+    pub currently_permitted: bool,
+    /// Existing path claims selected by this definition.
+    pub paths: Vec<milkdrift_blueprint::TaskPathAccess>,
+}
+
+/// A generation-bound review. Control checks disclosure of the evidence
+/// before returning this preview and again before committing its proof.
+pub struct DirectionPreview {
+    /// Approvals that must still have authority at completion.
+    pub approvals: Vec<CheckApproval>,
+    /// Configured selections required by this decision.
+    pub operations: Vec<WorkflowOperation>,
+    /// Exact binding of the proposal to the actor and affected records.
+    pub proof: String,
+    /// Generation reviewed by the actor.
+    pub generation: u64,
+    /// Live tasks and the selected evidence closure in task order.
+    pub tasks: Vec<DirectionImpact>,
+    /// Named publications the caller must be able to read.
+    pub evidence: Vec<(TaskId, String, milkdrift_capability::ArtifactReference)>,
+    /// Requirements that remain in force after this decision.
+    pub checks: Vec<ProtectedCheck>,
+}
+
+impl Steering {
+    /// Whether a task can participate in this direction.
+    #[must_use]
+    pub fn permits(&self, id: &TaskId) -> bool {
+        !self.stopped && self.allowed.contains(id)
+    }
+
+    /// Whether a current requirement depends on this exact task.
+    #[must_use]
+    pub fn protects(&self, id: &TaskId) -> bool {
+        self.protected.contains(id)
+    }
+
+    /// Whether this task was explicitly retained across a redirect.
+    #[must_use]
+    pub fn carries(&self, id: &TaskId) -> bool {
+        self.carried.contains(id)
+    }
+
+    pub(super) fn pins(&self, id: &TaskId) -> bool {
+        self.protects(id) || self.dissent.as_ref() == Some(id) || self.carried.contains(id)
+    }
+
+    fn operation(&self, definition: &TaskDefinition) -> Result<&WorkflowOperation, RuntimeError> {
+        let capability = &definition.capability;
+        self.operations
+            .iter()
+            .find(|op| {
+                capability
+                    .exact_capability()
+                    .is_some_and(|id| id.as_str() == op.capability)
+                    && capability.operation().as_str() == op.operation
+            })
+            .ok_or_else(|| invalid("this executor is outside the reviewed workflow boundary"))
+    }
+
+    fn check_definition(&self, definition: &TaskDefinition) -> Result<(), RuntimeError> {
+        let op = self.operation(definition)?;
+        if definition.actions.is_some() {
+            return Err(invalid(
+                "manual steering requires individual review of proposals",
+            ));
+        }
+        if (!definition.tools.is_empty() && !op.allow_tools)
+            || (definition.paths.iter().any(|path| path.write) && !op.allow_writes)
+        {
+            return Err(invalid("task tools or writes exceed the reviewed effects"));
+        }
+        for tool in &definition.tools {
+            if let TaskTool::Process { capability } = tool
+                && !self.operations.iter().any(|allowed| {
+                    capability
+                        .exact_capability()
+                        .is_some_and(|id| id.as_str() == allowed.capability)
+                        && capability.operation().as_str() == allowed.operation
+                        && allowed.allow_writes
+                        && op.allow_writes
+                })
+            {
+                return Err(invalid(
+                    "a process tool requires an explicit writer allowance",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn check_task(&self, task: &TaskRecord) -> Result<(), RuntimeError> {
+        self.check_definition(&task.definition)?;
+        if task.removed
+            || task.stop_requested
+            || task
+                .definition
+                .dependencies
+                .iter()
+                .chain(&task.definition.corrective_of)
+                .any(|id| !self.permits(id))
+        {
+            return Err(invalid(
+                "review all prerequisites before using earlier work",
+            ));
+        }
+        if let Some(start) = &task.frozen {
+            let selected = start.dispatch.resolution();
+            if !self.matches(selected) {
+                return Err(invalid(
+                    "frozen executor differs from the reviewed generation",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn matches(
+        &self,
+        selected: &milkdrift_capability::ResolvedCapabilitySnapshot,
+    ) -> bool {
+        self.operations.iter().any(|op| {
+            op.capability == selected.capability().as_str()
+                && op.operation == selected.operation().as_str()
+                && op.generation == selected.descriptor_revision()
+                && (op.allow_writes
+                    || matches!(
+                        selected.operation_contract().side_effect(),
+                        milkdrift_capability::SideEffectClass::None
+                            | milkdrift_capability::SideEffectClass::ReadOnly
+                    ))
+        })
+    }
+}
+
+impl WorkflowRecord {
+    pub(super) fn permits_task(&self, id: &TaskId) -> bool {
+        self.steering.as_ref().is_none_or(|s| s.permits(id))
+    }
+
+    pub(super) fn check_direction(&self) -> Result<(), RuntimeError> {
+        let Some(s) = &self.steering else {
+            return Ok(());
+        };
+        let decision = WorkflowDecision::Enroll {
+            objective: s.objective.clone(),
+            reason: s.reason.clone(),
+            operations: s.operations.clone(),
+            checks: s.checks.clone(),
+            carry: s.carried.iter().cloned().collect(),
+        };
+        if decision.validate().is_err()
+            || !(2..=self.decision_generation).contains(&s.version)
+            || s.changes.is_empty()
+            || s.changes.len() > RECENT_CHANGES
+            || s.changes
+                .iter()
+                .any(|event| event.generation > self.decision_generation)
+            || s.checks.iter().any(|check| !s.protects(&check.verifier))
+            || s.protected.len() > MAX_REVIEW_SOURCES
+            || s.approvals.iter().any(|(name, approval)| {
+                approval.authority.is_none()
+                    || !s.checks.iter().any(|c| &c.name == name)
+                    || approval.generation < s.version
+                    || approval.generation > self.decision_generation
+            })
+            || self.finish_when_settled && (s.stopped || s.checks.len() != s.approvals.len())
+        {
+            return Err(RuntimeError::InvalidHistory(
+                "invalid direction or evidence decisions".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn guard_binding(&self, name: &str) -> Result<(), RuntimeError> {
+        if let Some(s) = &self.steering
+            && (s.bindings.contains(name) || s.stopped || self.finish_when_settled)
+        {
+            return Err(invalid(
+                "this binding is protected or the direction has closed",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn guard_changes(
+        &mut self,
+        changes: &[TaskChange],
+        aliases: &BTreeMap<TaskId, TaskId>,
+    ) -> Result<(), RuntimeError> {
+        let Some(s) = &self.steering else {
+            return Ok(());
+        };
+        let fixed = |id: &TaskId| s.protects(id) || s.carried.contains(id);
+        for change in changes {
+            if matches!(
+                change,
+                TaskChange::Guide { .. }
+                    | TaskChange::Stop { .. }
+                    | TaskChange::DismissAdmission { .. }
+            ) {
+                continue;
+            }
+            if s.stopped || self.finish_when_settled {
+                return Err(invalid(
+                    "this direction has closed; review a new direction first",
+                ));
+            }
+            match change {
+                TaskChange::Finish => {
+                    return Err(invalid("review the protected evidence before finishing"));
+                }
+                TaskChange::Revise { task, .. } | TaskChange::Remove { task, .. }
+                    if fixed(task) =>
+                {
+                    return Err(invalid(
+                        "this task is part of a reviewed requirement or carried evidence",
+                    ));
+                }
+                TaskChange::AdoptCorrection {
+                    task,
+                    correction,
+                    redirects,
+                } if fixed(task)
+                    || fixed(correction)
+                    || !s.permits(task)
+                    || !s.permits(correction)
+                    || redirects
+                        .iter()
+                        .any(|r| fixed(&r.consumer) || !s.permits(&r.consumer)) =>
+                {
+                    return Err(invalid(
+                        "a correction cannot replace protected or superseded evidence",
+                    ));
+                }
+                TaskChange::BindInput { name, .. } => self.guard_binding(name)?,
+                TaskChange::Add { definition, .. } | TaskChange::Revise { definition, .. } => {
+                    s.check_definition(definition)?
+                }
+                _ => {}
+            }
+        }
+        let Some(s) = &mut self.steering else {
+            return Ok(());
+        };
+        s.allowed.extend(aliases.values().cloned());
+        for change in changes {
+            match change {
+                TaskChange::Revise { task, .. } => {
+                    s.allowed.insert(task.clone());
+                }
+                TaskChange::Remove { task, .. } => {
+                    s.allowed.remove(task);
+                }
+                _ => {}
+            }
+        }
+        if u32::try_from(s.allowed.len()).map_or(true, |count| count > MAX_LIVE_WORKFLOW_TASKS) {
+            return Err(invalid(
+                "review a new direction before authorizing more task identities",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_new_work(&self, reviewed: &[TaskId]) -> Result<(), RuntimeError> {
+        if let Some(s) = &self.steering {
+            for id in reviewed {
+                let task = self
+                    .tasks
+                    .get(id)
+                    .ok_or_else(|| invalid("missing admitted task"))?;
+                if !task.removed {
+                    s.check_task(task)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn invalid(message: impl std::fmt::Display) -> RuntimeError {
+    RuntimeError::InvalidTransition(message.to_string())
+}

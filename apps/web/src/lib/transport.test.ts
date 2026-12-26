@@ -3,6 +3,25 @@ import { DaemonClient, DaemonError, streamEvents } from './transport';
 import { PROTOCOL } from './protocol.generated';
 
 describe('authenticated observation transport', () => {
+  it('joins complete authorized publication ranges and refuses a partial or mismatched response', async () => {
+    const client = new DaemonClient('http://127.0.0.1:10001', 'private-value');
+    const { signal } = new AbortController();
+    const range = (size: number, header: string) => new Response(new Uint8Array(size), { status: 206, headers: { 'Content-Range': header } });
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(range(1048576, 'bytes 0-1048575/1048577'))
+      .mockResolvedValueOnce(range(1, 'bytes 1048576-1048576/1048577'))
+      .mockResolvedValueOnce(range(1, 'bytes 0-1/2'))
+      .mockResolvedValueOnce(range(2, 'bytes 0-1/3'));
+    const publication = await client.downloadPublication('output', 1048577, 2097152, signal);
+    expect(publication.size).toBe(1048577);
+    expect(fetchMock.mock.calls.map(([, options]) => new Headers(options?.headers).get('Range'))).toEqual(['bytes=0-1048575', 'bytes=1048576-1048576']);
+    await expect(client.downloadPublication('output', 2, 20, signal)).rejects.toThrow('incomplete');
+    await expect(client.downloadPublication('output', 2, 20, signal)).rejects.toThrow('does not match');
+    await expect(client.downloadPublication('output', 21, 20, signal)).rejects.toThrow('limit');
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    fetchMock.mockRestore();
+  });
+
   it('keeps credentials in headers and clears them on disconnect', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ protocol: PROTOCOL, value: { daemon_id: 'a' } })));
     const client = new DaemonClient('http://127.0.0.1:10001', 'private-value');

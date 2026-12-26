@@ -88,6 +88,60 @@ next to the question. A later pause has a different number. Supplying input leav
 force. A pending stop or policy hold can still prevent entry. After a lost reply look up the
 original command identity before sending a fresh request.
 
+## Review a change of direction
+
+Ordinary tasks and follow-ups need no enrollment. When a workflow needs a shared objective,
+inspect `workflow show WORKFLOW_ID`. It shows your permissions, recent accepted request IDs,
+the next decision, spending and any outstanding effects on this page. Use the cursor to
+inspect more tasks. After enrollment the same view shows the objective, reasons, challenge,
+protected checks, current approvals and earlier approvals reopened by a change.
+
+Put **one decision** in a JSON file. For example, to redirect an enrolled workflow after a
+review, replace the example task IDs with the IDs of a completed challenge and an independent
+calibration task. Include any prerequisites of the calibration in `carry`. An empty list holds
+all earlier work. Use `null` for `dissent` if there is no challenge.
+
+```json
+{
+  "kind": "redirect",
+  "objective": "Compare the two client traces",
+  "reason": "The server measurement omits client delay",
+  "dissent": "review-task",
+  "carry": ["calibration-task"]
+}
+```
+
+Use the workflow generation you reviewed. Choose a new output file in a private directory.
+The preview displays each affected task's old and proposed permission, declared paths,
+recorded entries, evidence and checks. Review those effects before confirming the guide
+command. Already entered effects can finish and stay charged.
+
+```sh
+milkdrift workflow show WORKFLOW_ID
+milkdrift workflow preview-direction WORKFLOW_ID redirect.json --generation 7 --output review.json
+milkdrift workflow guide review.json --request compare-2
+milkdrift workflow receipt compare-2
+```
+
+Omit `--output` to inspect without saving. The proof stays in the saved file, including in
+`--json` mode. Keep that file private and retain the exact `--request` ID separately.
+For a noninteractive submission, add `--yes` after reviewing the preview. If the reply is
+lost, check the receipt on the original daemon as the same actor. To replay, use the same
+file and request ID. A changed workflow can invalidate the preview. Read the new generation,
+review its consequences and use a fresh request ID for a new decision.
+
+Use this same preview and guide procedure for each decision. Every decision needs a
+`reason`. The [control API](../../docs/reference/control-api.md) describes the wire format.
+
+| Decision kind | What to review |
+| --- | --- |
+| `enroll` | Give the `objective`, `operations`, `checks` and initial task IDs to `carry`. For each operation select the `capability`, `operation` and `generation` from `workflow capabilities` and specify `allow_tools` and `allow_writes`. |
+| `redirect` | Replace the objective and name only independent earlier work to keep. A writer cannot carry forward. Prior approvals reopen. |
+| `amend` | Replace the complete `checks` list, including unchanged requirements, with permission to change criteria. Review each check's `name`, `verifier` task ID, `output` name, exact `positive` text and `owner_approval` flag. |
+| `attest` | Supply the `check` name. Inspect the verifier's frozen inputs with `workflow task` and its result with `workflow result`. Approval requires direct authority and can be reserved to the original owner. |
+| `stop` | Withdraw future work and request cancellation of remaining effects. Inspect settlement separately. Use `workflow stop WORKFLOW TASK` to request cancellation of just one task. |
+| `finish` | Resolve outstanding work and approve every protected check against its current evidence before requesting completion. |
+
 ## Continue from an answer
 
 When the first task completes, add another task to the same workflow. This command **submits**
@@ -171,8 +225,10 @@ current guards. The daemon either accepts every change atomically or refuses the
 
 One batch can add parallel tasks with local aliases, set required/optional input policies, consume
 a failed task through `settled_outcome`, revise future dependencies, supply missing inputs and
-adopt a successful correction with explicit version-guarded consumer redirects. Required output
-bindings still require producer success. Correction adoption preserves the failed original and
+adopt a successful correction with explicit version-guarded consumer redirects. For each task
+in `dependencies`, set the matching ID or alias in `dependency_predicates` to `success` or
+`settled`. The latter accepts any proven terminal outcome. Required output bindings still
+require producer success. Correction adoption preserves the failed original and
 started consumers' frozen inputs. Use an explicit `finish` change for completion, `wait` for a
 decision, `resume` for a named pause and `continue` to reconsider a separate policy hold.
 Workflow inspection exposes the shared cumulative limits. Resume never resets prior spending.

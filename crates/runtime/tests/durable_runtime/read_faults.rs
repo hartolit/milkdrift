@@ -39,10 +39,11 @@ pub(super) fn fixture(
 
 type ReadHook = Box<dyn Fn(&WorkflowId, u64) -> TestResult + Send + Sync>;
 
-pub(super) struct ReadFaults {
+pub(in super::super) struct ReadFaults {
     store: Arc<RedbStore>,
     fault: Mutex<Option<(WorkflowId, TaskId, Value)>>,
     document: Mutex<Option<Value>>,
+    pub(super) header_version: Mutex<Option<Option<u64>>>,
     hide_output_credit: AtomicBool,
     decisions: Mutex<Option<BTreeMap<TaskId, Value>>>,
     decision_reads: Mutex<Vec<Vec<TaskId>>>,
@@ -61,11 +62,12 @@ pub(super) struct ReadFaults {
 }
 
 impl ReadFaults {
-    pub(super) fn new(store: Arc<RedbStore>) -> Self {
+    pub(in super::super) fn new(store: Arc<RedbStore>) -> Self {
         Self {
             store,
             fault: Mutex::default(),
             document: Mutex::default(),
+            header_version: Mutex::default(),
             hide_output_credit: AtomicBool::default(),
             decisions: Mutex::default(),
             decision_reads: Mutex::default(),
@@ -127,7 +129,7 @@ impl ReadFaults {
         Ok(())
     }
 
-    pub(super) fn next_document(&self, value: Value) -> TestResult {
+    pub(in super::super) fn next_document(&self, value: Value) -> TestResult {
         *self
             .document
             .lock()
@@ -640,7 +642,16 @@ impl WorkflowStore for ReadFaults {
         self.store.workflow_storage_usage()
     }
     fn workflow_header(&self, id: &WorkflowId) -> Result<Option<WorkflowHeader>, PersistenceError> {
-        self.store.workflow_header(id)
+        let mut header = self.store.workflow_header(id)?;
+        if let Some(header) = &mut header
+            && let Some(version) = *self
+                .header_version
+                .lock()
+                .map_err(|_| PersistenceError::Corruption("header fault poisoned".into()))?
+        {
+            header.document_version = version;
+        }
+        Ok(header)
     }
     fn workflow_headers(
         &self,

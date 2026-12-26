@@ -65,6 +65,15 @@ and copies. The store indexes active work and retains evidence under separate li
 the target in [0054](decisions/0054-continuous-workflows.md). The following describes the
 current task path during adoption.
 
+A person can enroll an existing workflow in manual steering. Blueprint owns
+the decision and predicate vocabulary. Control checks the direct grant and
+reads the selected evidence under the actor's current scope. Runtime selects
+the affected tasks and checks the same review again under the admission lock.
+The resulting direction controls scheduler selection, final entry and each
+mediated step. An earlier start keeps its original evidence and spending.
+Storage binds changes to the accepting receipt. The daemon projects the
+authorized return view for both clients.
+
 Missing required supplied inputs keep tasks queued. Task-output bindings require either a declared
 producer output or an actual retained named result, with publication and access checks for the latter.
 Settled-outcome bindings explicitly permit a failed producer's retained outcome.

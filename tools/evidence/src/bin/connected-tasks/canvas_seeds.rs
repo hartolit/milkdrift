@@ -284,6 +284,11 @@ async fn offpage(client: &ControlClient) -> EvidenceResult<Value> {
         json!({"kind":"task_output","task":producer,"output":"model_response","optional":false}),
     )?;
     field(&mut revised, "dependencies", json!([producer]))?;
+    field(
+        &mut revised,
+        "dependency_predicates",
+        json!({(producer):"success"}),
+    )?;
     change(
         client,
         &initial.workflow_id,
@@ -330,6 +335,11 @@ async fn historical(client: &ControlClient) -> EvidenceResult<Value> {
         json!({"report":{"kind":"task_output","task":original,"output":"report","optional":false}}),
     )?;
     field(&mut consumer, "dependencies", json!([original]))?;
+    field(
+        &mut consumer,
+        "dependency_predicates",
+        json!({(original.clone()):"success"}),
+    )?;
     let mut changes = vec![json!({"kind":"add","alias":"consumer","definition":consumer})];
     for (name, label) in [
         ("compatible", "Compatible correction"),

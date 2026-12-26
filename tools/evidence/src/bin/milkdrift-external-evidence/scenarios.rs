@@ -5,8 +5,8 @@ use super::{
     ScenarioEvidence, Value, client_error, json, workflows,
 };
 use milkdrift_control_protocol::tasks::{
-    ChangeWorkflowRequest, InputBinding, InputValue, TaskChangeDto, TaskReadDto, TaskStateDto,
-    WorkflowReadDto,
+    ChangeWorkflowRequest, DependencyPredicateDto, InputBinding, InputValue, TaskChangeDto,
+    TaskReadDto, TaskStateDto, WorkflowReadDto,
 };
 
 #[expect(
@@ -80,7 +80,7 @@ pub(super) async fn run_process_scenario(
     correction
         .inputs
         .insert("prompt".into(), workflows::text(prompt));
-    correction.dependencies.push(review.clone());
+    workflows::depends_on(&mut correction, &review, DependencyPredicateDto::Success);
     correction.inputs.insert(
         "review".into(),
         InputBinding::TaskOutput {
@@ -96,7 +96,11 @@ pub(super) async fn run_process_scenario(
         "Run the real independent Rust checks",
         Some(repository),
     );
-    verification.dependencies.push("corrective-coding".into());
+    workflows::depends_on(
+        &mut verification,
+        "corrective-coding",
+        DependencyPredicateDto::Success,
+    );
     verification.corrective_of = Some(weak.clone());
     workflows::output(
         &mut verification,

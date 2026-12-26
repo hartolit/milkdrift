@@ -1,0 +1,384 @@
+use super::{
+    CheckApproval, DirectionImpact, DirectionPreview, RECENT_CHANGES, ReviewedChange, Steering,
+    TaskId, TaskRuntime, TaskState, TimestampMillis, WorkflowDecision, WorkflowId, WorkflowRecord,
+    invalid,
+};
+use crate::RuntimeError;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+impl DirectionPreview {
+    /// Tie a preview to the authenticated grant so reauthentication under a
+    /// replacement grant requires a new review, even for the same actor.
+    ///
+    /// # Errors
+    /// Returns an encoding error for an invalid claim.
+    pub fn bind_grant(&mut self, claim: &crate::CommandAuthorityClaim) -> Result<(), RuntimeError> {
+        self.proof = bind(&self.proof, claim)?;
+        Ok(())
+    }
+}
+
+fn bind(proof: &str, claim: &crate::CommandAuthorityClaim) -> Result<String, RuntimeError> {
+    Ok(blake3::hash(&serde_json::to_vec(&(proof, claim))?).to_string())
+}
+
+impl TaskRuntime {
+    /// Evaluate a prospective direction without consuming a key, starting
+    /// work or modifying the workflow. Control must first check the actor
+    /// and then authorize every returned evidence reference.
+    ///
+    /// # Errors
+    /// Refuses a stale generation, unsupported decision or incomplete review.
+    pub fn preview_direction(
+        &self,
+        actor: &str,
+        workflow: &WorkflowId,
+        expected_generation: u64,
+        decision: &WorkflowDecision,
+    ) -> Result<DirectionPreview, RuntimeError> {
+        let record = self.direction_workflow(workflow, decision)?;
+        if record.generation != expected_generation {
+            return Err(invalid("workflow changed; review the new generation"));
+        }
+        let next = record.review(actor, decision)?;
+        let mut tasks = Vec::new();
+        let mut evidence = Vec::new();
+        let roots = record.review_roots(decision);
+        for (id, task) in &record.tasks {
+            tasks.push(DirectionImpact {
+                task: id.clone(),
+                version: task.version,
+                title: task.definition.title.clone(),
+                state: task.state,
+                frozen: task.frozen.is_some(),
+                entered: task.frozen.as_ref().is_some_and(|s| s.entered),
+                currently_permitted: record.permits_task(id),
+                permitted: next.permits(id),
+                paths: task.definition.paths.clone(),
+            });
+            if (next.pins(id) || roots.contains(id))
+                && let Some(result) = &task.result
+            {
+                for (name, reference) in &result.outputs {
+                    evidence.push((id.clone(), name.clone(), reference.clone()));
+                }
+            }
+        }
+        Ok(DirectionPreview {
+            operations: next.operations,
+            approvals: if matches!(decision, WorkflowDecision::Finish { .. }) {
+                next.approvals.into_values().collect()
+            } else {
+                Vec::new()
+            },
+            proof: record.review_proof(actor, decision)?,
+            generation: record.generation,
+            tasks,
+            evidence,
+            checks: next.checks,
+        })
+    }
+}
+
+impl WorkflowRecord {
+    pub(in crate::tasks) fn review_roots(&self, decision: &WorkflowDecision) -> BTreeSet<TaskId> {
+        let mut ids = BTreeSet::new();
+        if let Some(s) = &self.steering {
+            ids.extend(s.protected.iter().cloned());
+            ids.extend(s.carried.iter().cloned());
+        }
+        if let WorkflowDecision::Enroll { checks, .. } | WorkflowDecision::Amend { checks, .. } =
+            decision
+        {
+            ids.extend(checks.iter().map(|check| check.verifier.clone()));
+        }
+        if let WorkflowDecision::Enroll { carry, .. } | WorkflowDecision::Redirect { carry, .. } =
+            decision
+        {
+            ids.extend(carry.iter().cloned());
+        }
+        if let WorkflowDecision::Redirect {
+            dissent: Some(source),
+            ..
+        } = decision
+        {
+            ids.insert(source.clone());
+        }
+        ids
+    }
+
+    fn review_proof(
+        &self,
+        actor: &str,
+        decision: &WorkflowDecision,
+    ) -> Result<String, RuntimeError> {
+        let mut hash = blake3::Hasher::new();
+        serde_json::to_writer(
+            &mut hash,
+            &(
+                actor,
+                &self.id,
+                self.generation,
+                &self.steering,
+                decision,
+                &self.inputs,
+            ),
+        )?;
+        for task in self.tasks.values() {
+            serde_json::to_writer(&mut hash, task)?;
+        }
+        Ok(hash.finalize().to_string())
+    }
+
+    fn review(&self, actor: &str, decision: &WorkflowDecision) -> Result<Steering, RuntimeError> {
+        let generation = self
+            .generation
+            .checked_add(1)
+            .ok_or_else(|| invalid("workflow generation exhausted"))?;
+        let mut superseded = BTreeMap::new();
+        let mut next;
+        let action;
+        match decision {
+            WorkflowDecision::Enroll {
+                objective,
+                reason,
+                operations,
+                checks,
+                carry,
+            } => {
+                if self.steering.is_some() {
+                    return Err(invalid("this workflow already has a direction"));
+                }
+                action = "enroll";
+                next = Steering {
+                    version: generation,
+                    objective: objective.clone(),
+                    reason: reason.clone(),
+                    operations: operations.clone(),
+                    checks: checks.clone(),
+                    dissent: None,
+                    stopped: false,
+                    changes: VecDeque::new(),
+                    approvals: BTreeMap::new(),
+                    allowed: carry.iter().cloned().collect(),
+                    carried: BTreeSet::new(),
+                    protected: BTreeSet::new(),
+                    bindings: BTreeSet::new(),
+                };
+                for id in carry {
+                    let task = self
+                        .tasks
+                        .get(id)
+                        .ok_or_else(|| invalid("unknown initial task"))?;
+                    next.check_task(task)?;
+                }
+                next.protect(self)?;
+            }
+            _ => {
+                next = self
+                    .steering
+                    .clone()
+                    .ok_or_else(|| invalid("enroll this workflow before making a decision"))?;
+                if next.stopped {
+                    return Err(invalid("this workflow has been stopped"));
+                }
+                if self.finish_when_settled
+                    && !matches!(
+                        decision,
+                        WorkflowDecision::Redirect { .. } | WorkflowDecision::Stop { .. }
+                    )
+                {
+                    return Err(invalid("review a new direction to reopen this workflow"));
+                }
+                match decision {
+                    WorkflowDecision::Redirect {
+                        objective,
+                        reason,
+                        dissent,
+                        carry,
+                    } => {
+                        action = "redirect";
+                        if dissent.as_ref().is_some_and(|id| {
+                            self.tasks.get(id).is_none_or(|task| {
+                                task.result.is_none() || task.state != TaskState::Completed
+                            })
+                        }) {
+                            return Err(invalid("select a completed review as the challenge"));
+                        }
+                        next.dissent = dissent.clone();
+                        next.objective = objective.clone();
+                        next.reason = reason.clone();
+                        next.version = generation;
+                        next.allowed = carry.iter().cloned().collect();
+                        next.carried = next.allowed.clone();
+                        for id in carry {
+                            let task = self
+                                .tasks
+                                .get(id)
+                                .ok_or_else(|| invalid("unknown survivor"))?;
+                            next.check_task(task)?;
+                            Steering::check_carried_inputs(self, task)?;
+                            if !task.definition.paths.is_empty()
+                                || !task.definition.tools.is_empty()
+                                || task.definition.corrective_of.is_some()
+                                || task.adopted_correction.is_some()
+                                || next.operation(&task.definition)?.allow_writes
+                            {
+                                return Err(invalid(
+                                    "cannot prove independent resources for this task; hold it and submit new work",
+                                ));
+                            }
+                        }
+                        // A held verifier stays protected even when the actor
+                        // has not given it permission for another direction.
+                        superseded = std::mem::take(&mut next.approvals);
+                        next.pin_carried_inputs(self);
+                    }
+                    WorkflowDecision::Amend { checks, .. } => {
+                        action = "amend";
+                        if *checks == next.checks {
+                            return Err(invalid("the proposed requirements are unchanged"));
+                        }
+                        superseded = std::mem::take(&mut next.approvals);
+                        next.checks = checks.clone();
+                        next.protect(self)?;
+                    }
+                    WorkflowDecision::Attest { check, reason } => {
+                        action = "attest";
+                        let contract = next
+                            .checks
+                            .iter()
+                            .find(|c| &c.name == check)
+                            .ok_or_else(|| invalid("the reviewed check no longer exists"))?;
+                        if contract.owner_approval && actor != self.owner_actor {
+                            return Err(invalid(
+                                "this check requires the original owner's direct approval",
+                            ));
+                        }
+                        if next.approvals.contains_key(check) {
+                            return Err(invalid("this check has already been closed"));
+                        }
+                        let evidence = next.evidence_digest(self, contract)?;
+                        next.approvals.insert(
+                            check.clone(),
+                            CheckApproval {
+                                authority: None,
+                                generation,
+                                actor: actor.into(),
+                                evidence,
+                                reason: reason.clone(),
+                            },
+                        );
+                    }
+                    WorkflowDecision::Stop { .. } => {
+                        action = "stop";
+                        next.stopped = true;
+                        next.allowed.clear();
+                    }
+                    WorkflowDecision::Finish { .. } => {
+                        action = "finish";
+                        for check in &next.checks {
+                            let approval = next.approvals.get(&check.name).ok_or_else(|| {
+                                invalid("close every protected check before finishing")
+                            })?;
+                            if approval.evidence != next.evidence_digest(self, check)? {
+                                return Err(invalid(
+                                    "the attestation no longer matches the required evidence",
+                                ));
+                            }
+                        }
+                        if self.held()
+                            || self
+                                .admissions
+                                .values()
+                                .any(|entry| entry.status.blocks_completion())
+                            || self.tasks.values().any(|task| !task.state.is_settled())
+                        {
+                            return Err(invalid(
+                                "settle or withdraw remaining work and resolve outstanding decisions before finishing",
+                            ));
+                        }
+                    }
+                    WorkflowDecision::Enroll { .. } => return Err(invalid("duplicate enrollment")),
+                }
+            }
+        }
+        if next.changes.len() == RECENT_CHANGES {
+            next.changes.pop_front();
+        }
+        next.changes.push_back(ReviewedChange {
+            generation,
+            actor: actor.to_owned(),
+            action: action.into(),
+            reason: decision.reason().to_owned(),
+            superseded,
+        });
+        Ok(next)
+    }
+
+    pub(in crate::tasks) fn apply_direction(
+        &mut self,
+        actor: &str,
+        decision: &WorkflowDecision,
+        preview: &str,
+        now: TimestampMillis,
+        claim: Option<&crate::CommandAuthorityClaim>,
+    ) -> Result<(), RuntimeError> {
+        let mut next = self.review(actor, decision)?;
+        let mut proof = self.review_proof(actor, decision)?;
+        if let Some(claim) = claim {
+            proof = bind(&proof, claim)?;
+        }
+        if let WorkflowDecision::Attest { check, .. } = decision {
+            next.approvals
+                .get_mut(check)
+                .ok_or_else(|| invalid("missing attestation"))?
+                .authority = Some(
+                claim
+                    .ok_or_else(|| invalid("approval requires a direct grant"))?
+                    .clone(),
+            );
+        }
+        if preview != proof {
+            return Err(invalid(
+                "the direction preview no longer matches this decision; review it again",
+            ));
+        }
+        let mut changed = Vec::new();
+        for (id, task) in &self.tasks {
+            let planner = !task.removed
+                && !task.legacy_planner
+                && (self.admissions.contains_key(id)
+                    || !task.state.is_settled() && task.definition.actions.is_some());
+            let stop = !task.state.is_settled()
+                && !next.permits(id)
+                && (next.stopped || task.frozen.as_ref().is_some_and(|start| !start.entered));
+            if planner || stop {
+                changed.push((id.clone(), planner, stop));
+            }
+        }
+        for (id, planner, stop) in changed {
+            let task = self
+                .tasks
+                .get_mut(&id)
+                .ok_or_else(|| invalid("reviewed task disappeared"))?;
+            if planner {
+                task.legacy_planner = true;
+                if let Some(proposal) = self.admissions.get_mut(&id) {
+                    proposal.repair_allowed = false;
+                }
+            }
+            if stop {
+                task.stop_requested = true;
+                if task.frozen.is_none() {
+                    task.state = TaskState::Stopped;
+                    task.ended_at = Some(now);
+                    task.reason = Some("Withdrawn when the owner stopped the investigation".into());
+                }
+            }
+        }
+        self.finish_when_settled = matches!(decision, WorkflowDecision::Finish { .. });
+        self.steering = Some(next);
+        Ok(())
+    }
+}

@@ -12,6 +12,11 @@ pub(crate) enum CliError {
     Invalid(String),
     #[error(transparent)]
     Client(#[from] ClientError),
+    #[error("{guidance}")]
+    DirectionConflict {
+        guidance: &'static str,
+        retryable: bool,
+    },
     #[error("resource not found: {0}")]
     NotFound(String),
     #[error("invocation was refused or did not complete successfully")]
@@ -45,6 +50,7 @@ pub(crate) fn exit_code(error: &CliError) -> u8 {
         | CliError::Guidance(_)
         | CliError::Client(ClientError::Configuration(_)) => 2,
         CliError::NotFound(_) => 6,
+        CliError::DirectionConflict { .. } => 4,
         CliError::Internal(_)
         | CliError::OutputCleanup { .. }
         | CliError::OutputPublished { .. } => 9,
@@ -127,6 +133,7 @@ fn emit_error(
     let limit = active_limit(error);
     let (classification, detail) = match error {
         CliError::Guidance(message) => ("invalid_input", *message),
+        CliError::DirectionConflict { guidance, .. } => ("conflict", *guidance),
         CliError::Invalid(_) | CliError::Client(ClientError::Configuration(_)) => (
             "invalid_input",
             "input rejected; check command help and the document contract",
@@ -167,6 +174,10 @@ fn emit_error(
             ErrorCode::Conflict if operation == "workflow.set-retention" => (
                 "conflict",
                 "Check workflow retention-receipt DAEMON_ID REQUEST_ID for a previous approval. If the policy changed, review a fresh preview and use a new request ID for a new decision.",
+            ),
+            ErrorCode::Conflict if operation == "workflow.guide" => (
+                "conflict",
+                "Check workflow receipt REQUEST_ID first. If the workflow changed, read workflow show WORKFLOW and review a new workflow preview-direction before submitting a fresh request ID.",
             ),
             ErrorCode::Conflict => (
                 "conflict",
@@ -217,7 +228,7 @@ fn emit_error(
     };
     let detail = if matches!(
         operation,
-        "workflow.increase-capacity" | "workflow.set-retention"
+        "workflow.increase-capacity" | "workflow.set-retention" | "workflow.guide"
     ) && limit.is_none()
         && !matches!(error, CliError::Client(ClientError::Api(api)) if matches!(api.code, ErrorCode::InvalidInput | ErrorCode::UnsupportedVersion))
         && matches!(
@@ -229,7 +240,9 @@ fn emit_error(
                 | "uncertain"
                 | "daemon_api"
         ) {
-        if operation == "workflow.set-retention" {
+        if operation == "workflow.guide" {
+            "The decision is unconfirmed. Use workflow receipt REQUEST_ID as the original actor on the same daemon. Replay only the same review file and --request ID."
+        } else if operation == "workflow.set-retention" {
             "If the approval is unconfirmed, use workflow retention-receipt DAEMON_ID REQUEST_ID as the original operator. Replay only the same preview file, --request and --reason."
         } else {
             "If the approval is unconfirmed, use workflow capacity-receipt DAEMON_ID REQUEST_ID with the original actor and values from the request file. Replay only the exact file."
@@ -257,10 +270,12 @@ fn emit_error(
         return Ok(());
     }
     let daemon_code = match error {
+        CliError::DirectionConflict { .. } => Some(ErrorCode::Conflict),
         CliError::Client(ClientError::Api(api)) => Some(api.code),
         _ => None,
     };
     let retryable = match error {
+        CliError::DirectionConflict { retryable, .. } => Some(*retryable),
         CliError::Client(client) => Some(client.retryable()),
         CliError::Deadline | CliError::Cancelled => None,
         _ => Some(false),

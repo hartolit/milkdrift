@@ -9,7 +9,9 @@ use thiserror::Error;
 use crate::TaskId;
 
 mod account;
+mod direction;
 pub use account::{WorkflowAccount, WorkflowGrant, WorkflowRenewal};
+pub use direction::{ProtectedCheck, WorkflowDecision, WorkflowOperation};
 
 /// The default maximum number of ordinary tasks admitted to one workflow.
 pub const DEFAULT_WORKFLOW_TASKS: u64 = 256;
@@ -312,6 +314,9 @@ pub struct TaskDefinition {
     /// Producers that must satisfy their declared outcome condition before entry.
     #[serde(default)]
     pub dependencies: BTreeSet<TaskId>,
+    /// Required outcomes by producer. Absence preserves pre-steering definition bytes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dependency_predicates: BTreeMap<TaskId, DependencyPredicate>,
     /// Whether successful completion or explicit successful correction is a workflow obligation.
     #[serde(default = "required_by_default")]
     pub required: bool,
@@ -330,12 +335,47 @@ const fn required_by_default() -> bool {
     true
 }
 
+/// Scheduling requirement distinct from the availability of a named output.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DependencyPredicate {
+    /// Require successful producer settlement.
+    Success,
+    /// Accept any proven terminal outcome.
+    Settled,
+}
+
 impl TaskDefinition {
+    /// Read the explicit condition or recover the effective condition in
+    /// definitions accepted before outcome predicates were part of the wire.
+    #[must_use]
+    pub fn predicate(&self, id: &TaskId) -> DependencyPredicate {
+        self.dependency_predicates.get(id).copied().unwrap_or_else(|| {
+            if self.inputs.values().any(|binding|matches!(binding,
+                TaskInputBinding::SettledOutcome{task}|TaskInputBinding::TaskOutput{task,optional:true,..} if task==id)){
+                DependencyPredicate::Settled
+            } else {DependencyPredicate::Success}
+        })
+    }
+
+    /// Check new proposals separately from validating immutable historical definitions.
+    #[must_use]
+    pub fn has_explicit_predicates(&self) -> bool {
+        self.dependencies
+            .iter()
+            .eq(self.dependency_predicates.keys())
+    }
+
     /// Validates definition bounds and explicit dependency consistency without requiring values.
     ///
     /// # Errors
     /// Refuses invalid names, paths, bounds, or bindings missing their dependency declaration.
     pub fn validate(&self) -> Result<(), TaskDefinitionError> {
+        if !self.dependency_predicates.is_empty() && !self.has_explicit_predicates() {
+            return Err(TaskDefinitionError(
+                "supply one outcome predicate per dependency".into(),
+            ));
+        }
         if self.title.trim().is_empty() || self.title.len() > 256 || self.description.len() > 4096 {
             return Err(TaskDefinitionError(
                 "task title or description is empty or oversized".into(),
@@ -560,6 +600,13 @@ impl WorkflowLimits {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TaskChange {
+    /// Apply one reviewed manual workflow decision.
+    Guide {
+        /// Prospective decision chosen by the authorized actor.
+        decision: WorkflowDecision,
+        /// Exact review proof returned by the daemon.
+        preview: String,
+    },
     /// Close a rejected model proposal after inspecting it; edits can accompany this action.
     DismissAdmission {
         /// Exact source task whose immutable response remains retained.

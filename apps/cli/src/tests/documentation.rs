@@ -116,7 +116,10 @@ fn commands(document: &str) -> TestResult<Vec<Vec<String>>> {
 #[test]
 fn maintained_cli_command_examples_parse_and_bound_waits() -> TestResult {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut documents = vec![repository.join("README.md")];
+    let mut documents = vec![
+        repository.join("README.md"),
+        repository.join("apps/cli/README.md"),
+    ];
     collect_markdown(&repository.join("docs"), &mut documents)?;
     collect_markdown(&repository.join("examples"), &mut documents)?;
     let mut total = 0;

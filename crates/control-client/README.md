@@ -10,6 +10,12 @@ The daemon maps the credential to an actor and grant; each operation checks the 
 
 ## Ordinary tasks
 
+For [manual steering](../../docs/reference/control-api.md#manual-steering),
+call `preview_direction` with the observed generation. Show the returned
+permissions and evidence before passing the same decision and proof to
+`change_workflow`. Reuse the exact body and key to recover a lost reply.
+Refresh a stale review before choosing a new key.
+
 `task_session` reports the installation identity, shared daemon name and name generation, current
 actor, rename permission, effective limits and task choices. After first authentication, use
 `with_daemon_identity` to bind subsequent requests to the learned identity. Retain that pin with

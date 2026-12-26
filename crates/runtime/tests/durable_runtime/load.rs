@@ -380,7 +380,7 @@ fn physical_36_verifies_the_old_index_and_credits_even_without_wake_hints() -> T
     let root = tempfile::tempdir()?;
     let ((_, _, control, store), _) = open(root.path(), WorkflowLoad::DEFAULT_LIMITS)?;
     let id = control.create(&context()?, "initial", request()?)?.workflow;
-    let current = store.workflow(&id)?.ok_or("missing workflow")?;
+    let current = super::before_steering(store.workflow(&id)?.ok_or("missing workflow")?)?;
     let queued = current
         .work_index
         .as_ref()

@@ -153,6 +153,8 @@ fn input_only_edits_preserve_a_paused_start_without_reading_unrelated_history() 
     assert_eq!(accepted.generation, expected.generation + 1);
     expected.generation = accepted.generation;
     expected.updated_at = now;
+    expected.document.get_mut("recent_acceptances").and_then(serde_json::Value::as_array_mut)
+        .ok_or("missing acceptance history")?.push(serde_json::json!({"actor":actor.actor().as_str(),"key":"replace","generation":accepted.generation}));
     for (field, value) in [
         ("generation", accepted.generation.into()),
         ("decision_generation", accepted.generation.into()),
@@ -482,6 +484,9 @@ fn version_five(
         .as_object_mut()
         .ok_or("metadata absent")?;
     document.insert("schema_version".into(), 5.into());
+    document
+        .remove("recent_acceptances")
+        .ok_or("missing acceptance history")?;
     document.remove("account").ok_or("missing account")?;
     document.insert("inputs".into(), serde_json::to_value(observed)?);
     Ok(historical)
@@ -618,7 +623,7 @@ fn offline_v5_splits_only_the_observed_values_and_preserves_a_refused_source() -
     destination.load = Some(upgrade.load);
     destination.reserved_receipts = upgrade.reserved_receipts;
     destination.reserved_bytes = upgrade.reserved_bytes;
-    assert_eq!(destination, current);
+    assert_eq!(destination, super::before_steering(current.clone())?);
     assert!(WorkflowRecord::project_addressed(projected.snapshot, projected.task_rows).is_err());
     Ok(())
 }
@@ -687,7 +692,7 @@ fn offline_v5_adds_only_missing_planner_holds_before_any_reply() -> TestResult {
         destination.load = Some(upgrade.load);
         destination.reserved_receipts = upgrade.reserved_receipts;
         destination.reserved_bytes = upgrade.reserved_bytes;
-        assert_eq!(destination, current);
+        assert_eq!(destination, super::before_steering(current.clone())?);
         assert_eq!(destination.reserved_receipts, 3);
         assert!(destination.reserved_bytes > projected.snapshot.reserved_bytes);
         let mut wrong = projected.snapshot.clone();

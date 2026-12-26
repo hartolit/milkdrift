@@ -6,7 +6,7 @@ observations support the claim being made. Product crates never depend on the ev
 | Tool | Purpose |
 | --- | --- |
 | `strict-checks` | Compiler, Clippy, feature, dependency, repository and redacted secret checks with retained command status. It runs no product scenarios. |
-| `connected-tasks` | Two isolated production daemons, a trusted input-dependent Cargo report process and controlled model endpoint. `serve` supports the browser journey; `check` runs a finite CLI/public-client/restart scenario and verifies cleanup. |
+| `connected-tasks` | Isolated production daemons, a trusted Cargo report process and controlled model endpoint. `serve` supports browser journeys and an optional delivery comparison. `check` runs a finite CLI and restart scenario and verifies cleanup. |
 | `compare-delivery` | Check two clients' delivery traces against the same accepted edit on each of two store fixtures. |
 | `milkdrift-external-evidence` | Real coding-process/model interoperability through ordinary daemon tasks, corrective work and strict redacted schema-2 reports. Explicit fixture mode never qualifies. |
 | `operational-evidence` | Bounded storage, queue, observation and shutdown measurements through maintained owners. Platform-specific observations identify their platform. |
@@ -121,6 +121,72 @@ source owners; new survivors require their own reviewed classification.
 The [external guide](../../docs/guides/external-evidence.md) owns real profile prerequisites,
 qualification and report handling. Passing a local fixture says that the harness worked, not that
 a real provider or installed process qualified.
+
+## Guide a delivery investigation
+
+Build the daemon, CLI, `connected-tasks` and `compare-delivery`. On Windows run
+copies from a private directory so the running fixture leaves build outputs free.
+Use a new private root below `target`. The comparison option is separate from
+`--canvas-cases` and brings up three loopback daemons. For example, with the
+copied tools on your path, start the owner in a separate terminal.
+
+```sh
+connected-tasks serve --root target/delivery --daemon BIN/milkdrift-daemon --comparison BIN/compare-delivery
+```
+
+Replace `BIN` with the directory holding the binaries and include their platform
+extensions. Keep `browser.json` private. Connect both browser and CLI to its
+entry `a` with the same disposable workflow owner. Supply `--endpoint URL`
+and `--token-file target/delivery/credentials-a/operator.token` before
+`workflow` in each CLI command below. Leave `b` and `c` unused
+until the measurement. Read `investigation.json` for the workflow and task IDs.
+
+1. Review M, the session setup and three authenticated discovery reads on the
+   empty investigation store. R consumes the retained report and challenges its
+   ability to explain client delay. The workflow is paused with K, an independent
+   local clock calibration, still queued. Review the five configured operations,
+   keep K at enrollment and redirect to client delivery with R as dissent and K
+   as the only survivor. The files `enroll.json` and `redirect.json` contain
+   proposed decisions for these two steps.
+2. Keep the pause in place. Run `connected-tasks trace --root target/delivery`.
+   Inspect `first.json` and `second.json`. The tool uploads those exact observations
+   and prepares `trace-changes.json`. Review it with
+   `milkdrift workflow edit WORKFLOW target/delivery/trace-changes.json --preview`.
+   Submit the same command without `--preview` to admit the two trace publications
+   and the verifier. Each publication uses its own named input. The verifier
+   requires both producer tasks to succeed.
+3. Use `connected-tasks criterion --root target/delivery` to look up the accepted
+   verifier ID and prepare `amend.json`. Review and adopt this new check before
+   resuming. It requires the exact text `pass` and direct owner attestation.
+4. Resume the observed pause. Inspect K, both original traces and the verdict
+   before deciding whether to attest to `Paired client delivery`. Record your
+   reasoning and request finish separately. Leave the cause open if these
+   observations cannot distinguish explanations.
+
+For each decision use the browser or
+`milkdrift workflow preview-direction WORKFLOW DECISION.json --generation N --output REVIEW.json`.
+Read the current generation again before each preview. Use a fresh private
+review file. After checking the proposed consequences, submit it with
+`milkdrift workflow guide REVIEW.json --request NEW_ID`. Keep that same file
+and request identity for exact replay. Stop the fixture with
+`connected-tasks control --root target/delivery stop`.
+
+The [observers](src/bin/connected-tasks/comparison/observation.rs) measure one
+guarded pause on each store. B has only the probe workflow. C has 16 earlier
+workflows with completed local processes before its probe. Two independent
+Rust HTTP clients subscribe before the edit and use the next periodic
+invalidation to read the workflow and receipt. Each checks both against the
+same accepted edit. A third connection times a direct workflow read.
+
+Both observers use the same local monotonic origin. Setup includes opening
+their sessions and streams. Submission and reply bound acceptance. The trace
+reports the midpoint and half the interval rounded outward by one microsecond.
+Queue time measures waiting for the client scheduler. Read time includes both
+HTTP reads. Rendering ends when the client flushes its line of terminal output.
+These timings cannot measure browser paint, internal daemon queuing or another
+device's clock. A missed event, refusal, resync or timeout aborts capture.
+Keep that outcome and repeat on a new root. One pair per condition cannot
+establish a distribution.
 
 ## Compare delivery traces
 

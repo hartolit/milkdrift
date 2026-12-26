@@ -44,6 +44,7 @@ describe('bounded canvas authoring', () => {
     expect(frozen.path).toBe('/v1/workflows');
     expect('tasks' in frozen.request && frozen.request.tasks).toHaveLength(4);
     expect(compose.definition.dependencies).toEqual(research.map((task) => task.id));
+    expect(compose.definition.dependency_predicates).toEqual(Object.fromEntries(research.map((task) => [task.id, 'success'])));
     const request = JSON.stringify(frozen.request);
     updateInstructions(canvas, research[0], 'Changed later');
     expect(JSON.stringify(frozen.request)).toBe(request);
@@ -85,9 +86,24 @@ describe('bounded canvas authoring', () => {
     const canvas = createCanvas(session(), { kind: 'new' }), task = addCanvasTask(canvas, session());
     const first = connectBinding(canvas, task, { kind: 'task_output', task: 'producer', output: 'model_response', optional: false }, session());
     const second = connectBinding(canvas, task, { kind: 'task_output', task: 'producer', output: 'final_text', optional: true }, session());
+    expect(task.definition.dependency_predicates).toEqual({ producer: 'settled' });
     removeConnection(task, first); expect(task.definition.dependencies).toEqual(['producer']);
     task.explicitDependencies = ['producer']; synchronizeDependencies(task);
     removeConnection(task, second); expect(task.definition.dependencies).toEqual(['producer']);
+    expect(task.definition.dependency_predicates).toEqual({ producer: 'success' });
+  });
+
+  it('keeps accepted scheduling choices independent of an unrelated input change', () => {
+    const accepted = acceptedTask();
+    accepted.definition.dependencies = ['producer', 'ordered'];
+    accepted.definition.inputs.answer = { kind: 'task_output', task: 'producer', output: 'answer', optional: true };
+    accepted.definition.dependency_predicates = { producer: 'success', ordered: 'settled' };
+    const canvas = createCanvas(session(), { kind: 'existing', workflowId: 'workflow-a', title: 'A', generation: 1 });
+    const task = reviseTask(canvas, accepted, session());
+    const input = connectBinding(canvas, task, { kind: 'settled_outcome', task: 'another' }, session());
+    expect(task.definition.dependency_predicates).toEqual({ producer: 'success', ordered: 'settled', another: 'settled' });
+    removeConnection(task, input);
+    expect(task.definition.dependency_predicates).toEqual(accepted.definition.dependency_predicates);
   });
 
   it('keeps source edits local to connected tasks and allocates distinct missing inputs', () => {

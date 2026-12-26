@@ -11,9 +11,9 @@ use crate::model::delay_review;
 use milkdrift_blueprint::MAX_TASK_BATCH_ACTIONS;
 use milkdrift_control_client::ControlClient;
 use milkdrift_control_protocol::tasks::{
-    ChangeWorkflowRequest, CreateWorkflowRequest, InputBinding, InputValue, TaskChangeDto,
-    TaskDefinitionDto, TaskReadDto, TaskStateDto, WorkflowAccountDto, WorkflowReadDto,
-    WorkflowReceipt,
+    ChangeWorkflowRequest, CreateWorkflowRequest, DependencyPredicateDto, InputBinding, InputValue,
+    TaskChangeDto, TaskDefinitionDto, TaskReadDto, TaskStateDto, WorkflowAccountDto,
+    WorkflowReadDto, WorkflowReceipt,
 };
 use milkdrift_evidence::{
     EvidenceResult,
@@ -66,6 +66,9 @@ fn probe(producer: Option<&Publication>) -> EvidenceResult<TaskDefinitionDto> {
     }))?;
     if let Some(source) = producer {
         definition.dependencies.push(source.producer.clone());
+        definition
+            .dependency_predicates
+            .insert(source.producer.clone(), DependencyPredicateDto::Success);
         definition.inputs.insert(
             "prior".into(),
             InputBinding::TaskOutput {

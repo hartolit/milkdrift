@@ -211,6 +211,10 @@ impl WorkIndex {
         Ok(index)
     }
 
+    pub(super) fn live_ids(&self) -> impl Iterator<Item = &TaskId> {
+        self.live.keys()
+    }
+
     pub(super) fn open(&self) -> impl Iterator<Item = &TaskId> {
         self.live
             .iter()
@@ -449,7 +453,7 @@ fn reconstructed(
     let mut index = build(record)?;
     if snapshot.work_index.is_some()
         && snapshot.activity.wakes.is_some()
-        && record.schema_version == super::duration::SCHEMA_VERSION
+        && record.schema_version >= 7
     {
         let prior = WorkIndex::at_decision(snapshot, record.decision_generation)?;
         index.restore_fanout(record, &prior)?;

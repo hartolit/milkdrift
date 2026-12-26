@@ -72,7 +72,7 @@ impl TaskRuntime {
                 *recovery_required = false;
                 return Err(invalid("dispatch no longer owns the exact unentered task"));
             }
-            if start.stop_requested {
+            if start.stop_requested && start.permitted {
                 drop(_guard);
                 return self.finish_without_entry(
                     &workflow_id,
@@ -81,13 +81,17 @@ impl TaskRuntime {
                     "stopped before external entry",
                 );
             }
-            if start.held {
+            if start.held || !start.permitted {
                 drop(_guard);
                 return self.defer_before_entry(
                     &workflow_id,
                     &task_id,
                     &dispatch,
-                    "Workflow is paused",
+                    if start.held {
+                        "Workflow is paused"
+                    } else {
+                        "Direction changed before preparation"
+                    },
                     execution,
                     non_entry_proven,
                 );
@@ -172,21 +176,25 @@ impl TaskRuntime {
             }
             // A retry can spend the end of its wait in the worker queue or
             // acquiring a prepared handle. Check it again before entry.
-            let expired = !workflow.held()
+            let permitted = workflow.permits_descriptor(&task_id, dispatch.resolution());
+            let expired = permitted
+                && !workflow.held()
                 && !task.stop_requested
                 && workflow.hold_expired_retry(&task_id, now)?;
             if expired {
                 let expected = self.advance(&mut workflow)?;
                 self.save(&workflow, Some(expected), None)?;
             }
-            if workflow.held() {
+            if workflow.held() || !permitted {
                 drop(_guard);
                 drop(prepared);
                 return self.defer_before_entry(
                     &workflow_id,
                     &task_id,
                     &dispatch,
-                    if expired {
+                    if !permitted {
+                        "Direction changed during preparation"
+                    } else if expired {
                         "Awaiting confirmation to retry the busy resource"
                     } else {
                         "Workflow is paused"
@@ -381,14 +389,19 @@ impl TaskRuntime {
                 &format!("pre-entry cleanup remains unresolved: {error}"),
             );
         }
-        if task.stop_requested {
+        // This path also runs after restart or a failed worker handoff. A
+        // redirect that won during preparation must survive either recovery.
+        if task.stop_requested || !workflow.permits_descriptor(task_id, dispatch.resolution()) {
+            let (state, reason) = if task.stop_requested {
+                (TaskState::Stopped, "stopped before deferred external entry")
+            } else {
+                (
+                    TaskState::Failed,
+                    "Current direction excludes the frozen executor generation",
+                )
+            };
             drop(guard);
-            return self.finish_without_entry(
-                workflow_id,
-                task_id,
-                TaskState::Stopped,
-                "stopped before deferred external entry",
-            );
+            return self.finish_without_entry(workflow_id, task_id, state, reason);
         }
         let reason = match reason.into() {
             Deferral::Retry(reason) => reason,
@@ -438,11 +451,6 @@ impl TaskRuntime {
             .lock()
             .map_err(|_| invalid("task settlement lock unavailable"))?;
         let mut workflow = self.attempt_workflow(workflow_id, task_id)?;
-        if pause {
-            workflow.wait_question =
-                Some(milkdrift_contracts::truncate_utf8(reason, 4096).to_owned());
-            workflow.model_admission_wait = None;
-        }
         let task = workflow
             .tasks
             .get(task_id)
@@ -464,6 +472,21 @@ impl TaskRuntime {
                 "entered or unresolved task cannot be settled using non-entry evidence",
             ));
         }
+        // A redirect can commit between a preparation refusal and settlement.
+        // Its old reservation failure must not pause the replacement work.
+        let (state, reason) = if task.stop_requested && !workflow.permits_task(task_id) {
+            (
+                TaskState::Stopped,
+                "Direction changed before external entry",
+            )
+        } else {
+            if pause {
+                workflow.wait_question =
+                    Some(milkdrift_contracts::truncate_utf8(reason, 4096).to_owned());
+                workflow.model_admission_wait = None;
+            }
+            (state, reason)
+        };
         let task = workflow
             .tasks
             .get_mut(task_id)

@@ -15,7 +15,16 @@ use super::{TaskRecord, TaskRuntime, TaskState, WorkflowRecord, WorkflowState};
 use crate::RuntimeError;
 
 mod additions;
+mod correction;
+use correction::adopt_correction;
+pub(super) use correction::correction_result;
 mod rebind;
+
+pub(super) enum EditOrigin<'a> {
+    Direct,
+    Reviewed(&'a crate::CommandAuthorityClaim),
+    Model(&'a TaskId, bool),
+}
 
 pub(super) const MAX_PREVIOUS_DEFINITIONS: usize = 128;
 
@@ -208,7 +217,9 @@ impl TaskRuntime {
                 .validate_supplied_inputs(&inputs)
                 .map_err(invalid)?;
         }
-        let record = WorkflowRecord {
+        let mut record = WorkflowRecord {
+            steering: None,
+            recent_acceptances: Default::default(),
             decision_generation: 1,
             admissions: BTreeMap::new(),
             admitted_model_batches: 0,
@@ -238,6 +249,7 @@ impl TaskRuntime {
             committed_allowance: milkdrift_authority::AuthorityBudget::default(),
             spending_currency: None,
         };
+        record.remember(owner_actor, key);
         let acceptance = WorkflowCommandAcceptance {
             reserved_action: None,
             actor: owner_actor.to_owned(),
@@ -263,7 +275,7 @@ impl TaskRuntime {
         workflow: &WorkflowId,
         batch: TaskBatch,
     ) -> Result<WorkflowCommandReceipt, RuntimeError> {
-        self.edit_request(actor, key, workflow, batch, None, None)
+        self.edit_request(actor, key, workflow, batch, None, EditOrigin::Direct)
     }
 
     /// Binds replay to the original canonical public edit, including explicit defaults.
@@ -278,7 +290,41 @@ impl TaskRuntime {
         batch: TaskBatch,
         canonical_transport: &[u8],
     ) -> Result<WorkflowCommandReceipt, RuntimeError> {
-        self.edit_request(actor, key, workflow, batch, Some(canonical_transport), None)
+        self.edit_request(
+            actor,
+            key,
+            workflow,
+            batch,
+            Some(canonical_transport),
+            EditOrigin::Direct,
+        )
+    }
+
+    /// Commits a single decision after Control has rechecked its evidence
+    /// and exact authority. The proof covers the same grant and generation.
+    ///
+    /// # Errors
+    /// Refuses mixed commands, conflicting keys and stale reviews.
+    pub fn guide(
+        &self,
+        actor: &str,
+        key: &str,
+        workflow: &WorkflowId,
+        batch: TaskBatch,
+        transport: Option<&[u8]>,
+        claim: &crate::CommandAuthorityClaim,
+    ) -> Result<WorkflowCommandReceipt, RuntimeError> {
+        if !matches!(batch.changes.as_slice(), [TaskChange::Guide { .. }]) {
+            return Err(invalid("review one steering decision at a time"));
+        }
+        self.edit_request(
+            actor,
+            key,
+            workflow,
+            batch,
+            transport,
+            EditOrigin::Reviewed(claim),
+        )
     }
 
     pub(super) fn edit_request(
@@ -288,8 +334,13 @@ impl TaskRuntime {
         workflow: &WorkflowId,
         batch: TaskBatch,
         transport: Option<&[u8]>,
-        model_source: Option<(&TaskId, bool)>,
+        origin: EditOrigin<'_>,
     ) -> Result<WorkflowCommandReceipt, RuntimeError> {
+        let (model_source, claim) = match origin {
+            EditOrigin::Model(id, repair) => (Some((id, repair)), None),
+            EditOrigin::Direct => (None, None),
+            EditOrigin::Reviewed(claim) => (None, Some(claim)),
+        };
         let _guard = self
             .gate
             .lock()
@@ -322,7 +373,7 @@ impl TaskRuntime {
             }
         };
         if model_source.is_none()
-            && let Some(mut change) = self.prepare_rebinding(workflow, &batch)?
+            && let Some(mut change) = self.prepare_rebinding(workflow, &batch, actor, key)?
         {
             change.command = Some(acceptance(
                 change.snapshot.generation,
@@ -339,6 +390,18 @@ impl TaskRuntime {
         // clock. New tasks can also use earlier producers as long as no
         // existing definition or corrective lineage changes.
         let mut record = match (model_source, batch.changes.as_slice()) {
+            (None, [TaskChange::Guide { decision, .. }]) => {
+                self.direction_workflow(workflow, decision)?
+            }
+            (_, changes)
+                if changes
+                    .iter()
+                    .any(|change| matches!(change, TaskChange::Guide { .. })) =>
+            {
+                return Err(invalid(
+                    "a manual decision must be a separate direct command",
+                ));
+            }
             (
                 None,
                 [
@@ -374,6 +437,11 @@ impl TaskRuntime {
             },
         };
         if let Some((source, repair)) = model_source {
+            if record.steering.is_some() {
+                return Err(invalid(
+                    "enrolled workflows require individual proposal review",
+                ));
+            }
             super::model_actions::check_admission(&record, source, &batch, repair)?;
         } else {
             // Progress and redispatch do not change a pause or stop decision.
@@ -438,8 +506,13 @@ impl TaskRuntime {
         }
         let mut input_bindings = Vec::new();
         let mut renewal_result = None;
+        record.guard_changes(&batch.changes, &aliases)?;
+        let mut reviewed: Vec<_> = aliases.values().cloned().collect();
         for change in batch.changes {
             match change {
+                TaskChange::Guide { decision, preview } => {
+                    record.apply_direction(actor, &decision, &preview, now, claim)?;
+                }
                 TaskChange::DismissAdmission { task } => {
                     let admission = record
                         .admissions
@@ -525,6 +598,7 @@ impl TaskRuntime {
                 } => {
                     self.validate_future_definition(&record, &definition)?;
                     let definition = remap_definition(definition, &aliases, &record.tasks)?;
+                    reviewed.push(task.clone());
                     let value = future_task(&mut record, &task, expected_version)?;
                     if value.previous_definitions.len() >= MAX_PREVIOUS_DEFINITIONS {
                         return Err(invalid(
@@ -610,6 +684,7 @@ impl TaskRuntime {
                 TaskChange::Finish => record.finish_when_settled = true,
             }
         }
+        record.check_new_work(&reviewed)?;
         if let Some(mut graph) = expanded {
             graph.subjects.extend(aliases.values().cloned());
             // Check affected consumers and all paths back to the edit.
@@ -641,7 +716,16 @@ impl TaskRuntime {
             super::model_actions::accept_admission(&mut record, source, key, &aliases, repair)?;
         }
         let expected = self.advance(&mut record)?;
+        if record.steering.is_some()
+            && record.finish_when_settled
+            && record.state != WorkflowState::Completed
+        {
+            return Err(invalid("required work has not completed successfully"));
+        }
         record.decision_generation = record.generation;
+        if model_source.is_none() && reserved_action.is_none() {
+            record.remember(actor, key);
+        }
         let mut acceptance = acceptance(record.generation, reserved_action, &aliases);
         if let Some(renewal) = renewal_result {
             acceptance
@@ -738,160 +822,6 @@ fn stale_generation(expected: u64, actual: u64) -> RuntimeError {
     ))
 }
 
-pub(super) fn correction_result<'a>(
-    record: &'a WorkflowRecord,
-    original: &TaskRecord,
-    correction: &TaskId,
-) -> Result<&'a super::TaskResult, RuntimeError> {
-    let replacement = record
-        .tasks
-        .get(correction)
-        .ok_or_else(|| invalid("corrective task does not exist"))?;
-    if replacement.state != TaskState::Completed
-        || replacement.definition.corrective_of.as_ref() != Some(&original.id)
-        || replacement.adopted_correction.is_some()
-    {
-        return Err(invalid(
-            "adoption requires successful explicitly linked correction without an adoption chain",
-        ));
-    }
-    let result = replacement
-        .result
-        .as_ref()
-        .ok_or_else(|| invalid("successful correction lacks immutable result"))?;
-    if let Some(reason) = super::output_contract_failure(&original.definition, &result.outputs) {
-        return Err(invalid(format!(
-            "correction does not satisfy original outputs: {reason}"
-        )));
-    }
-    Ok(result)
-}
-
-fn adopt_correction(
-    record: &mut WorkflowRecord,
-    original_id: &TaskId,
-    correction: &TaskId,
-    redirects: &[milkdrift_blueprint::TaskBindingRedirect],
-) -> Result<(), RuntimeError> {
-    if redirects.len() > milkdrift_blueprint::MAX_CORRECTION_REDIRECTS || original_id == correction
-    {
-        return Err(invalid(
-            "correction redirects exceed their bound or form a cycle",
-        ));
-    }
-    let original = record
-        .tasks
-        .get(original_id)
-        .ok_or_else(|| invalid("corrected task does not exist"))?;
-    if !matches!(original.state, TaskState::Failed | TaskState::Stopped)
-        || original.adopted_correction.is_some()
-    {
-        return Err(invalid(
-            "adoption requires a settled failed/stopped task without an existing adoption",
-        ));
-    }
-    let outputs = correction_result(record, original, correction)?
-        .outputs
-        .clone();
-    let original_declarations = original.definition.outputs.clone();
-    let original_outputs = original
-        .result
-        .as_ref()
-        .map(|result| result.outputs.clone())
-        .unwrap_or_default();
-    let mut changed = BTreeSet::new();
-    let mut seen = BTreeSet::new();
-    for redirect in redirects {
-        if !seen.insert((redirect.consumer.clone(), redirect.input.clone())) {
-            return Err(invalid(
-                "correction redirects the same input more than once",
-            ));
-        }
-        let consumer = future_task(record, &redirect.consumer, redirect.expected_version)?;
-        let Some(TaskInputBinding::TaskOutput { task, output, .. }) =
-            consumer.definition.inputs.get_mut(&redirect.input)
-        else {
-            return Err(invalid(
-                "correction redirect must name an existing task-output binding",
-            ));
-        };
-        if task != original_id || !outputs.contains_key(output) {
-            return Err(invalid(
-                "correction redirect names another source or an absent replacement output",
-            ));
-        }
-        // A historical producer may have published this named result without declaring it.
-        // Its observed length is not a replacement ceiling; its media type and the task output
-        // allowance are the prospective contract. Empty declarations never bypass this check.
-        validate_redirect_output(
-            &original_declarations,
-            &original_outputs,
-            output,
-            outputs
-                .get(output)
-                .ok_or_else(|| invalid("replacement output disappeared"))?,
-        )?;
-        if changed.insert(redirect.consumer.clone()) {
-            if consumer.previous_definitions.len() >= MAX_PREVIOUS_DEFINITIONS {
-                return Err(invalid("retained task definition capacity exhausted"));
-            }
-            consumer
-                .previous_definitions
-                .push(consumer.definition.clone());
-        }
-        if let Some(TaskInputBinding::TaskOutput { task, .. }) =
-            consumer.definition.inputs.get_mut(&redirect.input)
-        {
-            *task = correction.clone();
-        }
-        consumer.definition.dependencies.insert(correction.clone());
-    }
-    for id in changed {
-        let consumer = record
-            .tasks
-            .get_mut(&id)
-            .ok_or_else(|| invalid("redirected consumer disappeared"))?;
-        if !consumer.definition.inputs.values().any(|binding| matches!(binding, TaskInputBinding::TaskOutput { task, .. } | TaskInputBinding::SettledOutcome { task } if task == original_id)) {
-            consumer.definition.dependencies.remove(original_id);
-        }
-        consumer.version = consumer
-            .version
-            .checked_add(1)
-            .ok_or_else(|| invalid("task version exhausted"))?;
-        consumer.reason = None;
-    }
-    record
-        .tasks
-        .get_mut(original_id)
-        .ok_or_else(|| invalid("corrected task disappeared"))?
-        .adopted_correction = Some(correction.clone());
-    Ok(())
-}
-
-fn validate_redirect_output(
-    declarations: &BTreeMap<String, milkdrift_blueprint::TaskOutputDeclaration>,
-    original_outputs: &BTreeMap<String, milkdrift_capability::ArtifactReference>,
-    output: &str,
-    replacement: &milkdrift_capability::ArtifactReference,
-) -> Result<(), RuntimeError> {
-    if let Some(contract) = declarations.get(output) {
-        return contract.validate_reference(replacement).map_err(invalid);
-    }
-    let original = original_outputs
-        .get(output)
-        .ok_or_else(|| invalid("redirected source lacks a retained named output"))?;
-    let media_type = original
-        .media_type()
-        .ok_or_else(|| invalid("redirected source lacks retained media type"))?;
-    let contract = milkdrift_blueprint::TaskOutputDeclaration {
-        required: true,
-        media_type: Some(media_type.into()),
-        max_bytes: milkdrift_blueprint::MAX_TASK_OUTPUT_BYTES,
-    };
-    contract.validate_reference(original).map_err(invalid)?;
-    contract.validate_reference(replacement).map_err(invalid)
-}
-
 fn canonical_transport_value(bytes: &[u8]) -> Result<serde_json::Value, RuntimeError> {
     if bytes.is_empty() || bytes.len() > 1_000_000 {
         return Err(invalid(
@@ -976,6 +906,11 @@ fn remap_definition(
         }
         Ok(id.clone())
     };
+    definition.dependency_predicates = definition
+        .dependencies
+        .iter()
+        .map(|id| Ok((resolve(id)?, definition.predicate(id))))
+        .collect::<Result<_, RuntimeError>>()?;
     definition.dependencies = definition
         .dependencies
         .iter()
@@ -1004,70 +939,4 @@ pub(super) fn revision_identity(
 }
 fn invalid(error: impl std::fmt::Display) -> RuntimeError {
     RuntimeError::InvalidCommand(error.to_string())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::validate_redirect_output;
-    use milkdrift_blueprint::TaskOutputDeclaration;
-    use milkdrift_capability::ArtifactReference;
-    use std::collections::BTreeMap;
-
-    #[test]
-    fn historical_redirect_uses_retained_media_and_finite_allowance_not_original_length()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let reference = |media: &str, bytes| {
-            ArtifactReference::new(
-                "retained-report",
-                "0".repeat(64),
-                Some(media.into()),
-                Some(bytes),
-            )
-        };
-        let original = BTreeMap::from([("report".into(), reference("text/plain", 3)?)]);
-        for (media, bytes, accepted) in [
-            ("text/plain", 40, true),
-            ("text/plain", 2_097_152, true),
-            ("text/plain", 2_097_153, false),
-            ("text/markdown", 3, false),
-        ] {
-            assert_eq!(
-                validate_redirect_output(
-                    &BTreeMap::new(),
-                    &original,
-                    "report",
-                    &reference(media, bytes)?
-                )
-                .is_ok(),
-                accepted
-            );
-        }
-        let declarations = BTreeMap::from([(
-            "report".into(),
-            TaskOutputDeclaration {
-                required: true,
-                media_type: Some("text/plain".into()),
-                max_bytes: 8,
-            },
-        )]);
-        assert!(
-            validate_redirect_output(
-                &declarations,
-                &original,
-                "report",
-                &reference("text/plain", 9)?
-            )
-            .is_err()
-        );
-        assert!(
-            validate_redirect_output(
-                &BTreeMap::new(),
-                &original,
-                "missing",
-                &reference("text/plain", 3)?
-            )
-            .is_err()
-        );
-        Ok(())
-    }
 }

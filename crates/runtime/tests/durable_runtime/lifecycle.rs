@@ -1031,6 +1031,9 @@ fn offline_legacy_wait_keeps_a_pause_start_and_receipt_at_row_cutover() -> TestR
     let prior = snapshot.generation;
     let doc = snapshot.document.as_object_mut().ok_or("document absent")?;
     doc.remove("pause");
+    let retained = doc
+        .remove("recent_acceptances")
+        .ok_or("missing acceptance history")?;
     doc.remove("account").ok_or("account absent")?;
     doc.insert("schema_version".into(), 3.into());
     doc.insert("generation".into(), snapshot.generation.into());
@@ -1119,6 +1122,19 @@ fn offline_legacy_wait_keeps_a_pause_start_and_receipt_at_row_cutover() -> TestR
     snapshot.reserved_receipts = upgrade.reserved_receipts;
     snapshot.reserved_bytes = upgrade.reserved_bytes;
     snapshot.document = projected.snapshot.document;
+    assert_eq!(
+        snapshot.document.get("schema_version"),
+        Some(&serde_json::json!(7))
+    );
+    assert!(snapshot.document.get("recent_acceptances").is_none());
+    // The test destination already holds a current creation receipt. Keep
+    // its actual acceptance window when installing the simulated old pause.
+    let fields = snapshot
+        .document
+        .as_object_mut()
+        .ok_or("missing metadata")?;
+    fields.insert("schema_version".into(), 8.into());
+    fields.insert("recent_acceptances".into(), retained);
     // The test store already has this generation's task rows. Use its
     // next guarded write to install the verified converted metadata.
     snapshot.generation += 1;
@@ -1167,7 +1183,7 @@ fn offline_legacy_wait_keeps_a_pause_start_and_receipt_at_row_cutover() -> TestR
             .ok_or("record absent")?
             .document
             .get("schema_version"),
-        Some(&serde_json::json!(7))
+        Some(&serde_json::json!(8))
     );
     fixture.edit(workflow, "answer", pause)?;
     assert_eq!(fixture.runtime.tick(1)?, vec![dispatch.clone()]);

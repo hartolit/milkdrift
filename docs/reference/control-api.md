@@ -1,4 +1,4 @@
-# Local control API 3.15
+# Local control API 3.16
 
 Use this API to submit ordinary tasks, discover permitted workflows and inspect retained results.
 All clients use the daemon's owner queue. The standalone [Svelte client](../../apps/web/README.md),
@@ -10,10 +10,10 @@ remote hosts use the [peer protocol](peer-protocol.md).
 
 Every route requires `Authorization: Bearer …`, including negotiation and health. Configuration
 maps that credential to an immutable actor/grant revision. JSON cannot choose an actor.
-Negotiate the exact version before use. The daemon refuses earlier versions, including 3.14.
+Negotiate the exact version before use. The daemon refuses earlier versions, including 3.15.
 
 ```json
-{"protocol":{"major":3,"minor":15}}
+{"protocol":{"major":3,"minor":16}}
 ```
 
 Send this to `POST /v1/version`. `GET /v1/session` returns `daemon_id`, `daemon_name`,
@@ -47,13 +47,13 @@ collection sizes before dispatch.
 Success bodies use the common envelope:
 
 ```json
-{"protocol":{"major":3,"minor":15},"request_id":"req-1","value":{}}
+{"protocol":{"major":3,"minor":16},"request_id":"req-1","value":{}}
 ```
 
 Errors use a stable code and redacted explanation. They never include credentials or task content:
 
 ```json
-{"protocol":{"major":3,"minor":15},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
+{"protocol":{"major":3,"minor":16},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
 ```
 
 `unauthenticated` means the credential failed, `unauthorized` means the current grant does not
@@ -121,6 +121,7 @@ identity. A generation conflict leaves the client's draft available for a delibe
 | `POST /v1/workflows` | Atomically create a workflow and assign IDs to local task aliases. |
 | `GET /v1/workflows/{workflow}?cursor=` | Read workflow state and a bounded page of task summaries. |
 | `POST /v1/workflows/{workflow}/changes` | Apply one generation-guarded atomic edit batch. |
+| `POST /v1/workflows/{workflow}/direction-preview` | Review a manual decision and its consequences without accepting a change. |
 | `GET /v1/workflows/{workflow}/tasks/{task}` | Inspect a selected task, frozen start and result preview. |
 | `GET /v1/workflows/{workflow}/tasks/{task}/result` | Read authorized result metadata and a text preview. |
 | `GET /v1/workflows/{workflow}/tasks/{task}/result/content` | Download complete bounded UTF-8 result text. |
@@ -173,7 +174,7 @@ For example, send the original JSON body to
 `POST /v1/workflow-requests/supply-manifest-1/verify?major=3&minor=3&workflow=WORKFLOW_ID`.
 Supply the original destination for edits and omit `workflow` for creates. Use the current
 daemon protocol for transport. The query selects a supported public request format
-(3.1–3.3 or 3.7–3.15). Earlier receipts did not record the sender's version, so a match
+(3.1–3.3 or 3.7–3.16). Earlier receipts did not record the sender's version, so a match
 establishes the destination and canonical request only.
 
 The daemon checks the actor's current inspection permission on the recorded workflow before
@@ -247,7 +248,7 @@ allowances, execution grants, pauses and outstanding effects unchanged.
 ## Workflow retention
 
 The period applies to settled task detail across the installation. Fresh stores
-start at 30 days. Converted stores start with collection disabled. All three
+start at 30 days. Adoption preserves the policy from physical 41 and disables collection for older sources. All three
 routes require [current retention authority](../operations/authority.md#workflow-retention).
 Missing permission returns HTTP 403. An execution-only daemon returns 503.
 Check `host_capacity.can_manage_retention` in the session before interpreting
@@ -304,11 +305,59 @@ can refuse the change with HTTP 429 while protecting the next storage
 increase. [Review the consequences of expiry](../operations/daemon.md#review-workflow-retention)
 before shortening the period. A later change cannot restore expired detail.
 
+## Manual steering
+
+Read the workflow's `review` alongside its capacity, pause and spending. Before
+enrollment, `direction` is null. The response includes current permissions,
+the next decision, and the caller's entries among the last eight ordinary
+direct acceptances. Look up an older key individually. Held, carried, protected
+and outstanding task IDs refer to the displayed page. Follow task and result
+links under your current grant to review the evidence.
+
+Send `expected_generation` and one `decision` to the preview route. For example,
+to keep only a calibration task and cite a completed review, replace the IDs in
+this request with the returned task IDs.
+
+```json
+{"expected_generation":17,"decision":{"kind":"redirect","objective":"Compare client refresh times","reason":"The daemon measurement alone cannot explain display delay","dissent":"review-task","carry":["calibration-task"]}}
+```
+
+Inspect the old and proposed permissions, start and entry flags, resource claims,
+published identities and checks. To accept, send a change batch at that same
+generation with one `guide` change. Include the same `decision` and set `preview`
+to the returned `proof`. A changed decision, grant, generation or evidence needs
+a new preview. Use an unchanged request ID and body to recover an accepted reply.
+
+| Decision | Consequence |
+| --- | --- |
+| `enroll` | Choose an objective, reason, exact operations with generations and tool and write permissions, initial checks and task IDs to carry. Older planner responses require individual review. |
+| `redirect` | State a new objective and reason, optional dissent and all independent survivors including prerequisites. Other old tasks lose permission. A committed effect can still finish. |
+| `amend` | Supply the entire replacement set of checks and explain the loss. Prior dispositions stay with the earlier change. |
+| `attest` | Name one check and explain the judgment. The daemon checks the exact successful verifier, frozen publications, positive verdict and any owner restriction. |
+| `stop` | Withdraw unstarted work and request cancellation of outstanding effects. A request leaves the outcome open until evidence arrives. |
+| `finish` | Require successful obligations, no remaining waits or effects, matching evidence and current approval grants. |
+
+Every decision requires a reason. Steering, changing criteria and approving
+evidence have separate scopes. Enrollment with checks needs criteria scope too.
+Stopping also requires cancellation scope. Use the existing pause and resume
+commands for a temporary hold. A protected check names its verifier task, required
+plain-text output, exact positive text and whether the original owner must
+approve. The verifier must consume required named task outputs. Review at most
+32 checks, 32 operations and 32 survivors, with at most 256 source tasks in
+the combined closure. Evidence reads are limited to 16 MiB per review.
+The preview shows up to 64 task rows within 400,000 encoded bytes.
+The `additional` counts describe permission transitions and outstanding
+entries beyond that window. Review the workflow pages for individual tasks.
+The proof covers the complete affected set even when only a page is displayed.
+
 ## Future changes and completion
 
 Changes include `add`, `revise`, `remove`, `bind_input`, `stop`, `wait`, `resume`, `continue`, `finish`,
 `adopt_correction`, `set_limits`, `renew` and `dismiss_admission`. Revise/remove carry the observed task version as well as the batch's workflow
-generation. An already frozen start refuses revision. New definitions never rewrite retained
+generation. Supply a `dependency_predicates` entry for each dependency ID or alias.
+Choose `success` for a successful producer or `settled` for any proven terminal
+outcome. A required named publication still requires success even alongside
+an optional input from the same producer. An already frozen start refuses revision. New definitions never rewrite retained
 history. Required producer output and settled producer outcome are different input bindings;
 missing required output keeps consumers queued. Definitions default to required.
 

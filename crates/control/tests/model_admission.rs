@@ -5,6 +5,8 @@ mod capacity;
 mod grant;
 #[path = "model_admission/legacy.rs"]
 mod legacy;
+#[path = "model_admission/steering.rs"]
+mod steering;
 use milkdrift_authority::{
     ActorRef, AuthorityBudget, AuthorityDecisionSnapshot, AuthorityError, AuthorityEvaluator,
     AuthorityOperation, AuthorityRequest, DecisionReasonCode, GrantDigest, GrantId, PolicyId,

@@ -31,8 +31,9 @@ pub(super) fn receipt(
         return session.output(kind, value);
     }
     line(format_args!(
-        "Accepted request {}",
-        value.request_id.escape_debug()
+        "Accepted request {} at generation {}",
+        value.request_id.escape_debug(),
+        value.generation
     ))?;
     line(format_args!(
         "Inspect progress: milkdrift workflow show {}",
@@ -130,6 +131,9 @@ pub(super) fn show(session: &CliSession, work: &WorkflowReadDto) -> Result<(), C
         work.generation, work.account.revision
     ))?;
     holds(work)?;
+    if let Some(review) = &work.review {
+        super::direction::review(&work.id, review)?;
+    }
     super::capacity::workflow(work)?;
     if work.expired_tasks > 0 {
         line(format_args!(
@@ -226,6 +230,9 @@ fn tasks(work: &WorkflowReadDto) -> Result<(), CliError> {
             label,
             task.id.escape_debug()
         ))?;
+        if let Some(review) = &work.review {
+            super::direction::task(review, &task.id)?;
+        }
         if let Some(reason) = &task.reason {
             line(format_args!("    {}", reason.escape_debug()))?;
         }
@@ -346,6 +353,9 @@ pub(super) fn capabilities(
             cap.id.escape_debug(),
             cap.operation.escape_debug()
         ))?;
+        if let Some(selected) = contract {
+            line(format_args!("    Generation {}", selected.generation))?;
+        }
         if let Some(model) = contract.filter(|item| item.category == "model") {
             let available = |enabled| if enabled { "available" } else { "unavailable" };
             line(format_args!(

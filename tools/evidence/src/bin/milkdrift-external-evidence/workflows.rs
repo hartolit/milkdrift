@@ -1,7 +1,7 @@
 //! Disposable repository and typed ordinary task requests for external evidence.
 use milkdrift_control_protocol::tasks::{
-    CreateWorkflowRequest, InputBinding, InputValue, NewTaskDto, PathAccess, TaskCapability,
-    TaskDefinitionDto, TaskOutputDeclarationDto,
+    CreateWorkflowRequest, DependencyPredicateDto, InputBinding, InputValue, NewTaskDto,
+    PathAccess, TaskCapability, TaskDefinitionDto, TaskOutputDeclarationDto,
 };
 use milkdrift_model_provider::EndpointProfile;
 use serde_json::Value;
@@ -154,6 +154,7 @@ pub(crate) fn definition(
         inputs: BTreeMap::new(),
         outputs: BTreeMap::new(),
         dependencies: vec![],
+        dependency_predicates: BTreeMap::new(),
         required: true,
         corrective_of: None,
         paths: repository
@@ -165,6 +166,14 @@ pub(crate) fn definition(
             })
             .unwrap_or_default(),
     }
+}
+pub(super) fn depends_on(
+    task: &mut TaskDefinitionDto,
+    source: &str,
+    predicate: DependencyPredicateDto,
+) {
+    task.dependencies.push(source.into());
+    task.dependency_predicates.insert(source.into(), predicate);
 }
 pub(crate) fn output(
     definition: &mut TaskDefinitionDto,
@@ -197,7 +206,7 @@ pub(crate) fn process_request(capability: &str, repository: &Path) -> CreateWork
         "Run the independent verification with the declared controlled check failure.",
         Some(repository),
     );
-    verify.dependencies.push("coding".into());
+    depends_on(&mut verify, "coding", DependencyPredicateDto::Success);
     output(
         &mut verify,
         "verification_result",
@@ -222,7 +231,7 @@ pub(crate) fn process_request(capability: &str, repository: &Path) -> CreateWork
         "Read the settled verification outcome and review the need for a corrective task.",
         Some(repository),
     );
-    review.dependencies.push("verify".into());
+    depends_on(&mut review, "verify", DependencyPredicateDto::Settled);
     review.inputs.insert(
         "verification".into(),
         InputBinding::SettledOutcome {
@@ -281,10 +290,10 @@ pub(crate) fn model_request(capability: &str, repository: &Path) -> CreateWorkfl
         );
         source.inputs.insert("payload".into(), text(payload));
         if alias == "evidence-b" {
-            source.dependencies.push("evidence-a".into());
+            depends_on(&mut source, "evidence-a", DependencyPredicateDto::Success);
         }
         if alias == "unselected" {
-            source.dependencies.push("evidence-b".into());
+            depends_on(&mut source, "evidence-b", DependencyPredicateDto::Success);
         }
         output(&mut source, "evidence", Some("text/plain"), 65_536);
         tasks.push(NewTaskDto {
@@ -299,7 +308,7 @@ pub(crate) fn model_request(capability: &str, repository: &Path) -> CreateWorkfl
         None,
     );
     for name in ["evidence-a", "evidence-b"] {
-        model.dependencies.push(name.into());
+        depends_on(&mut model, name, DependencyPredicateDto::Success);
         model.inputs.insert(
             name.into(),
             InputBinding::TaskOutput {

@@ -131,6 +131,14 @@ use the same commands and consequences. Control 3.15 returns the eligible output
 on the authorized result. The CLI and browser bind that publication directly so
 an ambiguous answer cannot become an implicit choice in one client.
 
+[Manual steering](../reference/control-api.md#manual-steering) in Control 3.16
+binds preview and acceptance to the same decision and actor grant. A person
+chooses the operations and permitted effects at enrollment. Carry-forward
+requires proof of independence. The current reader conservatively refuses
+tasks with path claims, tools or write permission. A check names a verifier
+and exact positive publication. The runtime keeps its transitive inputs
+fixed. Control rechecks the original approver's grant at finish.
+
 Keep session identity pins, memory-only credentials and unsent drafts. Warn before losing a draft.
 Offer bounded actor-scoped recent acceptances to recover a missing reply on another device. A title
 match alone cannot authorize resubmission. Use versioned snapshots, scoped expiring cursors and

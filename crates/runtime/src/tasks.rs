@@ -5,6 +5,7 @@ mod admission;
 mod cancellation;
 mod capacity;
 mod decisions;
+mod direction;
 mod dispatch;
 mod duration;
 mod effects;
@@ -16,6 +17,7 @@ mod legacy;
 mod model_actions;
 mod policy;
 mod proofs;
+mod recent;
 mod recovery;
 mod reports;
 mod rows;
@@ -26,6 +28,7 @@ mod steps;
 mod window;
 mod worker;
 
+pub use direction::{CheckApproval, DirectionImpact, DirectionPreview, ReviewedChange, Steering};
 pub use index::WorkflowCapacity;
 pub use window::{TaskRows, TaskSelection, TaskWindow};
 
@@ -195,6 +198,11 @@ pub struct WorkflowPause {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowRecord {
+    /// Omitted until a directly authorized actor enrolls this workflow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steering: Option<Steering>,
+    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
+    recent_acceptances: VecDeque<recent::Acceptance>,
     /// Last edit, initial start or wait change. Redispatch preserves this generation.
     pub decision_generation: u64,
     /// Durable model response admissions, keyed by their unique source task.
@@ -277,11 +285,19 @@ impl WorkflowRecord {
             .get("schema_version")
             .and_then(serde_json::Value::as_u64);
         let current = version == Some(u64::from(duration::SCHEMA_VERSION));
+        let accounted = current || version == Some(7);
+        if current != document.get("recent_acceptances").is_some()
+            || (!current && document.get("steering").is_some())
+        {
+            return Err(RuntimeError::InvalidHistory(
+                "workflow control fields contradict the document version".into(),
+            ));
+        }
         let supported = match layout {
             WorkflowLayout::EmbeddedTasks => matches!(version, Some(3 | 4)),
             WorkflowLayout::EmbeddedInputs => version == Some(5),
-            WorkflowLayout::EmbeddedAdmissions(_) => version == Some(6) || current,
-            WorkflowLayout::Current(_) => current,
+            WorkflowLayout::EmbeddedAdmissions(_) => version == Some(6) || accounted,
+            WorkflowLayout::Current(_) => accounted,
         };
         if !supported {
             return Err(RuntimeError::InvalidHistory(
@@ -309,7 +325,7 @@ impl WorkflowRecord {
                 "pause field contradicts workflow version".into(),
             ));
         }
-        if !current {
+        if !accounted {
             Self::adopt_account(&mut document)?;
         } else if document.get("account").is_none() || document.get("spending_currency").is_none() {
             return Err(RuntimeError::InvalidHistory(
@@ -317,6 +333,8 @@ impl WorkflowRecord {
             ));
         }
         let mut record: Self = serde_json::from_value(document)?;
+        record.check_recent()?;
+        record.check_direction()?;
         account::check(&record)?;
         dispatch::check_basis(&record)?;
         if matches!(layout, WorkflowLayout::Current(_)) {
@@ -326,7 +344,8 @@ impl WorkflowRecord {
             record.tasks = rows;
         } else {
             record.check_cutover()?;
-            record.schema_version = duration::SCHEMA_VERSION;
+            // Offline adoption cannot infer the order of earlier request keys.
+            record.schema_version = 7;
         }
         if legacy {
             // Version 3 stored user questions and policy diagnostics together. An unowned

@@ -581,6 +581,10 @@ fn stop_rebind_and_add_check_growing_inputs_against_the_final_definitions() -> T
         .definition
         .clone();
     single.inputs.remove("copy").ok_or("missing second slot")?;
+    single.dependency_predicates.insert(
+        alias.clone(),
+        milkdrift_blueprint::DependencyPredicate::Success,
+    );
     single.dependencies.insert(alias);
     batch.changes.push(revise(&consumer, single));
     let receipt = control.edit(&actor, "change", id, batch.clone())?;

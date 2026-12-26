@@ -1,9 +1,9 @@
 //! Thin ordinary task operations. Lost mutation replies require receipt lookup or exact replay.
 use super::{ClientError, ControlClient, path_segment};
 use milkdrift_control_protocol::tasks::{
-    ChangeWorkflowRequest, CreateWorkflowRequest, TaskReadDto, TaskResultDto, TaskSessionDto,
-    TaskUploadReceipt, TaskUploadRequest, WorkflowPageDto, WorkflowReadDto, WorkflowReceipt,
-    WorkflowReceiptQuery,
+    ChangeWorkflowRequest, CreateWorkflowRequest, DirectionPreviewDto, DirectionPreviewRequest,
+    TaskReadDto, TaskResultDto, TaskSessionDto, TaskUploadReceipt, TaskUploadRequest,
+    WorkflowPageDto, WorkflowReadDto, WorkflowReceipt, WorkflowReceiptQuery,
 };
 use reqwest::Method;
 
@@ -76,6 +76,23 @@ impl ControlClient {
             None => path,
         };
         self.safe_get(&path).await
+    }
+
+    /// Reviews a manual decision without executing it or consuming a receipt key.
+    /// # Errors
+    /// Refuses stale versions, unreadable evidence and unauthorized decisions.
+    pub async fn preview_direction(
+        &self,
+        workflow: &str,
+        request: &DirectionPreviewRequest,
+    ) -> Result<DirectionPreviewDto, ClientError> {
+        self.json_request(
+            Method::POST,
+            &format!("v1/workflows/{}/direction-preview", path_segment(workflow)?),
+            Some(request),
+            false,
+        )
+        .await
     }
 
     /// Applies one generation-guarded batch without automatic semantic retries.

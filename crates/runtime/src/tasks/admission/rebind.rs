@@ -40,6 +40,8 @@ impl TaskRuntime {
         &self,
         workflow: &WorkflowId,
         batch: &TaskBatch,
+        actor: &str,
+        key: &str,
     ) -> Result<Option<WorkflowCommit>, RuntimeError> {
         if !(1..=MAX_TASK_BATCH_ACTIONS).contains(&batch.changes.len()) {
             return Ok(None);
@@ -85,6 +87,7 @@ impl TaskRuntime {
             let mut original = BTreeMap::new();
             let mut bindings = Vec::with_capacity(replacements.len());
             for &(name, value) in &replacements {
+                record.guard_binding(name)?;
                 if let Entry::Vacant(slot) = original.entry(name.as_str()) {
                     slot.insert(
                         record
@@ -119,6 +122,7 @@ impl TaskRuntime {
                 prior.rebind_inputs(&record.inputs);
                 self.advance(&mut record)?;
                 record.decision_generation = record.generation;
+                record.remember(actor, key);
                 let (projected, closed) = index::project(&record, ProofScope::Open)?;
                 if !closed.is_empty() {
                     return Err(RuntimeError::InvalidHistory(
@@ -132,6 +136,7 @@ impl TaskRuntime {
                 let previous_decision = record.decision_generation;
                 self.advance_generation(&mut record)?;
                 record.decision_generation = record.generation;
+                record.remember(actor, key);
                 index::rebind(&mut snapshot, &record, previous_decision)?;
                 snapshot.generation = record.generation;
                 snapshot.updated_at = record.updated_at;

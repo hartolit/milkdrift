@@ -47,7 +47,11 @@ fn withdrawn_detail_expires_at_cutoff_and_restart_cannot_reuse_the_identity() ->
     };
     let removed = control.edit(&actor, "withdraw", id, withdraw.clone())?;
     let before = store.workflow(id)?.ok_or("missing workflow")?;
-    WorkflowRecord::upgrade_work_index(faults.as_ref(), before.clone(), 39)?;
+    WorkflowRecord::upgrade_work_index(
+        faults.as_ref(),
+        super::before_steering(before.clone())?,
+        39,
+    )?;
     let document = store
         .workflow_task(id, removed.generation, &original)?
         .ok_or("missing detail")?;
@@ -108,9 +112,20 @@ fn withdrawn_detail_expires_at_cutoff_and_restart_cannot_reuse_the_identity() ->
         ))
     ));
     assert!(!runtime.collect_workflow_task(id, after.generation, &original)?);
-    assert!(WorkflowRecord::upgrade_work_index(faults.as_ref(), after.clone(), 39).is_err());
+    assert!(
+        WorkflowRecord::upgrade_work_index(
+            faults.as_ref(),
+            super::before_steering(after.clone())?,
+            39
+        )
+        .is_err()
+    );
     assert_eq!(faults.expired_pages(), 0);
-    WorkflowRecord::upgrade_work_index(faults.as_ref(), after.clone(), 40)?;
+    WorkflowRecord::upgrade_work_index(
+        faults.as_ref(),
+        super::before_steering(after.clone())?,
+        40,
+    )?;
     assert_eq!(faults.expired_pages(), 1);
     WorkflowRecord::verify_import(faults.as_ref(), after.clone())?;
     assert_eq!(faults.expired_pages(), 2);

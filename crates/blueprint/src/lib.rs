@@ -9,11 +9,12 @@ mod task;
 
 pub use identity::{IdentityError, NodeId, RevisionId, TaskId, WorkflowId};
 pub use task::{
-    DEFAULT_WORKFLOW_TASKS, MAX_CORRECTION_REDIRECTS, MAX_LIVE_WORKFLOW_TASKS,
+    DEFAULT_WORKFLOW_TASKS, DependencyPredicate, MAX_CORRECTION_REDIRECTS, MAX_LIVE_WORKFLOW_TASKS,
     MAX_TASK_BATCH_ACTIONS, MAX_TASK_DEFINITION_BYTES, MAX_TASK_INPUTS, MAX_TASK_OUTPUT_BYTES,
     MAX_TASK_TEXT_BYTES, MAX_WORKFLOW_INPUT_NAME_BYTES, MAX_WORKFLOW_INPUTS, NewTask,
-    TaskActionPolicy, TaskBatch, TaskBindingRedirect, TaskChange, TaskDefinition,
+    ProtectedCheck, TaskActionPolicy, TaskBatch, TaskBindingRedirect, TaskChange, TaskDefinition,
     TaskDefinitionError, TaskInputBinding, TaskInputValue, TaskOutputDeclaration, TaskPathAccess,
-    TaskTool, WorkflowAccount, WorkflowCreate, WorkflowGrant, WorkflowLimits, WorkflowRenewal,
-    validate_task_additions, validate_task_edits, validate_task_set,
+    TaskTool, WorkflowAccount, WorkflowCreate, WorkflowDecision, WorkflowGrant, WorkflowLimits,
+    WorkflowOperation, WorkflowRenewal, validate_task_additions, validate_task_edits,
+    validate_task_set,
 };

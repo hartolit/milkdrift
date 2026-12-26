@@ -196,6 +196,7 @@ fn physical_37_conversion_preserves_busy_retry_and_checks_the_prior_reservation(
         .store
         .workflow(&receipt.workflow)?
         .ok_or("missing retry")?;
+    let saved = super::super::before_steering(saved)?;
     let store = fixture.store.as_ref();
     // Both formats have the same live charge and queue position. Only the
     // destination protects a future closed proof in the retained byte limit.

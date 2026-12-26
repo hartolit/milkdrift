@@ -175,6 +175,10 @@ impl WorkflowRecord {
             return Ok(None);
         };
         if ended_at > cutoff
+            || record
+                .steering
+                .as_ref()
+                .is_some_and(|steering| steering.pins(&id))
             || expired_at < snapshot.updated_at
             || task.adopted_correction.is_some()
             || policy::unmet(&record, task)

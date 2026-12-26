@@ -19,6 +19,8 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 mod capacity;
 #[path = "automation/daemon_name.rs"]
 mod daemon_name;
+#[path = "automation/direction.rs"]
+mod direction;
 #[path = "automation/future_batch.rs"]
 mod future_batch;
 #[path = "automation/retention.rs"]

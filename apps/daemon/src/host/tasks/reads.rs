@@ -4,13 +4,15 @@ use milkdrift_blueprint::{TaskId, TaskInputBinding, TaskInputValue, WorkflowId};
 use milkdrift_control_protocol::{
     Cursor, ErrorCode,
     tasks::{
-        TaskCapability, TaskPublishedOutputDto, TaskReadDto, TaskResultDto, TaskSessionDto,
-        TaskStateDto, TaskSummaryDto, WorkflowPageDto, WorkflowReadDto, WorkflowSummaryDto,
+        TaskCapability, TaskReadDto, TaskResultDto, TaskSessionDto, TaskStateDto, TaskSummaryDto,
+        WorkflowPageDto, WorkflowReadDto, WorkflowSummaryDto,
     },
 };
 use milkdrift_persistence::WorkflowStore;
-use milkdrift_runtime::{TaskRecord, TaskResult, TaskRows, TaskSelection, TaskState};
+use milkdrift_runtime::{TaskRecord, TaskRows, TaskSelection, TaskState};
 use std::collections::BTreeMap;
+
+mod content;
 
 // Charge a single task page across the request, including rows fetched before an early match.
 const SEARCH_TASK_LIMIT: u16 = 50;
@@ -58,32 +60,6 @@ enum TaskSearch {
     Match,
     NoMatch,
     Continue(TaskId),
-}
-
-struct ResultContent {
-    artifacts: Vec<String>,
-    outputs: BTreeMap<String, TaskPublishedOutputDto>,
-    bytes: Vec<u8>,
-}
-
-impl ResultContent {
-    // Choose only among actual publications after all sibling access checks.
-    // A provider's response envelope can accompany its named answer.
-    fn follow_up_output(&self, state: TaskState, can_edit: bool) -> Option<String> {
-        if state != TaskState::Completed || !can_edit || std::str::from_utf8(&self.bytes).is_err() {
-            return None;
-        }
-        let (name, output) = match self.outputs.len() {
-            1 => self.outputs.first_key_value()?,
-            _ => self.outputs.get_key_value("final_text")?,
-        };
-        let media = output.media_type.as_deref()?;
-        (output.available
-            && output.artifact_id.is_some()
-            && output.bytes <= milkdrift_blueprint::MAX_TASK_OUTPUT_BYTES
-            && (media == "text/plain" || (self.outputs.len() == 1 && media.starts_with("text/"))))
-        .then(|| name.clone())
-    }
 }
 
 impl Owner {
@@ -418,6 +394,12 @@ impl Owner {
         let (execution_grant, offered_grant) =
             super::grants::review(self.workflow()?, &record, owner, can_renew)?;
         Ok(WorkflowReadDto {
+            review: Some(super::direction::review(
+                &record,
+                session.context.actor().as_str(),
+                &page,
+                permitted,
+            )?),
             capacity: super::capacity::workflow(&record)?,
             execution_grant,
             offered_grant,
@@ -661,145 +643,6 @@ impl Owner {
         Ok(true)
     }
 
-    fn search_task_text(
-        &self,
-        session: &ActorSession,
-        task: &TaskRecord,
-        search: &str,
-    ) -> Result<bool, PublicFailure> {
-        let Some(result) = &task.result else {
-            return Ok(false);
-        };
-        match self.task_content(session, result) {
-            Ok(content) => Ok(std::str::from_utf8(&content.bytes)
-                .is_ok_and(|text| text.to_lowercase().contains(search))),
-            Err(error)
-                if matches!(
-                    error.code,
-                    ErrorCode::Unauthorized | ErrorCode::Unauthenticated | ErrorCode::NotFound
-                ) =>
-            {
-                Ok(false)
-            }
-            Err(error) => Err(error),
-        }
-    }
-
-    // Preview, search and download share all output checks. A readable text
-    // sibling alone cannot disclose a result marked restricted in task detail.
-    fn task_content(
-        &self,
-        session: &ActorSession,
-        result: &TaskResult,
-    ) -> Result<ResultContent, PublicFailure> {
-        let artifacts = result
-            .terminal
-            .outputs()
-            .iter()
-            .map(|output| {
-                self.artifact_metadata(session, output.identity())
-                    .map(|metadata| metadata.artifact_id)
-            })
-            .collect::<Result<_, _>>()?;
-        let outputs = result
-            .outputs
-            .iter()
-            .map(|(name, output)| {
-                self.artifact_range(session, output.identity(), 0, 1, "task-published-output")?;
-                let metadata = self.artifact_metadata(session, output.identity())?;
-                Ok((
-                    name.clone(),
-                    TaskPublishedOutputDto {
-                        artifact_id: Some(metadata.artifact_id),
-                        media_type: output.media_type().map(str::to_owned),
-                        bytes: metadata.size,
-                        available: true,
-                    },
-                ))
-            })
-            .collect::<Result<_, PublicFailure>>()?;
-        Ok(ResultContent {
-            artifacts,
-            outputs,
-            bytes: self.task_text_bytes(session, result)?,
-        })
-    }
-
-    fn task_text_bytes(
-        &self,
-        session: &ActorSession,
-        result: &TaskResult,
-    ) -> Result<Vec<u8>, PublicFailure> {
-        let mut bytes = Vec::new();
-        let maximum =
-            2_097_152usize.saturating_add(result.terminal.outputs().len().saturating_sub(1));
-        // A model's answer is the first readable content; canonical response and tool evidence
-        // remain in the complete download, in their retained order after that named output.
-        let answer = result
-            .outputs
-            .get("final_text")
-            .filter(|answer| result.terminal.outputs().contains(answer));
-        let outputs = answer.into_iter().chain(
-            result
-                .terminal
-                .outputs()
-                .iter()
-                .filter(|output| Some(*output) != answer),
-        );
-        for output in outputs.filter(|output| {
-            output
-                .media_type()
-                .is_some_and(|media| media.starts_with("text/") || media.contains("json"))
-        }) {
-            if !bytes.is_empty() {
-                bytes.push(b'\n');
-            }
-            let mut offset = 0;
-            loop {
-                let content = self.artifact_range(
-                    session,
-                    output.identity(),
-                    offset,
-                    524_288,
-                    "task-result",
-                )?;
-                if bytes.len().saturating_add(content.bytes.len()) > maximum {
-                    return Err(failure(
-                        "combined text result exceeds 2 MiB; download individual artifacts",
-                    ));
-                }
-                offset += u64::try_from(content.bytes.len()).map_err(failure)?;
-                bytes.extend_from_slice(&content.bytes);
-                if content.end {
-                    break;
-                }
-                if content.bytes.is_empty() {
-                    return Err(failure("artifact read made no progress"));
-                }
-            }
-        }
-        Ok(bytes)
-    }
-
-    pub(in crate::host) fn read_task_result_content(
-        &self,
-        session: &ActorSession,
-        workflow: &str,
-        task: &str,
-    ) -> Result<String, PublicFailure> {
-        let id = WorkflowId::new(workflow).map_err(failure)?;
-        let task_id = TaskId::new(task).map_err(failure)?;
-        let record = self.task_rows(session, &id, None, TaskSelection::One(&task_id))?;
-        let result = record
-            .tasks
-            .get(&task_id)
-            .and_then(|task| task.result.as_ref())
-            .ok_or_else(super::super::read_model::not_found)?;
-        String::from_utf8(self.task_content(session, result)?.bytes).map_err(|_| {
-            failure("declared text output is not UTF-8; download individual artifacts")
-        })
-    }
-
     pub(in crate::host) fn read_task(
         &self,
         session: &ActorSession,
@@ -814,6 +657,14 @@ impl Owner {
             .get(&task_id)
             .ok_or_else(super::super::read_model::not_found)?;
         let mut read = self.task_read(session, &id, task)?;
+        if record
+            .steering
+            .as_ref()
+            .is_some_and(|s| !s.permits(&task.id))
+            && let Some(result) = &mut read.result
+        {
+            result.follow_up_output = None;
+        }
         read.supplied_inputs = self.supplied_input_reads(session, record.inputs.iter().filter(|(name, _)| task.definition.inputs.values().any(|binding| matches!(binding, TaskInputBinding::Supplied { name: selected, .. } if selected == *name))), 65_536)?;
         read.origin = record
             .admissions
@@ -973,7 +824,10 @@ fn frozen(
 }
 
 fn state(task: &TaskRecord) -> TaskStateDto {
-    match task.state {
+    public_state(task.state)
+}
+pub(super) fn public_state(state: TaskState) -> TaskStateDto {
+    match state {
         TaskState::Queued => TaskStateDto::Queued,
         TaskState::Running => TaskStateDto::Running,
         TaskState::Completed => TaskStateDto::Completed,
@@ -1025,55 +879,6 @@ fn preview(text: &str, maximum: usize) -> &str {
 #[cfg(test)]
 mod tests {
     use super::{PublicFailure, SearchPosition, TaskId, WorkflowId, failure};
-
-    #[test]
-    fn follow_up_requires_a_readable_unambiguous_publication_and_edit_scope() {
-        use super::{ResultContent, TaskPublishedOutputDto, TaskState};
-
-        let output = TaskPublishedOutputDto {
-            media_type: Some("text/markdown".into()),
-            artifact_id: Some("answer".into()),
-            bytes: 1,
-            available: true,
-        };
-        let mut content = ResultContent {
-            artifacts: vec!["answer".into()],
-            outputs: [("report".into(), output.clone())].into(),
-            bytes: vec![b'a'],
-        };
-        assert_eq!(
-            content
-                .follow_up_output(TaskState::Completed, true)
-                .as_deref(),
-            Some("report")
-        );
-        assert_eq!(content.follow_up_output(TaskState::Failed, true), None);
-        assert_eq!(content.follow_up_output(TaskState::Completed, false), None);
-        content.outputs.insert("another".into(), output.clone());
-        assert_eq!(content.follow_up_output(TaskState::Completed, true), None);
-        let answer = TaskPublishedOutputDto {
-            media_type: Some("text/plain".into()),
-            ..output
-        };
-        content.outputs.insert("final_text".into(), answer.clone());
-        assert_eq!(
-            content
-                .follow_up_output(TaskState::Completed, true)
-                .as_deref(),
-            Some("final_text")
-        );
-        content.bytes = vec![255];
-        assert_eq!(content.follow_up_output(TaskState::Completed, true), None);
-        content.bytes = vec![b'a'];
-        content.outputs.insert(
-            "final_text".into(),
-            TaskPublishedOutputDto {
-                available: false,
-                ..answer
-            },
-        );
-        assert_eq!(content.follow_up_output(TaskState::Completed, true), None);
-    }
 
     #[test]
     fn workflow_search_keys_distinguish_complete_and_partial_positions() -> Result<(), PublicFailure>

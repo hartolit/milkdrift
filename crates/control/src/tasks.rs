@@ -1,4 +1,5 @@
 //! Shared scoped admission for human, CLI, browser and model-proposed ordinary task changes.
+mod direction;
 mod model_actions;
 mod sources;
 
@@ -162,6 +163,49 @@ impl TaskControlService {
         batch: TaskBatch,
         transport: Option<&[u8]>,
     ) -> Result<WorkflowCommandReceipt, ControlError> {
+        if batch
+            .changes
+            .iter()
+            .any(|change| matches!(change, TaskChange::Guide { .. }))
+        {
+            let [TaskChange::Guide { decision, preview }] = batch.changes.as_slice() else {
+                return Err(ControlError::InvalidContract(
+                    "review each steering decision separately".into(),
+                ));
+            };
+            self.authorize(context, workflow, AuthorityOperation::InspectRun, key)?;
+            let replay = match transport {
+                Some(bytes) => self.runtime.replay_exact(
+                    context.actor().as_str(),
+                    key,
+                    Some(workflow),
+                    bytes,
+                )?,
+                None => {
+                    self.runtime
+                        .replay_edit(context.actor().as_str(), key, workflow, &batch)?
+                }
+            };
+            if let Some(receipt) = replay {
+                return Ok(receipt);
+            }
+            let reviewed =
+                self.preview_direction(context, workflow, batch.expected_generation, decision)?;
+            if reviewed.proof != *preview {
+                return Err(milkdrift_runtime::RuntimeError::InvalidTransition(
+                    "review this decision again under the current grant and generation".into(),
+                )
+                .into());
+            }
+            return Ok(self.runtime.guide(
+                context.actor().as_str(),
+                key,
+                workflow,
+                batch,
+                transport,
+                context.authority(),
+            )?);
+        }
         if batch
             .changes
             .iter()

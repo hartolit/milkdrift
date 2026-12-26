@@ -8,6 +8,8 @@
   import { captureTextRequest } from '../lib/task-input';
   import { contextSource, executionLanes, readableReason, resultPreview, saveBlob, stateLabel, taskCountLabel, timeLabel } from '../lib/presentation';
   import WorkflowCanvas from './WorkflowCanvas.svelte';
+  import WorkflowReview from './WorkflowReview.svelte';
+  import { canGuide, decisionLabels } from '../lib/review';
   import WorkflowSpending, { confirmsRenewal } from './WorkflowSpending.svelte';
   import TaskPermissions from './TaskPermissions.svelte';
   import '../canvas.css';
@@ -20,6 +22,9 @@
     oncapabilitychoice: (capability: TaskCapability) => void; onmodels: () => void; ondiscard: () => void;
   } = $props();
   const canAuthor = $derived(canvas.target.kind === 'new' ? session.can_create : !!workflow?.can_edit);
+  function fixedByReview(id: string) {
+    return workflow?.review?.protected.includes(id) || workflow?.review?.carried.includes(id);
+  }
   let graph = $derived(projectGraph(canvas, workflow));
   let draftTask = $derived(canvas.tasks.find((task) => task.id === canvas.selected));
   let selectedTask = $derived(workflow ? canvas.details.find((task) => task.id === canvas.selected) : undefined);
@@ -67,6 +72,7 @@
   let pendingPage = false;
   const pendingControl = $derived(canvas.pending?.control && 'changes' in canvas.pending.request ? canvas.pending.request.changes[0] : null);
   function canSend(change: TaskChangeDto | null) {
+    if (change?.kind === 'guide') return canGuide(workflow, change.decision);
     if (change?.kind === 'renew') return workflow?.can_renew;
     if (change?.kind === 'stop') return workflow?.can_stop;
     return canAuthor;
@@ -90,6 +96,14 @@
     detailReads = new AbortController();
     pendingPage = false;
     loading = false;
+  }
+
+  async function refreshReview(accessDenied = false) {
+    if (accessDenied) {
+      cancelDetails();
+      canvas.details = [];
+    }
+    await onrefresh();
   }
 
   async function loadPage(snapshot: WorkflowReadDto) {
@@ -143,6 +157,7 @@
   function attempt(action: () => void) { try { canvas.error = ''; canvas.notice = ''; action(); } catch (failure) { report(failure); } }
   function editable(id: string): CanvasTask {
     assertEditable(canvas);
+    if (fixedByReview(id)) throw new Error('Review the direction first. This task is protected or was carried forward.');
     const draft = canvas.tasks.find((item) => item.id === id);
     if (draft) return draft;
     const task = canvas.details.find((item) => item.id === id);
@@ -371,6 +386,14 @@
       }
       const receipt = await connectionClient.request<WorkflowReceipt>(path, pending.request);
       if (current.disposed) return;
+      if (control?.kind === 'guide') {
+        if (receipt.request_id !== pending.request.request_id || current.target.kind !== 'existing'
+          || receipt.workflow_id !== current.target.workflowId || !('changes' in pending.request)
+          || receipt.generation !== pending.request.expected_generation + 1) {
+          throw new Error('The reply did not confirm this decision. Find its receipt before making another decision.');
+        }
+        current.guide = undefined;
+      }
       if (control?.kind === 'renew') {
         if (!receipt.renewal || !confirmsRenewal(receipt.renewal, control.renewal)
           || receipt.request_id !== pending.request.request_id || receipt.renewal.actor !== current.actorId
@@ -383,10 +406,11 @@
       for (const [alias, id] of Object.entries(receipt.aliases)) if (current.positions[alias] && alias !== id) { current.positions[id] = current.positions[alias]; delete current.positions[alias]; }
       current.pending = null;
       if (control && 'changes' in pending.request) {
-        // A staged policy may still name the old totals. Keep its original guard after renewal.
+        // A staged drawing may depend on the old policy or direction.
         if (current.target.kind === 'existing' && current.target.generation === pending.request.expected_generation
-          && (control.kind !== 'renew' || !hasChanges(current))) current.target.generation = receipt.generation;
-        current.notice = control.kind === 'renew' ? 'Renewal accepted. Pauses and holds remain in place.'
+          && (control.kind !== 'renew' && control.kind !== 'guide' || !hasChanges(current))) current.target.generation = receipt.generation;
+        current.notice = control.kind === 'guide' ? `${decisionLabels[control.decision.kind]} accepted at generation ${receipt.generation}. ${control.decision.kind === 'stop' ? 'Entered work may still settle and incur charges.' : ''}`
+          : control.kind === 'renew' ? 'Renewal accepted. Pauses and holds remain in place.'
           : control.kind === 'wait' ? 'Pause accepted. Work that has already entered may continue.'
           : control.kind === 'resume' || control.kind === 'continue' ? 'Resume accepted. Eligible work can continue.'
           : 'Stop requested. Waiting for the daemon to report the outcome.';
@@ -395,7 +419,13 @@
     } catch (failure) {
       if (current.disposed) return;
       current.error = failure instanceof Error ? failure.message : 'The daemon reply could not be confirmed.';
-      // Queue overload can refuse a replay before the daemon checks the original receipt.
+      // Scope and queue checks can refuse a replay before receipt lookup.
+      if (control?.kind === 'guide' && failure instanceof DaemonError && failure.status === 403) {
+        if (mode === 'send' && failure.code !== 'uncertain') current.pending = null;
+        if (mounted) await refreshReview(true);
+        else current.details = [];
+        return;
+      }
       if (mode !== 'receipt' && failure instanceof DaemonError && failure.code !== 'uncertain'
         && !(mode === 'replay' && failure.status === 429) && failure.status >= 400 && failure.status < 500) {
         current.pending = null;
@@ -410,7 +440,7 @@
     } finally { if (!current.disposed) current.busy = false; }
   }
 
-  async function control(change: Extract<TaskChangeDto, { kind: 'wait' | 'resume' | 'continue' | 'stop' | 'renew' }>, generation = workflow?.generation) {
+  async function control(change: Extract<TaskChangeDto, { kind: 'wait' | 'resume' | 'continue' | 'stop' | 'renew' | 'guide' }>, generation = workflow?.generation) {
     if (!workflow || generation === undefined || canvas.target.kind !== 'existing' || canvas.target.workflowId !== workflow.id
       || canvas.disposed || canvas.busy || canvas.pending || canvas.pendingUpload) return;
     if (!canSend(change) || generation !== workflow.generation) return;
@@ -534,7 +564,13 @@
 
 <section class="canvas-workspace" aria-label="Workflow workspace">
   <header class="canvas-toolbar">
-    <div class="canvas-title"><p class="eyebrow">{canvas.target.kind === 'new' ? 'Unsaved workflow' : session.daemon_name}</p><h1>{workflow?.title ?? (canvas.title || 'New workflow')}</h1></div>
+    <div class="canvas-title">
+      <p class="eyebrow">{canvas.target.kind === 'new' ? 'Unsaved workflow' : session.daemon_name}</p>
+      <h1>{workflow?.title ?? (canvas.title || 'New workflow')}</h1>
+      {#if workflow?.review?.direction}
+        <button class="text-action direction-link" onclick={() => select('workflow')}>Review direction · {workflow.review.next_decision}</button>
+      {/if}
+    </div>
     <div class="canvas-toolbar-actions">
       <button class="quiet" onclick={() => select('workflow')}>Workflow</button>
       {#if workflow?.can_edit && !workflow.pause}
@@ -588,9 +624,11 @@
           <button class="primary" onclick={confirmConnection} disabled={!connection.target}>Connect</button>
         {:else if edge}
           <h2>{taskLabel(edge.source)} → {taskLabel(edge.target)}</h2><p>{edge.label}</p>
-          {#if canAuthor}
+          {#if fixedByReview(edge.target)}
+            <p class="field-hint">The destination is protected or was carried forward. Review the direction before changing its connections.</p>
+          {:else if canAuthor}
             <p class="field-hint">{edge.draft ? 'This connection has not been submitted.' : 'Changing this connection affects only work that has not started.'}</p>
-            {#if edge.binding?.kind === 'task_output'}<button onclick={() => attempt(() => { const task = editable(edge!.target); if (edge!.input) task.definition.inputs[edge!.input] = { kind: 'settled_outcome', task: edge!.source }; edge = null; })}>Use the outcome even if it fails</button>{/if}
+            {#if edge.binding?.kind === 'task_output'}<button onclick={() => attempt(() => { const task = editable(edge!.target); if (edge!.input) task.definition.inputs[edge!.input] = { kind: 'settled_outcome', task: edge!.source }; synchronizeDependencies(task, edge!.source); edge = null; })}>Use the outcome even if it fails</button>{/if}
             <button class="danger" onclick={deleteEdge}>Remove connection</button>
           {/if}
         {:else if !canAuthor && (draftTask || selectedSource)}
@@ -700,9 +738,12 @@
             {/if}
           {:else if selectedTask.result_restricted}<p class="notice warning">This connection cannot read the retained result.</p>{:else}<p class="field-hint">No result has been retained yet.</p>{/if}
           {#if selectedEdges.length}<h3>Inputs & prerequisites</h3><ul class="inspector-connections">{#each selectedEdges as input (input.id)}<li><button onclick={() => inspectEdge(input)}>{graph.nodes.find((node) => node.id === input.source)?.label}<small>{input.label}</small></button></li>{/each}</ul>{/if}
+          {#if fixedByReview(selectedTask.id)}
+            <p class="field-hint">This task is protected or was carried forward. Review the direction before changing it.</p>
+          {/if}
           {#if canAuthor || workflow?.can_stop}
             <div class="inspector-actions">
-              {#if canAuthor && selectedTask.state === 'queued' && selectedTask.started_at === null}
+              {#if canAuthor && !fixedByReview(selectedTask.id) && selectedTask.state === 'queued' && selectedTask.started_at === null}
                 <button onclick={() => attempt(() => editable(selectedTask!.id))}>Edit task</button>
                 <button class="danger" onclick={() => stage({ kind: 'remove', task: selectedTask!.id, expected_version: selectedTask!.version })}>Remove unstarted task</button>
               {/if}
@@ -711,7 +752,7 @@
               {/if}
               {#if canAuthor}
                 <button onclick={() => createCorrection(selectedTask!)}>Create correction</button>
-                {#if ['failed', 'stopped'].includes(selectedTask.state)}
+                {#if !fixedByReview(selectedTask.id) && ['failed', 'stopped'].includes(selectedTask.state)}
                   <button onclick={() => { correctionOpen = !correctionOpen; correction = ''; redirectChoices = []; }}>Use correction for future work</button>
                 {/if}
               {/if}
@@ -765,13 +806,18 @@
             <div class="inspector-actions">
               {#if canAuthor}
                 <button disabled={!!workflow.pause || disabled} onclick={() => pauseOpen = !pauseOpen}>Wait for a decision</button>
-                <button {disabled} onclick={() => stage({ kind: 'finish' })}>Finish when work settles</button>
+                {#if !workflow.review?.direction}<button {disabled} onclick={() => stage({ kind: 'finish' })}>Finish when work settles</button>{/if}
               {/if}
               <button onclick={onrefresh}>Refresh</button>
             </div>
             {#if canAuthor && pauseOpen}
               <label>What needs a decision?<textarea bind:value={waitQuestion} rows="3" maxlength="4096"></textarea></label>
               <button disabled={!waitQuestion.trim() || disabled} onclick={() => { void control({ kind: 'wait', question: waitQuestion }); pauseOpen = false; }}>Wait for this decision</button>
+            {/if}
+            {#if workflow.review || canvas.guide}
+              <WorkflowReview {workflow} {session} {client} {disabled} {onerror} onrefresh={refreshReview}
+                details={canvas.details} capacityBlocked={canvas.capacityBlocked} bind:draft={canvas.guide}
+                onguide={control} />
             {/if}
             <WorkflowSpending {workflow} {disabled} capacityBlocked={canvas.capacityBlocked}
               bind:limits bind:renewal={canvas.renewal} receipt={canvas.renewalReceipt}
@@ -831,7 +877,9 @@
   {#if canvas.conflict}<div class="notice warning canvas-message">The workflow changed. Your drawing is intact. Review the current tasks before another submission. <button disabled={canvas.busy} onclick={refreshConflict}>Refresh workflow for review</button></div>{/if}
   {#if canvas.pending}
     <div class="notice warning canvas-message">
-      {#if pendingControl?.kind === 'renew'}
+      {#if pendingControl?.kind === 'guide'}
+        <p>Decision unconfirmed · {decisionLabels[pendingControl.decision.kind]}. Find the receipt for {canvas.pending.request.request_id}. Only this reviewed decision will be replayed.</p>
+      {:else if pendingControl?.kind === 'renew'}
         <p>The renewal may have been accepted. Find its receipt before replaying. Your drawing stays separate.</p>
       {:else}
         <p>{canvas.pending.control ? 'The control reply is unconfirmed. Its exact request is retained; your drawing has not been submitted.' : 'The reply is unconfirmed. Its exact destination and drawing are retained.'}</p>

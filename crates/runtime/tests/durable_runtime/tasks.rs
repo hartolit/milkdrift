@@ -1,4 +1,6 @@
 //! Ordinary-task admission and entry use the production redb owner and executor boundary.
+#[path = "direction_entry.rs"]
+mod direction_entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{
     Arc,
@@ -30,10 +32,25 @@ use super::{TestResult, claim};
 mod task_reads;
 
 #[path = "read_faults.rs"]
-mod read_faults;
+pub(super) mod read_faults;
 
 #[path = "expiry.rs"]
 mod expiry;
+
+fn before_steering(mut snapshot: WorkflowSnapshot) -> TestResult<WorkflowSnapshot> {
+    let fields = snapshot
+        .document
+        .as_object_mut()
+        .ok_or("missing metadata")?;
+    fields
+        .remove("recent_acceptances")
+        .ok_or("missing acceptance history")?;
+    assert_eq!(
+        fields.insert("schema_version".into(), 7.into()),
+        Some(8.into())
+    );
+    Ok(snapshot)
+}
 
 #[path = "recovery_reads.rs"]
 mod recovery_reads;
@@ -134,6 +151,7 @@ fn request() -> TestResult<WorkflowCreate> {
                         optional: false,
                     },
                 )]),
+                dependency_predicates: Default::default(),
                 dependencies: BTreeSet::new(),
                 outputs: BTreeMap::new(),
                 required: true,

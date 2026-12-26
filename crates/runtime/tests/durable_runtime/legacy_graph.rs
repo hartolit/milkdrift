@@ -193,6 +193,10 @@ fn queued_edits_validate_only_current_edges_and_preserve_removed_producers() -> 
         .ok_or("replacement absent")?;
     let mut definition = consumer.definition.clone();
     definition.dependencies = BTreeSet::from([next.id.clone()]);
+    definition.dependency_predicates = BTreeMap::from([(
+        next.id.clone(),
+        milkdrift_blueprint::DependencyPredicate::Success,
+    )]);
     control.edit(
         &context()?,
         "replace",
@@ -233,6 +237,10 @@ fn queued_edits_validate_only_current_edges_and_preserve_removed_producers() -> 
     for id_to_reject in [&edited.id, &original.id] {
         let mut bad = edited.clone();
         bad.definition.dependencies = BTreeSet::from([id_to_reject.clone()]);
+        bad.definition.dependency_predicates = BTreeMap::from([(
+            id_to_reject.clone(),
+            milkdrift_blueprint::DependencyPredicate::Success,
+        )]);
         refuses(&store, &id, &bad, "missing or self dependency")?;
     }
     let mut bad = edited.clone();

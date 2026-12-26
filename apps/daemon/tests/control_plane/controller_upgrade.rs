@@ -124,6 +124,7 @@ fn save_previous_work(
                         optional: false,
                     },
                 )]),
+                dependency_predicates: Default::default(),
                 dependencies: Default::default(),
                 outputs: BTreeMap::new(),
                 required: true,

@@ -1,4 +1,5 @@
 import { readableReason, stateLabel } from './presentation';
+import type { DecisionDraft } from './review';
 import type { ChangeWorkflowRequest, CreateWorkflowRequest, InputBinding, InputValue, TaskCapability, TaskChangeDto, TaskDefinitionDto, TaskReadDto, TaskSessionDto, TaskSummaryDto, TaskUploadRequest, WorkflowLimitsDto, WorkflowReadDto, WorkflowRenewalDto, WorkflowRenewalReceiptDto } from './protocol.generated';
 
 export const canvasBounds = { changes: 32, tasks: 200, sources: 400, edges: 1024, draftBytes: 2 * 1024 * 1024, cacheBytes: 8 * 1024 * 1024 } as const;
@@ -20,11 +21,12 @@ export interface CanvasTask { id: string; definition: TaskDefinitionDto; version
 export interface CanvasSource { id: string; label: string; value: InputValue | null; sharedName: string | null; text: string; deferred: boolean }
 // A renewal has its own reviewed snapshot and must travel alone, even with a drawing in progress.
 export interface RenewalDraft { generation: number; request: WorkflowRenewalDto; reviewRequired?: boolean }
-type DrawingChange = Exclude<TaskChangeDto, { kind: 'renew' }>;
+type DrawingChange = Exclude<TaskChangeDto, { kind: 'renew' | 'guide' }>;
 export interface CanvasState {
   id: string; daemonId: string; actorId: string; target: CanvasTarget; disposed: boolean; capacityBlocked: boolean;
   title: string; tasks: CanvasTask[]; sources: CanvasSource[]; changes: DrawingChange[];
   renewal: RenewalDraft | null; renewalReceipt: WorkflowRenewalReceiptDto | null;
+  guide?: DecisionDraft;
   details: TaskReadDto[]; observedExpiryCount: number; detailScope?: string;
   positions: Record<string, Point>; bindings: Record<string, string>; camera: Point & { zoom: number; automatic?: boolean };
   selected: string; inspector: boolean; presentation: 'canvas' | 'list' | 'timeline';
@@ -42,7 +44,7 @@ export function createCanvas(session: TaskSessionDto, target: CanvasTarget): Can
 }
 
 export function hasChanges(canvas: CanvasState): boolean { return !!(canvas.tasks.length || canvas.sources.length || canvas.changes.length || canvas.pending || canvas.pendingUpload); }
-export function hasDraft(canvas: CanvasState): boolean { return !!canvas.renewal || hasChanges(canvas); }
+export function hasDraft(canvas: CanvasState): boolean { return !!canvas.guide || !!canvas.renewal || hasChanges(canvas); }
 export function changeCount(canvas: CanvasState): number { return canvas.tasks.length + canvas.changes.length; }
 
 export function deriveTaskTitle(instructions: string): string {
@@ -71,7 +73,7 @@ export function addCanvasTask(canvas: CanvasState, session: TaskSessionDto, pref
     ? available.find((item) => capabilityKey(item) === capabilityKey(preferred))
     : available.length === 1 ? available[0] : undefined;
   const id = `draft_${crypto.randomUUID().replaceAll('-', '')}`;
-  const task: CanvasTask = { id, version: null, titleEdited: false, contractGeneration: capability ? authoring(session, capability)?.generation ?? null : null, explicitDependencies: [], definition: { title: '', description: '', instructions: '', capability: copy(capability ?? { id: '', operation: '' }), inputs: {}, outputs: {}, dependencies: [], required: true, corrective_of: null, paths: [], actions: null, tools: [] } };
+  const task: CanvasTask = { id, version: null, titleEdited: false, contractGeneration: capability ? authoring(session, capability)?.generation ?? null : null, explicitDependencies: [], definition: { title: '', description: '', instructions: '', capability: copy(capability ?? { id: '', operation: '' }), inputs: {}, outputs: {}, dependencies: [], dependency_predicates: {}, required: true, corrective_of: null, paths: [], actions: null, tools: [] } };
   const before = canvas.tasks;
   canvas.tasks = [...canvas.tasks, task];
   try { assertCapacity(canvas); } catch (failure) { canvas.tasks = before; throw failure; }
@@ -168,17 +170,31 @@ export function connectBinding(canvas: CanvasState, task: CanvasTask, binding: I
   if (binding.kind === 'task_output' && slots.find((entry) => entry.name === name)?.accepts_artifacts === false) throw new Error('This agent input accepts text, not a result artifact. Connect text or choose an agent with a file input.');
   const previous = copy(task.definition);
   task.definition.inputs[name] = copy(binding);
-  synchronizeDependencies(task);
+  synchronizeDependencies(task, binding.kind === 'task_output' || binding.kind === 'settled_outcome' ? binding.task : undefined);
   try { assertCapacity(canvas); } catch (failure) { task.definition = previous; throw failure; }
   if (sourceId) canvas.bindings[`${task.id}:${name}`] = sourceId;
   return name;
 }
 
-export function synchronizeDependencies(task: CanvasTask): void {
-  task.definition.dependencies = [...new Set([...task.explicitDependencies, ...Object.values(task.definition.inputs).flatMap((input) => input.kind === 'task_output' || input.kind === 'settled_outcome' ? [input.task] : [])])];
+export function synchronizeDependencies(task: CanvasTask, changedSource?: string): void {
+  const inputs = Object.values(task.definition.inputs);
+  const dependencies = [...new Set([...task.explicitDependencies, ...inputs.flatMap((input) => input.kind === 'task_output' || input.kind === 'settled_outcome' ? [input.task] : [])])];
+  // An accepted ordering rule can differ from the input's requirements. Preserve untouched edges.
+  const previous = task.definition.dependency_predicates;
+  task.definition.dependencies = dependencies;
+  task.definition.dependency_predicates = Object.fromEntries(dependencies.map((id) => {
+    if (changedSource !== id && Object.hasOwn(previous, id)) return [id, previous[id]];
+    const settled = inputs.some((input) => (input.kind === 'settled_outcome' || input.kind === 'task_output' && input.optional) && input.task === id);
+    return [id, settled ? 'settled' : 'success'];
+  }));
 }
 
-export function removeConnection(task: CanvasTask, input: string): void { const inputs = { ...task.definition.inputs }; delete inputs[input]; task.definition.inputs = inputs; synchronizeDependencies(task); }
+export function removeConnection(task: CanvasTask, input: string): void {
+  const inputs = { ...task.definition.inputs }, removed = inputs[input];
+  delete inputs[input];
+  task.definition.inputs = inputs;
+  synchronizeDependencies(task, removed?.kind === 'task_output' || removed?.kind === 'settled_outcome' ? removed.task : undefined);
+}
 
 export function stageChange(canvas: CanvasState, change: DrawingChange): void {
   assertEditable(canvas); assertCapacity(canvas, 1);
@@ -234,7 +250,9 @@ export function matchesSummary(detail: TaskReadDto, task: TaskSummaryDto): boole
 }
 
 export function detailScope(workflow: WorkflowReadDto) {
-  return JSON.stringify([workflow.id, workflow.can_edit, workflow.can_renew, workflow.can_stop, workflow.execution_grant, workflow.offered_grant]);
+  const review = workflow.review;
+  return JSON.stringify([workflow.id, workflow.can_edit, workflow.can_renew, workflow.can_stop, workflow.execution_grant, workflow.offered_grant,
+    review?.can_steer, review?.can_amend, review?.can_attest, review?.is_owner, review?.direction?.version, review?.direction?.stopped]);
 }
 
 function position(canvas: CanvasState, id: string, proposed: Point): Point { return canvas.positions[id] ?? proposed; }
@@ -253,7 +271,11 @@ export function projectGraph(canvas: CanvasState, workflow: WorkflowReadDto | nu
   for (const { summary, draft, detail } of definitions) {
     const column = columns.get(summary.id) ?? 1, row = rowByColumn.get(column) ?? 0;
     rowByColumn.set(column, row + 1);
-    nodes.push({ id: summary.id, kind: 'task', label: draft?.definition.title || summary.title, detail: workflow?.pause && summary.state === 'queued' ? 'Workflow paused' : readableReason(summary.reason) || (summary.started_at === null ? 'Ready when inputs arrive' : detail?.result?.text?.slice(0, 100) || summary.description || 'Inspect task'), state: summary.state, status: stateLabel(summary).toLowerCase(), draft: !!draft, position: position(canvas, summary.id, { x: column * 310, y: row * 195 + 80 }) });
+    const review = workflow?.review;
+    const flags = [review?.held.includes(summary.id) && 'Held', review?.carried.includes(summary.id) && 'Carried forward',
+      review?.protected.includes(summary.id) && 'Protected', review?.outstanding.includes(summary.id) && 'Unsettled effects'];
+    const description = workflow?.pause && summary.state === 'queued' ? 'Workflow paused' : readableReason(summary.reason) || (summary.started_at === null ? 'Ready when inputs arrive' : detail?.result?.text?.slice(0, 100) || summary.description || 'Inspect task');
+    nodes.push({ id: summary.id, kind: 'task', label: draft?.definition.title || summary.title, detail: [...flags, description].filter(Boolean).join(' · '), state: summary.state, status: stateLabel(summary).toLowerCase(), draft: !!draft, position: position(canvas, summary.id, { x: column * 310, y: row * 195 + 80 }) });
   }
   for (const task of canvas.tasks.filter((item) => item.version === null)) nodes.push({ id: task.id, kind: 'task', label: task.definition.title || 'New task', detail: task.definition.instructions.slice(0, 100) || 'Describe the work', state: 'draft', draft: true, position: position(canvas, task.id, { x: 340, y: nodes.length * 195 + 80 }) });
   for (const source of canvas.sources) nodes.push({ id: source.id, kind: 'source', label: source.label, detail: source.deferred ? 'Waiting for input' : source.value?.kind === 'uploaded' ? 'Captured file' : source.text.slice(0, 100) || 'Add text', state: source.deferred ? 'waiting' : 'source', draft: true, position: position(canvas, source.id, { x: 0, y: nodes.length * 150 }) });

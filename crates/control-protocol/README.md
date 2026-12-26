@@ -6,6 +6,11 @@ independent invocations, managed resources and peer administration. They do not 
 validate a second copy of workflow semantics. [Control API](../../docs/reference/control-api.md)
 explains the exact routes and recovery behavior.
 
+A [direction preview](../../docs/reference/control-api.md#manual-steering)
+is a read. Submit a single `TaskChangeDto::Guide` only after review.
+The workflow page returns current criteria and permissions. When adding
+or revising a task, specify the outcome for every dependency.
+
 `decode_json` checks byte/depth/count bounds and duplicate keys before strict deserialization.
 `encode_json` produces bounded canonical JSON. Exact protocol negotiation refuses mismatched
 versions; clients and daemon upgrade together. Public error codes own status mapping, while

@@ -37,6 +37,9 @@ pub struct TaskRows {
 /// Read-only projection. Callers must check scope before reading and independently
 /// authorize the artifacts referenced by tasks, inputs and model responses.
 pub struct TaskWindow {
+    /// Current direction, protected evidence requirements and manual decisions.
+    pub steering: Option<super::Steering>,
+    pub(super) recent: std::collections::VecDeque<super::recent::Acceptance>,
     /// Workflow identity, totals and current public state.
     pub header: WorkflowHeader,
     /// Full workflow commitments and waits, independent of the selected tasks.
@@ -128,7 +131,9 @@ impl TaskRuntime {
             let Some(header) = header else {
                 return Ok(None);
             };
-            if header.document_version != Some(u64::from(super::duration::SCHEMA_VERSION)) {
+            if header.document_version != Some(7)
+                && header.document_version != Some(u64::from(super::duration::SCHEMA_VERSION))
+            {
                 return Err(RuntimeError::InvalidHistory(
                     "unsupported task workflow document schema for this storage layout".into(),
                 ));
@@ -236,6 +241,8 @@ impl TaskRuntime {
                 || matches!(selection, TaskSelection::One(task) if admission.aliases.values().any(|id| id == task))
         });
         Ok(TaskWindow {
+            steering: record.steering,
+            recent: record.recent_acceptances,
             capacity,
             header: WorkflowHeader {
                 workflow: record.id,

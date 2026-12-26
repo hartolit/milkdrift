@@ -156,6 +156,29 @@ export class DaemonClient {
     return (await this.#fetch(path, { signal: AbortSignal.timeout(30_000) })).blob();
   }
 
+  // Artifact GET returns a bounded range, even without a Range header.
+  // Only release a download when all the named publication's bytes arrived.
+  async downloadPublication(id: string, bytes: number, limit: number, signal: AbortSignal): Promise<Blob> {
+    if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes > limit) throw new Error('This publication exceeds the task output limit.');
+    const parts: Blob[] = [];
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
+    let offset = 0;
+    do {
+      const end = Math.max(0, Math.min(bytes, offset + 1_048_576) - 1);
+      const response = await this.#fetch(`/v1/artifacts/${encodeURIComponent(id)}/content`, {
+        headers: { Range: `bytes=${offset}-${end}` }, signal: deadline,
+      });
+      if (response.status !== 206 || response.headers.get('Content-Range') !== `bytes ${offset}-${end}/${bytes}`) {
+        throw new Error('This range does not match the reviewed publication. Refresh its evidence.');
+      }
+      const part = await response.blob();
+      if (part.size !== (bytes ? end - offset + 1 : 0)) throw new Error('The publication download was incomplete.');
+      parts.push(part);
+      offset = end + 1;
+    } while (offset < bytes);
+    return new Blob(parts);
+  }
+
   async stream(path: string, onEvent: (event: StreamEvent) => void, signal: AbortSignal, cursor?: string): Promise<void> {
     const headers = new Headers({ Accept: 'text/event-stream' });
     if (cursor) headers.set('Last-Event-ID', cursor);

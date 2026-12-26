@@ -120,6 +120,7 @@ pub(crate) fn router(host: DaemonHost) -> Result<Router, HostError> {
         "/v1/workflows/stream" => get(tasks::stream), RouteAuthorityMapping::StreamDerived, RouteResourceMapping::Run;
         "/v1/workflows/{workflow}" => get(tasks::workflow), RouteAuthorityMapping::QueryDerived, RouteResourceMapping::Run;
         "/v1/workflows/{workflow}/changes" => post(tasks::change), RouteAuthorityMapping::CommandDerived, RouteResourceMapping::Run;
+        "/v1/workflows/{workflow}/direction-preview" => post(tasks::preview_direction), RouteAuthorityMapping::CommandDerived, RouteResourceMapping::Run;
         "/v1/workflows/{workflow}/tasks/{task}" => get(tasks::task), RouteAuthorityMapping::QueryDerived, RouteResourceMapping::Run;
         "/v1/workflows/{workflow}/tasks/{task}/result" => get(tasks::result), RouteAuthorityMapping::QueryDerived, RouteResourceMapping::Run;
         "/v1/workflows/{workflow}/tasks/{task}/result/content" => get(tasks::result_content), RouteAuthorityMapping::QueryDerived, RouteResourceMapping::Run;

@@ -1,0 +1,127 @@
+<script lang="ts">
+  import { capabilityKey } from '../lib/canvas';
+  import type { TaskReadDto, TaskSessionDto, WorkflowDecisionDto, WorkflowOperationDto, WorkflowReadDto } from '../lib/protocol.generated';
+
+  let { decision = $bindable(), workflow, session, details }: {
+    decision: WorkflowDecisionDto; workflow: WorkflowReadDto; session: TaskSessionDto; details: TaskReadDto[];
+  } = $props();
+
+  const operations = $derived(session.authoring.map(({ capability, generation, label, supports_tools }) => ({
+    key: capabilityKey(capability), label, tools: supports_tools,
+    operation: { capability: capability.id, operation: capability.operation, generation, allow_tools: false, allow_writes: false },
+  })));
+  function sameOperation(a: WorkflowOperationDto, b: WorkflowOperationDto) {
+    return a.capability === b.capability && a.operation === b.operation && a.generation === b.generation;
+  }
+  function toggleOperation(item: WorkflowOperationDto, checked: boolean) {
+    if (decision.kind !== 'enroll') return;
+    decision.operations = checked ? [...decision.operations, { ...item }] : decision.operations.filter((op) => !sameOperation(item, op));
+  }
+  function toggleTask(id: string, checked: boolean) {
+    if ('carry' in decision) decision.carry = checked ? [...decision.carry, id] : decision.carry.filter((task) => task !== id);
+  }
+  const challenges = $derived(workflow.tasks.filter((task) => task.state === 'completed' && task.has_result));
+  const verifiers = $derived(workflow.tasks.flatMap((task) => {
+    const detail = details.find((entry) => entry.id === task.id && entry.version === task.version);
+    if (!detail) return [];
+    const outputs = Object.entries(detail.definition.outputs).filter(([, output]) => output.required && output.media_type === 'text/plain').map(([name]) => name);
+    return outputs.length ? [{ ...task, outputs }] : [];
+  }));
+  function addCheck() {
+    if ('checks' in decision && decision.checks.length < 32) decision.checks.push({ name: '', verifier: '', output: '', positive: '', owner_approval: false });
+  }
+  function removeCheck(index: number) {
+    if ('checks' in decision) decision.checks.splice(index, 1);
+  }
+</script>
+
+{#if 'objective' in decision}
+  <label>Objective<textarea rows="3" required maxlength="4096" bind:value={decision.objective}></textarea></label>
+{/if}
+{#if decision.kind === 'enroll'}
+  {@const selected = decision.operations}
+  <fieldset>
+    <legend>Allowed operations</legend>
+    <p>Select up to 32. Choose every operation this investigation may need. Tasks still need their own grants.</p>
+    {#each selected.filter((op) => !operations.some((item) => sameOperation(op, item.operation))) as old (JSON.stringify(old))}
+      <p class="notice warning">Selection unavailable · {old.capability} · {old.operation} · generation {old.generation}</p>
+      <button type="button" onclick={() => toggleOperation(old, false)}>Remove unavailable selection</button>
+    {/each}
+    {#each operations as item (item.key)}
+      {@const op = selected.find((entry) => sameOperation(item.operation, entry))}
+      <label class="checkbox-label"><input type="checkbox" checked={!!op} disabled={!op && selected.length >= 32}
+        onchange={(event) => toggleOperation(item.operation, event.currentTarget.checked)} />
+        <span>{item.label} · generation {item.operation.generation}<small>{item.operation.capability} · {item.operation.operation}</small></span>
+      </label>
+      {#if op}
+        {#if item.tools}<label class="checkbox-label"><input type="checkbox" bind:checked={op.allow_tools} /> Allow tools for {item.label}</label>{/if}
+        <label class="checkbox-label"><input type="checkbox" bind:checked={op.allow_writes} /> Allow writes for {item.label}</label>
+      {/if}
+    {:else}
+      <p>No configured operations are available to this connection.</p>
+    {/each}
+  </fieldset>
+{:else if decision.kind === 'redirect'}
+  <label>Challenge that changed the direction
+    <select bind:value={decision.dissent}>
+      <option value={null}>No challenge selected</option>
+      {#if decision.dissent && !challenges.some((task) => task.id === decision.dissent)}
+        <option value={decision.dissent}>Outside this page · {decision.dissent}</option>
+      {/if}
+      {#each challenges as task (task.id)}<option value={task.id}>{task.title} · {task.id}</option>{/each}
+    </select>
+  </label>
+{/if}
+{#if 'carry' in decision}
+  {@const carry = decision.carry}
+  <fieldset>
+    <legend>Keep existing work ({carry.length}/32)</legend>
+    <p>Unselected tasks lose permission for future work. Include the prerequisites of each task you keep.</p>
+    {#if decision.kind === 'redirect'}<p>Keep only independent work. Earlier approvals will reopen.</p>{/if}
+    {#each workflow.tasks as task (task.id)}
+      <label class="checkbox-label">
+        <input type="checkbox" checked={carry.includes(task.id)} disabled={carry.length >= 32 && !carry.includes(task.id)}
+          onchange={(event) => toggleTask(task.id, event.currentTarget.checked)} />
+        <span>{task.title} · {task.state}<small>{task.id} · version {task.version}</small></span>
+      </label>
+    {/each}
+    {#each carry.filter((id) => !workflow.tasks.some((task) => task.id === id)) as id (id)}
+      <label class="checkbox-label"><input type="checkbox" checked onchange={() => toggleTask(id, false)} /> Outside this page · {id}</label>
+    {/each}
+  </fieldset>
+{/if}
+{#if 'checks' in decision && workflow.review?.can_amend}
+  <fieldset>
+    <legend>Protected checks</legend>
+    {#if decision.kind === 'amend'}<p class="notice warning">This complete list replaces the existing checks. All approvals reopen, including those for unchanged checks.</p>{/if}
+    {#each decision.checks as check, index (index)}
+      {@const verifier = verifiers.find((task) => task.id === check.verifier)}
+      <fieldset>
+        <legend>Check {index + 1}</legend>
+        <label>Check name<input required maxlength="128" bind:value={check.name} /></label>
+        <label>Verifier task
+          <select required value={check.verifier} onchange={(event) => { check.verifier = event.currentTarget.value; check.output = ''; }}>
+            <option value="">Choose a task with a required text output</option>
+            {#if check.verifier && !verifier}<option value={check.verifier}>Outside this selection · {check.verifier}</option>{/if}
+            {#each verifiers as task (task.id)}<option value={task.id}>{task.title} · {task.id}</option>{/each}
+          </select>
+        </label>
+        <label>Verdict output
+          <select required bind:value={check.output}>
+            <option value="">Choose a named output</option>
+            {#if check.output && !verifier?.outputs.includes(check.output)}<option value={check.output}>{check.output}</option>{/if}
+            {#each verifier?.outputs ?? [] as name (name)}<option value={name}>{name}</option>{/each}
+          </select>
+        </label>
+        <label>Exact positive verdict<textarea required rows="2" maxlength="256" bind:value={check.positive}></textarea></label>
+        <label class="checkbox-label"><input type="checkbox" bind:checked={check.owner_approval} /> Require original owner approval</label>
+        <button type="button" class="quiet" onclick={() => removeCheck(index)}>Remove check {index + 1}</button>
+      </fieldset>
+    {/each}
+    <button type="button" disabled={decision.checks.length >= 32} onclick={addCheck}>Add protected check</button>
+  </fieldset>
+{/if}
+{#if decision.kind === 'attest'}<p>Approve evidence for <strong>{decision.check}</strong>. Consider whether the result supports the objective.</p>{/if}
+{#if decision.kind === 'stop'}<p>Withdraw future work and request cancellation. Entered work can still settle and incur charges.</p>{/if}
+{#if decision.kind === 'finish'}<p>Ask the daemon to verify current approvals, evidence and outstanding work before closing.</p>{/if}
+<label>Reason for this decision<textarea rows="3" required maxlength="1024" bind:value={decision.reason}></textarea></label>

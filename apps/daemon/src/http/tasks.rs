@@ -188,6 +188,22 @@ pub(super) async fn create(
     )
     .await
 }
+pub(super) async fn preview_direction(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(workflow): Path<String>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let request =
+        decode_json(&body).map_err(|error| protocol_error(error, "direction-preview".into()))?;
+    execute(
+        &state,
+        &headers,
+        TaskRequest::PreviewDirection { workflow, request },
+    )
+    .await
+}
+
 pub(super) async fn change(
     State(state): State<AppState>,
     headers: HeaderMap,

@@ -1,0 +1,342 @@
+//! Both clients receive the same scoped review. Keep internal permission
+//! sets, stored approval credentials and off-page rows out of the response.
+use super::{
+    ActorSession, AuthorityOperation, Owner, PublicFailure, TaskWindow, WorkflowId, failure, reads,
+};
+use milkdrift_blueprint::{WorkflowDecision, WorkflowOperation};
+use milkdrift_control_protocol::{
+    ErrorCode,
+    tasks::{
+        AdditionalImpactsDto, CheckApprovalDto, DirectionDto, DirectionEvidenceDto,
+        DirectionImpactDto, DirectionPreviewDto, DirectionPreviewRequest, PathAccess,
+        RecentAcceptanceDto, ReviewedChangeDto, TaskSummaryDto, WorkflowDecisionDto,
+        WorkflowReviewDto,
+    },
+};
+use milkdrift_runtime::{CheckApproval, Steering};
+use std::collections::BTreeMap;
+
+impl Owner {
+    pub(super) fn direction_decision(
+        &self,
+        session: &ActorSession,
+        workflow: &WorkflowId,
+        choice: WorkflowDecisionDto,
+    ) -> Result<WorkflowDecision, PublicFailure> {
+        let decision: WorkflowDecision =
+            serde_json::from_value(serde_json::to_value(choice).map_err(failure)?)
+                .map_err(failure)?;
+        decision.validate().map_err(failure)?;
+        match &decision {
+            WorkflowDecision::Stop { .. } => {}
+            WorkflowDecision::Enroll { operations, .. } => {
+                self.check_operations(session, operations)?
+            }
+            _ => {
+                let record = self.task_window(
+                    session,
+                    workflow,
+                    super::TaskSelection::Page {
+                        after: None,
+                        limit: 1,
+                    },
+                )?;
+                if let Some(direction) = record.steering {
+                    self.check_operations(session, &direction.operations)?;
+                }
+            }
+        }
+        Ok(decision)
+    }
+
+    fn check_operations(
+        &self,
+        session: &ActorSession,
+        operations: &[WorkflowOperation],
+    ) -> Result<(), PublicFailure> {
+        let choices = self.capability_generations(session)?;
+        for selection in operations {
+            if !choices.iter().any(|entry| {
+                entry.current
+                    && !entry.draining
+                    && entry.capability.as_str() == selection.capability
+                    && entry.descriptor_revision == selection.generation
+                    && entry.task_authoring.iter().any(|(operation, contract)| {
+                        operation.as_str() == selection.operation
+                            && (!selection.allow_tools || contract.supports_tools)
+                            && entry.operation_contracts.get(operation).is_some_and(|op| {
+                                selection.allow_writes
+                                    || matches!(
+                                        op.side_effect(),
+                                        milkdrift_capability::SideEffectClass::None
+                                            | milkdrift_capability::SideEffectClass::ReadOnly
+                                    )
+                            })
+                    })
+            }) {
+                return Err(PublicFailure::new(
+                    ErrorCode::Conflict,
+                    "An executor, its allowed tools or its generation has changed. Review the current choices.",
+                    false,
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn preview_direction(
+        &self,
+        session: &ActorSession,
+        workflow: &str,
+        request: DirectionPreviewRequest,
+    ) -> Result<DirectionPreviewDto, PublicFailure> {
+        let id = WorkflowId::new(workflow).map_err(failure)?;
+        let decision: WorkflowDecision =
+            serde_json::from_value(serde_json::to_value(request.decision).map_err(failure)?)
+                .map_err(failure)?;
+        let review = self
+            .workflow()?
+            .task_control
+            .preview_direction(
+                &session.context,
+                &id,
+                request.expected_generation,
+                &decision,
+            )
+            .map_err(super::super::read_model::public_control)?;
+        if !matches!(decision, WorkflowDecision::Stop { .. }) {
+            self.check_operations(session, &review.operations)?;
+        }
+        let (tasks, additional) = impact_window(review.tasks.into_iter().map(|impact| {
+            DirectionImpactDto {
+                task: impact.task.to_string(),
+                version: impact.version,
+                title: impact.title,
+                state: reads::public_state(impact.state),
+                currently_permitted: impact.currently_permitted,
+                permitted: impact.permitted,
+                frozen: impact.frozen,
+                entered: impact.entered,
+                paths: impact
+                    .paths
+                    .into_iter()
+                    .map(|claim| PathAccess {
+                        path: claim.path,
+                        write: claim.write,
+                    })
+                    .collect(),
+            }
+        }))?;
+        let response = DirectionPreviewDto {
+            generation: review.generation,
+            proof: review.proof,
+            tasks,
+            additional,
+            evidence: review
+                .evidence
+                .into_iter()
+                .map(|(task, output, reference)| DirectionEvidenceDto {
+                    task: task.to_string(),
+                    output,
+                    artifact_id: reference.identity().into(),
+                    digest: reference.digest().into(),
+                })
+                .collect(),
+            checks: serde_json::from_value(serde_json::to_value(review.checks).map_err(failure)?)
+                .map_err(failure)?,
+        };
+        if serde_json::to_vec(&response).map_err(failure)?.len() > 1_100_000 {
+            return Err(failure(
+                "The evidence exceeds the review window. Select fewer sources before continuing.",
+            ));
+        }
+        Ok(response)
+    }
+}
+
+fn impact_window(
+    impacts: impl Iterator<Item = DirectionImpactDto>,
+) -> Result<(Vec<DirectionImpactDto>, Option<AdditionalImpactsDto>), PublicFailure> {
+    let mut page = Vec::new();
+    let mut remaining = 400_000usize;
+    let mut others = None;
+    for impact in impacts {
+        if others.is_none()
+            && page.len() < 64
+            && let Some(left) =
+                remaining.checked_sub(serde_json::to_vec(&impact).map_err(failure)?.len())
+        {
+            remaining = left;
+            page.push(impact);
+            continue;
+        }
+        let counts = others.get_or_insert_with(AdditionalImpactsDto::default);
+        match (impact.currently_permitted, impact.permitted) {
+            (true, false) => counts.withdrawn += 1,
+            (false, true) => counts.released += 1,
+            (true, true) => counts.retained += 1,
+            (false, false) => counts.held += 1,
+        }
+        if impact.entered
+            && matches!(
+                impact.state,
+                milkdrift_control_protocol::tasks::TaskStateDto::Running
+                    | milkdrift_control_protocol::tasks::TaskStateDto::Uncertain
+            )
+        {
+            counts.outstanding += 1;
+        }
+    }
+    Ok((page, others))
+}
+
+fn approvals(values: &BTreeMap<String, CheckApproval>) -> BTreeMap<String, CheckApprovalDto> {
+    values
+        .iter()
+        .map(|(name, value)| {
+            (
+                name.clone(),
+                CheckApprovalDto {
+                    actor: value.actor.clone(),
+                    generation: value.generation,
+                    evidence: value.evidence.clone(),
+                    reason: value.reason.clone(),
+                },
+            )
+        })
+        .collect()
+}
+
+fn direction(s: &Steering) -> Result<DirectionDto, PublicFailure> {
+    Ok(DirectionDto {
+        version: s.version,
+        objective: s.objective.clone(),
+        reason: s.reason.clone(),
+        dissent: s.dissent.as_ref().map(ToString::to_string),
+        operations: serde_json::from_value(serde_json::to_value(&s.operations).map_err(failure)?)
+            .map_err(failure)?,
+        checks: serde_json::from_value(serde_json::to_value(&s.checks).map_err(failure)?)
+            .map_err(failure)?,
+        approvals: approvals(&s.approvals),
+        stopped: s.stopped,
+        changes: s
+            .changes
+            .iter()
+            .map(|change| ReviewedChangeDto {
+                actor: change.actor.clone(),
+                generation: change.generation,
+                action: change.action.clone(),
+                reason: change.reason.clone(),
+                superseded: approvals(&change.superseded),
+            })
+            .collect(),
+    })
+}
+
+pub(super) fn review(
+    record: &TaskWindow,
+    actor: &str,
+    page: &[TaskSummaryDto],
+    permitted: impl Fn(AuthorityOperation) -> bool,
+) -> Result<WorkflowReviewDto, PublicFailure> {
+    let steering = record.steering.as_ref();
+    let mut held = Vec::new();
+    let mut protected = Vec::new();
+    let mut carried = Vec::new();
+    let mut outstanding = Vec::new();
+    for (id, task) in &record.tasks {
+        if !page.iter().any(|item| item.id == id.as_str()) {
+            continue;
+        }
+        if let Some(s) = steering {
+            if !s.permits(id) {
+                held.push(id.to_string());
+            }
+            if s.protects(id) {
+                protected.push(id.to_string());
+            }
+            if s.carries(id) {
+                carried.push(id.to_string());
+            }
+        }
+        if !task.state.is_settled() && task.frozen.as_ref().is_some_and(|start| start.entered) {
+            outstanding.push(id.to_string());
+        }
+    }
+    let next_decision = match steering {
+        None => "Continue with ordinary tasks or choose a direction.",
+        Some(s) if s.stopped => "Work was stopped. Check any remaining effects.",
+        Some(_) if record.header.activity.state == "completed" => {
+            "Complete. Review the evidence or choose a new direction."
+        }
+        Some(_) if record.pause.is_some() => "Review the pause before resuming.",
+        Some(_) if record.header.activity.wait_question.is_some() => {
+            "Resolve the outstanding question."
+        }
+        Some(_) if record.header.activity.active_starts > 0 => {
+            "Wait for outstanding work or change direction."
+        }
+        Some(s) if s.checks.len() != s.approvals.len() => {
+            "Review the open checks and attest to the verified evidence."
+        }
+        Some(_) => "Review remaining work before finishing.",
+    };
+    Ok(WorkflowReviewDto {
+        can_steer: permitted(AuthorityOperation::SteerWorkflow),
+        can_amend: permitted(AuthorityOperation::AmendWorkflowCriteria),
+        can_attest: permitted(AuthorityOperation::ApproveWorkflowEvidence),
+        is_owner: actor == record.owner_actor,
+        direction: steering.map(direction).transpose()?,
+        recent: record
+            .recent_acceptances(actor)
+            .map(|(key, generation)| RecentAcceptanceDto {
+                request_id: key.into(),
+                generation,
+            })
+            .collect(),
+        held,
+        protected,
+        carried,
+        outstanding,
+        next_decision: next_decision.into(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AdditionalImpactsDto, DirectionImpactDto, impact_window};
+    use milkdrift_control_protocol::tasks::TaskStateDto;
+
+    #[test]
+    fn preview_counts_all_off_page_permissions_and_only_unsettled_entries()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let rows = (0..68).map(|id| DirectionImpactDto {
+            task: id.to_string(),
+            version: 1,
+            title: "Clock".into(),
+            state: if id == 64 {
+                TaskStateDto::Uncertain
+            } else {
+                TaskStateDto::Completed
+            },
+            currently_permitted: id % 2 == 0,
+            permitted: id % 4 >= 2,
+            entered: true,
+            frozen: true,
+            paths: Vec::new(),
+        });
+        let (page, rest) = impact_window(rows).map_err(|_| "review failed")?;
+        assert_eq!(page.len(), 64);
+        assert_eq!(
+            rest,
+            Some(AdditionalImpactsDto {
+                withdrawn: 1,
+                released: 1,
+                held: 1,
+                retained: 1,
+                outstanding: 1
+            })
+        );
+        Ok(())
+    }
+}

@@ -3,6 +3,7 @@ mod animation;
 mod animation_check;
 mod canvas_seeds;
 mod check;
+mod comparison;
 mod grant_review;
 mod growth;
 mod model;
@@ -40,7 +41,22 @@ enum Action {
         #[arg(long)]
         kind: String,
     },
-    /// Create a fresh private root and serve two independently authorized production daemons.
+    /// Publish one configured observation in the process adapter's isolated working directory.
+    DeliveryReport {
+        #[arg(value_enum)]
+        kind: comparison::Publication,
+    },
+    /// Observe one guarded edit per store and prepare the trace tasks for operator review.
+    Trace {
+        #[arg(long)]
+        root: PathBuf,
+    },
+    /// Prepare a comparison requirement from the operator's accepted task identities.
+    Criterion {
+        #[arg(long)]
+        root: PathBuf,
+    },
+    /// Create a fresh private root and serve independently authorized production daemons.
     Serve {
         #[arg(long)]
         root: PathBuf,
@@ -51,6 +67,9 @@ enum Action {
         /// Enable the extra controlled executors and actors for the canvas acceptance suite.
         #[arg(long)]
         canvas_cases: bool,
+        /// Configure a manual investigation and two independent stores. Supply the verifier executable.
+        #[arg(long, conflicts_with = "canvas_cases")]
+        comparison: Option<PathBuf>,
     },
     /// Exercise the actual CLI and public client against isolated production task daemons.
     Check {
@@ -101,12 +120,23 @@ async fn main() -> EvidenceResult {
     match Arguments::parse().action {
         Action::Seed { root } => canvas_seeds::seed(&root).await,
         Action::CanvasReport { kind } => canvas_seeds::report(&kind),
+        Action::DeliveryReport { kind } => comparison::publish(kind),
+        Action::Trace { root } => {
+            tokio::time::timeout(Duration::from_secs(120), comparison::trace(&root)).await?
+        }
+        Action::Criterion { root } => comparison::criterion(&root).await,
         Action::Serve {
             root,
             daemon,
             lifetime_secs,
             canvas_cases,
-        } => run_fixture(&root, &daemon, lifetime_secs, Mode::Serve { canvas_cases }).await,
+            comparison,
+        } => {
+            let mode = comparison
+                .as_deref()
+                .map_or(Mode::Serve { canvas_cases }, Mode::Comparison);
+            run_fixture(&root, &daemon, lifetime_secs, mode).await
+        }
         Action::Check { root, daemon, cli } => {
             run_fixture(&root, &daemon, 300, Mode::Check(&cli)).await
         }
@@ -213,6 +243,7 @@ async fn ready(daemon: &mut Daemon) -> EvidenceResult {
 #[derive(Clone, Copy)]
 enum Mode<'a> {
     Serve { canvas_cases: bool },
+    Comparison(&'a Path),
     Check(&'a Path),
     Baseline { active: bool },
 }
@@ -263,7 +294,17 @@ async fn run_fixture(
     let mut instances = Vec::new();
     let mut model = model::Model::start(&root)?;
     let mut connections = serde_json::Map::new();
-    for name in ["a", "b"] {
+    let verifier = tool_root.join(format!("compare-delivery{}", std::env::consts::EXE_SUFFIX));
+    let (mode, hosts) = if let Mode::Comparison(source) = mode {
+        fs::copy(source, &verifier)?;
+        (
+            Mode::Comparison(verifier.as_path()),
+            ["a", "b", "c"].as_slice(),
+        )
+    } else {
+        (mode, ["a", "b"].as_slice())
+    };
+    for &name in hosts {
         let configured = setup::configure(&root, &fixture, name, &model, mode)?;
         let log = root.join(format!("daemon-{name}.log"));
         write_private(&log, b"")?;
@@ -289,6 +330,12 @@ async fn run_fixture(
         if let Some(review) = configured.grant_review {
             let seed = grant_review::seed(&mut instance, &daemon, review.owner_token).await?;
             connections.insert("grant_review".into(), seed);
+        }
+        if matches!(mode, Mode::Comparison(_)) && name == "a" {
+            let seed =
+                tokio::time::timeout(Duration::from_secs(60), comparison::seed(&root, &instance))
+                    .await??;
+            connections.insert("comparison".into(), seed);
         }
         let connection = |token: &str| json!({"url":instance.endpoint,"identity":format!("host:browser-{name}"),"token":token});
         connections.insert(name.to_owned(), connection(&instance.token));
@@ -437,7 +484,7 @@ async fn run_fixture(
         Mode::Check(_) => "check.json",
         Mode::Baseline { active: true } => "active.json",
         Mode::Baseline { active: false } => "baseline.json",
-        Mode::Serve { .. } => return Ok(()),
+        Mode::Serve { .. } | Mode::Comparison(_) => return Ok(()),
     };
     write_private(
         &root.join(report_name),

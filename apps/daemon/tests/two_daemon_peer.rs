@@ -462,6 +462,7 @@ async fn submit_remote(
         Ok(serde_json::json!({"alias":format!("repository-{index}"),"definition":{
             "title":format!("Inspect repository on {host}"),"description":"Physical placement fixture","instructions":"Inspect the repository assigned to this exact host",
             "capability":{"id":selected.capability_id,"operation":"process.execute"},"inputs":{},"outputs":{},
+            "dependency_predicates":if index==0 {serde_json::json!({})}else{serde_json::json!({format!("repository-{}",index-1):"success"})},
             "dependencies":if index==0 {Vec::<String>::new()} else {vec![format!("repository-{}",index-1)]},"required":true,"corrective_of":null,"paths":[]
         }}))
     }).collect::<TestResult<Vec<_>>>()?;

@@ -126,8 +126,11 @@ when the captured context is visible and the source is on this page.
 
 For other connections, choose a task on the canvas. The client offers actual declared or
 retained named outputs, not the combined display preview. It adds the implied prerequisite.
-**Use the outcome even if it fails** deliberately accepts the settled failure report; optional
-absence is a separate choice. **Run after…** adds ordering without importing a result. Removing a
+**Use the outcome even if it fails** deliberately accepts the settled failure report. Optional
+absence is a separate choice. **Run after…** adds ordering without importing a result. New
+ordering and required-result connections wait for success. An optional output or an outcome
+connection waits for settlement, including failure. A required named result must still be
+available. Editing a different connection preserves the existing scheduling choice. Removing a
 wire retains prerequisites still needed by other wires or an explicit ordering relationship.
 New work and its inputs are submitted atomically; drawing a card never starts it before wiring.
 When a draft producer exposes several results, the connection panel shows how they share its
@@ -183,6 +186,36 @@ and request identity for receipt lookup or exact replay across navigation. Neith
 silently expands permissions, resumes waiting work or increases limits. Started definitions,
 failed history and frozen inputs remain unchanged when a successful correction redirects future work.
 
+## Guide an investigation
+
+Open **Workflow** from the canvas or list. If you have steering access, **Start manual steering**
+lets you set an objective for an existing workflow. Choose the exact operations and generations
+you need, including any verifier. Tools and writes start off. These choices limit future work.
+Each task still needs its own permissions. Select the tasks you intend to keep and their
+prerequisites. Unselected work loses permission to start. Entered work can still finish and
+incur charges.
+
+Explain the decision and choose **Preview decision**. Compare the permissions before and after
+the proposed change, check the evidence and review every protected requirement. Only the
+confirmation sends the decision. It leaves an unsent drawing and a separate pause in place.
+If the workflow changes, check the current direction and preview your choices again. Leaving
+the inspector keeps the draft in this authenticated session and drops the preview.
+
+**Redirect work** lets you cite a completed challenge and keep independent work such as
+calibration. Select each task again. Use **Change protected checks** to replace the complete
+set of requirements. For each check choose an accepted verifier, its required text output and
+the exact positive verdict, including any whitespace. You can reserve approval to the original
+owner. Redirecting or replacing checks reopens previous approvals. **Recent decisions** shows
+the earlier reasons and evidence digests.
+
+Use **View challenge** or **View verifier** to inspect retained results. Follow the frozen inputs
+to their sources. The preview also identifies the exact named publications and digests. With
+approval access, choose **Approve evidence** for the check and explain why those observations
+support your conclusion. **Finish workflow** asks the daemon to recheck the evidence,
+approvals and remaining work. **Stop workflow** withdraws future work and requests cancellation
+of outstanding effects. After reconnecting, open **Your recent acceptances** to check a personal
+receipt by request ID and generation without sending the decision again.
+
 ## Run locally
 
 Use Node.js 24 or newer and the locked dependency tree:
@@ -199,8 +232,14 @@ origin list disables browser access. The daemon's [README](../daemon/README.md) 
 account setup. Use a new explicitly selected development store when trying the client, preserving old
 stores and running services.
 
-Choose **Connect a daemon**, enter the daemon origin and
-credential. The client learns the authenticated daemon identity, checks the saved pin on reconnect
+Choose **Connect a daemon** and enter the daemon origin. Paste your bearer credential or choose
+**Use a local token file** to select the same token you use with the CLI. Select only your
+credential file. It can contain one token of up to 4,096 printable ASCII characters without
+spaces and an optional final line ending, with a total limit of 4,097 bytes. Check the URL
+before choosing **Connect**. The client reads the selected file only when you connect. It
+clears the selection on submission, even if the connection fails.
+
+The client learns the authenticated daemon identity, checks the saved pin on reconnect
 and sends that identity on subsequent requests. Credentials stay in memory. Disconnect aborts requests and
 observation streams, clears the credential and removes that connection's data. Browser storage
 contains only cached daemon names, origins and learned identity pins. A second connection has its
@@ -287,6 +326,13 @@ The automatic-work browser cases require `planning_capability` from that Rust ha
 submits only the initial planning task, observes daemon-created research/composition/correction, checks recorded
 parallel intervals and the failed original, and asserts that the browser sent no continuation
 batch. The fixture controls external responses and delays; it does not schedule child work.
+
+For the separate steering case, start a fresh Rust **serve --comparison** fixture with the
+comparison verifier. Set `MILKDRIFT_COMPARISON_CONFIG` to that fixture’s private `browser.json`
+and run `npm run test:browser -- comparison.spec.ts`. This opens the operator’s token file,
+reviews the paused investigation, confirms enrollment and redirects work from the list and
+canvas. It leaves calibration paused for the next evidence step. Clear the variable before
+running the ordinary suite.
 
 Install the matching browser once with `npx playwright install chromium`. Browser tests produce
 desktop and phone result screenshots under ignored `test-results/`; traces are disabled because

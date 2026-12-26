@@ -197,6 +197,7 @@ fn definition(
         },
     );
     object.insert("dependencies".into(), json!([]));
+    object.insert("dependency_predicates".into(), json!({}));
     object.insert("corrective_of".into(), Value::Null);
     object.insert("required".into(), json!(true));
     object.insert(
@@ -262,6 +263,11 @@ fn planning(snapshot: &Value, project: &Path, brief: &str) -> io::Result<Value> 
     )?;
     set(
         &mut compose,
+        "dependency_predicates",
+        json!({"motion":"success","training":"success","render":"settled"}),
+    )?;
+    set(
+        &mut compose,
         "inputs",
         json!({
             "motion":{"kind":"task_output","task":"motion","output":"final_text","optional":false},
@@ -299,6 +305,21 @@ fn composition(snapshot: &Value, project: &Path) -> io::Result<Value> {
         "dependencies",
         json!([original_id, motion_id, training_id]),
     )?;
+    let predicates = |render: &str| -> io::Result<Value> {
+        fn id(value: &Value) -> io::Result<&str> {
+            value
+                .as_str()
+                .ok_or_else(|| invalid("missing dependency identity"))
+        }
+        Ok(
+            json!({(id(original_id)?):render, (id(motion_id)?):"success", (id(training_id)?):"success"}),
+        )
+    };
+    set(
+        &mut correction,
+        "dependency_predicates",
+        predicates("settled")?,
+    )?;
     set(
         &mut correction,
         "inputs",
@@ -323,6 +344,11 @@ fn composition(snapshot: &Value, project: &Path) -> io::Result<Value> {
     )?;
     set(
         &mut final_task,
+        "dependency_predicates",
+        predicates("success")?,
+    )?;
+    set(
+        &mut final_task,
         "inputs",
         json!({
             "render":{"kind":"task_output","task":original_id,"output":"final_text","optional":false},
@@ -339,6 +365,11 @@ fn composition(snapshot: &Value, project: &Path) -> io::Result<Value> {
         true,
     )?;
     set(&mut reviewer, "dependencies", json!(["correction"]))?;
+    set(
+        &mut reviewer,
+        "dependency_predicates",
+        json!({"correction":"success"}),
+    )?;
     set(
         &mut reviewer,
         "inputs",

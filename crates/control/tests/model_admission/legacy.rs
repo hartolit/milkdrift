@@ -166,6 +166,9 @@ fn project_fixture(fixture: &Fixture, workflow: &WorkflowId, source: Source) -> 
     }
     let historical = (saved.reserved_bytes, saved.reserved_receipts);
     let fields = saved.document.as_object_mut().ok_or("missing metadata")?;
+    let retained = fields
+        .remove("recent_acceptances")
+        .ok_or("missing acceptance history")?;
     fields.remove("account").ok_or("missing current account")?;
     fields.insert("inputs".into(), serde_json::to_value(&record.inputs)?);
     let mut projected = match source {
@@ -230,6 +233,22 @@ fn project_fixture(fixture: &Fixture, workflow: &WorkflowId, source: Source) -> 
     projected.snapshot.entered_invocations =
         projected.snapshot.open_outputs.keys().cloned().collect();
     projected.snapshot.generation = next;
+    // The test overlays the verified legacy projection on a live fixture
+    // which already has its own receipts. Preserve that existing window.
+    let fields = projected
+        .snapshot
+        .document
+        .as_object_mut()
+        .ok_or("missing metadata")?;
+    assert_eq!(
+        fields.insert("schema_version".into(), 8.into()),
+        Some(7.into())
+    );
+    assert!(
+        fields
+            .insert("recent_acceptances".into(), retained)
+            .is_none()
+    );
     projected
         .snapshot
         .document

@@ -11,6 +11,13 @@ captured text files, revise queued definitions and adopt corrections for future 
 dependencies and named inputs determine readiness. Starts freeze instructions, selected inputs,
 capability generation and authority; later edits preserve those facts. Failed work remains failed,
 and a stop request remains distinct from proof that execution stopped.
+The owner can opt into [manual steering](../operations/daemon.md#review-a-change-of-direction)
+on the same workflow. A person can review the impact of a redirect, retain
+independent tasks, protect a verifier and its inputs, approve the actual
+evidence and finish. The CLI and browser show the same current direction
+and recent request keys for the signed-in actor. Automated decisions
+on enrolled workflows remain outside this checkpoint.
+
 The daemon waits for changes and deadlines. A slow safety check looks up
 the first pending work of each kind. It can deliver stops and account for
 elapsed execution time even when every execution slot is occupied. A busy
@@ -26,7 +33,7 @@ approval preserves existing spending and holds. Each approval reserves
 space for the next one. Exact receipts can keep submitted text.
 
 An independent operator can [preview and change retention](../operations/daemon.md#review-workflow-retention)
-across workflows. Fresh stores start at 30 days and converted stores wait for
+across workflows. Fresh stores start at 30 days and sources before physical 41 wait for
 approval. The CLI and browser show how many tasks have left the detail window.
 Search covers retained tasks. Collection keeps compact evidence, spending and
 exact command receipts. Tasks with unresolved effects, artifact references or
@@ -168,11 +175,11 @@ The store is a development cutover. Earlier graph, revision, proposal, controlle
 prompt-sequence, workflow-publication and evaluated-learning product paths are retired, with no
 migration or compatibility reader in the current executable. Only offline inspection reads task documents 3–6.
 A version 3 question without an identified owner becomes an explicit pause. The current daemon opens
-physical 41 stores created fresh or activated after offline checks. Offline staging preserves the source and guards its copy.
+physical 42 stores created fresh or activated after offline checks. Offline staging preserves the source and guards its copy.
 Both inline and addressed offline projections hold existing and late proposals from
 legacy planners for individual review. Newly created planners still use the checked proposal path.
 The offline check keeps the input values visible in physical 19, 20 and 25. Older
-replacements are unavailable there. Physical 26 through 40 retain their binding
+replacements are unavailable there. Physical 26 through 41 retain their binding
 history and review flags. The check compares an existing work index with
 the copied tasks and builds one for earlier sources. It preserves executor
 release acknowledgments from physical 29 and decision history from physical 30. Conversion records the controls
@@ -181,7 +188,7 @@ dependencies, captured artifacts, supplied uploads, leases and settlement times.
 Once a corrective chain has no live work or unmet requirement,
 its failure count leaves routine scheduler reads. Reopening the chain
 requires that stored count, including when it was zero.
-Conversion preserves these links from physical 31 through 40.
+Conversion preserves these links from physical 31 through 41.
 Physical 36 also keeps a durable position for high fan-out updates. A consumer
 waits until its page has been checked and runtime has rechecked its inputs.
 Busy retries, time accounting, stops and proposal dismissals have protected
@@ -190,8 +197,8 @@ Settled producers retain their
 entry proofs outside the workflow's open list. Runtime and storage can
 replace one eligible settled root with compact evidence while preserving
 its identity, spending and receipts. The daemon checks one settlement
-per turn after a 30-day delay on new stores. Converted stores start
-with collection disabled. Artifact content remains in place.
+per turn after a 30-day delay on new stores. Conversion preserves the retention
+policy from physical 41. Earlier sources start with collection disabled. Artifact content remains in place.
 Subsequent changes to pauses,
 waits, limits, finish requests and model decisions have a separate history.
 The offline check reopens its copy and compares dependencies, frozen execution decisions,

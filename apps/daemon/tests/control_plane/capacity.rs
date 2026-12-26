@@ -39,6 +39,10 @@ async fn overlapping_waits_and_reservations_cover_every_page_during_a_pause() ->
         for index in 0..25 {
             let mut definition = task_definition("golden-local-process", "process.execute");
             definition.dependencies.push(producer.clone());
+            definition.dependency_predicates.insert(
+                producer.clone(),
+                milkdrift_control_protocol::tasks::DependencyPredicateDto::Success,
+            );
             changes.push(TaskChangeDto::Add {
                 alias: format!("consumer-{batch}-{index}"),
                 definition,

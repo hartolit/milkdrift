@@ -32,7 +32,7 @@ fn reader(original: &str) -> EvidenceResult<TaskDefinitionDto> {
         "instructions":"Identify the package in the supplied report.",
         "capability":{"id":"controlled-model","operation":"model.generate"},
         "inputs":{"report":{"kind":"task_output","task":original,"output":"report","optional":false}},
-        "dependencies":[original],"required":true,"corrective_of":null,"paths":[]
+        "dependencies":[original],"dependency_predicates":{(original):"success"},"required":true,"corrective_of":null,"paths":[]
     }))?)
 }
 

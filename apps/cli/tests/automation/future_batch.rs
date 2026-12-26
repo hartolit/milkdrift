@@ -88,7 +88,11 @@ fn future_batch_preview_preserves_stale_guards_and_never_submits() -> TestResult
             "redirects":[{"consumer":"consumer","expected_version":3,"input":"research"}]}]
     });
     let server = Server::with_request_hook(
-        vec![negotiation(), response(snapshot), response(task)],
+        vec![
+            negotiation(),
+            response(snapshot.clone()),
+            response(task.clone()),
+        ],
         |index, request| {
             let expected = match index {
                 0 => b"POST /v1/version HTTP/1.1\r\n".as_slice(),
@@ -106,16 +110,14 @@ fn future_batch_preview_preserves_stale_guards_and_never_submits() -> TestResult
     let root = tempfile::tempdir()?;
     let file = root.path().join("changes.json");
     std::fs::write(&file, serde_json::to_vec(&request)?)?;
-    let (exit, records, errors) = server.invoke(
-        &[
-            "workflow",
-            "edit",
-            "workflow-one",
-            file.to_str().ok_or("non-UTF-8 fixture path")?,
-            "--preview",
-        ],
-        false,
-    )?;
+    let args = [
+        "workflow",
+        "edit",
+        "workflow-one",
+        file.to_str().ok_or("non-UTF-8 fixture path")?,
+        "--preview",
+    ];
+    let (exit, records, errors) = server.invoke(&args, false)?;
     assert_eq!(exit, 0, "{records:?}; {errors}");
     let value = records
         .first()
@@ -139,5 +141,21 @@ fn future_batch_preview_preserves_stale_guards_and_never_submits() -> TestResult
         value.pointer("/guarded_tasks/0/started_at"),
         Some(&json!(2))
     );
+    let mut human = Server::new(vec![negotiation(), response(snapshot), response(task)])?;
+    let (exit, output, errors) = super::invoke_mode(&human.endpoint, &args, false, false)?;
+    human.finish()?;
+    assert_eq!(exit, 0, "{errors}");
+    for label in [
+        "request reviewed-request",
+        "generation expected 7  observed 9  stale",
+        "adopt_correction",
+        "consumer",
+        r#""observed_version": 4"#,
+        r#""version_matches": false"#,
+        "No changes submitted",
+    ] {
+        assert!(output.contains(label), "missing {label} in {output}");
+    }
+    assert!(!output.contains("active_execution_ms"));
     Ok(())
 }

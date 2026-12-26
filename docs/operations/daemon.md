@@ -71,8 +71,8 @@ replay and reserved controls remain available. Never discard keys to free space.
 
 ## Review workflow retention
 
-Fresh stores keep settled detail for 30 days. Converted stores start with
-collection off. Choose a period for the entire installation with a separate
+Fresh stores keep settled detail for 30 days. Conversion preserves an existing
+physical 41 policy. Copies from earlier formats start with collection off. Choose a period for the entire installation with a separate
 `retention_manager` credential. Give it both `configuration` and `detailed_health`
 under `[actors.authority.resources.daemon]`. Read the daemon ID from
 `milkdrift workflow capacity`. The example enables collection on a converted
@@ -109,6 +109,33 @@ reason and any start and terminal proof. When this record cannot fit,
 the task stays in history. Capacity can still run out. Expiry never returns
 spending, restores an earlier key or erases submitted text from receipts.
 Longer periods cannot recover detail that already expired.
+
+## Review a change of direction
+
+Ordinary task creation and follow-up need no steering setup. To let a
+person direct a longer investigation, issue the appropriate
+[scoped authority](authority.md) and check the executor generations
+in their session. A solo operator can use `workflow_owner`. A separate
+steward can direct work with `workflow_steward` while a `criteria_editor`
+changes obligations and an `evidence_approver` reviews publications.
+Reserve approval to the original owner when the investigation needs it.
+All reviewers still need access to the relevant resources and evidence.
+
+Use **Workflow** in the browser or
+[`workflow preview-direction`](../../apps/cli/README.md) to review a
+decision. Pause first if the work might change while you compare it.
+A redirect keeps only the tasks you select. Include every prerequisite
+that must remain usable. A task with tools, path claims or write permission
+cannot carry over. Submit new work for it under the new direction.
+Check the pause separately before resuming. An earlier planner's answer
+can still arrive and needs individual review.
+
+Before finishing, inspect each verifier's inputs and result. The daemon
+checks exact evidence again at approval and finish. A revoked grant,
+unreadable result or changed executor can prevent closure. A criteria
+change reopens the checks and keeps earlier approvals in the history.
+The [disposable comparison](../../tools/evidence/README.md) exercises the
+steps on two local fixtures.
 
 ## Grant changes and daemon roles
 
@@ -223,7 +250,7 @@ choice. A receipt position includes the actor and command key. A truncated posit
 can lose the final distinguishing bytes. Use the same binary for the whole scan.
 
 For a stopped physical 19 or 20 task store with internal format 22, or physical
-25 through 40 with the matching internal format, use a private scratch directory outside the
+25 through 41 with the matching internal format, use a private scratch directory outside the
 data root with space for the complete store, the new task rows and an additional database
 copy for verification. Run
 `milkdrift-daemon storage-admin --root DATA --scratch PRIVATE check-legacy-tasks`.
@@ -253,7 +280,7 @@ that proposal in one authorized edit. Reviewing one proposal leaves the others h
 The disposable check itself submits no decisions.
 
 Those generations retain only the supplied values still visible in the workflow.
-They receive a cutover marker. Physical 26 through 40 preserve accepted replacements
+They receive a cutover marker. Physical 26 through 41 preserve accepted replacements
 and individual review flags. The check keeps both, including the distinction between
 held planners and new ones. Existing frozen starts keep their own captured values.
 Allow space for open attempts, queued work, control decisions and outstanding releases. The check
@@ -263,10 +290,10 @@ the previous owner and its data in place. Through physical 28 the first restart
 after activation can take longer as it retries releases for settled starts.
 From physical 29 onward, acknowledgments carry over. Unresolved work stays on hold.
 The copy retains each observed model decision and checks its saved acceptance.
-Physical 30 through 40 retain earlier changes to these decisions. The new copy
+Physical 30 through 41 retain earlier changes to these decisions. The new copy
 indexes the tasks that use each producer or supplied name and the artifacts
 referenced by stored inputs and task evidence. It reserves space for future
-links before activation. Physical 31 through 40 carry over their existing links and reserves.
+links before activation. Physical 31 through 41 carry over their existing links and reserves.
 Conversion verifies each invocation against its frozen dispatch. Completed
 entries leave the list of open work, but the proof still identifies the producer
 of a stored artifact. The copy also checks the previous work index before
@@ -274,16 +301,16 @@ rebuilding each correction account, including failures from work that has
 already ended. Conversion does not schedule any deletion.
 For physical 33 and earlier, review the policy before conversion. Its current
 cumulative limits become the initial approved account, even if an earlier
-policy allowed more. Physical 34 through 40 preserve the existing account and any
+policy allowed more. Physical 34 through 41 preserve the existing account and any
 renewals. Allow space for wake records, retries and pending decisions in
 the destination. A proposal can require its own dismissal receipt in
 addition to a task stop. When the check refuses for lack of space, keep
 the source stopped and repeat with sufficient destination capacity.
-Conversion preserves original retry times from physical 35 through 40.
+Conversion preserves original retry times from physical 35 through 41.
 The check needs an additional receipt slot and 8,192 receipt bytes for
-storage management through physical 38. Physical 39 and 40 already have that
+storage management through physical 38. Physical 39 through 41 already have that
 reservation. Their approved limits and original receipts carry forward.
-The check verifies previously closed roots in physical 38 through 40.
+The check verifies previously closed roots in physical 38 through 41.
 The check reconstructs closed corrective chains and reserves space for
 a failure count when each live chain closes. This can require additional
 history space even when a workflow is paused. The conversion preserves
@@ -291,7 +318,8 @@ the failure count spent before closure.
 The offline command checks all outstanding tasks and executor releases
 against the default active ceilings before it publishes a converted copy.
 It does not read a running daemon's configuration.
-A converted copy starts with task detail collection disabled. A fresh
+Physical 41 retains its collection policy, approvals and queue on conversion.
+Copies from earlier formats start with task detail collection disabled. A fresh
 store starts checking settled detail after 30 days. Each daemon turn
 checks at most one due task after handling outstanding work. Protected
 tasks stay in place until their owners release them. The conversion

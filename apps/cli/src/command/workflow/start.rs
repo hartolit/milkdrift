@@ -1,8 +1,9 @@
 //! Compose a single ordinary task from the daemon's current authoring contract.
 use crate::{error::CliError, session::CliSession};
 use milkdrift_control_protocol::tasks::{
-    ChangeWorkflowRequest, CreateWorkflowRequest, InputBinding, InputValue, NewTaskDto,
-    TaskCapabilityAuthoringDto, TaskChangeDto, TaskDefinitionDto, TaskSessionDto, TaskStateDto,
+    ChangeWorkflowRequest, CreateWorkflowRequest, DependencyPredicateDto, InputBinding, InputValue,
+    NewTaskDto, TaskCapabilityAuthoringDto, TaskChangeDto, TaskDefinitionDto, TaskSessionDto,
+    TaskStateDto,
 };
 use std::{collections::BTreeMap, path::Path};
 
@@ -101,6 +102,9 @@ pub(super) async fn follow_up(
     // and may also contain provider metadata that the model should never receive.
     let mut definition = definition(contract, instructions)?;
     definition.dependencies.push(task.to_owned());
+    definition
+        .dependency_predicates
+        .insert(task.to_owned(), DependencyPredicateDto::Success);
     definition.inputs.insert(
         "context".into(),
         InputBinding::TaskOutput {
@@ -158,6 +162,7 @@ fn definition(
         inputs: BTreeMap::new(),
         outputs: BTreeMap::new(),
         dependencies: Vec::new(),
+        dependency_predicates: BTreeMap::new(),
         paths: Vec::new(),
         tools: Vec::new(),
         required: true,

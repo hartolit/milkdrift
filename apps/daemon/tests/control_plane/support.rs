@@ -304,6 +304,7 @@ pub(super) fn task_definition(capability: &str, operation: &str) -> TaskDefiniti
                 optional: false,
             },
         )]),
+        dependency_predicates: Default::default(),
         dependencies: vec![],
         outputs: BTreeMap::new(),
         required: true,

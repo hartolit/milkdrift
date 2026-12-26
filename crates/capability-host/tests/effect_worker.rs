@@ -565,6 +565,7 @@ fn create_with_paths(
                     instructions: "Exercise the retained worker owner".into(),
                     capability: CapabilityRequirement::new(OperationId::new("model.generate")?),
                     inputs: BTreeMap::new(),
+                    dependency_predicates: Default::default(),
                     dependencies: Default::default(),
                     outputs: BTreeMap::new(),
                     required: true,

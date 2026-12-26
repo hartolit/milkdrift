@@ -58,7 +58,7 @@ pub(crate) enum WorkflowCommand {
         #[arg(long)]
         cursor: Option<String>,
     },
-    /// Read workflow-wide charges and waits alongside one page of task summaries.
+    /// Return to a workflow. Read direction, evidence decisions, spending and a task page.
     Show {
         workflow: String,
         #[arg(long)]
@@ -112,6 +112,26 @@ pub(crate) enum WorkflowCommand {
         /// Read current guards and display the exact request without submitting it.
         #[arg(long)]
         preview: bool,
+    },
+    /// Review a proposed direction or evidence decision with the daemon. Submit nothing.
+    PreviewDirection {
+        workflow: String,
+        /// JSON decision with kind enroll, redirect, amend, attest, stop or finish.
+        decision: PathBuf,
+        /// Exact workflow generation shown by workflow show.
+        #[arg(long)]
+        generation: u64,
+        /// Save the decision and review proof to a new file in a private directory.
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+    /// Submit one reviewed decision. Confirm interactively or supply --yes after review.
+    Guide {
+        /// Unchanged file from workflow preview-direction --output.
+        review: PathBuf,
+        /// Use a fresh ID for a new decision. Keep this ID and file for exact replay.
+        #[arg(long)]
+        request: String,
     },
     /// Approve more work or a new grant for future starts. Existing pauses stay in force.
     Renew {

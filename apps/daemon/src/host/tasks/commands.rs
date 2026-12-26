@@ -96,6 +96,10 @@ impl Owner {
             .into_iter()
             .map(|change| {
                 Ok(match change {
+                    TaskChangeDto::Guide { decision, preview } => TaskChange::Guide {
+                        decision: self.direction_decision(session, &workflow, decision)?,
+                        preview,
+                    },
                     TaskChangeDto::Renew { renewal } => TaskChange::Renew {
                         renewal: milkdrift_blueprint::WorkflowRenewal {
                             grant: renewal

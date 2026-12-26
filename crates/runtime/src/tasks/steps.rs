@@ -1,5 +1,5 @@
 //! A model turn and its tools share the parent's one prepaid allowance.
-//! The workflow gate orders each new call against a pause without covering external I/O.
+//! The workflow gate orders each new call against a pause or redirect without covering external I/O.
 use super::{TaskRuntime, TaskState};
 use crate::{ExecutionDispatch, RuntimeError};
 use milkdrift_authority::{AuthorityOperation, AuthorityRequest, BoundaryTimeMillis, DecisionId};
@@ -220,7 +220,12 @@ impl TaskRuntime {
         let mut record = self.attempt_workflow(workflow, task)?;
         let now = self.clock.now()?;
         self.observe_duration(&mut record, now)?;
-        if record.held() || self.is_closed() || super::duration::remaining(&record) == 0 {
+        if record.held()
+            || self.is_closed()
+            || super::duration::remaining(&record) == 0
+            || !record.permits_descriptor(task, dispatch.resolution())
+            || !record.permits_descriptor(task, step.selection)
+        {
             return Ok(false);
         }
         let current = record

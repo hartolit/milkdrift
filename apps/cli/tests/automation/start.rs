@@ -326,7 +326,8 @@ fn assert_follow_up(answer: &'static str) -> TestResult {
                             "title":"Compare","description":"","instructions":"Compare",
                             "capability":{"id":"model","operation":"model.generate"},"authoring_generation":3,
                             "inputs":{"context":{"kind":"task_output","task":"first","output":answer,"optional":false}},
-                            "dependencies":["first"],"outputs":{},"required":true,"corrective_of":null,
+                            "dependencies":["first"],"dependency_predicates":{"first":"success"},
+                            "outputs":{},"required":true,"corrective_of":null,
                             "actions":null,"tools":[],"paths":[]
                         }}]
                     })

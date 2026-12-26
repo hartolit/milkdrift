@@ -4,6 +4,12 @@
 changes. It receives a trusted `ActorAuthorityContext`, evaluates current authority, and delegates
 semantic admission to `TaskRuntime`. The daemon, CLI and Svelte client all use this path.
 
+For a [manual direction](../../docs/reference/control-api.md#manual-steering),
+`preview_direction` checks the actor's scope for this particular decision
+and verifies the selected publications. Submitting a guide repeats those
+checks. Finish also checks each original approver's grant. A model reply
+cannot supply its own approval, amendment or direction.
+
 Creating a workflow requires creation and start scope for its daemon-derived identity. Editing future
 definitions requires edit scope; a batch containing a stop request separately requires cancellation
 scope. Read authorization is checked again against the current grant and clock, including receipt

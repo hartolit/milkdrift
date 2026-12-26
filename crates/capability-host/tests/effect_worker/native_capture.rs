@@ -282,6 +282,7 @@ impl Fixture {
                         instructions: if write { "writer" } else { "capture" }.into(),
                         capability: CapabilityRequirement::new(OperationId::new("model.generate")?),
                         inputs: BTreeMap::new(),
+                        dependency_predicates: Default::default(),
                         dependencies: Default::default(),
                         outputs: if write {
                             BTreeMap::new()

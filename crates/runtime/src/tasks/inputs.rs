@@ -60,10 +60,8 @@ impl Readiness {
             if !tasks.contains_key(id) {
                 return Err(format!("dependency {id} is absent"));
             }
-            let accepts_settled = task.definition.inputs.values().any(|binding| {
-                matches!(binding, TaskInputBinding::SettledOutcome { task } if task == id)
-                    || matches!(binding, TaskInputBinding::TaskOutput { task, optional: true, .. } if task == id)
-            });
+            let accepts_settled =
+                task.definition.predicate(id) == milkdrift_blueprint::DependencyPredicate::Settled;
             needs.push(if accepts_settled {
                 Need::Settlement(id.clone(), None)
             } else {

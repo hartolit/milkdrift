@@ -11,6 +11,12 @@ one transaction. Changed reuse conflicts; retrying the original request recovers
 `create_exact` and `edit_exact` additionally preserve the canonical public envelope before transport
 mapping, so omitted defaults and different upload identities remain distinguishable.
 
+An enrolled workflow keeps a set of permitted task IDs. A redirect replaces
+that set. The scheduler checks it before freeze and again at entry and
+during tool use. The [manual review](../../docs/reference/control-api.md#manual-steering)
+covers the live work and selected evidence at one generation. An entered
+effect still needs its own terminal evidence after permission changes.
+
 Use `task_rows` for one task or page with its header. A supplied generation must match.
 Use `task_window` when the caller also needs workflow inputs, limits and model decisions.
 A page includes decisions for its sources. A single task can also show the

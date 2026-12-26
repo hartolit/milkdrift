@@ -5,6 +5,12 @@ explicit inputs, dependencies, output promises, and optional native filesystem a
 no scheduler and grants no authority. [ADR 0051](../../docs/decisions/0051-daemon-task-workflows.md)
 owns the task-workflow replacement.
 
+New task requests name a predicate for each dependency. A required
+publication still needs success. `TaskDefinition::predicate` also reads the
+effective outcome for definitions accepted before explicit predicates.
+`WorkflowDecision` describes a person's requested change. Control and
+runtime check who can accept it and which earlier facts still apply.
+
 `TaskDefinition::validate` checks one bounded definition. `validate_task_set` also checks that
 producer references and corrective origins exist and that dependencies and correction lineages
 cannot cycle. Inline text, captured UTF-8 files, supplied values, immutable task outputs and settled

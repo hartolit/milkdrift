@@ -418,6 +418,7 @@ test('one task leads directly to its answer and a deliberate follow-up without t
   const definition = (await request).postDataJSON().changes[0].definition;
   expect(definition).toMatchObject({
     instructions: next, tools: [], paths: [], actions: null,
+    dependency_predicates: { [definition.dependencies[0]]: 'success' },
     inputs: { context: { kind: 'task_output', task: definition.dependencies[0], output: 'final_text', optional: false } },
   });
   await result(page, next);
@@ -1340,6 +1341,7 @@ test('a failed producer blocks its result consumer until the user deliberately c
   const body = (await submission).postDataJSON();
   expect(body.changes).toHaveLength(1);
   expect(Object.values(body.changes[0].definition.inputs)).toEqual([expect.objectContaining({ kind: 'settled_outcome' })]);
+  expect(body.changes[0].definition.dependency_predicates).toEqual({ [body.changes[0].definition.dependencies[0]]: 'settled' });
   await result(page, consumer);
   await expect(taskNode(page, title).locator('.node-state')).toContainText('failed');
   await expect(inspector(page)).toContainText('Outcome, including failure');

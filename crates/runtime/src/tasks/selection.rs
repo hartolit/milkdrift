@@ -16,6 +16,7 @@ use milkdrift_blueprint::TaskChange;
 use std::collections::BTreeSet;
 
 enum Selection<'a> {
+    Direction(&'a milkdrift_blueprint::WorkflowDecision),
     Attempt(&'a TaskId),
     Control(Option<&'a TaskId>),
     Addition(Option<&'a TaskId>, &'a BTreeSet<&'a TaskId>),
@@ -37,6 +38,18 @@ struct Transition {
 }
 
 impl TaskRuntime {
+    pub(super) fn direction_workflow(
+        &self,
+        id: &WorkflowId,
+        decision: &milkdrift_blueprint::WorkflowDecision,
+    ) -> Result<WorkflowRecord, RuntimeError> {
+        decision
+            .validate()
+            .map_err(|e| RuntimeError::InvalidCommand(e.to_string()))?;
+        self.transition(id, Selection::Direction(decision))
+            .map(|selection| selection.record)
+    }
+
     pub(super) fn edit_workflow(
         &self,
         id: &WorkflowId,
@@ -89,6 +102,32 @@ impl TaskRuntime {
             record.check_envelope(&snapshot)?;
             let mut rows = WorkflowTasks::default();
             match selection {
+                Selection::Direction(decision) => {
+                    for task in index.live_ids().chain(record.admissions.keys()) {
+                        self.select_one(&snapshot, &mut rows, task)?;
+                    }
+                    let mut pending = record.review_roots(decision);
+                    let mut visited = BTreeSet::new();
+                    while let Some(task) = pending.pop_first() {
+                        if !visited.insert(task.clone()) {
+                            continue;
+                        }
+                        if visited.len() > super::direction::MAX_REVIEW_SOURCES {
+                            return Err(RuntimeError::InvalidCommand(
+                                "the protected and carried sources exceed the review window".into(),
+                            ));
+                        }
+                        self.select_if_present(&snapshot, &mut rows, &task)?;
+                        let source = rows.get(&task).ok_or_else(|| {
+                            RuntimeError::InvalidCommand(
+                                "a selected source is unavailable or outside retained history"
+                                    .into(),
+                            )
+                        })?;
+                        pending.extend(source.definition.dependencies.iter().cloned());
+                        pending.extend(source.definition.corrective_of.iter().cloned());
+                    }
+                }
                 Selection::Attempt(task) => {
                     // A concurrent stop may already have settled this task. Its
                     // worker still needs to check the exact proof for cleanup.
@@ -121,11 +160,13 @@ impl TaskRuntime {
             record.tasks = rows;
             // An attempt keeps captured bytes. Reading replacements cannot
             // help us account its clock or accept the next observation.
-            if matches!(selection, Selection::Addition(..) | Selection::Edit(..))
-                || record
-                    .tasks
-                    .values()
-                    .any(|task| task.state == TaskState::Queued && task.frozen.is_none())
+            if matches!(
+                selection,
+                Selection::Addition(..) | Selection::Edit(..) | Selection::Direction(..)
+            ) || record
+                .tasks
+                .values()
+                .any(|task| task.state == TaskState::Queued && task.frozen.is_none())
             {
                 record.read_inputs(self.store.as_ref(), &snapshot)?;
             }

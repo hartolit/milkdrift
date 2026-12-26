@@ -203,7 +203,7 @@ fn guarded_decisions_refuse_missing_misdirected_or_duplicate_history() -> TestRe
     let rows: BTreeMap<TaskId, Value> = serde_json::from_value(values.clone())?;
     faults.take_decision_reads()?;
     // Old sources keep closed proposals in the envelope until conversion.
-    let mut historical = snapshot.clone();
+    let mut historical = super::super::before_steering(snapshot.clone())?;
     assert!(historical.entered_invocations.is_empty());
     for task in original.tasks.values() {
         let start = task.frozen.as_ref().ok_or("missing planner start")?;

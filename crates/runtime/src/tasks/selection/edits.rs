@@ -147,6 +147,7 @@ impl TaskRuntime {
                 TaskChange::Add { .. }
                 | TaskChange::SetLimits { .. }
                 | TaskChange::Renew { .. }
+                | TaskChange::Guide { .. }
                 | TaskChange::Continue
                 | TaskChange::Resume { .. }
                 | TaskChange::Wait { .. }

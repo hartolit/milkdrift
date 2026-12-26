@@ -382,6 +382,13 @@ impl EffectWorkerHost {
         if cancellation_claim == 0 {
             return Ok(None);
         }
+        // A worker clears its in-flight identity after recording the reply.
+        // Keep it visible until this poll has compared its durable snapshot.
+        let mut pending = self
+            .shared
+            .pending_cancellations
+            .lock()
+            .map_err(|_error| EffectWorkerError::StateUnavailable)?;
         let actions = self
             .runtime
             .claim_cancellation_effects(page_size(cancellation_claim)?)
@@ -391,11 +398,6 @@ impl EffectWorkerHost {
             .lock()
             .map_err(|_error| EffectWorkerError::StateUnavailable)?;
         let sender = sender.as_ref().ok_or(EffectWorkerError::AdmissionClosed)?;
-        let mut pending = self
-            .shared
-            .pending_cancellations
-            .lock()
-            .map_err(|_error| EffectWorkerError::StateUnavailable)?;
         for action in actions {
             let invocation = cancellation_invocation(&action)?;
             if !pending.insert(invocation) {

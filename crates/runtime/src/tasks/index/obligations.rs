@@ -292,6 +292,8 @@ pub(in crate::tasks) fn workflow_state(record: &WorkflowRecord) -> WorkflowState
             .any(|entry| entry.status.blocks_completion())
     {
         WorkflowState::Completed
+    } else if !unsettled && record.steering.as_ref().is_some_and(|s| s.stopped) {
+        WorkflowState::Stopped
     } else if uncertain || unmet && failed {
         WorkflowState::Blocked
     } else if record.admitted_tasks != 0 && !unsettled && !non_stopped {

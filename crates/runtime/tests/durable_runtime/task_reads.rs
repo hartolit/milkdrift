@@ -641,7 +641,7 @@ fn task_rows_distinguish_missing_workflow_and_task_and_refuse_unknown_headers() 
     // Only workflows with pending stops are considered by cancellation.
     let start = runtime.tick_due(1)?.pop().ok_or("missing start")?;
     request_stop(&runtime, &control, &start)?;
-    for version in [Some(5), Some(6), Some(8), None] {
+    for version in [Some(5), Some(6), Some(9), None] {
         let mut commit = next_commit(&store, &id)?;
         let metadata = commit
             .snapshot
@@ -653,7 +653,12 @@ fn task_rows_distinguish_missing_workflow_and_task_and_refuse_unknown_headers() 
         } else {
             metadata.remove("schema_version");
         }
-        store.commit_workflow(commit)?;
+        faults.next_document(commit.snapshot.document.clone())?;
+        assert!(store.commit_workflow(commit).is_err());
+        *faults
+            .header_version
+            .lock()
+            .map_err(|_| "header fault poisoned")? = Some(version);
         assert!(matches!(
             runtime.cancellation_actions(1),
             Err(RuntimeError::InvalidHistory(_))

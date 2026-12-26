@@ -202,14 +202,14 @@ impl TaskControlService {
         Ok(())
     }
 
-    fn authorize_published_output(
+    pub(super) fn authorize_published_output(
         &self,
         context: &ActorAuthorityContext,
         workflow: &WorkflowId,
         task: &TaskId,
         output: &str,
         reference: &ArtifactReference,
-    ) -> Result<(), ControlError> {
+    ) -> Result<milkdrift_persistence::ArtifactReadRequest, ControlError> {
         let artifact = ArtifactId::new(reference.identity())
             .map_err(|_| invalid("selected output is unavailable"))?;
         let metadata = self.artifacts.metadata(&artifact)?.ok_or_else(|| {
@@ -225,6 +225,7 @@ impl TaskControlService {
         resources.artifact = Some(artifact);
         resources.artifact_sensitivity = Some(metadata.sensitivity());
         let claim = context.authority();
+        let mut content = None;
         for operation in [
             AuthorityOperation::ReadArtifactMetadata,
             AuthorityOperation::ReadArtifactContent,
@@ -254,6 +255,15 @@ impl TaskControlService {
                     decision_digest: Some(decision.digest().to_owned()),
                 });
             }
+            if operation == AuthorityOperation::ReadArtifactContent {
+                content = Some(milkdrift_persistence::ArtifactReadAuthority::Authorized {
+                    actor: context.actor().clone(),
+                    evidence: milkdrift_persistence::EvidenceId::new(format!(
+                        "task-read-{}",
+                        decision.digest()
+                    ))?,
+                });
+            }
         }
         let stored = metadata.reference();
         if stored.digest().to_hex() != reference.digest()
@@ -264,7 +274,12 @@ impl TaskControlService {
                 "selected output differs from its retained publication",
             ));
         }
-        Ok(())
+        Ok(milkdrift_persistence::ArtifactReadRequest::new(
+            stored.clone(),
+            0,
+            262_144,
+            content.ok_or_else(|| invalid("content approval absent"))?,
+        )?)
     }
 }
 

@@ -367,6 +367,7 @@ fn definition() -> TestResult<TaskDefinition> {
         instructions: "Use only the admitted execution duration.".into(),
         capability: CapabilityRequirement::new(OperationId::new("model.generate")?),
         inputs: BTreeMap::new(),
+        dependency_predicates: Default::default(),
         dependencies: BTreeSet::new(),
         outputs: BTreeMap::new(),
         required: true,
@@ -984,32 +985,56 @@ fn refuse_unknown_document(count: usize) -> TestResult {
         .ok_or("workflow document is not an object")?;
     document.insert("generation".into(), serde_json::json!(snapshot.generation));
     document.insert("schema_version".into(), serde_json::json!(1));
-    fixture
+    assert!(
+        fixture
+            .store
+            .commit_workflow(milkdrift_persistence::WorkflowCommit {
+                lineage_changes: Default::default(),
+                input_bindings: Vec::new(),
+                task_rows: Default::default(),
+                expected_generation: Some(prior),
+                snapshot: snapshot.clone(),
+                command: None,
+            })
+            .is_err()
+    );
+    let saved = fixture
         .store
-        .commit_workflow(milkdrift_persistence::WorkflowCommit {
-            lineage_changes: Default::default(),
-            input_bindings: Vec::new(),
-            task_rows: Default::default(),
-            expected_generation: Some(prior),
-            snapshot: snapshot.clone(),
-            command: None,
-        })?;
+        .workflow(&id)?
+        .ok_or("missing saved document")?;
+    let mut broken = saved.document.clone();
+    broken
+        .as_object_mut()
+        .ok_or("missing document")?
+        .insert("schema_version".into(), 1.into());
+    let faults = Arc::new(super::tasks::read_faults::ReadFaults::new(
+        fixture.store.clone(),
+    ));
+    let runtime = TaskRuntime::new(
+        faults.clone(),
+        fixture.executor.clone(),
+        Arc::new(PermitAuthority),
+        fixture.clock.clone(),
+        Arc::new(SequentialIdGenerator::new("fault-version", 1)?),
+    );
+    faults.next_document(broken.clone())?;
     assert!(matches!(
-        fixture.runtime.workflow(&id),
+        runtime.workflow(&id),
         Err(RuntimeError::InvalidHistory(_))
     ));
     // A parked workflow receives no automatic selection. When a second
     // start still occupies a slot, even an explicit check must refuse.
     assert!(fixture.runtime.tick_due(4)?.is_empty());
     if count == 2 {
+        faults.next_document(broken)?;
         assert!(matches!(
-            fixture.runtime.tick(4),
+            runtime.tick(4),
             Err(RuntimeError::InvalidHistory(_))
         ));
     }
     assert_eq!(
         fixture.store.workflow(&id)?.ok_or("snapshot absent")?,
-        snapshot
+        saved
     );
     Ok(())
 }

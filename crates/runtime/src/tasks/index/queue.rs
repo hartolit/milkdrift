@@ -85,7 +85,12 @@ impl Work {
 }
 
 impl WorkIndex {
-    fn candidate(&self, work: &Work) -> Option<Candidate> {
+    fn candidate(&self, record: &WorkflowRecord, id: &TaskId, work: &Work) -> Option<Candidate> {
+        // Test the whole queue before assigning scarce slots. An old ready
+        // task can otherwise keep winning ahead of its approved successor.
+        if !record.permits_task(id) {
+            return None;
+        }
         if work.ready() {
             return Some(Candidate::Ready);
         }
@@ -155,6 +160,7 @@ impl WorkIndex {
 
     pub(in crate::tasks) fn candidates(
         &self,
+        record: &WorkflowRecord,
         through: TimestampMillis,
         maximum: usize,
         slots: usize,
@@ -166,7 +172,7 @@ impl WorkIndex {
                 if work.busy.is_some_and(|busy| busy.retry() > through) {
                     return None;
                 }
-                Some((self.candidate(work)?, work.ready_since, id))
+                Some((self.candidate(record, id, work)?, work.ready_since, id))
             })
             .collect();
         candidates.sort_unstable();
@@ -194,9 +200,9 @@ impl WorkIndex {
             return Some(record.updated_at);
         }
         self.live
-            .values()
-            .filter_map(|work| {
-                self.candidate(work)?;
+            .iter()
+            .filter_map(|(id, work)| {
+                self.candidate(record, id, work)?;
                 Some(work.busy.map_or(record.updated_at, Contention::retry))
             })
             .min()

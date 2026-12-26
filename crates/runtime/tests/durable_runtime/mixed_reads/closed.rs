@@ -42,7 +42,7 @@ fn physical_37_rebuilds_explicit_zero_and_checks_the_old_load_and_failure_count(
     )?;
     authority.0.store(true, Ordering::SeqCst);
     assert!(runtime.tick_due(1)?.is_empty());
-    let current = store.workflow(id)?.ok_or("missing workflow")?;
+    let current = super::super::before_steering(store.workflow(id)?.ok_or("missing workflow")?)?;
     let load = current.load.ok_or("missing load")?;
     assert_eq!(load, Default::default());
     // The source hashed this field order together with its load. Recompute

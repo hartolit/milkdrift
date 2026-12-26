@@ -500,6 +500,16 @@ fn automatic_addition_reads_the_planner_predecessor_and_open_attempt_once() -> T
 
     // The source is also a dependency. Its second producer is only an ancestor.
     child.dependencies.extend([prior.clone(), source.clone()]);
+    child.dependency_predicates = child
+        .dependencies
+        .iter()
+        .map(|id| {
+            (
+                id.clone(),
+                milkdrift_blueprint::DependencyPredicate::Success,
+            )
+        })
+        .collect();
     let alias = TaskId::new("child")?;
     let edit = batch(
         pending.admission.expected_generation,

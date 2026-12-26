@@ -14,17 +14,17 @@ version and redb format below.
 | Authority grant / authorization decision | 5 / 3 | Exact owning reader; incompatible input refused. |
 | Administrative integrity cursor | 11 | Checks ownership of task records, invocation proofs, workflow decisions, dependencies, timestamps, supplied artifact links, expiry queue entries and both storage and retention approvals. A position can occupy 1,062 bytes to accommodate the longest stored receipt key. Restart older scans from the beginning. |
 | Peer hot record / compact tombstone | 5 / 3 | Exact owning reader; incompatible input refused. |
-| Redb internal document format / physical schema | 41 / 41 | Settlement order drives rolling detail collection. Adoption keeps collection disabled. |
-| Runtime task workflow document | 7 | Every workflow has an approved account. Only offline conversion reads versions 3 through 6. |
+| Redb internal document format / physical schema | 42 / 42 | Control history checks direct steering and the recent acceptance window against receipts. |
+| Runtime task workflow document | 8 | Manual documents at 7 stay readable. Only offline conversion reads versions 3 through 6. |
 | Local-process profile / host materialization | 2 / 1 | Exact owning reader; incompatible input refused. |
 | Daemon configuration | 14 | Existing version-14 files remain valid; optional `name` seeds absent metadata and defaults to `Milkdrift`. |
 | CLI JSON output | 2 | Exact owning reader; incompatible input refused. |
 | Managed resource request / inventory | 3 | Exact owning reader; incompatible input refused. |
-| External control / authenticated cursor | 3.15 / 2 | Exact negotiation. Earlier workflow request formats are available only for receipt comparison. |
+| External control / authenticated cursor | 3.16 / 2 | Exact negotiation. Earlier workflow request formats are available only for receipt comparison. |
 | Peer protocol and catalog messages | 1.6 | Exact owning reader; incompatible input refused. |
 
 The daemon refuses earlier formats, including project branch stores. The offline staging
-reader accepts physical 19 or 20 with internal format 22, physical 25 through 40 with
+reader accepts physical 19 or 20 with internal format 22, physical 25 through 41 with
 the matching internal format.
 It locks the stopped source,
 copies a bounded inventory to a new private destination and checks file digests. Only on
@@ -65,9 +65,9 @@ Physical 31 already records the links and their reservations. The check keeps
 both. It compares all entered invocations and managed selections with the
 frozen dispatches before removing closed entries from the workflow. Each
 proof keeps its key and bytes. A closed proof confers no output credit.
-Physical 32 through 40 already keep closed proofs outside the workflow. The check
+Physical 32 through 41 already keep closed proofs outside the workflow. The check
 reconstructs the earlier entry list from those proofs on the private copy.
-For physical 28 through 40 it reproduces the original work index before
+For physical 28 through 41 it reproduces the original work index before
 building the new correction counts from all tasks. Reopening the converted
 copy checks those counts against the same evidence.
 The check writes current rows and markers on a disposable copy under an execution guard.
@@ -76,7 +76,7 @@ except the converted workflows, their headers, the global balance,
 its active charge check and the two format keys.
 Across physical 26 through 33 only the document version changes in each header.
 These and earlier sources start account revision 1 with the saved task, batch and
-elapsed time limits. Physical 34 through 40 already have a workflow account. Its revision,
+elapsed time limits. Physical 34 through 41 already have a workflow account. Its revision,
 approved totals and binding to the owner's grant carry forward unchanged.
 Missing or invalid limits refuse conversion. Older decisions and receipts
 retain their exact bytes.
@@ -143,6 +143,15 @@ charges. Paged integrity inspection also checks earlier transitions and
 index entries. Earlier physical 41 readers refuse a policy with approvals.
 Conversion from an earlier physical format cannot introduce an approval.
 
+Physical 42 preserves a physical 41 workflow byte for byte, including the
+current retention policy, approvals, queue and rotation position. Earlier
+sources still need explicit retention approval. A document at 7 stays
+manual until a person enrolls it. The next ordinary direct edit writes
+document 8 with the first observed acceptance. Reserved stops and dismissals
+can leave that window unchanged. Earlier keys remain recoverable individually.
+No conversion creates a direction, an approval or a history of recent requests.
+Frozen definitions retain the dependency rules and original bytes of their start.
+
 [Resumable preparation](../operations/daemon.md#convert-a-stopped-task-store)
 uses the same readers. A private copy journal binds the ordered source files.
 The start marker binds the source digest, destination and required format.
@@ -151,7 +160,7 @@ covers the work index, pending releases and observed decisions. Restart checks
 the records against the staged task rows and restores closed proposals for the
 comparison with the earlier projection. It also checks the task and input
 indexes and each workflow's proof digest before reusing a completed step.
-Publishing physical 41 removes both tables. An external seal retains the expected digest of the converted records
+Publishing physical 42 removes both tables. An external seal retains the expected digest of the converted records
 and their balance for reopen and activation. These files belong only to the
 named conversion. They cannot authorize a different generation or a backup.
 
@@ -160,6 +169,10 @@ mismatch code; daemon and clients upgrade together. Grant schema 5 is unchanged,
 `RenameDaemon` changes the Controller preset's grant content. Existing immutable grant claims are
 not rewritten by store adoption. Follow the [authority upgrade guidance](../operations/daemon.md#configuration-and-startup)
 before changing configured grant revisions or continuing work with an older frozen claim.
+
+Control 3.16 adds [manual steering](control-api.md#manual-steering), a bounded
+return view and explicit dependency predicates. Upgrade the daemon and both
+clients together. Control 3.15 remains eligible for exact receipt comparison.
 
 Control 3.15 moves named answer selection to the daemon's result read.
 Upgrade both clients with the daemon. A 3.14 request remains eligible

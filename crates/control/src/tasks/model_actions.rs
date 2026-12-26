@@ -161,6 +161,21 @@ impl TaskControlService {
         record: &ModelResponseSource,
         batch: &TaskBatch,
     ) -> Result<(), ControlError> {
+        for change in &batch.changes {
+            match change {
+                TaskChange::Guide { .. } => {
+                    return Err(invalid(
+                        "model proposals cannot direct the workflow or approve evidence",
+                    ));
+                }
+                TaskChange::Add { definition, .. } | TaskChange::Revise { definition, .. }
+                    if !definition.has_explicit_predicates() =>
+                {
+                    return Err(invalid("declare the outcome predicate for each dependency"));
+                }
+                _ => {}
+            }
+        }
         if batch
             .changes
             .iter()
@@ -298,6 +313,7 @@ impl TaskControlService {
             })
             .unwrap_or_default();
         definition.dependencies.clear();
+        definition.dependency_predicates.clear();
         definition.instructions = format!(
             "Repair the rejected structured action batch. Preserve the original intent within the same authority. Use the refreshed snapshot supplied with this task. Do not repeat started work. Rejection: {}\nOriginal instructions: {}",
             admission.reason.as_deref().unwrap_or("invalid actions"),

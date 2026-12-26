@@ -2,6 +2,7 @@
 mod authoring;
 mod capacity;
 mod commands;
+mod direction;
 mod grants;
 mod mapping;
 mod reads;
@@ -83,6 +84,10 @@ pub(crate) enum TaskRequest {
         task: String,
     },
     Receipt(String),
+    PreviewDirection {
+        workflow: String,
+        request: milkdrift_control_protocol::tasks::DirectionPreviewRequest,
+    },
     VerifyReceipt {
         request: String,
         workflow: Option<String>,
@@ -122,6 +127,9 @@ impl super::DaemonHost {
             owner.check_daemon_identity(expected_host.as_deref())?;
             match request {
                 TaskRequest::Session => serde_json::to_value(owner.task_session(&session)?),
+                TaskRequest::PreviewDirection { workflow, request } => {
+                    serde_json::to_value(owner.preview_direction(&session, &workflow, request)?)
+                }
                 TaskRequest::List {
                     search,
                     cursor,

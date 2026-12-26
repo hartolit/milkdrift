@@ -150,6 +150,7 @@ impl ModelFixture {
                             optional: false,
                         },
                     )]),
+                    dependency_predicates: Default::default(),
                     dependencies: BTreeSet::new(),
                     outputs: BTreeMap::new(),
                     required: true,

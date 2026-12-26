@@ -1,5 +1,6 @@
 //! Ordinary workflows use daemon discovery and receipts, without local recovery files.
 mod capacity;
+mod direction;
 mod display;
 mod retention;
 mod start;
@@ -165,6 +166,15 @@ pub(crate) async fn execute(session: &CliSession, args: &WorkflowArgs) -> Result
                     &session.client().change_workflow(workflow, &request).await?,
                 )
             }
+        }
+        WorkflowCommand::PreviewDirection {
+            workflow,
+            decision,
+            generation,
+            output,
+        } => direction::preview(session, workflow, decision, *generation, output.as_deref()).await,
+        WorkflowCommand::Guide { review, request } => {
+            direction::guide(session, review, request).await
         }
         WorkflowCommand::Renew {
             workflow,
@@ -401,6 +411,15 @@ async fn preview_change(
     workflow: &str,
     request: &ChangeWorkflowRequest,
 ) -> Result<(), CliError> {
+    if request
+        .changes
+        .iter()
+        .any(|change| matches!(change, TaskChangeDto::Guide { .. }))
+    {
+        return Err(CliError::Guidance(
+            "Use workflow preview-direction WORKFLOW DECISION.json --generation N to review this decision with the daemon. Keep the proof in a private file.",
+        ));
+    }
     let snapshot = session.client().workflow(workflow).await?;
     let mut requested_versions = std::collections::BTreeSet::new();
     for change in &request.changes {
@@ -437,6 +456,40 @@ async fn preview_change(
             "state": task.state,
             "started_at": task.started_at,
         }));
+    }
+    if !session.cli().json {
+        use crate::output::line;
+        line(format_args!(
+            "Proposed changes for {}  request {}",
+            workflow.escape_debug(),
+            request.request_id.escape_debug()
+        ))?;
+        let generation = if request.expected_generation == snapshot.generation {
+            "matches"
+        } else {
+            "stale"
+        };
+        line(format_args!(
+            "Workflow generation expected {}  observed {}  {generation}",
+            request.expected_generation, snapshot.generation
+        ))?;
+        if !guards.is_empty() {
+            line(format_args!("Guarded tasks and current versions"))?;
+            line(format_args!(
+                "{}",
+                serde_json::to_string_pretty(&guards)
+                    .map_err(|error| CliError::Internal(error.to_string()))?
+            ))?;
+        }
+        line(format_args!("Exact proposed request"))?;
+        line(format_args!(
+            "{}",
+            serde_json::to_string_pretty(request)
+                .map_err(|error| CliError::Internal(error.to_string()))?
+        ))?;
+        return line(format_args!(
+            "No changes submitted. Review stale versions with workflow show and workflow task before creating a new request. The daemon checks the complete batch at submission."
+        ));
     }
     session.output(
         "workflow.edit.preview",

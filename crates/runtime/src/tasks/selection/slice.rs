@@ -276,6 +276,7 @@ impl PartialSelection {
                 .and_then(|n| usize::try_from(n).ok())
                 .ok_or_else(invalid_slice)?;
             let ordered = self.fanout.as_ref().unwrap_or(&index).candidates(
+                &record,
                 self.through,
                 maximum,
                 slots.min(free),

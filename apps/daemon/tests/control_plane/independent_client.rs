@@ -3,7 +3,137 @@ use super::support::*;
 use serde_json::{Value, json};
 
 fn protocol() -> Value {
-    json!({"major":3,"minor":15})
+    json!({"major":3,"minor":16})
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn raw_actor_can_return_review_and_fence_a_task_without_exposing_receipt_keys() -> TestResult
+{
+    let directory = TempDir::new()?;
+    let profile = captured_file_profile(&directory)?;
+    let mut config = configuration_document_with_process_profiles(&directory, 32, vec![profile])?;
+    config.actors.first_mut().ok_or("missing actor")?.preset = AuthorityPresetConfig::WorkflowOwner;
+    config
+        .actors
+        .get_mut(1)
+        .ok_or("missing observer")?
+        .authority
+        .resources
+        .workflow_run = WorkflowRunScope::Workflow {
+        workflow: milkdrift_runtime::TaskRuntime::workflow_identity(
+            "human:integration-controller",
+            "initial",
+        )?,
+    };
+    let daemon = start(config.validate(directory.path())?, CONTROLLER_TOKEN).await?;
+    let session = raw(&daemon, reqwest::Method::GET, "v1/session", None).await?;
+    let operation = session
+        .pointer("/authoring/0")
+        .ok_or("missing authoring choices")?;
+    let definition = json!({"title":"K","description":"Calibration","instructions":"Read the supplied file",
+        "capability":operation["capability"],"inputs":{"file":{"kind":"supplied","name":"file","optional":false}},
+        "dependencies":[],"required":true,"corrective_of":null,"paths":[]});
+    for predicates in [json!({}), json!({"k":"success","unrelated":"settled"})] {
+        let mut malformed = definition.clone();
+        malformed["dependencies"] = json!(["k", "k"]);
+        malformed["dependency_predicates"] = predicates;
+        let refusal = reqwest::Client::new()
+            .post(daemon.endpoint.join("v1/workflows")?)
+            .bearer_auth(CONTROLLER_TOKEN)
+            .json(&json!({
+                "request_id":"initial","title":"Delayed delivery","description":"Check the clock",
+                "tasks":[{"alias":"k","definition":definition},{"alias":"next","definition":malformed}],
+                "inputs":{},"finish_when_settled":false,"limits":null,
+            }))
+            .send().await?;
+        assert!(refusal.status().is_client_error());
+        assert!(refusal.text().await?.contains("choose success or settled"));
+    }
+    let accepted=raw(&daemon,reqwest::Method::POST,"v1/workflows",Some(json!({
+        "request_id":"initial","title":"Delayed delivery","description":"Check the clock",
+        "tasks":[{"alias":"k","definition":definition}],"inputs":{},"finish_when_settled":false,"limits":null,
+    }))).await?;
+    let path = format!(
+        "v1/workflows/{}",
+        accepted["workflow_id"].as_str().ok_or("missing workflow")?
+    );
+    let before = raw(&daemon, reqwest::Method::GET, &path, None).await?;
+    assert_eq!(before.pointer("/review/direction"), Some(&Value::Null));
+    assert_eq!(
+        before.pointer("/review/recent/0/request_id"),
+        Some(&json!("initial"))
+    );
+    let decision = json!({"kind":"enroll","objective":"Compare client clocks","reason":"Challenge a server-only explanation",
+        "operations":[{"capability":operation["capability"]["id"],"operation":operation["capability"]["operation"],
+        "generation":operation["generation"],"allow_tools":false,"allow_writes":false}],"checks":[],"carry":[]});
+    let proposed = json!({"decision":decision,"expected_generation":before["generation"]});
+    let preview_path = format!("{path}/direction-preview");
+    let mut drift = proposed.clone();
+    drift["decision"]["operations"][0]["generation"] = json!(999999);
+    let client = reqwest::Client::new();
+    let refused = client
+        .post(daemon.endpoint.join(&preview_path)?)
+        .bearer_auth(CONTROLLER_TOKEN)
+        .json(&drift)
+        .send()
+        .await?;
+    assert_eq!(refused.status(), reqwest::StatusCode::CONFLICT);
+    let preview = raw(
+        &daemon,
+        reqwest::Method::POST,
+        &preview_path,
+        Some(proposed.clone()),
+    )
+    .await?;
+    assert_eq!(preview.pointer("/tasks/0/permitted"), Some(&json!(false)));
+    assert_eq!(
+        preview.pointer("/tasks/0/currently_permitted"),
+        Some(&json!(true))
+    );
+    let commit = json!({"request_id":"guide","expected_generation":before["generation"],
+        "changes":[{"kind":"guide","decision":decision,"preview":preview["proof"]}]});
+    let changes = format!("{path}/changes");
+    let receipt = raw(
+        &daemon,
+        reqwest::Method::POST,
+        &changes,
+        Some(commit.clone()),
+    )
+    .await?;
+    assert_eq!(
+        raw(&daemon, reqwest::Method::POST, &changes, Some(commit)).await?,
+        receipt
+    );
+    let after = raw(&daemon, reqwest::Method::GET, &path, None).await?;
+    assert_eq!(
+        after.pointer("/review/held/0"),
+        accepted.pointer("/aliases/k")
+    );
+    assert_eq!(
+        after.pointer("/review/recent/0/request_id"),
+        Some(&json!("guide"))
+    );
+    let observer: Value = client
+        .get(daemon.endpoint.join(&path)?)
+        .bearer_auth(OBSERVER_TOKEN)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(observer.pointer("/value/review/recent"), Some(&json!([])));
+    assert_eq!(
+        observer.pointer("/value/review/can_steer"),
+        Some(&json!(false))
+    );
+    let refusal = client
+        .post(daemon.endpoint.join(&preview_path)?)
+        .bearer_auth(OBSERVER_TOKEN)
+        .json(&proposed)
+        .send()
+        .await?;
+    assert_eq!(refusal.status(), reqwest::StatusCode::FORBIDDEN);
+    daemon.stop().await
 }
 
 async fn raw(
@@ -34,7 +164,7 @@ async fn independent_client_negotiates_capacity_and_observes_scoped_disclosure()
     let old = client
         .post(daemon.endpoint.join("v1/version")?)
         .bearer_auth(CONTROLLER_TOKEN)
-        .json(&json!({"protocol":{"major":3,"minor":14}}))
+        .json(&json!({"protocol":{"major":3,"minor":15}}))
         .send()
         .await?;
     assert_eq!(old.status(), reqwest::StatusCode::UPGRADE_REQUIRED);
