@@ -210,6 +210,11 @@ termination. The model route can close a local response but cannot prove remote 
 Adapter hooks run outside the registry lock, with panic containment and permit release on return.
 These mechanisms do not supply missing external completion evidence.
 
+An adapter can learn about a stop first through a heartbeat or an accepted
+progress report. The host exposes this as `AdapterFailureKind::StopRequested`.
+Returning that signal without terminal proof leaves the outcome uncertain.
+Failures to save a report still propagate as failures.
+
 Draining removes a generation from new resolution while retained exact selections can still enter.
 `finish_drain` requires all held permits to be released. For worker shutdown, `Drain` lets queued work
 finish, `Cancel` asks adapters to terminate resources, and `Retain` skips queued entry so recovery

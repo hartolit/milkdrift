@@ -1,5 +1,6 @@
 use super::*;
 use milkdrift_capability::InvocationEventKind;
+use milkdrift_capability_host::AdapterFailureKind;
 use milkdrift_runtime::ExecutorError;
 use std::sync::mpsc;
 
@@ -203,6 +204,8 @@ enum Rejection {
     Stdout,
     Stderr,
     Heartbeat,
+    StopAfterStart,
+    StopAtHeartbeat,
     Panic,
 }
 
@@ -224,6 +227,15 @@ impl RejectingReporter {
         if matches!(self.target, Rejection::Panic) {
             std::panic::resume_unwind(Box::new("injected reporter panic"));
         }
+        if matches!(
+            self.target,
+            Rejection::StopAfterStart | Rejection::StopAtHeartbeat
+        ) {
+            return Err(
+                AdapterError::new(AdapterFailureKind::StopRequested, "durable stop")
+                    .map_err(|error| AdapterError::external_failure(error.to_string()))?,
+            );
+        }
         Err(AdapterError::external_failure("injected reporting failure"))
     }
 }
@@ -232,16 +244,19 @@ impl AdapterReporter for RejectingReporter {
     fn invocation(&self, event: InvocationEvent) -> Result<(), AdapterError> {
         if let InvocationEventKind::Progress { message, .. } = event.kind() {
             let reject = match self.target {
-                Rejection::Initial | Rejection::Panic => {
+                Rejection::Initial | Rejection::Panic | Rejection::StopAfterStart => {
                     message.starts_with("local process started")
                 }
                 Rejection::Stdout => message.starts_with("stdout: "),
                 Rejection::Stderr => message.starts_with("stderr: "),
-                Rejection::Heartbeat => false,
+                Rejection::Heartbeat | Rejection::StopAtHeartbeat => false,
             };
             if reject {
                 // Even the initial-report case must prove the child entered and left
                 // its pipes open, rather than killing it before fixture startup.
+                if matches!(self.target, Rejection::StopAfterStart) {
+                    self.accepted.invocation(event)?;
+                }
                 return self.reject();
             }
         }
@@ -249,7 +264,10 @@ impl AdapterReporter for RejectingReporter {
     }
 
     fn heartbeat(&self) -> Result<(), AdapterError> {
-        if matches!(self.target, Rejection::Heartbeat) {
+        if matches!(
+            self.target,
+            Rejection::Heartbeat | Rejection::StopAtHeartbeat
+        ) {
             self.reject()
         } else {
             self.accepted.heartbeat()
@@ -385,7 +403,55 @@ fn reporting_rejection_with_inheritance(
             "live children after {target:?}: {survivors:?}"
         );
     }
+    let events = reporter.accepted.events()?;
     match target {
+        Rejection::StopAfterStart | Rejection::StopAtHeartbeat => {
+            result?;
+            assert!(
+                events
+                    .iter()
+                    .zip(1_u64..)
+                    .all(|(event, sequence)| event.sequence() == sequence)
+            );
+            let terminal = events
+                .last()
+                .and_then(|event| event.kind().terminal())
+                .ok_or("missing stop evidence")?;
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|event| event.kind().terminal().is_some())
+                    .count(),
+                1
+            );
+            if escaped {
+                assert_eq!(terminal.status(), TerminalStatus::Uncertain);
+                assert_eq!(
+                    terminal_failure_code(&events),
+                    Some("process_io_incomplete")
+                );
+            } else {
+                assert_eq!(terminal.status(), TerminalStatus::Cancelled);
+                let evidence = serde_json::to_value(terminal)?;
+                let cleanup = evidence
+                    .pointer("/usage/extensions/org.milkdrift~1process-cleanup")
+                    .ok_or("cleanup evidence absent")?;
+                for field in [
+                    "/parent_exit_observed",
+                    "/local_io_joined",
+                    "/stdout/eof",
+                    "/stderr/eof",
+                    #[cfg(unix)]
+                    "/owned_group_absent",
+                ] {
+                    assert_eq!(
+                        cleanup.pointer(field).and_then(Value::as_bool),
+                        Some(true),
+                        "{field}"
+                    );
+                }
+            }
+        }
         Rejection::Panic => assert!(matches!(
             result,
             Err(ExecutorError::AdapterPanicked { after_entry: true })
@@ -395,7 +461,12 @@ fn reporting_rejection_with_inheritance(
         ),
     }
     assert_eq!(reporter.rejected.load(Ordering::SeqCst), 1);
-    assert_eq!(terminal_status(&reporter.accepted.events()?), None);
+    if !matches!(
+        target,
+        Rejection::StopAfterStart | Rejection::StopAtHeartbeat
+    ) {
+        assert_eq!(terminal_status(&events), None);
+    }
     let cancellation = TaskExecutor::cancel(
         &host,
         &CancellationRequest::new(request.invocation().clone(), 1, "after cleanup")?,
@@ -430,6 +501,13 @@ fn stderr_report_rejection_terminates_child() -> TestResult {
 #[test]
 fn heartbeat_rejection_terminates_child() -> TestResult {
     reporting_rejection(Rejection::Heartbeat, false)
+}
+
+#[test]
+fn durable_stop_before_cancellation_delivery_requires_cleanup_proof() -> TestResult {
+    reporting_rejection(Rejection::StopAfterStart, false)?;
+    reporting_rejection(Rejection::StopAtHeartbeat, false)?;
+    reporting_rejection_with_inheritance(Rejection::StopAtHeartbeat, false, true)
 }
 
 #[test]

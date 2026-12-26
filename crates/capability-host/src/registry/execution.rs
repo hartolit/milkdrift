@@ -618,27 +618,27 @@ impl AdapterReporter for ReporterBridge<'_> {
     fn bind_peer(&self, binding: milkdrift_runtime::PeerBinding) -> Result<(), AdapterError> {
         self.reporter
             .bind_peer(binding)
-            .map_err(|error| AdapterError::reporter_failure(bounded_summary(&error.to_string())))
+            .map_err(|error| AdapterError::external_failure(error.to_string()))
     }
 
     fn enter_step(&self, step: &milkdrift_runtime::StepRequest<'_>) -> Result<bool, AdapterError> {
         self.reporter
             .enter_step(step)
-            .map_err(|error| AdapterError::reporter_failure(bounded_summary(&error.to_string())))
+            .map_err(|error| AdapterError::external_failure(error.to_string()))
     }
 
     fn invocation(&self, event: InvocationEvent) -> Result<(), AdapterError> {
         self.reporter
             .invocation(event)
             .map(|_disposition| ())
-            .map_err(|error| AdapterError::reporter_failure(bounded_summary(&error.to_string())))
+            .map_err(|error| AdapterError::reporter_failure(&error))
     }
 
     fn heartbeat(&self) -> Result<(), AdapterError> {
         self.reporter
             .heartbeat()
             .map(|_disposition| ())
-            .map_err(|error| AdapterError::reporter_failure(bounded_summary(&error.to_string())))
+            .map_err(|error| AdapterError::reporter_failure(&error))
     }
 }
 
@@ -781,7 +781,7 @@ fn executor_error_from_adapter(error: &AdapterError) -> ExecutorError {
         AdapterFailureKind::Rejected | AdapterFailureKind::Unavailable => {
             ExecutorError::BoundaryBeforeEntry(error.summary().to_owned())
         }
-        AdapterFailureKind::ExternalFailure => {
+        AdapterFailureKind::ExternalFailure | AdapterFailureKind::StopRequested => {
             ExecutorError::BoundaryAfterEntry(error.summary().to_owned())
         }
         AdapterFailureKind::ResponseObservedFailure => {

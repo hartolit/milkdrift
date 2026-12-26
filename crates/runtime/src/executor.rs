@@ -78,6 +78,13 @@ pub enum ExecutorError {
     /// Adapter code was entered and returned without a terminal durable observation.
     #[error("executor outcome is unknown after adapter entry: {0}")]
     BoundaryAfterEntry(String),
+    /// The runtime durably requested a stop. A submitted progress event was retained.
+    /// Stop further work and report terminal evidence once cleanup can be observed.
+    #[error("task stop requested (execution duration exhausted={duration_exhausted})")]
+    StopRequested {
+        /// The attempt or cumulative duration limit has been reached.
+        duration_exhausted: bool,
+    },
     /// A complete provider response was observed, but local publication or reporting failed.
     /// Without a durable terminal observation this remains uncertain and cannot prove no effect.
     #[error("executor local failure after complete provider response: {0}")]
@@ -720,8 +727,8 @@ pub trait ExecutionReporter: Send + Sync {
     /// Persists one exactly correlated invocation observation.
     ///
     /// # Errors
-    /// Rejects invalid correlation, sequence, state, or durable observation writes. Propagate
-    /// every error; failed reporting does not establish a terminal external outcome.
+    /// [`ExecutorError::StopRequested`] after progress means that event is durable and
+    /// only cleanup may continue. Propagate other errors without assuming a durable write.
     fn invocation(&self, report: InvocationEvent) -> Result<ObservationDisposition, ExecutorError>;
 
     /// Persists a policy-bounded lease extension while the invocation is still alive.
@@ -730,8 +737,8 @@ pub trait ExecutionReporter: Send + Sync {
     /// an adapter cannot pin ownership arbitrarily far into the future.
     ///
     /// # Errors
-    /// Returns an error if the lease cannot be extended in the current state or the clock/storage
-    /// boundary fails. A failed call does not prove renewed ownership.
+    /// [`ExecutorError::StopRequested`] permits only cleanup and terminal evidence.
+    /// Propagate clock, ownership and storage failures without assuming a renewed lease.
     fn heartbeat(&self) -> Result<ObservationDisposition, ExecutorError>;
 }
 

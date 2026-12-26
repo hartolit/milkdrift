@@ -269,6 +269,11 @@ impl CapabilityAdapter for FailingAdapter {
             AdapterFailureKind::ExternalFailure => {
                 AdapterError::external_failure("planned external failure")
             }
+            AdapterFailureKind::StopRequested => AdapterError::new(
+                AdapterFailureKind::StopRequested,
+                "stop without terminal evidence",
+            )
+            .map_err(|error| AdapterError::external_failure(error.to_string()))?,
             AdapterFailureKind::ResponseObservedFailure => {
                 AdapterError::response_observed_failure("planned reporting failure")
             }
@@ -579,6 +584,7 @@ fn permits_cancel_exact_owner_and_release_after_panic_and_completion() -> TestRe
 fn adapter_failures_preserve_pre_entry_and_post_entry_uncertainty() -> TestResult {
     for (identity, kind, expected_after_entry) in [
         ("cap-rejected", AdapterFailureKind::Rejected, false),
+        ("cap-unproven-stop", AdapterFailureKind::StopRequested, true),
         (
             "cap-response-observed",
             AdapterFailureKind::ResponseObservedFailure,

@@ -76,6 +76,9 @@ calling `ChildStdin`'s asynchronous Windows write method on that handle. This ke
 cancellation in the existing invocation owner, without cross-thread handle closure or detached I/O work.
 
 Each worker checks its stop signal between nonblocking operations and bounded-channel sends.
+If the runtime has already recorded a stop when the monitor sends a heartbeat
+or progress message, the monitor starts cleanup immediately. It can submit
+the terminal observation once termination and stream closure are proven.
 Idle/full pipes and a full channel wait at most one 5 ms polling interval before checking again.
 Cancellation, timeout, or overflow stops input and starts one monotonic cleanup deadline covering
 the configured graceful and forced termination intervals. The monitor requests termination while

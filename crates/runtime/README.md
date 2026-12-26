@@ -172,6 +172,12 @@ receipts before admission. A successful provider terminal must satisfy the task'
 outputs. A correction can satisfy a failed obligation only through explicit adoption; it never changes
 the original result or the bindings of an already started consumer.
 
+At a heartbeat or after storing progress the reporter can return
+`ExecutorError::StopRequested`. Check the duration flag to distinguish an
+elapsed limit from a requested stop. The executor must stop further work.
+It can still clean up and submit terminal proof. A stored progress message
+has already used its sequence number.
+
 A persisted entry with no terminal proof becomes uncertain after restart. It is never automatically
 entered again. Recovery returns an accepted unentered start to ordinary scheduling, preserving a
 human pause and its exact frozen inputs. Cancellation

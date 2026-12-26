@@ -29,8 +29,8 @@ use milkdrift_persistence::{StorageFailureClass, WorkflowStore, WorkflowWakeReas
 use milkdrift_redb_store::{RedbStore, RedbStoreConfig, StoreClock};
 use milkdrift_runtime::{
     BoundaryClock, DeterministicExecutor, ExecutionDispatch, ExecutorError, ManualClock,
-    PreparedExecution, ResolvedCapability, RuntimeError, SequentialIdGenerator, TaskExecutor,
-    TaskRuntime, TaskState, WorkflowRecord,
+    ObservationDisposition, PreparedExecution, ResolvedCapability, RuntimeError,
+    SequentialIdGenerator, TaskExecutor, TaskRuntime, TaskState, WorkflowRecord,
 };
 
 use super::{TestResult, claim};
@@ -83,7 +83,8 @@ impl StoreClock for Clock {
 }
 
 enum Step {
-    Heartbeat(SyncSender<bool>),
+    Heartbeat(SyncSender<Result<ObservationDisposition, ExecutorError>>),
+    Progress(SyncSender<Result<ObservationDisposition, ExecutorError>>),
     Terminal(TerminalStatus),
     LoseOutcome,
 }
@@ -136,15 +137,31 @@ impl TaskExecutor for ControlledExecutor {
                 self.entries.fetch_add(1, Ordering::SeqCst);
                 let (steps, next) = mpsc::sync_channel(4);
                 self.entered.send(steps).map_err(boundary)?;
+                let mut sequence = 1_u64;
                 loop {
                     match next.recv_timeout(WAIT).map_err(boundary)? {
                         Step::Heartbeat(reply) => {
-                            reply.send(reporter.heartbeat().is_ok()).map_err(boundary)?;
+                            reply.send(reporter.heartbeat()).map_err(boundary)?;
+                        }
+                        Step::Progress(reply) => {
+                            let event = InvocationEvent::new(
+                                dispatch.request().invocation().clone(),
+                                sequence,
+                                InvocationEventKind::Progress {
+                                    message: "child entered".into(),
+                                    completed_units: None,
+                                    total_units: None,
+                                },
+                            )?;
+                            reply.send(reporter.invocation(event)).map_err(boundary)?;
+                            sequence = sequence
+                                .checked_add(1)
+                                .ok_or_else(|| boundary("sequence exhausted"))?;
                         }
                         Step::Terminal(status) => {
                             reporter.invocation(InvocationEvent::new(
                                 dispatch.request().invocation().clone(),
-                                1,
+                                sequence,
                                 InvocationEventKind::Terminal {
                                     terminal: InvocationTerminal::new(
                                         status,
@@ -334,6 +351,14 @@ struct Active {
 }
 impl Active {
     fn heartbeat(&self) -> TestResult<bool> {
+        match self.heartbeat_result()? {
+            Ok(_) => Ok(true),
+            Err(ExecutorError::StopRequested { .. }) => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn heartbeat_result(&self) -> TestResult<Result<ObservationDisposition, ExecutorError>> {
         let (send, reply) = mpsc::sync_channel(1);
         self.steps.send(Step::Heartbeat(send))?;
         Ok(reply.recv_timeout(WAIT)?)
@@ -638,7 +663,16 @@ fn stopping_work_retains_its_maximum_until_terminal_proof() -> TestResult {
                 },
             )?;
         }
-        assert!(!first.heartbeat()?);
+        assert!(matches!(
+            first.heartbeat_result()?,
+            Err(ExecutorError::StopRequested { duration_exhausted }) if duration_exhausted == (elapsed >= 4_000)
+        ));
+        let (send, reply) = mpsc::sync_channel(1);
+        first.steps.send(Step::Progress(send))?;
+        assert!(matches!(
+            reply.recv_timeout(WAIT)?,
+            Err(ExecutorError::StopRequested { duration_exhausted }) if duration_exhausted == (elapsed >= 4_000)
+        ));
         if acknowledge {
             let action = fixture
                 .runtime

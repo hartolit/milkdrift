@@ -607,13 +607,33 @@ impl ExecutionReporter for TaskReporter<'_> {
     }
 
     fn invocation(&self, report: InvocationEvent) -> Result<ObservationDisposition, ExecutorError> {
-        self.record(report)
-            .map_err(|error| ExecutorError::BoundaryAfterEntry(error.to_string()))
+        self.record(report).map_err(report_error)
     }
+
     fn heartbeat(&self) -> Result<ObservationDisposition, ExecutorError> {
-        self.check_continuation()
-            .map_err(|error| ExecutorError::BoundaryAfterEntry(error.to_string()))
+        self.check_continuation().map_err(report_error)
     }
+}
+
+fn report_error(error: RuntimeError) -> ExecutorError {
+    match error {
+        RuntimeError::Executor(stop @ ExecutorError::StopRequested { .. }) => stop,
+        other => ExecutorError::BoundaryAfterEntry(other.to_string()),
+    }
+}
+
+fn continuation(
+    workflow: &WorkflowRecord,
+    task: &super::TaskRecord,
+) -> Result<ObservationDisposition, RuntimeError> {
+    let exhausted = super::duration::remaining(workflow) == 0;
+    if task.stop_requested || exhausted {
+        return Err(ExecutorError::StopRequested {
+            duration_exhausted: exhausted || super::duration::attempt_exhausted(task),
+        }
+        .into());
+    }
+    Ok(ObservationDisposition::Applied)
 }
 
 impl TaskReporter<'_> {
@@ -640,12 +660,7 @@ impl TaskReporter<'_> {
                 "heartbeat differs from an unsettled entered execution",
             ));
         }
-        if task.stop_requested || super::duration::remaining(&workflow) == 0 {
-            return Err(invalid(
-                "task continuation refused by its stop or cumulative execution allowance",
-            ));
-        }
-        Ok(ObservationDisposition::Applied)
+        continuation(&workflow, task)
     }
 
     fn record(&self, report: InvocationEvent) -> Result<ObservationDisposition, RuntimeError> {
@@ -756,17 +771,19 @@ impl TaskReporter<'_> {
             }
         }
         super::duration::request_limit_stop(&mut workflow);
-        let continuation_refused = report.kind().terminal().is_none()
-            && workflow
-                .tasks
-                .get(&self.task)
-                .is_some_and(|task| task.stop_requested);
         let expected = self.runtime.advance(&mut workflow)?;
         self.runtime.save(&workflow, Some(expected), None)?;
-        if continuation_refused {
-            return Err(invalid(
-                "further execution refused after the retained report exhausted its duration or stop allowance",
-            ));
+        if report.kind().terminal().is_none() {
+            let task = workflow
+                .tasks
+                .get(&self.task)
+                .ok_or_else(|| invalid("reported task disappeared"))?;
+            if report.kind().progress().is_some() {
+                return continuation(&workflow, task);
+            }
+            if task.stop_requested {
+                return Err(invalid("further publication refused after a task stop"));
+            }
         }
         Ok(ObservationDisposition::Applied)
     }

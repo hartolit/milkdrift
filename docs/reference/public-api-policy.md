@@ -408,6 +408,15 @@ managed Linux pin helper. This entry point exists for the isolated process
 that prepares a single container start. It grants no resource administration
 operation through the public task protocol.
 
+## Stopping an entered process
+
+The runtime reports `ExecutorError::StopRequested` on a heartbeat or after
+retaining progress. Its duration flag records whether an execution allowance
+ran out. The host presents `AdapterFailureKind::StopRequested` to the adapter.
+The local process monitor can then prove termination even if the separate
+cancellation request is still in transit. An adapter returning without proof
+leaves the execution uncertain. Neither enum is a wire or storage format.
+
 ## Review method
 
 Trace changed exports through production callers, tests, docs and wire/durable readers. Inspect

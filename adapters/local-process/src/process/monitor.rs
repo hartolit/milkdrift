@@ -102,7 +102,10 @@ pub(super) fn monitor_process(
                     Stream::Stderr => (&mut stderr, &profile.stderr, &mut stderr_progress),
                 };
                 capture.extend_from_slice(&bytes);
-                if policy.stream_progress && *count < policy.max_progress_events {
+                if policy.stream_progress
+                    && *count < policy.max_progress_events
+                    && !reports.stop_requested()
+                {
                     let message = progress_message(stream, &bytes);
                     reports.report(InvocationEventKind::Progress {
                         message,
@@ -152,7 +155,9 @@ pub(super) fn monitor_process(
             })?;
         }
         let now = Instant::now();
-        if control.cancel_requested.load(Ordering::SeqCst) && termination.is_none() {
+        if (control.cancel_requested.load(Ordering::SeqCst) || reports.stop_requested())
+            && termination.is_none()
+        {
             termination = Some(Termination::Cancelled);
         }
         let owned_descendants_absent =
@@ -214,9 +219,14 @@ pub(super) fn monitor_process(
             }
             break;
         }
-        if now >= next_heartbeat {
+        if now >= next_heartbeat && !reports.stop_requested() {
             reports.heartbeat()?;
             next_heartbeat = now + Duration::from_millis(profile.limits.heartbeat_interval_ms);
+            // The serialized stop may reach this heartbeat before the separate
+            // cancellation worker. Start the same cleanup without renewing again.
+            if reports.stop_requested() && termination.is_none() {
+                termination = Some(Termination::Cancelled);
+            }
         }
         if status.is_some() && owned_descendants_absent && stdout_closed && stderr_closed {
             break;

@@ -177,6 +177,20 @@ pub(super) fn deadline(workflow: &WorkflowRecord) -> Result<Option<TimestampMill
     Ok(earliest.map(TimestampMillis::new))
 }
 
+pub(super) fn attempt_exhausted(task: &super::TaskRecord) -> bool {
+    task.frozen
+        .as_ref()
+        .and_then(|start| start.execution_duration.as_ref())
+        .is_some_and(|duration| {
+            duration.maximum_ms != 0
+                && duration
+                    .accounted_at
+                    .get()
+                    .checked_sub(duration.started_at.get())
+                    .is_some_and(|elapsed| elapsed >= duration.maximum_ms)
+        })
+}
+
 pub(super) fn request_limit_stop(workflow: &mut WorkflowRecord) -> bool {
     let exhausted = remaining(workflow) == 0;
     let mut changed = false;
@@ -186,19 +200,7 @@ pub(super) fn request_limit_stop(workflow: &mut WorkflowRecord) -> bool {
         changed = true;
     }
     for task in workflow.tasks.unsettled_starts_mut() {
-        let elapsed_limit = task
-            .frozen
-            .as_ref()
-            .and_then(|start| start.execution_duration.as_ref())
-            .is_some_and(|duration| {
-                duration.maximum_ms != 0
-                    && duration
-                        .accounted_at
-                        .get()
-                        .checked_sub(duration.started_at.get())
-                        .is_some_and(|elapsed| elapsed >= duration.maximum_ms)
-            });
-        if (exhausted || elapsed_limit)
+        if (exhausted || attempt_exhausted(task))
             && !task.state.is_settled()
             && task.frozen.is_some()
             && !task.stop_requested

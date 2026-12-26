@@ -21,6 +21,9 @@ pub enum AdapterFailureKind {
     Unavailable,
     /// Adapter entered its external boundary and could not prove an outcome.
     ExternalFailure,
+    /// The owner requested a stop at a heartbeat or after retaining progress.
+    /// The adapter may finish cleanup and submit terminal proof.
+    StopRequested,
     /// A complete provider response was parsed, but local publication/reporting failed.
     ResponseObservedFailure,
 }
@@ -118,10 +121,18 @@ impl AdapterError {
         Self { kind, summary }
     }
 
-    pub(crate) fn reporter_failure(summary: String) -> Self {
-        Self {
-            kind: AdapterFailureKind::ExternalFailure,
-            summary,
+    pub(crate) fn reporter_failure(error: &milkdrift_runtime::ExecutorError) -> Self {
+        if matches!(
+            error,
+            milkdrift_runtime::ExecutorError::StopRequested { .. }
+        ) {
+            Self::bounded(
+                AdapterFailureKind::StopRequested,
+                error.to_string(),
+                "stop requested",
+            )
+        } else {
+            Self::external_failure(error.to_string())
         }
     }
 }
@@ -198,8 +209,8 @@ pub trait AdapterReporter: Send + Sync {
     /// # Errors
     /// A missing workflow owner or failed commit forbids remote submission.
     fn bind_peer(&self, _binding: milkdrift_runtime::PeerBinding) -> Result<(), AdapterError> {
-        Err(AdapterError::reporter_failure(
-            "no workflow peer binding owner".into(),
+        Err(AdapterError::external_failure(
+            "no workflow peer binding owner",
         ))
     }
 
@@ -217,15 +228,15 @@ pub trait AdapterReporter: Send + Sync {
     /// Submits one bounded sequenced invocation observation durably.
     ///
     /// # Errors
-    /// Returns an error if the event violates this invocation's sequence or terminal contract,
-    /// or if its observation cannot be committed. The adapter must propagate the failure.
+    /// [`AdapterFailureKind::StopRequested`] after progress acknowledges this sequence
+    /// and permits only cleanup and a terminal report. Propagate every other failure.
     fn invocation(&self, event: InvocationEvent) -> Result<(), AdapterError>;
 
     /// Requests a runtime-chosen lease extension and waits for durability.
     ///
     /// # Errors
-    /// Returns an error if the invocation cannot renew its lease or the renewal cannot be
-    /// persisted. Receipt of this call alone does not prove a renewed lease.
+    /// [`AdapterFailureKind::StopRequested`] permits only cleanup and a terminal report.
+    /// Propagate other failures without assuming a renewed lease.
     fn heartbeat(&self) -> Result<(), AdapterError>;
 }
 

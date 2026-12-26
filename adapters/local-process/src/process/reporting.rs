@@ -4,7 +4,7 @@ use milkdrift_capability::{
     BoundedJson, ErrorClass, ExtensionKey, InvocationEvent, InvocationEventKind, InvocationFailure,
     InvocationId, InvocationTerminal, SideEffectClass, TerminalStatus, UsageObservation,
 };
-use milkdrift_capability_host::{AdapterError, AdapterReporter};
+use milkdrift_capability_host::{AdapterError, AdapterFailureKind, AdapterReporter};
 
 use super::{
     bounded,
@@ -12,19 +12,26 @@ use super::{
     monitor::{ProcessObservation, Termination},
 };
 
-pub(super) fn report(
+fn report(
     reporter: &dyn AdapterReporter,
     invocation: &InvocationId,
     sequence: &mut u64,
     kind: InvocationEventKind,
-) -> Result<(), AdapterError> {
+) -> Result<bool, AdapterError> {
+    let progress = kind.progress().is_some();
     let event = InvocationEvent::new(invocation.clone(), *sequence, kind)
         .map_err(|error| AdapterError::external_failure(error.to_string()))?;
-    reporter.invocation(event)?;
+    // A stop after durable progress consumes this sequence. A failed write does not
+    // authorize any further report, including one claiming successful cancellation.
+    let stop_requested = match reporter.invocation(event) {
+        Ok(()) => false,
+        Err(error) if progress && error.kind() == AdapterFailureKind::StopRequested => true,
+        Err(error) => return Err(error),
+    };
     *sequence = sequence
         .checked_add(1)
         .ok_or_else(|| AdapterError::external_failure("invocation sequence overflow"))?;
-    Ok(())
+    Ok(stop_requested)
 }
 
 pub(super) fn report_rejected(
@@ -51,6 +58,7 @@ pub(super) fn report_rejected(
         sequence,
         InvocationEventKind::Terminal { terminal },
     )
+    .map(|_| ())
 }
 
 /// Shared event sink and immutable terminal facts for one entered process invocation.
@@ -60,6 +68,7 @@ pub(super) struct TerminalReportContext<'a> {
     sequence: &'a mut u64,
     side_effect: SideEffectClass,
     started: Instant,
+    stop_requested: bool,
     cleanup: BTreeMap<ExtensionKey, BoundedJson>,
 }
 
@@ -77,16 +86,30 @@ impl<'a> TerminalReportContext<'a> {
             sequence,
             side_effect,
             started,
+            stop_requested: false,
             cleanup: BTreeMap::new(),
         }
     }
 
     pub(super) fn report(&mut self, kind: InvocationEventKind) -> Result<(), AdapterError> {
-        report(self.reporter, self.invocation, self.sequence, kind)
+        if report(self.reporter, self.invocation, self.sequence, kind)? {
+            self.stop_requested = true;
+        }
+        Ok(())
     }
 
-    pub(super) fn heartbeat(&self) -> Result<(), AdapterError> {
-        self.reporter.heartbeat()
+    pub(super) fn stop_requested(&self) -> bool {
+        self.stop_requested
+    }
+
+    pub(super) fn heartbeat(&mut self) -> Result<(), AdapterError> {
+        match self.reporter.heartbeat() {
+            Err(error) if error.kind() == AdapterFailureKind::StopRequested => {
+                self.stop_requested = true;
+                Ok(())
+            }
+            result => result,
+        }
     }
 
     pub(super) fn record_cleanup(
