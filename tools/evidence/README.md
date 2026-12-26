@@ -58,6 +58,15 @@ After resume, the consumer waits for an input while the client stays idle.
 The driver also checks service beside busy workers, cancellation, receipt
 exhaustion and protected controls. Use a release build for cost comparisons.
 
+Keep the raw checkpoints, including the limits and the first and last
+generation of each measured interval. The driver requires a contiguous
+sequence of commits for that workflow. During an ordinary input edit the
+selection can include the workflow metadata, two inputs, the candidate and
+its direct source. The driver compares charged rows and bytes with the
+reopened store, checks that at most one task changes and requires no task
+rewrite on the last identical input. The separate contention exercise
+brackets readiness with two daemon observations around the input change.
+
 The private `active.json` includes the raw observations. For tasks ready
 at admission, the difference between the creation and start timestamps
 measures scheduling delay. Input waits are separate. The time from local

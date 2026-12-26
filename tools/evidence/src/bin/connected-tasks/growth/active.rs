@@ -19,6 +19,7 @@ use milkdrift_evidence::{
     EvidenceResult,
     application::{ensure, write_private},
 };
+use milkdrift_persistence::WorkflowLoad;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -43,6 +44,7 @@ struct Exercise<'a> {
     api: ControlClient,
     workflow: String,
     account: WorkflowAccountDto,
+    active_limits: WorkflowLoad,
     elapsed_ms: u64,
     answer: String,
     previous: Option<Publication>,
@@ -130,6 +132,15 @@ pub(super) async fn run(
     let api = client(instance)?;
     let mut limits = api.task_session().await?.limits;
     limits.tasks = 4096;
+    let active_limits = storage::load(
+        &instance
+            .retention_client()?
+            .task_session()
+            .await?
+            .host_capacity
+            .ok_or("missing configured active limits")?
+            .active_limits,
+    );
     // At admission one the same answer bytes must come from a supplied value.
     // All later probes select the actual preceding publication instead.
     let answer = delay_review(&[json!({"role":"user","content":BRIEF})])
@@ -142,13 +153,20 @@ pub(super) async fn run(
     }))?;
     let started = Instant::now();
     let original = api.create_workflow(&create).await?;
-    let first = Sample::accepted(1, started, alias(&original, "compare")?, Activation::Create);
+    let first = Sample::accepted(
+        1,
+        started,
+        alias(&original, "compare")?,
+        Activation::Create,
+        &original,
+    );
     let mut run = Exercise {
         root,
         binary,
         instance,
         api,
         workflow: original.workflow_id.clone(),
+        active_limits,
         account: WorkflowAccountDto {
             revision: 1,
             tasks: limits.tasks,
@@ -192,6 +210,7 @@ pub(super) async fn run(
                 started,
                 alias(&accepted, "compare")?,
                 Activation::Add,
+                &accepted,
             );
             row = run.observe(sample, &mut samples).await?;
         }
@@ -233,7 +252,7 @@ pub(super) async fn run(
         "restart or replay lost or duplicated a controlled request",
     )?;
     let fairness = Box::pin(fairness::run(run.instance)).await?;
-    let pressure = Box::pin(pressure::run(run.instance, binary)).await?;
+    let pressure = Box::pin(pressure::run(run.instance, binary, &run.withdrawals)).await?;
     // Pressure restarts the daemon. Recover the oldest authoring keys
     // again after both reclamation and a real receipt-capacity refusal.
     let api = client(run.instance)?;
@@ -254,7 +273,7 @@ pub(super) async fn run(
         "model_calls":run.calls,"refused_at":run.refused,"renewals":approvals,
         "exact_create_replay":true,"changed_reuse":"conflict","observations":observations,
         "poll_interval_ms":POLL.as_millis(),"task_timeout_secs":TASK_TIMEOUT.as_secs(),
-        "batch":MAX_TASK_BATCH_ACTIONS,"limits_at_create":limits
+        "batch":MAX_TASK_BATCH_ACTIONS,"limits_at_create":limits,"active_limits":active_limits
     }))
 }
 
@@ -284,6 +303,8 @@ struct Sample {
     admissions: u32,
     task: String,
     command: Activation,
+    command_generation: u64,
+    settled_generation: u64,
     submitted: Instant,
     accepted_us: u128,
     observed_entry_us: Option<u128>,
@@ -292,11 +313,19 @@ struct Sample {
 }
 
 impl Sample {
-    fn accepted(admissions: u32, submitted: Instant, task: String, command: Activation) -> Self {
+    fn accepted(
+        admissions: u32,
+        submitted: Instant,
+        task: String,
+        command: Activation,
+        receipt: &WorkflowReceipt,
+    ) -> Self {
         Self {
             admissions,
             task,
             command,
+            command_generation: receipt.generation,
+            settled_generation: 0,
             submitted,
             accepted_us: submitted.elapsed().as_micros(),
             observed_entry_us: None,
@@ -397,6 +426,7 @@ impl Exercise<'_> {
             "probe settled behind an unexpected pause",
         )?;
         self.elapsed_ms = row.active_execution_ms;
+        sample.settled_generation = row.generation;
         samples.push(sample);
         Ok(row)
     }
@@ -567,8 +597,10 @@ impl Exercise<'_> {
             "idle_us":idle_us,"idle_generation":waiting.generation,"idle":interval,
         }));
         let submitted = Instant::now();
-        change(&self.api, &waiting, vec![bind(brief())]).await?;
-        Ok(Sample::accepted(count, submitted, task, activation))
+        let accepted = change(&self.api, &waiting, vec![bind(brief())]).await?;
+        Ok(Sample::accepted(
+            count, submitted, task, activation, &accepted,
+        ))
     }
 }
 

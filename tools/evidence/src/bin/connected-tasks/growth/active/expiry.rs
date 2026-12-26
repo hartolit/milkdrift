@@ -265,12 +265,22 @@ impl Exercise<'_> {
                 && self.api.task(&self.workflow, queued).await? == pending,
             "collection or replay changed the pinned consumer or answer",
         )?;
+        // The preview is paged. Use the complete before/after counters to
+        // separate withdrawn detail from the net credit after compact records.
+        let detail = paused
+            .capacity
+            .task_bytes
+            .checked_sub(after.capacity.task_bytes)
+            .filter(|bytes| *bytes > 0)
+            .ok_or("collection released no task detail")?;
+        let reclaimed = prior.history_bytes.charged - current.history_bytes.charged;
         observations.push(json!({
             "phase":"rolling_expiry","admissions":after.admitted_tasks,"before":before,
             "collection_us":collection_us,"workflow_reads":reads,"interruption":interruption,
             "preview":charges(&preview),"remaining":charges(&protected),
             "approval":active.receipt,"restoration":restored.receipt,
             "prior_capacity":prior,"current_capacity":current,
+            "withdrawn_detail_bytes":detail,"net_history_credit_bytes":reclaimed,
             "expired_now":after.expired_tasks-paused.expired_tasks,
             "expired_tasks":after.expired_tasks,"retained_tasks":after.task_count,
             "withdrawal_and_decision_replay":true,"changed_reuse":"conflict"

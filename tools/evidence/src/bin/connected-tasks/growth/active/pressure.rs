@@ -1,7 +1,7 @@
 //! Fill the real receipt account after the timed work. Two paused tasks
 //! protect separate stops. Repeated edits to an unrelated input consume
 //! receipt space without creating more starts or changing the measured work.
-use super::{alias, client, probe, ready, renewal};
+use super::{alias, client, expiry::Withdrawals, probe, ready, renewal};
 use crate::Daemon;
 use milkdrift_blueprint::{MAX_TASK_BATCH_ACTIONS, MAX_TASK_TEXT_BYTES};
 use milkdrift_control_client::{BearerCredential, ClientConfig, ClientError, ControlClient};
@@ -253,7 +253,11 @@ async fn approve(
     Ok((increase, approved, funded))
 }
 
-pub(super) async fn run(instance: &mut Daemon, binary: &Path) -> EvidenceResult<Value> {
+pub(super) async fn run(
+    instance: &mut Daemon,
+    binary: &Path,
+    withdrawals: &Withdrawals,
+) -> EvidenceResult<Value> {
     let api = client(instance)?;
     let reviewer = manager(instance)?;
     let create = CreateWorkflowRequest {
@@ -310,6 +314,13 @@ pub(super) async fn run(instance: &mut Daemon, binary: &Path) -> EvidenceResult<
     )?;
     renewal::verify_change(&api, &bulk, &first).await?;
     renewal::verify_create(&api, &create, &original).await?;
+    // At refusal an old key must still work even when its task detail is
+    // gone. Check before the stop or a new approval can make room.
+    withdrawals.replay(&api).await?;
+    ensure(
+        capacity(&reviewer).await? == full.balance,
+        "replay at saturation changed a charge or reservation",
+    )?;
     let (stop, stopped) =
         reserved_stop(&api, workflow, &target, full.refused.expected_generation).await?;
     let released = capacity(&reviewer).await?;
@@ -389,6 +400,7 @@ pub(super) async fn run(instance: &mut Daemon, binary: &Path) -> EvidenceResult<
         "before":totals(&before),"saturated":totals(&full.balance),"after_stop":totals(&released),
         "before_approval":totals(prior),"after_approval":totals(&reopened),"after_retry":totals(&after),
         "mixed_edit_refused":true,"reserved_stop":true,"underfunded_successor_refused":true,
+        "expired_withdrawal_replay_and_conflict_at_saturation":true,
         "replay_and_conflict_after_restart":true
     }))
 }

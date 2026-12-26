@@ -1,6 +1,7 @@
 //! Read only the numeric cost events from the measured daemon. Each restart
 //! drains its own pipe before the next process can report a turn. Never save
 //! the original log lines, spans or request fields.
+use milkdrift_blueprint::MAX_TASK_BATCH_ACTIONS;
 use milkdrift_evidence::{
     EvidenceResult,
     application::{OwnedChild, ensure, write_private},
@@ -117,6 +118,82 @@ pub(crate) struct Capture {
     reader: Option<JoinHandle<Result<(), String>>>,
     starts: Vec<usize>,
     prior: usize,
+    generation: u64,
+}
+
+// Only the measured workflow exists until the last checkpoint. After that
+// the contention and pressure cases deliberately interleave other workflows.
+pub(super) enum Interval {
+    Probes,
+    Growth,
+    Expiry(u64),
+}
+
+impl Interval {
+    fn verify(
+        &self,
+        batch: &[Event],
+        previous: u64,
+        generation: u64,
+        task_bytes: u64,
+    ) -> EvidenceResult {
+        let mut current = previous;
+        let mut last_bytes = None;
+        let mut selected = false;
+        for event in batch {
+            match event {
+                Event::Selection { rows, .. } if matches!(self, Self::Probes) => {
+                    // This chain has one candidate, at most one direct
+                    // producer, two current inputs and the workflow itself.
+                    ensure(
+                        *rows <= 5,
+                        "selection reached outside the probe's working set",
+                    )?;
+                    selected |= *rows > 0;
+                }
+                Event::Commit {
+                    generation: next,
+                    task_rows,
+                    task_bytes: bytes,
+                    expired,
+                    ..
+                } => {
+                    ensure(
+                        current.checked_add(1) == Some(*next),
+                        "missing, repeated or out-of-order workflow commit",
+                    )?;
+                    current = *next;
+                    last_bytes = Some(*bytes);
+                    let valid = match self {
+                        // The final same-value input edit needs no task write.
+                        Self::Probes if current == generation => !expired && *task_rows == 0,
+                        Self::Probes => !expired && *task_rows <= 1,
+                        Self::Growth => {
+                            !expired && *task_rows <= u64::try_from(MAX_TASK_BATCH_ACTIONS)?
+                        }
+                        Self::Expiry(_) => *expired && *task_rows == 1,
+                    };
+                    ensure(
+                        valid,
+                        "unexpected task rewrite or expiry during measurement",
+                    )?;
+                }
+                _ => {}
+            }
+        }
+        ensure(
+            current == generation && last_bytes == Some(task_bytes),
+            "commit trace disagrees with durable generation or retained task bytes",
+        )?;
+        match self {
+            Self::Probes => ensure(selected, "probe trace contains no scheduling reads"),
+            Self::Growth => Ok(()),
+            Self::Expiry(count) => ensure(
+                generation.checked_sub(previous) == Some(*count),
+                "expiry events and durable workflow changes disagree",
+            ),
+        }
+    }
 }
 
 impl Capture {
@@ -162,27 +239,32 @@ impl Capture {
         // Host health maintenance still has its own timer. A safety turn
         // can fall in the interval, but cannot continuously select work.
         ensure(
-            idle.commits == 0 && idle.turns <= 2 && idle.selections <= 2,
-            "a parked workflow kept making progress or polling",
+            idle.wakeups > 0 && idle.commits == 0 && idle.turns <= 2 && idle.selections <= 2,
+            "missing idle wake observations or a parked workflow kept making progress or polling",
         )?;
         Ok(serde_json::to_value(idle)?)
     }
 
-    pub(super) fn checkpoint(&mut self, expected_expirations: u64) -> EvidenceResult<Value> {
+    pub(super) fn checkpoint(
+        &mut self,
+        interval: Interval,
+        generation: u64,
+        task_bytes: u64,
+    ) -> EvidenceResult<Value> {
         self.drain()?;
         let events = self.events.lock()?;
         let batch = events.get(self.prior..).ok_or("lost cost checkpoint")?;
+        interval.verify(batch, self.generation, generation, task_bytes)?;
         let summary = Summary::new(batch);
-        ensure(
-            u64::try_from(summary.expirations)? == expected_expirations
-                && (expected_expirations == 0 || summary.commits == summary.expirations),
-            "expiry events and durable workflow changes disagree",
-        )?;
         ensure(
             summary.commits > 0 && summary.turns > 0 && summary.written_bytes_max > 0,
             "missing workflow transitions or traffic in measured interval",
         )?;
-        let result = json!({"first":self.prior,"end":events.len(),"summary":summary});
+        let result = json!({
+            "first":self.prior,"end":events.len(),"summary":summary,
+            "after_generation":self.generation,"through_generation":generation
+        });
+        self.generation = generation;
         self.prior = events.len();
         Ok(result)
     }
@@ -269,6 +351,68 @@ impl Summary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn commit(generation: u64, task_rows: u64, expired: bool) -> Event {
+        Event::Commit {
+            generation,
+            task_rows,
+            expired,
+            task_bytes: 4096,
+            read_bytes: 0,
+            written_bytes: 4096,
+        }
+    }
+
+    #[test]
+    fn single_workflow_trace_matches_every_commit_and_the_final_task_charge() -> EvidenceResult {
+        let expiry = Interval::Expiry(2);
+        let batch = [commit(11, 1, true), commit(12, 1, true)];
+        expiry.verify(&batch, 10, 12, 4096)?;
+        assert!(expiry.verify(&batch, 10, 12, 4097).is_err());
+        assert!(expiry.verify(&batch, 10, 13, 4096).is_err());
+        assert!(Interval::Expiry(1).verify(&batch, 10, 12, 4096).is_err());
+        for bad in [
+            commit(11, 1, true),
+            commit(13, 1, true),
+            commit(12, 1, false),
+            commit(12, 2, true),
+        ] {
+            assert!(
+                expiry
+                    .verify(&[commit(11, 1, true), bad], 10, 12, 4096)
+                    .is_err()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_single_ready_probe_cannot_scan_or_rewrite_other_tasks() -> EvidenceResult {
+        let trace = |rows, changed, edit| {
+            [
+                Event::Selection {
+                    deadline: false,
+                    rows,
+                    bytes: 42,
+                    max_rows: 200,
+                    max_bytes: 1024,
+                },
+                commit(5, changed, false),
+                commit(6, edit, false),
+            ]
+        };
+        Interval::Probes.verify(&trace(5, 1, 0), 4, 6, 4096)?;
+        for bad in [
+            trace(0, 1, 0),
+            trace(6, 1, 0),
+            trace(5, 2, 0),
+            trace(5, 1, 1),
+        ] {
+            assert!(Interval::Probes.verify(&bad, 4, 6, 4096).is_err());
+        }
+        Ok(())
+    }
+
     #[test]
     fn trace_requires_complete_records_within_the_original_budget() -> EvidenceResult {
         let frame = concat!(

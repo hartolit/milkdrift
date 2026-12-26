@@ -1,11 +1,12 @@
 //! Stop the child before opening redb. Full verification and task inventory
 //! are deliberately outside the timed client commands and restart interval.
 use super::{Exercise, Sample, bind, brief, change, client, ready, verify_pages, write_private};
+use crate::growth::cost::Interval;
 use milkdrift_blueprint::{MAX_TASK_OUTPUT_BYTES, TaskId, WorkflowId};
-use milkdrift_control_protocol::tasks::{WorkflowReadDto, WorkflowReceipt};
+use milkdrift_control_protocol::tasks::{WorkflowLoadDto, WorkflowReadDto, WorkflowReceipt};
 use milkdrift_evidence::{EvidenceResult, LatencySummary, application::ensure};
 use milkdrift_persistence::{
-    IntegrityScanRequest, MAX_PAGE_SIZE, PageSize, StorageAdmin, WorkflowDependency,
+    IntegrityScanRequest, MAX_PAGE_SIZE, PageSize, StorageAdmin, WorkflowDependency, WorkflowLoad,
     WorkflowReader, WorkflowStore, WorkflowWakeReason,
 };
 use milkdrift_redb_store::RedbStore;
@@ -16,6 +17,16 @@ use std::{
     fs,
     time::{Duration, Instant},
 };
+
+pub(super) fn load(value: &WorkflowLoadDto) -> WorkflowLoad {
+    WorkflowLoad {
+        rows: value.rows,
+        edges: value.edges,
+        checks: value.checks,
+        reservations: value.reservations,
+        bytes: value.bytes,
+    }
+}
 
 impl Exercise<'_> {
     pub(super) async fn checkpoint(
@@ -77,12 +88,18 @@ impl Exercise<'_> {
             .generation
             .checked_sub(receipt.generation)
             .ok_or("workflow predates the accepted command")?;
+        let interval = match (queued, expirations) {
+            (None, 0) => Interval::Probes,
+            (Some(_), 0) => Interval::Growth,
+            (Some(_), count) => Interval::Expiry(count),
+            (None, _) => return Err("unexplained changes after probe input edit".into()),
+        };
         let trace = self
             .instance
             .cost
             .as_mut()
             .ok_or("missing active cost trace")?
-            .checkpoint(expirations)?;
+            .checkpoint(interval, row.generation, row.capacity.task_bytes)?;
         let storage = self.inspect(row, queued, samples)?;
         let started = Instant::now();
         self.instance.relaunch(self.binary)?;
@@ -116,7 +133,21 @@ impl Exercise<'_> {
         let snapshot = store
             .workflow(&workflow)?
             .ok_or("missing workflow after shutdown")?;
-        let usage = store.workflow_storage_usage()?;
+        let capacity = store.workflow_capacity()?;
+        let usage = capacity.usage;
+        // With only one workflow and no releases outstanding, the daemon
+        // and the reopened store should account for precisely the same load.
+        usage
+            .active
+            .require_room(WorkflowLoad::default(), self.active_limits)?;
+        ensure(
+            snapshot.load == Some(usage.active)
+                && usage.active == load(&row.capacity.active)
+                && capacity.charged_history_bytes <= capacity.limits.history_bytes
+                && capacity.charged_receipt_bytes <= capacity.limits.receipt_bytes
+                && capacity.charged_receipt_entries <= u64::from(capacity.limits.receipt_entries),
+            "active load disagrees with public reads or commitments exceed configured capacity",
+        )?;
         let reservation = if queued.is_some() {
             MAX_TASK_OUTPUT_BYTES
         } else {
@@ -182,6 +213,11 @@ impl Exercise<'_> {
         Ok(json!({
             "physical_redb_bytes":physical,"workflow_document_bytes":document,
             "retained_tasks":row.task_count,"expired_tasks":row.expired_tasks,
+            "charged_history_bytes":capacity.charged_history_bytes,
+            "protected_history_bytes":capacity.protected_history_bytes,
+            "charged_receipt_bytes":capacity.charged_receipt_bytes,
+            "protected_receipt_bytes":capacity.protected_receipt_bytes,
+            "storage_limits":capacity.limits,
             "integrity":integrity,
             "task_row_bytes":task_bytes,"work_index_bytes":index,"usage":usage,
             "queued_task_json_bytes":live_bytes,"execution":execution,
@@ -370,10 +406,16 @@ fn timings(record: &WorkflowRecord, samples: &[Sample]) -> EvidenceResult<Value>
             .get(&TaskId::new(&sample.task)?)
             .ok_or("probe absent on reopen")?;
         let start = task.started_at.ok_or("probe start absent")?.get();
-        let entered = task
-            .frozen
+        let frozen = task.frozen.as_ref().ok_or("probe lost its frozen start")?;
+        ensure(
+            sample.command_generation < frozen.accepted_generation
+                && frozen.accepted_generation < sample.settled_generation
+                && sample.settled_generation < record.generation,
+            "probe command, frozen start, settlement or input edit out of order",
+        )?;
+        let entered = frozen
+            .execution_duration
             .as_ref()
-            .and_then(|f| f.execution_duration.as_ref())
             .ok_or("probe entry absent")?
             .started_at
             .get();
@@ -385,6 +427,8 @@ fn timings(record: &WorkflowRecord, samples: &[Sample]) -> EvidenceResult<Value>
         }
         raw.push(json!({
             "task":sample.task,"admissions":sample.admissions,"command":sample.command,
+            "command_generation":sample.command_generation,"start_generation":frozen.accepted_generation,
+            "observed_settled_generation":sample.settled_generation,
             "submit_to_receipt_us":sample.accepted_us,"submit_to_observed_entry_us":sample.observed_entry_us,
             "submit_to_observed_end_us":sample.observed_end_us,"task_polls":sample.reads,
             "admitted_ms":task.created_at.get(),"started_ms":start,"entered_ms":entered,

@@ -194,7 +194,20 @@ async fn cancel(api: &ControlClient, before: &WorkflowReadDto) -> EvidenceResult
     }))
 }
 
-async fn completed_report(api: &ControlClient, id: &str, name: &str) -> EvidenceResult<Value> {
+#[derive(serde::Serialize)]
+struct CompletedReport {
+    workflow: String,
+    state: TaskStateDto,
+    started_at_ms: u64,
+    ended_at_ms: u64,
+    active_execution_ms: u64,
+}
+
+async fn completed_report(
+    api: &ControlClient,
+    id: &str,
+    name: &str,
+) -> EvidenceResult<CompletedReport> {
     let row = observe(api, id, Observation::Settled(TaskStateDto::Completed)).await?;
     let report = task(&row)?;
     let result = api.task_result(id, &report.id).await?;
@@ -202,10 +215,15 @@ async fn completed_report(api: &ControlClient, id: &str, name: &str) -> Evidence
         result.text.contains(&format!("Package: {name}")) && row.active_execution_ms > 0,
         "report did not finish with its own manifest and elapsed charge",
     )?;
-    Ok(json!({
-        "workflow":id, "state":report.state, "started_at_ms":report.started_at,
-        "ended_at_ms":report.ended_at, "active_execution_ms":row.active_execution_ms
-    }))
+    Ok(CompletedReport {
+        workflow: id.into(),
+        state: report.state.clone(),
+        started_at_ms: report.started_at.ok_or("completed report had no start")?,
+        ended_at_ms: report
+            .ended_at
+            .ok_or("completed report had no settlement")?,
+        active_execution_ms: row.active_execution_ms,
+    })
 }
 
 pub(super) async fn run(instance: &Daemon) -> EvidenceResult<Value> {
@@ -225,11 +243,12 @@ pub(super) async fn run(instance: &Daemon) -> EvidenceResult<Value> {
     let second = report(&api, "occupied").await?;
     let a = observe(&api, &first, Observation::ChargedAfter(0)).await?;
     let b = observe(&api, &second, Observation::ChargedAfter(0)).await?;
+    let unbound = api.workflow(&third).await?;
     api.change_workflow(
         &third,
         &ChangeWorkflowRequest {
             request_id: "fairness-bind".into(),
-            expected_generation: api.workflow(&third).await?.generation,
+            expected_generation: unbound.generation,
             changes: vec![TaskChangeDto::BindInput {
                 name: "manifest".into(),
                 value: InputValue::Text {
@@ -272,10 +291,19 @@ pub(super) async fn run(instance: &Daemon) -> EvidenceResult<Value> {
     let cancelled = cancel(&api, &before_stop).await?;
     let survivor = completed_report(&api, &second, "occupied").await?;
     let resumed = completed_report(&api, &third, "waiting").await?;
+    let start = resumed.started_at_ms;
+    // The binding receipt has no timestamp. The last pre-bind update
+    // and the first observed busy update bracket readiness on one clock.
+    ensure(
+        unbound.updated_at <= busy.updated_at && busy.updated_at <= start,
+        "the waiting report's readiness interval is reversed",
+    )?;
     Ok(json!({
         "busy_before_neighbor":busy.capacity.waits.busy,
         "busy_after_neighbor":waiting.capacity.waits.busy,
         "waiting_created_at_ms":busy.created_at,
+        "waiting_before_bind_ms":unbound.updated_at,"waiting_busy_ms":busy.updated_at,
+        "waiting_ready_to_start_ms":{"lower":start-busy.updated_at,"upper":start-unbound.updated_at},
         "occupied_charges_before_neighbor_ms":[a.active_execution_ms,b.active_execution_ms],
         "occupied_charges_after_neighbor_ms":[running.active_execution_ms,occupied.active_execution_ms],
         "ready_neighbor":{"workflow":ready.id,"created_at_ms":ready.created_at,
