@@ -7,6 +7,7 @@ observations support the claim being made. Product crates never depend on the ev
 | --- | --- |
 | `strict-checks` | Compiler, Clippy, feature, dependency, repository and redacted secret checks with retained command status. It runs no product scenarios. |
 | `connected-tasks` | Two isolated production daemons, a trusted input-dependent Cargo report process and controlled model endpoint. `serve` supports the browser journey; `check` runs a finite CLI/public-client/restart scenario and verifies cleanup. |
+| `compare-delivery` | Check two clients' delivery traces against the same accepted edit on each of two store fixtures. |
 | `milkdrift-external-evidence` | Real coding-process/model interoperability through ordinary daemon tasks, corrective work and strict redacted schema-2 reports. Explicit fixture mode never qualifies. |
 | `operational-evidence` | Bounded storage, queue, observation and shutdown measurements through maintained owners. Platform-specific observations identify their platform. |
 | `core_paths` | Timing selected maintained storage, capability and daemon paths; measurements are not correctness budgets. |
@@ -120,6 +121,88 @@ source owners; new survivors require their own reviewed classification.
 The [external guide](../../docs/guides/external-evidence.md) owns real profile prerequisites,
 qualification and report handling. Passing a local fixture says that the harness worked, not that
 a real provider or installed process qualified.
+
+## Compare delivery traces
+
+Build with `cargo build -p milkdrift-evidence --bin compare-delivery`. Pin a copy of the binary
+in a [local process profile](../../docs/guides/local-process.md). Run `compare-delivery verify`
+with `arguments` set to `["verify"]`, no substitutions, disabled stdin, unexported stream captures
+and an `isolated_root` working directory. Bind the two measurement tasks' named outputs to the
+profile's inputs `first` and `second`. Materialize those inputs as `first.json` and `second.json`
+with `max_file_bytes` of 65,536 and `max_total_materialized_bytes` of 131,072. Declare one required
+`text/plain` output named `verdict` at `verdict.txt`.
+
+The following illustrative pair passes. Each client reports a fresh store and a populated store.
+The first client's `first.json` contains both edits.
+
+```json
+{
+  "client_id": "browser-a",
+  "fresh": {
+    "installation": "daemon-a", "fixture": "fresh-1", "workflow": "delivery",
+    "actor": "human:fixture", "request_id": "edit-1", "generation": 2, "observed_generation": 2,
+    "clock": "monotonic_us", "setup_us": 50, "submit_to_acceptance_us": 100,
+    "queue_us": 10, "read_us": 20, "direct_read_us": 100,
+    "accepted_us": 1000, "alignment_error_us": 10, "invalidation_us": 1010,
+    "refresh_started_us": 1012, "refresh_finished_us": 1060, "selected_us": 1065, "rendered_us": 1075
+  },
+  "populated": {
+    "installation": "daemon-b", "fixture": "populated-1", "workflow": "delivery",
+    "actor": "human:fixture", "request_id": "edit-2", "generation": 2, "observed_generation": 2,
+    "clock": "monotonic_us", "setup_us": 60000, "submit_to_acceptance_us": 200,
+    "queue_us": 20, "read_us": 40, "direct_read_us": 150,
+    "accepted_us": 61000, "alignment_error_us": 20, "invalidation_us": 61100,
+    "refresh_started_us": 61110, "refresh_finished_us": 61200, "selected_us": 61210, "rendered_us": 61250
+  }
+}
+```
+
+In `second.json` the second client saw the same receipts. Its clock has a different origin.
+
+```json
+{
+  "client_id": "browser-b",
+  "fresh": {
+    "installation": "daemon-a", "fixture": "fresh-1", "workflow": "delivery",
+    "actor": "human:fixture", "request_id": "edit-1", "generation": 2, "observed_generation": 2,
+    "clock": "monotonic_us", "setup_us": 50, "submit_to_acceptance_us": 100,
+    "queue_us": 12, "read_us": 25, "direct_read_us": 100,
+    "accepted_us": 5000, "alignment_error_us": 10, "invalidation_us": 5030,
+    "refresh_started_us": 5040, "refresh_finished_us": 5100, "selected_us": 5120, "rendered_us": 5140
+  },
+  "populated": {
+    "installation": "daemon-b", "fixture": "populated-1", "workflow": "delivery",
+    "actor": "human:fixture", "request_id": "edit-2", "generation": 2, "observed_generation": 2,
+    "clock": "monotonic_us", "setup_us": 60000, "submit_to_acceptance_us": 200,
+    "queue_us": 22, "read_us": 41, "direct_read_us": 150,
+    "accepted_us": 65000, "alignment_error_us": 20, "invalidation_us": 65200,
+    "refresh_started_us": 65220, "refresh_finished_us": 65300, "selected_us": 65310, "rendered_us": 65400
+  }
+}
+```
+
+Use the stable daemon ID as `installation` and the submitting actor's receipt key as
+`request_id`. Fixture IDs start with `fresh-` or `populated-` followed by a run label.
+Use nonempty printable ASCII IDs without spaces. All fields are required exactly once.
+The reader limits encoded strings to 256 bytes and field names to 32 bytes.
+Both clients must display the committed positive generation. Matching numbers alone could
+refer to different edits. Each store condition needs its own accepted edit.
+
+Use whole unsigned microseconds. Record setup and submission as separate durations.
+Start each client's monotonic clock before setup. Project acceptance onto that clock and
+supply a positive error bound in either direction. Some instant inside those bounds must
+allow setup and submission to finish by acceptance and invalidation to arrive at or after
+acceptance. Record the direct read control as a separate duration after acceptance.
+The refresh interval must contain its queue and read durations. Follow it with selection
+and the first visible render of the observed generation. Keep timeouts and missed
+observations in the investigation record. Missing values cannot pass.
+
+The tool writes exactly `pass` without a newline on success. A rejected comparison writes
+`fail` locally and exits unsuccessfully, so the adapter publishes no verdict. Use a fresh
+directory for each invocation. The tool refuses to overwrite an existing verdict.
+Review the original traces and calibration alongside the result. A pass means the observations
+in this pair are consistent. The tool cannot authenticate them, verify the store population
+or decide what caused a delay.
 
 ## Extend an observation
 
