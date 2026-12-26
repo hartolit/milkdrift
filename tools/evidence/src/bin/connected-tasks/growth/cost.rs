@@ -168,11 +168,16 @@ impl Capture {
         Ok(serde_json::to_value(idle)?)
     }
 
-    pub(super) fn checkpoint(&mut self) -> EvidenceResult<Value> {
+    pub(super) fn checkpoint(&mut self, expected_expirations: u64) -> EvidenceResult<Value> {
         self.drain()?;
         let events = self.events.lock()?;
         let batch = events.get(self.prior..).ok_or("lost cost checkpoint")?;
         let summary = Summary::new(batch);
+        ensure(
+            u64::try_from(summary.expirations)? == expected_expirations
+                && (expected_expirations == 0 || summary.commits == summary.expirations),
+            "expiry events and durable workflow changes disagree",
+        )?;
         ensure(
             summary.commits > 0 && summary.turns > 0 && summary.written_bytes_max > 0,
             "missing workflow transitions or traffic in measured interval",

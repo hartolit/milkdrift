@@ -23,6 +23,7 @@ pub(super) struct Configured {
     pub limited_token: Option<String>,
     pub renewer_token: Option<String>,
     pub manager_token: Option<String>,
+    pub retention_token: Option<String>,
     pub grant_review: Option<GrantReview>,
 }
 
@@ -216,9 +217,28 @@ pub(super) fn configure(
     let renewer_token = (canvas_cases || matches!(mode, Mode::Baseline { .. }))
         .then(|| renewal_actor(&mut validated, &credentials, name))
         .transpose()?;
-    let manager_token = (canvas_cases
-        || matches!(mode, Mode::Baseline { active: true }) && name == "a")
-        .then(|| storage_manager(&mut validated, &credentials, name))
+    let management = canvas_cases || matches!(mode, Mode::Baseline { active: true }) && name == "a";
+    let manager_token = management
+        .then(|| {
+            manager(
+                &mut validated,
+                &credentials,
+                name,
+                "storage",
+                AuthorityPresetConfig::StorageManager,
+            )
+        })
+        .transpose()?;
+    let retention_token = management
+        .then(|| {
+            manager(
+                &mut validated,
+                &credentials,
+                name,
+                "retention",
+                AuthorityPresetConfig::RetentionManager,
+            )
+        })
         .transpose()?;
     // B stays empty for the browser's first-use discovery checks.
     let grant_review = (canvas_cases && name == "a")
@@ -232,6 +252,7 @@ pub(super) fn configure(
         limited_token,
         renewer_token,
         manager_token,
+        retention_token,
         grant_review,
     })
 }
@@ -358,24 +379,26 @@ fn renewal_actor(
     credential(configuration, directory, "renewer")
 }
 
-fn storage_manager(
+fn manager(
     configuration: &mut DaemonConfig,
     directory: &Path,
     name: &str,
+    role: &str,
+    preset: AuthorityPresetConfig,
 ) -> EvidenceResult<String> {
     let mut manager = configuration
         .actors
         .first()
         .cloned()
         .ok_or("fixture actor missing")?;
-    manager.actor = format!("human:browser-{name}-storage");
-    manager.grant_id = format!("grant:browser-{name}-storage");
-    manager.credential_ref = "credential:storage".into();
-    manager.preset = AuthorityPresetConfig::StorageManager;
+    manager.actor = format!("human:browser-{name}-{role}");
+    manager.grant_id = format!("grant:browser-{name}-{role}");
+    manager.credential_ref = format!("credential:{role}");
+    manager.preset = preset;
     manager.authority.budget = AuthorityBudget::default();
     manager.authority.resources = ResourceScope {
         workflow_run: WorkflowRunScope::Workflow {
-            workflow: milkdrift_blueprint::WorkflowId::new("storage-only")?,
+            workflow: milkdrift_blueprint::WorkflowId::new(format!("{role}-only"))?,
         },
         capability: CapabilityAuthorityScope::deny_all(),
         filesystem: Vec::new(),
@@ -393,7 +416,7 @@ fn storage_manager(
         },
     };
     configuration.actors.push(manager);
-    credential(configuration, directory, "storage")
+    credential(configuration, directory, role)
 }
 
 fn process_profile(directory: &Path, executable: &Path) -> EvidenceResult<PathBuf> {
@@ -528,7 +551,7 @@ mod tests {
         let seed = configured.grant_review.ok_or("grant review missing")?;
         let mut original: DaemonConfig = toml::from_str(&fs::read_to_string(seed.initial_config)?)?;
         let current: DaemonConfig = toml::from_str(&fs::read_to_string(configured.config)?)?;
-        assert_eq!(original.actors.len(), 5);
+        assert_eq!(original.actors.len(), 6);
         assert_eq!(original.secret_sources, current.secret_sources);
         let Some(SecretSourceConfig::File { path }) =
             original.secret_sources.get("credential:grant-owner")
@@ -563,7 +586,7 @@ mod tests {
                 1,
                 false,
             ),
-            (Mode::Serve { canvas_cases: true }, 4, true),
+            (Mode::Serve { canvas_cases: true }, 5, true),
             (Mode::Baseline { active: false }, 2, true),
             (Mode::Baseline { active: true }, 2, true),
         ] {
@@ -584,6 +607,7 @@ mod tests {
             assert_eq!(configured.limited_token.is_some(), mode.canvas_cases());
             assert_eq!(configured.renewer_token.is_some(), renewal);
             assert_eq!(configured.manager_token.is_some(), mode.canvas_cases());
+            assert_eq!(configured.retention_token.is_some(), mode.canvas_cases());
             let document: DaemonConfig = toml::from_str(&fs::read_to_string(&configured.config)?)?;
             assert_eq!(document.actors.len(), actors);
             assert_eq!(document.secret_sources.len(), actors);
@@ -598,6 +622,7 @@ mod tests {
                 assert!(manager.authority.resources.daemon.detailed_health);
                 assert!(manager.authority.resources.filesystem.is_empty());
                 assert_ne!(configured.manager_token, configured.renewer_token);
+                assert_ne!(configured.manager_token, configured.retention_token);
                 let actor = document
                     .actors
                     .iter()

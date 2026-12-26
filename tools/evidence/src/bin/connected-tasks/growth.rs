@@ -189,7 +189,7 @@ async fn withdraw_batch(
     receipt: &mut WorkflowReceipt,
     definition: &TaskDefinitionDto,
     count: u32,
-) -> EvidenceResult {
+) -> EvidenceResult<ChangeWorkflowRequest> {
     let adds = (0..count)
         .map(|i| TaskChangeDto::Add {
             alias: format!("pending_{i}"),
@@ -209,7 +209,9 @@ async fn withdraw_batch(
             expected_version: 1,
         })
         .collect();
-    edit(api, receipt, remove).await
+    let request = change(receipt, remove);
+    *receipt = api.change_workflow(&receipt.workflow_id, &request).await?;
+    Ok(request)
 }
 
 async fn verify_pages(

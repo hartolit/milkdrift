@@ -1,6 +1,6 @@
 //! Occupy both report permits. An unrelated ready model must finish while a
 //! third report still waits. Separate workflows isolate each execution clock.
-use super::{BRIEF, POLL, TASK_TIMEOUT, brief, client, delay_review, pressure, probe, repair};
+use super::{BRIEF, POLL, TASK_TIMEOUT, brief, client, delay_review, probe, renewal, repair};
 use crate::Daemon;
 use milkdrift_control_client::ControlClient;
 use milkdrift_control_protocol::tasks::{
@@ -178,7 +178,7 @@ async fn cancel(api: &ControlClient, before: &WorkflowReadDto) -> EvidenceResult
             && api.task_result(id, &current.id).await?.outputs.is_empty(),
         "cancelled report changed its start, lost elapsed time or published an output",
     )?;
-    pressure::replay(api, &stop, &receipt).await?;
+    renewal::verify_change(api, &stop, &receipt).await?;
     ensure(
         api.workflow(id).await? == after,
         "stop replay changed settlement or spending",

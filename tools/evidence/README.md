@@ -50,14 +50,22 @@ answer. A separate pair of concurrent processes supplies a repair and a
 neighboring result. The driver checks rejection of a failed correction,
 adoption of the successful correction and the reader's frozen input.
 One consumer stays pinned through each set of withdrawals and a restart.
-After resume, that task waits for an input while the client stays idle.
+A separate test operator previews a one-second period in this disposable
+store, approves it and restores 30 days after the eligible withdrawals
+expire. The first collection stops partway through and resumes on restart.
+After resume, the consumer waits for an input while the client stays idle.
+The driver also checks service beside busy workers, cancellation, receipt
+exhaustion and protected controls. Use a release build for cost comparisons.
 
 The private `active.json` includes the raw observations. For tasks ready
 at admission, the difference between the creation and start timestamps
 measures scheduling delay. Input waits are separate. The time from local
 submission to first observation includes transport and polling. The driver
-checks that the idle generation stays fixed. That observation alone cannot
-count daemon wakeups. The stopped-store inventory verifies the sum of
+checks that the idle generation stays fixed. The private `workflow-cost.json`
+separates owner wakeups, workflow turns and selections. Commit events
+count redb file transfers since the previous workflow commit. These include
+other store traffic and exclude cache hits, resizing, sync and separate files.
+The stopped-store inventory verifies the sum of
 execution clocks, including overlap and failed attempts, outside the
 timed interval.
 

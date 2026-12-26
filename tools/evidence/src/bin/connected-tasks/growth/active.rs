@@ -1,5 +1,6 @@
-//! Keep one chain of named answers across withdrawals, independent renewals and restarts.
+//! Keep one chain of named answers across expiry, independent renewals and restarts.
 //! Only the daemon decides when an input, dependency or correction permits a start.
+mod expiry;
 mod fairness;
 mod pressure;
 mod repair;
@@ -48,6 +49,7 @@ struct Exercise<'a> {
     calls: u32,
     approvals: Vec<renewal::Approval>,
     refused: Vec<u32>,
+    withdrawals: expiry::Withdrawals,
 }
 
 fn probe(producer: Option<&Publication>) -> EvidenceResult<TaskDefinitionDto> {
@@ -156,6 +158,7 @@ pub(super) async fn run(
         calls: 0,
         approvals: Vec::new(),
         refused: Vec::new(),
+        withdrawals: expiry::Withdrawals::default(),
     };
     let mut observations = Vec::new();
     let mut samples = Vec::new();
@@ -168,16 +171,21 @@ pub(super) async fn run(
         samples.clear();
         if target != 5 {
             let held = run
-                .grow(receipt, row.task_count, target - 4, &mut observations)
+                .grow(
+                    receipt,
+                    u32::try_from(row.admitted_tasks)?,
+                    target - 4,
+                    &mut observations,
+                )
                 .await?;
             row = run.observe(held, &mut samples).await?;
         }
-        while row.task_count < target {
+        while row.admitted_tasks < u64::from(target) {
             let additions = vec![add("compare", probe(run.previous.as_ref())?)];
             let started = Instant::now();
             let accepted = change(&run.api, &row, additions).await?;
             let sample = Sample::accepted(
-                row.task_count + 1,
+                u32::try_from(row.admitted_tasks)? + 1,
                 started,
                 alias(&accepted, "compare")?,
                 Activation::Add,
@@ -202,8 +210,8 @@ pub(super) async fn run(
     edit(&run.api, &mut receipt, vec![TaskChangeDto::Finish]).await?;
     let before = run.read(8192).await?;
     ensure(
-        before.state == "completed",
-        "correction left an open obligation",
+        before.state == "completed" && before.task_count == 30 && before.expired_tasks == 8162,
+        "expected the completed chain and corrections, with only withdrawn fillers expired",
     )?;
     renewal::verify_create(&run.api, &create, &original).await?;
     let mut approvals = Vec::new();
@@ -223,10 +231,21 @@ pub(super) async fn run(
     )?;
     let fairness = Box::pin(fairness::run(run.instance)).await?;
     let pressure = Box::pin(pressure::run(run.instance, binary)).await?;
+    // Pressure restarts the daemon. Recover the oldest authoring keys
+    // again after both reclamation and a real receipt-capacity refusal.
+    let api = client(run.instance)?;
+    run.withdrawals.replay(&api).await?;
+    renewal::verify_create(&api, &create, &original).await?;
+    ensure(
+        api.workflow(&run.workflow).await? == before,
+        "the oldest keys or the measured workflow changed under pressure",
+    )?;
     Ok(json!({
         "pressure":pressure,
         "fairness":fairness,
         "workflow_id":run.workflow,"admissions":before.admitted_tasks,
+        "retained_tasks":before.task_count,"expired_tasks":before.expired_tasks,
+        "create_and_withdrawal_replayed_after_pressure":true,
         "active_execution_ms":before.active_execution_ms,"final_generation":before.generation,
         "probe_input_bytes":run.answer.len()+BRIEF.len(),"probe_answer_bytes":run.answer.len(),
         "model_calls":run.calls,"refused_at":run.refused,"renewals":approvals,
@@ -289,7 +308,8 @@ impl Exercise<'_> {
         let row = self.api.workflow(&self.workflow).await?;
         ensure(
             row.id == self.workflow
-                && row.task_count == admissions
+                && u64::from(row.task_count).checked_add(row.expired_tasks)
+                    == Some(row.admitted_tasks)
                 && row.admitted_tasks == u64::from(admissions)
                 && row.account == self.account
                 && row.limits.tasks == self.account.tasks
@@ -473,7 +493,8 @@ impl Exercise<'_> {
             let stop = through.min(u32::try_from(self.account.tasks)?);
             let amount = batch.min(stop.checked_sub(count).ok_or("admissions passed ceiling")?);
             ensure(amount > 0, "cannot advance without a renewal")?;
-            withdraw_batch(&self.api, &mut receipt, &filler, amount).await?;
+            let request = withdraw_batch(&self.api, &mut receipt, &filler, amount).await?;
+            self.withdrawals.record(request, &receipt)?;
             count += amount;
             if u64::from(count) == self.account.tasks {
                 self.exhaust(&mut receipt, count).await?;
@@ -489,10 +510,11 @@ impl Exercise<'_> {
                 && paused.active_execution_ms == self.elapsed_ms,
             "withdrawals changed the pause or spending",
         )?;
-        let storage = self.restart(&paused, &receipt, Some(&task), &[]).await?;
-        edit(
+        let (collected, storage) =
+            Box::pin(self.expire(&paused, &receipt, &task, observations)).await?;
+        change(
             &self.api,
-            &mut receipt,
+            &collected,
             vec![TaskChangeDto::Resume { pause_generation }],
         )
         .await?;

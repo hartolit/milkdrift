@@ -137,11 +137,24 @@ struct Daemon {
     token: String,
     renewer_token: Option<String>,
     manager_token: Option<String>,
+    retention_token: Option<String>,
     cost: Option<growth::cost::Capture>,
     log: PathBuf,
 }
 
 impl Daemon {
+    fn retention_client(&self) -> EvidenceResult<milkdrift_control_client::ControlClient> {
+        use milkdrift_control_client::{BearerCredential, ClientConfig, ControlClient};
+        let token = self
+            .retention_token
+            .clone()
+            .ok_or("missing retention operator")?;
+        let mut config = ClientConfig::new(self.endpoint.parse()?);
+        config.request_timeout = Duration::from_secs(30);
+        config.safe_query_retries = 0;
+        Ok(ControlClient::new(config, BearerCredential::new(token)?)?)
+    }
+
     fn relaunch(&mut self, executable: &Path) -> EvidenceResult {
         self.child = spawn(executable, &self.config, &self.log, self.cost.as_mut())?;
         Ok(())
@@ -268,6 +281,7 @@ async fn run_fixture(
             token: configured.token,
             renewer_token: configured.renewer_token,
             manager_token: configured.manager_token,
+            retention_token: configured.retention_token,
             cost,
             log,
         };
@@ -283,6 +297,7 @@ async fn run_fixture(
                 ("limited", configured.limited_token.as_deref()),
                 ("renewer", instance.renewer_token.as_deref()),
                 ("storage", instance.manager_token.as_deref()),
+                ("retention", instance.retention_token.as_deref()),
             ] {
                 connections.insert(
                     format!("{name}_{role}"),

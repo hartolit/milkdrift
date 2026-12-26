@@ -4,7 +4,10 @@ use super::{Exercise, Sample, bind, brief, change, client, ready, verify_pages, 
 use milkdrift_blueprint::{MAX_TASK_OUTPUT_BYTES, TaskId, WorkflowId};
 use milkdrift_control_protocol::tasks::{WorkflowReadDto, WorkflowReceipt};
 use milkdrift_evidence::{EvidenceResult, LatencySummary, application::ensure};
-use milkdrift_persistence::{WorkflowDependency, WorkflowStore, WorkflowWakeReason};
+use milkdrift_persistence::{
+    IntegrityScanRequest, MAX_PAGE_SIZE, PageSize, StorageAdmin, WorkflowDependency,
+    WorkflowReader, WorkflowStore, WorkflowWakeReason,
+};
 use milkdrift_redb_store::RedbStore;
 use milkdrift_runtime::{TaskState, WorkflowRecord};
 use serde::Serialize;
@@ -22,12 +25,16 @@ impl Exercise<'_> {
         observations: &mut Vec<Value>,
     ) -> EvidenceResult<WorkflowReceipt> {
         let last = samples.last().ok_or("missing execution sample")?;
-        ensure(last.admissions == row.task_count, "wrong sample boundary")?;
+        let admissions = last.admissions;
+        ensure(
+            u64::from(admissions) == row.admitted_tasks,
+            "wrong sample boundary",
+        )?;
         let started = Instant::now();
         let receipt = change(&self.api, row, vec![bind(brief())]).await?;
         let edit_us = started.elapsed().as_micros();
         let started = Instant::now();
-        let saved = self.read(row.task_count).await?;
+        let saved = self.read(admissions).await?;
         let read_us = started.elapsed().as_micros();
         ensure(
             saved.generation == receipt.generation
@@ -37,15 +44,14 @@ impl Exercise<'_> {
         let pages = verify_pages(&self.api, &receipt, row.task_count, &last.task).await?;
         let restart = self.restart(&saved, &receipt, None, samples).await?;
         let observation = json!({
-            "phase":"settled","workflow_id":row.id,"admissions":row.task_count,
+            "phase":"settled","workflow_id":row.id,"admissions":admissions,
+            "retained_tasks":row.task_count,"expired_tasks":row.expired_tasks,
             "generation":receipt.generation,"task_pages":pages,"account_revision":row.account.revision,
             "admission_limit":row.account.tasks,"read_us":read_us,"edit_us":edit_us,
             "restart":restart
         });
         write_private(
-            &self
-                .root
-                .join(format!("checkpoint-{}.json", row.task_count)),
+            &self.root.join(format!("checkpoint-{admissions}.json")),
             &serde_json::to_vec_pretty(&observation)?,
         )?;
         observations.push(observation);
@@ -65,21 +71,28 @@ impl Exercise<'_> {
             .ok_or("missing preceding publication")?;
         let producer = self.api.task(&self.workflow, &previous.producer).await?;
         self.instance.child.shutdown()?;
+        // Only collection may advance the workflow between its latest
+        // accepted command and this stopped inventory.
+        let expirations = row
+            .generation
+            .checked_sub(receipt.generation)
+            .ok_or("workflow predates the accepted command")?;
         let trace = self
             .instance
             .cost
             .as_mut()
             .ok_or("missing active cost trace")?
-            .checkpoint()?;
+            .checkpoint(expirations)?;
         let storage = self.inspect(row, queued, samples)?;
         let started = Instant::now();
         self.instance.relaunch(self.binary)?;
         ready(self.instance).await?;
         let recovery = started.elapsed().as_micros();
         self.api = client(self.instance)?;
-        let after = self.read(row.task_count).await?;
+        let after = self.read(u32::try_from(row.admitted_tasks)?).await?;
         ensure(
             after.generation == row.generation
+                && after.expired_tasks == row.expired_tasks
                 && after.active_execution_ms == row.active_execution_ms
                 && after.pause == row.pause
                 && after.tasks == row.tasks
@@ -111,6 +124,9 @@ impl Exercise<'_> {
         };
         ensure(
             snapshot.generation == row.generation
+                && snapshot.activity.task_count == row.task_count
+                && snapshot.activity.expired_tasks == row.expired_tasks
+                && snapshot.task_bytes == row.capacity.task_bytes
                 && snapshot.open_outputs.is_empty()
                 && snapshot.unentered_output_bytes == reservation
                 && usage.artifact_reserved_bytes == reservation
@@ -149,20 +165,90 @@ impl Exercise<'_> {
         } else {
             0
         };
+        let integrity = if queued.is_some() && self.withdrawals.count()? == row.expired_tasks {
+            self.verify_expired(&store, &workflow, row.generation)?;
+            Some(integrity(&store)?)
+        } else {
+            None
+        };
         let record = WorkflowRecord::from_snapshot(&store, snapshot)?;
         ensure(
             record.tasks.len() == usize::try_from(row.task_count)?
+                && record.admitted_tasks == row.admitted_tasks
                 && record.active_execution_ms == row.active_execution_ms,
             "persisted task inventory or elapsed time disagrees with public reads",
         )?;
         let execution = verify_execution(&record, queued, self.calls)?;
         Ok(json!({
             "physical_redb_bytes":physical,"workflow_document_bytes":document,
+            "retained_tasks":row.task_count,"expired_tasks":row.expired_tasks,
+            "integrity":integrity,
             "task_row_bytes":task_bytes,"work_index_bytes":index,"usage":usage,
             "queued_task_json_bytes":live_bytes,"execution":execution,
             "timings":timings(&record,samples)?
         }))
     }
+
+    fn verify_expired(
+        &self,
+        store: &RedbStore,
+        workflow: &WorkflowId,
+        generation: u64,
+    ) -> EvidenceResult {
+        // Match every compact identity against the requests actually accepted
+        // through control, independently of the workflow's reported totals.
+        let mut expected = self.withdrawals.ids.iter();
+        let mut after = None;
+        loop {
+            let page = store.workflow_expired_tasks(workflow, generation, after.as_ref(), 200)?;
+            ensure(
+                (1..=200).contains(&page.items.len()),
+                "invalid compact page size",
+            )?;
+            for (id, value) in page.items {
+                ensure(
+                    expected.next() == Some(&id)
+                        && super::expiry::Withdrawals::matches_compact(&value),
+                    "compact record did not match a withdrawal at the approved cutoff",
+                )?;
+                after = Some(id);
+            }
+            if page.next.is_none() {
+                return ensure(expected.next().is_none(), "missing compact record");
+            }
+            ensure(page.next == after, "compact cursor lost its position")?;
+        }
+    }
+}
+
+fn integrity(store: &RedbStore) -> EvidenceResult<Value> {
+    let mut cursor = None;
+    let mut documents = 0u64;
+    let mut artifacts = 0u64;
+    for pages in 1..=256 {
+        let page = store.scan_integrity(IntegrityScanRequest {
+            limit: PageSize::new(MAX_PAGE_SIZE)?,
+            verify_artifact_content: true,
+            cursor,
+        })?;
+        ensure(
+            page.failures.is_empty(),
+            "storage integrity failed after expiry",
+        )?;
+        documents += page.documents_checked;
+        artifacts += page.artifacts_checked;
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            ensure(
+                documents > 0 && artifacts > 0,
+                "incomplete post-expiry inspection",
+            )?;
+            return Ok(
+                json!({"pages":pages,"documents_checked":documents,"artifacts_checked":artifacts}),
+            );
+        }
+    }
+    Err("post-expiry integrity inspection exceeded its page budget".into())
 }
 
 #[derive(Serialize)]

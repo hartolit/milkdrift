@@ -69,20 +69,10 @@ impl Approval {
         let api = reviewer(instance)?;
         let workflow = &self.receipt.workflow_id;
         let before = api.workflow(workflow).await?;
+        verify_change(&api, &self.request, &self.receipt).await?;
         ensure(
-            api.change_workflow(workflow, &self.request).await? == self.receipt,
-            "exact retry changed the renewal receipt",
-        )?;
-        let mut changed = self.request.clone();
-        let [TaskChangeDto::Renew { renewal }] = changed.changes.as_mut_slice() else {
-            return Err("expected one independent approval".into());
-        };
-        renewal.reason = "A different investigation".into();
-        verify_conflict(api.change_workflow(workflow, &changed).await)?;
-        ensure(
-            api.workflow(workflow).await? == before
-                && api.workflow_receipt(&self.request.request_id).await? == self.receipt,
-            "approval replay or changed reuse altered the workflow or receipt",
+            api.workflow(workflow).await? == before,
+            "approval replay or changed reuse altered the workflow",
         )
     }
 }
@@ -187,6 +177,40 @@ pub(super) async fn verify_create(
     ensure(
         api.workflow_receipt(&create.request_id).await? == *original,
         "changed create damaged the original receipt",
+    )
+}
+
+pub(super) async fn verify_change(
+    api: &ControlClient,
+    request: &ChangeWorkflowRequest,
+    receipt: &WorkflowReceipt,
+) -> EvidenceResult {
+    let id = &receipt.workflow_id;
+    ensure(
+        api.change_workflow(id, request).await? == *receipt,
+        "exact retry changed the accepted edit",
+    )?;
+    let mut changed = request.clone();
+    // Keep a full batch within the request limit. Altering the first input
+    // alone tests exact reuse even when the last binding is identical.
+    match changed.changes.first_mut() {
+        Some(TaskChangeDto::BindInput {
+            value: super::InputValue::Text { text },
+            ..
+        }) => text.make_ascii_uppercase(),
+        Some(TaskChangeDto::Remove {
+            expected_version, ..
+        }) => *expected_version = 2,
+        Some(TaskChangeDto::Renew { renewal }) => {
+            renewal.reason = "A different investigation".into()
+        }
+        Some(TaskChangeDto::Stop { .. }) => changed.changes.push(TaskChangeDto::Finish),
+        _ => return Err("missing changed reuse case for this edit".into()),
+    }
+    verify_conflict(api.change_workflow(id, &changed).await)?;
+    ensure(
+        api.workflow_receipt(&request.request_id).await? == *receipt,
+        "a repeated or changed command lost its original acceptance",
     )
 }
 

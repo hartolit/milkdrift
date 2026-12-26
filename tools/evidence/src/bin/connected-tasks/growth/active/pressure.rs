@@ -134,33 +134,6 @@ async fn fill(
     Err("receipt pressure failed to reach refusal within 256 requests".into())
 }
 
-pub(super) async fn replay(
-    api: &ControlClient,
-    request: &ChangeWorkflowRequest,
-    receipt: &WorkflowReceipt,
-) -> EvidenceResult {
-    let id = &receipt.workflow_id;
-    let mut changed = request.clone();
-    // Alter the first binding only. In a full batch the final value
-    // remains identical, so replay must compare the complete request.
-    if let Some(TaskChangeDto::BindInput {
-        value: InputValue::Text { text },
-        ..
-    }) = changed.changes.first_mut()
-    {
-        text.make_ascii_uppercase();
-    } else {
-        changed.changes.push(TaskChangeDto::Finish);
-    }
-    ensure(
-        api.change_workflow(id, request).await? == *receipt
-            && matches!(api.change_workflow(id, &changed).await, Err(ClientError::Api(error))
-                if error.code == ErrorCode::Conflict && error.message.contains("idempotency conflict"))
-            && api.workflow_receipt(&request.request_id).await? == *receipt,
-        "a repeated or changed command lost its original acceptance",
-    )
-}
-
 async fn reserved_stop(
     api: &ControlClient,
     workflow: &str,
@@ -334,7 +307,7 @@ pub(super) async fn run(instance: &mut Daemon, binary: &Path) -> EvidenceResult<
         first.workflow_id == *workflow && first.generation == pause.generation + 1,
         "the first full-size edit lost its destination or generation",
     )?;
-    replay(&api, &bulk, &first).await?;
+    renewal::verify_change(&api, &bulk, &first).await?;
     renewal::verify_create(&api, &create, &original).await?;
     let (stop, stopped) =
         reserved_stop(&api, workflow, &target, full.refused.expected_generation).await?;
@@ -384,8 +357,8 @@ pub(super) async fn run(instance: &mut Daemon, binary: &Path) -> EvidenceResult<
         "storage approval replay or conflict failed after restart",
     )?;
     renewal::verify_create(&api, &create, &original).await?;
-    replay(&api, &bulk, &first).await?;
-    replay(&api, &stop, &stopped).await?;
+    renewal::verify_change(&api, &bulk, &first).await?;
+    renewal::verify_change(&api, &stop, &stopped).await?;
     no_receipt(&api, &retry.refused.request_id).await?;
     let reopened = capacity(&reviewer).await?;
     ensure(
@@ -396,7 +369,7 @@ pub(super) async fn run(instance: &mut Daemon, binary: &Path) -> EvidenceResult<
         "restart or replay changed the reserved balance or paused work",
     )?;
     let accepted = api.change_workflow(workflow, &retry.refused).await?;
-    replay(&api, &retry.refused, &accepted).await?;
+    renewal::verify_change(&api, &retry.refused, &accepted).await?;
     let after = capacity(&reviewer).await?;
     ensure(
         accepted.generation == held.generation + 1
