@@ -1,6 +1,6 @@
 # Revival implementation · Sprint 2
 
-**Active · 01–10 assigned to Codex on December 18, 2026.** The
+**Local verification complete through 10 on December 26, 2026.** The
 [01 handoff](01-handoff.md) records the completed return check. The
 [02 handoff](02-handoff.md) records the verified storage upgrade. The
 [03 handoff](03-handoff.md) records the verified continuation and collection
@@ -10,7 +10,7 @@ The [06 handoff](06-handoff.md) records unattended review and the Linux pickup.
 The [07 handoff](07-handoff.md) records the verified native project boundary.
 The [08 handoff](08-handoff.md) records method activation and recovery.
 The [09 handoff](09-handoff.md) records physical project worker qualification.
-[10](10-acceptance.md) follows. The owner deferred the broader
+The [10 handoff](10-handoff.md) records the integrated run. The owner deferred the broader
 architecture review until after this sprint. The
 [accepted design](../../../decisions/0054-continuous-workflows.md) permits novel approaches
 within authorized capabilities, environment, resources and budget. Keep the paired trace and

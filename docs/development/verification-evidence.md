@@ -11,6 +11,289 @@ physical-host containment.
 Raw logs, API inventories, timings and private fixture state belong under ignored `target/` or in
 CI artifacts. Preserve source identity, commands, environment, executed cases, failures and limits.
 
+## Integrated Linux verification
+
+On December 26, 2026, `c50eaeda` ran on the [qualified Linux host](#podman-project-attachment)
+with a Ryzen 9 7940HS, 16 logical processors, about 61 GiB RAM, Btrfs on
+NVMe and Rust 1.95.0 for x86-64 GNU/Linux. Disposable fixtures used
+loopback endpoints, separate daemon stores and controlled replies.
+The [full gate](workflow.md#full-local-gate) and [tool probes](workflow.md#strict-static-gate)
+ran with the product toolchain. The build hashes and raw results below
+are under ignored `target/sprint10/` unless otherwise indicated.
+
+| Check | Result and location |
+| --- | --- |
+| Prerequisites and strict checks | `prereq-final4.log`, `strict-final4.log` and `target/strict-gate/` include compilation, formatting, Clippy, rustdoc, 30 repository contracts, dependency and workflow checks and a clean changed-content scan. Scanner probes in `target/strict-probes/` detected their negative samples. |
+| Workspace and discovery | `suite-final4.log` and `list-final4.log` agree on 1,459 cases. The regular run passed 1,450. Nine manual cases ran separately. The [environment test](../../adapters/local-secret/src/lib.rs) also prints its child run. Count it once. |
+| Public interfaces | Nightly rustdoc inventories in `target/public-api/final/` cover both feature selections of 15 packages. Relative to the Podman checkpoint, the runtime and capability host report a stop during execution separately from an adapter failure. No new protocol or storage version was needed for that distinction. |
+| Web | `web-c50.log` covers type checks, lint, 223 unit tests and the production build. `browser-canvas-c50.log` covers 49 Chromium cases on fresh daemons. Separate fixtures cover the two assessment returns, manual steering, paired comparison and peer recovery. |
+| Actual clients | `cli-c50/check.json` records eight retained tasks, three accepted model batches, no client continuation batches, parallel work, correction, receipt replay after restart and confirmed shutdown. Both scenarios in `external-c50/report.json` succeeded in explicitly nonqualifying fixture mode. |
+| Storage and interruption | `storage-stress.log` covers 334 checks of runtime durability, task workflows, application state and task authority. The [stopped copies](#resumable-conversion-and-activation) exercise active work, interrupted conversion, damaged records, preserved host identity, cutover and refusal to reactivate the old root. |
+
+The manual cases comprise [peer turnover](workflow.md#focused-suites),
+[peer review in Chromium](../../apps/web/tests/browser/peer-return.spec.ts),
+the [six managed cases](#podman-project-attachment) and the [combined
+project and peer run](../../apps/daemon/tests/two_daemon_peer/recovery/redirect.rs).
+Both turnover and the combined run used release builds. The logs are
+`turnover.log`, `peer-final.log`, `pw-final10-1.log`, `physical-06.log`
+and `physical-peer-final.log`. The review-only actor could
+check the original invocation after restart. Displaying the returned proof
+made no additional submission. A further deliberate check remained
+available. The final inspection found no test container, active test
+service or project pin. Preserved volumes remain in the rootless store.
+
+### What the runs caught
+
+* A controlled process first went uncertain when a stop reached a progress
+  report during the release exercise at `5d35bd01`. The [regression](../../adapters/local-process/tests/process_execution/reporting_cleanup.rs)
+  distinguishes that stop from a reporting error. A stopped outcome still
+  needs termination, closed streams and a gone process group in time.
+* A duplicated handle could retain the [staging lock](../../adapters/managed-linux/src/worker/project/pin.rs)
+  after allocation. Two reproductions failed before explicit unlock and
+  passed afterward, including a full directory. A genuinely busy lock still refuses.
+* A live session update overtook a manual capacity read. A new task detail
+  also arrived after the canvas had offered to replace a shared input.
+  The client now waits for current totals and for the complete consumer
+  list respectively. Loading method inputs in reverse order reproduced
+  two cards at the same position. New cards now leave existing cards in place.
+* One populated search exceeded the browser's 15-second assertion during
+  other builds. Two CLI requests for that search took 10.3 and 2.4 seconds
+  on the changing fixture. The original browser case passed on that store
+  and a fresh one. The cause remains open. Timeouts were unchanged.
+* A concurrent rebuild changed an external helper after pinning. That run
+  refused. The completed checks used private copies of the built tools.
+  An earlier timing trial with a refresh already in flight was rejected.
+  The sender now waits until both observers are ready.
+
+### Interrupted investigation
+
+The [assessment fixture](../../tools/evidence/README.md#leave-an-assessment-unattended)
+left the clients disconnected. The first reviewer obtained a direct
+read alongside setup. An agent returning to the second investigation
+tried the wrong address and got no workflow. Listing on the correct daemon
+and opening the question showed the redirect at generation 15, conflict
+at 21, one admitted trace at 30 and a question at 45. The receipt and
+named result commands confirmed the decision and two terminal intervals
+of 109,367 and 137,049 µs. No open starts remained. The browser reviewer
+tried a limit already spent, corrected it and left the preview unsent.
+Only a browser observation of that same edit could fill the stated gap.
+
+The [Linux investigation](../../apps/daemon/tests/two_daemon_peer/recovery/investigation.rs)
+started with a plain question, recovered its missing reply and asked a
+follow-up in the same workflow. The owner attached a read-only project,
+queued **Compare delivery**, revised its nested calibration, recovered
+the activation receipt and edited one local copy. The origin still named
+generation 2 of calibration. A real Slotbook worker read the local fixture
+at `/project`. The peer had a separate execution profile and an observer
+credential for a different daemon with 16 completed workflows. It measured
+164,303 µs for setup and 36,339 µs for the first workflow read.
+The origin compared the returned bytes after recovery. The worker's separate
+local fixture recorded a 130,634 µs round trip. No local project
+path was required on the serving host.
+
+The [redirect exercise](../../apps/daemon/tests/two_daemon_peer/recovery/redirect.rs)
+withheld the serving reply and an assessment proposal. After a challenge
+to the setup time, a fresh client changed direction to browser refresh
+and retained the independent clock check. The delayed proposal conflicted.
+The renamed repeat, conflicting writer and attempt to remove the check
+and finish failed. One fresh trace froze before entry. The pause also
+won against the next tool call. Neither unrelated input nor restart
+resumed execution. Naming the exact pause allowed one entry. Calibration
+progressed while the remote invocation was still uncertain.
+
+The controlled trace failed. A reviewer could read the failure while the
+success consumer waited. Adoption redirected the named future binding
+to the correction and left the failure readable. Separate cases required
+a question and new authority or spending approval before resumption.
+Reporting an untrusted 11 ms and the peer's late cancellation acknowledgement
+left one uncertain start and three reservations. Only a scoped reviewer
+could retrieve matching terminal proof. Its receipt replayed and changed
+reuse conflicted. One serving entry remained, the active start closed and
+two reservations for held work remained. The old report stayed queued.
+The ordinary case also observed an overlapping writer wait for release.
+Removal of the managed installation preserved the project.
+
+The interrupted run deliberately lacked a valid pair. The final read at
+generation 217 showed no uncertainty and one unmet check. See the saved
+comparison, late read, redirect and removal in `physical/redirect-D2Kaua/`.
+The failed verifier could not support an approval. A separate
+[browser exercise](../../tools/evidence/README.md#return-from-another-client)
+provided the positive pair through the public clients. Those observations
+belong to their own edits and cannot resolve the earlier timing question.
+
+### Return visits and paired observations
+
+In `return-c50/`, the redacted example described a 40.7-second delay
+including setup. The CLI and Chromium each submitted a plain task, lost
+the accepted reply and disconnected. The other client found the original
+answer, checked its receipt and asked which timestamps would distinguish
+the explanations. The named answer supplied one follow-up per workflow
+without inheriting tools or automatic continuation. Changed reuse and
+a revoked visitor were refused. Using the keyboard, the returning client
+could select **List**, **Workflow**, the receipt, **Read result** and
+**Follow up** without drawing a connection. Browser submission through
+disconnection took 1.85 s, discovery through reading the other answer
+1.95 s and follow-up through its result 1.85 s.
+
+Two Chromium sessions observed five pauses on a fresh fixture and five
+on a fixture with 16 completed workflows. Each intervening resume named
+the pause. Each pair matched daemon, fixture, workflow, actor, request
+and generation. [Rust verification](../../tools/evidence/README.md#compare-delivery-traces)
+accepted all five pairs across the two conditions. Mixed or incomplete
+pairs failed. There were no timeouts or resyncs in the completed run.
+
+The tables show median / maximum milliseconds from `distribution.json`.
+Setup through a visible pause action ran once per session and store.
+Submit estimates half the sender's HTTP interval. Each observer estimated
+acceptance halfway through its own monotonic bracket around that sender.
+The error allowance is half the bracket plus 1 ms. Direct is the sender's
+separate workflow read. Hint runs from estimated acceptance to notification.
+Dispatch ends when the session refresh starts.
+
+| Client and store | Setup | Submit estimate | ± error | Direct | Hint | Dispatch |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| first fresh | 1524.9 / 1524.9 | 19.3 / 20.8 | 80.4 / 110.8 | 39.9 / 77.6 | 1022.5 / 1046.3 | 0.1 / 0.1 |
+| first populated | 5024.6 / 5024.6 | 22 / 32.8 | 76.5 / 99.1 | 41.5 / 72.5 | 946.8 / 1418.2 | 0.1 / 0.3 |
+| second fresh | 1633.3 / 1633.3 | 19.3 / 20.8 | 80.3 / 110.7 | 39.9 / 77.6 | 1228.7 / 1251.6 | 0.2 / 0.2 |
+| second populated | 5225.1 / 5225.1 | 22 / 32.8 | 76.5 / 99 | 41.5 / 72.5 | 946.7 / 1418.1 | 0.1 / 0.2 |
+
+| Client and store | Queue | Read | Refresh | Selection | Frames | Total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| first fresh | 0.3 / 0.5 | 60.6 / 64.3 | 223.8 / 232.9 | 0.6 / 1 | 23.5 / 30.4 | 1270.4 / 1296.6 |
+| first populated | 0.3 / 0.4 | 213.4 / 238.9 | 474.5 / 662.7 | 0.5 / 0.6 | 24.9 / 32.7 | 1517.9 / 2004.7 |
+| second fresh | 0.3 / 0.3 | 60 / 65.6 | 250.4 / 253.8 | 0.6 / 1 | 31.9 / 32.6 | 1503.6 / 1515.8 |
+| second populated | 0.4 / 0.5 | 245.2 / 275.3 | 506 / 559.9 | 0.5 / 0.8 | 20.5 / 28.3 | 1377.5 / 1963.2 |
+
+Queue measures the browser wait from decoded session to workflow request.
+Read ends at workflow decode. Both are inside refresh. Selection ends
+at the corresponding visible notice. Frames covers two animation frames
+with that notice visible and hit-tested. Total starts at estimated
+acceptance. The instruments cannot separate daemon queue time from HTTP
+or show physical display paint. Other checks ran on this host. Setup was
+longer on the populated fixture and the direct read was much shorter than
+either client's total. The original cause remains open.
+
+The preselected first pair went through a protected check. The daemon
+refused approval before the evidence arrived, a substituted verdict
+and finish without approval. The [browser reviewer](../../apps/web/tests/browser/review-delivery.ts)
+downloaded and compared both named traces and the verdict byte for byte.
+Approval at generation 61 and deliberate finish at 62 were separate.
+A new direction at 63 reopened work without carrying approval forward.
+
+For comparison, an agent read a local issue stand-in and two traces
+from an earlier trial (`visit4/`) in about six seconds at one-second
+resolution. The first ambiguity was how both clients could describe
+generation 7 with different acceptance timestamps. The edit identities
+matched within each store. The clocks had different origins. A reader
+still had to choose a pair and check receipt, source and authority.
+Starting at the already selected approval action, the automated check
+took 1.28 s to preview and inspect the three publications and 1.24 s to
+approve and finish. These intervals omit instrument setup and measure
+different decisions. They cannot establish a usability advantage.
+
+All roles were agent-operated test identities on one Linux machine.
+Separate sessions simulated another device. The small viewport was
+390 × 844. No volunteer, physical second device, deployed network or
+paid provider participated. No fixture decision approves real work.
+
+### Growth in one workflow
+
+The two [release exercises](../../tools/evidence/README.md) used the
+binaries identified in `c50-build.txt` and 32-task withdrawal batches.
+Each refused another admission at 4,096, 6,144 and 8,192. The first
+two refusals preceded separate renewals. The final refusal preserved
+the original receipt and changed reuse conflicted.
+
+In `paused-c50/baseline.json`, one live task kept one 2 MiB output
+reservation. Its active load stayed at two rows and 4,149,253 bytes.
+The workflow document grew from 2,457 to 2,474 bytes and the work
+index from 467 to 490. At 481 admissions the document was 2,462 bytes.
+The [earlier snapshot](#snapshot-growth-with-one-outstanding-obligation)
+was 459,723 bytes at 481 and refused 513. Task rows now live separately.
+At 8,192, the current store still charged 17,141,487 history bytes and
+16,440,716 bytes for 593 receipts. The redb file was 102,510,592 bytes.
+The raw 11-request repetitions ran alongside other checks. Differences in
+machine, workload and storage format preclude a speed comparison.
+
+In `active-c50/active.json` the starting allowance was 4,096 tasks,
+four concurrent tasks and 3,600,000 ms of execution. A probe used 501
+input bytes and a 450-byte answer. The next probe read the preceding
+publication. The other test loads started after the growth checkpoints.
+The first row has one ready start and each later row has four. Ready is
+median / p95 milliseconds from admission to start on the daemon clock.
+With so few samples p95 equals the maximum. Input waits are separate.
+Restart includes polling until the session responds.
+
+| Admissions | Ready ms | Restart ms | Selection | Read bytes | Written bytes | Task bytes | Index bytes |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 32 / 32 | 200 | 4 / 8,841 | 0 | 1,501,376 | 15,678 | 165 |
+| 5 | 50 / 58 | 219 | 5 / 41,929 | 237,568 | 1,762,624 | 77,838 | 165 |
+| 257 | 50 / 117 | 212 | 5 / 42,273 | 491,520 | 2,524,416 | 228,108 | 202 |
+| 481 | 52 / 57 | 228 | 5 / 42,277 | 716,800 | 2,647,296 | 305,818 | 202 |
+| 4,096 | 54 / 59 | 278 | 5 / 42,301 | 950,272 | 2,705,600 | 383,538 | 204 |
+| 8,192 | 48 / 57 | 286 | 5 / 42,311 | 1,150,976 | 2,671,872 | 461,258 | 204 |
+
+Selection gives the peak rows / bytes in each probe interval against
+200 rows and 516 MiB per turn. Read and written bytes are peak redb
+file transfers between workflow commits, including unrelated store
+traffic. They exclude cache hits, resizing, sync and separate files.
+Task bytes and index bytes measure logical totals on the stopped copy.
+The [cost checks](../../tools/evidence/src/bin/connected-tasks/growth/cost.rs)
+require contiguous generations, at most five selected rows and at most
+one changed task per ordinary probe commit. The final identical input
+edit wrote no task. The raw `workflow-cost.json` also covers withdrawals,
+expiry, repairs and contention. Across all intervals the largest selection
+was seven rows and 45,843 bytes. A withdrawal batch changed up to 32 tasks.
+Aggregate file traffic increased even with bounded task reads.
+
+| Admissions | Retained | Document | History | Receipts | Receipt bytes | Output bytes | redb file |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 2,026 | 28,002 | 2 | 7,462 | 3,202 | 3,686,400 |
+| 5 | 5 | 2,340 | 110,003 | 7 | 24,827 | 14,210 | 4,214,784 |
+| 257 | 15 | 2,429 | 533,917 | 37 | 699,075 | 32,385 | 5,541,888 |
+| 481 | 20 | 2,430 | 847,808 | 61 | 1,297,780 | 46,155 | 10,547,200 |
+| 4,096 | 25 | 2,448 | 4,373,975 | 297 | 10,743,793 | 59,925 | 60,600,320 |
+| 8,192 | 30 | 2,449 | 8,361,136 | 565 | 21,462,631 | 73,695 | 120,664,064 |
+
+Retained counts task rows. Document and history are logical bytes. Output
+is published artifact content. The redb file includes allocated space.
+The settled checkpoints had no active rows or reserved outputs. One
+receipt slot and 8,192 receipt bytes remained protected. The stopped
+inventory matched all 30 entered intervals, including two failures and
+5,203 ms of overlap. Total execution charged was 22,025 ms. The 26 model
+calls used a controlled endpoint. The remaining entries were processes.
+The first attempted correction failed. Adoption of the later success
+preserved the failure and changed only the future binding.
+
+| Expired this round | Eligible detail | Net history credit | Protected history | Active bytes | Collection ms | Idle ms | Wakes / turns |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 242 | 348,964 | 314,437 | 4,780,027 | 4,154,161 | 5,442 | 2,001 | 68 / 0 |
+| 219 | 315,798 | 284,701 | 4,779,986 | 4,154,161 | 4,715 | 2,001 | 44 / 0 |
+| 3,610 | 5,205,620 | 4,689,430 | 4,779,982 | 4,154,161 | 84,841 | 2,001 | 58 / 0 |
+| 4,091 | 5,903,313 | 5,318,302 | 4,779,974 | 4,154,161 | 96,450 | 2,002 | 49 / 0 |
+
+Each collection used a separately approved one-second retention period
+and restored 30 days. Eligible detail and net credit are bytes before and
+after allowing for compact evidence. Protected history and active load
+are bytes before collection. Each waiting consumer pinned a publication.
+It accounted for two active rows, one reservation and a 2 MiB output
+allowance. The configured active ceiling was 65,536 rows and 32 GiB.
+The first interruption after seven expirations recovered in 279 ms.
+Each expiration changed one task in its own generation. Across the four
+client-idle intervals host wakes included 57 timer expirations. There
+were no workflow turns, selections or commits during those intervals.
+
+A busy task waited between 2,060 and 2,744 ms after becoming ready.
+An independent neighbor started after 116 ms. The stopped process had
+no pending release. With 124 accepted fill edits the daemon charged
+268,434,585 of 268,435,456 receipt bytes across 699 entries. Three
+slots and 24,576 bytes remained protected. Ordinary edits refused.
+A reserved stop succeeded. An insufficient increase failed, then an
+authorized increase let the original edit proceed. Create and expired
+withdrawal receipts still replayed and changed requests conflicted
+after pressure and restart. These local samples establish the observed
+bounds and recovery behavior on this fixture.
+
 ## Podman project attachment
 
 The focused all-feature run on Rust 1.95 passed 1,285 tests including

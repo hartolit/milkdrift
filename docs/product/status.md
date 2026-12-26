@@ -111,8 +111,9 @@ task with its reported evidence. Resume cannot automatically repeat those effect
 
 ## Limitations now
 
-A required flag does not protect a queued task against authorized removal, including by an opted-in model batch.
-Keep consequential acceptance decisions under manual review.
+A required flag alone still allows authorized removal of a queued task.
+For a consequential decision, [protect the check](../operations/daemon.md#review-a-change-of-direction)
+and require the original owner's approval of the evidence.
 
 Workflows have finite lifetime admissions. Each unfinished task reserves output space.
 Changing a task limit leaves the saved workspace ceiling in place. Earlier,
@@ -164,9 +165,6 @@ Milkdrift. Selecting an [installed Podman worker](../operations/managed-linux.md
 gives a bounded command read-only or writable access to the whole folder at
 `/project`. Ordinary worker invocations still use installation-owned volumes.
 
-The stopped-copy step from physical 44 preserves earlier work without associating it
-with a project. No earlier daemon or client runs against the new format.
-
 The owner found earlier interactions overwhelming. Controlled fixtures exercise task submission,
 reconnect and follow-up. Whether a person can use the current setup and complete real work
 without consulting the underlying contracts remains open.
@@ -198,25 +196,18 @@ can also refuse an addition when another workflow has reserved the last
 slot. The refusal identifies the affected limit. A pending executor
 release still consumes a reservation.
 
-The store is a development cutover. Earlier graph, revision, proposal, controller, structured-child,
-prompt-sequence, workflow-publication and evaluated-learning product paths are retired, with no
-migration or compatibility reader in the current executable. Only offline inspection reads task documents 3–6.
-A version 3 question without an identified owner becomes an explicit pause. The current daemon opens
-physical 47 stores created fresh or activated after offline checks. Offline staging preserves the source and guards its copy.
-For sources through physical 43, inline and addressed offline projections hold existing and late proposals from
-legacy planners for individual review. Newly created planners still use the checked proposal path.
-The offline check keeps the input values visible in physical 19, 20 and 25. Older
-replacements are unavailable there. Physical 26 through 43 retain their binding
-history and review flags. The check compares an existing work index with
-the copied tasks and builds one for earlier sources. It preserves executor
-release acknowledgments from physical 29 and decision history from physical 30. Conversion records the controls
-and model decisions still visible at cutover. The store indexes
+The daemon opens fresh or verified physical 47 stores. Earlier graph and
+controller implementations are retired. For supported [task store versions](../reference/versions.md),
+the [offline check](../operations/daemon.md#convert-a-stopped-task-store)
+preserves the source, guards a private copy and compares accepted records.
+Missing input history, project membership, method origins and worker permissions
+stay absent. Older planners can require individual review.
+The store indexes
 dependencies, captured artifacts, supplied uploads, leases and settlement times.
 Once a corrective chain has no live work or unmet requirement,
 its failure count leaves routine scheduler reads. Reopening the chain
 requires that stored count, including when it was zero.
-Conversion preserves these links from physical 31 through 43.
-Physical 36 also keeps a durable position for high fan-out updates. A consumer
+Large fan-out updates keep a durable page position. A consumer
 waits until its page has been checked and runtime has rechecked its inputs.
 Busy retries, time accounting, stops and proposal dismissals have protected
 space. Reserved actions retain the editor's exact retry key.
@@ -249,20 +240,22 @@ do not establish physical-phone or deployed HTTPS operation.
 
 ## Current validation/evidence snapshot
 
-The [Windows pause and return checks](../development/verification-evidence.md#durable-pause-and-one-off-return)
-cover the controlled one-off workflow and the default store's first refused batch. The return was
-agent-operated. Evidence of unassisted human use and integrated verification remain separate.
+The [integrated Linux run](../development/verification-evidence.md#integrated-linux-verification)
+at `c50eaeda` passed the strict gate, 1,450 regular Rust cases and all
+nine manual cases. The CLI and Chromium recovered each other's submissions.
+The web build, static checks, 223 unit tests and 49 connected cases passed.
+Separate browser fixtures covered steering, live delivery, evidence approval
+and peer recovery. The rootless Slotbook worker used a real attached folder.
+The remote measurement settled after restart without repeating the invocation
+or satisfying the missing comparison.
 
-The December 15 checkout passed the local Rust static gate, including dependency audits and
-repository contracts. The workspace passed 769 tests with four existing manual cases ignored.
-The connected-task check passed with the daemon and CLI binaries.
-Browser type checks, lint, production build, 94 unit cases and 37 connected Chromium cases
-passed. A command-line client discovered a completed two-task workflow submitted from the
-browser. The controlled model checks cover input selection and receipt recovery.
-
-The Podman example was built and run separately during the November cleanup, verifying initial
-content and preservation of an edited brief. These checks do not establish managed attached-folder
-execution, real model quality, physical-device operation or a later hosted CI pass.
+One workflow reached 8,192 admissions through two renewals. The active
+exercise expired 8,162 withdrawals, kept the pinned answer and replayed
+the original receipt under storage pressure. Retained receipts still grow.
+Earlier [Windows observations](../development/verification-evidence.md#durable-pause-and-one-off-return)
+cover a different revision. The Linux tests used disposable identities,
+separate clients on one machine and controlled providers. Human acceptance,
+physical second-device operation and hosted CI remain unverified.
 
 [Verification evidence](../development/verification-evidence.md) owns exact commands, reports,
 source identity, earlier negative results and qualification limits.
