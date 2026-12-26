@@ -11,6 +11,49 @@ physical-host containment.
 Raw logs, API inventories, timings and private fixture state belong under ignored `target/` or in
 CI artifacts. Preserve source identity, commands, environment, executed cases, failures and limits.
 
+## Architecture review checks
+
+On December 26, 2026, the review used `008bc523` on x86-64 Linux with Rust 1.95.0.
+Only documentation changed since the [integrated run](#integrated-linux-verification).
+The [public API comparisons](../reference/public-api-policy.md#review-method) used
+`cargo-public-api` 0.52.0 and nightly rustdoc for all 21 workspace libraries.
+`ts-rs` warned that it ignored `deny_unknown_fields` during protocol documentation.
+This comparison covers Rust exports only. In
+`target/public-api/review-008bc523/`, all 30 inventories with a counterpart under
+`target/public-api/final/` matched byte for byte. Feature selection changed the surfaces of
+capability-host, model-provider, redb-store and runtime. The production tree from
+`cargo tree --locked -p milkdrift-daemon -p milkdrift-cli -e normal,build,features`
+showed no `test-support`, `test-admin` or `operational-evidence`. Consumer tracing was selective.
+
+The focused runs used `cargo test --locked --offline` with `--all-features`. They passed
+188 runtime `durable_runtime`, 135 redb-store `task_workflows`, 39 Control `model_admission`,
+10 Control `steering` and eight model tests including the doctest. The log is
+`target/architecture-review-008bc523/focused.log`.
+
+Five disposable Rust tests in that directory used the same libraries and adapted fixture
+helpers from those suites. The review ran `cargo test --offline --locked --test steering
+--test assessment --test storage --no-fail-fast -- --test-threads=1 --nocapture` against
+the scratch manifest. `recheck.log` records assertions of **observed** behavior, including
+the refusals below. These were local debug runs with temporary redb stores, controlled
+authority and replies, without public HTTP, real effects or a repeat of the full gate.
+
+* Control accepted identical batches of up to 32 additions followed by stops before entry.
+  Named collection expired the first task after a 31-day clock advance. At 4,096 admissions both runs
+  had zero active rows. The unenrolled workflow document encoded to 2,448 JSON bytes and the
+  enrolled one to 96,037 with 4,096 permitted IDs. These sizes measure the documents alone.
+  Both accepted a separate actor's renewal to 8,192. Only the unenrolled run accepted task
+  4,097. The other requested a new direction.
+* Automatic expiry skipped a carried, stopped task at 31 days. A redirect released the carry.
+  No expiry was due then or after reopening and runtime recovery. Collecting that task by ID
+  succeeded at the redirect generation.
+* A controlled reviewer proposed two readers of completed measurements with different
+  `model_response` digests. Two `settled_outcome` bindings drew the same duplicate refusal as
+  using one outcome twice. Selecting both publications by name admitted two readers.
+* A store fixture queued one manual method use and filled command history with template
+  saves. After reopening at 4,095 commands withdrawal succeeded. At 4,096 it exhausted
+  receipt slots and left one use. Both stores replayed the first save. This isolated the
+  count ceiling. The separate history byte ceiling was not exercised.
+
 ## Integrated Linux verification
 
 On December 26, 2026, `c50eaeda` ran on the [qualified Linux host](#podman-project-attachment)

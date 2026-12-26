@@ -1,9 +1,15 @@
 # Roadmap
 
-The authorized implementation of [continuous workflows](../decisions/0054-continuous-workflows.md)
-ends with the [integrated Linux checks](../development/verification-evidence.md#integrated-linux-verification).
-No successor sprint is assigned. The broader architecture review remains
-deferred. [Status](status.md) records current behavior and remaining limits.
+The [integrated Linux checks](../development/verification-evidence.md#integrated-linux-verification)
+closed Sprint 2. [Status](status.md) records current behavior and the limits found in review.
+
+## Prepared next sprint
+
+[Sprint 3](../development/virtual-office/workflow-repair/README.md) covers the architecture
+review findings. Restore continuation, collection, withdrawal and assessment first. Then
+remove obsolete operations, constrain compatibility, address search and return delays and
+verify the combined journey under [ADR 0054](../decisions/0054-continuous-workflows.md).
+Implementation awaits a separate launch instruction.
 
 ## Scope
 

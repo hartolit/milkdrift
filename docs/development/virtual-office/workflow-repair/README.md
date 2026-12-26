@@ -1,0 +1,72 @@
+# Sprint 3 · Keep a workflow usable as it grows
+
+**Prepared for execution.** No implementation has started. The [roadmap](../../../product/roadmap.md)
+owns scope. When instructed to run this sprint, use the [orchestrator brief](orchestrator.md)
+and start with the first unfinished phase. The coordinator owns integration and acceptance.
+
+A person should be able to leave an investigation running, return to the same objective,
+renew it, cancel unwanted work and compare different results. A history of earlier decisions
+must neither block those actions prematurely nor make a stale decision valid. Remove the
+retired operations that make that path harder to understand and maintain.
+
+The [review checks](../../verification-evidence.md#architecture-review-checks) establish the
+starting failures at `008bc523`. Each prompt gives the cases needed to reproduce them without
+the reviewer's local files. The [integrated Linux run](../../verification-evidence.md#integrated-linux-verification)
+is the comparison point for the client and growth exercises.
+
+## Execution order and owners
+
+Each row is a complete assignment. Within a phase, work can overlap under the
+[ownership rules](orchestrator.md#assign-work). Finish the phase before advancing.
+The last column names focused suites in addition to the checks in the linked prompt.
+
+| Phase | Assignment and outcome | Accountable owner | Focused checks |
+| --- | --- | --- | --- |
+| A | [01 Continue under one direction and collect released detail](01-direction.md) | Runtime and retention maintainer | `durable_runtime`, `steering`, `task_workflows`, release growth |
+| A | [02 Keep withdrawal available at capacity](02-withdrawal.md) | Method maintainer | `task_workflows`, `control_plane`, CLI and browser methods |
+| A | [03 Distinguish outcomes and prevent repeated work](03-assessment.md) | Assessment maintainer | `model_admission`, `steering_scope`, unattended assessment |
+| B | [04 Delete retired product paths and constrain compatibility](04-removal.md) | Contract maintainer | Model and managed contracts, direct execution, stopped copies, dependency checks |
+| C | [05 Keep control responsive and make a return understandable](05-return.md) | Daemon and client maintainer | Queue, search, streams, CLI, web and paired timing |
+| D | [06 Prove the combined result and close](06-acceptance.md) | Orchestrator | Full local gate, client journeys, release growth, storage, managed and peer evidence |
+
+## Rules for every assignment
+
+Follow [AGENTS.md](../../../../AGENTS.md), the [workflow](../../workflow.md) and
+[ADR 0054](../../../decisions/0054-continuous-workflows.md). Inspect the current callers,
+tests, manifests and working diff. The listed paths are starting points. Fix each cause
+through all consumers and remove the superseded path in the same change. Put regressions in
+the maintained Rust suites and exercise the real public entry where one exists. Client work
+covers these interactions and their verification only. Keep Svelte a thin daemon client.
+
+**One adoption decision for the sprint.** At the start of A, the coordinator records the
+[existing support boundary](../../../reference/versions.md) and applies
+[04's compatibility rules](04-removal.md#support-boundary) to every change. Coordinate
+durable changes in A so intermediate builds never become new supported store generations.
+Use unambiguous markers for incompatible bytes. A checked phase must open or explicitly
+convert each supported source and reject unknown input untouched. Preserve exact prior
+records, identity, claims, spending and receipt conflicts. Coordinate protocol, Rust client,
+CLI and JSON, generated web types, examples, operator guidance and version checks together.
+
+For each phase, build prerequisites, compile affected callers, verify discovery and run the
+[focused suites](../../workflow.md#focused-suites) with all features. Cover faults, recovery,
+refusals, examples, [API review](../../../reference/public-api-policy.md#review-method),
+documentation contracts and diff checks. Apply [web verification](../../../../apps/web/README.md#maintain-and-verify)
+and [direct use](../../workflow.md#verify-the-client-experience) for client changes.
+Keep one short current handoff per assignment once execution begins. Name the tested revision,
+removed paths, results, limitations and next dependency. No known failure moves to acceptance
+as unfinished implementation.
+
+**Prompt 06 owns the full gate and integrated journey** under the
+[multi-phase schedule](../../workflow.md#explicit-multi-phase-sprint-schedule).
+Earlier passes establish focused behavior only. Completion requires every row, including
+the two deletions, evidence on contention, a direct return and the combined interrupted
+journey. Record any unavailable human or device evidence separately. A failed requirement
+stays open until corrected or explicitly rescoped by the owner.
+
+## Limits
+
+Use disposable data, controlled endpoints and approved local fixtures. No live migration,
+deployment, data reset, external publication, paid calls, new inference or provider work.
+Preserve separate workflow, execution-host and managed-resource authority. Keep the existing
+daemon path. Exclude unrelated features, wholesale package rearrangement, and new compatibility
+layers for disposable builds. Do not start a successor sprint.

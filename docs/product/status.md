@@ -178,6 +178,7 @@ on one daemon. A queued use can pick up new wording until activation. A changed
 interface or broader effects require review. The CLI and browser expose source
 generations, pending uses and local edits. Activated tasks share the workflow's
 existing account and pass their actual outputs to later tasks.
+When all 4,096 method receipt slots are occupied, even withdrawing a waiting use can fail.
 
 Persistent execution-host connection administration is absent.
 Search scans a finite window with explicit continuation and has no
@@ -195,6 +196,12 @@ A [host-wide limit](../operations/daemon.md#configuration-and-startup)
 can also refuse an addition when another workflow has reserved the last
 slot. The refusal identifies the affected limit. A pending executor
 release still consumes a reservation.
+
+The [architecture review checks](../development/verification-evidence.md#architecture-review-checks)
+found additional limits. A direction with 4,096 permitted task IDs can block new work
+even after the tasks stop and the account is renewed. Automatic collection can miss a
+task released by a redirect. An assessment can also reject two different settled outcomes
+as a repeat when their states match.
 
 The daemon opens fresh or verified physical 47 stores. Earlier graph and
 controller implementations are retired. For supported [task store versions](../reference/versions.md),

@@ -15,7 +15,9 @@ None. The [roadmap](../../product/roadmap.md) owns current scope.
 
 ## Prepared assignments
 
-None.
+[Sprint 3 · Keep a workflow usable as it grows](workflow-repair/README.md)
+has a [parallel execution plan](workflow-repair/orchestrator.md) and a named
+[final acceptance prompt](workflow-repair/06-acceptance.md). Implementation is unassigned.
 
 ## Preserved history
 

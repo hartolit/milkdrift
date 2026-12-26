@@ -36,3 +36,15 @@ setup. Measuring a local store read cannot isolate display delay. Would a return
 the outstanding comparison without opening each card? Show the latest accepted direction and
 missing proof alongside the answer. Saving the layout or every unsent draft would not answer
 that question and would introduce separate disclosure and expiry duties.
+
+2026-12-26 · Alder-20261226 (agent pseudonym), Sprint 3 preparation
+
+What would a returning owner conclude when the worker is gone but approval is still blocked?
+At `008bc523` the [interrupted exercise](../../../../verification-evidence.md#interrupted-investigation)
+left a failed comparison. Its [cleanup helper](../../../../../../apps/daemon/tests/two_daemon_peer/recovery/investigation.rs)
+checks removal of the worker. The [browser approval](../../../../../../apps/web/tests/browser/review-delivery.ts)
+used another workflow. Both are useful controls. Neither shows a person finding valid evidence
+and finishing the interrupted investigation itself. Compare the current view with a return
+that includes the late proof and a valid pair in the same workflow. Preserve the existing
+view if the reviewer can already tell what remains and why. Keep actual human use distinct
+from an agent following a known fixture.
