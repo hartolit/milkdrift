@@ -80,6 +80,8 @@ fn adoption_requires_the_previous_version_and_original_valid_limits() -> Result<
         json!({"schema_version":6, "limits":[311,4,7,3,3,123_456,16]}),
         json!({"schema_version":6, "limits":excessive}),
         json!({"schema_version":6, "limits":limits(), "account":null}),
+        json!({"schema_version":6, "limits":limits(), "steering":null}),
+        json!({"schema_version":6, "limits":limits(), "recent_acceptances":[]}),
         current_document()?,
     ] {
         let before = document.clone();

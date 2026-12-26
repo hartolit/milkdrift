@@ -273,7 +273,9 @@ pub(crate) fn check_current(
     format: ConversionSource,
 ) -> Result<(), PersistenceError> {
     let read = db.begin_read().map_err(error::redb)?;
-    super::collection::check_adopted(&read)?;
+    if format < ConversionSource::WithExpiryQueue {
+        super::collection::check_adopted(&read)?;
+    }
     let totals = check_accounts(&read, None)?;
     totals
         .verified_load(
@@ -287,7 +289,11 @@ pub(crate) fn check_current(
             "pending artifact bytes differ from writable publications",
         ));
     }
-    let account = management::read(&read, config.workflow_limits)?;
+    let account = management::read(&read, config.workflow_limits)?.with_retention(
+        &read
+            .open_table(crate::schema::TASK_RETENTION)
+            .map_err(error::redb)?,
+    )?;
     if format < ConversionSource::WithStorageApprovals && account.generation != 1 {
         return Err(error::corruption(
             "conversion cannot issue a storage approval",
@@ -318,6 +324,7 @@ fn check_accounts(
     let active_load = source.is_none_or(|format| format >= ConversionSource::WithActiveLoad);
     let closed = source.is_none_or(|format| format >= ConversionSource::WithClosedLineages);
     let retention = source.is_none_or(|format| format >= ConversionSource::WithRetention);
+    let queue = source.is_none_or(|format| format >= ConversionSource::WithExpiryQueue);
     if decisions {
         super::decisions::check_owners(read)?;
     }
@@ -341,7 +348,7 @@ fn check_accounts(
             }
         }
     }
-    if source.is_none() {
+    if queue {
         let queue = read
             .open_table(crate::schema::TASK_EXPIRY_QUEUE)
             .map_err(error::redb)?;
@@ -369,13 +376,14 @@ fn check_accounts(
     for row in workflows.iter().map_err(error::redb)? {
         let (key, value) = row.map_err(error::redb)?;
         let saved: WorkflowSnapshot = json::decode(value.value(), "task workflow")?;
+        conversion::require_manual(&saved.document)?;
         headers::check(&header, key.value(), Some(&saved))?;
         if retention {
             history = add(history, super::retention::check(read, &saved)?)?;
         } else if saved.activity.expired_tasks != 0 {
             return Err(error::corruption("unexpected expiry at conversion"));
         }
-        if source.is_none() {
+        if queue {
             history = add(history, super::expiry_queue::check(read, &saved)?)?;
         }
         if !active_load && saved.load.is_some() {

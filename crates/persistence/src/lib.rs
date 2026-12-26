@@ -21,7 +21,7 @@ pub use storage::{WorkflowStorageIncrease, WorkflowStorageManagement, WorkflowSt
 pub use task::WorkflowRetentionPreview;
 
 pub use task::{
-    LegacyWorkflowSnapshot, MAX_EXPIRED_TASK_BYTES, MAX_RETAINED_TASK_ROWS,
+    LegacyWorkflowSnapshot, MAX_EXPIRED_TASK_BYTES, MAX_RECENT_WORKFLOW_ACCEPTANCES, MAX_RETAINED_TASK_ROWS,
     MAX_WORKFLOW_DOCUMENT_BYTES, MAX_WORKFLOW_REQUEST_BYTES, SchedulingBudget, SchedulingRead,
     StoredTaskPage, WorkflowActivity, WorkflowAdmissionSelection, WorkflowCommandAcceptance,
     WorkflowCommandReceipt, WorkflowCommit, WorkflowCommitOutcome, WorkflowDeadline,

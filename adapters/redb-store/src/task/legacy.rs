@@ -23,6 +23,7 @@ pub(crate) fn inspect(read: &redb::ReadTransaction) -> Result<(u64, u64), Persis
     for row in workflows.iter().map_err(error::redb)? {
         let (key, value) = row.map_err(error::redb)?;
         let saved: LegacyWorkflowSnapshot = json::decode(value.value(), "task workflow")?;
+        super::conversion::require_manual(&saved.document)?;
         if saved.workflow.as_str() != key.value() {
             return Err(error::corruption("legacy task workflow identity mismatch"));
         }

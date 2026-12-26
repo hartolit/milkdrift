@@ -105,7 +105,8 @@ fn digest(db: &Database) -> Result<blake3::Hash, Box<dyn std::error::Error>> {
 fn retention_digest_includes_task_facts_and_storage_approvals_only_when_present_at_cutover()
 -> Result<(), Box<dyn std::error::Error>> {
     use super::ConversionSource::{
-        WithClosedLineages, WithFacts, WithInputs, WithRetention, WithStorageApprovals,
+        WithClosedLineages, WithExpiryQueue, WithFacts, WithInputs, WithRetention,
+        WithStorageApprovals,
     };
     let directory = TempDir::new()?;
     let db = initialize(directory.path())?;
@@ -121,6 +122,11 @@ fn retention_digest_includes_task_facts_and_storage_approvals_only_when_present_
             WithStorageApprovals,
         ),
         (super::TASK_EXPIRED, WithStorageApprovals, WithRetention),
+        (super::TASK_WORKFLOWS, WithRetention, WithExpiryQueue),
+        (super::TASK_ACCOUNTING, WithRetention, WithExpiryQueue),
+        (super::TASK_HEADERS, WithRetention, WithExpiryQueue),
+        (super::TASK_RETENTION, WithRetention, WithExpiryQueue),
+        (super::TASK_EXPIRY_QUEUE, WithRetention, WithExpiryQueue),
     ] {
         let projected = digest(earlier)?;
         let preserved = digest(introduced)?;

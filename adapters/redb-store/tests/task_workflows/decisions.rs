@@ -17,6 +17,171 @@ const ADMISSIONS: Table = Table::new("milkdrift.v2.tasks.admissions");
 const ACCEPT: &str = "model:actions:brief:source";
 const REPAIR: &str = "model:repair:brief:review";
 
+fn direction_change(generation: u64) -> TestResult<WorkflowCommit> {
+    let mut request = commit("brief", generation, Some(&format!("edit-{generation}")))?;
+    let recent: Vec<_> = (generation.saturating_sub(7).max(1)..=generation)
+        .map(|sequence| json!({"actor":"alice","key":format!("edit-{sequence}"),"generation":sequence}))
+        .collect();
+    request.snapshot.document = json!({
+        "schema_version":8, "recent_acceptances":recent, "steering":{"direction":generation}
+    });
+    request.snapshot.work_index = Some(json!({}));
+    request.snapshot.load = Some(Default::default());
+    Ok(request)
+}
+
+#[test]
+fn a_manual_workflow_starts_its_recent_list_without_rewriting_past_decisions() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let store = RedbStore::open_with_config(config(root.path()))?;
+    let mut old = direction_change(1)?;
+    old.snapshot.document = json!({"schema_version":7, "pause":{"question":"Continue?"}});
+    store.commit_workflow(old.clone())?;
+    let original = store
+        .workflow_receipt("alice", "edit-1")?
+        .ok_or("lost old receipt")?;
+    let mut progress = direction_change(2)?;
+    progress.snapshot.document = old.snapshot.document.clone();
+    progress.command = None;
+    store.commit_workflow(progress)?;
+    let mut manual = direction_change(3)?;
+    let third = json!({"actor":"alice","key":"edit-3","generation":3});
+    manual.snapshot.document = json!({
+        "schema_version":8, "pause":null, "recent_acceptances":[third]
+    });
+    store.commit_workflow(manual)?;
+    let mut enrolled = direction_change(4)?;
+    enrolled.snapshot.document = json!({
+        "schema_version":8, "pause":null, "steering":{"direction":4},
+        "recent_acceptances":[third, {"actor":"alice","key":"edit-4","generation":4}]
+    });
+    store.commit_workflow(enrolled.clone())?;
+    let usage = store.workflow_storage_usage()?;
+    drop(store);
+    check_charges(root.path(), usage)?;
+    let store = RedbStore::open_with_config(config(root.path()))?;
+    assert!(failures(&store)?.is_empty());
+    assert_eq!(
+        store
+            .workflow(&old.snapshot.workflow)?
+            .ok_or("missing workflow")?
+            .document,
+        enrolled.snapshot.document
+    );
+    assert_eq!(
+        store.commit_workflow(old)?,
+        WorkflowCommitOutcome::Replay(original)
+    );
+    Ok(())
+}
+
+#[test]
+fn steering_decisions_survive_restart_and_recent_eviction_keeps_exact_receipts() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let store = RedbStore::open_with_config(config(root.path()))?;
+    for generation in 1..=10 {
+        store.commit_workflow(direction_change(generation)?)?;
+    }
+    let original = store
+        .workflow_receipt("alice", "edit-1")?
+        .ok_or("lost first edit")?;
+    let mut progress = direction_change(11)?;
+    progress.command = None;
+    progress.snapshot.document = direction_change(10)?.snapshot.document;
+    store.commit_workflow(progress.clone())?;
+    let usage = store.workflow_storage_usage()?;
+    drop(store);
+    check_charges(root.path(), usage)?;
+    let store = RedbStore::open_with_config(config(root.path()))?;
+    assert!(failures(&store)?.is_empty());
+    let saved = store
+        .workflow(&progress.snapshot.workflow)?
+        .ok_or("missing workflow")?;
+    assert_eq!(saved.document, progress.snapshot.document);
+    assert_eq!(
+        saved.document.pointer("/recent_acceptances/0/generation"),
+        Some(&json!(3))
+    );
+    assert_eq!(
+        store.commit_workflow(direction_change(1)?)?,
+        WorkflowCommitOutcome::Replay(original)
+    );
+    let mut conflict = direction_change(1)?;
+    conflict
+        .command
+        .as_mut()
+        .ok_or("first command")?
+        .canonical_request = b"{}".to_vec();
+    assert!(matches!(
+        store.commit_workflow(conflict),
+        Err(PersistenceError::WorkflowIdempotencyConflict { .. })
+    ));
+    assert_eq!(store.workflow_storage_usage()?, usage);
+    drop(store);
+    let db = Database::open(root.path().join("milkdrift.redb"))?;
+    let write = db.begin_write()?;
+    // The first decision remains essential even after it leaves the recent window.
+    assert!(
+        write
+            .open_table(DECISIONS)?
+            .remove("5:brief:00000000000000000001:")?
+            .is_some()
+    );
+    write.commit()?;
+    drop(db);
+    let store = RedbStore::open_with_config(config(root.path()))?;
+    assert!(!failures(&store)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn direct_changes_bind_each_recent_acceptance_to_its_actor_generation_and_key() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let store = RedbStore::open_with_config(config(root.path()))?;
+    let first = direction_change(1)?;
+    store.commit_workflow(first.clone())?;
+    let usage = store.workflow_storage_usage()?;
+    for (field, bad) in [
+        ("/schema_version", json!(7)),
+        ("/steering", Value::Null),
+        ("/recent_acceptances", json!([])),
+        ("/recent_acceptances/0/key", json!("rewrite")),
+        ("/recent_acceptances/1/actor", json!("bob")),
+        ("/recent_acceptances/1/generation", json!(1)),
+        ("/recent_acceptances/1/key", json!("edit-1")),
+    ] {
+        let mut request = direction_change(2)?;
+        *request
+            .snapshot
+            .document
+            .pointer_mut(field)
+            .ok_or("missing control field")? = bad;
+        assert!(store.commit_workflow(request).is_err(), "{field}");
+    }
+    let mut unapproved = direction_change(2)?;
+    unapproved.command = None;
+    assert!(store.commit_workflow(unapproved.clone()).is_err());
+    *unapproved
+        .snapshot
+        .document
+        .get_mut("recent_acceptances")
+        .ok_or("missing window")? = first
+        .snapshot
+        .document
+        .get("recent_acceptances")
+        .ok_or("first edit")?
+        .clone();
+    assert!(store.commit_workflow(unapproved).is_err());
+    let mut removed = direction_change(2)?;
+    removed.snapshot.document = json!({"schema_version":7});
+    assert!(store.commit_workflow(removed).is_err());
+    assert_eq!(store.workflow_storage_usage()?, usage);
+    assert!(store.workflow_receipt("alice", "edit-2")?.is_none());
+    store.commit_workflow(direction_change(2)?)?;
+    assert!(failures(&store)?.is_empty());
+    Ok(())
+}
+
 fn proposal(start: u64, status: &str) -> Value {
     let (receipt, aliases) = match status {
         "accepted" => (Some(ACCEPT), json!({"check":"review", "write":"notes"})),

@@ -21,7 +21,7 @@ use redb::{ReadTransaction, ReadableTable};
 use serde::{Deserialize, Serialize};
 
 #[cfg(test)]
-mod tests;
+pub(in crate::task) mod tests;
 
 const HEAD: &str = "r";
 const FAMILY: &str = "workflow retention approval";

@@ -122,8 +122,17 @@ fn seed(root: &Path, count: u8, tasks: BTreeMap<TaskId, Value>) -> TestResult {
 }
 
 pub(super) fn previous_format(db: &Database, format: u64) -> TestResult {
-    let read = db.begin_read()?;
     let write = db.begin_write()?;
+    for key in [SCHEMA_VERSION_KEY, INTERNAL_DOCUMENT_FORMAT_VERSION_KEY] {
+        write.open_table(METADATA)?.insert(key, format)?;
+    }
+    if format == 41 {
+        // Version 7 workflows and the collection tables already use
+        // the complete physical 41 layout, including parked entries.
+        write.commit()?;
+        return Ok(());
+    }
+    let read = db.begin_read()?;
     assert!(write.delete_table(crate::schema::TASK_EXPIRY_QUEUE)?);
     if format < 40 {
         assert!(write.delete_table(crate::schema::TASK_EXPIRED)?);
@@ -154,9 +163,6 @@ pub(super) fn previous_format(db: &Database, format: u64) -> TestResult {
     if format == 25 {
         assert!(write.delete_table(TASK_INPUTS)?);
         assert!(write.delete_table(crate::schema::TASK_FACTS)?);
-    }
-    for key in [SCHEMA_VERSION_KEY, INTERNAL_DOCUMENT_FORMAT_VERSION_KEY] {
-        write.open_table(METADATA)?.insert(key, format)?;
     }
     if format < 37 {
         write

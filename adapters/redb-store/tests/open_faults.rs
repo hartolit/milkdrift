@@ -131,7 +131,7 @@ fn a_multimap_only_database_is_not_reinitialized() -> Result<(), Box<dyn std::er
 #[test]
 fn older_and_future_internal_document_formats_are_refused_without_migration()
 -> Result<(), Box<dyn std::error::Error>> {
-    const CURRENT: u32 = 41;
+    const CURRENT: u32 = 42;
     for found in (16..CURRENT).chain([CURRENT + 1]).map(u64::from) {
         let directory = TempDir::new()?;
         drop(RedbStore::open(directory.path())?);

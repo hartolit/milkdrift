@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-fn request(
+pub(in crate::task) fn request(
     generation: u64,
     key: &str,
     seconds: Option<u32>,

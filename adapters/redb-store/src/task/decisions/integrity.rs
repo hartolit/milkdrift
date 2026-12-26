@@ -117,6 +117,12 @@ fn inspect(
                 if previous.is_some() && fields.is_empty() {
                     return Err(invalid());
                 }
+                super::check_acceptance(
+                    &projection.controls,
+                    fields,
+                    decision.generation,
+                    decision.receipt.as_deref(),
+                )?;
                 for (field, value) in fields {
                     if !(CONTROL_FIELDS.contains(&field.as_str())
                         || matches!(field.as_str(), "execution_authority" | "allowance"))

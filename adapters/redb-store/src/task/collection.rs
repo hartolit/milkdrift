@@ -1,5 +1,5 @@
-//! Retention is disabled on adoption until an operator reviews the old
-//! evidence. Hold the writer across selection and publication so a reader
+//! Adopting older evidence without a collection queue requires an operator
+//! review. Hold the writer across selection and publication so a reader
 //! cannot add a reference in the gap between the last check and removal.
 pub(crate) mod approvals;
 pub(super) mod preview;

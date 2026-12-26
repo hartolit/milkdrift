@@ -19,6 +19,10 @@ pub const MAX_WORKFLOW_DOCUMENT_BYTES: usize = 256 * 1024 * 1024;
 /// and withdrawn tasks occupy rows without consuming live slots. Storage
 /// may refuse an addition earlier when the byte budget runs out.
 pub const MAX_RETAINED_TASK_ROWS: u32 = 16_384;
+
+/// Keep enough accepted keys for a short return visit. Older keys remain
+/// recoverable through the receipt index even after leaving this window.
+pub const MAX_RECENT_WORKFLOW_ACCEPTANCES: usize = 8;
 /// Maximum encoded size of the compact evidence for one expired task.
 pub const MAX_EXPIRED_TASK_BYTES: usize = 4096;
 /// Largest canonical client request retained for exact conflict detection.

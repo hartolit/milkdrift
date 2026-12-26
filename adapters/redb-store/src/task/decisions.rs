@@ -10,7 +10,9 @@ use crate::{
     schema::{TASK_ADMISSIONS, TASK_DECISIONS, TASK_ROWS},
 };
 use milkdrift_blueprint::{TaskId, WorkflowId};
-use milkdrift_persistence::{PersistenceError, WorkflowCommandAcceptance, WorkflowSnapshot};
+use milkdrift_persistence::{
+    MAX_RECENT_WORKFLOW_ACCEPTANCES, PersistenceError, WorkflowCommandAcceptance, WorkflowSnapshot,
+};
 use redb::{ReadableTable, ReadableTableMetadata, WriteTransaction};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -22,7 +24,7 @@ mod integrity;
 pub(super) use admissions::read;
 pub(super) use integrity::{check, check_backfill, check_owner, check_owners};
 
-const CONTROL_FIELDS: [&str; 7] = [
+const CONTROL_FIELDS: [&str; 9] = [
     "authority_generation",
     "account",
     "pause",
@@ -30,6 +32,8 @@ const CONTROL_FIELDS: [&str; 7] = [
     "model_admission_wait",
     "finish_when_settled",
     "limits",
+    "steering",
+    "recent_acceptances",
 ];
 type Controls = BTreeMap<String, Value>;
 type Table<'a> = redb::Table<'a, &'static str, &'static [u8]>;
@@ -47,6 +51,14 @@ struct Projection {
 impl Projection {
     fn from_snapshot(snapshot: &WorkflowSnapshot) -> Result<Option<Self>, PersistenceError> {
         let document = &snapshot.document;
+        let versioned = document.get("schema_version").and_then(Value::as_u64) == Some(8);
+        if versioned != document.get("recent_acceptances").is_some()
+            || document
+                .get("steering")
+                .is_some_and(|value| !versioned || !value.is_object())
+        {
+            return Err(invalid());
+        }
         let mut controls = CONTROL_FIELDS
             .iter()
             .filter_map(|&name| document.get(name).map(|v| (name.to_owned(), v.clone())))
@@ -109,6 +121,56 @@ impl Projection {
     fn digest(&self) -> Result<String, PersistenceError> {
         Ok(digest(&serde_json::to_vec(self)?))
     }
+}
+
+// Automatic transitions and protected controls can leave the window alone.
+// When it moves, retain the exact suffix and append only this acceptance.
+// Replay the same rule while inspecting the append-only decision sequence.
+fn check_acceptance(
+    prior: &Controls,
+    changed: &Controls,
+    generation: u64,
+    receipt: Option<&str>,
+) -> Result<(), PersistenceError> {
+    if let Some(steering) = changed.get("steering")
+        && (!steering.is_object() || receipt.is_none())
+    {
+        return Err(invalid());
+    }
+    let Some(value) = changed.get("recent_acceptances") else {
+        return Ok(());
+    };
+    let previous = match prior.get("recent_acceptances") {
+        Some(value) => value.as_array().ok_or_else(invalid)?.as_slice(),
+        None => &[],
+    };
+    let (entry, retained) = value
+        .as_array()
+        .and_then(|entries| entries.split_last())
+        .ok_or_else(invalid)?;
+    let expected = match previous {
+        [_, rest @ ..] if previous.len() == MAX_RECENT_WORKFLOW_ACCEPTANCES => rest,
+        _ => previous,
+    };
+    let key = super::receipt_key(
+        entry
+            .get("actor")
+            .and_then(Value::as_str)
+            .ok_or_else(invalid)?,
+        entry
+            .get("key")
+            .and_then(Value::as_str)
+            .ok_or_else(invalid)?,
+    )?;
+    if previous.len() > MAX_RECENT_WORKFLOW_ACCEPTANCES
+        || retained != expected
+        || entry.as_object().is_none_or(|fields| fields.len() != 3)
+        || entry.get("generation").and_then(Value::as_u64) != Some(generation)
+        || receipt != Some(key.as_str())
+    {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -282,6 +344,12 @@ fn save(
     let mut changes = Vec::new();
     let mut controls = current.controls.clone();
     controls.retain(|name, value| prior.controls.get(name) != Some(value));
+    check_acceptance(
+        &prior.controls,
+        &controls,
+        next.generation,
+        receipt.map(|(key, _)| key),
+    )?;
     if saved.is_none() || !controls.is_empty() {
         changes.push(Change::Controls(controls));
     }

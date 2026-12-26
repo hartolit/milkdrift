@@ -129,12 +129,25 @@ pub(super) fn check_replay(store: &RedbStore) -> TestResult {
 
 // The destination must accept new work after conversion. Rebinding a
 // previously supplied name must leave the already entered draft untouched.
-fn edit_after_activation(destination: &Path) -> TestResult {
+fn edit_after_activation(destination: &Path, format: u64) -> TestResult {
     let store = RedbStore::open(destination)?;
     assert_eq!(store.workflow_storage_usage()?.active, ENTERED);
     check_replay(&store)?;
     let id = WorkflowId::new("waiting")?;
-    conversion::tests::check_adopted_history(&store, &id, 2)?;
+    let check_history = |store: &RedbStore, generation| -> TestResult {
+        if format == 41 {
+            assert_eq!(
+                crate::task::collection::period_ms(&store.database().begin_read()?)?,
+                Some(2_592_000_000)
+            );
+            let page = store.workflow_expired_tasks(&id, generation, None, 1)?;
+            assert!(page.items.is_empty() && page.next.is_none());
+            Ok(())
+        } else {
+            conversion::tests::check_adopted_history(store, &id, generation)
+        }
+    };
+    check_history(&store, 2)?;
     let mut snapshot = store.workflow(&id)?.ok_or("lost workflow")?;
     snapshot.generation = 3;
     snapshot.updated_at = TimestampMillis::new(3);
@@ -162,7 +175,7 @@ fn edit_after_activation(destination: &Path) -> TestResult {
     let usage = store.workflow_storage_usage()?;
     drop(store);
     let reopened = RedbStore::open(destination)?;
-    conversion::tests::check_adopted_history(&reopened, &id, 3)?;
+    check_history(&reopened, 3)?;
     let saved = reopened
         .workflow_receipt("actor", "review")?
         .ok_or("lost review")?;
@@ -309,7 +322,7 @@ fn resume_after_each_commit(format: u64) -> TestResult {
     assert!(root.join(INSPECTION_MARKER).is_file());
     assert!(RedbStore::open(root).is_err());
     assert_eq!(fs::read(&source_file)?, bytes);
-    edit_after_activation(destination)?;
+    edit_after_activation(destination, format)?;
     assert!(activate(&source, &target).is_err());
     assert!(root.join(INSPECTION_MARKER).is_file());
     Ok(())
@@ -368,6 +381,11 @@ fn physical_39_resumes_with_configured_limits_until_the_first_approval() -> Test
 #[test]
 fn physical_40_resumes_queue_adoption_and_replays_both_acceptances() -> TestResult {
     resume_after_each_commit(40)
+}
+
+#[test]
+fn physical_41_resumes_without_replacing_the_existing_queue_or_receipts() -> TestResult {
+    resume_after_each_commit(41)
 }
 
 #[test]
@@ -477,7 +495,7 @@ fn physical_39_empty_store_keeps_expiry_disabled_after_a_lost_format_commit_repl
     Ok(())
 }
 
-fn increase(generation: u64, reason: &str) -> TestResult<WorkflowStorageIncrease> {
+pub(super) fn increase(generation: u64, reason: &str) -> TestResult<WorkflowStorageIncrease> {
     let delta = WorkflowStorageLimits {
         history_bytes: 2 << 20,
         receipt_bytes: 32 << 10,
@@ -539,7 +557,7 @@ fn physical_39_keeps_approved_limits_exact_receipts_and_the_successor_slot() -> 
         RedbStore::open(root.path()),
         Err(PersistenceError::UnsupportedVersion {
             found: 39,
-            supported: 41,
+            supported: 42,
             ..
         })
     ));

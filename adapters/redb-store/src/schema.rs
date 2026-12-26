@@ -2,9 +2,9 @@ use crate::store::schema::ConversionSource;
 use milkdrift_persistence::PersistenceError;
 use redb::{ReadTransaction, ReadableTable, TableDefinition, TableHandle as _};
 
-pub(crate) const STORAGE_SCHEMA_VERSION: u64 = 41;
+pub(crate) const STORAGE_SCHEMA_VERSION: u64 = 42;
 pub(crate) const SCHEMA_VERSION_KEY: &str = "storage_schema_version";
-pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION: u64 = 41;
+pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION: u64 = 42;
 pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION_KEY: &str = "internal_document_format_version";
 pub(crate) const CLOCK_WATERMARK_UNIX_MS_KEY: &str = "boundary_clock_high_water_unix_ms";
 pub(crate) const SECURITY_AUDIT_NEXT_SEQUENCE_KEY: &str = "security_audit_next_sequence";
@@ -110,7 +110,12 @@ macro_rules! physical_tables {
         // copy. New shared tables participate unless conversion rewrites them.
         pub(crate) fn preserved_digest(read: &ReadTransaction, source: ConversionSource) -> Result<blake3::Hash, PersistenceError> {
             let mut hash = blake3::Hasher::new();
-            $(digest_preserved_table(read, &mut hash, $table)?;)*
+            $(
+                if source >= ConversionSource::WithExpiryQueue
+                    || ($table.name() != TASK_WORKFLOWS.name() && $table.name() != TASK_ACCOUNTING.name()) {
+                    digest_preserved_table(read, &mut hash, $table)?;
+                }
+            )*
             digest_preserved_table(read, &mut hash, DAEMON_METADATA)?;
             digest_preserved_table(read, &mut hash, DAEMON_RENAME_RECEIPTS)?;
             // Headers carry the runtime document version. Conversion checks
@@ -143,9 +148,14 @@ macro_rules! physical_tables {
                 digest_preserved_table(read, &mut hash, TASK_STORAGE_APPROVALS)?;
             }
             if source >= ConversionSource::WithRetention {
-                // Adoption disables expiry but must preserve every compact
-                // settlement, original pin and attempt identity.
                 digest_preserved_table(read, &mut hash, TASK_EXPIRED)?;
+            }
+            if source >= ConversionSource::WithExpiryQueue {
+                // Earlier conversions rebuilt the queue and guarded collection
+                // until review. Physical 41 already has both decisions and pins.
+                for table in [TASK_HEADERS, TASK_RETENTION, TASK_EXPIRY_QUEUE] {
+                    digest_preserved_table(read, &mut hash, table)?;
+                }
             }
             if source >= ConversionSource::WithSettlements {
                 digest_preserved_table(read, &mut hash, TASK_SETTLEMENTS)?;
@@ -241,10 +251,6 @@ fn digest_preserved_table<K: redb::Key, V: redb::Value>(
     definition: TableDefinition<'_, K, V>,
 ) -> Result<(), PersistenceError> {
     let name = definition.name();
-    // The converter checks the workflow projection and recalculates its global account.
-    if name == TASK_WORKFLOWS.name() || name == TASK_ACCOUNTING.name() {
-        return Ok(());
-    }
     let table = read.open_table(definition).map_err(crate::error::redb)?;
     hash.update(b"table");
     frame(hash, name.as_bytes());

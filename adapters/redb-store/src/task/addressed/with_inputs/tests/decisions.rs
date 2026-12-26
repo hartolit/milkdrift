@@ -9,6 +9,69 @@ use milkdrift_persistence::{
 
 const KEY: &str = "model:actions:waiting:plan";
 
+#[test]
+fn physical_41_keeps_a_pause_manual_and_rejects_later_control_fields() -> TestResult {
+    let source = private_test_directory()?;
+    let scratch = private_test_directory()?;
+    let path = source.path().join(DATABASE_FILENAME);
+    let mut document = current_document()?;
+    document.as_object_mut().ok_or("missing workflow")?.insert(
+        "pause".into(),
+        json!({"generation":1, "question":"Review before continuing?"}),
+    );
+    let saved = create_with_document(&RedbStore::open(source.path())?, &task(), &document)?;
+    previous_format(&Database::open(&path)?, 41)?;
+    let config = RedbStoreConfig::new(source.path());
+    let original = std::fs::read(&path)?;
+    assert!(matches!(
+        RedbStore::open(source.path()),
+        Err(PersistenceError::UnsupportedVersion {
+            found: 41,
+            supported: 42,
+            ..
+        })
+    ));
+    let (_, workflows, receipts) = inspect(&config, scratch.path(), |_, converted| {
+        assert_eq!(converted, saved);
+        assert!(converted.document.get("steering").is_none());
+        assert!(converted.document.get("recent_acceptances").is_none());
+        Ok(())
+    })?;
+    assert_eq!((workflows, receipts), (1, 2));
+    assert_eq!(std::fs::read(&path)?, original);
+
+    for (field, value) in [
+        ("steering", json!({"direction":"redirect"})),
+        ("steering", Value::Null),
+        ("recent_acceptances", json!([])),
+        (
+            "recent_acceptances",
+            json!([{"actor":"actor","key":"edit","generation":2}]),
+        ),
+    ] {
+        let mut changed = saved.clone();
+        changed
+            .document
+            .as_object_mut()
+            .ok_or("missing workflow")?
+            .insert(field.into(), value);
+        let db = Database::open(&path)?;
+        let write = db.begin_write()?;
+        write.open_table(TASK_WORKFLOWS)?.insert(
+            saved.workflow.as_str(),
+            json::encode(&changed, "task workflow")?.as_slice(),
+        )?;
+        write.commit()?;
+        drop(db);
+        let before = std::fs::read(&path)?;
+        assert!(matches!(inspect(&config, scratch.path(), |_, _| Ok(())),
+            Err(PersistenceError::Storage { class: StorageFailureClass::Corruption, message })
+                if message.contains("unexpected steering")));
+        assert_eq!(std::fs::read(&path)?, before);
+    }
+    Ok(())
+}
+
 fn accepted() -> Value {
     json!({
         "status":"accepted", "expected_generation":3, "receipt_key":KEY,

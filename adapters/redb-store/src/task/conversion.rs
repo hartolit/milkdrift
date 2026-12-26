@@ -36,6 +36,17 @@ use std::collections::BTreeSet;
 
 const ACCOUNT_DOCUMENT: u64 = 7;
 
+// Historical receipts prove edits. None of those formats recorded steering
+// or maintained a list of recent direct acceptances.
+pub(super) fn require_manual(document: &Value) -> Result<(), PersistenceError> {
+    if document.get("steering").is_some() || document.get("recent_acceptances").is_some() {
+        return Err(error::corruption(
+            "unexpected steering or recent acceptances in a historical workflow",
+        ));
+    }
+    Ok(())
+}
+
 // Only the saved limits establish the initial tranche. Defaulting a missing
 // field here could grant work the stopped owner had never accepted.
 fn initial_account(document: &Value) -> Result<Value, PersistenceError> {
@@ -50,6 +61,7 @@ fn initial_account(document: &Value) -> Result<Value, PersistenceError> {
 }
 
 pub(super) fn adopt_account(document: &mut Value, version: u64) -> Result<(), PersistenceError> {
+    require_manual(document)?;
     if document.get("schema_version").and_then(Value::as_u64) != Some(version)
         || document.get("account").is_some()
         || document.get("authority_generation").is_some()
@@ -82,6 +94,7 @@ pub(super) fn check_account(document: &Value) -> Result<(), PersistenceError> {
 }
 
 pub(super) fn check_initial_account(document: &Value) -> Result<(), PersistenceError> {
+    require_manual(document)?;
     if document.get("schema_version").and_then(Value::as_u64) != Some(ACCOUNT_DOCUMENT)
         || document.get("account") != Some(&initial_account(document)?)
     {
@@ -287,11 +300,19 @@ pub(crate) fn finish(
     // Reconstruct the account from the stopped owner on every retry. A
     // changed configuration applies only until the first durable approval.
     let has_approvals = version >= 39;
-    let account = if has_approvals {
+    let mut account = if has_approvals {
         management::read(&projected.source, config.workflow_limits)?
     } else {
         management::Account::initial(config.workflow_limits)
     };
+    if version >= 41 {
+        account = account.with_retention(
+            &projected
+                .source
+                .open_table(schema::TASK_RETENTION)
+                .map_err(error::redb)?,
+        )?;
+    }
     index_workflows(db, config, &mut projected, version, account, index)?;
     let Projected {
         source,
@@ -306,7 +327,7 @@ pub(crate) fn finish(
         .require_room(WorkflowLoad::default(), config.active_limits)?;
     let write = db.begin_write().map_err(error::redb)?;
     // Empty stores also need the destination tables.
-    if workflows == 0 {
+    if workflows == 0 && version < 41 {
         super::expiry_queue::initialize(&write)?;
     }
     for table in [
@@ -350,15 +371,18 @@ pub(crate) fn finish(
     {
         return Err(error::corruption("converted workflow inventory differs"));
     }
-    if check_receipts(&source, &write, TASK_RECEIPTS)? != receipts {
+    if check_copied_rows(&source, &write, TASK_RECEIPTS)? != receipts {
         return Err(error::corruption("converted receipt count differs"));
     }
     if has_approvals {
-        check_receipts(&source, &write, schema::TASK_STORAGE_APPROVALS)?;
+        check_copied_rows(&source, &write, schema::TASK_STORAGE_APPROVALS)?;
     } else {
         management::initialize(&write)?;
     }
-    if version == 40 {
+    if version >= 41 {
+        check_copied_rows(&source, &write, schema::TASK_RETENTION)?;
+        check_copied_rows(&source, &write, schema::TASK_EXPIRY_QUEUE)?;
+    } else if version == 40 {
         super::collection::adopt(&write, &source)?;
     } else {
         // Earlier copies may have gained decisions during projection.
@@ -366,13 +390,28 @@ pub(crate) fn finish(
         super::collection::initialize(&write, false)?;
     }
     super::require_capacity(&write, &totals, account)?;
-    totals.write_load_check(&write)?;
     let bytes = json::encode(&totals, "task accounting")?;
-    write
-        .open_table(TASK_ACCOUNTING)
-        .map_err(error::redb)?
-        .insert("global", bytes.as_slice())
-        .map_err(error::redb)?;
+    if version >= 41 {
+        let accounting = write.open_table(TASK_ACCOUNTING).map_err(error::redb)?;
+        if accounting
+            .get("global")
+            .map_err(error::redb)?
+            .as_ref()
+            .map(redb::AccessGuard::value)
+            != Some(bytes.as_slice())
+        {
+            return Err(error::corruption(
+                "conversion changed the original accounting",
+            ));
+        }
+    } else {
+        totals.write_load_check(&write)?;
+        write
+            .open_table(TASK_ACCOUNTING)
+            .map_err(error::redb)?
+            .insert("global", bytes.as_slice())
+            .map_err(error::redb)?;
+    }
     {
         let mut metadata = write.open_table(METADATA).map_err(error::redb)?;
         metadata
@@ -397,9 +436,9 @@ pub(crate) fn finish(
     Ok((workflows, receipts))
 }
 
-// Check the exact request, result and lookup bytes before sealing a resumed
-// copy. The management account covers its own receipts separately.
-fn check_receipts(
+// Check the exact receipt, approval and queue bytes before sealing a resumed
+// copy. Reopening checks their links and charges independently.
+fn check_copied_rows(
     source: &redb::ReadTransaction,
     write: &redb::WriteTransaction,
     definition: TaskTable,
@@ -408,7 +447,7 @@ fn check_receipts(
     let after = write.open_table(definition).map_err(error::redb)?;
     let count = before.len().map_err(error::redb)?;
     if after.len().map_err(error::redb)? != count {
-        return Err(error::corruption("converted receipt count differs"));
+        return Err(error::corruption("copied task table count differs"));
     }
     for row in before.iter().map_err(error::redb)? {
         let (key, value) = row.map_err(error::redb)?;
@@ -419,7 +458,7 @@ fn check_receipts(
             .map(redb::AccessGuard::value)
             != Some(value.value())
         {
-            return Err(error::corruption("converted receipt bytes differ"));
+            return Err(error::corruption("copied task table bytes differ"));
         }
     }
     Ok(count)
@@ -544,7 +583,7 @@ fn index_workflows(
             )?
             .charge(totals.history_bytes)?;
         }
-        if version >= 27 {
+        if (27..41).contains(&version) {
             totals.history_bytes =
                 headers::replace(&write, Some(&prior), &snapshot, totals.history_bytes)?;
         }
@@ -629,21 +668,23 @@ fn index_workflows(
                 super::retention::backfill(&write, &reader.0, &snapshot)?,
             )?;
         }
-        // The first checkpoint and queue must appear together. Without
-        // a checkpoint a retry requires exact source table membership.
-        if position == 0 {
-            super::expiry_queue::initialize(&write)?;
+        if version < 41 {
+            // The first checkpoint and queue must appear together. Without
+            // a checkpoint a retry requires exact source table membership.
+            if position == 0 {
+                super::expiry_queue::initialize(&write)?;
+            }
+            totals.history_bytes = add(
+                totals.history_bytes,
+                super::expiry_queue::backfill(&write, &reader.0, &snapshot)?,
+            )?;
+            write
+                .open_table(TASK_WORKFLOWS)
+                .map_err(error::redb)?
+                .insert(key.value(), bytes.as_slice())
+                .map_err(error::redb)?;
         }
-        totals.history_bytes = add(
-            totals.history_bytes,
-            super::expiry_queue::backfill(&write, &reader.0, &snapshot)?,
-        )?;
         super::require_capacity(&write, totals, account)?;
-        write
-            .open_table(TASK_WORKFLOWS)
-            .map_err(error::redb)?
-            .insert(key.value(), bytes.as_slice())
-            .map_err(error::redb)?;
         progress.record(
             &write,
             key.value(),

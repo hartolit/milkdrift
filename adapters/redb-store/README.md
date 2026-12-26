@@ -79,7 +79,7 @@ Admission and publication check both the logical bytes and the number
 of output records still promised, including a pending upload. A partial
 upload uses one slot and reserves its entire declared size.
 
-Physical 32 through 40 already have the compact proof list. For historical work
+Physical 32 through 41 already have the compact proof list. For historical work
 indexes, the converter compares the earlier projection with the saved
 one before asking runtime to derive current failure and obligation counts.
 An interruption after this step must preserve the new index byte for byte.
@@ -149,6 +149,19 @@ resolve the original decision even after the period changes again.
 Approvals charge ordinary receipt bytes and entries. If a task cannot
 fit its permanent compact evidence, it stays parked so another workflow
 can still release detail.
+
+Physical 42 keeps steering changes and up to eight recent direct acceptances
+in the [control history](src/task/decisions.rs). The writer and integrity
+reader check each new entry against the preceding list and the actor, key
+and generation of its receipt. Older entries leave the list but retain
+their decisions and exact receipts for replay and conflict detection.
+
+Conversion from physical 41 preserves workflow bytes, including any pause.
+It carries forward the existing collection period, approvals, parked tasks
+and queue position. Earlier formats require approval before collection
+starts. Conversion refuses new control fields in any historical workflow.
+The first ordinary edit starts the list without inferring earlier entries
+or enrolling the workflow in steering.
 
 During [scheduling](src/task/scheduling.rs) the adapter charges encoded
 values before decoding them, including the header used to guard a task
