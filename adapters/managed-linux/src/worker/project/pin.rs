@@ -34,14 +34,26 @@ pub(super) fn stage() -> Result<PathBuf, ManagedError> {
 }
 
 fn allocate(root: &Path) -> Result<PathBuf, ManagedError> {
-    use milkdrift_capability::managed::MAX_MANAGED_USES;
+    let allocator = std::fs::File::open(root).map_err(platform_error)?;
+    allocate_slot(root, allocator)
+}
+
+fn allocate_slot(root: &Path, allocator: std::fs::File) -> Result<PathBuf, ManagedError> {
     // A daemon can disappear between create and start. Count abandoned
     // placeholders against the same finite ceiling as active creators. Never
     // remove another invocation's staging name to make space.
-    let allocator = std::fs::File::open(root).map_err(platform_error)?;
     allocator.try_lock().map_err(|error| {
         platform_error(format!("project staging allocation unavailable: {error}"))
     })?;
+    let slot = reserve_slot(root);
+    // A concurrent process launch can inherit the open file description
+    // until exec. Release the lock at the end of allocation even on refusal.
+    allocator.unlock().map_err(platform_error)?;
+    slot.map(tempfile::TempDir::keep)
+}
+
+fn reserve_slot(root: &Path) -> Result<tempfile::TempDir, ManagedError> {
+    use milkdrift_capability::managed::MAX_MANAGED_USES;
     let slots = std::fs::read_dir(root)
         .map_err(platform_error)?
         .take(MAX_MANAGED_USES)
@@ -54,11 +66,10 @@ fn allocate(root: &Path) -> Result<PathBuf, ManagedError> {
     }
     // Podman validates the source during create. Remove this empty placeholder
     // before start. Only the helper's private namespace will contain the mount.
-    Ok(tempfile::Builder::new()
+    tempfile::Builder::new()
         .prefix("pin-")
         .tempdir_in(root)
-        .map_err(platform_error)?
-        .keep())
+        .map_err(platform_error)
 }
 
 pub(super) fn start(
@@ -196,16 +207,38 @@ pub fn run_project_pin_helper(
 
 #[cfg(all(test, target_os = "linux"))]
 #[test]
+fn a_duplicated_directory_handle_does_not_extend_the_staging_lock()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let directory = std::fs::File::open(root.path())?;
+    directory.try_lock()?;
+    assert!(matches!(
+        allocate(root.path()),
+        Err(ManagedError::Platform(_))
+    ));
+    assert_eq!(std::fs::read_dir(root.path())?.count(), 0);
+    directory.unlock()?;
+    let first = allocate_slot(root.path(), directory.try_clone()?)?;
+    let second = allocate(root.path())?;
+    assert_ne!(first, second);
+    assert!(first.is_dir() && second.is_dir());
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
 fn interrupted_placeholders_remain_bounded_without_reusing_or_removing_them()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = tempfile::tempdir()?;
     for _ in 0..milkdrift_capability::managed::MAX_MANAGED_USES {
         allocate(root.path())?;
     }
-    let refusal = allocate(root.path())
+    let directory = std::fs::File::open(root.path())?;
+    let refusal = allocate_slot(root.path(), directory.try_clone()?)
         .err()
         .ok_or("allocated past staging cap")?;
     assert!(refusal.to_string().contains("staging is full"));
+    std::fs::File::open(root.path())?.try_lock()?;
     assert_eq!(
         std::fs::read_dir(root.path())?.count(),
         milkdrift_capability::managed::MAX_MANAGED_USES
