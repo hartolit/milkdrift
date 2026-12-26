@@ -1,6 +1,6 @@
 # Sprint 3 · Keep a workflow usable as it grows
 
-**Phase B in progress.** The [roadmap](../../../product/roadmap.md) owns scope. The
+**Phase C in progress.** The [roadmap](../../../product/roadmap.md) owns scope. The
 [orchestrator](orchestrator.md) owns integration and acceptance. The scan starts at
 `008bc523`. The review and preparation checkpoint is `d6d1bd12`.
 
@@ -16,7 +16,8 @@ formats unchanged. Follow [04](04-removal.md#support-boundary) for the adoption 
 | 01 | `9d6738e1` removed the growing permission list. Both active runs reached 8,192 after two renewals. Automatic release, restart and overlapping holds passed. The real live fixture exhausted bytes before the separate 4,096-slot index check. Repeat on the integrated build in 06. |
 | 02 | `9d6738e1` removed competition for withdrawal space. Converted old copies at 4,095 and 4,096 receipts and at the byte ceiling. Verified replay, conflict, activation races and CLI and browser recovery. Recheck old copies after 04 and in 06. |
 | 03 | `9d6738e1` replaced state-only outcome identity. All 57 model admission cases and both browser returns passed. Earlier opaque evidence requires manual review. Keep this refusal through 04 and the interrupted run in 06. |
-| 04 | Started at `9d6738e1` with the [stopped-copy decision](../../../decisions/0055-stopped-store-adoption.md). Remove managed transfers and graph conversations, then check old grants, held installations, direct refusal, receipt verification and dependencies. |
+| 04 | `82ec03f9` removed managed transfers and graph conversations. Old grants, entered writers, peer proof, scoped receipt checks, direct refusal, follow-up, tool calls and all supported layouts passed. Peer artifacts arrive after acceptance and must pass preparation. Repeat on the integrated candidate in 06. |
+| 05 | Start from `82ec03f9`. Freeze measurement changes first. Compare identical release workloads before changing search or refresh, then repeat the difficult returns and contend for the same controls. |
 
 Phase A took about 37 minutes from launch. The shared run passed 979 cases,
 including all 30 repository contracts. The manual Podman case belongs to 06.
@@ -26,6 +27,16 @@ the shared build queue even though only its private executable was needed.
 In B, wait for the writers' handoffs before the union and isolate long probes
 from the build queue. Keep raw results in `target/sprint3/logs/` and private
 API comparisons in `target/public-api/s3-a/`.
+
+Phase B took about 19 minutes. All 1,324 discovered cases were accounted
+for. The 1,315 automatic cases passed and nine manual cases remain for 06.
+All 42 API comparisons and the dependency checks completed. A review
+across owners caught a second direct admission path before the shared tests.
+The isolated archive probe ran for 133 seconds alongside the API and
+static checks. A lint on a required stored null cost one static rerun.
+The longest shared test run took about four minutes after the queue wait.
+Keep timing runs exclusive in C. Separate the measurement and repair
+checkpoints so a change in instrumentation cannot explain the result.
 
 A person should be able to leave an investigation running, return to the same objective,
 renew it, cancel unwanted work and compare different results. A history of earlier decisions
