@@ -1,6 +1,6 @@
 # 03 · Continuation and spending
 
-**In progress through `da87196f` on Windows.** The
+**In progress through `a3035987` on Windows.** The
 [renewal checks](../../verification-evidence.md#independent-workflow-renewal)
 cover a separate reviewer, exact replay, retained spending and a pause
 across restart. Physical 34 adds the initial account at offline conversion.
@@ -32,7 +32,12 @@ Physical 38 moves [closed corrective roots](../../verification-evidence.md#close
 out of scheduling reads. Reopening a chain restores its spent allowance.
 Physical 39 and Control 3.13 [protect storage approvals](../../verification-evidence.md#raising-shared-storage-limits).
 Direct Chrome, 45 connected cases and lost-response recovery passed.
+Physical 40 [guards one settled root](../../verification-evidence.md#guarding-one-settled-task).
+The daemon does not run collection yet. The runtime can replace eligible
+detail under the writer, keep the original charge and reject stale edits.
+Offline checks preserved 20 stopped sources through physical 39.
 [03](03-continuation.md) still needs rolling collection, including
 artifact pins and preview for adopted stores, and the remaining production
 growth and interruption cases.
-Finish those checks before 04. [10](10-acceptance.md) owns the full gate.
+Finish 03 and hand off for architecture review before starting 04.
+[10](10-acceptance.md) owns the full gate.

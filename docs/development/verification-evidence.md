@@ -1168,6 +1168,35 @@ The rebuilt daemon inspected 17 stopped stores from physical 28 through
 database hashes and modification times were unchanged. Inspection used
 private scratch and did not activate an installation.
 
+### Guarding one settled task
+
+The Windows checks for physical 40 at `a3035987` covered a single
+replacement under the store writer. Removing a leaf released its
+predecessor only after the remaining consumers let go. A stale selection,
+altered spending, earlier cutoff, unconfirmed cleanup, missing link or
+unreported publication prevented replacement. After a lost commit reply,
+reopening showed one complete inventory. Retrying cleanup still required
+the original dispatch. A frozen neighbor executed with its original input
+after a replacement and restart. Replay and changed-request conflicts
+survived expiry. The daemon did not schedule collection.
+
+The rebuilt daemon inspected 20 stopped stores from physical 28 through
+39 with 366 workflows and 1,936 command receipts. All source database
+hashes and modification times stayed unchanged. Separate conversion tests
+checked interrupted adoption, existing storage approvals and the disabled
+period on the new copy. No live store was converted.
+
+Ten focused packages passed 678 tests and doctests. The daemon passed
+122 cases, with manual peer longevity excluded. The connected CLI and
+12 fixture tests passed. Direct Chrome refused a missing credential and
+showed the same protected totals after restarting Studio A. After moving
+the input binding helper to the existing rebinding module, the runtime and
+control rerun passed 218 cases. Format, workspace check, focused Clippy,
+strict rustdoc, 30 repository contracts and patch checks passed. Both API
+inventories exposed the new expiry port, counts and runtime operation
+without changing the public daemon or control surface. Logs are under
+`target/revival-03/expire-*` and `check40-*`.
+
 ## First workflow and result
 
 On December 15 the Linux checkout still included the earlier cleanup based on `bf7f74d0`.
