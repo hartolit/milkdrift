@@ -213,6 +213,23 @@ Readiness is coarse and authenticated; detailed health reports owner queue, work
 state without task content or credentials. Startup success alone does not qualify a configured
 process, endpoint, managed installation or physical peer. Use a bounded real task to observe it.
 
+## Attach an existing folder
+
+Prepare a dedicated directory on the Linux workflow daemon. Keep configuration,
+data, credential files, executables and installation state outside it. Give the
+person [scoped project permission](authority.md#project-folders). In **Projects**
+choose **Browse permitted folders**, select the directory and attach it. Start
+with file reads. To run a trusted host process, configure a process profile with
+`working_directory` set to `{"type":"project"}` and a writable root covering that
+directory. Review the process generation and explicitly allow changes.
+
+Use the [CLI](../../apps/cli/README.md#work-in-a-project) or the browser to review
+the selection before submitting. If the folder moves, restore the pinned directory
+or choose a new registration for new work. A replacement at the same path does
+not acquire the old permissions. An uncertain writer retains its claim. Inspect
+its outcome before retrying. Unregistering an unused project only removes its
+registration. External editors remain outside Milkdrift's claim coordination.
+
 ## Bounds and shutdown
 
 The runtime owner queue, effect threads, dispatch queue, cancellation queue and claim batch are
@@ -281,11 +298,13 @@ choice. A receipt position includes the actor and command key. A truncated posit
 can lose the final distinguishing bytes. Use the same binary for the whole scan.
 
 For a stopped physical 19 or 20 task store with internal format 22, or physical
-25 through 43 with the matching internal format, use a private scratch directory outside the
+25 through 44 with the matching internal format, use a private scratch directory outside the
 data root with space for the complete store, the new task rows and an additional database
 copy for verification. Run
 `milkdrift-daemon storage-admin --root DATA --scratch PRIVATE check-legacy-tasks`.
-It verifies the historical task envelopes, frozen entries, reservations, receipt bytes
+For physical 44 the copy gains empty project tables. The check compares existing
+records byte for byte without changing assessment state or planner permissions.
+For earlier sources it verifies the historical task envelopes, frozen entries, reservations, receipt bytes
 and counts on a disposable copy. It converts one workflow at a time, reads each task back
 and compares every receipt byte. When the copy reopens, the checker compares the
 unchanged database records with the staged copy, including the installation identity,

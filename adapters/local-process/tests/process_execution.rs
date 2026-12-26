@@ -448,7 +448,7 @@ fn local_process_adapter_passes_shared_conformance() -> TestResult {
 fn setup(
     profile: milkdrift_local_process::ProcessProfile,
     data: Arc<TestDataAccess>,
-    secrets: Arc<InMemorySecretResolver>,
+    secrets: Arc<dyn milkdrift_capability_host::SecretResolver>,
 ) -> TestResult<(CapabilityHost, ResolvedCapabilitySnapshot)> {
     let operation = profile.operation().clone();
     let adapter = Arc::new(LocalProcessAdapter::new(profile, data, secrets)?);
@@ -1031,3 +1031,7 @@ mod process_cleanup;
 
 #[path = "process_execution/shutdown.rs"]
 mod shutdown;
+
+#[cfg(target_os = "linux")]
+#[path = "process_execution/projects.rs"]
+mod projects;

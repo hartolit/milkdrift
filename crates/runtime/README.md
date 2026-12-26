@@ -1,5 +1,11 @@
 # milkdrift-runtime
 
+When a task selects a [project](../../docs/reference/control-api.md#project-folders),
+check its resolved selection before committing the task. The workflow write guards
+the reviewed project generation. Scheduling freezes the accepted binding in the
+dispatch and includes both requested and resolved filesystem scopes in the current
+execution check. Changing defaults cannot redirect a waiting task.
+
 `TaskRuntime` owns the ordinary task state machine. The daemon supplies its durable `WorkflowStore`,
 capability executor, authority evaluator, clock, and identity generator. Runtime admits task batches,
 freezes starts, accepts observations and preserves uncertainty. It has no inference engine and owns

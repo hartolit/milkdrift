@@ -1,7 +1,10 @@
 //! The stopped owner stays locked throughout verification and release. A
 //! separate reference copy keeps the original read transaction available
 //! even after an interrupted destination has replaced some workflow rows.
-use super::{LegacyCopy, activation, backup, paths, project_tasks, seal::Seal, verify_readers};
+use super::{
+    LegacyCopy, activation, backup, paths, prepare_copy, seal::Seal, verify_preserved,
+    verify_readers,
+};
 use crate::{
     RedbStoreConfig, error,
     offline::{self, MAX_OFFLINE_DATABASE_BYTES, OfflineStore, refuse_inspection_clone},
@@ -151,24 +154,22 @@ impl LegacyCopy {
             let database =
                 Database::open(destination.join(DATABASE_FILENAME)).map_err(error::database)?;
             if original.needs_projection(&database, config)? {
-                let projected = project_tasks(
-                    original.format,
+                prepare_copy(
+                    (original.format, source),
                     &database,
-                    source,
                     config,
                     project,
                     project_addressed,
+                    index,
+                    |digest| seal.bind(digest),
                 )?;
-                conversion::finish(&database, config, projected, index, |digest| {
-                    seal.bind(digest)
-                })?;
             }
             drop(database);
         }
         let inspected = OfflineStore::open(destination, scratch)?;
         let selected = inspected.store.database.begin_read().map_err(error::redb)?;
         seal.verify(conversion::read_digest(&selected)?)?;
-        conversion::verify_preserved(
+        verify_preserved(
             &original.reference.begin_read().map_err(error::redb)?,
             &selected,
             original.format,

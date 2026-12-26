@@ -48,6 +48,10 @@ struct Row {
     // can open this one-use window before the adapter starts staging.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     awaiting_peer: bool,
+    // A configured process may hold a writer directory outside the file
+    // tool's declared set. Bind the complete claim while the entry is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    configured_claim: Option<String>,
 }
 
 impl Row {
@@ -86,7 +90,14 @@ impl Row {
             return Ok(Exhausted);
         }
         history::restore(&read.open_table(TASK_FACTS).map_err(error::redb)?, self)?;
-        match super::proofs::check_task(read, &self.workflow, &self.task, &self.document, mode)? {
+        match super::proofs::check_task(
+            read,
+            &self.workflow,
+            &self.task,
+            &self.document,
+            self.configured_claim.as_deref(),
+            mode,
+        )? {
             Ready(()) => Ok(Ready(expansion)),
             Exhausted => Ok(Exhausted),
         }
@@ -475,6 +486,7 @@ fn write_rows(
             document,
             facts: None,
             awaiting_peer: false,
+            configured_claim: None,
         };
         let previous = prior
             .as_ref()
@@ -488,6 +500,22 @@ fn write_rows(
             })
             .transpose()?;
         if let WriteKind::Online(pending) = &mut kind {
+            if next.document.pointer("/frozen/entered") == Some(&serde_json::Value::Bool(true))
+                && matches!(
+                    next.document
+                        .get("state")
+                        .and_then(serde_json::Value::as_str),
+                    Some("running" | "uncertain")
+                )
+            {
+                if let Some(entered) = previous.as_ref().filter(|row| {
+                    row.document.pointer("/frozen/entered") == Some(&serde_json::Value::Bool(true))
+                }) {
+                    next.configured_claim.clone_from(&entered.configured_claim);
+                } else {
+                    next.configured_claim = super::proofs::configured_claim(write, &next.document)?;
+                }
+            }
             peer::transition(write, previous.as_ref(), &mut next)?;
             peer_wake.observe(previous.as_ref(), &next);
             if let Some(start) = next.document.get("frozen").filter(|value| !value.is_null())
@@ -555,6 +583,7 @@ fn write_rows(
             if previous.document == next.document
                 && previous.facts == next.facts
                 && previous.awaiting_peer == next.awaiting_peer
+                && previous.configured_claim == next.configured_claim
             {
                 continue;
             }

@@ -1,5 +1,10 @@
 # milkdrift-blueprint
 
+For tasks in a [project](../../docs/reference/control-api.md#project-folders),
+`TaskExecution` distinguishes a request for the current defaults from a complete
+explicit choice. An accepted binding records the folder identity, generation,
+scopes and tools. A standalone task needs no project.
+
 This crate defines ordinary task workflows. A task names an external capability, instructions,
 explicit inputs, dependencies, output promises, and optional native filesystem access. It contains
 no scheduler and grants no authority. [ADR 0051](../../docs/decisions/0051-daemon-task-workflows.md)

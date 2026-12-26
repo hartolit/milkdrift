@@ -91,6 +91,7 @@ impl Assessment {
             CapabilityRequirement::new(OperationId::new("model.generate").map_err(invalid)?)
                 .exact(CapabilityId::new(&self.reviewer).map_err(invalid)?);
         let definition = TaskDefinition {
+            execution: Default::default(),
             actions: Some(TaskActionPolicy {
                 automatic_repair: false,
             }),
@@ -126,6 +127,14 @@ pub(in crate::tasks) fn authoring(
         ));
     }
     let mut example = task.definition.clone();
+    if let Some(binding) = task.definition.execution.binding() {
+        example.execution = milkdrift_blueprint::TaskExecution::Explicit {
+            expected_generation: binding.generation,
+            settings: binding.settings.clone(),
+            access: milkdrift_blueprint::TaskProjectAccess::None,
+            tools: Vec::new(),
+        };
+    }
     example.actions = None;
     example.inputs.clear();
     example.dependencies.clear();

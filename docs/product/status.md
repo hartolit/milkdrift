@@ -149,12 +149,15 @@ assembles that task's full history. An existing database with a second hard link
 either name. [Offline copies](../operations/daemon.md#offline-inspection-and-backup)
 also require independent files for artifacts, uploads and execution work.
 
-There is no durable project catalog or workflow-to-project association. Current **Project** choices
-are filesystem grant roots with tools configured per task. Process working directories come from
-operator profiles. Podman workers use installation-owned volumes and reject arbitrary host mounts.
-Selecting a model does not provision a project folder, toolchain or shared execution directory.
-The [accepted project design](../decisions/0054-continuous-workflows.md#project-files-and-tools)
-remains unimplemented.
+On Linux, people with [project permission](../operations/authority.md#project-folders)
+can attach existing daemon folders, group workflows, review effective access and change
+defaults for future tasks. The CLI and browser also support standalone tasks. A project-aware
+host process needs explicit write permission and a pinned working directory. File-only tasks
+can use read-only scopes. Registration leaves files in place, including edits made outside
+Milkdrift. Podman workers still use installation-owned volumes.
+
+The stopped-copy step from physical 44 preserves earlier work without associating it
+with a project. No earlier daemon or client runs against the new format.
 
 The owner found earlier interactions overwhelming. Controlled fixtures exercise task submission,
 reconnect and follow-up. Whether a person can use the current setup and complete real work
@@ -185,8 +188,8 @@ The store is a development cutover. Earlier graph, revision, proposal, controlle
 prompt-sequence, workflow-publication and evaluated-learning product paths are retired, with no
 migration or compatibility reader in the current executable. Only offline inspection reads task documents 3–6.
 A version 3 question without an identified owner becomes an explicit pause. The current daemon opens
-physical 44 stores created fresh or activated after offline checks. Offline staging preserves the source and guards its copy.
-Both inline and addressed offline projections hold existing and late proposals from
+physical 45 stores created fresh or activated after offline checks. Offline staging preserves the source and guards its copy.
+For sources through physical 43, inline and addressed offline projections hold existing and late proposals from
 legacy planners for individual review. Newly created planners still use the checked proposal path.
 The offline check keeps the input values visible in physical 19, 20 and 25. Older
 replacements are unavailable there. Physical 26 through 43 retain their binding

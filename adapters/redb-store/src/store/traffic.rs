@@ -233,6 +233,8 @@ mod tests {
             .ok_or("missing traffic measurement")?;
         let id = WorkflowId::new("private-workflow")?;
         let mut commit = WorkflowCommit {
+            project_id: None,
+            project_guard: None,
             lineage_changes: Default::default(),
             input_bindings: Vec::new(),
             task_rows: [(

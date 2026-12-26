@@ -43,7 +43,7 @@ fn every_initialized_table_is_required_and_type_checked_on_reopen()
         .map(|table| table.name().to_owned())
         .collect();
     // Independent physical-format expectation, never generated from the declaration macro.
-    assert_eq!(names.len(), 62);
+    assert_eq!(names.len(), 65);
     drop(database);
     for name in names {
         for malformed in [false, true] {
@@ -88,7 +88,7 @@ fn extra_physical_tables_are_refused_without_repair() -> Result<(), Box<dyn std:
         assert_corruption(validate(directory.path()));
         let database = Database::open(directory.path().join(DATABASE_FILENAME))?;
         let read = database.begin_read()?;
-        assert_eq!(read.list_tables()?.count(), 62 + usize::from(!multimap));
+        assert_eq!(read.list_tables()?.count(), 65 + usize::from(!multimap));
         assert_eq!(read.list_multimap_tables()?.count(), usize::from(multimap));
     }
     Ok(())
@@ -146,12 +146,20 @@ fn physical_40_excludes_the_expiry_queue_and_39_both_retention_tables()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = TempDir::new()?;
     let db = initialize(directory.path())?;
+    assert_corruption(super::validate_expiry_tables(&db.begin_read()?));
+    let write = db.begin_write()?;
+    for table in super::PROJECT_TABLES {
+        assert!(write.delete_table(table)?);
+    }
+    write.commit()?;
+    super::validate_expiry_tables(&db.begin_read()?)?;
+    assert_corruption(super::validate_tables(&db.begin_read()?));
     assert_corruption(super::validate_retention_tables(&db.begin_read()?));
     let write = db.begin_write()?;
     assert!(write.delete_table(super::TASK_EXPIRY_QUEUE)?);
     write.commit()?;
     super::validate_retention_tables(&db.begin_read()?)?;
-    assert_corruption(super::validate_tables(&db.begin_read()?));
+    assert_corruption(super::validate_expiry_tables(&db.begin_read()?));
     let write = db.begin_write()?;
     assert!(write.delete_table(super::TASK_EXPIRED)?);
     assert!(write.delete_table(super::TASK_RETENTION)?);

@@ -1,5 +1,5 @@
 //! A pending planner and a frozen task can survive on the same workflow
-//! as a late peer observation. Converting the copy must park only assessment.
+//! as a late peer observation. Only pre-44 planners need new review holds.
 use super::*;
 use crate::offline::ConversionOperation;
 use milkdrift_persistence::{WorkflowIndexUpgrade, WorkflowWakeReason as Wake, WorkflowWakeTimes};
@@ -23,7 +23,7 @@ fn historical_index(pending: bool) -> Value {
     json!([{"live":{"draft":{"stage":{"frozen":{"peer_due":0}}}}, "pending":candidates},check.repeat(64)])
 }
 
-fn pending_source(root: &Path) -> TestResult<(WorkflowSnapshot, Value)> {
+fn pending_source(root: &Path, physical: u64) -> TestResult<(WorkflowSnapshot, Value)> {
     let store = RedbStore::open(root)?;
     let mut row = task();
     *row.pointer_mut("/frozen/reports").ok_or("reports")? = json!([]);
@@ -74,6 +74,8 @@ fn pending_source(root: &Path) -> TestResult<(WorkflowSnapshot, Value)> {
         }
         task_rows.insert(TaskId::new("draft")?, row.clone());
         store.commit_workflow(WorkflowCommit {
+            project_id: None,
+            project_guard: None,
             expected_generation: generation.checked_sub(1),
             snapshot: snapshot.clone(),
             task_rows,
@@ -94,7 +96,7 @@ fn pending_source(root: &Path) -> TestResult<(WorkflowSnapshot, Value)> {
     );
     let saved = store.workflow(&snapshot.workflow)?.ok_or("lost workflow")?;
     drop(store);
-    previous_format(&Database::open(root.join(DATABASE_FILENAME))?, 43)?;
+    previous_format(&Database::open(root.join(DATABASE_FILENAME))?, physical)?;
     Ok((saved, row))
 }
 
@@ -115,14 +117,14 @@ fn physical_43_parks_pending_and_future_plans_while_preserving_peer_lookup_and_d
     let root = private_test_directory()?;
     let scratch = private_test_directory()?;
     let destination = &scratch.path().join("converted");
-    let (saved, remote) = pending_source(root.path())?;
+    let (saved, remote) = pending_source(root.path(), 43)?;
     let path = root.path().join(DATABASE_FILENAME);
     let source = fs::read(&path)?;
     assert!(matches!(
         RedbStore::open(root.path()),
         Err(PersistenceError::UnsupportedVersion {
             found: 43,
-            supported: 44,
+            supported: 45,
             ..
         })
     ));
@@ -191,6 +193,8 @@ fn physical_43_parks_pending_and_future_plans_while_preserving_peer_lookup_and_d
     snapshot.generation = 5;
     let usage = store.workflow_storage_usage()?;
     let rejected = store.commit_workflow(WorkflowCommit {
+        project_id: None,
+        project_guard: None,
         expected_generation: Some(4),
         snapshot,
         task_rows: BTreeMap::from([(TaskId::new("draft")?, remote)]),
@@ -206,10 +210,40 @@ fn physical_43_parks_pending_and_future_plans_while_preserving_peer_lookup_and_d
 }
 
 #[test]
+fn physical_44_preserves_pending_plans_without_projecting_any_task() -> TestResult {
+    let root = private_test_directory()?;
+    let scratch = private_test_directory()?;
+    let (saved, remote) = pending_source(root.path(), 44)?;
+    let path = root.path().join(DATABASE_FILENAME);
+    let source = fs::read(&path)?;
+    let config = RedbStoreConfig::new(root.path());
+    let (_, count, receipts) = LegacyCopy::inspect_tasks(
+        &config,
+        scratch.path(),
+        |_| Err(error::corruption("unexpected inline projection")),
+        |_, _| Err(error::corruption("unexpected input projection")),
+        |_, _, _| Err(error::corruption("unexpected work index projection")),
+        |reader, snapshot| {
+            assert_eq!(snapshot, saved);
+            let rows = reader.workflow_tasks(&snapshot.workflow, 4, None, 2)?;
+            assert_eq!(rows.items.first().map(|(_, value)| value), Some(&remote));
+            assert_eq!(
+                rows.items.last().map(|(_, value)| value),
+                Some(&json!({"id":"plan"}))
+            );
+            Ok(())
+        },
+    )?;
+    assert_eq!((count, receipts), (1, 2));
+    assert_eq!(fs::read(path)?, source);
+    Ok(())
+}
+
+#[test]
 fn physical_43_refuses_rewritten_indexes_and_injected_assessment_authority() -> TestResult {
     let root = private_test_directory()?;
     let scratch = private_test_directory()?;
-    let (saved, _) = pending_source(root.path())?;
+    let (saved, _) = pending_source(root.path(), 43)?;
     let mut paused = saved.clone();
     paused.activity.assess = false;
     assert!(conversion::require_parked(&paused).is_err());
@@ -387,6 +421,8 @@ fn a_typed_review_is_frozen_only_for_its_assigned_source_and_cannot_predate_phys
     let usage = store.workflow_storage_usage()?;
     snapshot.generation = 3;
     let rejected = store.commit_workflow(WorkflowCommit {
+        project_id: None,
+        project_guard: None,
         expected_generation: Some(2),
         snapshot: snapshot.clone(),
         task_rows: BTreeMap::from([(task_id, task())]),

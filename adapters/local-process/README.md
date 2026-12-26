@@ -29,10 +29,21 @@ artifact owner; workflow inputs retain their exact causal manifest. Each argumen
 value containing spaces or shell metacharacters stays in that argument; the adapter does not insert
 a shell. The configured executable still determines how it interprets those arguments.
 
-`WorkingDirectoryMode` is a consequential choice. Isolated modes use the leased execution directory.
-`AuthorizedHostPath` enters an explicitly allowed persistent repository while input materialization
-and declared output paths remain under the separate leased root. Sequential invocations can therefore
-share repository progress; parallel branches need explicitly separate workspaces.
+Isolated modes use the leased execution directory. For a fixed persistent repository,
+`AuthorizedHostPath` uses the operator's configured directory. The host takes a writer claim on
+that directory even for a direct invocation or a process offered to a model. Concurrent writers
+need separate workspaces.
+
+On Linux, set `working_directory` to `{"type":"project"}` to reuse one profile across selected
+projects. The task must select this exact process generation and permit changes to the whole
+project. The profile's read-write roots must cover both the project and the leased execution
+directory. A project containing the registered executable is refused. The adapter verifies the
+accepted directory identity, holds its descriptor through spawn and rechecks the selection before
+launch. An unassociated task or a task with empty or read-only access cannot use this mode.
+
+For both persistent modes, materialized inputs and declared output paths stay under the separate
+leased root. A working directory selects where the program starts. It does not confine the
+program's filesystem access. Use only trusted executables.
 
 The child environment starts empty and receives only allowlisted non-secret variables and resolved
 secret references. A secret-bearing profile must disable text progress streaming. Captured stdout

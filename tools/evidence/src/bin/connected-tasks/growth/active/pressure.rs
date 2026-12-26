@@ -257,6 +257,7 @@ pub(super) async fn run(instance: &mut Daemon, binary: &Path) -> EvidenceResult<
     let api = client(instance)?;
     let reviewer = manager(instance)?;
     let create = CreateWorkflowRequest {
+        project_id: None,
         request_id: "pressure-create".into(),
         title: "Verify reserved controls".into(),
         description: String::new(),

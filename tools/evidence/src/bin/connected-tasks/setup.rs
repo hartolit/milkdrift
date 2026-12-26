@@ -21,6 +21,7 @@ pub(super) struct Configured {
     pub endpoint: String,
     pub token: String,
     pub limited_token: Option<String>,
+    pub project: Option<(String, PathBuf)>,
     pub renewer_token: Option<String>,
     pub manager_token: Option<String>,
     pub retention_token: Option<String>,
@@ -253,6 +254,36 @@ pub(super) fn configure(
     fs::create_dir(&credentials)?;
     private_directory(&credentials)?;
     let token = credential(&mut validated, &credentials, "operator")?;
+    let project = if canvas_cases && cfg!(target_os = "linux") {
+        let folder = root.join(format!("project-{name}"));
+        fs::create_dir(&folder)?;
+        for child in ["workshop", "spare"] {
+            fs::create_dir(folder.join(child))?;
+        }
+        let folder = folder.canonicalize()?;
+        fs::write(
+            folder.join("workshop/brief.txt"),
+            b"Measured browser refresh",
+        )?;
+        let mut actor = validated
+            .actors
+            .first()
+            .cloned()
+            .ok_or("missing project actor")?;
+        actor.actor = format!("human:browser-{name}-project");
+        actor.grant_id = format!("grant:browser-{name}-project");
+        actor.credential_ref = "credential:project".into();
+        actor.preset = AuthorityPresetConfig::ProjectOwner;
+        actor.authority.resources.daemon.configuration = false;
+        actor.authority.resources.filesystem = vec![FilesystemScope::from_canonical_host_path(
+            &folder,
+            [AccessMode::Read, AccessMode::Write].into(),
+        )?];
+        validated.actors.push(actor);
+        Some((credential(&mut validated, &credentials, "project")?, folder))
+    } else {
+        None
+    };
     let limited_token = canvas_cases
         .then(|| restricted_actor(&mut validated, &credentials, name))
         .transpose()?;
@@ -292,6 +323,7 @@ pub(super) fn configure(
         endpoint: format!("http://{endpoint}"),
         token,
         limited_token,
+        project,
         renewer_token,
         manager_token,
         retention_token,

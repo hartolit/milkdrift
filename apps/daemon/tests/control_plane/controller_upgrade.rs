@@ -105,11 +105,13 @@ fn save_previous_work(
     let original = request.tasks.first().ok_or("task absent")?;
     let definition = &original.definition;
     let typed = WorkflowCreate {
+        project_id: None,
         title: request.title.clone(),
         description: request.description.clone(),
         tasks: vec![NewTask {
             alias: TaskId::new(&original.alias)?,
             definition: TaskDefinition {
+                execution: Default::default(),
                 title: definition.title.clone(),
                 description: definition.description.clone(),
                 instructions: definition.instructions.clone(),

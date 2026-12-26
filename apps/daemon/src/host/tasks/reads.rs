@@ -75,7 +75,7 @@ impl Owner {
         )?;
         // Reviewers and storage managers can reconnect without catalog access.
         // Keep the full catalog checks for callers entitled to request authoring options.
-        let (capabilities, authoring, project_roots) = if session
+        let (capabilities, authoring, filesystem_roots) = if session
             .grant
             .operations()
             .contains(&AuthorityOperation::ListCapabilities)
@@ -83,7 +83,7 @@ impl Owner {
             (
                 self.capabilities(session)?,
                 self.task_authoring(session)?,
-                Self::task_project_roots(session),
+                Self::task_filesystem_roots(session),
             )
         } else {
             (Vec::new(), Vec::new(), Vec::new())
@@ -107,12 +107,14 @@ impl Owner {
         let metadata = self.daemon_metadata(session)?;
         let operations = session.grant.operations();
         Ok(TaskSessionDto {
+            can_inspect_projects: operations.contains(&AuthorityOperation::InspectProject),
+            can_manage_projects: operations.contains(&AuthorityOperation::ManageProject),
             host_capacity: self.host_capacity(session)?,
             can_inspect_workflows: operations.contains(&AuthorityOperation::InspectRun),
             can_create: operations.contains(&AuthorityOperation::CreateRun)
                 && operations.contains(&AuthorityOperation::StartRun),
             authoring,
-            project_roots,
+            filesystem_roots,
             input_limit_bytes: u32::try_from(milkdrift_blueprint::MAX_TASK_TEXT_BYTES)
                 .map_err(failure)?,
             task_output_limit_bytes: milkdrift_blueprint::MAX_TASK_OUTPUT_BYTES,
@@ -132,6 +134,8 @@ impl Owner {
         search: &str,
         cursor: Option<&str>,
         limit: u16,
+        project_id: Option<&str>,
+        earlier: bool,
     ) -> Result<WorkflowPageDto, PublicFailure> {
         if !(1..=200).contains(&limit) || search.len() > 256 {
             return Err(failure("page bounds or search are invalid"));
@@ -143,7 +147,14 @@ impl Owner {
         {
             return Err(super::super::read_model::unauthorized());
         }
-        let feed = format!("tasks:{}:{}", self.host_id, blake3::hash(search.as_bytes()));
+        if earlier && project_id.is_some() {
+            return Err(failure("choose a project or earlier workflows"));
+        }
+        if let Some(project) = project_id {
+            self.authorized_project(session, project, AuthorityOperation::InspectProject)?;
+        }
+        let query = serde_json::to_vec(&(search, project_id, earlier)).map_err(failure)?;
+        let feed = format!("tasks:{}:{}", self.host_id, blake3::hash(&query));
         let binding = session.cursor_binding(&feed);
         let mut position = cursor
             .map(|cursor| {
@@ -205,6 +216,12 @@ impl Owner {
                 {
                     continue;
                 }
+                let association = self.visible_project(session, &snapshot.workflow)?;
+                if (earlier && association.is_some())
+                    || project_id.is_some_and(|id| association.as_deref() != Some(id))
+                {
+                    continue;
+                }
                 let title_matches = search.is_empty()
                     || snapshot.title.to_lowercase().contains(&search)
                     || snapshot.description.to_lowercase().contains(&search);
@@ -229,7 +246,7 @@ impl Owner {
                         }
                     }
                 }
-                let summary = workflow_summary(snapshot);
+                let summary = workflow_summary(snapshot, association);
                 let bytes = serde_json::to_vec(&summary).map_err(failure)?.len();
                 if page_bytes + bytes > 900_000 && !items.is_empty() {
                     position = previous;
@@ -394,6 +411,7 @@ impl Owner {
         let (execution_grant, offered_grant) =
             super::grants::review(self.workflow()?, &record, owner, can_renew)?;
         Ok(WorkflowReadDto {
+            project_id: self.visible_project(session, &record.header.workflow)?,
             review: Some(super::direction::review(
                 &record,
                 session.context.actor().as_str(),
@@ -561,6 +579,24 @@ impl Owner {
             }
             Err(error) => return Err(error),
         };
+        let mut definition = mapping::definition(&task.definition)?;
+        if let Some(binding) = task.definition.execution.binding()
+            && let Err(error) = self.authorized_project(
+                session,
+                &binding.project_id,
+                AuthorityOperation::InspectProject,
+            )
+        {
+            if !matches!(error.code, ErrorCode::NotFound | ErrorCode::Unauthorized) {
+                return Err(error);
+            }
+            // Workflow visibility does not disclose another filesystem scope. Keep the
+            // task inspectable while making this incomplete projection impossible to reuse.
+            definition.execution =
+                milkdrift_control_protocol::task_execution::TaskExecutionDto::Restricted;
+            definition.paths.clear();
+            definition.tools.clear();
+        }
         Ok(TaskReadDto {
             peer_recovery: self.peer_recovery(session, workflow, task),
             inline_inputs: self.supplied_input_reads(
@@ -578,7 +614,7 @@ impl Owner {
             origin: None,
             id: task.id.to_string(),
             version: task.version,
-            definition: mapping::definition(&task.definition)?,
+            definition,
             state: match task.state {
                 TaskState::Queued => TaskStateDto::Queued,
                 TaskState::Running => TaskStateDto::Running,
@@ -873,8 +909,12 @@ fn task_summary(workflow: &str, task: &TaskRecord) -> TaskSummaryDto {
         has_result: task.effective_result().is_some(),
     }
 }
-fn workflow_summary(header: milkdrift_persistence::WorkflowHeader) -> WorkflowSummaryDto {
+fn workflow_summary(
+    header: milkdrift_persistence::WorkflowHeader,
+    project_id: Option<String>,
+) -> WorkflowSummaryDto {
     WorkflowSummaryDto {
+        project_id,
         id: header.workflow.to_string(),
         title: header.title,
         description: header.description,

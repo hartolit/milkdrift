@@ -457,6 +457,7 @@ async fn independent_work(
     };
     let receipt = owner
         .create_workflow(&CreateWorkflowRequest {
+            project_id: None,
             request_id: "parallel-work".into(),
             title: "Calibrate while the measurement is outstanding".into(),
             description: "Independent work on the originating host".into(),

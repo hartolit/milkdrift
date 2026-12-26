@@ -385,6 +385,15 @@ resolution must not enable `test-support`, `test-admin` or `operational-evidence
 The shared child/HTTP fixture lifecycle preserves failure and cleanup evidence; it is not a product
 server implementation. UI caches and generated DTOs add no durable authority.
 
+## Project boundaries
+
+Blueprint owns execution intent and the accepted folder selection. Use the typed
+project store to guard a workflow commit. Control resolves the submitted intent
+through the same task owner for people and model proposals. Runtime preserves the
+original request for replay and passes the accepted scopes to capability host.
+Native directory capture, declared process writers and the serving claim port are
+workspace contracts. The CLI and web client consume the [public routes](control-api.md#project-folders).
+
 ## Review method
 
 Trace changed exports through production callers, tests, docs and wire/durable readers. Inspect

@@ -409,6 +409,10 @@ pub struct WorkflowCommandReceipt {
 /// All durable facts of a task transition, committed atomically.
 #[derive(Clone, Debug)]
 pub struct WorkflowCommit {
+    /// Reviewed project generation for newly resolved task bindings, checked in this transaction.
+    pub project_guard: Option<(String, u64)>,
+    /// Initial project association, committed with a new workflow and never inferred from paths.
+    pub project_id: Option<String>,
     /// Closed corrective roots changed by this transition. Store the exact
     /// failure count, even zero. Remove the proof when a root returns to
     /// the work index. Omitted roots keep their current evidence.

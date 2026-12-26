@@ -136,6 +136,7 @@ pub(crate) fn definition(
     repository: Option<&Path>,
 ) -> TaskDefinitionDto {
     TaskDefinitionDto {
+        execution: Default::default(),
         authoring_generation: None,
         actions: None,
         tools: Vec::new(),
@@ -246,6 +247,7 @@ pub(crate) fn process_request(capability: &str, repository: &Path) -> CreateWork
         524_288,
     );
     CreateWorkflowRequest {
+        project_id: None,
         request_id: "external-process-create".into(),
         title: PROCESS_WORKFLOW.into(),
         description: "Controlled failure, independent review and explicit corrective future work"
@@ -345,6 +347,7 @@ pub(crate) fn model_request(capability: &str, repository: &Path) -> CreateWorkfl
         definition: model,
     });
     CreateWorkflowRequest {
+        project_id: None,
         request_id: "external-model-create".into(),
         title: MODEL_WORKFLOW.into(),
         description: "Explicit immutable input selection across a durable pre-entry wait".into(),

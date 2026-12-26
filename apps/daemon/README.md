@@ -1,5 +1,9 @@
 # Daemon
 
+To attach a prepared folder on Linux, follow the [project setup](../../docs/operations/daemon.md#attach-an-existing-folder).
+The daemon filters choices using the authenticated grant, protects operator inputs
+and pins each selected directory. A project change affects future submissions only.
+
 For a supervised daemon, pass `--shutdown-on-stdin-eof` and keep a dedicated stdin pipe
 open. Closing the pipe starts the same shutdown procedure as Ctrl-C. Wait for successful
 exit before reopening the store. A console or a closed input can end this mode immediately.

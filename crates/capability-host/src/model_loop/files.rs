@@ -69,7 +69,6 @@ fn open_claimed(
     directory: bool,
 ) -> Result<File, AdapterError> {
     use rustix::fs::{Mode, OFlags, ResolveFlags};
-    use std::os::unix::fs::MetadataExt;
     for root in roots {
         if write && !root.write {
             continue;
@@ -82,20 +81,8 @@ fn open_claimed(
         };
         // Pin the directory whose identity was durably claimed. Replacing its path or retargeting
         // an alias cannot change this descriptor or the scope of the following relative open.
-        let pinned = File::from(
-            rustix::fs::open(
-                &root.physical,
-                OFlags::RDONLY | OFlags::CLOEXEC | OFlags::DIRECTORY | OFlags::NONBLOCK,
-                Mode::empty(),
-            )
-            .map_err(adapter_error)?,
-        );
-        let metadata = pinned.metadata().map_err(adapter_error)?;
-        if format!("unix:{}:{}", metadata.dev(), metadata.ino()) != root.identity {
-            return Err(rejected(
-                "native file tool root differs from its durable claim",
-            ));
-        }
+        let pinned = crate::native_paths::open_pinned_directory(&root.physical, &root.identity)
+            .map_err(adapter_error)?;
         let relative = if relative.as_os_str().is_empty() {
             Path::new(".")
         } else {
@@ -110,7 +97,7 @@ fn open_claimed(
             relative,
             flags,
             Mode::empty(),
-            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
+            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV,
         )
         .map(File::from)
         .map_err(adapter_error);

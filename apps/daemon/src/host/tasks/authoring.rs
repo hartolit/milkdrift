@@ -6,8 +6,8 @@ use milkdrift_blueprint::TaskInputValue;
 use milkdrift_control_protocol::{
     ErrorCode,
     tasks::{
-        FrozenInputDto, TaskCapability, TaskCapabilityAuthoringDto, TaskInputSlotDto,
-        TaskOutputPortDto, TaskProjectRootDto, TaskSuppliedInputDto,
+        FrozenInputDto, TaskCapability, TaskCapabilityAuthoringDto, TaskFilesystemRootDto,
+        TaskInputSlotDto, TaskOutputPortDto, TaskSuppliedInputDto,
     },
 };
 use milkdrift_persistence::ArtifactStore;
@@ -70,7 +70,7 @@ impl Owner {
             .collect())
     }
 
-    pub(super) fn task_project_roots(session: &ActorSession) -> Vec<TaskProjectRootDto> {
+    pub(super) fn task_filesystem_roots(session: &ActorSession) -> Vec<TaskFilesystemRootDto> {
         session
             .grant
             .resources()
@@ -79,7 +79,7 @@ impl Owner {
             .filter_map(|scope| {
                 let read = scope.access().contains(&AccessMode::Read);
                 let write = scope.access().contains(&AccessMode::Write);
-                (read || write).then(|| TaskProjectRootDto {
+                (read || write).then(|| TaskFilesystemRootDto {
                     path: scope.root().into(),
                     label: scope
                         .root()

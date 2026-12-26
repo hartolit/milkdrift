@@ -1,5 +1,9 @@
 # milkdrift-authority
 
+`InspectProject` permits scoped folder discovery and selection. `ManageProject`
+permits registration changes. Neither grants capability invocation. Check the
+[project presets](../../docs/operations/authority.md#project-folders) before issuing a new grant.
+
 This crate evaluates explicit grants for workflow commands and independent capability execution.
 An immutable grant binds an actor, allowed operations, resource selectors, numeric ceilings, a
 validity interval and a revocation generation. Humans, services and model-proposed work face the

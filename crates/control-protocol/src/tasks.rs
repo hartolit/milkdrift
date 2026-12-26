@@ -162,7 +162,7 @@ pub struct TaskCapabilityAuthoringDto {
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
-pub struct TaskProjectRootDto {
+pub struct TaskFilesystemRootDto {
     /// Canonical root to combine with an optional relative subfolder.
     pub path: String,
     /// Last path component for display; path disambiguates equal labels.
@@ -218,6 +218,12 @@ pub struct TaskBindingRedirectDto {
 #[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct TaskDefinitionDto {
+    /// Reviewed execution intent or unchanged accepted project provenance.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::task_execution::TaskExecutionDto::is_standalone"
+    )]
+    pub execution: crate::task_execution::TaskExecutionDto,
     /// Optional admission guard for the authoring contract observed while composing this task.
     /// It is not retained as a second capability selector in the accepted definition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -325,6 +331,10 @@ pub struct WorkflowLimitsDto {
 #[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct CreateWorkflowRequest {
+    /// Optional association selected with the initial tasks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "web-codegen", ts(optional))]
+    pub project_id: Option<String>,
     /// Exact request identity; changed reuse conflicts.
     pub request_id: String,
     /// Discoverable workflow title.
@@ -550,7 +560,7 @@ impl WorkflowReceiptQuery {
     /// the sending client's version, which was absent from historical request bytes.
     #[must_use]
     pub fn supported(&self) -> bool {
-        self.major == 3 && matches!(self.minor, 1..=3 | 7..=18)
+        self.major == 3 && matches!(self.minor, 1..=3 | 7..=19)
     }
 }
 
@@ -809,6 +819,9 @@ pub struct PeerRecoveryDto {
 #[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowSummaryDto {
+    /// Current project organization; null when absent or restricted.
+    #[serde(default)]
+    pub project_id: Option<String>,
     /// Stable workflow identity.
     pub id: String,
     /// Discoverable accepted title.
@@ -850,6 +863,9 @@ pub struct WorkflowPauseDto {
 #[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowReadDto {
+    /// Visible project association, if any.
+    #[serde(default)]
+    pub project_id: Option<String>,
     /// Bounded return information for this actor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "web-codegen", ts(optional))]
@@ -964,6 +980,10 @@ pub struct WorkflowPageDto {
 #[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct TaskSessionDto {
+    /// Actor may request scoped project reads.
+    pub can_inspect_projects: bool,
+    /// Actor may change registrations within filesystem scope.
+    pub can_manage_projects: bool,
     /// Whether this actor can request workflow discovery. Each workflow
     /// still requires its own access check.
     pub can_inspect_workflows: bool,
@@ -980,7 +1000,7 @@ pub struct TaskSessionDto {
     pub authoring: Vec<TaskCapabilityAuthoringDto>,
     /// Permitted configured filesystem roots for explicitly selected native file tools.
     #[serde(default)]
-    pub project_roots: Vec<TaskProjectRootDto>,
+    pub filesystem_roots: Vec<TaskFilesystemRootDto>,
     /// Maximum UTF-8 bytes in a supplied text value or captured file.
     pub input_limit_bytes: u32,
     /// Aggregate declared output allowance per task. Zero means an older server omitted it.

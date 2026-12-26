@@ -56,6 +56,10 @@ pub enum AuthorityPresetConfig {
     WorkflowOwner,
     /// Workflow owner who may explicitly authorize finite automatic reviews.
     WorkflowAssessor,
+    /// Create and run scoped tasks with an existing project.
+    ProjectUser,
+    /// Manage scoped projects and perform workflow assessments.
+    ProjectOwner,
     /// Edit, cancel and steer tasks while keeping protected checks and approval separate.
     WorkflowSteward,
     /// Observe the original execution for an uncertain workflow task on a scoped peer.

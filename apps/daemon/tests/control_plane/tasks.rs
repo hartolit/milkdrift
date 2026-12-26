@@ -94,8 +94,11 @@ async fn project_choices_expose_only_current_read_write_grants() -> TestResult {
     ];
     let daemon = start(config.validate(directory.path())?, CONTROLLER_TOKEN).await?;
     let session = daemon.client.task_session().await?;
-    assert_eq!(session.project_roots.len(), 1);
-    let root = session.project_roots.first().ok_or("project root absent")?;
+    assert_eq!(session.filesystem_roots.len(), 1);
+    let root = session
+        .filesystem_roots
+        .first()
+        .ok_or("project root absent")?;
     let expected = FilesystemScope::from_canonical_host_path(
         &project.canonicalize()?,
         BTreeSet::from([AccessMode::Read]),

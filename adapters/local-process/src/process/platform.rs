@@ -23,42 +23,29 @@ impl ProcessControl {
         }
     }
 
+    #[cfg(unix)]
     pub(super) fn request_graceful(&self) -> Result<(), String> {
-        #[cfg(unix)]
-        {
-            signal_group(self.process_group, rustix::process::Signal::TERM)
-        }
-        #[cfg(not(unix))]
-        {
-            Ok(())
-        }
+        signal_group(self.process_group, rustix::process::Signal::TERM)
     }
 
+    #[cfg(unix)]
     pub(super) fn request_force(&self) -> Result<(), String> {
-        #[cfg(unix)]
-        {
-            signal_group(self.process_group, rustix::process::Signal::KILL)
-        }
-        #[cfg(not(unix))]
-        {
-            Ok(())
+        signal_group(self.process_group, rustix::process::Signal::KILL)
+    }
+}
+
+pub(super) fn owned_descendants_absent(_control: &ProcessControl) -> bool {
+    #[cfg(unix)]
+    {
+        match rustix::process::test_kill_process_group(_control.process_group) {
+            Ok(()) => false,
+            Err(error) => error == rustix::io::Errno::SRCH,
         }
     }
-
-    pub(super) fn owned_descendants_absent(&self) -> bool {
-        #[cfg(unix)]
-        {
-            match rustix::process::test_kill_process_group(self.process_group) {
-                Ok(()) => false,
-                Err(error) => error == rustix::io::Errno::SRCH,
-            }
-        }
-        #[cfg(not(unix))]
-        {
-            // This adapter owns only the immediate child on non-Unix platforms. The caller
-            // separately requires an observed child exit before treating termination as proven.
-            true
-        }
+    #[cfg(not(unix))]
+    {
+        // Only the immediate child is owned here. Callers must still observe its exit.
+        true
     }
 }
 
@@ -116,19 +103,23 @@ pub(super) fn terminate_child_until(
 ) -> Result<(), String> {
     // Attempt both routes even when one fails. Preserve their errors unless later
     // observation proves the immediate child and its owned group have stopped.
+    #[cfg(unix)]
     let force = control.request_force();
     let kill = child.kill();
     loop {
         let wait = child.try_wait();
-        if matches!(&wait, Ok(Some(_))) && control.owned_descendants_absent() {
+        if matches!(&wait, Ok(Some(_))) && owned_descendants_absent(control) {
             return Ok(());
         }
         if Instant::now() >= deadline {
+            #[cfg(unix)]
+            let group = force
+                .as_ref()
+                .map_or_else(Clone::clone, |()| "requested".to_owned());
+            #[cfg(not(unix))]
+            let group = "not applicable";
             return Err(format!(
-                "owned process termination unconfirmed at cleanup deadline; group signal: {}; child kill: {}; wait: {}",
-                force
-                    .as_ref()
-                    .map_or_else(Clone::clone, |()| "requested".to_owned()),
+                "owned process termination unconfirmed at cleanup deadline; group signal: {group}; child kill: {}; wait: {}",
                 kill.as_ref().map_or_else(
                     |error| format!("{:?}", error.kind()),
                     |()| "requested".to_owned()

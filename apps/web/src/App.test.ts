@@ -321,8 +321,8 @@ function workflow(id: string, title = id): WorkflowReadDto {
 }
 
 function workflowSummary(snapshot: WorkflowReadDto): WorkflowSummaryDto {
-  const { id, title, description, generation, state, created_at, updated_at, task_count, expired_tasks } = snapshot;
-  return { id, title, description, generation, state, created_at, updated_at, task_count, expired_tasks };
+  const { id, project_id, title, description, generation, state, created_at, updated_at, task_count, expired_tasks } = snapshot;
+  return { id, project_id, title, description, generation, state, created_at, updated_at, task_count, expired_tasks };
 }
 
 async function connectApp() {

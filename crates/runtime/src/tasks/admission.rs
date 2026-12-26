@@ -75,6 +75,23 @@ impl TaskRuntime {
         )
     }
 
+    /// Recovers a typed creation before resolving its current project defaults.
+    ///
+    /// # Errors
+    /// Returns canonical encoding, conflicting request reuse, or receipt storage failures.
+    pub fn replay_create(
+        &self,
+        actor: &str,
+        key: &str,
+        request: &WorkflowCreate,
+    ) -> Result<Option<WorkflowCommandReceipt>, RuntimeError> {
+        self.replay(
+            actor,
+            key,
+            &canonical_request(None, serde_json::to_value(request)?)?,
+        )
+    }
+
     /// Stable daemon namespace used by authorization before admission; replay allocates no IDs.
     ///
     /// # Errors
@@ -116,7 +133,29 @@ impl TaskRuntime {
             key,
             request,
             decision,
-            Some(canonical_transport),
+            Some(canonical_transport_value(canonical_transport)?),
+        )
+    }
+
+    /// Admits resolved content while retaining the original typed creation's receipt identity.
+    /// The control owner supplies the project resolution of that same request.
+    ///
+    /// # Errors
+    /// Returns canonical encoding or ordinary creation admission failures.
+    pub fn create_resolved(
+        &self,
+        owner_actor: &str,
+        key: &str,
+        request: WorkflowCreate,
+        decision: AuthorityDecisionSnapshot,
+        original: &WorkflowCreate,
+    ) -> Result<WorkflowCommandReceipt, RuntimeError> {
+        self.create_request(
+            owner_actor,
+            key,
+            request,
+            decision,
+            Some(serde_json::to_value(original)?),
         )
     }
 
@@ -126,16 +165,13 @@ impl TaskRuntime {
         key: &str,
         request: WorkflowCreate,
         decision: AuthorityDecisionSnapshot,
-        transport: Option<&[u8]>,
+        transport: Option<serde_json::Value>,
     ) -> Result<WorkflowCommandReceipt, RuntimeError> {
         let _guard = self
             .gate
             .lock()
             .map_err(|_| invalid("task admission lock unavailable"))?;
-        let request_identity = transport
-            .map(canonical_transport_value)
-            .transpose()?
-            .unwrap_or(serde_json::to_value(&request)?);
+        let request_identity = transport.unwrap_or(serde_json::to_value(&request)?);
         let canonical_request = canonical_request(None, request_identity)?;
         if let Some(receipt) = self.replay(owner_actor, key, &canonical_request)? {
             return Ok(receipt);
@@ -221,6 +257,7 @@ impl TaskRuntime {
                 .map_err(invalid)?;
         }
         let mut record = WorkflowRecord {
+            admission_project_guard: None,
             steering: None,
             assessment: BTreeMap::new(),
             recent_acceptances: Default::default(),
@@ -263,7 +300,14 @@ impl TaskRuntime {
             result: command_result(&id, 1, &aliases),
         };
         for task in record.tasks.values() {
+            guard_project_settings(&mut record.admission_project_guard, &task.definition)?;
             self.validate_future_definition(&record, &task.definition)?;
+        }
+        if request.project_id.as_ref() != record.admission_project_guard.as_ref().map(|(id, _)| id)
+        {
+            return Err(invalid(
+                "initial project association differs from the accepted tasks",
+            ));
         }
         receipt(self.save(&record, None, Some((acceptance, input_bindings)))?)
     }
@@ -300,7 +344,7 @@ impl TaskRuntime {
             key,
             workflow,
             batch,
-            Some(canonical_transport),
+            Some(canonical_transport_value(canonical_transport)?),
             EditOrigin::Direct,
         )
     }
@@ -327,18 +371,39 @@ impl TaskRuntime {
             key,
             workflow,
             batch,
-            transport,
+            transport.map(canonical_transport_value).transpose()?,
             EditOrigin::Reviewed(claim),
         )
     }
 
+    /// Admits resolved edits with the original typed batch's storage-bounded receipt identity.
+    ///
+    /// # Errors
+    /// Returns canonical encoding or ordinary edit admission failures.
+    pub fn edit_resolved(
+        &self,
+        owner_actor: &str,
+        key: &str,
+        workflow: &WorkflowId,
+        batch: TaskBatch,
+        original: &TaskBatch,
+    ) -> Result<WorkflowCommandReceipt, RuntimeError> {
+        self.edit_request(
+            owner_actor,
+            key,
+            workflow,
+            batch,
+            Some(serde_json::to_value(original)?),
+            EditOrigin::Direct,
+        )
+    }
     pub(super) fn edit_request(
         &self,
         actor: &str,
         key: &str,
         workflow: &WorkflowId,
         batch: TaskBatch,
-        transport: Option<&[u8]>,
+        transport: Option<serde_json::Value>,
         origin: EditOrigin<'_>,
     ) -> Result<WorkflowCommandReceipt, RuntimeError> {
         let (model_source, claim) = match origin {
@@ -351,10 +416,7 @@ impl TaskRuntime {
             .gate
             .lock()
             .map_err(|_| invalid("task admission lock unavailable"))?;
-        let request_identity = transport
-            .map(canonical_transport_value)
-            .transpose()?
-            .unwrap_or(serde_json::to_value(&batch)?);
+        let request_identity = transport.unwrap_or(serde_json::to_value(&batch)?);
         let canonical_request = canonical_request(Some(workflow), request_identity)?;
         if let Some(receipt) = self.replay(actor, key, &canonical_request)? {
             return Ok(receipt);
@@ -577,6 +639,7 @@ impl TaskRuntime {
                     renewal_result = Some(approval);
                 }
                 TaskChange::Add { alias, definition } => {
+                    guard_project_settings(&mut record.admission_project_guard, &definition)?;
                     self.validate_future_definition(&record, &definition)?;
                     let definition = remap_definition(definition, &aliases, &record.tasks)?;
                     let id = aliases
@@ -617,6 +680,13 @@ impl TaskRuntime {
                     expected_version,
                     definition,
                 } => {
+                    if record
+                        .tasks
+                        .get(&task)
+                        .is_some_and(|prior| prior.definition.execution != definition.execution)
+                    {
+                        guard_project_settings(&mut record.admission_project_guard, &definition)?;
+                    }
                     self.validate_future_definition(&record, &definition)?;
                     let definition = remap_definition(definition, &aliases, &record.tasks)?;
                     reviewed.push(task.clone());
@@ -975,4 +1045,19 @@ pub(super) fn revision_identity(
 }
 fn invalid(error: impl std::fmt::Display) -> RuntimeError {
     RuntimeError::InvalidCommand(error.to_string())
+}
+fn guard_project_settings(
+    selected: &mut Option<(String, u64)>,
+    definition: &TaskDefinition,
+) -> Result<(), RuntimeError> {
+    if let Some(binding) = definition.execution.binding() {
+        let guard = (binding.project_id.clone(), binding.generation);
+        if selected.as_ref().is_some_and(|prior| prior != &guard) {
+            return Err(invalid(
+                "one batch cannot resolve different project settings generations",
+            ));
+        }
+        *selected = Some(guard);
+    }
+    Ok(())
 }

@@ -134,11 +134,13 @@ impl ModelFixture {
             )?,
         );
         let request = WorkflowCreate {
+            project_id: None,
             title: "Model session task".into(),
             description: "Actual ordinary runtime to provider".into(),
             tasks: vec![NewTask {
                 alias: TaskId::new("model")?,
                 definition: TaskDefinition {
+                    execution: milkdrift_blueprint::TaskExecution::Standalone,
                     title: "Inspect the captured project".into(),
                     description: String::new(),
                     instructions: instructions.into(),
@@ -367,7 +369,7 @@ fn model_host_with_tools(
         },
         CapabilitySelectionPolicy::priorities(BTreeMap::new()),
     )?);
-    host.install_native_path_store(store)?;
+    host.install_native_path_store(store, Vec::new())?;
     if authority.is_some() {
         let cargo = std::env::current_exe()?;
         let executable = cargo
@@ -398,6 +400,15 @@ fn model_host_with_tools(
         *document
             .pointer_mut("/profile/arguments")
             .ok_or("profile arguments absent")? = json!(["echo", "real process tool result"]);
+        #[cfg(unix)]
+        {
+            let process_directory = directory.join("process-project");
+            std::fs::create_dir(&process_directory)?;
+            *document
+                .pointer_mut("/profile/working_directory")
+                .ok_or("profile working directory absent")? =
+                json!({"type":"authorized_host_path","path":process_directory});
+        }
         *document
             .pointer_mut("/profile/platform")
             .ok_or("missing platform")? =

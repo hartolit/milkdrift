@@ -33,6 +33,19 @@ pub(super) fn respond(root: &Path, body: &Value) -> io::Result<Option<Reply>> {
         .map(|message| message.get("content").map(content_text).unwrap_or_default())
         .collect::<Vec<_>>()
         .join("\n");
+    if user.starts_with("Read the project brief") {
+        let result = messages
+            .iter()
+            .find(|m| m.get("role").and_then(Value::as_str) == Some("tool"));
+        return Ok(Some(match result {
+            Some(message) => text(message.get("content").map(content_text).unwrap_or_default()),
+            None => tool(
+                "project",
+                "read_file",
+                json!({"path":root.join(format!("project-{name}/workshop/brief.txt"))}),
+            ),
+        }));
+    }
     let role = messages
         .iter()
         .filter(|message| message.get("role").and_then(Value::as_str) == Some("user"))

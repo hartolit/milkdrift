@@ -261,6 +261,8 @@ fn project_fixture(fixture: &Fixture, workflow: &WorkflowId, source: Source) -> 
         .ok_or("missing metadata")?
         .insert("generation".into(), next.into());
     fixture.store.commit_workflow(WorkflowCommit {
+        project_guard: None,
+        project_id: None,
         lineage_changes: upgrade
             .closed_lineages
             .into_iter()

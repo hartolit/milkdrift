@@ -213,6 +213,9 @@ pub struct WorkflowPause {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowRecord {
+    // Checked atomically with new selections. Association lives in the project store.
+    #[serde(skip)]
+    admission_project_guard: Option<(String, u64)>,
     /// Ongoing review is absent until the owner explicitly grants it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub assessment: BTreeMap<String, Assessment>,
@@ -566,6 +569,19 @@ struct FailedExecution {
 }
 
 impl TaskRuntime {
+    /// Pins native project scopes before admission using the same host that will execute them.
+    ///
+    /// # Errors
+    /// Refuses replaced, escaped or unsupported folders without accepting task content.
+    pub fn pin_project_paths(
+        &self,
+        definition: &mut milkdrift_blueprint::TaskDefinition,
+    ) -> Result<(), RuntimeError> {
+        if let milkdrift_blueprint::TaskExecution::Bound { binding } = &mut definition.execution {
+            binding.scopes = self.executor.pin_project_paths(binding)?;
+        }
+        Ok(())
+    }
     /// Connects one durable task owner to explicit execution, authority, clock and ID boundaries.
     #[must_use]
     pub fn new(
@@ -695,6 +711,15 @@ impl TaskRuntime {
         };
         let (snapshot, closed) = project(record, ProofScope::Open)?;
         self.commit(WorkflowCommit {
+            project_id: if expected_generation.is_none() {
+                record
+                    .admission_project_guard
+                    .as_ref()
+                    .map(|(id, _)| id.clone())
+            } else {
+                None
+            },
+            project_guard: record.admission_project_guard.clone(),
             snapshot,
             lineage_changes: index::lineage_changes(record, closed),
             task_rows: record.tasks.changes()?,

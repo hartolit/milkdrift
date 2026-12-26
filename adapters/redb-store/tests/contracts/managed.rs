@@ -223,6 +223,8 @@ fn change(store: &RedbStore, workflow: &WorkflowId) -> TestResult<WorkflowCommit
     snapshot.generation += 1;
     snapshot.task_bytes = 0;
     Ok(WorkflowCommit {
+        project_id: None,
+        project_guard: None,
         lineage_changes: Default::default(),
         input_bindings: Vec::new(),
         task_rows: Default::default(),

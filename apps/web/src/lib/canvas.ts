@@ -6,7 +6,7 @@ export const canvasBounds = { changes: 32, tasks: 200, sources: 400, edges: 1024
 export const capabilityKey = (capability: TaskCapability): string => JSON.stringify([capability.id, capability.operation]);
 export const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 export const byteLength = (value: string): number => new TextEncoder().encode(value).length;
-export type CanvasTarget = { kind: 'new' } | { kind: 'existing'; workflowId: string; title: string; generation: number };
+export type CanvasTarget = { kind: 'new'; projectId?: string } | { kind: 'existing'; workflowId: string; title: string; generation: number };
 export interface Point { x: number; y: number }
 export function positionCapacity(canvas: CanvasState): void { if (Object.keys(canvas.positions).length >= 600) throw new Error('The canvas has reached its 600-card layout bound. Clear cached details from Workflow to free old layout entries; drafts remain intact.'); }
 function freePosition(canvas: CanvasState, source: boolean): Point {
@@ -65,7 +65,7 @@ export function assertCapacity(canvas: CanvasState, extraChanges = 0): void {
   if (byteLength(JSON.stringify({ tasks: canvas.tasks, sources: canvas.sources, changes: canvas.changes })) > canvasBounds.draftBytes) throw new Error('This drawing has reached its 2 MiB draft limit. Shorten or discard an input before adding more.');
 }
 
-export function addCanvasTask(canvas: CanvasState, session: TaskSessionDto, preferred?: TaskCapability): CanvasTask {
+export function addCanvasTask(canvas: CanvasState, session: TaskSessionDto, preferred?: TaskCapability, execution?: TaskDefinitionDto['execution']): CanvasTask {
   assertEditable(canvas); assertCapacity(canvas, 1);
   positionCapacity(canvas);
   const available = session.capabilities;
@@ -74,6 +74,7 @@ export function addCanvasTask(canvas: CanvasState, session: TaskSessionDto, pref
     : available.length === 1 ? available[0] : undefined;
   const id = `draft_${crypto.randomUUID().replaceAll('-', '')}`;
   const task: CanvasTask = { id, version: null, titleEdited: false, contractGeneration: capability ? authoring(session, capability)?.generation ?? null : null, explicitDependencies: [], definition: { title: '', description: '', instructions: '', capability: copy(capability ?? { id: '', operation: '' }), inputs: {}, outputs: {}, dependencies: [], dependency_predicates: {}, required: true, corrective_of: null, paths: [], actions: null, tools: [] } };
+  if (execution) task.definition.execution = execution;
   const before = canvas.tasks;
   canvas.tasks = [...canvas.tasks, task];
   try { assertCapacity(canvas); } catch (failure) { canvas.tasks = before; throw failure; }
@@ -86,6 +87,7 @@ export function reviseTask(canvas: CanvasState, task: TaskReadDto, session: Task
   const existing = canvas.tasks.find((item) => item.id === task.id);
   if (existing) return existing;
   assertEditable(canvas); assertCapacity(canvas, 1);
+  if (task.definition.execution?.kind === 'restricted') throw new Error('You cannot edit a task with restricted execution details. Ask for project access first.');
   if (task.state !== 'queued' || task.started_at !== null) throw new Error('This task has already started. Create a correction to change future work.');
   // Accepted records do not distinguish a wire-implied prerequisite from an explicit one.
   // Preserve every accepted prerequisite; removing its separate Run after edge is deliberate.
@@ -105,7 +107,10 @@ export function chooseCapability(task: CanvasTask, session: TaskSessionDto, key:
   if (!capability) throw new Error('That model or agent is no longer available. Choose a current connection.');
   task.definition.capability = copy(capability);
   task.contractGeneration = authoring(session, capability)?.generation ?? null;
-  if (authoring(session, capability)?.category !== 'model') { task.definition.tools = []; task.definition.paths = []; task.definition.actions = null; }
+  if (authoring(session, capability)?.category !== 'model') {
+    if (!task.definition.execution || task.definition.execution.kind === 'standalone') { task.definition.tools = []; task.definition.paths = []; }
+    task.definition.actions = null;
+  }
 }
 
 export function updateDefinition(canvas: CanvasState, task: CanvasTask, definition: TaskDefinitionDto): void {
@@ -232,7 +237,8 @@ export function freezeCanvas(canvas: CanvasState, session: TaskSessionDto): NonN
   if (!tasks.length) throw new Error('Add the first task to this unsaved workflow.');
   const title = canvas.title.trim() || tasks[0].definition.title;
   if (byteLength(title) > 256) throw new Error('Use a workflow title of at most 256 bytes.');
-  return { path: '/v1/workflows', request: { request_id, title, description: '', tasks, inputs: {}, finish_when_settled: canvas.finishWhenSettled, limits: copy(canvas.limits) } };
+  const project = canvas.target.projectId ? { project_id: canvas.target.projectId } : {};
+  return { path: '/v1/workflows', request: { request_id, ...project, title, description: '', tasks, inputs: {}, finish_when_settled: canvas.finishWhenSettled, limits: copy(canvas.limits) } };
 }
 
 export function cacheTask(canvas: CanvasState, task: TaskReadDto): void {
@@ -251,7 +257,7 @@ export function matchesSummary(detail: TaskReadDto, task: TaskSummaryDto): boole
 
 export function detailScope(workflow: WorkflowReadDto) {
   const review = workflow.review;
-  return JSON.stringify([workflow.id, workflow.can_edit, workflow.can_renew, workflow.can_stop, workflow.execution_grant, workflow.offered_grant,
+  return JSON.stringify([workflow.id, workflow.project_id, workflow.can_edit, workflow.can_renew, workflow.can_stop, workflow.execution_grant, workflow.offered_grant,
     review?.can_steer, review?.can_amend, review?.can_attest, review?.can_assess, review?.is_owner, review?.direction?.version, review?.direction?.stopped]);
 }
 

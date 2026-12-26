@@ -484,6 +484,12 @@ using them. A process with incompatible configured cwd refuses. Host processes c
 require writer claims even if the model lacks a write-file tool. Claims coordinate declared
 Milkdrift work. They cannot exclude a person's editor or make a trusted process read-only.
 
+Store association separately from task definitions. This lets a person group existing
+work without changing a receipt or a queued start. Guard the association and current
+settings in the task transaction. For a trusted host process, reserve its configured
+writer paths separately from the model's file permissions. Combining the two would
+let a file reader inherit a process's broader access.
+
 Use the same canonical native claims across workflows and local environments. Another writer
 or overlapping reader waits for a writer, including an uncertain one. Parallel alternatives can
 use separately prepared worktrees. Never manage branches or merge files implicitly. A selected

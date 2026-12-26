@@ -4,7 +4,7 @@ mod dispatch;
 mod inventory;
 mod online;
 
-pub(super) use dispatch::check_task;
+pub(super) use dispatch::{check_task, configured_claim};
 pub(super) use inventory::{active, compact, expand};
 pub(super) use online::{Delta, commit};
 

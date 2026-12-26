@@ -102,6 +102,8 @@ fn settle_and_compact(store: &RedbStore) -> TestResult<WorkflowSnapshot> {
         "count":2, "closed_roots":2, "closed_failures":1
     }}]));
     store.commit_workflow(WorkflowCommit {
+        project_id: None,
+        project_guard: None,
         expected_generation: Some(2),
         snapshot,
         lineage_changes: BTreeMap::from([(draft.clone(), Some(1)), (sibling.clone(), Some(0))]),
@@ -166,7 +168,7 @@ fn physical_40_keeps_compact_entries_and_only_queues_remaining_detail_on_resume(
         RedbStore::open(source.path()),
         Err(PersistenceError::UnsupportedVersion {
             found: 40,
-            supported: 44,
+            supported: 45,
             ..
         })
     ));

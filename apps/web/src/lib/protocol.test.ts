@@ -8,12 +8,15 @@ it('decodes the same golden session envelope exercised by Rust', () => {
   expect(session.daemon_id).toBe('fixture-daemon-a');
   expect(session.actor_id).toBe('fixture-actor');
   expect(session.can_inspect_workflows).toBe(true);
+  expect(session.can_inspect_projects).toBe(false);
+  expect(session.can_manage_projects).toBe(false);
   expect(session.input_limit_bytes).toBe(16384);
   expect(session.capabilities[0]).toEqual({ id: 'fixture-report', operation: 'process.run' });
   expect(session.limits.tasks).toBe(256);
 });
 
 it('refuses an incompatible daemon envelope before displaying its data', () => {
+  expect(() => decodeResponse({ ...fixture, protocol: { major: 3, minor: 18 } })).toThrow('Incompatible daemon protocol');
   expect(() => decodeResponse({ ...fixture, protocol: { major: 3, minor: 17 } })).toThrow('Incompatible daemon protocol');
   expect(() => decodeResponse({ ...fixture, protocol: { major: 3, minor: 13 } })).toThrow('Incompatible daemon protocol');
   expect(() => decodeResponse({ ...fixture, protocol: { major: 3, minor: 11 } })).toThrow('Incompatible daemon protocol');

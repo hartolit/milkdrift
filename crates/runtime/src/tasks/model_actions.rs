@@ -276,41 +276,64 @@ impl TaskRuntime {
         record: &WorkflowRecord,
         definition: &milkdrift_blueprint::TaskDefinition,
     ) -> Result<(), RuntimeError> {
+        self.check_selection(
+            &record.execution_authority,
+            record.steering.as_ref(),
+            definition,
+        )
+    }
+
+    /// Check the task against a prospective start grant without reserving or starting work.
+    ///
+    /// # Errors
+    /// Refuses an unusable executor, unsupported tools or insufficient authority.
+    pub fn preview_selection(
+        &self,
+        decision: &milkdrift_authority::AuthorityDecisionSnapshot,
+        workflow: &WorkflowId,
+        definition: &milkdrift_blueprint::TaskDefinition,
+    ) -> Result<(), RuntimeError> {
+        let basis = ExecutionAuthorityBasis::from_start_decision(
+            decision,
+            workflow.clone(),
+            milkdrift_workspace::RunId::new(workflow.as_str()).map_err(invalid)?,
+            super::admission::revision_identity(&serde_json::to_vec(definition)?)?,
+        )?;
+        self.check_selection(&basis, None, definition)
+    }
+
+    fn check_selection(
+        &self,
+        basis: &ExecutionAuthorityBasis,
+        steering: Option<&super::Steering>,
+        definition: &milkdrift_blueprint::TaskDefinition,
+    ) -> Result<(), RuntimeError> {
         definition.validate().map_err(invalid)?;
+        if matches!(
+            definition.execution,
+            milkdrift_blueprint::TaskExecution::Project { .. }
+                | milkdrift_blueprint::TaskExecution::Explicit { .. }
+        ) {
+            return Err(invalid(
+                "project choices must be resolved by shared control admission",
+            ));
+        }
         let context = crate::CapabilityResolutionContext::new(
-            record.execution_authority.clone(),
+            basis.clone(),
             super::admission::revision_identity(&serde_json::to_vec(definition)?)?,
             milkdrift_blueprint::NodeId::new("future-admission").map_err(invalid)?,
             milkdrift_persistence::NodeExecutionId::new("future-admission").map_err(invalid)?,
             milkdrift_persistence::AttemptId::new("future-admission").map_err(invalid)?,
         )
-        .with_filesystem(
-            definition
-                .paths
-                .iter()
-                .map(|path| {
-                    milkdrift_authority::FilesystemScope::new(
-                        path.path.clone(),
-                        std::collections::BTreeSet::from([if path.write {
-                            milkdrift_authority::AccessMode::Write
-                        } else {
-                            milkdrift_authority::AccessMode::Read
-                        }]),
-                    )
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-        );
+        .with_project_binding(definition.execution.binding().cloned())
+        .with_filesystem(super::scheduling::filesystem(definition)?);
         let resolved = self.executor.resolve_authorized(
             &definition.capability,
             &context,
             self.authority.as_ref(),
             self.clock.now()?.get(),
         )?;
-        if record
-            .steering
-            .as_ref()
-            .is_some_and(|s| !s.matches(resolved.snapshot()))
-        {
+        if steering.is_some_and(|s| !s.matches(resolved.snapshot())) {
             return Err(invalid(
                 "executor generation or side effects exceed the reviewed direction",
             ));
@@ -337,11 +360,7 @@ impl TaskRuntime {
                     self.authority.as_ref(),
                     self.clock.now()?.get(),
                 )?;
-                if record
-                    .steering
-                    .as_ref()
-                    .is_some_and(|s| !s.matches(tool.snapshot()))
-                {
+                if steering.is_some_and(|s| !s.matches(tool.snapshot())) {
                     return Err(invalid(
                         "tool generation or side effects exceed the reviewed direction",
                     ));
@@ -371,13 +390,29 @@ impl TaskRuntime {
         batch: TaskBatch,
         repair: bool,
     ) -> Result<WorkflowCommandReceipt, RuntimeError> {
+        let original = serde_json::to_value(&batch)?;
+        self.admit_resolved_model_batch(actor, workflow, source, batch, repair, original)
+    }
+    /// Retain the proposing model’s original content when Control binds project defaults.
+    ///
+    /// # Errors
+    /// Refuses a stale or conflicting proposal, as for [Self::admit_model_batch].
+    pub fn admit_resolved_model_batch(
+        &self,
+        actor: &str,
+        workflow: &WorkflowId,
+        source: &TaskId,
+        batch: TaskBatch,
+        repair: bool,
+        original: serde_json::Value,
+    ) -> Result<WorkflowCommandReceipt, RuntimeError> {
         let key = admission_key(workflow, source, repair);
         self.edit_request(
             actor,
             &key,
             workflow,
             batch,
-            None,
+            Some(original),
             super::admission::EditOrigin::Model(source, repair),
         )
     }
@@ -688,6 +723,15 @@ pub(super) fn authoring_context(
     example.dependencies.clear();
     example.dependency_predicates.clear();
     example.corrective_of = None;
+    if let Some(binding) = task.definition.execution.binding() {
+        example.execution = milkdrift_blueprint::TaskExecution::Explicit {
+            expected_generation: binding.generation,
+            settings: binding.settings.clone(),
+            access: binding.access,
+            tools: binding.tools.clone(),
+        };
+        example.tools.clear();
+    }
     let omitted = workflow
         .indexed_task_count()?
         .checked_sub(u32::try_from(tasks.len()).map_err(invalid)?)

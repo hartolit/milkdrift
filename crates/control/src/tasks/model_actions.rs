@@ -76,8 +76,8 @@ impl TaskControlService {
                 self.process_response(&record)?;
                 after = Some(record.task.id);
             }
-            if let Some(request) = self.runtime.next_assessment(&wake.workflow)? {
-                self.process_assessment(&request)?;
+            if let Some(mut request) = self.runtime.next_assessment(&wake.workflow)? {
+                self.process_assessment(&mut request)?;
             }
         }
         *cursor = page.next;
@@ -120,7 +120,7 @@ impl TaskControlService {
         Ok(context)
     }
 
-    fn process_assessment(&self, request: &AssessmentRequest) -> Result<(), ControlError> {
+    fn process_assessment(&self, request: &mut AssessmentRequest) -> Result<(), ControlError> {
         let result = self
             .model_context(&request.id, &request.authority, true)
             .and_then(|context| {
@@ -131,6 +131,28 @@ impl TaskControlService {
                     &request.batch,
                     SourceUse::Assessment,
                 )?;
+                if let Some(store) = &self.projects
+                    && let Some(project) = store.project_for_workflow(&request.id)?
+                {
+                    let [TaskChange::Add { definition, .. }] = request.batch.changes.as_mut_slice()
+                    else {
+                        return Err(ControlError::InvalidContract(
+                            "expected one assessment".into(),
+                        ));
+                    };
+                    // The reviewer reads captured evidence only. Its proposals are checked
+                    // separately and cannot acquire the project's default tools by omission.
+                    definition.execution = milkdrift_blueprint::TaskExecution::Explicit {
+                        expected_generation: project.generation,
+                        settings: milkdrift_blueprint::ProjectSettings {
+                            environment: milkdrift_blueprint::ProjectEnvironment::Host,
+                            allow_changes: false,
+                        },
+                        access: milkdrift_blueprint::TaskProjectAccess::None,
+                        tools: Vec::new(),
+                    };
+                    self.resolve_new_task(&context, Some(&project), definition)?;
+                }
                 self.runtime.launch_assessment(request)?;
                 Ok(())
             });
@@ -159,9 +181,17 @@ impl TaskControlService {
             let proposal = Proposal::parse(record, &response).inspect_err(|_| malformed = true)?;
             match proposal {
                 Proposal::Actions(batch) => self.admit_actions(&context, record, batch, false),
-                Proposal::Assessment(proposal) => {
+                Proposal::Assessment(mut proposal) => {
                     self.authorize_batch(&context, record, &proposal.batch)?;
-                    self.runtime.admit_assessment(record, proposal)?;
+                    let original = serde_json::to_value(&proposal)?;
+                    self.resolve_project_batch(
+                        &context,
+                        &record.id,
+                        record.generation,
+                        &mut proposal.batch,
+                        false,
+                    )?;
+                    self.runtime.admit_assessment(record, proposal, original)?;
                     Ok(())
                 }
             }
@@ -212,16 +242,19 @@ impl TaskControlService {
         &self,
         context: &ActorAuthorityContext,
         record: &ModelResponseSource,
-        batch: TaskBatch,
+        mut batch: TaskBatch,
         repair: bool,
     ) -> Result<(), ControlError> {
         self.authorize_batch(context, record, &batch)?;
-        self.runtime.admit_model_batch(
+        let original = serde_json::to_value(&batch)?;
+        self.resolve_project_batch(context, &record.id, record.generation, &mut batch, repair)?;
+        self.runtime.admit_resolved_model_batch(
             context.actor().as_str(),
             &record.id,
             &record.task.id,
             batch,
             repair,
+            original,
         )?;
         Ok(())
     }
@@ -392,6 +425,7 @@ fn retry_from_storage(error: &ControlError) -> bool {
         persistence_error(error),
         None | Some(
             PersistenceError::Bounds { .. }
+                | PersistenceError::ProjectGenerationConflict { .. }
                 | PersistenceError::Storage {
                     class: StorageFailureClass::ResourceExhausted,
                     ..

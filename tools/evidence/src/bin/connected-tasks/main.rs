@@ -349,6 +349,14 @@ async fn run_fixture(
         }
         let connection = |token: &str| json!({"url":instance.endpoint,"identity":format!("host:browser-{name}"),"token":token});
         connections.insert(name.to_owned(), connection(&instance.token));
+        if let Some((token, folder)) = configured.project {
+            let mut project = connection(&token);
+            project
+                .as_object_mut()
+                .ok_or("invalid project connection")?
+                .insert("folder".into(), json!(folder));
+            connections.insert(format!("{name}_project"), project);
+        }
         if mode.canvas_cases() {
             for (role, token) in [
                 ("limited", configured.limited_token.as_deref()),

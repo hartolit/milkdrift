@@ -1,0 +1,279 @@
+//! A project association applies to subsequent proposals, including replies from earlier planners.
+use super::{
+    Fixture, ModelAdmissionStatus, TaskBatch, TaskChange, TaskDefinition, TaskId, TestResult,
+    WorkflowId, actor,
+};
+use milkdrift_blueprint::{
+    ProjectEnvironment, ProjectSettings, TaskExecution, TaskInputValue, TaskPathAccess,
+    TaskProjectAccess, TaskTool,
+};
+use milkdrift_persistence::{
+    DaemonDisplayName, ProjectMutation, ProjectOperation, ProjectRecord, ProjectStore,
+    WorkflowReader,
+};
+use std::path::Path;
+
+fn request(
+    key: &str,
+    project: &ProjectRecord,
+    workflow: Option<&WorkflowId>,
+) -> TestResult<ProjectOperation> {
+    Ok(ProjectOperation {
+        actor: actor()?.actor().clone(),
+        key: key.to_owned(),
+        canonical_request: serde_json::to_vec(&serde_json::json!({
+            "operation": key, "project":project, "workflow":workflow,
+        }))?,
+        project: project.clone(),
+        workflow: workflow.cloned(),
+    })
+}
+
+fn attach(fixture: &Fixture, root: &Path, workflow: &WorkflowId) -> TestResult<ProjectRecord> {
+    let project = ProjectRecord {
+        id: "project:future".into(),
+        name: DaemonDisplayName::new("Follow-up work")?,
+        generation: 1,
+        folder: milkdrift_capability_host::capture_native_project_root(root, true)?,
+        settings: ProjectSettings {
+            environment: ProjectEnvironment::Host,
+            allow_changes: true,
+        },
+    };
+    fixture.store.mutate_project(
+        request("attach", &project, None)?,
+        ProjectMutation::Attach(project.clone()),
+    )?;
+    fixture.store.mutate_project(
+        request("associate", &project, Some(workflow))?,
+        ProjectMutation::Associate {
+            id: project.id.clone(),
+            expected_generation: 1,
+            workflow: workflow.clone(),
+        },
+    )?;
+    assert_eq!(
+        fixture.store.project_for_workflow(workflow)?.as_ref(),
+        Some(&project)
+    );
+    Ok(project)
+}
+
+fn change_settings(fixture: &Fixture, mut project: ProjectRecord) -> TestResult {
+    project.generation = 2;
+    project.settings.allow_changes = false;
+    project.folder.write = false;
+    fixture.store.mutate_project(
+        request("settings", &project, None)?,
+        ProjectMutation::Update {
+            expected_generation: 1,
+            project,
+        },
+    )?;
+    Ok(())
+}
+
+fn without_files(mut definition: TaskDefinition) -> TaskDefinition {
+    definition.actions = None;
+    definition.execution = TaskExecution::Explicit {
+        expected_generation: 1,
+        settings: ProjectSettings {
+            environment: ProjectEnvironment::Host,
+            allow_changes: false,
+        },
+        access: TaskProjectAccess::None,
+        tools: Vec::new(),
+    };
+    definition
+}
+
+fn proposal(expected_generation: u64, definition: TaskDefinition) -> TestResult<TaskBatch> {
+    Ok(TaskBatch {
+        expected_generation,
+        changes: vec![
+            TaskChange::BindInput {
+                name: "decision".into(),
+                value: TaskInputValue::Text {
+                    text: "atomic".into(),
+                },
+            },
+            TaskChange::Add {
+                alias: TaskId::new("next")?,
+                definition,
+            },
+        ],
+    })
+}
+
+#[test]
+fn automatic_empty_access_matches_preview_and_replays_original_proposal_after_restart() -> TestResult
+{
+    let database = tempfile::tempdir()?;
+    let folder = tempfile::tempdir()?;
+    let fixture = Fixture::open(database.path())?;
+    let (workflow, planner, dispatch, original) = fixture.start(false)?;
+    let project = attach(&fixture, folder.path(), &workflow)?;
+    let definition = without_files(original.clone());
+    let preview = fixture
+        .control
+        .preview_project(&actor()?, &project.id, definition.clone())?;
+    let batch = proposal(fixture.generation(&workflow, &planner)?, definition)?;
+    fixture.respond(dispatch, "Only text", Some(serde_json::to_value(&batch)?))?;
+    fixture.process()?;
+    let after = fixture
+        .runtime
+        .workflow(&workflow)?
+        .ok_or("workflow absent")?;
+    assert_eq!(
+        after
+            .tasks
+            .get(&planner)
+            .ok_or("planner absent")?
+            .definition,
+        original
+    );
+    let admission = after.admissions.get(&planner).ok_or("no decision")?;
+    assert_eq!(
+        admission.status,
+        ModelAdmissionStatus::Accepted,
+        "{:?}",
+        admission.reason
+    );
+    let next = admission
+        .aliases
+        .get(&TaskId::new("next")?)
+        .ok_or("child absent")?;
+    let child = after.tasks.get(next).ok_or("child absent")?;
+    assert_eq!(child.definition, preview);
+    let binding = child
+        .definition
+        .execution
+        .binding()
+        .ok_or("binding absent")?;
+    assert_eq!(binding.project_id, project.id);
+    assert_eq!(binding.generation, 1);
+    assert_eq!(binding.access, TaskProjectAccess::None);
+    assert!(binding.tools.is_empty() && binding.paths.is_empty() && binding.scopes.is_empty());
+    assert!(after.inputs.contains_key("decision"));
+    let key = admission.receipt_key.as_deref().ok_or("receipt absent")?;
+    let owner = actor()?;
+    let receipt = fixture
+        .store
+        .workflow_receipt(owner.actor().as_str(), key)?
+        .ok_or("receipt absent")?;
+    change_settings(&fixture, project)?;
+    drop(fixture);
+
+    let fixture = Fixture::open(database.path())?;
+    fixture.runtime.recover()?;
+    fixture.process()?;
+    let replay = fixture.runtime.admit_model_batch(
+        owner.actor().as_str(),
+        &workflow,
+        &planner,
+        batch.clone(),
+        false,
+    )?;
+    assert_eq!(replay, receipt);
+    let mut changed = batch;
+    changed.changes.truncate(1);
+    assert!(
+        fixture
+            .runtime
+            .admit_model_batch(owner.actor().as_str(), &workflow, &planner, changed, false)
+            .is_err()
+    );
+    let current = fixture
+        .runtime
+        .workflow(&workflow)?
+        .ok_or("workflow absent")?;
+    assert_eq!(current.admitted_model_batches, 1);
+    assert_eq!(current.tasks.len(), 2);
+    assert_eq!(current.admissions.get(&planner), Some(admission));
+    assert_eq!(
+        current.tasks.get(next).ok_or("child absent")?.definition,
+        preview
+    );
+    Ok(())
+}
+
+#[test]
+fn automatic_project_refusals_leave_the_planner_and_other_changes_untouched() -> TestResult {
+    for (case, expected) in [
+        ("stale", "project generation"),
+        ("inherited", "Revoked"),
+        ("forged", "accepted execution bindings"),
+        ("escape", "escapes its registered project"),
+        ("missing", "must explicitly use"),
+    ] {
+        let database = tempfile::tempdir()?;
+        let folder = tempfile::tempdir()?;
+        let fixture = Fixture::open(database.path())?;
+        let (workflow, planner, dispatch, original) = fixture.start(true)?;
+        let project = attach(&fixture, folder.path(), &workflow)?;
+        let mut definition = without_files(original.clone());
+        match case {
+            "stale" => {}
+            "inherited" => {
+                definition.execution = TaskExecution::Project {
+                    expected_generation: 1,
+                }
+            }
+            "forged" => {
+                // Even a genuine preview is not an accepted binding the planner may submit.
+                definition = fixture
+                    .control
+                    .preview_project(&actor()?, &project.id, definition)?;
+            }
+            "escape" => {
+                definition.execution = TaskExecution::Explicit {
+                    expected_generation: 1,
+                    settings: project.settings.clone(),
+                    access: TaskProjectAccess::Read,
+                    tools: vec![TaskTool::ReadFile],
+                };
+                definition.paths = vec![TaskPathAccess {
+                    path: database.path().to_string_lossy().into_owned(),
+                    write: false,
+                }];
+            }
+            "missing" => definition.execution = TaskExecution::Standalone,
+            _ => return Err("unlisted case".into()),
+        }
+        let batch = proposal(fixture.generation(&workflow, &planner)?, definition)?;
+        fixture.respond(dispatch, case, Some(serde_json::to_value(batch)?))?;
+        if case == "stale" {
+            change_settings(&fixture, project)?;
+        }
+        fixture.process()?;
+        fixture.process()?;
+        let result = fixture
+            .runtime
+            .workflow(&workflow)?
+            .ok_or("workflow absent")?;
+        assert_eq!(result.tasks.len(), 1, "{case}");
+        assert_eq!(
+            result
+                .tasks
+                .get(&planner)
+                .ok_or("planner absent")?
+                .definition,
+            original
+        );
+        assert!(!result.inputs.contains_key("decision"));
+        assert_eq!(result.rejected_responses, 1);
+        assert_eq!(result.admitted_model_batches, 0);
+        let admission = result.admissions.get(&planner).ok_or("decision absent")?;
+        assert_eq!(admission.status, ModelAdmissionStatus::Rejected, "{case}");
+        assert!(!admission.repair_allowed);
+        assert!(
+            admission
+                .reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains(expected)),
+            "{case}: {:?}",
+            admission.reason
+        );
+    }
+    Ok(())
+}

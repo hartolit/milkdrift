@@ -79,6 +79,28 @@ the wait question and task IDs. Read the result after settlement. Human output s
 model's answer from the rest of the response. JSON keeps the combined preview, truncation flag,
 digest and artifact identities.
 
+## Work in a project
+
+Look up a permitted directory on the selected daemon. Attach it once and use
+the returned project ID. The following example assumes generation 1 and a
+configured model called `reader` with native file tools.
+
+```sh
+milkdrift project directories
+milkdrift --command-id attach-notes project attach Notes /work/notes
+milkdrift project receipt attach-notes
+milkdrift project show PROJECT_ID
+milkdrift workflow start 'Summarize the brief' --agent reader --project PROJECT_ID --project-generation 1 --preview
+milkdrift --command-id read-notes workflow start 'Summarize the brief' --agent reader --project PROJECT_ID --project-generation 1
+milkdrift workflow list --project PROJECT_ID
+milkdrift workflow list --earlier
+```
+
+Check the preview's paths and tools before submitting. If settings change,
+review the new generation. Use `project preview FILE` for explicit settings
+and named inputs. A follow-up consumes the selected answer without inheriting
+the first task's tools. See the [request fields](../../docs/reference/control-api.md#project-folders).
+
 ## Pause and return
 
 Use `milkdrift workflow pause WORKFLOW "Check the proposed direction"`. Run

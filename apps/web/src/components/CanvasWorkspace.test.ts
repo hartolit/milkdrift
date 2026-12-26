@@ -867,13 +867,13 @@ it('releases discarded draft layout and binding entries for repeated authoring',
   }
 });
 
-it('preserves the whole root when granting an explicitly available root project', async () => {
-  const configured = session(); configured.project_roots = [{ path: '/', label: 'Root project', read: true, write: false }];
+it('preserves the whole root when granting an explicitly available root folder', async () => {
+  const configured = session(); configured.filesystem_roots = [{ path: '/', label: 'Root folder', read: true, write: false }];
   const { connection } = client(configured); let state!: CanvasState;
   render(CanvasWorkspaceTestHarness, { session: configured, client: connection, onstate: (canvas) => state = canvas });
-  await addTask('Inspect selected project');
-  await fireEvent.change(screen.getByLabelText('Project'), { target: { value: '/' } });
-  await fireEvent.click(screen.getByRole('button', { name: 'Allow project access' }));
+  await addTask('Inspect selected folder');
+  await fireEvent.change(screen.getByLabelText('Daemon folder'), { target: { value: '/' } });
+  await fireEvent.click(screen.getByRole('button', { name: 'Allow folder access' }));
   expect(state.tasks[0].definition.paths).toEqual([{ path: '/', write: false }]);
   expect(state.tasks[0].definition.tools).toEqual([{ kind: 'read_file' }]);
 });
@@ -892,7 +892,7 @@ it('a correction retains the original source connections when the new draft beco
 });
 
 
-it('refuses reusing a restricted source and exposes no ungranted project picker', async () => {
+it('refuses reusing a restricted source and exposes no ungranted folder picker', async () => {
   const original = acceptedTask(); original.definition.inputs.context = { kind: 'supplied', name: 'private-context', optional: false };
   original.supplied_inputs = { 'private-context': { availability: 'restricted', value: null } };
   const snapshot = workflow([original]); snapshot.supplied_inputs = original.supplied_inputs;
@@ -900,8 +900,8 @@ it('refuses reusing a restricted source and exposes no ungranted project picker'
   const { connection, request } = client(configured, [original]); let state!: CanvasState;
   render(CanvasWorkspaceTestHarness, { session: configured, client: connection, workflow: snapshot, initial, onstate: (canvas) => state = canvas });
   await addTask('Consume available context');
-  expect(screen.queryByLabelText('Project')).toBeNull();
-  expect(screen.getByText('No project folders are available with this connection’s permissions.')).toBeTruthy();
+  expect(screen.queryByLabelText('Daemon folder')).toBeNull();
+  expect(screen.getByText('No native folders are available with this connection’s permissions.')).toBeTruthy();
   await fireEvent.click(screen.getByRole('button', { name: 'Connect from Required input' }));
   await fireEvent.change(screen.getByLabelText('Destination task'), { target: { value: state.tasks[0].id } });
   await fireEvent.click(screen.getByRole('button', { name: 'Connect' }));

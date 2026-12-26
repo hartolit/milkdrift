@@ -1,6 +1,24 @@
 use super::*;
 use milkdrift_capability_host::{TaskAuthoringContract, TaskAuthoringPort};
 
+#[cfg(unix)]
+pub(super) fn configured_model(
+    capability: CapabilityId,
+    supports_tools: bool,
+    supports_file_tools: bool,
+) -> TestResult<Arc<dyn CapabilityAdapter>> {
+    let mut adapter = LifecycleProbeAdapter::new(capability, LifecyclePanic::None);
+    adapter.authoring.insert(
+        OperationId::new("model.generate")?,
+        TaskAuthoringContract {
+            supports_tools,
+            supports_file_tools,
+            ..authoring_contract()
+        },
+    );
+    Ok(Arc::new(adapter))
+}
+
 fn authoring_contract() -> TaskAuthoringContract {
     let port = TaskAuthoringPort {
         name: "text".to_owned(),

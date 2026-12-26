@@ -11,6 +11,40 @@ physical-host containment.
 Raw logs, API inventories, timings and private fixture state belong under ignored `target/` or in
 CI artifacts. Preserve source identity, commands, environment, executed cases, failures and limits.
 
+## Native project selection
+
+On Linux with Rust 1.95, the focused all-feature suites for blueprint, authority,
+control, runtime, persistence, capability host, the control protocol and client,
+daemon, CLI and the local process, model provider, HTTP peer and redb adapters
+passed together with the repository contracts. The 1,184 passes include the
+30 repository checks. The two manual peer lanes were outside this run.
+Formatting, the all-target workspace check and warning-denying Clippy for
+the daemon, CLI, evidence, capability host and redb also passed. Windows GNU
+cross-target Clippy covered local process compilation only.
+
+The [daemon cases](../../apps/daemon/tests/control_plane/projects.rs) observed
+the process marker in the selected folder and denied a new submission after a
+grant change. A second actor saw the task without the folder. CLI association
+preserved queued explicit paths and a restart recovered the same receipt.
+Removing a spare registration left an external edit intact. The model tests
+checked that an automatic proposal cannot supply its own accepted binding or
+increase file rights using a process claim. Reopening kept the uncertain writer.
+The stopped-copy checks compared physical 44 records without rebuilding planners.
+
+With the private Rust fixture, the CLI read the workshop brief and received
+“Measured browser refresh”. A new invocation found the completed follow-up
+with empty tools and paths. Two Chromium sessions recovered an interrupted
+registration by receipt, changed settings after preview and kept a deliberate
+read-only selection. Four connected cases covered that path, uploaded content
+after closing the browser, lost acceptance and an ordinary tool-free follow-up.
+The web checks included static analysis, lint, 203 unit tests and a production
+build. These were agent observations on one Linux host with controlled responses.
+
+Default and all-feature public API inventories covered the libraries above and
+the evidence library. Review followed the selection, serving claim and receipt
+contracts through their production clients. Repository contracts checked
+product dependency resolution separately from helper features.
+
 ## Baseline before continuous workflows
 
 On Windows with Rust 1.95.0 at `fdee7a66`, disposable runtime and redb cases reproduced

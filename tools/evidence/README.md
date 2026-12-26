@@ -92,6 +92,11 @@ This mode also configures a second actor on each daemon with workflow inspection
 folders or access to internal artifacts. A captured private source lets the browser prove that a
 valid connection can show a restricted source and refuse its reuse without exposing the content.
 
+On Linux, `--canvas-cases` also provides a project owner with a disposable workshop
+and a spare folder. The connected registration case uses two browser sessions on
+the same daemon. Use a fresh fixture root for each run. The accepted project and
+its workflow deliberately survive closing both browsers.
+
 The finite application lane uses those same daemons and capabilities:
 
 ```sh

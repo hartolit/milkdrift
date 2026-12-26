@@ -153,6 +153,13 @@ impl ModelToolLoopAdapter {
                     )?;
                     let selected_context =
                         context.for_model_request(&request).map_err(adapter_error)?;
+                    self.host
+                        .verify_process_tool_claims(
+                            resolved.snapshot(),
+                            &request,
+                            &selected_context,
+                        )
+                        .map_err(adapter_error)?;
                     let maximum = adapter.admission_envelope(&AdapterInvocation::with_context(
                         resolved.snapshot(),
                         &request,
@@ -439,7 +446,7 @@ impl ModelToolLoopAdapter {
     ) -> Result<milkdrift_authority::AuthorityRequest, AdapterError> {
         self.host.revalidate_model_paths(context)?;
         let mut requirements = requirements.clone();
-        for path in &context.task_paths {
+        for (index, path) in context.task_paths.iter().enumerate() {
             let access = if path.write {
                 std::collections::BTreeSet::from([
                     milkdrift_authority::AccessMode::Read,
@@ -448,10 +455,21 @@ impl ModelToolLoopAdapter {
             } else {
                 std::collections::BTreeSet::from([milkdrift_authority::AccessMode::Read])
             };
-            requirements.filesystem.push(
-                milkdrift_authority::FilesystemScope::new(path.path.clone(), access)
-                    .map_err(adapter_error)?,
-            );
+            let mut add = |root: &str| {
+                requirements.filesystem.push(
+                    milkdrift_authority::FilesystemScope::new(root, access.clone())
+                        .map_err(adapter_error)?,
+                );
+                Ok::<_, AdapterError>(())
+            };
+            add(&path.path)?;
+            if let Some(scope) = context
+                .project_binding()
+                .and_then(|binding| binding.scopes.get(index))
+                && scope.physical != path.path
+            {
+                add(&scope.physical)?;
+            }
         }
         let request = resolution_context(context)?
             .candidate_request(
@@ -500,6 +518,9 @@ impl ModelToolLoopAdapter {
         let request =
             process_request(invocation.request(), tool.resolved.snapshot(), call, inputs)?;
         let selected_context = context.for_model_request(&request).map_err(adapter_error)?;
+        self.host
+            .verify_process_tool_claims(tool.resolved.snapshot(), &request, &selected_context)
+            .map_err(adapter_error)?;
         let prepared = self
             .host
             .prepare_invocation(tool.resolved.snapshot(), &request, Some(&selected_context))
@@ -529,6 +550,9 @@ impl ModelToolLoopAdapter {
             .ok_or_else(|| rejected("active model loop disappeared"))?
             .process = Some(request.invocation().clone());
         let round = RoundReports::new(reports, &request, &selected_context);
+        self.host
+            .verify_process_tool_claims(tool.resolved.snapshot(), &request, &selected_context)
+            .map_err(adapter_error)?;
         prepared
             .enter(Some(&selected_context), &round)
             .map_err(|error| AdapterError::external_failure(error.to_string()))?;
@@ -571,6 +595,54 @@ impl ModelToolLoopAdapter {
 }
 
 impl CapabilityAdapter for ModelToolLoopAdapter {
+    fn native_write_directories(
+        &self,
+        invocation: &AdapterInvocation<'_>,
+    ) -> Result<Vec<std::path::PathBuf>, AdapterError> {
+        let Some(context) = invocation.context().filter(|context| {
+            context
+                .task_tools
+                .iter()
+                .any(|tool| matches!(tool, TaskTool::Process { .. }))
+        }) else {
+            return Ok(Vec::new());
+        };
+        let authority = resolution_context(context)?;
+        let now = (self.clock)()?;
+        let mut paths = Vec::new();
+        for tool in &context.task_tools {
+            if let TaskTool::Process { capability } = tool {
+                let resolved = self
+                    .host
+                    .resolve_authorized(capability, &authority, self.authority.as_ref(), now)
+                    .map_err(adapter_error)?;
+                if resolved.descriptor().category() != &CapabilityCategory::Process {
+                    return Err(rejected(
+                        "native process scope requires a process capability",
+                    ));
+                }
+                let request =
+                    process_request(invocation.request(), resolved.snapshot(), 0, Vec::new())?;
+                let adapter = self.host.loop_adapter(resolved.snapshot())?;
+                let selected_context =
+                    context.for_model_request(&request).map_err(adapter_error)?;
+                for path in adapter.native_write_directories(&AdapterInvocation::with_context(
+                    resolved.snapshot(),
+                    &request,
+                    &selected_context,
+                ))? {
+                    if !paths.contains(&path) {
+                        paths.push(path);
+                    }
+                    if paths.len() > 32 {
+                        return Err(rejected("process tools exceed 32 configured directories"));
+                    }
+                }
+            }
+        }
+        Ok(paths)
+    }
+
     fn task_authoring(
         &self,
     ) -> BTreeMap<milkdrift_capability::OperationId, crate::TaskAuthoringContract> {
@@ -680,7 +752,8 @@ fn resolution_context(
         workflow.node().clone(),
         workflow.execution().clone(),
         workflow.attempt().clone(),
-    ))
+    )
+    .with_project_binding(context.project_binding().cloned()))
 }
 fn task_with(
     task: &ModelTaskRequest,

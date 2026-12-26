@@ -353,6 +353,8 @@ pub(super) fn collect(
     store.publish_workflow(
         write,
         WorkflowCommit {
+            project_id: None,
+            project_guard: None,
             snapshot,
             expected_generation: Some(generation),
             command: None,

@@ -136,7 +136,7 @@ async fn scoped_session(
     assert!(!session.can_rename_daemon);
     assert!(session.capabilities.is_empty());
     assert!(session.authoring.is_empty());
-    assert!(session.project_roots.is_empty());
+    assert!(session.filesystem_roots.is_empty());
     if matches!(
         preset,
         AuthorityPresetConfig::WorkflowOwner

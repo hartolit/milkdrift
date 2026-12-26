@@ -121,6 +121,34 @@ pub(super) fn stdin_bytes(
     }
 }
 
+pub(super) fn resolve_host_directory(path: &Path) -> Result<PathBuf, String> {
+    let metadata = fs::symlink_metadata(path).map_err(|error| {
+        format!(
+            "authorized host working directory cannot be inspected: {:?}",
+            error.kind()
+        )
+    })?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err("authorized host working directory is not a plain directory".to_owned());
+    }
+    path.canonicalize().map_err(|error| {
+        format!(
+            "authorized host working directory cannot be canonicalized: {:?}",
+            error.kind()
+        )
+    })
+}
+
+pub(super) fn check_host_directory(path: &Path, bound: Option<&Path>) -> Result<PathBuf, String> {
+    let current = resolve_host_directory(path)?;
+    if Some(current.as_path()) != bound {
+        return Err(
+            "authorized host working directory changed after profile registration".to_owned(),
+        );
+    }
+    Ok(current)
+}
+
 pub(super) fn prepare_working_directory(
     root: &Path,
     mode: &WorkingDirectoryMode,
@@ -145,30 +173,10 @@ pub(super) fn prepare_working_directory(
             Ok(canonical)
         }
         WorkingDirectoryMode::AuthorizedHostPath { path } => {
-            let bound = authorized_host_path
-                .ok_or_else(|| "authorized host working directory was not bound".to_owned())?;
-            let metadata = fs::symlink_metadata(path).map_err(|error| {
-                format!(
-                    "authorized host working directory cannot be inspected: {:?}",
-                    error.kind()
-                )
-            })?;
-            if metadata.file_type().is_symlink() || !metadata.is_dir() {
-                return Err("authorized host working directory is not a plain directory".to_owned());
-            }
-            let current = path.canonicalize().map_err(|error| {
-                format!(
-                    "authorized host working directory cannot be canonicalized: {:?}",
-                    error.kind()
-                )
-            })?;
-            if current != bound {
-                return Err(
-                    "authorized host working directory changed after profile registration"
-                        .to_owned(),
-                );
-            }
-            Ok(current)
+            check_host_directory(path, authorized_host_path)
+        }
+        WorkingDirectoryMode::Project => {
+            Err("project mode requires an accepted project binding".to_owned())
         }
     }
 }

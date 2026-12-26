@@ -150,6 +150,7 @@ impl Owner {
             return Err(failure("choose success or settled for every dependency"));
         }
         Ok(TaskDefinition {
+            execution: super::execution_mapping::domain_execution(definition.execution)?,
             dependency_predicates: definition
                 .dependency_predicates
                 .into_iter()
@@ -295,6 +296,7 @@ pub(super) fn definition(value: &TaskDefinition) -> Result<TaskDefinitionDto, Pu
         })
         .collect::<Result<_, PublicFailure>>()?;
     Ok(TaskDefinitionDto {
+        execution: super::execution_mapping::public_execution(&value.execution)?,
         dependency_predicates:value.dependencies.iter().map(|id|{
             use milkdrift_control_protocol::tasks::DependencyPredicateDto;
             (id.to_string(),match value.predicate(id) {
@@ -369,5 +371,30 @@ fn input(value: &TaskInputValue) -> Result<InputValue, PublicFailure> {
         TaskInputValue::Artifact { reference } => Ok(InputValue::Uploaded {
             input_id: reference.identity().into(),
         }),
+    }
+}
+
+impl Owner {
+    pub(in crate::host) fn preview_project(
+        &self,
+        session: &ActorSession,
+        request: milkdrift_control_protocol::projects::ProjectPreviewRequest,
+    ) -> Result<TaskDefinitionDto, PublicFailure> {
+        self.require_project_available(session, &request.project_id)?;
+        let generation = self
+            .task_authoring(session)?
+            .into_iter()
+            .find(|c| c.capability == request.definition.capability)
+            .ok_or_else(|| failure("Choose an available executor"))?
+            .generation;
+        let proposed = self.task_definition(session, request.definition)?;
+        let resolved = self
+            .workflow()?
+            .task_control
+            .preview_project(&session.context, &request.project_id, proposed)
+            .map_err(super::super::read_model::public_control)?;
+        let mut effective = definition(&resolved)?;
+        effective.authoring_generation = Some(generation);
+        Ok(effective)
     }
 }

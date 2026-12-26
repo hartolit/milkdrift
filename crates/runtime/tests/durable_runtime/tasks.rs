@@ -137,11 +137,13 @@ fn without_state(task: &TaskRecord) -> TestResult<serde_json::Value> {
 
 fn request() -> TestResult<WorkflowCreate> {
     Ok(WorkflowCreate {
+        project_id: None,
         title: "Inspect the supplied Cargo project".into(),
         description: "Read the captured manifest and report its targets".into(),
         tasks: vec![NewTask {
             alias: TaskId::new("inspect")?,
             definition: TaskDefinition {
+                execution: Default::default(),
                 title: "Read Cargo manifest".into(),
                 description: String::new(),
                 instructions:

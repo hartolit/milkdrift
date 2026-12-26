@@ -442,6 +442,31 @@ pub(crate) fn finish(
         .map_err(error::redb)?
         .insert("global", bytes.as_slice())
         .map_err(error::redb)?;
+    Progress::clear(&write)?;
+    publish(db, config, write, bind)?;
+    Ok((workflows, receipts))
+}
+
+// The final format commit also serves a copy whose task records already
+// have their current layout. Only new, empty project tables may be added.
+pub(crate) fn publish(
+    db: &Database,
+    config: &RedbStoreConfig,
+    write: redb::WriteTransaction,
+    bind: impl FnOnce(blake3::Hash) -> Result<(), PersistenceError>,
+) -> Result<(), PersistenceError> {
+    for table in schema::PROJECT_TABLES {
+        if !write
+            .open_table(table)
+            .map_err(error::redb)?
+            .is_empty()
+            .map_err(error::redb)?
+        {
+            return Err(error::corruption(
+                "conversion cannot supply project records",
+            ));
+        }
+    }
     {
         let mut metadata = write.open_table(METADATA).map_err(error::redb)?;
         metadata
@@ -454,7 +479,6 @@ pub(crate) fn finish(
             )
             .map_err(error::redb)?;
     }
-    Progress::clear(&write)?;
     bind(digest_tables(|table, hash| {
         digest_table(&write.open_table(table).map_err(error::redb)?, hash)
     })?)?;
@@ -462,8 +486,7 @@ pub(crate) fn finish(
     write.commit().map_err(error::redb)?;
     config.faults.check(FaultPoint::AfterTaskFormatCommit)?;
     schema::validate_tables(&db.begin_read().map_err(error::redb)?)?;
-    crate::store::schema::validate_schema(db)?;
-    Ok((workflows, receipts))
+    crate::store::schema::validate_schema(db)
 }
 
 // Check the exact receipt, approval and queue bytes before sealing a resumed
@@ -866,7 +889,10 @@ fn digest_tables(
         schema::TASK_DECISIONS,
         schema::TASK_REFERENCES,
         schema::TASK_INPUT_PINS,
-    ] {
+    ]
+    .into_iter()
+    .chain(schema::PROJECT_TABLES)
+    {
         hash.update(b"table");
         schema::frame(&mut hash, table.name().as_bytes());
         visit(table, &mut hash)?;

@@ -7,8 +7,8 @@ use crate::{
 use milkdrift_authority::ActorRef;
 use milkdrift_capability::PeerId;
 use milkdrift_persistence::{
-    DaemonMetadataStore, WorkflowCommitOutcome, WorkflowStorageIncrease, WorkflowStorageLimits,
-    WorkflowStorageManagement,
+    DaemonMetadataStore, ProjectStore, WorkflowCommitOutcome, WorkflowStorageIncrease,
+    WorkflowStorageLimits, WorkflowStorageManagement,
 };
 use redb::backends::FileBackend;
 use std::fs;
@@ -95,6 +95,8 @@ pub(super) fn check_replay(store: &RedbStore) -> TestResult {
         assert_eq!(receipt.generation, generation);
         assert_eq!(receipt.acceptance.result, json!({"generation":generation}));
         let mut retry = WorkflowCommit {
+            project_id: None,
+            project_guard: None,
             lineage_changes: Default::default(),
             expected_generation: None,
             snapshot: snapshot.clone(),
@@ -134,6 +136,8 @@ fn edit_after_activation(destination: &Path, format: u64) -> TestResult {
     assert_eq!(store.workflow_storage_usage()?.active, ENTERED);
     check_replay(&store)?;
     let id = WorkflowId::new("waiting")?;
+    assert!(store.projects(None, 1)?.is_empty());
+    assert!(store.project_for_workflow(&id)?.is_none());
     let check_history = |store: &RedbStore, generation| -> TestResult {
         if format >= 41 {
             assert_eq!(
@@ -155,6 +159,8 @@ fn edit_after_activation(destination: &Path, format: u64) -> TestResult {
     snapshot.input_heads.clear();
     let bindings = vec![binding("reconsider"), binding("approved")];
     let request = WorkflowCommit {
+        project_id: None,
+        project_guard: None,
         lineage_changes: Default::default(),
         expected_generation: Some(2),
         snapshot,
@@ -243,7 +249,9 @@ fn resume_after_each_commit(format: u64) -> TestResult {
         (BeforeTaskFormatCommit, AfterTaskFormatCommit),
     ] {
         // Formats from physical 27 already store each execution fact separately.
-        if format >= 27 && before == BeforeTaskProjectionCommit {
+        if format >= 27 && before == BeforeTaskProjectionCommit
+            || format == 44 && before == BeforeWorkIndexCommit
+        {
             continue;
         }
         for stop in [before, after] {
@@ -396,6 +404,12 @@ fn physical_42_resumes_without_assigning_peer_evidence_to_an_entered_task() -> T
 #[test]
 fn physical_43_resumes_without_assigning_assessment_authority() -> TestResult {
     resume_after_each_commit(43)
+}
+
+#[test]
+fn physical_44_resumes_without_associating_earlier_work_and_replays_both_acceptances() -> TestResult
+{
+    resume_after_each_commit(44)
 }
 
 #[test]
@@ -567,7 +581,7 @@ fn physical_39_keeps_approved_limits_exact_receipts_and_the_successor_slot() -> 
         RedbStore::open(root.path()),
         Err(PersistenceError::UnsupportedVersion {
             found: 39,
-            supported: 44,
+            supported: 45,
             ..
         })
     ));

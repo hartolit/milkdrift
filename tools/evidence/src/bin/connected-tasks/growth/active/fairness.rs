@@ -18,6 +18,7 @@ async fn submit(
     inputs: BTreeMap<String, InputValue>,
 ) -> EvidenceResult<String> {
     let request = CreateWorkflowRequest {
+        project_id: None,
         request_id: format!("fairness-{name}"),
         title: format!("Inspect {name}"),
         description: String::new(),

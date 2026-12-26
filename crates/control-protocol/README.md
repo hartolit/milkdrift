@@ -1,5 +1,9 @@
 # milkdrift-control-protocol
 
+Use `projects` and `task_execution` for [folder registration and preview](../../docs/reference/control-api.md#project-folders).
+A restricted execution projection omits private folder facts and cannot be submitted
+as an edit. Send the original selection, keeping the reviewed generation.
+
 Use these transport contracts when implementing a client of the daemon's authenticated control
 API. Rust DTOs describe task requests, receipts, compact discovery, selected task/result reads,
 independent invocations, managed resources and peer administration. They do not schedule work or

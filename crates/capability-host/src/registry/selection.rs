@@ -18,18 +18,26 @@ use super::{
 use crate::CapabilityAdapter;
 
 impl CapabilityHost {
-    /// Installs the daemon's durable native-directory claim owner before task admission.
-    /// A configured owner cannot be replaced while accepted or uncertain work may retain claims.
+    /// Installs native claims with the daemon composition's canonical protected operator paths.
+    /// These current inputs constrain project bindings, including accepted work resumed after
+    /// restart; they do not change independent process-profile authority.
     ///
     /// # Errors
-    /// Refuses a second installation; create one host per owning daemon store.
+    /// Refuses a second installation, relative paths or more than 4,096 protected inputs.
     pub fn install_native_path_store(
         &self,
         store: Arc<dyn milkdrift_persistence::NativePathClaimStore>,
+        protected_paths: Vec<std::path::PathBuf>,
     ) -> Result<(), HostError> {
+        if protected_paths.len() > 4_096 || protected_paths.iter().any(|path| !path.is_absolute()) {
+            return Err(HostError::InvalidConfig);
+        }
         self.core
             .native_paths
-            .set(crate::native_paths::NativePathClaims::new(store))
+            .set(
+                crate::native_paths::NativePathClaims::new(store)
+                    .with_project_protection(protected_paths),
+            )
             .map_err(|_| HostError::InvalidConfig)
     }
 
@@ -281,6 +289,9 @@ impl CapabilityHost {
         evaluator: &dyn AuthorityEvaluator,
         observed_at_unix_ms: u64,
     ) -> Result<ResolvedCapability, ExecutorError> {
+        if let Some(binding) = authority.project_binding() {
+            self.verify_current_project(binding)?;
+        }
         let state = self.core.state.lock().map_err(|_error| {
             ExecutorError::BoundaryBeforeEntry("registry unavailable".to_owned())
         })?;
@@ -289,6 +300,7 @@ impl CapabilityHost {
         }
         let mut candidates = Vec::new();
         let mut semantic_match = false;
+        let mut project_refusal = None;
         let mut authority_match = false;
         let mut denied_decision: Option<AuthorityDecisionSnapshot> = None;
         let mut availability_match = false;
@@ -319,6 +331,16 @@ impl CapabilityHost {
                 .map_err(|error| ExecutorError::BoundaryBeforeEntry(error.to_string()))?;
             if !decision.is_allowed() {
                 denied_decision.get_or_insert(decision);
+                continue;
+            }
+            if let Some(binding) = authority.project_binding()
+                && let Err(error) =
+                    validate_project_candidate(binding, &generation.descriptor, requirement)
+                        .and_then(|()| {
+                            generation.validate_project_tools(binding, requirement.operation())
+                        })
+            {
+                project_refusal.get_or_insert(error);
                 continue;
             }
             authority_match = true;
@@ -363,6 +385,9 @@ impl CapabilityHost {
                 });
             }
             if !authority_match {
+                if let Some(error) = project_refusal {
+                    return Err(error);
+                }
                 let decision = denied_decision.ok_or_else(|| {
                     ExecutorError::BoundaryBeforeEntry(
                         "authority denial had no exact candidate decision".to_owned(),
@@ -488,6 +513,146 @@ impl CapabilityHost {
             ResolvedCapabilitySnapshot::from_descriptor(&descriptor, requirement.operation())?;
         ResolvedCapability::new(descriptor, snapshot)
     }
+}
+
+impl Generation {
+    pub(super) fn validate_project_tools(
+        &self,
+        binding: &milkdrift_blueprint::TaskProjectBinding,
+        operation: &milkdrift_capability::OperationId,
+    ) -> Result<(), ExecutorError> {
+        use milkdrift_blueprint::TaskTool;
+        if binding.tools.is_empty()
+            || self.descriptor.category() != &milkdrift_capability::CapabilityCategory::Model
+        {
+            return Ok(());
+        }
+        let Some(contract) = self
+            .task_authoring
+            .get(operation)
+            .filter(|contract| contract.supports_tools)
+        else {
+            return Err(ExecutorError::BoundaryBeforeEntry(
+                "selected model operation does not support project tool calls".into(),
+            ));
+        };
+        if !contract.supports_file_tools
+            && binding
+                .tools
+                .iter()
+                .any(|tool| matches!(tool, TaskTool::ReadFile | TaskTool::WriteFile))
+        {
+            return Err(ExecutorError::BoundaryBeforeEntry(
+                "selected model operation does not support native file tools on this host".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn validate_project_candidate(
+    binding: &milkdrift_blueprint::TaskProjectBinding,
+    descriptor: &CapabilityDescriptor,
+    requirement: &CapabilityRequirement,
+) -> Result<(), ExecutorError> {
+    use milkdrift_blueprint::TaskProjectAccess;
+    use milkdrift_capability::{CapabilityCategory, Locality};
+    let refused = |message: &str| ExecutorError::BoundaryBeforeEntry(message.to_owned());
+    if descriptor.locality() == Locality::Peer {
+        if binding.access != TaskProjectAccess::None
+            || !binding.tools.is_empty()
+            || !binding.paths.is_empty()
+        {
+            return Err(refused(
+                "a peer receives explicit inputs only. Select no project access or run the tools on this daemon",
+            ));
+        }
+        if descriptor.category() == &CapabilityCategory::Process {
+            if requirement.exact_capability() != Some(descriptor.identity())
+                && !requirement.placement().is_some_and(|placement| {
+                    placement.peers().is_some()
+                        || placement
+                            .localities()
+                            .is_some_and(|allowed| allowed.contains(&Locality::Peer))
+                })
+            {
+                return Err(refused(
+                    "select the peer process or explicitly allow peer placement",
+                ));
+            }
+            return Ok(());
+        }
+    }
+    match descriptor.category() {
+        CapabilityCategory::Model => Ok(()),
+        CapabilityCategory::Process => crate::native_paths::validate_local_process(
+            binding,
+            descriptor,
+            requirement.operation(),
+        ),
+        _ => Err(refused(
+            "project tasks require a configured model or process",
+        )),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn remote_process_requires_explicit_no_project_access() -> Result<(), Box<dyn std::error::Error>> {
+    use milkdrift_blueprint::{
+        ProjectEnvironment, ProjectSettings, TaskProjectAccess, TaskProjectBinding,
+        TaskProjectFolder,
+    };
+    let mut document: serde_json::Value = serde_json::from_slice(include_bytes!(
+        "../../../capability/tests/fixtures/descriptor-v1.json"
+    ))?;
+    *document
+        .pointer_mut("/descriptor/category")
+        .ok_or("category absent")? = serde_json::json!({"type":"process"});
+    let descriptor = CapabilityDescriptorDocument::from_json(&serde_json::to_vec(&document)?)?;
+    let requirement =
+        CapabilityRequirement::new(milkdrift_capability::OperationId::new("model.generate")?);
+    let mut binding = TaskProjectBinding {
+        project_id: "project:organization".into(),
+        generation: 1,
+        folder: TaskProjectFolder {
+            requested: "/project".into(),
+            physical: "/project".into(),
+            identity: "unix:1:1".into(),
+        },
+        settings: ProjectSettings {
+            environment: ProjectEnvironment::Host,
+            allow_changes: false,
+        },
+        access: TaskProjectAccess::None,
+        paths: Vec::new(),
+        scopes: Vec::new(),
+        tools: Vec::new(),
+    };
+    assert!(validate_project_candidate(&binding, descriptor.body(), &requirement).is_err());
+    let descriptor = document
+        .get_mut("descriptor")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or("descriptor absent")?;
+    descriptor.insert("locality".into(), serde_json::json!("peer"));
+    descriptor.insert("peer".into(), serde_json::json!("independent-executor"));
+    let peer = CapabilityDescriptorDocument::from_json(&serde_json::to_vec(&document)?)?;
+    assert!(validate_project_candidate(&binding, peer.body(), &requirement).is_err());
+    let placed =
+        requirement
+            .clone()
+            .with_placement(milkdrift_capability::PlacementRequirement::new(
+                Some(BTreeSet::from([milkdrift_capability::Locality::Peer])),
+                None,
+            )?);
+    validate_project_candidate(&binding, peer.body(), &placed)?;
+    let exact = requirement.exact(peer.body().identity().clone());
+    validate_project_candidate(&binding, peer.body(), &exact)?;
+    binding.access = TaskProjectAccess::Read;
+    assert!(validate_project_candidate(&binding, peer.body(), &exact).is_err());
+    binding.access = TaskProjectAccess::Write;
+    assert!(validate_project_candidate(&binding, peer.body(), &exact).is_err());
+    Ok(())
 }
 
 fn shutdown_failed_registration(adapter: &dyn CapabilityAdapter) -> Result<(), HostError> {

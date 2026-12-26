@@ -2,7 +2,7 @@
 //! to identify planners to hold and move the observed inputs out of metadata.
 //! Physical 26 already records input history from cutover. Physical 27 also
 //! separates immutable facts. Preserve those rows at their existing addresses.
-//! The index pass holds any later planners after checking the stopped source.
+//! The index pass holds planners through physical 43 after checking the stopped source.
 #![deny(clippy::arithmetic_side_effects)]
 
 use super::conversion::progress::{Phase, Progress};
@@ -60,7 +60,7 @@ pub(crate) fn with_facts(
     source: ReadTransaction,
     format: ConversionSource,
 ) -> Result<conversion::Projected, PersistenceError> {
-    let totals = check_accounts(&source, Some(format))?;
+    let totals = check_accounts(&source, format, false)?;
     let records = source.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
     for row in records.iter().map_err(error::redb)? {
         let (key, value) = row.map_err(error::redb)?;
@@ -88,7 +88,7 @@ fn convert_rows(
         Layout::InputHistory => ConversionSource::WithInputs,
         Layout::EmbeddedInputs(_) => ConversionSource::AddressedTasks,
     };
-    let mut totals = check_accounts(&source, Some(format))?;
+    let mut totals = check_accounts(&source, format, false)?;
     let records = source.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
     let mut progress = Progress::load(db, Phase::Projection)?;
     for row in records.iter().map_err(error::redb)? {
@@ -277,7 +277,19 @@ pub(crate) fn check_current(
     if format < ConversionSource::WithExpiryQueue {
         super::collection::check_adopted(&read)?;
     }
-    let totals = check_accounts(&read, None)?;
+    for table in crate::schema::PROJECT_TABLES {
+        if !read
+            .open_table(table)
+            .map_err(error::redb)?
+            .is_empty()
+            .map_err(error::redb)?
+        {
+            return Err(error::corruption(
+                "conversion cannot supply project records",
+            ));
+        }
+    }
+    let totals = check_accounts(&read, format, true)?;
     totals
         .verified_load(
             &read
@@ -307,8 +319,10 @@ pub(crate) fn check_current(
 
 fn check_accounts(
     read: &ReadTransaction,
-    source: Option<ConversionSource>,
+    format: ConversionSource,
+    converted: bool,
 ) -> Result<Accounting, PersistenceError> {
+    let source = (!converted).then_some(format);
     let accounts = read.open_table(TASK_ACCOUNTING).map_err(error::redb)?;
     let global = accounts
         .get("global")
@@ -378,9 +392,11 @@ fn check_accounts(
     for row in workflows.iter().map_err(error::redb)? {
         let (key, value) = row.map_err(error::redb)?;
         let saved: WorkflowSnapshot = json::decode(value.value(), "task workflow")?;
-        conversion::require_unenrolled(&saved.document, saved.work_index.as_ref())?;
-        if source.is_none() {
-            conversion::require_parked(&saved)?;
+        if format < ConversionSource::WithAssessments {
+            conversion::require_unenrolled(&saved.document, saved.work_index.as_ref())?;
+            if converted {
+                conversion::require_parked(&saved)?;
+            }
         }
         if source.is_some_and(|format| format < ConversionSource::WithSteering) {
             conversion::require_manual(&saved.document)?;

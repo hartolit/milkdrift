@@ -55,6 +55,37 @@ use **Connect to…** to choose which task receives it. Available inputs come fr
 keys and task identities are generated. Captured files are UTF-8 and bounded by the daemon's
 advertised upload limit, currently 16 KiB; capturing a file grants no daemon filesystem access.
 
+## Work with a folder on the daemon
+
+Start a text task without a project. When you need an existing folder on the daemon, open
+**Projects** with a credential that can manage it. Choose **Browse permitted folders**, open
+a parent and choose **Use** beside the folder. You can also enter its path. Check the name
+and environment, then choose **Attach project**. Host file tools start read-only.
+**Allow project changes** permits real edits for tasks using those defaults. A trusted host
+process needs that permission and a compatible configured working directory. Claims coordinate
+Milkdrift access. Your editor and Git can still change files independently.
+
+On a new drawing, choose **Workflow project** to group the work and **Task access** to
+review how each task will use it. Project defaults can include a configured process.
+Choose file tools alone to narrow their scope to a subfolder, or **No project tools or files**
+to send only the task and its inputs. **Follow up** starts with this empty selection even in a
+writable project. **Review project access** asks the daemon to show each new selection,
+including the project generation, executor, environment, tools and claimed folders.
+Check the preview before submitting. If another client changed the project, return to
+the draft, review the new defaults and either change the choice or use the current
+generation. The daemon checks access again when the task runs.
+
+Use **Filter by project** in **All workflows** to find grouped work or choose
+**No visible project**. To organize an existing workflow, open **Workflow**, choose
+**Group with a project**, select the registration and choose **Add workflow to project**.
+Earlier tasks keep their permissions. Editing their text preserves the accepted selection.
+In **Projects**, renaming changes the shared label, and saving new defaults affects future
+selections. **Unregister unused project** leaves the folder and files in place.
+
+Each connection retains one unfinished project edit in memory. If a reply goes missing,
+**Find project receipt** checks the original request. **Replay exact project request** can
+submit it if the daemon did not receive it. Keep the request ID before disconnecting.
+
 ## Check capacity
 
 Open **Capacity & waits** in the workflow to see missing inputs,
@@ -179,8 +210,9 @@ external entry. A queued task with a frozen start will reuse its original instru
 **Remove unstarted task** are contextual actions. Workflow actions expose wait, resume, completion
 and prospective limits. Rejected model proposals can be reviewed and dismissed with repaired work
 in the same atomic change; dismissal does not resume a separate human wait. Model continuation,
-automatic repair and tools remain deliberate permissions. File tools select permitted project roots
-and access modes supplied by the daemon, with an optional relative subfolder. Ordinary input
+automatic repair and tools remain deliberate permissions. For work without a project, open
+**Tools & autonomy** and **Daemon files** to select a permitted folder and access mode
+supplied by the daemon, with an optional relative subfolder. Ordinary input
 connections require no file-tool permission. Rust rechecks authority and native paths before entry.
 
 Concurrent changes or a task starting can refuse a prospective edit. The drawing remains for a
@@ -345,6 +377,10 @@ For the complete canvas suite, start a fresh fixture with **serve --canvas-cases
 in the [Rust harness guide](../../tools/evidence/README.md). That fixture
 also supplies independent renewal credentials to test a second actor's
 approval without giving the author additional permissions.
+On Linux the fixture supplies a separate project owner and disposable folders.
+The project case recovers a lost registration reply, unregisters an unused folder,
+checks a changed default from a second browser and reads a brief through a real file tool.
+Its follow-up uses an explicitly empty tool selection.
 The additional executors are isolated
 test cases; ordinary user-review fixtures omit them. The suite fails setup if those required cases
 are absent. Use a fresh root for a complete run: the controlled endpoint has a finite call allowance,

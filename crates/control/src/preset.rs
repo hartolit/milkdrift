@@ -44,6 +44,10 @@ pub enum AuthorityPreset {
     EvidenceApprover,
     /// Own a workflow and explicitly delegate bounded assessment of its evidence.
     WorkflowAssessor,
+    /// Execute tasks and select permitted projects without changing shared settings.
+    ProjectUser,
+    /// Register and manage permitted folders alongside workflow assessment.
+    ProjectOwner,
 }
 
 impl AuthorityPreset {
@@ -170,6 +174,19 @@ impl AuthorityPreset {
                     SteerWorkflow,
                     AmendWorkflowCriteria,
                     ApproveWorkflowEvidence,
+                ]);
+                operations
+            }
+            Self::ProjectUser => {
+                let mut operations = Self::Autonomous.operations();
+                operations.insert(AuthorityOperation::InspectProject);
+                operations
+            }
+            Self::ProjectOwner => {
+                let mut operations = Self::WorkflowAssessor.operations();
+                operations.extend([
+                    AuthorityOperation::InspectProject,
+                    AuthorityOperation::ManageProject,
                 ]);
                 operations
             }

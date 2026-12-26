@@ -83,6 +83,7 @@ pub(super) fn check(
         || dispatch.run().as_str() != record.id.as_str()
         || dispatch.node().as_str() != task.id.as_str()
         || dispatch.native_path_claims() != task.definition.paths
+        || dispatch.project_binding() != task.definition.execution.binding()
         || dispatch.task_tools() != task.definition.tools
         || dispatch.revision()
             != &admission::revision_identity(&serde_json::to_vec(&task.definition)?)?
@@ -203,7 +204,7 @@ fn check_authority(
         || !request
             .resources
             .filesystem
-            .ends_with(&scheduling::filesystem(task).map_err(history)?)
+            .ends_with(&scheduling::filesystem(&task.definition).map_err(history)?)
     {
         return Err(history(
             "selection decision differs from the frozen authority or attempt",

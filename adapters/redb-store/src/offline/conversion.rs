@@ -15,7 +15,7 @@ use milkdrift_persistence::{
     LegacyWorkflowSnapshot, PersistenceError, WorkflowImport, WorkflowPage, WorkflowReader,
     WorkflowSnapshot, WorkflowStore,
 };
-use redb::{Database, StorageBackend, backends::FileBackend};
+use redb::{Database, ReadableTableMetadata, StorageBackend, backends::FileBackend};
 use std::io;
 use std::{collections::BTreeMap, fs, path::Path};
 use tempfile::NamedTempFile;
@@ -80,7 +80,7 @@ impl LegacyCopy {
     /// against their staged contents, including unfinished execution work.
     /// Return the original database fingerprint and verified workflow and workflow command
     /// receipt counts. Storage approvals are verified separately.
-    /// Old planners require individual review, even when a frozen start has
+    /// Planners through physical 43 require individual review, even when a frozen start has
     /// yet to reply. Check the original work index before adding missing
     /// holds. Park automatic assessment and preserve unrelated retry times.
     /// From physical 26 onward retain binding history. Keep the individual
@@ -110,7 +110,9 @@ impl LegacyCopy {
     /// 41 keeps its original queue, period and approvals. Physical 42
     /// also keeps steering decisions and recent acceptances. Physical 43
     /// retains peer bindings and pending lookups. Earlier sources cannot
-    /// supply peer bindings for their starts. All sources must
+    /// supply peer bindings for their starts. Physical 44 retains review grants,
+    /// active reviewers and pending planner replies. No source has a project
+    /// registration or association. All sources must
     /// fit the queue and the reserve for the next storage increase.
     /// An index returned by either earlier projection must also match the rows.
     /// Once the copy reopens, `verify_workflow` must check each snapshot against
@@ -165,17 +167,16 @@ impl LegacyCopy {
         // only the task projection, its balance and the format keys can change.
         let before = copy.database.begin_read().map_err(error::redb)?;
         let source = copy.database.begin_read().map_err(error::redb)?;
-        let projected = project_tasks(
-            copy.format,
+        let (workflows, receipts) = prepare_copy(
+            (copy.format, source),
             &copy.database,
-            source,
             config,
             project,
             project_addressed,
+            index,
+            |_| Ok(()),
         )?;
-        let (workflows, receipts) =
-            crate::task::conversion::finish(&copy.database, config, projected, index, |_| Ok(()))?;
-        let preserved = crate::task::conversion::verify_preserved(
+        let preserved = verify_preserved(
             &before,
             &copy.database.begin_read().map_err(error::redb)?,
             copy.format,
@@ -209,19 +210,45 @@ impl LegacyCopy {
 
 // A disposable inspection and a resumable activation must agree on which
 // evidence is already addressed and which records need a runtime projection.
-fn project_tasks(
-    format: ConversionSource,
+fn prepare_copy(
+    (format, source): (ConversionSource, redb::ReadTransaction),
     database: &Database,
-    source: redb::ReadTransaction,
     config: &RedbStoreConfig,
     project: impl FnMut(LegacyWorkflowSnapshot) -> Result<WorkflowImport, PersistenceError>,
     project_addressed: impl FnMut(
         WorkflowSnapshot,
         BTreeMap<TaskId, serde_json::Value>,
     ) -> Result<WorkflowImport, PersistenceError>,
-) -> Result<crate::task::conversion::Projected, PersistenceError> {
+    index: impl FnMut(
+        &dyn WorkflowReader,
+        WorkflowSnapshot,
+        u32,
+    ) -> Result<milkdrift_persistence::WorkflowIndexUpgrade, PersistenceError>,
+    bind: impl FnOnce(blake3::Hash) -> Result<(), PersistenceError>,
+) -> Result<(u64, u64), PersistenceError> {
     use crate::task::{addressed, conversion};
-    match format {
+    let projected = match format {
+        ConversionSource::WithAssessments => {
+            // This layout needs no task changes, including to pending reviews.
+            let count = |table| {
+                source
+                    .open_table(table)
+                    .map_err(error::redb)?
+                    .len()
+                    .map_err(error::redb)
+            };
+            let counts = (
+                count(crate::schema::TASK_WORKFLOWS)?,
+                count(crate::schema::TASK_RECEIPTS)?,
+            );
+            conversion::publish(
+                database,
+                config,
+                database.begin_write().map_err(error::redb)?,
+                bind,
+            )?;
+            return Ok(counts);
+        }
         ConversionSource::InlineTasks => conversion::convert(database, source, config, project),
         ConversionSource::AddressedTasks => {
             addressed::convert(database, source, config, project_addressed)
@@ -244,7 +271,25 @@ fn project_tasks(
         | ConversionSource::WithExpiryQueue
         | ConversionSource::WithSteering
         | ConversionSource::WithPeerRequests => addressed::with_facts(source, format),
+    }?;
+    conversion::finish(database, config, projected, index, bind)
+}
+
+fn verify_preserved(
+    source: &redb::ReadTransaction,
+    converted: &redb::ReadTransaction,
+    format: ConversionSource,
+) -> Result<crate::schema::Preserved, PersistenceError> {
+    if format != ConversionSource::WithAssessments {
+        return crate::task::conversion::verify_preserved(source, converted, format);
     }
+    let expected = crate::schema::preserved_digest(source, format)?;
+    if expected != crate::schema::preserved_digest(converted, format)? {
+        return Err(error::corruption(
+            "project table adoption changed retained evidence",
+        ));
+    }
+    Ok(expected)
 }
 
 fn verify_readers(

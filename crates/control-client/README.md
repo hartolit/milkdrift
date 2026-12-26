@@ -10,6 +10,11 @@ The daemon maps the credential to an actor and grant; each operation checks the 
 
 ## Ordinary tasks
 
+Use `projects` and `project_directories` for scoped choices. Call `preview_project`
+to inspect the effective executor and file permissions before submitting the original
+selection. Recover a lost registration response with `project_receipt`. See the
+[project routes](../../docs/reference/control-api.md#project-folders).
+
 For [manual steering](../../docs/reference/control-api.md#manual-steering),
 call `preview_direction` with the observed generation. Show the returned
 permissions and evidence before passing the same decision and proof to

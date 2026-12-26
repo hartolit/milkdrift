@@ -1,4 +1,4 @@
-# Local control API 3.18
+# Local control API 3.19
 
 Use this API to submit ordinary tasks, discover permitted workflows and inspect retained results.
 All clients use the daemon's owner queue. The standalone [Svelte client](../../apps/web/README.md),
@@ -10,10 +10,10 @@ remote hosts use the [peer protocol](peer-protocol.md).
 
 Every route requires `Authorization: Bearer …`, including negotiation and health. Configuration
 maps that credential to an immutable actor/grant revision. JSON cannot choose an actor.
-Negotiate the exact version before use. The daemon refuses earlier versions, including 3.17.
+Negotiate the exact version before use. The daemon refuses earlier versions, including 3.18.
 
 ```json
-{"protocol":{"major":3,"minor":18}}
+{"protocol":{"major":3,"minor":19}}
 ```
 
 Send this to `POST /v1/version`. `GET /v1/session` returns `daemon_id`, `daemon_name`,
@@ -26,7 +26,7 @@ connectors for that executor. These facts contain no argv, environment or secret
 `task_output_limit_bytes` gives the aggregate declaration allowance shared by a task's selected
 outputs; individual port bounds do not add more allowance. An omitted value from an older server
 is unknown (decoded as zero), so clients cannot invent an allocation before refreshing metadata.
-`project_roots` contains only current granted filesystem roots and read/write modes; choosing one
+`filesystem_roots` contains only current granted filesystem roots and read/write modes; choosing one
 does not grant access. Native paths still pass the ordinary Rust path and authority checks.
 
 The browser learns the stable daemon identity through this authenticated bootstrap, then sends it
@@ -47,13 +47,13 @@ collection sizes before dispatch.
 Success bodies use the common envelope:
 
 ```json
-{"protocol":{"major":3,"minor":18},"request_id":"req-1","value":{}}
+{"protocol":{"major":3,"minor":19},"request_id":"req-1","value":{}}
 ```
 
 Errors use a stable code and redacted explanation. They never include credentials or task content:
 
 ```json
-{"protocol":{"major":3,"minor":18},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
+{"protocol":{"major":3,"minor":19},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
 ```
 
 `unauthenticated` means the credential failed, `unauthorized` means the current grant does not
@@ -112,6 +112,39 @@ request and saved result data per receipt. A full receipt family refuses new ren
 nonretryable `overload`; name reads, receipt reads and exact replay remain available. Accepted keys
 are never evicted. Another actor cannot retrieve this actor's receipt, even with the same request
 identity. A generation conflict leaves the client's draft available for a deliberate new request.
+
+## Project folders
+
+The session reports `can_inspect_projects` and `can_manage_projects`. Each request
+also checks the selected folder and operation under the current grant. A project
+name or ID never conveys permission. Use these routes on the workflow daemon.
+
+| Route | What to send or expect |
+| --- | --- |
+| `GET /v1/projects` | A page of visible registrations. Pass `limit` and the returned `cursor` to continue. |
+| `GET /v1/projects/{project}` | Name, folder, generation, settings, availability and whether the caller can manage it. |
+| `GET /v1/project-directories` | Granted roots or children of `parent`. Keep the same parent and actor when continuing a page. |
+| `GET /v1/project-environments` | Configured tool environments, their generations and any reason a choice is unavailable. |
+| `POST /v1/project-commands` | Supply `request_id` and one tagged `command`. Use `attach`, `rename`, `settings`, `associate` or `remove`. |
+| `GET /v1/project-receipts/{request}` | The authenticated actor's recorded result. Read the project separately for live availability. |
+| `POST /v1/project-preview` | Supply `project_id` and a task `definition`. Inspect the resolved executor, paths, environment, tools and generation. This reserves nothing. |
+
+Attach takes a name, existing absolute daemon folder and settings. Other commands take
+`project_id` and `expected_generation`. Association also takes `workflow_id` and requires
+edit permission on that workflow. Recovery compares the original command before consulting
+mutable settings. Changing it under the same key conflicts. The daemon supports 1,024
+registrations and retains up to 8,192 operations of at most 32 KiB each. At capacity
+it refuses further mutations and retains exact replay.
+
+Omit `project_id` and `execution` for standalone work. Filter workflow discovery with
+`project_id` or `earlier=true`. On a project workflow, new tasks choose `execution.kind`
+`project` to use the reviewed defaults or `explicit` with complete `settings`, `access`
+and `tools`. Both require `expected_generation`. For text only, select the host,
+disable changes, use `none` access and an empty tool list. Keep the top-level tool list
+empty when submitting these choices. Explicit file scopes can narrow the project.
+Submit the original selection with the reviewed executor generation. A fresh task
+cannot assert the preview's `bound` result. A text revision may retain its own accepted
+binding unchanged. A `restricted` projection cannot be resubmitted.
 
 ## Ordinary task routes
 
@@ -174,7 +207,7 @@ For example, send the original JSON body to
 `POST /v1/workflow-requests/supply-manifest-1/verify?major=3&minor=3&workflow=WORKFLOW_ID`.
 Supply the original destination for edits and omit `workflow` for creates. Use the current
 daemon protocol for transport. The query selects a supported public request format
-(3.1–3.3 or 3.7–3.18). Earlier receipts did not record the sender's version, so a match
+(3.1–3.3 or 3.7–3.19). Earlier receipts did not record the sender's version, so a match
 establishes the destination and canonical request only.
 
 The daemon checks the actor's current inspection permission on the recorded workflow before

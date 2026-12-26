@@ -11,6 +11,7 @@ interface BrowserFixture {
   a_renewer?: DaemonFixture;
   b_renewer?: DaemonFixture;
   a_storage?: DaemonFixture;
+  a_project?: DaemonFixture & { folder: string };
   b_retention?: DaemonFixture;
   grant_review?: {
     workflow: string;
@@ -178,6 +179,105 @@ async function connectNodes(page: Page, source: string, destination: string, out
   }
   await inspector(page).getByRole('button', { name: 'Connect', exact: true }).click();
 }
+
+test('a project owner recovers registration and reviews current access with a second client', async ({ page, browser }, testInfo) => {
+  const owner = config.a_project;
+  await page.goto('/');
+  if (process.platform !== 'linux') {
+    await connect(page, config.a);
+    await newTask(page, 'Check file tool availability', config.planning_capability!);
+    await inspector(page).getByText('Tools & autonomy', { exact: true }).click();
+    await inspector(page).getByText('Daemon files', { exact: true }).click();
+    await expect(inspector(page)).toContainText(/do not support native file tools|No native folders/);
+    await expect(inspector(page).getByLabel('Daemon folder')).toHaveCount(0);
+    return;
+  }
+  if (!owner || !config.planning_capability) throw new Error('The Linux canvas fixture must supply a_project and planning_capability.');
+  await connect(page, owner);
+  const projects = (client: Page) => client.getByRole('button', { name: 'Projects', exact: true });
+  const button = (client: Page, name: string) => client.getByRole('button', { name, exact: true });
+  const selectFolder = async (name: string) => {
+    await button(page, 'Browse permitted folders').click();
+    await page.getByRole('button', { name: /^project-a →/ }).click();
+    await button(page, `Use ${name}`).click();
+    await expect(page.getByLabel('Existing daemon folder')).toHaveValue(`${owner.folder}/${name}`);
+    await expect(page.getByLabel('Allow project changes')).not.toBeChecked();
+  };
+  await projects(page).click();
+  await selectFolder('spare');
+  let requests = 0;
+  await page.route('**/v1/project-commands', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    requests++;
+    const response = await route.fetch();
+    expect(response.ok()).toBe(true);
+    await route.abort('failed');
+  });
+  await button(page, 'Attach project').click();
+  await button(page, 'Find project receipt').click();
+  await expect(page.getByText('Saved spare at generation 1.')).toBeVisible();
+  expect(requests).toBe(1);
+  await page.unroute('**/v1/project-commands');
+  await page.getByText('Unregister project', { exact: true }).click();
+  await button(page, 'Unregister unused project').click();
+  await expect(page.getByText(/Registration removed/)).toBeVisible();
+  await selectFolder('workshop');
+  await expect(button(page, 'Use spare')).toBeVisible();
+  await button(page, 'Attach project').click();
+  await expect(page.getByText('Saved workshop at generation 1.')).toBeVisible();
+  await page.getByLabel('Project name').fill('Browser measurements');
+  await button(page, 'Rename project').click();
+  await expect(page.getByText('Saved Browser measurements at generation 2.')).toBeVisible();
+  const title = 'Read the project brief';
+  await newTask(page, title, config.planning_capability);
+  await page.getByLabel('Workflow project').selectOption({ label: 'Browser measurements' });
+  await button(page, 'Review project access').click();
+  await expect(inspector(page)).toContainText('Effective access · Read only');
+  const other = await browser.newPage();
+  try {
+    await other.goto('/');
+    await connect(other, owner);
+    await projects(other).click();
+    await other.getByRole('combobox', { name: 'Project', exact: true }).selectOption({ label: 'Browser measurements' });
+    await other.getByLabel('Allow project changes').check();
+    await button(other, 'Save project settings').click();
+    await expect(other.getByText('Saved Browser measurements at generation 3.')).toBeVisible();
+    await expect(inspector(page)).toContainText('Project settings changed');
+    await button(page, 'Back to draft').click();
+    await expect(instructions(page)).toHaveValue(title);
+    await page.getByRole('combobox', { name: 'Task access', exact: true }).selectOption('read');
+    await button(page, 'Review project access').click();
+    await expect(inspector(page)).toContainText('Effective access · Read only');
+    await expect(inspector(page)).toContainText(`Read · ${owner.folder}/workshop`);
+    await expect(inspector(page)).toContainText('generation 3');
+    await expect(inspector(page)).not.toContainText('Write files');
+    await page.screenshot({ path: testInfo.outputPath('project-review.png'), fullPage: true });
+    await button(page, 'Start workflow').click();
+    await expect(await result(page, title)).toContainText('Measured browser refresh');
+    await button(other, 'All workflows').click();
+    await other.getByLabel('Filter by project').selectOption({ label: 'Browser measurements' });
+    await (await findWorkflow(other, title)).match.click();
+    await button(other, 'Read result').click();
+    await expect(inspector(other)).toContainText('Accepted project access · Read only');
+    await button(other, 'Follow up').click();
+    await expect(other.getByRole('combobox', { name: 'Task access', exact: true })).toHaveValue('none');
+    await chooseAgent(other);
+    const next = 'Summarize the measurement';
+    await instructions(other).fill(next);
+    await button(other, 'Review project access').click();
+    await expect(inspector(other)).toContainText('Effective access · No files');
+    const sent = other.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/changes'));
+    await button(other, 'Add task').click();
+    expect((await sent).postDataJSON().changes[0].definition).toMatchObject({
+      execution: { kind: 'explicit', expected_generation: 3, tools: [], access: 'none' }, tools: [], paths: [], actions: null,
+    });
+    await waitState(other, next, 'completed');
+    await connect(page, config.a);
+    await expect(projects(page)).toHaveCount(0);
+    await expect(page.getByLabel('Filter by project')).toHaveCount(0);
+    await expect(page.locator('body')).not.toContainText(owner.folder);
+  } finally { await other.close(); }
+});
 
 test('a real uploaded project produces discoverable input-dependent results after the browser closes', async ({ browser }, testInfo) => {
   const title = `Cargo analysis ${Date.now()}`;
@@ -435,9 +535,9 @@ test('a fresh browser follows up on the retained delay answer without inheriting
   await expect(inspector(page)).toContainText('cannot run commands');
   await inspector(page).getByText('Tools & autonomy', { exact: true }).click();
   await expect(inspector(page).getByLabel('Let this model propose follow-up tasks')).toHaveCount(0);
-  await inspector(page).getByText('Project files', { exact: true }).click();
-  await expect(inspector(page)).toContainText('do not support project file tools');
-  await expect(inspector(page).getByLabel('Project', { exact: true })).toHaveCount(0);
+  await inspector(page).getByText('Daemon files', { exact: true }).click();
+  await expect(inspector(page)).toContainText('do not support native file tools');
+  await expect(inspector(page).getByLabel('Daemon folder', { exact: true })).toHaveCount(0);
   await attach(page, { name: 'delay-report.txt', mimeType: 'text/plain', buffer: Buffer.from('[redacted-delay-example] Two browsers on one daemon. A later update took 40.7 seconds including setup.') });
   await apply(page).click();
   await page.getByRole('button', { name: 'Read result', exact: true }).click({ timeout: 45000 });

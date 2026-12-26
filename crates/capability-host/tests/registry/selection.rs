@@ -385,7 +385,7 @@ fn placed_descriptor(
     .build()?)
 }
 
-fn exact_authority(
+pub(super) fn exact_authority(
     capability: CapabilityAuthorityScope,
     secrets: BTreeSet<SecretRef>,
 ) -> TestResult<(GrantSetEvaluator, CapabilityResolutionContext)> {

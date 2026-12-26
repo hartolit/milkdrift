@@ -262,6 +262,20 @@ pub trait CapabilityAdapter: Send + Sync + 'static {
         false
     }
 
+    /// Absolute configured directories this adapter may change outside a selected project.
+    /// The host claims them before task or serving preparation without granting file tools
+    /// additional access. Process tools declare their directories before model entry, when
+    /// their eventual inputs are still unknown. Uncertain writers retain claims until settlement.
+    ///
+    /// # Errors
+    /// Refuses unavailable configured roots or an invocation whose native scope cannot be resolved.
+    fn native_write_directories(
+        &self,
+        _invocation: &AdapterInvocation<'_>,
+    ) -> Result<Vec<std::path::PathBuf>, AdapterError> {
+        Ok(Vec::new())
+    }
+
     /// Prepares local request data without contacting an external capability.
     ///
     /// The host holds the exact generation permit while this runs. Local reads must be

@@ -9,11 +9,16 @@ mod error;
 mod identity;
 mod native_paths;
 mod peer;
+mod project;
 mod retention;
 mod security;
 mod storage;
 mod task;
 pub use native_paths::{NativePathClaim, NativePathClaimStore, NativePathRoot};
+pub use project::{
+    MAX_PROJECT_OPERATION_BYTES, MAX_PROJECT_OPERATIONS, MAX_PROJECTS, ProjectMutation,
+    ProjectOperation, ProjectRecord, ProjectStore,
+};
 pub use retention::{
     WorkflowRetentionChange, WorkflowRetentionManagement, WorkflowRetentionReceipt,
 };

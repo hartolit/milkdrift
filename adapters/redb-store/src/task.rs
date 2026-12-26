@@ -455,6 +455,7 @@ impl RedbStore {
                 actual,
             });
         }
+        crate::project::guard_workflow(&write, &commit)?;
         if old
             .as_ref()
             .is_some_and(|old| old.owner_actor != commit.snapshot.owner_actor)
@@ -922,6 +923,8 @@ fn validate_snapshot(
     read_inputs(read, &snapshot)?;
     let expected_generation = snapshot.generation.checked_sub(1).filter(|n| *n != 0);
     validate(&WorkflowCommit {
+        project_id: None,
+        project_guard: None,
         lineage_changes: Default::default(),
         input_bindings: Vec::new(),
         task_rows: Default::default(),

@@ -171,6 +171,14 @@ fn emit_error(
             ErrorCode::Unauthenticated | ErrorCode::Unauthorized => {
                 ("authorization", "authentication or authority refused")
             }
+            ErrorCode::Conflict if operation == "project.preview" => (
+                "conflict",
+                "Run project show PROJECT_ID, then preview again with the current project and executor generations. No work was submitted.",
+            ),
+            ErrorCode::Conflict if operation == "project" => (
+                "conflict",
+                "Check project receipt REQUEST_ID before retrying. Review project show PROJECT_ID and use a new request ID for a different command.",
+            ),
             ErrorCode::Conflict if operation == "workflow.set-retention" => (
                 "conflict",
                 "Check workflow retention-receipt DAEMON_ID REQUEST_ID for a previous approval. If the policy changed, review a fresh preview and use a new request ID for a new decision.",

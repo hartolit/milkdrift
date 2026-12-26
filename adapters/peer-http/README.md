@@ -54,6 +54,11 @@ committed claim consumes the prepared handle. Adapter invocation and idempotency
 scoped to the host, authenticated caller and durable acceptance; observation IDs retain the
 original accepted request identity.
 
+The serving host claims any configured native working directory before preparation. Direct
+clients, peers and local workflows on that host share the same conflict checks. A busy directory
+refuses serving entry. An uncertain invocation retains its writer claim until settlement.
+Selecting a peer process does not make an origin project directory available remotely.
+
 If the acceptance reply is lost, `PeerHttpClient::submit` retries the same request up to three times
 for transport/unavailable errors, then looks up the same key. It does not change the catalog or
 deadline to manufacture a new submission. Once accepted, the remote adapter polls contiguous

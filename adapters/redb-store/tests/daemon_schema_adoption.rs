@@ -22,6 +22,8 @@ const DAEMON_RECEIPTS: TableDefinition<'static, &'static str, &'static [u8]> =
 
 fn task_commit() -> Result<WorkflowCommit, Box<dyn std::error::Error>> {
     Ok(WorkflowCommit {
+        project_id: None,
+        project_guard: None,
         lineage_changes: Default::default(),
         input_bindings: Vec::new(),
         task_rows: Default::default(),
@@ -63,6 +65,13 @@ fn create_previous(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     drop(store);
     let db = Database::open(root.join("milkdrift.redb"))?;
     let write = db.begin_write()?;
+    for table in [
+        "milkdrift.v1.projects.registrations",
+        "milkdrift.v1.projects.operations",
+        "milkdrift.v1.projects.workflow_associations",
+    ] {
+        assert!(write.delete_table(TableDefinition::<&str, &[u8]>::new(table))?);
+    }
     assert!(write.delete_table(TableDefinition::<&str, &[u8]>::new(
         "milkdrift.v2.tasks.headers"
     ))?);

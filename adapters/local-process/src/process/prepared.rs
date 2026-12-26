@@ -7,6 +7,7 @@ use super::{
 use milkdrift_capability_host::MaterializedExecution;
 
 pub(super) struct PreparedProcess {
+    pub(super) project_directory: Option<std::fs::File>,
     pub(super) workspace: Box<dyn MaterializedExecution>,
     pub(super) working_directory: PathBuf,
     pub(super) arguments: Vec<OsString>,
@@ -147,19 +148,35 @@ impl LocalProcessAdapter {
                 "isolated execution root is outside configured read-write roots",
             ));
         }
-        let working_directory = match prepare_working_directory(
-            &canonical_root,
-            &self.profile.working_directory,
-            self.authorized_host_working_directory.as_deref(),
-        ) {
-            Ok(path) => path,
-            Err(message) => {
+        let project_directory = self.project_directory(context)?;
+        let working_directory = match project_directory.as_ref() {
+            #[cfg(target_os = "linux")]
+            Some(directory) => {
+                use std::os::fd::AsRawFd;
+                PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()))
+            }
+            #[cfg(not(target_os = "linux"))]
+            Some(_) => {
                 return Err(PreparationFailure::new(
                     ErrorClass::InvalidRequest,
-                    "working_directory_rejected",
-                    &message,
+                    "project_platform_unqualified",
+                    "pinned project process directories require Linux",
                 ));
             }
+            None => match prepare_working_directory(
+                &canonical_root,
+                &self.profile.working_directory,
+                self.authorized_host_working_directory.as_deref(),
+            ) {
+                Ok(path) => path,
+                Err(message) => {
+                    return Err(PreparationFailure::new(
+                        ErrorClass::InvalidRequest,
+                        "working_directory_rejected",
+                        &message,
+                    ));
+                }
+            },
         };
         let arguments = match materialize_arguments(&self.profile, request, workspace.as_ref()) {
             Ok(arguments) => arguments,
@@ -201,6 +218,7 @@ impl LocalProcessAdapter {
             )
         })?;
         Ok(PreparedProcess {
+            project_directory,
             workspace,
             working_directory,
             arguments,

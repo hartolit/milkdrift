@@ -12,6 +12,7 @@ use milkdrift_persistence::{
     AttemptId, PersistenceError,
     SchedulingRead::{self, Exhausted, Ready},
 };
+use redb::ReadableTable;
 use serde::Deserialize;
 use serde_json::Value;
 use std::path::Path;
@@ -138,10 +139,14 @@ pub(in crate::task) fn check_task(
     workflow: &WorkflowId,
     task: &TaskId,
     document: &Value,
+    configured_claim: Option<&str>,
     mode: &mut Read<'_>,
 ) -> Result<SchedulingRead<()>, PersistenceError> {
     let mismatch = |_| error::corruption("task dispatch differs from its invocation proof");
     let Some(dispatch) = Dispatch::from_task(workflow, task, document).map_err(mismatch)? else {
+        if configured_claim.is_some() {
+            return Err(claim_mismatch());
+        }
         return Ok(Ready(()));
     };
     let table = read.open_table(TASK_PROOFS).map_err(error::redb)?;
@@ -150,7 +155,10 @@ pub(in crate::task) fn check_task(
     };
     dispatch.require(proof.as_ref()).map_err(mismatch)?;
     if dispatch.entered && !dispatch.settled {
-        return require_native_claim(read, document, mode);
+        return require_native_claim(read, document, configured_claim, mode);
+    }
+    if configured_claim.is_some() {
+        return Err(claim_mismatch());
     }
     Ok(Ready(()))
 }
@@ -160,36 +168,142 @@ pub(in crate::task) fn check_task(
 fn require_native_claim(
     read: &redb::ReadTransaction,
     document: &Value,
+    configured_claim: Option<&str>,
     mode: &mut Read<'_>,
 ) -> Result<SchedulingRead<()>, PersistenceError> {
-    let Some(paths) = document.pointer("/frozen/dispatch/native_path_claims") else {
-        return Ok(Ready(()));
-    };
-    let mismatch = || error::corruption("open task lacks its exact native path claim");
-    let paths = paths.as_array().ok_or_else(mismatch)?;
-    if paths.is_empty() {
+    let paths = declared(document)?;
+    if paths.is_empty() && configured_claim.is_none() {
         return Ok(Ready(()));
     }
-    let owner = document
-        .pointer("/frozen/dispatch/attempt")
-        .and_then(Value::as_str)
-        .ok_or_else(mismatch)?;
+    let owner = attempt(document)?;
     let table = read.open_table(NATIVE_PATH_CLAIMS).map_err(error::redb)?;
     let Ready(claim) = mode.get(&table, owner, 0, |bytes| {
-        native_paths::decode_claim(owner, bytes)
+        let actual = verify_claim(document, owner, paths, bytes)?;
+        if actual.as_deref() != configured_claim {
+            return Err(claim_mismatch());
+        }
+        Ok(())
     })?
     else {
         return Ok(Exhausted);
     };
-    let claim = claim.ok_or_else(mismatch)?;
-    if paths.len() != claim.roots.len() {
-        return Err(mismatch());
+    claim.ok_or_else(claim_mismatch)?;
+    Ok(Ready(()))
+}
+
+fn claim_mismatch() -> PersistenceError {
+    error::corruption("open task lacks its exact native path claim")
+}
+
+fn declared(document: &Value) -> Result<&[Value], PersistenceError> {
+    match document.pointer("/frozen/dispatch/native_path_claims") {
+        None => Ok(&[]),
+        Some(Value::Array(paths)) => Ok(paths),
+        Some(_) => Err(claim_mismatch()),
     }
-    for (request, root) in paths.iter().zip(claim.roots) {
-        let request = TaskPathAccess::deserialize(request).map_err(|_| mismatch())?;
+}
+
+fn attempt(document: &Value) -> Result<&str, PersistenceError> {
+    document
+        .pointer("/frozen/dispatch/attempt")
+        .and_then(Value::as_str)
+        .ok_or_else(claim_mismatch)
+}
+
+// Only the original entry can capture a configured process claim. Later
+// reads use this digest even if the task itself requested no file access.
+pub(in crate::task) fn configured_claim(
+    write: &redb::WriteTransaction,
+    document: &Value,
+) -> Result<Option<String>, PersistenceError> {
+    let paths = declared(document)?;
+    let owner = attempt(document)?;
+    let table = write.open_table(NATIVE_PATH_CLAIMS).map_err(error::redb)?;
+    let Some(bytes) = table.get(owner).map_err(error::redb)? else {
+        return if paths.is_empty() {
+            Ok(None)
+        } else {
+            Err(claim_mismatch())
+        };
+    };
+    verify_claim(document, owner, paths, bytes.value())
+}
+
+fn process_count(document: &Value) -> usize {
+    let Some(dispatch) = document.pointer("/frozen/dispatch") else {
+        return 0;
+    };
+    if dispatch.get("project_binding").is_some()
+        || dispatch
+            .pointer("/resolution/peer")
+            .is_some_and(Value::is_string)
+    {
+        return 0;
+    }
+    match dispatch
+        .pointer("/resolution/category/type")
+        .and_then(Value::as_str)
+    {
+        Some("process") => 1,
+        Some("model") => dispatch
+            .get("task_tools")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|tool| tool.get("type").and_then(Value::as_str) == Some("process"))
+            .count(),
+        _ => 0,
+    }
+}
+
+fn verify_claim(
+    document: &Value,
+    owner: &str,
+    paths: &[Value],
+    bytes: &[u8],
+) -> Result<Option<String>, PersistenceError> {
+    let claim = native_paths::decode_claim(owner, bytes)?;
+    let (declared, configured) = claim
+        .roots
+        .split_at_checked(paths.len())
+        .ok_or_else(claim_mismatch)?;
+    for (request, root) in paths.iter().zip(declared) {
+        let request = TaskPathAccess::deserialize(request).map_err(|_| claim_mismatch())?;
         if root.requested != Path::new(&request.path) || root.write != request.write {
-            return Err(mismatch());
+            return Err(claim_mismatch());
         }
     }
-    Ok(Ready(()))
+    if let Some(binding) = document.pointer("/frozen/dispatch/project_binding") {
+        let binding = milkdrift_blueprint::TaskProjectBinding::deserialize(binding)
+            .map_err(|_| claim_mismatch())?;
+        if binding.paths.len() != declared.len()
+            || binding.paths.iter().zip(declared).any(|(path, root)| {
+                root.requested != Path::new(&path.path) || root.write != path.write
+            })
+            || binding.scopes.len() != declared.len()
+            || binding.scopes.iter().zip(declared).any(|(scope, root)| {
+                root.physical != Path::new(&scope.physical)
+                    || root.requested != Path::new(&scope.requested)
+                    || root.identity != scope.identity
+            })
+        {
+            return Err(claim_mismatch());
+        }
+    }
+    if configured.is_empty() {
+        return Ok(None);
+    }
+    let mut writers = declared
+        .iter()
+        .filter(|root| root.write)
+        .map(|root| &root.requested)
+        .collect::<std::collections::BTreeSet<_>>();
+    if configured.len() > process_count(document)
+        || configured
+            .iter()
+            .any(|root| !root.write || !writers.insert(&root.requested))
+    {
+        return Err(claim_mismatch());
+    }
+    Ok(Some(blake3::hash(bytes).to_string()))
 }

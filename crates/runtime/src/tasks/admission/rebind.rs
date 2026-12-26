@@ -147,6 +147,8 @@ impl TaskRuntime {
                 snapshot.task_bytes = 0;
             }
             Ok(WorkflowCommit {
+                project_guard: None,
+                project_id: None,
                 lineage_changes: BTreeMap::new(),
                 expected_generation: Some(batch.expected_generation),
                 command: None,

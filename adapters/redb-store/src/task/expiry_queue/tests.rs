@@ -24,6 +24,8 @@ fn seed(store: &RedbStore, id: &str, tasks: &[(&str, u64)]) -> TestResult<Workfl
         );
     }
     store.commit_workflow(WorkflowCommit {
+        project_id: None,
+        project_guard: None,
         snapshot: WorkflowSnapshot {
             workflow: workflow.clone(),
             generation: 1,
@@ -208,6 +210,8 @@ fn unrelated_edits_leave_parked_siblings_in_place_and_only_named_releases_wake()
     changed.generation = 2;
     changed.title.push('!');
     store.commit_workflow(WorkflowCommit {
+        project_id: None,
+        project_guard: None,
         snapshot: changed.clone(),
         expected_generation: Some(1),
         command: None,

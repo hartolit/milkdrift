@@ -1,0 +1,224 @@
+<script lang="ts">
+  import { onDestroy, onMount } from 'svelte';
+  import { SvelteURLSearchParams } from 'svelte/reactivity';
+  import type { ProjectCommandDto, ProjectDirectoryPageDto, ProjectEnvironmentPageDto, ProjectReceiptDto, TaskSessionDto, WorkflowReadDto } from '../lib/protocol.generated';
+  import { copy } from '../lib/canvas';
+  import { environmentLabel, projectDraft, type ProjectCatalog, type ProjectDraft } from '../lib/projects';
+  import { DaemonClient, DaemonError } from '../lib/transport';
+  import ProjectChooser from './ProjectChooser.svelte';
+
+  let { client, session, catalog, draft = $bindable(), workflow, onpage, onrefresh, onerror, onback }: {
+    client: DaemonClient; session: TaskSessionDto; catalog: ProjectCatalog; draft: ProjectDraft;
+    workflow: WorkflowReadDto | null; onpage: (cursor?: string) => void; onrefresh: () => Promise<void>;
+    onerror: (failure: unknown) => void; onback: () => void;
+  } = $props();
+
+  let directories = $state<ProjectDirectoryPageDto | null>(null);
+  let environments = $state<ProjectEnvironmentPageDto | null>(null);
+  let trail = $state<string[]>([]);
+  let error = $state('');
+  let notice = $state('');
+  let busy = $state(false);
+  let loading = $state(false);
+  const lifetime = new AbortController();
+  onDestroy(() => lifetime.abort());
+  const project = $derived(catalog.items.find(item => item.id === draft.id));
+  const locked = $derived(busy || !!draft.pending || !session.can_manage_projects || !!draft.id && !project?.can_manage);
+  const stale = $derived(!!project && draft.generation !== project.generation);
+  const environment = $derived(environments?.items.find(choice => JSON.stringify(choice.environment) === JSON.stringify(draft.settings.environment)));
+
+  $effect(() => {
+    if (project && !draft.dirty && !draft.pending && stale) draft = projectDraft(project);
+    if (project && draft.dirty && !draft.pending && !stale && draft.name === project.name
+      && JSON.stringify(draft.settings) === JSON.stringify(project.settings)) draft.dirty = false;
+  });
+
+  function report(failure: unknown) {
+    if (lifetime.signal.aborted) return;
+    error = failure instanceof Error ? failure.message : 'The daemon request failed.';
+    if (failure instanceof DaemonError && (failure.status === 401 || failure.code === 'daemon_identity_mismatch')) onerror(failure);
+  }
+
+  onMount(() => {
+    if (session.can_manage_projects) void loadEnvironments();
+  });
+
+  async function loadEnvironments() {
+    try {
+      environments = await client.request<ProjectEnvironmentPageDto>('/v1/project-environments', undefined, lifetime.signal);
+    } catch (failure) { report(failure); }
+  }
+
+  async function browse(parent?: string, cursor?: string) {
+    if (loading) return;
+    loading = true;
+    error = '';
+    const query = new SvelteURLSearchParams({ limit: '30' });
+    if (parent) query.set('parent', parent);
+    if (cursor) query.set('cursor', cursor);
+    try {
+      const result = await client.request<ProjectDirectoryPageDto>(`/v1/project-directories?${query}`, undefined, lifetime.signal);
+      if (parent && !cursor && directories?.parent) trail = [...trail, directories.parent].slice(-32);
+      directories = result;
+    } catch (failure) {
+      directories = null;
+      report(failure);
+    } finally { loading = false; }
+  }
+
+  function select(id: string) {
+    draft = projectDraft(catalog.items.find(item => item.id === id));
+    directories = null;
+    trail = [];
+    error = '';
+    notice = '';
+  }
+
+  async function send(mode: 'submit' | 'lookup' | 'replay') {
+    const request = draft.pending;
+    if (!request || busy) return;
+    busy = true;
+    error = '';
+    notice = '';
+    const { command } = request;
+    try {
+      const receipt = await client.request<ProjectReceiptDto>(
+        mode === 'lookup' ? `/v1/project-receipts/${encodeURIComponent(request.request_id)}` : '/v1/project-commands',
+        mode === 'lookup' ? undefined : request, lifetime.signal,
+      );
+      if (lifetime.signal.aborted || draft.pending !== request) return;
+      if (receipt.request_id !== request.request_id || !receipt.project
+        || 'project_id' in command && receipt.project.id !== command.project_id
+        || receipt.workflow_id !== (command.kind === 'associate' ? command.workflow_id : null)) {
+        throw new Error('The reply did not confirm this project request.');
+      }
+      const saved = receipt.project;
+      const current = command.kind === 'remove' ? projectDraft() : projectDraft(saved);
+      if (command.kind === 'rename' && JSON.stringify(draft.settings) !== JSON.stringify(saved.settings)) {
+        current.settings = copy(draft.settings);
+        current.dirty = true;
+      }
+      if (command.kind === 'settings' && draft.name !== saved.name) {
+        current.name = draft.name;
+        current.dirty = true;
+      }
+      draft = current;
+      directories = null;
+      notice = command.kind === 'remove' ? 'Registration removed. The folder and its files remain in place.'
+        : command.kind === 'associate' ? `Workflow added to ${saved.name}. Earlier tasks keep their permissions.`
+        : `Saved ${saved.name} at generation ${saved.generation}.`;
+      // Receipts can predate later edits or unregistration. Always fetch the current record.
+      await onrefresh();
+    } catch (failure) {
+      if (lifetime.signal.aborted || draft.pending !== request) return;
+      report(failure);
+      if (failure instanceof DaemonError && failure.status < 500 && failure.code !== 'uncertain') {
+        if (mode === 'submit') draft.pending = null;
+        if (failure.status === 409 || failure.status === 403) await onrefresh();
+      }
+    } finally { busy = false; }
+  }
+
+  function submit(command: ProjectCommandDto) {
+    if (locked || stale || 'project_id' in command && command.project_id !== draft.id) return;
+    draft.pending = { request_id: crypto.randomUUID(), command: copy(command) };
+    void send('submit');
+  }
+</script>
+
+<section class="panel project-settings" aria-labelledby="project-heading">
+  <div class="section-heading">
+    <div><p class="eyebrow">{session.daemon_name}</p><h1 id="project-heading">Projects</h1></div>
+    {#if session.can_inspect_workflows}<button class="quiet" onclick={onback}>Back to work</button>{/if}
+  </div>
+  <p>Group workflows around an existing folder on {session.daemon_name}. You can still use your editor and Git there.</p>
+  <ProjectChooser label="Project" empty={session.can_manage_projects ? 'Attach an existing folder' : 'Choose a project'}
+    value={draft.id} {catalog} {onpage} disabled={busy || loading || draft.dirty || !!draft.pending} onchange={select} />
+  {#if project}
+    <dl class="facts">
+      <dt>Folder</dt><dd>{project.folder}</dd>
+      <dt>Availability</dt><dd>{project.availability}</dd>
+      <dt>Defaults</dt><dd>{environmentLabel(project.settings.environment)} · {project.settings.allow_changes ? 'Read & write' : 'Read only'} · generation {project.generation}</dd>
+    </dl>
+    {#if stale && draft.dirty}
+      <p class="notice warning">This project changed while you were editing. Check the current defaults above before using your choices.</p>
+      <button disabled={locked} onclick={() => draft.generation = project!.generation}>Keep my choices for the current generation</button>
+    {/if}
+    {#if project.can_manage && session.can_manage_projects}
+      {#if workflow?.can_edit && !workflow.project_id}
+        <h2>Group this workflow</h2>
+        <p>Adding “{workflow.title}” to {project.name} keeps all accepted tasks unchanged. New tasks can use the project defaults.</p>
+        <button disabled={locked || stale || draft.dirty} onclick={() => submit({ kind: 'associate', project_id: draft.id, expected_generation: draft.generation!, workflow_id: workflow!.id })}>Add workflow to project</button>
+      {/if}
+      <h2>Project settings</h2>
+      <label>Project name<input bind:value={draft.name} oninput={() => draft.dirty = true} disabled={locked} maxlength="256" /></label>
+      <button disabled={locked || stale || !draft.name.trim() || draft.name === project.name} onclick={() => submit({ kind: 'rename', project_id: draft.id, expected_generation: draft.generation!, name: draft.name })}>Rename project</button>
+      <p class="field-hint">Renaming changes the label for everyone and keeps the folder name. Save the name and defaults separately.</p>
+    {/if}
+  {:else if draft.id}
+    <p class="notice warning">{catalog.loading ? 'Reading the selected project…' : 'This project is unavailable. Refresh the list or choose another registration.'}</p>
+  {:else if session.can_manage_projects}
+    <h2>Attach a folder</h2>
+    <button disabled={locked || loading} onclick={() => { trail = []; void browse(); }}>Browse permitted folders</button>
+    {#if loading}<p role="status">Reading folders…</p>{/if}
+    {#if directories}
+      <div class="folder-chooser">
+        {#if directories.parent}
+          <p>{directories.parent}</p>
+          <button type="button" class="quiet" disabled={locked || loading} onclick={() => {
+            const parent = trail.at(-1);
+            trail = trail.slice(0, -1);
+            directories = null;
+            void browse(parent);
+          }}>Back to folders</button>
+        {/if}
+        <ul>{#each directories.items as folder (folder.path)}
+          <li><button type="button" class="quiet" disabled={locked || loading} onclick={() => browse(folder.path)}>{folder.name} →<small>{folder.path}</small></button>
+            <button type="button" disabled={locked || loading} onclick={() => {
+              if (!draft.name || draft.name === directories?.items.find(item => item.path === draft.folder)?.name) draft.name = folder.name;
+              draft.folder = folder.path;
+              draft.dirty = true;
+            }} aria-label={`Use ${folder.name}`}>Use</button></li>
+        {:else}<li>No permitted folders on this page.</li>{/each}</ul>
+        {#if directories.next_cursor}<button disabled={locked || loading} onclick={() => browse(directories!.parent ?? undefined, directories!.next_cursor!)}>Next folders</button>{/if}
+      </div>
+    {/if}
+    <label>Existing daemon folder<input bind:value={draft.folder} oninput={() => draft.dirty = true} disabled={locked} maxlength="4096" autocomplete="off" /></label>
+    <label>Project name<input bind:value={draft.name} oninput={() => draft.dirty = true} disabled={locked} maxlength="256" /></label>
+  {:else if !catalog.items.length && !catalog.loading}
+    <p>No projects available on this page.</p>
+  {/if}
+
+  {#if session.can_manage_projects && (!draft.id || project?.can_manage)}
+    <label>Execution environment<select disabled={locked || !environments} value={JSON.stringify(draft.settings.environment)} onchange={(event) => {
+      const choice = environments?.items.find(item => JSON.stringify(item.environment) === event.currentTarget.value);
+      if (choice) { draft.settings.environment = copy(choice.environment); draft.dirty = true; }
+    }}>
+      {#if !environment}<option value={JSON.stringify(draft.settings.environment)}>Environment unavailable</option>{/if}
+      {#each environments?.items ?? [] as item (JSON.stringify(item.environment))}
+        <option value={JSON.stringify(item.environment)} disabled={!item.available}>{item.label}{item.environment.kind === 'process' ? ` · generation ${item.environment.generation}` : ''}{item.available ? '' : ' · unavailable'}</option>
+      {/each}
+    </select></label>
+    {#if environment?.reason}<p class="notice">{environment.reason}</p>{/if}
+    <label class="checkbox-label"><input type="checkbox" disabled={locked} bind:checked={draft.settings.allow_changes} onchange={() => draft.dirty = true} /> Allow project changes</label>
+    <p class="field-hint">New tasks can inherit these choices. Choose a model separately for each task. Trusted host processes require permission to change files. Claims do not sandbox a process or block your editor.</p>
+    {#if draft.settings.allow_changes}<p class="notice warning">Tasks using these defaults can change real files on {session.daemon_name}.</p>{/if}
+    {#if project}
+      <button class="primary" disabled={locked || stale || !environment?.available || JSON.stringify(draft.settings) === JSON.stringify(project.settings)} onclick={() => submit({ kind: 'settings', project_id: draft.id, expected_generation: draft.generation!, settings: draft.settings })}>Save project settings</button>
+      <details><summary>Unregister project</summary>
+        <p>Only an unused project can be unregistered. Its folder and files stay in place.</p>
+        <button class="danger" disabled={locked || draft.dirty || stale} onclick={() => submit({ kind: 'remove', project_id: draft.id, expected_generation: draft.generation! })}>Unregister unused project</button>
+      </details>
+    {:else}
+      <button class="primary" disabled={locked || !environment?.available || !draft.folder || !draft.name.trim()} onclick={() => submit({ kind: 'attach', folder: draft.folder, name: draft.name, settings: draft.settings })}>Attach project</button>
+    {/if}
+  {/if}
+  {#if draft.dirty && !draft.pending}<button class="quiet" disabled={busy} onclick={() => select(draft.id)}>Discard project draft</button>{/if}
+  {#if error}<p class="notice error" role="alert">{error}</p>{/if}
+  {#if draft.pending && !busy}
+    <p class="notice warning">The reply is unconfirmed. Recover request <code>{draft.pending.request_id}</code> before submitting another change.</p>
+    <div class="form-actions"><button onclick={() => send('lookup')}>Find project receipt</button><button onclick={() => send('replay')}>Replay exact project request</button></div>
+  {/if}
+  {#if notice}<p class="notice" role="status">{notice}</p>{/if}
+  <button class="quiet" disabled={loading || busy} onclick={() => { void onrefresh(); if (session.can_manage_projects) void loadEnvironments(); }}>Refresh project choices</button>
+</section>

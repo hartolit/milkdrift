@@ -43,6 +43,16 @@ needs the [workflow scope](#workflow-and-capability-scope) for its target.
 These presets grant no renewal, daemon administration or additional access
 to files, tools or artifacts.
 
+## Project folders
+
+Use `project_user` for autonomous work with permission to inspect projects.
+Use `project_owner` for a workflow assessor who also needs to register, group,
+rename and unregister projects or change their defaults. Issue an explicit grant
+revision. Existing presets gain no operations. Limit filesystem access to the
+intended daemon directories and authorize the selected capabilities separately.
+Both the requested and resolved paths must be permitted. Grouping existing work
+also requires workflow edit permission.
+
 ## Storage management
 
 Issue a separate actor `preset = "storage_manager"` with `configuration = true`

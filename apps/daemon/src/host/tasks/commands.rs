@@ -31,6 +31,9 @@ impl Owner {
         {
             return public_receipt(receipt);
         }
+        if let Some(id) = request.project_id.as_deref() {
+            self.require_project_available(session, id)?;
+        }
         let tasks = request
             .tasks
             .into_iter()
@@ -47,6 +50,7 @@ impl Owner {
             .map(|(name, value)| Ok((name, self.task_value(session, value)?)))
             .collect::<Result<_, PublicFailure>>()?;
         let create = WorkflowCreate {
+            project_id: request.project_id,
             title: request.title,
             description: request.description,
             tasks,

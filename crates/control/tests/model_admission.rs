@@ -7,6 +7,9 @@ mod capacity;
 mod grant;
 #[path = "model_admission/legacy.rs"]
 mod legacy;
+#[cfg(unix)]
+#[path = "model_admission/projects.rs"]
+mod projects;
 #[path = "model_admission/steering.rs"]
 mod steering;
 use milkdrift_authority::{
@@ -23,7 +26,8 @@ use milkdrift_capability::{
     InvocationTerminal, OperationId, SideEffectClass, TerminalStatus,
 };
 use milkdrift_capability_host::{
-    AdapterExecutionContext, InvocationDataAccess, MaterializationLimits, StoreInvocationDataAccess,
+    AdapterExecutionContext, CapabilityHost, CapabilitySelectionPolicy, HostConfig,
+    InvocationDataAccess, MaterializationLimits, StoreInvocationDataAccess,
 };
 use milkdrift_control::{ActorAuthorityContext, TaskControlService};
 use milkdrift_model::{FinishReason, ModelResponse, ModelResponseDocument, Usage};
@@ -103,12 +107,20 @@ impl FaultInjector for Fault {
 
 struct ResponseExecutor {
     resolver: DeterministicExecutor,
+    native: CapabilityHost,
     data: Arc<StoreInvocationDataAccess>,
     response: Mutex<Option<ModelResponse>>,
     uncertain: AtomicBool,
     after_entry: Mutex<Option<AfterEntry>>,
 }
 impl TaskExecutor for ResponseExecutor {
+    fn pin_project_paths(
+        &self,
+        binding: &milkdrift_blueprint::TaskProjectBinding,
+    ) -> Result<Vec<milkdrift_blueprint::TaskProjectFolder>, ExecutorError> {
+        self.native.pin_project_paths(binding)
+    }
+
     fn resolve(
         &self,
         requirement: &CapabilityRequirement,
@@ -242,7 +254,18 @@ impl Fixture {
         let descriptor = CapabilityDescriptorDocument::from_json(include_bytes!(
             "../../capability/tests/fixtures/descriptor-v1.json"
         ))?;
+        let native = CapabilityHost::new(
+            HostConfig {
+                max_registrations: 1,
+                max_generations_per_capability: 1,
+                max_concurrent_per_generation: 1,
+                observation_stale_after_ms: 100,
+            },
+            CapabilitySelectionPolicy::priorities(BTreeMap::new()),
+        )?;
+        native.install_native_path_store(store.clone(), vec![path.canonicalize()?])?;
         let executor = Arc::new(ResponseExecutor {
+            native,
             resolver: DeterministicExecutor::new(descriptor.body().clone()),
             data: Arc::new(StoreInvocationDataAccess::new(
                 store.clone(),
@@ -267,12 +290,10 @@ impl Fixture {
             )
             .with_maximum_active_tasks(64)?,
         );
-        let control = Arc::new(TaskControlService::new(
-            runtime.clone(),
-            authority,
-            clock,
-            store.clone(),
-        ));
+        let control = Arc::new(
+            TaskControlService::new(runtime.clone(), authority, clock, store.clone())
+                .with_projects(store.clone()),
+        );
         Ok(Self {
             store,
             runtime,
@@ -424,6 +445,8 @@ fn reject_with_unreadable_neighbor(open: bool) -> TestResult {
         .ok_or("missing metadata")?
         .insert("generation".into(), snapshot.generation.into());
     fixture.store.commit_workflow(WorkflowCommit {
+        project_guard: None,
+        project_id: None,
         expected_generation: Some(record.generation),
         snapshot,
         task_rows: BTreeMap::from([(neighbor.id.clone(), unreadable)]),

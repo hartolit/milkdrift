@@ -1,0 +1,75 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { capabilityKey, type CanvasState } from '../lib/canvas';
+  import type { ProjectDto, ProjectPreviewRequest, TaskDefinitionDto, TaskSessionDto } from '../lib/protocol.generated';
+  import { DaemonClient, DaemonError } from '../lib/transport';
+  import ExecutionDetails from './ExecutionDetails.svelte';
+
+  let { client, session, project, drawing, disabled, submitLabel, onback, onconfirm, onrefresh, onerror }: {
+    client: DaemonClient; session: TaskSessionDto; project: ProjectDto;
+    drawing: NonNullable<CanvasState['pending']>; disabled: boolean; submitLabel: string;
+    onback: () => void; onconfirm: () => void; onrefresh: () => Promise<void>; onerror: (failure: unknown) => void;
+  } = $props();
+
+  let results = $state<TaskDefinitionDto[]>([]);
+  let error = $state('');
+  let loading = $state(true);
+  const stale = $derived(results.some(definition => definition.execution?.kind === 'bound'
+    && (definition.execution.binding.generation !== project.generation || definition.execution.binding.project_id !== project.id)));
+
+  onMount(() => {
+    const controller = new AbortController();
+    void preview(controller.signal);
+    return () => controller.abort();
+  });
+
+  async function preview(signal: AbortSignal) {
+    const { request } = drawing;
+    const project_id = project.id;
+    const tasks = 'tasks' in request ? request.tasks : request.changes.filter(change => change.kind === 'add' || change.kind === 'revise');
+    try {
+      for (const { definition } of tasks) {
+        const selection = definition.execution;
+        if (selection?.kind !== 'project' && selection?.kind !== 'explicit') continue;
+        const proposed: ProjectPreviewRequest = { project_id, definition };
+        const resolved = await client.request<TaskDefinitionDto>('/v1/project-preview', proposed, signal);
+        if (signal.aborted) return;
+        const execution = resolved.execution;
+        if (execution?.kind !== 'bound' || execution.binding.project_id !== project_id
+          || execution.binding.generation !== selection.expected_generation
+          || selection.kind === 'explicit' && selection.access !== execution.binding.access
+          || selection.kind === 'explicit' && !selection.tools.length && execution.binding.tools.length
+          || capabilityKey(resolved.capability) !== capabilityKey(definition.capability)
+          || resolved.authoring_generation !== definition.authoring_generation) {
+          throw new Error('The reply did not confirm the requested project and executor. Refresh before reviewing again.');
+        }
+        results.push(resolved);
+      }
+    } catch (failure) {
+      if (signal.aborted) return;
+      error = failure instanceof Error ? failure.message : 'Project access could not be checked.';
+      results = [];
+      if (failure instanceof DaemonError && (failure.status === 401 || failure.code === 'daemon_identity_mismatch')) onerror(failure);
+      else await onrefresh();
+    } finally { loading = false; }
+  }
+</script>
+
+<h2>Review project access</h2>
+<p class="field-hint">{project.name} · project generation {project.generation}</p>
+{#if error}<p class="notice error" role="alert">{error} Return to the draft to change the selection.</p>
+{:else if stale}<p class="notice warning">Project settings changed. Return to your draft to review the current generation.</p>
+{:else if loading}<p role="status">Checking each new selection on {session.daemon_name}…</p>
+{:else}
+  {#each results as definition, index (index)}
+    <h3>{definition.title}</h3>
+    <ExecutionDetails {definition} {session} preview />
+  {/each}
+  <p class="field-hint">The daemon rechecks access when you submit.</p>
+{/if}
+<div class="inspector-actions">
+  <button type="button" class="quiet" {disabled} onclick={onback}>Back to draft</button>
+  {#if !loading && !error && !stale && results.length}
+    <button type="button" class="primary" {disabled} onclick={onconfirm}>{submitLabel}</button>
+  {/if}
+</div>

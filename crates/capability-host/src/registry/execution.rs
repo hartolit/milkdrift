@@ -21,10 +21,56 @@ use crate::{
 };
 
 impl CapabilityHost {
+    pub(crate) fn verify_current_project(
+        &self,
+        binding: &milkdrift_blueprint::TaskProjectBinding,
+    ) -> Result<(), ExecutorError> {
+        if let Some(claims) = self.core.native_paths.get() {
+            claims.check_protected_paths(&binding.folder)?;
+        }
+        crate::verify_project_binding(binding)
+    }
+
+    pub(crate) fn claim_serving_paths(
+        &self,
+        record: &milkdrift_persistence::PeerExecutionRecord,
+        paths: &[milkdrift_blueprint::TaskPathAccess],
+    ) -> Result<Option<String>, ExecutorError> {
+        if paths.is_empty() {
+            return Ok(None);
+        }
+        self.core
+            .native_paths
+            .get()
+            .ok_or_else(|| {
+                ExecutorError::BoundaryBeforeEntry(
+                    "native path claim owner is not configured for serving execution".into(),
+                )
+            })?
+            .acquire_serving(record, paths)
+            .map(Some)
+    }
+
+    pub(crate) fn revalidate_native_owner(&self, owner: &str) -> Result<(), ExecutorError> {
+        self.core
+            .native_paths
+            .get()
+            .ok_or_else(|| {
+                ExecutorError::BoundaryBeforeEntry(
+                    "native path claim owner disappeared before entry".into(),
+                )
+            })?
+            .revalidate(owner)
+    }
+
     pub(crate) fn model_path_roots(
         &self,
         context: &AdapterExecutionContext,
     ) -> Result<Vec<milkdrift_persistence::NativePathRoot>, AdapterError> {
+        if let Some(binding) = context.project_binding() {
+            self.verify_current_project(binding)
+                .map_err(|error| AdapterError::rejected(error.to_string()))?;
+        }
         if context.task_paths.is_empty() {
             return Ok(Vec::new());
         }
@@ -36,7 +82,7 @@ impl CapabilityHost {
             .native_paths
             .get()
             .ok_or_else(|| AdapterError::rejected("native path owner missing"))?
-            .roots(attempt.as_str())
+            .file_roots(attempt.as_str(), &context.task_paths)
             .map_err(|error| AdapterError::rejected(error.to_string()))
     }
 
@@ -44,19 +90,120 @@ impl CapabilityHost {
         &self,
         context: &AdapterExecutionContext,
     ) -> Result<(), AdapterError> {
-        if !context.task_paths.is_empty() {
+        if let Some(binding) = context.project_binding() {
+            self.verify_current_project(binding)
+                .map_err(|error| AdapterError::rejected(error.to_string()))?;
+        }
+        if !context.task_paths.is_empty()
+            || context
+                .task_tools
+                .iter()
+                .any(|tool| matches!(tool, milkdrift_blueprint::TaskTool::Process { .. }))
+        {
             let attempt = context
                 .workflow()
                 .ok_or_else(|| AdapterError::rejected("model path claims require task provenance"))?
                 .attempt();
-            self.core
+            let claims = self
+                .core
                 .native_paths
                 .get()
-                .ok_or_else(|| AdapterError::rejected("native path owner missing"))?
-                .revalidate(attempt.as_str())
-                .map_err(|error| AdapterError::rejected(error.to_string()))?;
+                .ok_or_else(|| AdapterError::rejected("native path owner missing"))?;
+            if context.task_paths.is_empty() {
+                claims.revalidate_if_present(attempt.as_str())
+            } else {
+                claims.revalidate(attempt.as_str())
+            }
+            .map_err(|error| AdapterError::rejected(error.to_string()))?;
         }
         Ok(())
+    }
+
+    pub(crate) fn declared_native_paths(
+        &self,
+        snapshot: &ResolvedCapabilitySnapshot,
+        request: &InvocationRequest,
+        context: &AdapterExecutionContext,
+    ) -> Result<Vec<milkdrift_blueprint::TaskPathAccess>, ExecutorError> {
+        snapshot
+            .validate_request(request)
+            .map_err(|error| ExecutorError::InvalidDispatch(error.to_string()))?;
+        let adapter = {
+            let state = self.core.state.lock().map_err(|_| {
+                ExecutorError::BoundaryBeforeEntry("host registry unavailable".into())
+            })?;
+            if !state.admission_open || state.shutdown {
+                return Err(ExecutorError::AdmissionClosed);
+            }
+            let generation = state
+                .generations
+                .get(&GenerationKey {
+                    capability: snapshot.capability().clone(),
+                    revision: snapshot.descriptor_revision(),
+                })
+                .ok_or_else(|| ExecutorError::UnavailableGeneration {
+                    capability: snapshot.capability().clone(),
+                    descriptor_revision: snapshot.descriptor_revision(),
+                })?;
+            snapshot.validate_against(&generation.descriptor)?;
+            if let Some(binding) = context.project_binding() {
+                generation.validate_project_tools(binding, snapshot.operation())?;
+            }
+            generation.adapter.clone()
+        };
+        let invocation = invocation_view(snapshot, request, Some(context));
+        match catch_unwind(AssertUnwindSafe(|| {
+            adapter.native_write_directories(&invocation)
+        })) {
+            Ok(Ok(paths)) if paths.len() <= 32 => paths
+                .into_iter()
+                .map(|path| {
+                    let path = path.to_str().ok_or_else(|| {
+                        ExecutorError::BoundaryBeforeEntry(
+                            "configured native scope must be a UTF-8 path".into(),
+                        )
+                    })?;
+                    Ok(milkdrift_blueprint::TaskPathAccess {
+                        path: path.to_owned(),
+                        write: true,
+                    })
+                })
+                .collect(),
+            Ok(Ok(_)) => Err(ExecutorError::BoundaryBeforeEntry(
+                "configured native scope exceeds 32 directories".into(),
+            )),
+            Ok(Err(error)) => Err(executor_error_from_adapter(&error)),
+            Err(_) => Err(ExecutorError::AdapterPanicked { after_entry: false }),
+        }
+    }
+
+    pub(crate) fn verify_process_tool_claims(
+        &self,
+        snapshot: &ResolvedCapabilitySnapshot,
+        request: &InvocationRequest,
+        context: &AdapterExecutionContext,
+    ) -> Result<(), ExecutorError> {
+        let paths = self.declared_native_paths(snapshot, request, context)?;
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let owner = context
+            .workflow()
+            .ok_or_else(|| {
+                ExecutorError::BoundaryBeforeEntry(
+                    "configured process tools require a durable parent attempt".into(),
+                )
+            })?
+            .attempt();
+        self.core
+            .native_paths
+            .get()
+            .ok_or_else(|| {
+                ExecutorError::BoundaryBeforeEntry(
+                    "configured process tool native claim owner is unavailable".into(),
+                )
+            })?
+            .verify_configured(owner.as_str(), &paths)
     }
 
     pub(crate) fn loop_adapter(
@@ -120,6 +267,9 @@ impl CapabilityHost {
         request: &InvocationRequest,
         context: Option<&AdapterExecutionContext>,
     ) -> Result<PreparedHostInvocation, ExecutorError> {
+        if let Some(binding) = context.and_then(AdapterExecutionContext::project_binding) {
+            self.verify_current_project(binding)?;
+        }
         let (adapter, mut permit) = self.acquire(snapshot, request)?;
         let invocation = invocation_view(snapshot, request, context);
         let prepared = match catch_unwind(AssertUnwindSafe(|| adapter.prepare(&invocation))) {
@@ -253,6 +403,15 @@ impl CapabilityHost {
 }
 
 impl TaskExecutor for CapabilityHost {
+    fn pin_project_paths(
+        &self,
+        binding: &milkdrift_blueprint::TaskProjectBinding,
+    ) -> Result<Vec<milkdrift_blueprint::TaskProjectFolder>, ExecutorError> {
+        if let Some(claims) = self.core.native_paths.get() {
+            claims.check_protected_paths(&binding.folder)?;
+        }
+        crate::native_paths::pin_project_paths(binding)
+    }
     fn resolve(
         &self,
         _requirement: &CapabilityRequirement,
@@ -277,28 +436,48 @@ impl TaskExecutor for CapabilityHost {
         &'a self,
         dispatch: &ExecutionDispatch,
     ) -> Result<PreparedExecution<'a>, ExecutorError> {
-        let claims = self.core.native_paths.get();
-        if dispatch.is_task() && !dispatch.native_path_claims().is_empty() {
-            claims
-                .ok_or_else(|| {
-                    ExecutorError::BoundaryBeforeEntry(
-                        "native project path owner is not configured".to_owned(),
-                    )
-                })?
-                .acquire(dispatch.attempt().as_str(), dispatch.native_path_claims())?;
+        if let Some(binding) = dispatch.project_binding() {
+            self.verify_current_project(binding)?;
         }
+        let claims = self.core.native_paths.get();
         let context = AdapterExecutionContext::from_dispatch(dispatch)
             .map_err(|error| ExecutorError::InvalidDispatch(error.to_string()))?;
+        let mut native_paths = dispatch.native_path_claims().to_vec();
+        if dispatch.is_task() {
+            for configured in
+                self.declared_native_paths(dispatch.resolution(), dispatch.request(), &context)?
+            {
+                if !native_paths.contains(&configured) {
+                    native_paths.push(configured);
+                }
+            }
+        }
+        let claimed = if dispatch.is_task() && !native_paths.is_empty() {
+            let claims = claims.ok_or_else(|| {
+                ExecutorError::BoundaryBeforeEntry(
+                    "native project path owner is not configured".to_owned(),
+                )
+            })?;
+            let owner = dispatch.attempt().as_str();
+            if let Some(binding) = dispatch.project_binding() {
+                claims.acquire_project(owner, binding, &native_paths)?;
+            } else {
+                claims.acquire(owner, &native_paths)?;
+            }
+            Some(claims)
+        } else {
+            None
+        };
         let prepared =
             self.prepare_invocation(dispatch.resolution(), dispatch.request(), Some(&context))?;
         Ok(PreparedExecution::new(
             dispatch,
             prepared.envelope().clone(),
             move |dispatch, reporter| {
-                if dispatch.is_task()
-                    && !dispatch.native_path_claims().is_empty()
-                    && let Some(claims) = claims
-                {
+                if let Some(binding) = dispatch.project_binding() {
+                    self.verify_current_project(binding)?;
+                }
+                if let Some(claims) = claimed {
                     claims.revalidate(dispatch.attempt().as_str())?;
                 }
                 let bridge = ReporterBridge { reporter };

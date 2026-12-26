@@ -79,7 +79,7 @@ Admission and publication check both the logical bytes and the number
 of output records still promised, including a pending upload. A partial
 upload uses one slot and reserves its entire declared size.
 
-Physical 32 through 43 already have the compact proof list. For historical work
+Physical 32 through 44 already have the compact proof list. For historical work
 indexes, the converter compares the earlier projection with the saved
 one before asking runtime to derive current failure and obligation counts.
 An interruption after this step must preserve the new index byte for byte.
@@ -156,7 +156,7 @@ reader check each new entry against the preceding list and the actor, key
 and generation of its receipt. Older entries leave the list but retain
 their decisions and exact receipts for replay and conflict detection.
 
-Conversion from physical 41 through 43 preserves any pause, the collection
+Conversion from physical 41 through 44 preserves any pause, the collection
 period, approvals, parked tasks and queue position. Earlier formats
 require approval before collection starts.
 Through physical 41 the writer refuses steering and recent acceptance
@@ -178,8 +178,8 @@ and records one executor release. The first competing digest stays with
 the task and cannot replace a resolution. Collection preserves this
 detail for investigation.
 
-Physical 44 requires [individual review](src/task/conversion/planners.rs)
-of pending and later replies from earlier planners. The offline check
+Physical 44 introduced [individual review](src/task/conversion/planners.rs)
+of pending and later replies from planners accepted through physical 43. The offline check
 compares the old index with the original tasks before adding any missing
 holds, including on frozen starts. It parks the assessment wake and charges
 the changed rows. Other retry times, peer lookups, execution facts, previous
@@ -196,6 +196,13 @@ decision once. Inspection reconstructs the eight most recent decisions per
 check and compares them with the saved workflow. Selected evidence, observed
 tasks and outstanding reviews keep their detail until the last reference
 is released. The same transaction schedules released tasks for expiry review.
+
+Physical 45 adds project registrations, command receipts and workflow associations.
+For a stopped physical 44 source the [copy procedure](src/offline/conversion.rs)
+creates these empty tables and changes both format markers in a single transaction.
+It skips task reconstruction and compares the retained records with the source.
+Earlier workflows stay unassociated. Existing review grants, pending replies,
+delayed retries and claims keep their original values.
 
 During [scheduling](src/task/scheduling.rs) the adapter charges encoded
 values before decoding them, including the header used to guard a task
@@ -268,6 +275,19 @@ bytes per receipt. At capacity, reads and exact replay remain available; new ren
 accepted key is evicted. Startup scans at most that finite receipt set to verify its generation and
 current name. These records neither create workflows nor consume task settlement reservations.
 
+[`project.rs`](src/project.rs) links a registration to the receipt that established its
+current name, folder and settings. Changes must match the reviewed generation and
+keep the original folder identity. A new workflow and its project association commit
+together. Grouping an existing workflow leaves its tasks and receipts intact. A
+registration with workflows cannot be removed. Removing an unused registration
+frees a slot and leaves the directory and prior receipts in place.
+
+The store limits active registrations to 1,024 and retains up to 8,192 project
+command receipts. The canonical request and result together may occupy 32 KiB.
+At capacity the store refuses new commands that would exceed the limit. Reads
+and exact replay still work. Startup checks the registration history and workflow
+links against the receipts and retained workflow headers.
+
 [`task.rs`](src/task.rs) commits workflow metadata, changed task rows, discovery fields, the exact
 command result, managed-execution holds and capacity counters together. The writer accounts for
 encoded row sizes and rejects task counts that would silently discard history. Unchanged rows
@@ -306,6 +326,16 @@ conflicts. Restart and elapsed time do not release claims. Durable settlement re
 uncertain work continues to block conflicting access. Reading an entered,
 unsettled task checks its frozen directory requests against the same
 snapshot's claim, including their order and write permissions.
+For a project task the physical folder identities must also match its
+accepted scopes. A configured process outside a project may append a
+writer claim after the declared paths, even for a directory the file tool
+can only read. Entry records a digest of that complete claim. A subsequent
+read checks the digest while preserving the original file permissions.
+
+Serving peers acquire claims under `serving:` owners only while their
+pre-entry dispatch claim is current. Requeue before entry, cancellation
+before entry and terminal settlement release the directory in the same
+transaction as the peer update. Uncertain execution retains the claim.
 
 Offline conversion compares the pending byte balance with the sum of
 writable reservations across all owners. Partial uploads and distinct

@@ -19,6 +19,8 @@ pub(super) fn receipt(
     intent: &[u8],
 ) -> Result<WorkflowCommit, Box<dyn std::error::Error>> {
     Ok(WorkflowCommit {
+        project_id: None,
+        project_guard: None,
         lineage_changes: Default::default(),
         input_bindings: vec![milkdrift_persistence::WorkflowInputBinding {
             name: "brief".into(),

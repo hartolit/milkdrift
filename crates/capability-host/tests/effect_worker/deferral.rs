@@ -119,7 +119,7 @@ impl Fixture {
             },
             CapabilitySelectionPolicy::priorities(BTreeMap::new()),
         )?;
-        host.install_native_path_store(store.clone())?;
+        host.install_native_path_store(store.clone(), Vec::new())?;
         let (prepared_sender, prepared) = sync_channel(1);
         let (resume, resume_receiver) = sync_channel(1);
         let adapter = Arc::new(PausingAdapter {
@@ -444,7 +444,7 @@ fn native_contention_frees_a_worker_for_unrelated_work_and_resumes_once() -> Tes
         },
         CapabilitySelectionPolicy::priorities(BTreeMap::new()),
     )?;
-    host.install_native_path_store(store.clone())?;
+    host.install_native_path_store(store.clone(), Vec::new())?;
     let gate = Arc::new((Mutex::new(false), Condvar::new()));
     let release = ReleaseGate(gate.clone());
     let adapter = Arc::new(BlockingAdapter::new(gate));

@@ -1,5 +1,10 @@
 # milkdrift-persistence
 
+`ProjectStore` owns registration changes, workflow associations and their command
+receipts. A workflow commit checks the project generation in the same transaction
+as its tasks and receipt. Native claims retain a separate identity for each
+configured writer so a model cannot use that claim as file permission.
+
 This package defines the facts that must be saved together so accepted work survives reopening.
 [Runtime](../runtime/README.md) owns task meaning and legal state changes; storage adapters implement
 these synchronous ports without scheduling tasks or interpreting model output.

@@ -311,6 +311,12 @@ impl Owner {
             peers,
             shutdown,
         } = plan;
+        let mut project_protected_paths = storage.project_protected_paths.clone();
+        project_protected_paths.push(
+            std::env::current_exe()
+                .and_then(|path| path.canonicalize())
+                .map_err(|_| "daemon executable identity unavailable".to_owned())?,
+        );
         let host_identity = milkdrift_capability::PeerId::new(host_id.clone())
             .map_err(|error| error.to_string())?;
         let input_budget = milkdrift_workspace::WorkspaceBudget::new(
@@ -321,6 +327,12 @@ impl Owner {
         .map_err(|error| error.to_string())?;
         fs::create_dir_all(&storage.data_root)
             .map_err(|error| format!("data root creation failed: {:?}", error.kind()))?;
+        project_protected_paths.push(
+            storage
+                .data_root
+                .canonicalize()
+                .map_err(|_| "daemon storage identity unavailable".to_owned())?,
+        );
         if storage.data_root.join(LEGACY_SIDECAR_FILE).exists() {
             return Err(
                 "legacy control-state-v1.json is unsupported; this release refuses sidecar state instead of silently importing or ignoring idempotency truth"
@@ -381,9 +393,6 @@ impl Owner {
         )
         .map_err(|error| error.to_string())?;
         let adapter_storage = Arc::new(super::storage_ports::AdapterStorage::new(&store));
-        capability_host
-            .install_native_path_store(adapter_storage.clone())
-            .map_err(|error| error.to_string())?;
         let mut startup_cleanup = StartupCleanup {
             host: Some(capability_host.clone()),
             service: None,
@@ -432,7 +441,8 @@ impl Owner {
                         authority.clone(),
                         clock.runtime_adapter(),
                         store.clone(),
-                    ),
+                    )
+                    .with_projects(store.clone()),
                     tasks,
                 })
             } else {
@@ -442,6 +452,7 @@ impl Owner {
                 startup_cleanup.host.take();
                 return Ok((
                     Self {
+                        project_protected_paths,
                         host_id: host_identity,
                         input_budget,
                         recovery_controls,
@@ -471,7 +482,7 @@ impl Owner {
             }
             let data = Arc::new(
                 StoreInvocationDataAccess::new(
-                    adapter_storage,
+                    adapter_storage.clone(),
                     storage
                         .data_root
                         .join(milkdrift_redb_store::offline::EXECUTION_DIRECTORY),
@@ -500,7 +511,7 @@ impl Owner {
                     )
                 })
                 .transpose()?;
-            capabilities::register_configured(
+            project_protected_paths.extend(capabilities::register_configured(
                 &adapters,
                 &capability_host,
                 data,
@@ -508,7 +519,10 @@ impl Owner {
                 startup_now,
                 authority.clone(),
                 clock.clone(),
-            )?;
+            )?);
+            capability_host
+                .install_native_path_store(adapter_storage, project_protected_paths.clone())
+                .map_err(|error| error.to_string())?;
             let peer_runtime = build_peer_runtime(
                 &host_id,
                 &serving,
@@ -558,6 +572,7 @@ impl Owner {
             health.set_active_effects(0);
             Ok((
                 Self {
+                    project_protected_paths,
                     host_id: host_identity,
                     input_budget,
                     recovery_controls,

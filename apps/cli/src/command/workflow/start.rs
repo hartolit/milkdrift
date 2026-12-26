@@ -12,6 +12,8 @@ pub(super) async fn execute(
     instructions: &str,
     agent: Option<&str>,
     text_file: Option<&Path>,
+    project: Option<(&str, u64)>,
+    preview: bool,
 ) -> Result<(), CliError> {
     let choices = session.client().task_session().await?;
     let client = session
@@ -32,7 +34,24 @@ pub(super) async fn execute(
             },
         );
     }
+    if let Some((id, expected_generation)) = project {
+        definition.execution =
+            milkdrift_control_protocol::task_execution::TaskExecutionDto::Project {
+                expected_generation,
+            };
+        if preview {
+            let request = milkdrift_control_protocol::projects::ProjectPreviewRequest {
+                project_id: id.into(),
+                definition,
+            };
+            return crate::command::project::preview(
+                session,
+                &client.preview_project(&request).await?,
+            );
+        }
+    }
     let request = CreateWorkflowRequest {
+        project_id: project.map(|(id, _)| id.into()),
         request_id: request_id(session)?,
         title: definition.title.clone(),
         description: String::new(),
@@ -101,6 +120,19 @@ pub(super) async fn follow_up(
     // Reference the immutable publication. The displayed preview may be partial
     // and may also contain provider metadata that the model should never receive.
     let mut definition = definition(contract, instructions)?;
+    if let Some(id) = snapshot.project_id.as_deref() {
+        let project = client.project(id).await?;
+        definition.execution =
+            milkdrift_control_protocol::task_execution::TaskExecutionDto::Explicit {
+                expected_generation: project.generation,
+                settings: milkdrift_control_protocol::projects::ProjectSettingsDto {
+                    environment: milkdrift_control_protocol::projects::ProjectEnvironmentDto::Host,
+                    allow_changes: false,
+                },
+                access: milkdrift_control_protocol::task_execution::TaskProjectAccessDto::None,
+                tools: Vec::new(),
+            };
+    }
     definition.dependencies.push(task.to_owned());
     definition
         .dependency_predicates
@@ -154,6 +186,7 @@ fn definition(
         .trim_end()
         .to_owned();
     Ok(TaskDefinitionDto {
+        execution: Default::default(),
         title,
         instructions: instructions.into(),
         description: String::new(),

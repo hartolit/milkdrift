@@ -22,8 +22,16 @@ fn sequence(
     revoke: Option<Arc<AtomicBool>>,
 ) -> TestResult<(String, thread::JoinHandle<std::io::Result<Vec<String>>>)> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
-    listener.set_nonblocking(true)?;
     let address = listener.local_addr()?.to_string();
+    Ok((address, serve_sequence(listener, responses, revoke)?))
+}
+
+fn serve_sequence(
+    listener: TcpListener,
+    responses: Vec<String>,
+    revoke: Option<Arc<AtomicBool>>,
+) -> TestResult<thread::JoinHandle<std::io::Result<Vec<String>>>> {
+    listener.set_nonblocking(true)?;
     let server = thread::spawn(move || {
         let mut requests = Vec::new();
         for body in responses {
@@ -52,7 +60,7 @@ fn sequence(
         }
         Ok(requests)
     });
-    Ok((address, server))
+    Ok(server)
 }
 
 fn process_tool() -> TestResult<TaskTool> {
@@ -345,6 +353,118 @@ fn ordinary_process_tool_uses_registered_profile_and_returns_exact_stdout() -> T
             .ok_or("nested usage absent")?
             .invocations()
             .process(),
+        1
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn fixed_process_claim_waits_for_an_uncertain_writer_before_model_entry() -> TestResult {
+    use milkdrift_persistence::{NativePathClaim, NativePathClaimStore};
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let fixture = ModelFixture::with_tools(
+        endpoint(&listener.local_addr()?.to_string())?,
+        "Run the configured process.",
+        Arc::new(Allow),
+        Arc::new(NoFaults),
+        vec![process_tool()?],
+        vec![],
+    )?;
+    let alias = fixture.directory.path().join("process-alias");
+    std::os::unix::fs::symlink(fixture.directory.path().join("process-project"), &alias)?;
+    let owner = "independent-uncertain-writer";
+    fixture.store.claim_native_paths(&NativePathClaim {
+        owner: owner.into(),
+        roots: vec![milkdrift_capability_host::capture_native_project_root(
+            &alias, true,
+        )?],
+    })?;
+    let dispatch = fixture
+        .runtime
+        .tick(1)?
+        .pop()
+        .ok_or("model task not ready")?;
+    fixture.runtime.execute(dispatch.clone())?;
+    let state = fixture.state()?;
+    assert_eq!(state.state, milkdrift_runtime::TaskState::Queued);
+    assert!(!state.frozen.ok_or("frozen start absent")?.entered);
+    assert!(fixture.store.native_path_claim(owner)?.is_some());
+    assert!(
+        matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+    );
+    fixture.store.release_native_paths(owner)?;
+    let resumed = fixture
+        .runtime
+        .tick(1)?
+        .pop()
+        .ok_or("no retry after release")?;
+    assert_eq!(resumed, dispatch);
+    let server = serve_sequence(
+        listener,
+        vec![super::effect_stages::complete_response()],
+        None,
+    )?;
+    fixture.runtime.execute(resumed)?;
+    assert_eq!(
+        fixture.state()?.state,
+        milkdrift_runtime::TaskState::Completed
+    );
+    assert_eq!(
+        server.join().map_err(|_| "fixture server panicked")??.len(),
+        1
+    );
+    assert!(
+        fixture
+            .store
+            .native_path_claim(dispatch.attempt().as_str())?
+            .is_none()
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn configured_process_claim_never_expands_native_file_tool_access() -> TestResult {
+    let allowed = tempfile::tempdir()?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let fixture = ModelFixture::with_tools(
+        endpoint(&listener.local_addr()?.to_string())?,
+        "Read the explicitly allowed folder.",
+        Arc::new(Allow),
+        Arc::new(NoFaults),
+        vec![TaskTool::ReadFile, process_tool()?],
+        vec![TaskPathAccess {
+            path: allowed.path().to_string_lossy().into_owned(),
+            write: false,
+        }],
+    )?;
+    let forbidden = fixture.directory.path().join("process-project/private.txt");
+    std::fs::write(&forbidden, "private process bytes")?;
+    let server = serve_sequence(
+        listener,
+        vec![tool("read_file", json!({"path":forbidden}))],
+        None,
+    )?;
+    let dispatch = fixture
+        .runtime
+        .tick(1)?
+        .pop()
+        .ok_or("model task not ready")?;
+    fixture.runtime.execute(dispatch)?;
+    let state = fixture.state()?;
+    assert_eq!(state.state, milkdrift_runtime::TaskState::Failed);
+    assert!(
+        state
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("outside its declared task claims")),
+        "{:?}",
+        state.reason
+    );
+    assert_eq!(
+        server.join().map_err(|_| "fixture server panicked")??.len(),
         1
     );
     Ok(())

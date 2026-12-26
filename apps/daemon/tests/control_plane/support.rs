@@ -286,6 +286,7 @@ pub(super) fn write_secret(path: &std::path::Path, value: &str) -> TestResult {
 
 pub(super) fn task_definition(capability: &str, operation: &str) -> TaskDefinitionDto {
     TaskDefinitionDto {
+        execution: Default::default(),
         authoring_generation: None,
         actions: None,
         tools: Vec::new(),
@@ -335,6 +336,7 @@ pub(super) fn captured_file_profile(directory: &TempDir) -> TestResult<std::path
 
 pub(super) fn create_request(id: &str, supplied: bool) -> CreateWorkflowRequest {
     CreateWorkflowRequest {
+        project_id: None,
         request_id: id.into(),
         title: format!("Project analysis {id}"),
         description: "Retained integration work".into(),

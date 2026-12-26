@@ -164,6 +164,17 @@ main { grid-column: 2; grid-row: 2; padding: 24px; min-width: 0; width: 100%; }
 .storage-amounts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr)); gap: 12px; margin-bottom: 12px; }
 .storage-amounts label { margin-bottom: 2px; }
 .storage-reason { white-space: pre-wrap; }
+.project-settings { max-width: 46rem; overflow-wrap: anywhere; }
+.project-settings h2 { margin-top: 24px; }
+.project-settings > button { margin: 0 6px 12px 0; }
+.project-chooser { max-width: 34rem; margin-bottom: 12px; }
+.project-chooser label { margin-bottom: 4px; }
+.folder-chooser { background: var(--surface); padding: 10px 12px; border: 1px solid var(--line); border-radius: 7px; margin-bottom: 16px; }
+.folder-chooser ul { margin: 0; padding: 0; list-style: none; max-height: 36dvh; overflow-y: auto; }
+.folder-chooser li { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+.folder-chooser li .quiet { min-width: 0; text-align: left; color: var(--ink); overflow-wrap: anywhere; }
+.folder-chooser small { display: block; font-size: .75rem; }
+.execution-details { overflow-wrap: anywhere; }
 .form-section:last-child { border-bottom: 0; margin-bottom: 0; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 @media (max-width: 1100px) {

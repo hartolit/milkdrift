@@ -3,6 +3,7 @@ mod authoring;
 mod capacity;
 mod commands;
 mod direction;
+mod execution_mapping;
 mod grants;
 mod mapping;
 mod peer;
@@ -47,7 +48,7 @@ impl Owner {
             .ok_or_else(super::read_model::not_found)
     }
 
-    fn authorize_task_workflow(
+    pub(in crate::host) fn authorize_task_workflow(
         &self,
         session: &ActorSession,
         id: &WorkflowId,
@@ -64,6 +65,8 @@ impl Owner {
 pub(crate) enum TaskRequest {
     Session,
     List {
+        project_id: Option<String>,
+        earlier: bool,
         search: String,
         cursor: Option<String>,
         limit: u16,
@@ -152,6 +155,8 @@ impl super::DaemonHost {
                     serde_json::to_value(owner.preview_direction(&session, &workflow, request)?)
                 }
                 TaskRequest::List {
+                    project_id,
+                    earlier,
                     search,
                     cursor,
                     limit,
@@ -160,6 +165,8 @@ impl super::DaemonHost {
                     &search,
                     cursor.as_deref(),
                     limit,
+                    project_id.as_deref(),
+                    earlier,
                 )?),
                 TaskRequest::Workflow { workflow, cursor } => serde_json::to_value(
                     owner.read_task_workflow(&session, &workflow, cursor.as_deref())?,

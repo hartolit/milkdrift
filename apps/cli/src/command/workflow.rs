@@ -20,12 +20,17 @@ pub(crate) async fn execute(session: &CliSession, args: &WorkflowArgs) -> Result
             instructions,
             agent,
             text_file,
+            project,
+            project_generation,
+            preview,
         } => {
             start::execute(
                 session,
                 instructions,
                 agent.as_deref(),
                 text_file.as_deref(),
+                project.as_deref().zip(*project_generation),
+                *preview,
             )
             .await
         }
@@ -48,11 +53,19 @@ pub(crate) async fn execute(session: &CliSession, args: &WorkflowArgs) -> Result
             search,
             limit,
             cursor,
+            project,
+            earlier,
         } => display::list(
             session,
             &session
                 .client()
-                .workflows(search, cursor.as_deref(), *limit)
+                .workflows_in_project(
+                    search,
+                    cursor.as_deref(),
+                    *limit,
+                    project.as_deref(),
+                    *earlier,
+                )
                 .await?,
         ),
         WorkflowCommand::Show { workflow, cursor } => display::show(

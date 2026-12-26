@@ -28,6 +28,8 @@ fn stopped(root: &Path, format: u64) -> TestResult<(WorkflowSettlement, Vec<u8>)
     snapshot.input_heads.clear();
     let store = RedbStore::open(root)?;
     store.commit_workflow(WorkflowCommit {
+        project_id: None,
+        project_guard: None,
         lineage_changes: Default::default(),
         expected_generation: Some(2),
         snapshot,

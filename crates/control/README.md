@@ -1,5 +1,10 @@
 # milkdrift-control
 
+Connect `TaskControlService::with_projects` to the same store as runtime.
+The service resolves new project choices for edits, automatic proposals and
+previews. An assessment uses captured evidence with no file tools. A proposed
+measurement needs its own explicit selection and a fresh authority check.
+
 `TaskControlService` is the shared scoped command boundary for human, service and model-proposed task
 changes. It receives a trusted `ActorAuthorityContext`, evaluates current authority, and delegates
 semantic admission to `TaskRuntime`. The daemon, CLI and Svelte client all use this path.

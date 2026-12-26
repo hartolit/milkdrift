@@ -1,17 +1,50 @@
 //! Declared native directories share one durable conflict owner across attempts and restarts.
 
-use milkdrift_blueprint::TaskPathAccess;
+use milkdrift_blueprint::{
+    ProjectEnvironment, TaskPathAccess, TaskProjectAccess, TaskProjectBinding, TaskProjectFolder,
+};
+use milkdrift_capability::{CapabilityCategory, CapabilityDescriptor, Locality, OperationId};
 use milkdrift_persistence::{NativePathClaim, NativePathClaimStore, NativePathRoot};
 use milkdrift_runtime::ExecutorError;
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 pub(crate) struct NativePathClaims {
     store: Arc<dyn NativePathClaimStore>,
+    project_protected_paths: Vec<PathBuf>,
 }
 
 impl NativePathClaims {
     pub(crate) fn new(store: Arc<dyn NativePathClaimStore>) -> Self {
-        Self { store }
+        Self {
+            store,
+            project_protected_paths: Vec::new(),
+        }
+    }
+
+    pub(crate) fn with_project_protection(mut self, paths: Vec<PathBuf>) -> Self {
+        self.project_protected_paths = paths;
+        self
+    }
+
+    pub(crate) fn check_protected_paths(
+        &self,
+        folder: &TaskProjectFolder,
+    ) -> Result<(), ExecutorError> {
+        // Every pinned scope must be a physical descendant of this folder.
+        let root = Path::new(&folder.physical);
+        if self
+            .project_protected_paths
+            .iter()
+            .any(|path| path.starts_with(root) || root.starts_with(path))
+        {
+            return Err(refused(
+                "accepted project overlaps current protected operator files. External entry refused",
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) fn acquire(
@@ -22,22 +55,38 @@ impl NativePathClaims {
         if paths.is_empty() {
             return Ok(());
         }
-        if let Some(existing) = self.store.native_path_claim(owner).map_err(storage)? {
-            if existing.roots.len() != paths.len()
-                || existing.roots.iter().zip(paths).any(|(root, request)| {
-                    root.requested != Path::new(&request.path) || root.write != request.write
-                })
-            {
-                return Err(refused(
-                    "attempt changed its accepted native directory claims",
-                ));
-            }
-            return self.revalidate(owner);
+        self.claim_attempt(owner, capture_paths(paths)?)
+    }
+
+    pub(crate) fn acquire_project(
+        &self,
+        owner: &str,
+        binding: &TaskProjectBinding,
+        paths: &[TaskPathAccess],
+    ) -> Result<(), ExecutorError> {
+        // A project process must use the exact writer scope already approved by control.
+        // Taking a second path snapshot here could give the claim a different symlink target.
+        if paths != binding.paths || binding.scopes.len() != paths.len() {
+            return Err(refused(
+                "configured process exceeds the accepted project scope",
+            ));
         }
-        let roots = paths
+        let roots = binding
+            .scopes
             .iter()
-            .map(|path| capture(Path::new(&path.path), path.write))
-            .collect::<Result<Vec<_>, _>>()?;
+            .zip(paths)
+            .map(|(scope, path)| NativePathRoot {
+                requested: PathBuf::from(&scope.requested),
+                physical: PathBuf::from(&scope.physical),
+                identity: scope.identity.clone(),
+                write: path.write,
+            })
+            .collect();
+        self.claim_attempt(owner, roots)
+    }
+
+    fn claim_attempt(&self, owner: &str, roots: Vec<NativePathRoot>) -> Result<(), ExecutorError> {
+        // Storage checks exact replay under the same lock as overlapping writer exclusion.
         self.store
             .claim_native_paths(&NativePathClaim {
                 owner: owner.to_owned(),
@@ -47,9 +96,35 @@ impl NativePathClaims {
         self.revalidate(owner)
     }
 
+    pub(crate) fn acquire_serving(
+        &self,
+        record: &milkdrift_persistence::PeerExecutionRecord,
+        paths: &[TaskPathAccess],
+    ) -> Result<String, ExecutorError> {
+        let owner = record
+            .managed_invocation()
+            .map_err(|error| refused(&error.to_string()))?
+            .to_string();
+        self.store
+            .claim_serving_native_paths(
+                record,
+                &NativePathClaim {
+                    owner: owner.clone(),
+                    roots: capture_paths(paths)?,
+                },
+            )
+            .map_err(storage)?;
+        self.revalidate(&owner)?;
+        Ok(owner)
+    }
+
     pub(crate) fn revalidate(&self, owner: &str) -> Result<(), ExecutorError> {
-        for root in self.roots(owner)? {
-            if capture(&root.requested, root.write)? != root {
+        Self::verify_roots(&self.roots(owner)?)
+    }
+
+    fn verify_roots(roots: &[NativePathRoot]) -> Result<(), ExecutorError> {
+        for root in roots {
+            if capture_native_project_root(&root.requested, root.write)? != *root {
                 return Err(refused(
                     "native directory or symlink target changed after its claim; entry refused",
                 ));
@@ -58,7 +133,55 @@ impl NativePathClaims {
         Ok(())
     }
 
-    pub(crate) fn roots(&self, owner: &str) -> Result<Vec<NativePathRoot>, ExecutorError> {
+    pub(crate) fn revalidate_if_present(&self, owner: &str) -> Result<(), ExecutorError> {
+        if let Some(claim) = self.store.native_path_claim(owner).map_err(storage)? {
+            Self::verify_roots(&claim.roots)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn verify_configured(
+        &self,
+        owner: &str,
+        paths: &[TaskPathAccess],
+    ) -> Result<(), ExecutorError> {
+        let owned = self.roots(owner)?;
+        Self::verify_roots(&owned)?;
+        for path in paths {
+            let current = capture_native_project_root(Path::new(&path.path), path.write)?;
+            if !owned.iter().any(|root| {
+                (!current.write || root.write)
+                    && current.physical == root.physical
+                    && current.identity == root.identity
+            }) {
+                return Err(refused(
+                    "configured process directory was not included in the parent task's native claim",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn file_roots(
+        &self,
+        owner: &str,
+        paths: &[TaskPathAccess],
+    ) -> Result<Vec<NativePathRoot>, ExecutorError> {
+        let mut roots = self.roots(owner)?;
+        // A configured process may hold a writer claim on the same path. Only the
+        // task's declared prefix grants file-tool access, including its access mode.
+        roots.truncate(paths.len());
+        if roots.len() != paths.len()
+            || roots.iter().zip(paths).any(|(root, path)| {
+                root.requested != Path::new(&path.path) || root.write != path.write
+            })
+        {
+            return Err(refused("native claim differs from the accepted file scope"));
+        }
+        Ok(roots)
+    }
+
+    fn roots(&self, owner: &str) -> Result<Vec<NativePathRoot>, ExecutorError> {
         self.store
             .native_path_claim(owner)
             .map_err(storage)?
@@ -72,13 +195,32 @@ impl NativePathClaims {
     }
 }
 
-fn capture(requested: &Path, write: bool) -> Result<NativePathRoot, ExecutorError> {
+fn capture_paths(paths: &[TaskPathAccess]) -> Result<Vec<NativePathRoot>, ExecutorError> {
+    paths
+        .iter()
+        .map(|path| capture_native_project_root(Path::new(&path.path), path.write))
+        .collect()
+}
+
+/// Captures a native directory without creating, relocating or adopting its contents.
+///
+/// # Errors
+/// Refuses unavailable directories and platforms without qualified native identities.
+pub fn capture_native_project_root(
+    requested: &Path,
+    write: bool,
+) -> Result<NativePathRoot, ExecutorError> {
     if !requested.is_absolute() {
         return Err(refused("native project roots must be absolute paths"));
     }
     let physical = requested
         .canonicalize()
         .map_err(|error| refused(&format!("native project root cannot be resolved: {error}")))?;
+    if physical.to_str().is_none_or(|value| value.len() > 4096) {
+        return Err(refused(
+            "resolved native directory must be a bounded UTF-8 path",
+        ));
+    }
     let metadata = physical
         .metadata()
         .map_err(|error| refused(&format!("native project root cannot be inspected: {error}")))?;
@@ -92,6 +234,153 @@ fn capture(requested: &Path, write: bool) -> Result<NativePathRoot, ExecutorErro
         identity,
         write,
     })
+}
+
+/// Refuses a missing, relocated or substituted registered folder before project execution.
+///
+/// # Errors
+/// Returns a pre-entry refusal when the current native identity differs from acceptance.
+pub fn verify_project_binding(binding: &TaskProjectBinding) -> Result<(), ExecutorError> {
+    if pin_project_paths(binding)? != binding.scopes {
+        return Err(refused(
+            "accepted project subdirectory changed. Entry refused",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn pin_project_paths(
+    binding: &TaskProjectBinding,
+) -> Result<Vec<TaskProjectFolder>, ExecutorError> {
+    let current = capture_native_project_root(Path::new(&binding.folder.requested), false)?;
+    if current.physical != Path::new(&binding.folder.physical)
+        || current.identity != binding.folder.identity
+    {
+        return Err(refused(
+            "registered project folder changed. Restore it or explicitly attach the new folder",
+        ));
+    }
+    if binding.paths.len() > 32
+        || (binding.access == TaskProjectAccess::None
+            && (!binding.paths.is_empty() || !binding.tools.is_empty()))
+        || (binding.access == TaskProjectAccess::Write && !binding.settings.allow_changes)
+        || (binding.access != TaskProjectAccess::Write
+            && binding.paths.iter().any(|path| path.write))
+    {
+        return Err(refused("project paths or tools exceed the accepted access"));
+    }
+    capture_paths(&binding.paths)?
+        .into_iter()
+        .map(|root| {
+            if !root.physical.starts_with(&current.physical) {
+                return Err(refused("task path or alias escapes its registered project"));
+            }
+            Ok(TaskProjectFolder {
+                requested: root.requested.to_string_lossy().into_owned(),
+                physical: root.physical.to_string_lossy().into_owned(),
+                identity: root.identity,
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn validate_local_process(
+    binding: &TaskProjectBinding,
+    descriptor: &CapabilityDescriptor,
+    operation: &OperationId,
+) -> Result<(), ExecutorError> {
+    let ProjectEnvironment::Process {
+        capability,
+        operation: selected_operation,
+        generation,
+    } = &binding.settings.environment
+    else {
+        return Err(refused(
+            "choose a configured process environment to run a project process",
+        ));
+    };
+    if descriptor.category() != &CapabilityCategory::Process
+        || descriptor.locality() != Locality::Local
+        || descriptor.identity().as_str() != capability
+        || operation.as_str() != selected_operation
+        || descriptor.descriptor_revision() != *generation
+        || !descriptor.extensions().iter().any(|(key, value)| {
+            key.as_str() == "org.milkdrift/process-profile"
+                && value
+                    .value()
+                    .get("project_directory")
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true)
+        })
+    {
+        return Err(refused(
+            "select the accepted process generation with a pinned project working directory",
+        ));
+    }
+    if !binding.settings.allow_changes
+        || binding.access != TaskProjectAccess::Write
+        || !matches!(binding.paths.as_slice(), [path] if path.path == binding.folder.requested && path.write)
+        || binding.scopes != std::slice::from_ref(&binding.folder)
+    {
+        return Err(refused(
+            "trusted host processes require writable access to the whole project",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn open_project_directory(
+    binding: &TaskProjectBinding,
+    descriptor: &CapabilityDescriptor,
+    operation: &OperationId,
+    executable: &Path,
+    writable_roots: &[PathBuf],
+) -> Result<std::fs::File, ExecutorError> {
+    validate_local_process(binding, descriptor, operation)?;
+    let physical = Path::new(&binding.folder.physical);
+    if executable.starts_with(physical) {
+        return Err(refused(
+            "project folder contains the configured process executable",
+        ));
+    }
+    if !writable_roots.iter().any(|root| physical.starts_with(root)) {
+        return Err(refused(
+            "project folder is outside the process profile's configured writable roots",
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        open_pinned_directory(physical, &binding.folder.identity)
+    }
+    #[cfg(not(target_os = "linux"))]
+    Err(refused("pinned project process directories require Linux"))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn open_pinned_directory(
+    physical: &Path,
+    identity: &str,
+) -> Result<std::fs::File, ExecutorError> {
+    use rustix::fs::{Mode, OFlags};
+    let directory = std::fs::File::from(
+        rustix::fs::open(
+            physical,
+            OFlags::RDONLY
+                | OFlags::CLOEXEC
+                | OFlags::DIRECTORY
+                | OFlags::NONBLOCK
+                | OFlags::NOFOLLOW,
+            Mode::empty(),
+        )
+        .map_err(|error| refused(&format!("cannot open claimed directory: {error}")))?,
+    );
+    let metadata = directory
+        .metadata()
+        .map_err(|error| refused(&error.to_string()))?;
+    if physical_identity(&metadata)? != identity {
+        return Err(refused("native directory differs from its durable claim"));
+    }
+    Ok(directory)
 }
 
 #[cfg(unix)]
@@ -123,6 +412,119 @@ fn storage(error: milkdrift_persistence::PersistenceError) -> ExecutorError {
 mod tests {
     use super::*;
     use milkdrift_redb_store::RedbStore;
+
+    #[cfg(unix)]
+    #[test]
+    fn process_writer_does_not_upgrade_a_file_reader_on_the_same_directory()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let database = tempfile::tempdir()?;
+        let directory = tempfile::tempdir()?;
+        let claims = NativePathClaims::new(Arc::new(RedbStore::open(database.path())?));
+        let read = TaskPathAccess {
+            path: directory.path().to_string_lossy().into_owned(),
+            write: false,
+        };
+        let writer = TaskPathAccess {
+            write: true,
+            ..read.clone()
+        };
+        claims.acquire("reader-and-process", &[read.clone(), writer.clone()])?;
+        claims.verify_configured("reader-and-process", std::slice::from_ref(&writer))?;
+        let roots = claims.file_roots("reader-and-process", &[read])?;
+        assert!(matches!(roots.as_slice(), [root] if !root.write));
+        assert!(claims.file_roots("reader-and-process", &[writer]).is_err());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn process_tool_preflight_cannot_switch_to_an_unclaimed_directory()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let store_directory = tempfile::tempdir()?;
+        let first = tempfile::tempdir()?;
+        let second = tempfile::tempdir()?;
+        let claims = NativePathClaims::new(Arc::new(RedbStore::open(store_directory.path())?));
+        let selected = TaskPathAccess {
+            path: first.path().to_string_lossy().into_owned(),
+            write: true,
+        };
+        claims.acquire("parent-attempt", std::slice::from_ref(&selected))?;
+        claims.verify_configured("parent-attempt", &[selected])?;
+        assert!(
+            claims
+                .verify_configured(
+                    "parent-attempt",
+                    &[TaskPathAccess {
+                        path: second.path().to_string_lossy().into_owned(),
+                        write: true,
+                    }]
+                )
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn project_scope_pinning_rejects_escaped_aliases_and_replaced_subdirectories()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use milkdrift_blueprint::ProjectSettings;
+        let project = tempfile::tempdir()?;
+        let outside = tempfile::tempdir()?;
+        let child = project.path().join("research");
+        std::fs::create_dir(&child)?;
+        let root = capture_native_project_root(project.path(), true)?;
+        let mut binding = TaskProjectBinding {
+            project_id: "project:test".into(),
+            generation: 1,
+            folder: TaskProjectFolder {
+                requested: root.requested.to_string_lossy().into_owned(),
+                physical: root.physical.to_string_lossy().into_owned(),
+                identity: root.identity,
+            },
+            settings: ProjectSettings {
+                environment: ProjectEnvironment::Host,
+                allow_changes: true,
+            },
+            access: TaskProjectAccess::Write,
+            tools: Vec::new(),
+            paths: vec![TaskPathAccess {
+                path: child.to_string_lossy().into_owned(),
+                write: true,
+            }],
+            scopes: Vec::new(),
+        };
+        binding.scopes = pin_project_paths(&binding)?;
+        verify_project_binding(&binding)?;
+        let directory = tempfile::tempdir()?;
+        let store = Arc::new(RedbStore::open(directory.path())?);
+        let claims = NativePathClaims::new(store.clone());
+        let accepted_child = capture_native_project_root(&child, true)?;
+        std::fs::rename(&child, project.path().join("original-research"))?;
+        std::fs::create_dir(&child)?;
+        assert!(verify_project_binding(&binding).is_err());
+        assert!(
+            claims
+                .acquire_project("attempt", &binding, &binding.paths)
+                .is_err()
+        );
+        assert_eq!(
+            store
+                .native_path_claim("attempt")?
+                .ok_or("claim missing")?
+                .roots,
+            vec![accepted_child]
+        );
+        binding.scopes.clear();
+        let alias = project.path().join("escaped");
+        std::os::unix::fs::symlink(outside.path(), &alias)?;
+        binding.paths = vec![TaskPathAccess {
+            path: alias.to_string_lossy().into_owned(),
+            write: true,
+        }];
+        assert!(pin_project_paths(&binding).is_err());
+        Ok(())
+    }
 
     #[cfg(unix)]
     #[test]

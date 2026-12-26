@@ -273,6 +273,7 @@ impl Fixture {
 
     fn create(&self, tasks: usize) -> TestResult<WorkflowId> {
         let request = WorkflowCreate {
+            project_id: None,
             title: "Cumulative duration".into(),
             description: String::new(),
             tasks: (0..tasks)
@@ -362,6 +363,7 @@ fn context() -> TestResult<ActorAuthorityContext> {
 
 fn definition() -> TestResult<TaskDefinition> {
     Ok(TaskDefinition {
+        execution: Default::default(),
         title: "Controlled duration".into(),
         description: String::new(),
         instructions: "Use only the admitted execution duration.".into(),
@@ -989,6 +991,8 @@ fn refuse_unknown_document(count: usize) -> TestResult {
         fixture
             .store
             .commit_workflow(milkdrift_persistence::WorkflowCommit {
+                project_guard: None,
+                project_id: None,
                 lineage_changes: Default::default(),
                 input_bindings: Vec::new(),
                 task_rows: Default::default(),

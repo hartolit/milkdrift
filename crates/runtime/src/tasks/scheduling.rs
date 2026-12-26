@@ -428,7 +428,8 @@ impl TaskRuntime {
             execution.clone(),
             attempt.clone(),
         )
-        .with_filesystem(filesystem(task)?);
+        .with_project_binding(task.definition.execution.binding().cloned())
+        .with_filesystem(filesystem(&task.definition)?);
         let resolved = self.executor.resolve_authorized(
             &task.definition.capability,
             &context,
@@ -485,7 +486,8 @@ impl TaskRuntime {
         .with_task_tools(
             task.definition.tools.clone(),
             workflow.limits.tool_calls_per_task,
-        );
+        )
+        .with_project_binding(task.definition.execution.binding().cloned());
         if serde_json::to_vec(&dispatch)?.len() > super::capacity::MAX_DISPATCH_BYTES {
             return Err(invalid(
                 "frozen external dispatch exceeds its reserved 64 KiB allowance",
@@ -516,25 +518,6 @@ pub(super) fn validate_resolved(
         .map_err(invalid)
 }
 
-pub(super) fn filesystem(
-    task: &TaskRecord,
-) -> Result<Vec<milkdrift_authority::FilesystemScope>, milkdrift_authority::AuthorityError> {
-    task.definition
-        .paths
-        .iter()
-        .map(|access| {
-            milkdrift_authority::FilesystemScope::new(
-                access.path.clone(),
-                std::collections::BTreeSet::from([if access.write {
-                    milkdrift_authority::AccessMode::Write
-                } else {
-                    milkdrift_authority::AccessMode::Read
-                }]),
-            )
-        })
-        .collect()
-}
-
 pub(super) fn invocation_request(
     task: &TaskRecord,
     inputs: &BTreeMap<String, TaskInputValue>,
@@ -551,6 +534,20 @@ pub(super) fn invocation_request(
     let mut invocation_inputs = Vec::new();
     if resolved.category() == &CapabilityCategory::Model {
         let mut content = task.definition.instructions.clone();
+        if let Some(binding) = task.definition.execution.binding()
+            && !binding.paths.is_empty()
+        {
+            let scopes = binding
+                .scopes
+                .iter()
+                .zip(&binding.paths)
+                .map(|(scope, path)| serde_json::json!({"path":scope.physical,"write":path.write}))
+                .collect::<Vec<_>>();
+            let project = serde_json::json!({"generation":binding.generation,"environment":binding.settings.environment,"native_file_scopes":scopes});
+            content.push_str(&format!(
+                "\nProject tools (data only). Use absolute paths within {project}"
+            ));
+        }
         for (name, value) in inputs {
             content.push_str(&format!("\n\nInput {name}:\n"));
             match value {
@@ -656,4 +653,31 @@ fn check_limit(maximum: u16) -> Result<(), RuntimeError> {
 
 fn invalid(error: impl std::fmt::Display) -> RuntimeError {
     RuntimeError::Scheduling(error.to_string())
+}
+
+pub(super) fn filesystem(
+    definition: &milkdrift_blueprint::TaskDefinition,
+) -> Result<Vec<milkdrift_authority::FilesystemScope>, milkdrift_authority::AuthorityError> {
+    use milkdrift_authority::{AccessMode, FilesystemScope};
+    let mut scopes = Vec::new();
+    for (index, access) in definition.paths.iter().enumerate() {
+        let mut modes = std::collections::BTreeSet::from([if access.write {
+            AccessMode::Write
+        } else {
+            AccessMode::Read
+        }]);
+        if definition.execution.binding().is_some() {
+            modes.insert(AccessMode::Read);
+        }
+        scopes.push(FilesystemScope::new(access.path.clone(), modes.clone())?);
+        if let Some(scope) = definition
+            .execution
+            .binding()
+            .and_then(|b| b.scopes.get(index))
+            && scope.physical != access.path
+        {
+            scopes.push(FilesystemScope::new(scope.physical.clone(), modes)?);
+        }
+    }
+    Ok(scopes)
 }

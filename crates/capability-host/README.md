@@ -31,18 +31,25 @@ execution check also rejects replacement or revocation of the frozen grant. Dire
 keep their separate serving admission. Per-file and aggregate materialization limits remain with
 this bridge and the configured adapter.
 
-The daemon installs one durable native-directory claim store before admitting task paths. Host
-preparation resolves each declared directory to its physical path and identity, acquires its full
-read/write set, then rechecks the selection before external entry. Equal or ancestor/descendant
-writers conflict, including paths reached through symlink aliases. The ordinary task runtime treats
-typed native contention as waiting and retries its exact frozen start through bounded scheduling.
-Independent direct/peer serving retains its pre-entry refusal policy; it does not acquire the task
-scheduler's retry behavior. A changed symlink, replaced directory or invalid claim refuses entry and
-is never temporary contention. Claims are retained across host loss and uncertain results. Runtime
-releases them after settlement, or after proving exclusive non-entry and dropping prepared resources
-before deferring the same start. Current physical-directory identity support is
-Unix-specific; other platforms refuse declared native roots. These claims coordinate declared
-Milkdrift work and do not sandbox trusted native tools or prevent out-of-band file changes.
+The daemon installs one durable native-directory claim store and supplies protected operator
+paths. Project tasks retain the accepted directory identities, requested paths and physical
+targets. The host checks them against the current filesystem and protected paths at preparation
+and entry. A replaced directory, retargeted alias or escaped subdirectory refuses entry.
+Native directory identity checks currently require Unix.
+
+An adapter that can modify a configured working directory declares it through
+`CapabilityAdapter::native_write_directories`. This includes process tools a model could choose
+later. For work without a project, the host claims those directories alongside the task's file
+permissions. Only the original task permissions reach file tools, even if a configured process
+can write to a directory the task can only read. Project processes require the selected project's
+whole writable scope and may not add another directory.
+
+An overlapping writer blocks readers and writers, including callers using symlink aliases.
+Workflow tasks wait and retry the frozen start through bounded scheduling. Direct and peer
+invocations refuse contention before entry. Claims survive host loss and uncertain results.
+The task or serving owner releases them on settlement or when it can prove non-entry and
+return the work to its queue. These claims coordinate declared Milkdrift work. Trusted native
+tools and other programs can still change files outside that coordination.
 
 ## Follow one task
 
@@ -96,6 +103,12 @@ the provider's profile-wide token/charge ceilings and the configured process too
 duration/output bounds. The maximum is 16 tool calls; one final model request may follow the last
 call. Larger task policy values refuse preparation because the complete conversation must fit the
 task owner's finite durable observation allowance.
+
+For project tasks, both selection and preparation check the registered operation's tool support.
+A text-only model can run with an explicit empty tool list. Selecting process calls requires
+`supports_tools`. Selecting native file calls also requires `supports_file_tools` on this host.
+The model's location grants no access to the project. A peer process requires an explicit peer
+selection or placement and receives only supplied inputs, with project access set to none.
 
 The host exposes `read_file` and `write_file` only when explicitly selected. Their arguments are
 an absolute `path`, plus exact UTF-8 `text` for writes. Files and tool feedback are bounded at 32 KiB;

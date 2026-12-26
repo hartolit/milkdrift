@@ -19,6 +19,7 @@ pub mod conformance;
 mod materialization;
 mod model_loop;
 mod native_paths;
+pub use native_paths::{capture_native_project_root, verify_project_binding};
 mod registry;
 mod secret;
 mod serving;

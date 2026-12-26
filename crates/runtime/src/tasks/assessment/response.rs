@@ -25,6 +25,7 @@ impl TaskRuntime {
         &self,
         source: &ModelResponseSource,
         proposal: AssessmentProposal,
+        original: serde_json::Value,
     ) -> Result<WorkflowCommandReceipt, RuntimeError> {
         let id = &source.task.id;
         self.edit_request(
@@ -32,7 +33,7 @@ impl TaskRuntime {
             &admission_key(&source.id, id, false),
             &source.id,
             proposal.batch.clone(),
-            Some(&serde_json::to_vec(&serde_json::to_value(&proposal)?)?),
+            Some(original),
             EditOrigin::Assessment(id, &proposal),
         )
     }

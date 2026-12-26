@@ -98,6 +98,9 @@ pub(super) fn list(session: &CliSession, page: &WorkflowPageDto) -> Result<(), C
             item.state.escape_debug(),
             item.id.escape_debug()
         ))?;
+        if let Some(project) = &item.project_id {
+            line(format_args!("  Project  {}", project.escape_debug()))?;
+        }
         if item.expired_tasks > 0 {
             line(format_args!(
                 "  Retained tasks  {}    Tasks with expired detail  {}",
@@ -130,6 +133,9 @@ pub(super) fn show(session: &CliSession, work: &WorkflowReadDto) -> Result<(), C
         "Generation {}  Account {}",
         work.generation, work.account.revision
     ))?;
+    if let Some(project) = &work.project_id {
+        line(format_args!("Project  {}", project.escape_debug()))?;
+    }
     holds(work)?;
     if let Some(review) = &work.review {
         super::direction::review(&work.id, review)?;

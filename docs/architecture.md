@@ -65,6 +65,14 @@ and copies. The store indexes active work and retains evidence under separate li
 the target in [0054](decisions/0054-continuous-workflows.md). The following describes the
 current task path during adoption.
 
+For projects, the daemon filters folder discovery and owns registration commands.
+Control resolves new selections for people and model proposals through the same
+path. Runtime submits the reviewed generation with the task change. Redb checks
+the association and generation in the accepting transaction. A later rename or
+settings edit leaves the task binding untouched. Capability host checks native
+directory identities and claims for file tools and configured processes during
+preparation and entry. The browser and CLI only project this decision.
+
 A person can enroll an existing workflow in manual steering. Blueprint owns
 the decision and predicate vocabulary. Control checks the direct grant and
 reads the selected evidence under the actor's current scope. Runtime selects

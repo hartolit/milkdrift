@@ -59,7 +59,24 @@ impl WorkflowRecord {
         &self,
         request: &AssessmentRequest,
     ) -> Result<(), RuntimeError> {
-        let expected = self.prepare_assessment(&request.check)?;
+        let mut expected = self.prepare_assessment(&request.check)?;
+        // Control may bind the reviewer to a project, but never give it filesystem rights.
+        if let [TaskChange::Add { definition, .. }] = request.batch.changes.as_slice()
+            && let Some(binding) = definition.execution.binding()
+            && binding.access == milkdrift_blueprint::TaskProjectAccess::None
+            && !binding.settings.allow_changes
+            && binding.settings.environment == milkdrift_blueprint::ProjectEnvironment::Host
+            && binding.paths.is_empty()
+            && binding.tools.is_empty()
+            && binding.scopes.is_empty()
+            && let [
+                TaskChange::Add {
+                    definition: review, ..
+                },
+            ] = expected.batch.changes.as_mut_slice()
+        {
+            review.execution = definition.execution.clone();
+        }
         if expected.key != request.key
             || expected.batch != request.batch
             || expected.authority != request.authority

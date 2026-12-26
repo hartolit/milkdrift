@@ -5,7 +5,11 @@
 //! start freezing, execution and results; clients share these contracts without scheduling.
 
 mod identity;
+mod project;
 mod task;
+mod task_project;
+pub use project::{ProjectEnvironment, ProjectSettings};
+pub use task_project::{TaskExecution, TaskProjectAccess, TaskProjectBinding, TaskProjectFolder};
 
 pub use identity::{IdentityError, NodeId, RevisionId, TaskId, WorkflowId};
 pub use task::{

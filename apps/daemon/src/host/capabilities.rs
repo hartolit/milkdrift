@@ -9,7 +9,7 @@ use milkdrift_control_protocol::{CapabilityRead, ErrorCode};
 use milkdrift_local_process::{LocalProcessAdapter, ProcessProfileDocument};
 use milkdrift_local_secret::LocalSecretResolver;
 use milkdrift_model_provider::{EndpointProfile, ModelEndpointAdapter, descriptor_for_profile};
-use std::{fs, sync::Arc};
+use std::{fs, io::Read, path::PathBuf, sync::Arc};
 
 pub(super) const CAPABILITY_OBSERVATION_STALE_AFTER_MS: u64 = 60_000;
 
@@ -135,13 +135,25 @@ pub(super) fn register_configured(
     observed_at_unix_ms: u64,
     authority: Arc<dyn milkdrift_authority::AuthorityEvaluator>,
     clock: super::clock::DurableClock,
-) -> Result<(), String> {
+) -> Result<Vec<PathBuf>, String> {
+    let mut executables = Vec::new();
     for path in &config.process_profiles {
-        let bytes = fs::read(path)
+        let mut bytes = Vec::new();
+        fs::File::open(path)
+            .and_then(|file| {
+                file.take(milkdrift_local_process::MAX_PROCESS_PROFILE_BYTES as u64 + 1)
+                    .read_to_end(&mut bytes)
+            })
             .map_err(|error| format!("process profile read failed: {:?}", error.kind()))?;
         let profile = ProcessProfileDocument::from_json(&bytes)
             .map_err(|error| error.to_string())?
             .into_profile();
+        executables.push(profile.executable().canonicalize().map_err(|error| {
+            format!(
+                "process executable identity unavailable: {:?}",
+                error.kind()
+            )
+        })?);
         let adapter = Arc::new(
             LocalProcessAdapter::new(profile, data.clone(), secrets.clone())
                 .map_err(|error| error.to_string())?,
@@ -189,5 +201,5 @@ pub(super) fn register_configured(
         host.refresh_health(&capability, revision, observed_at_unix_ms)
             .map_err(|error| error.to_string())?;
     }
-    Ok(())
+    Ok(executables)
 }

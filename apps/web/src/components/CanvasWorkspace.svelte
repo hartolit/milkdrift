@@ -14,16 +14,27 @@
   import { canGuide, decisionLabels } from '../lib/review';
   import WorkflowSpending, { confirmsRenewal } from './WorkflowSpending.svelte';
   import TaskPermissions from './TaskPermissions.svelte';
+  import ProjectChooser from './ProjectChooser.svelte';
+  import TaskProject from './TaskProject.svelte';
+  import ExecutionDetails from './ExecutionDetails.svelte';
+  import ProjectReview from './ProjectReview.svelte';
+  import { emptyCatalog, projectAccess, selectProject, type ProjectCatalog } from '../lib/projects';
   import '../canvas.css';
 
-  let { canvas = $bindable(), workflow, session, client, preferredCapability, onaccepted, onreviewed, onrefresh, onpage, onerror, oncapabilitychoice, onmodels, ondiscard }: {
+  let { canvas = $bindable(), workflow, session, client, preferredCapability, onaccepted, onreviewed, onrefresh, onpage, onerror, oncapabilitychoice, onmodels, ondiscard,
+    catalog = emptyCatalog(), onprojectpage = () => {}, onprojects = () => {} }: {
     canvas: CanvasState; workflow: WorkflowReadDto | null; session: TaskSessionDto; client: DaemonClient;
     preferredCapability?: TaskCapability; onaccepted: (receipt: WorkflowReceipt) => Promise<void>;
     onreviewed: (workflow: WorkflowReadDto) => void; onrefresh: () => Promise<void>;
     onpage: (cursor?: string) => Promise<void>; onerror: (failure: unknown) => void;
     oncapabilitychoice: (capability: TaskCapability) => void; onmodels: () => void; ondiscard: () => void;
+    catalog?: ProjectCatalog; onprojectpage?: (cursor?: string) => void; onprojects?: () => void;
   } = $props();
   const canAuthor = $derived(canvas.target.kind === 'new' ? session.can_create : !!workflow?.can_edit);
+  const projectId = $derived(canvas.target.kind === 'new' ? canvas.target.projectId : workflow?.project_id);
+  const project = $derived(session.can_inspect_projects ? catalog.items.find(item => item.id === projectId) : undefined);
+  const needsPreview = $derived(canvas.tasks.some(task => task.definition.execution?.kind === 'project' || task.definition.execution?.kind === 'explicit'));
+  let review = $state<{ drawing: NonNullable<CanvasState['pending']>; projectId: string; selected: string } | null>(null);
   function fixedByReview(id: string) {
     return workflow?.review?.protected.includes(id) || workflow?.review?.carried.includes(id);
   }
@@ -37,6 +48,7 @@
   let contract = $derived(draftTask ? authoring(session, draftTask.definition.capability) : selectedTask ? authoring(session, selectedTask.definition.capability) : undefined);
   let connection = $state<{ source: string; target: string; output: string; slot: string; outcome: boolean; optional: boolean; order: boolean } | null>(null);
   let edge = $state<GraphEdge | null>(null);
+  const reviewing = $derived(!!review && canvas.inspector && canvas.selected === review.selected && !connection && !edge);
   let sheetOpen = $state(false);
   let supplyText = $state('');
   let waitQuestion = $state('');
@@ -178,9 +190,14 @@
     return reviseTask(canvas, task, session);
   }
 
+  function addDraft(capability?: TaskCapability, followUp = false) {
+    if (projectId && !project) throw new Error('Refresh the project choices before adding a task. This registration is unavailable.');
+    return addCanvasTask(canvas, session, capability, project ? projectAccess(project.generation, followUp ? 'none' : 'project') : undefined);
+  }
+
   export async function addTask() {
     if (!canAuthor) return;
-    attempt(() => { if (canvas.target.kind === 'existing' && !hasChanges(canvas) && workflow) canvas.target.generation = workflow.generation; addCanvasTask(canvas, session, preferredCapability); connection = null; edge = null; });
+    attempt(() => { if (canvas.target.kind === 'existing' && !hasChanges(canvas) && workflow) canvas.target.generation = workflow.generation; addDraft(preferredCapability); connection = null; edge = null; });
     await tick(); instructionsElement?.focus();
   }
   export function canNavigate() { return true; }
@@ -190,7 +207,7 @@
     if (!source || !output || !workflow || canvas.target.kind !== 'existing') return;
     if (!hasChanges(canvas)) canvas.target.generation = workflow.generation;
     attempt(() => {
-      const task = addCanvasTask(canvas, session, model);
+      const task = addDraft(model, true);
       try {
         connectBinding(canvas, task, { kind: 'task_output', task: source.id, output, optional: false }, session, 'context');
       } catch (failure) {
@@ -213,12 +230,14 @@
   }
 
   function select(id: string) {
+    review = null;
     canvas.selected = id; canvas.inspector = true; connection = null; edge = null; correctionOpen = false; resultOpen = false; supplyText = '';
     if (workflow?.tasks.some((task) => task.id === id) && !canvas.details.some((task) => task.id === id) && !loading) {
       void loadPage(workflow);
     }
   }
   async function closeInspector() {
+    review = null;
     sheetOpen = false; canvas.inspector = false; resultOpen = false; connection = null; edge = null;
     await tick();
     if (!mounted || canvas.inspector) return;
@@ -371,12 +390,31 @@
 
   function attachFile(target = '') { attachmentTarget = target; attachment?.click(); }
 
-  async function submit(mode: 'send' | 'receipt' | 'replay' = 'send') {
+  async function submit(mode: 'send' | 'receipt' | 'replay' = 'send', approval?: NonNullable<typeof review>) {
     const current = canvas, connectionClient = client, accept = onaccepted, refresh = onrefresh, reportError = onerror;
     if (current.disposed || current.busy || current.pendingUpload || current.conflict && !current.pending?.control) return;
     if (mode !== 'send' && !current.pending) return;
     const control = pendingControl;
     if (mode !== 'receipt' && !canSend(control)) return;
+    if (!current.pending && projectId) {
+      const missing = current.tasks.find(task => task.version === null && (!task.definition.execution || task.definition.execution.kind === 'standalone'));
+      if (missing) {
+        select(missing.id);
+        current.error = 'This workflow now belongs to a project. Choose Task access for this draft before submitting.';
+        return;
+      }
+    }
+    if (!current.pending && !approval && needsPreview) {
+      attempt(() => {
+        if (!project) throw new Error('This project is unavailable. Refresh or choose another registration.');
+        review = { drawing: freezeCanvas(current, session), selected: current.selected, projectId: project.id };
+        canvas.inspector = true;
+        connection = null;
+        edge = null;
+        if (inspector) inspector.scrollTop = 0;
+      });
+      return;
+    }
     current.error = ''; current.busy = true;
     try {
       if (!current.pending) {
@@ -386,7 +424,16 @@
         if (!freshSession.can_inspect_workflows) throw new DaemonError('unauthorized', 'Workflow access was removed.', 403);
         if (!canSend(control)) throw new Error('You no longer have permission to submit this drawing. Your draft is retained.');
         if (current.target.kind === 'new' && !freshSession.can_create) throw new Error('You no longer have permission to create a workflow. Your draft is retained.');
-        current.pending = freezeCanvas(current, freshSession);
+        const drawing = freezeCanvas(current, freshSession);
+        if (approval) {
+          drawing.request.request_id = approval.drawing.request.request_id;
+          if (!freshSession.can_inspect_projects || approval.projectId !== project?.id
+            || JSON.stringify(drawing) !== JSON.stringify(approval.drawing))
+            throw new Error('The drawing or project changed. Review access again before submitting.');
+          current.selected = approval.selected;
+          review = null;
+        }
+        current.pending = drawing;
       }
       const pending = current.pending;
       let path = pending.path;
@@ -433,7 +480,7 @@
       if (current.disposed) return;
       current.error = failure instanceof Error ? failure.message : 'The daemon reply could not be confirmed.';
       // Scope and queue checks can refuse a replay before receipt lookup.
-      if ((control?.kind === 'guide' || control?.kind === 'reconcile') && failure instanceof DaemonError && failure.status === 403) {
+      if ((control?.kind === 'guide' || control?.kind === 'reconcile' || !control && projectId) && failure instanceof DaemonError && failure.status === 403) {
         if (mode === 'send' && failure.code !== 'uncertain') current.pending = null;
         if (mounted) await refreshReview(true);
         else current.details = [];
@@ -442,7 +489,10 @@
       if (mode !== 'receipt' && failure instanceof DaemonError && failure.code !== 'uncertain'
         && !(mode === 'replay' && failure.status === 429) && failure.status >= 400 && failure.status < 500) {
         current.pending = null;
-        if (!control) current.conflict = current.target.kind === 'existing' && failure.status === 409;
+        if (!control) {
+          current.conflict = current.target.kind === 'existing' && failure.status === 409;
+          if (projectId && failure.status === 409 && mounted) await refresh();
+        }
         else if (failure.status === 409) {
           if (control.kind === 'renew' && current.renewal) current.renewal.reviewRequired = true;
           current.notice = 'The workflow changed. Review its current state before choosing this action again. Your drawing is retained.';
@@ -518,11 +568,23 @@
 
   function createCorrection(task: TaskReadDto) {
     attempt(() => {
+      if (task.definition.execution?.kind === 'restricted') throw new Error('Project execution details are restricted. Ask for project access before creating a correction.');
       if (canvas.target.kind === 'existing' && !hasChanges(canvas) && workflow) canvas.target.generation = workflow.generation;
       const selected = canvas.selected, inspectorOpen = canvas.inspector;
-      const draft = addCanvasTask(canvas, session, task.definition.capability);
+      const draft = addDraft(task.definition.capability);
       try {
       draft.definition = { ...copy(task.definition), title: `Correction: ${task.definition.title}`, instructions: '', corrective_of: task.id };
+      if (project) {
+        const binding = draft.definition.execution?.kind === 'bound' ? draft.definition.execution.binding : null;
+        draft.definition.execution = binding ? { kind: 'explicit', expected_generation: project.generation, settings: binding.settings, access: binding.access, tools: binding.tools }
+          : projectAccess(project.generation, 'none');
+        if (!binding) {
+          if (draft.definition.paths.length || draft.definition.tools.length)
+            canvas.notice = 'This correction starts without the original native permissions. Choose Task access to use the associated project.';
+          draft.definition.paths = [];
+        }
+        draft.definition.tools = [];
+      }
       draft.titleEdited = true; draft.explicitDependencies = [...task.definition.dependencies];
       assertCapacity(canvas);
       canvas.selected = draft.id;
@@ -592,10 +654,25 @@
 
 <svelte:window onkeydown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented && event.target instanceof Node && inspector?.contains(event.target) && !(event.target instanceof HTMLSelectElement)) { event.preventDefault(); void closeInspector(); } }} />
 
+{#snippet projectChooser()}
+  {#if session.can_inspect_projects && canvas.target.kind === 'new'}
+    {#if projectId || catalog.items.length || catalog.next_cursor || catalog.error}
+      <ProjectChooser label="Workflow project" empty="No project" value={projectId ?? ''} {catalog}
+        disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload}
+        onchange={(id) => attempt(() => selectProject(canvas, catalog, id))} onpage={onprojectpage} />
+      {#if canvas.tasks.length > 1}
+        <p class="field-hint">This choice groups all draft tasks. Check file access separately on each task.</p>
+      {/if}
+    {:else if session.can_manage_projects}
+      <button type="button" class="text-action" onclick={onprojects}>Attach a project folder</button>
+    {/if}
+  {/if}
+{/snippet}
+
 <section class="canvas-workspace" aria-label="Workflow workspace">
   <header class="canvas-toolbar">
     <div class="canvas-title">
-      <p class="eyebrow">{canvas.target.kind === 'new' ? 'Unsaved workflow' : session.daemon_name}</p>
+      <p class="eyebrow">{canvas.target.kind === 'new' ? 'Unsaved workflow' : session.daemon_name}{project ? ` · ${project.name}` : ''}</p>
       <h1>{workflow?.title ?? (canvas.title || 'New workflow')}</h1>
       {#if workflow?.review?.direction}
         <button class="text-action direction-link" onclick={() => select('workflow')}>Review direction · {workflow.review.next_decision}</button>
@@ -641,7 +718,16 @@
           <button class="quiet sheet-toggle" aria-pressed={sheetOpen} onclick={() => sheetOpen = !sheetOpen}>{sheetOpen ? 'Show canvas' : 'Expand details'}</button>
           <button class="quiet" aria-label="Close details" onclick={closeInspector}>×</button>
         </div>
-        {#if canAuthor && connection}
+        {#if canAuthor && reviewing && review}
+          {#if project && project.id === review.projectId}
+            <ProjectReview {client} {session} {project} drawing={review.drawing} {submitLabel}
+              disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} {onerror} {onrefresh}
+              onback={() => review = null} onconfirm={() => submit('send', review!)} />
+          {:else}
+            <p class="notice warning">Project unavailable. Check your access and review again.</p>
+            <button onclick={() => review = null}>Back to draft</button>
+          {/if}
+        {:else if canAuthor && connection}
           <h2>{connection.order ? 'Run after…' : 'Connect to…'}</h2><p class="field-hint">From {taskLabel(connection.source)}</p>
           <label>Destination task<select value={connection.target} onchange={(event) => chooseDestination(event.currentTarget.value)}><option value="">Choose a task</option>{#each graph.nodes.filter((node) => node.kind === 'task' && node.id !== connection!.source) as node (node.id)}<option value={node.id}>{taskLabel(node.id)}</option>{/each}</select></label>
           {#if graph.nodes.find((node) => node.id === connection!.source)?.kind === 'task' && !connection.order}
@@ -673,6 +759,12 @@
                 <p class="field-hint">This model replies with an answer. It can read attached text but cannot run commands, change files or start more tasks.</p>
               {/if}
               <button type="button" class="text-action" onclick={onmodels}>View models & agents</button>
+              {@render projectChooser()}
+              {#if project}
+                <TaskProject {project} {session} definition={draftTask.definition} onchange={(definition) => attempt(() => updateDefinition(canvas, draftTask!, definition))} />
+              {:else if projectId}
+                <p class="notice warning">Project unavailable. <button type="button" onclick={() => onprojectpage()}>Refresh project choices</button></p>
+              {/if}
               {#if !session.capabilities.length}<p class="notice warning">This account has no available model or agent. Open the daemon setup instructions in Models & agents.</p>{:else if !contract && draftTask.definition.capability.id}<p class="notice warning">This selection’s input contract is unavailable. Refresh Models & agents; the draft is retained.</p>{/if}
               {#if contract}
                 {#each contract.inputs.filter((slot) => slot.required && !(slot.name in draftTask!.definition.inputs)) as slot (slot.name)}
@@ -696,7 +788,7 @@
                 {/if}
                 <label class="checkbox-label"><input type="checkbox" bind:checked={draftTask.definition.required} /> This task must succeed for the workflow to finish</label>
               </details>
-              {#if contract?.category === 'model'}<TaskPermissions definition={draftTask.definition} {session} onchange={(definition) => attempt(() => updateDefinition(canvas, draftTask!, definition))} onerror={(message) => canvas.error = message} />{/if}
+              {#if contract?.category === 'model'}<TaskPermissions definition={draftTask.definition} {session} native={!projectId && (!draftTask.definition.execution || draftTask.definition.execution.kind === 'standalone')} onchange={(definition) => attempt(() => updateDefinition(canvas, draftTask!, definition))} onerror={(message) => canvas.error = message} />{/if}
               {#if draftTask.definition.corrective_of}<p class="field-hint">Corrects {taskLabel(draftTask.definition.corrective_of)}. The original outcome stays unchanged.</p>{/if}
             </fieldset>
             {#if !composing || canvas.sources.length}
@@ -709,6 +801,7 @@
           <div class="task-summary"><span class="badge {selectedTask.state}">{stateLabel(selectedTask)}</span>
             <span class="assigned-model">{selectedTask.state === 'completed' && selectedTask.frozen?.entered ? 'Run by ' : ''}{executor && (!selectedTask.frozen || selectedTask.frozen.capability_generation === executor.generation) ? executor.label : selectedTask.definition.capability.id}</span>
           </div>
+          <ExecutionDetails definition={selectedTask.definition} {session} />
           {#if reading}
             {@const source = contextSource(selectedTask, workflow?.tasks ?? [])}
             {#if source}
@@ -840,12 +933,19 @@
           <h2>{workflow?.title ?? 'New workflow'}</h2>
           {#if canvas.target.kind === 'new' && canAuthor}
             <label>Workflow name<input disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} bind:value={canvas.title} placeholder="Suggested from the first task" maxlength="256" /></label>
+            {@render projectChooser()}
             <label class="checkbox-label"><input type="checkbox" disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} bind:checked={canvas.finishWhenSettled} /> Finish when required work settles</label>
           {:else if canvas.target.kind === 'new'}
             <p class="field-hint">Workflow creation is unavailable. Your draft is retained.</p>
           {:else if workflow}
             {@const disabled = canvas.busy || !!canvas.pending || !!canvas.pendingUpload}
             <span class="badge {workflow.state}">{workflow.state}</span>
+            {#if project}
+              <p>Project · {project.name}</p>
+              <p class="field-hint">{project.folder}</p>
+            {:else if session.can_manage_projects && workflow.can_edit}
+              <button type="button" class="text-action" onclick={onprojects}>Group with a project</button>
+            {/if}
             {#if workflow.pause}<p class="notice warning">{workflow.pause.question}</p>{/if}
             <div class="inspector-actions">
               {#if canAuthor}
@@ -908,11 +1008,11 @@
     {#if onlyTask && !canvas.inspector && !hasChanges(canvas)}
       <button class:primary={canReadOnlyResult} onclick={() => openOnlyTask(onlyTask!.id, canReadOnlyResult)}>{canReadOnlyResult ? 'Read result' : 'View task'}</button>
     {/if}
-    {#if hasChanges(canvas) && !canvas.pending}
+    {#if hasChanges(canvas) && !canvas.pending && !reviewing}
       <div class="drawing-actions">
         {#if !composing}<span>{changeCount(canvas)} unsaved {changeCount(canvas) === 1 ? 'change' : 'changes'}</span>{/if}
         <button class="quiet" disabled={canvas.busy || !!canvas.pendingUpload} onclick={ondiscard}>{composing ? 'Discard draft' : 'Discard drawing'}</button>
-        {#if canAuthor}<button class="primary" disabled={canvas.busy || canvas.conflict || !!canvas.pendingUpload || !changeCount(canvas)} onclick={() => submit()}>{canvas.busy ? 'Submitting…' : submitLabel}</button>{/if}
+        {#if canAuthor}<button class="primary" disabled={canvas.busy || canvas.conflict || !!canvas.pendingUpload || !changeCount(canvas)} onclick={() => submit()}>{canvas.busy ? 'Submitting…' : needsPreview ? 'Review project access' : submitLabel}</button>{/if}
       </div>
     {/if}
   </footer>

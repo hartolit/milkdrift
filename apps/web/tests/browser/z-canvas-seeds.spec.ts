@@ -198,7 +198,7 @@ test.describe('public API canvas review cases', () => {
     await page.screenshot({ path: testInfo.outputPath('off-page-preserved-binding.png'), fullPage: true });
   });
 
-  test('a valid scoped actor cannot reuse a restricted source or select an ungranted project', async ({ page }, testInfo) => {
+  test('a valid scoped actor cannot reuse a restricted source or select an ungranted folder', async ({ page }, testInfo) => {
     const limited = config.a_limited;
     if (!limited) throw new Error('Start a fresh --canvas-cases fixture with the scoped canvas actor.');
     const seed = seeds.denied;
@@ -227,13 +227,13 @@ test.describe('public API canvas review cases', () => {
     await permissions.locator(':scope > summary').focus();
     await page.keyboard.press('Enter');
     await expect(permissions).toHaveAttribute('open', '');
-    const projects = permissions.locator('details').filter({ has: page.getByText('Project files', { exact: true }) });
+    const projects = permissions.locator('details').filter({ has: page.getByText('Daemon files', { exact: true }) });
     await projects.locator('summary').focus();
     await page.keyboard.press('Enter');
     await expect(projects).toHaveAttribute('open', '');
-    await expect(panel(page)).toContainText('No project folders are available with this connection’s permissions.');
-    await expect(page.getByRole('combobox', { name: 'Project', exact: true })).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Allow project access', exact: true })).toHaveCount(0);
+    await expect(panel(page)).toContainText('No native folders are available with this connection’s permissions.');
+    await expect(page.getByRole('combobox', { name: 'Daemon folder', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Allow folder access', exact: true })).toHaveCount(0);
     await page.locator('.canvas-list article').filter({ has: page.locator('.list-node').filter({ hasText: 'Access restricted' }) }).getByRole('button', { name: 'Connect to…', exact: true }).click();
     await page.getByRole('combobox', { name: 'Destination task', exact: true }).selectOption({ label: 'Scoped consumer' });
     await panel(page).getByRole('button', { name: 'Connect', exact: true }).click();

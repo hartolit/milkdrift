@@ -37,6 +37,15 @@ pub(crate) enum WorkflowCommand {
         /// Include bounded UTF-8 file contents as a text input (use - for stdin).
         #[arg(long)]
         text_file: Option<PathBuf>,
+        /// Use the reviewed defaults of this project on the selected daemon.
+        #[arg(long, requires = "project_generation")]
+        project: Option<String>,
+        /// Generation shown by project show. Newer settings require a fresh review.
+        #[arg(long, requires = "project")]
+        project_generation: Option<u64>,
+        /// Show effective access, executor and tools without creating a workflow.
+        #[arg(long, requires = "project")]
+        preview: bool,
     },
     /// Add a model task using a completed answer as its input.
     FollowUp {
@@ -57,6 +66,12 @@ pub(crate) enum WorkflowCommand {
         limit: u32,
         #[arg(long)]
         cursor: Option<String>,
+        /// Only workflows in this visible project.
+        #[arg(long, conflicts_with = "earlier")]
+        project: Option<String>,
+        /// Show workflows without a visible project.
+        #[arg(long)]
+        earlier: bool,
     },
     /// Return to a workflow. Read direction, evidence decisions, spending and a task page.
     Show {

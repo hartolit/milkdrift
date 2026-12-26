@@ -397,6 +397,8 @@ fn seed_invocation(
         }
     });
     store.commit_workflow(WorkflowCommit {
+        project_guard: None,
+        project_id: None,
         lineage_changes: Default::default(),
         input_bindings: Vec::new(),
         task_rows: [(task, row)].into(),

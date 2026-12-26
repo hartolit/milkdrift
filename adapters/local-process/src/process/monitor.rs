@@ -18,7 +18,7 @@ use milkdrift_capability_host::AdapterError;
 use crate::config::{OverflowAction, ProcessProfile};
 
 use super::{
-    platform::ProcessControl,
+    platform::{self, ProcessControl},
     reporting::TerminalReportContext,
     streams::{IoCancellation, Stream, StreamMessage, progress_message},
 };
@@ -155,7 +155,8 @@ pub(super) fn monitor_process(
         if control.cancel_requested.load(Ordering::SeqCst) && termination.is_none() {
             termination = Some(Termination::Cancelled);
         }
-        let owned_descendants_absent = status.is_some() && control.owned_descendants_absent();
+        let owned_descendants_absent =
+            status.is_some() && platform::owned_descendants_absent(control);
         if status.is_some() && !owned_descendants_absent && termination.is_none() {
             termination = Some(Termination::UnexpectedDescendants);
         }
@@ -176,6 +177,7 @@ pub(super) fn monitor_process(
             });
         }
         if termination.is_some() && !owned_descendants_absent && graceful_at.is_none() {
+            #[cfg(unix)]
             control
                 .request_graceful()
                 .map_err(AdapterError::external_failure)?;
@@ -194,6 +196,7 @@ pub(super) fn monitor_process(
             })
             && !force_requested
         {
+            #[cfg(unix)]
             control
                 .request_force()
                 .map_err(AdapterError::external_failure)?;
@@ -224,7 +227,7 @@ pub(super) fn monitor_process(
             AdapterError::external_failure(format!("final process wait failed: {:?}", error.kind()))
         })?;
     }
-    let owned_descendants_absent = control.owned_descendants_absent();
+    let owned_descendants_absent = platform::owned_descendants_absent(control);
     Ok(ProcessObservation {
         status,
         termination,

@@ -150,23 +150,8 @@ impl LocalProcessAdapter {
         }
         let authorized_host_working_directory = match &profile.working_directory {
             WorkingDirectoryMode::AuthorizedHostPath { path } => {
-                let metadata = std::fs::symlink_metadata(path).map_err(|error| {
-                    ProcessProfileError::Invalid(format!(
-                        "authorized host working directory cannot be inspected: {:?}",
-                        error.kind()
-                    ))
-                })?;
-                if metadata.file_type().is_symlink() || !metadata.is_dir() {
-                    return Err(ProcessProfileError::Invalid(
-                        "authorized host working directory is not a plain directory".to_owned(),
-                    ));
-                }
-                let canonical = path.canonicalize().map_err(|error| {
-                    ProcessProfileError::Invalid(format!(
-                        "authorized host working directory cannot be canonicalized: {:?}",
-                        error.kind()
-                    ))
-                })?;
+                let canonical =
+                    prepare::resolve_host_directory(path).map_err(ProcessProfileError::Invalid)?;
                 if !writable_roots
                     .iter()
                     .any(|allowed| canonical.starts_with(allowed))
@@ -179,6 +164,7 @@ impl LocalProcessAdapter {
                 Some(canonical)
             }
             WorkingDirectoryMode::IsolatedRoot
+            | WorkingDirectoryMode::Project
             | WorkingDirectoryMode::IsolatedSubdirectory { .. } => None,
         };
         let descriptor = profile.descriptor(&executable_identity)?;
@@ -285,6 +271,7 @@ impl LocalProcessAdapter {
             stdin_bytes,
             environment,
             resolved_secrets,
+            project_directory,
         } = prepared;
         let pre_entry_identity = match self.revalidate_identity() {
             Ok(identity) => identity,
@@ -300,6 +287,11 @@ impl LocalProcessAdapter {
             }
         };
 
+        context.verify_project()?;
+        if let WorkingDirectoryMode::AuthorizedHostPath { path } = &self.profile.working_directory {
+            prepare::check_host_directory(path, self.authorized_host_working_directory.as_deref())
+                .map_err(AdapterError::rejected)?;
+        }
         let spawn_started = Instant::now();
         let child = match spawn::spawn(
             &self.executable,
@@ -320,6 +312,7 @@ impl LocalProcessAdapter {
                 );
             }
         };
+        drop(project_directory);
         let mut process = RunningProcess::new(
             child,
             Duration::from_millis(self.profile.limits.forced_termination_ms),
@@ -467,7 +460,50 @@ impl LocalProcessAdapter {
     }
 }
 
+impl LocalProcessAdapter {
+    fn project_directory(
+        &self,
+        context: &milkdrift_capability_host::AdapterExecutionContext,
+    ) -> Result<Option<std::fs::File>, AdapterError> {
+        let directory = context.project_process_directory(
+            &self.descriptor,
+            &self.profile.operation,
+            &self.executable,
+            &self.writable_roots,
+        )?;
+        if directory.is_none()
+            && matches!(
+                self.profile.working_directory,
+                WorkingDirectoryMode::Project
+            )
+        {
+            return Err(AdapterError::rejected(
+                "project mode requires an accepted project binding",
+            ));
+        }
+        Ok(directory)
+    }
+}
+
 impl CapabilityAdapter for LocalProcessAdapter {
+    fn native_write_directories(
+        &self,
+        invocation: &AdapterInvocation<'_>,
+    ) -> Result<Vec<PathBuf>, AdapterError> {
+        // A model may advertise this process before it prepares its actual inputs.
+        // Validate the project against the registered executable at that boundary too.
+        if let Some(context) = invocation.context() {
+            drop(self.project_directory(context)?);
+        }
+        if let WorkingDirectoryMode::AuthorizedHostPath { path } = &self.profile.working_directory {
+            prepare::check_host_directory(path, self.authorized_host_working_directory.as_deref())
+                .map_err(AdapterError::rejected)?;
+            // The host retains both the configured spelling and the resolved directory.
+            return Ok(vec![path.clone()]);
+        }
+        Ok(Vec::new())
+    }
+
     fn task_authoring(
         &self,
     ) -> std::collections::BTreeMap<

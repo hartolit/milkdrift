@@ -93,6 +93,7 @@ async fn register_replacement(host: &DaemonHost, root: &std::path::Path) -> Test
             owner.authority.clone(),
             owner.clock.clone(),
         )
+        .map(|_| ())
         .map_err(invalid)
     })
     .await
