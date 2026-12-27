@@ -13,7 +13,7 @@ use milkdrift_control_protocol::{
         WorkflowReviewDto,
     },
 };
-use milkdrift_runtime::{CheckApproval, Steering};
+use milkdrift_runtime::{AssessmentStatus, CheckApproval, Steering};
 use std::collections::BTreeMap;
 
 // Withdrawing permission needs the actor's current grant, but it does
@@ -307,14 +307,21 @@ pub(super) fn review(
         Some(_) if record.header.activity.wait_question.is_some() => {
             "Review the outstanding question."
         }
-        Some(_) if record.assessment.values().any(|a| a.status() == "waiting") => {
-            "Check what the reviewer needs."
-        }
         Some(_)
             if record
                 .assessment
                 .values()
-                .any(|a| matches!(a.status(), "pending" | "reviewing")) =>
+                .any(|a| a.status() == AssessmentStatus::Waiting) =>
+        {
+            "Check what the reviewer needs."
+        }
+        Some(_)
+            if record.assessment.values().any(|a| {
+                matches!(
+                    a.status(),
+                    AssessmentStatus::Pending | AssessmentStatus::Reviewing
+                )
+            }) =>
         {
             "The daemon is reviewing the evidence. You can leave and return later."
         }
@@ -375,7 +382,14 @@ pub(super) fn review(
             round_limit: p.round_limit,
             streak: p.streak,
             stall_limit: p.stall_limit,
-            status: p.status().into(),
+            status: match p.status() {
+                AssessmentStatus::Disabled => "disabled",
+                AssessmentStatus::Reviewing => "reviewing",
+                AssessmentStatus::Waiting => "waiting",
+                AssessmentStatus::Pending => "pending",
+                AssessmentStatus::Watching => "watching",
+            }
+            .into(),
             reason,
             gap: p.gap.clone(),
             source: p.source.as_ref().map(ToString::to_string),

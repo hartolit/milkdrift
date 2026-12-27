@@ -386,7 +386,10 @@ fn unchanged_check_keeps_its_reader_when_the_owner_amends_approval() -> TestResu
     let fixture = reopen(root.path())?;
     fixture.process()?;
     let policy = check.policy(&fixture)?;
-    assert_eq!(policy.status(), "waiting");
+    assert_eq!(
+        policy.status(),
+        milkdrift_runtime::AssessmentStatus::Waiting
+    );
     assert_eq!((policy.rounds, policy.streak), (1, 1));
     assert_eq!(check.row(&fixture)?.admitted_tasks, before.admitted_tasks);
     let sources = vec![check.evidence.clone(), producer.clone()];
@@ -579,7 +582,10 @@ fn a_new_grant_cannot_recover_withdrawn_or_superseded_work() -> TestResult {
         if matches!(change, Change::SelectReader) {
             fixture.process()?;
             let policy = check.policy(&fixture)?;
-            assert_eq!(policy.status(), "waiting");
+            assert_eq!(
+                policy.status(),
+                milkdrift_runtime::AssessmentStatus::Waiting
+            );
             assert!(policy.reason.contains("settle"), "{policy:?}");
             assert_eq!(policy.rounds, 1);
         } else {
@@ -695,7 +701,10 @@ fn replace_blocked_reader(blocker: Blocker, extend: bool) -> TestResult {
         let sources = vec![check.evidence.clone(), original.clone()];
         let fixture = if extend {
             let policy = check.policy(&fixture)?;
-            assert_eq!(policy.status(), "waiting");
+            assert_eq!(
+                policy.status(),
+                milkdrift_runtime::AssessmentStatus::Waiting
+            );
             drop(fixture);
             let fixture = reopen(root.path())?;
             extend_review(&check, &fixture, sources.clone())?;
@@ -1184,7 +1193,10 @@ fn filling_operation_memory_stops_automatic_reviews_but_keeps_manual_entry() -> 
     fixture.runtime.recover()?;
     fixture.process()?;
     let policy = check.policy(&fixture)?;
-    assert_eq!(policy.status(), "waiting");
+    assert_eq!(
+        policy.status(),
+        milkdrift_runtime::AssessmentStatus::Waiting
+    );
     assert_eq!(policy.rounds, 0);
     assert!(
         policy.reason.contains("operation memory is full"),

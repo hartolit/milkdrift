@@ -32,30 +32,28 @@ impl Owner {
             .operations()
             .contains(&AuthorityOperation::ListCapabilities)
         {
+            // Both lists must describe the same authorized descriptor revisions.
+            let generations = self.task_generations(session)?;
+            let capabilities = generations
+                .iter()
+                .flat_map(|generation| {
+                    generation
+                        .operation_contracts
+                        .keys()
+                        .map(|operation| TaskCapability {
+                            id: generation.capability.to_string(),
+                            operation: operation.to_string(),
+                        })
+                })
+                .collect();
             (
-                self.capabilities(session)?,
-                self.task_authoring(session)?,
+                capabilities,
+                Self::authoring_for(generations),
                 Self::task_filesystem_roots(session),
             )
         } else {
             (Vec::new(), Vec::new(), Vec::new())
         };
-        let capabilities = capabilities
-            .into_iter()
-            .filter(|capability| capability.current && !capability.draining)
-            .flat_map(|capability| {
-                capability
-                    .operations
-                    .into_iter()
-                    .filter(|operation| {
-                        !operation.starts_with("workflow.") && !operation.starts_with("controller.")
-                    })
-                    .map(move |operation| TaskCapability {
-                        id: capability.capability_id.clone(),
-                        operation,
-                    })
-            })
-            .collect();
         let metadata = self.daemon_metadata(session)?;
         let operations = session.grant.operations();
         Ok(TaskSessionDto {

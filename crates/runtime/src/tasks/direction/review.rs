@@ -297,7 +297,7 @@ impl WorkflowRecord {
                         if self
                             .assessment
                             .values()
-                            .any(|p| matches!(p.status(), "pending" | "reviewing" | "waiting"))
+                            .any(super::super::Assessment::blocks_finish)
                         {
                             return Err(invalid(
                                 "review outstanding assessment decisions or withdraw their permission before finishing",

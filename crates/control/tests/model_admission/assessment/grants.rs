@@ -97,7 +97,10 @@ fn exchanging_labels_moves_neither_the_grant_nor_the_spent_round() -> TestResult
         .assessment
         .get("server")
         .ok_or("missing old account")?;
-    assert_eq!(prior.status(), "disabled");
+    assert_eq!(
+        prior.status(),
+        milkdrift_runtime::AssessmentStatus::Disabled
+    );
     let policy = current.assessment.get("client").ok_or("missing review")?;
     assert_eq!((policy.rounds, policy.streak), (2, 1));
     let source = policy.source.as_ref().ok_or("review not admitted")?;
@@ -252,12 +255,18 @@ fn disabled_earlier_grants_cannot_hide_separate_charges_for_the_same_result() ->
         let current = check.row(&fixture)?;
         let active = current.assessment.get(last).ok_or("lost active grant")?;
         if !same_result {
-            assert_eq!((active.status(), active.rounds), ("reviewing", 2));
+            assert_eq!(
+                (active.status(), active.rounds),
+                (milkdrift_runtime::AssessmentStatus::Reviewing, 2)
+            );
             assert_eq!(fixture.runtime.tick(2)?.len(), 1);
             continue;
         }
         assert_eq!(current.admitted_tasks, before.admitted_tasks);
-        assert_eq!((active.status(), active.rounds), ("waiting", 1));
+        assert_eq!(
+            (active.status(), active.rounds),
+            (milkdrift_runtime::AssessmentStatus::Waiting, 1)
+        );
         assert!(active.reason.contains("cannot be matched"), "{active:?}");
         disable(&fixture, last)?;
         drop(fixture);
@@ -265,7 +274,10 @@ fn disabled_earlier_grants_cannot_hide_separate_charges_for_the_same_result() ->
         let disabled = check.row(&fixture)?;
         for (name, original) in &before.assessment {
             let grant = disabled.assessment.get(name).ok_or("lost earlier grant")?;
-            assert_eq!((grant.status(), grant.rounds), ("disabled", 1));
+            assert_eq!(
+                (grant.status(), grant.rounds),
+                (milkdrift_runtime::AssessmentStatus::Disabled, 1)
+            );
             assert_eq!(grant.decisions, original.decisions);
             let decision = limited(name, &check.evidence, 2);
             let refusal = fixture
@@ -638,7 +650,7 @@ fn changing_the_execution_grant_before_launch_needs_the_new_authority() -> TestR
     assert!(fixture.runtime.launch_assessment(&request).is_err());
     fixture.process()?;
     let held = check.policy(&fixture)?;
-    assert_eq!(held.status(), "waiting");
+    assert_eq!(held.status(), milkdrift_runtime::AssessmentStatus::Waiting);
     assert_eq!(held.rounds, 0);
     assert!(held.reason.contains("grant changed"), "{held:?}");
     assert!(
@@ -853,7 +865,10 @@ fn freeing_a_slot_cannot_reconstruct_an_unknown_balance_from_a_cheaper_check() -
     fixture.process()?;
     let row = check.row(&fixture)?;
     let restored = row.assessment.get("restored").ok_or("lost known balance")?;
-    assert_eq!((restored.status(), restored.rounds), ("reviewing", 3));
+    assert_eq!(
+        (restored.status(), restored.rounds),
+        (milkdrift_runtime::AssessmentStatus::Reviewing, 3)
+    );
     assert_eq!(fixture.runtime.tick(2)?.len(), 1);
     Ok(())
 }
@@ -936,7 +951,11 @@ fn a_swap_fences_a_pending_launch_and_an_earlier_reply_at_each_boundary() -> Tes
         fixture.process()?;
         let after = check.row(&fixture)?;
         let prior = after.assessment.get("server").ok_or("missing grant")?;
-        assert_eq!(prior.status(), "disabled", "{phase}");
+        assert_eq!(
+            prior.status(),
+            milkdrift_runtime::AssessmentStatus::Disabled,
+            "{phase}"
+        );
         assert_eq!(prior.rounds, u16::from(phase != "authorized"), "{phase}");
         assert_eq!(after.admitted_tasks, before.admitted_tasks, "{phase}");
         assert!(fixture.runtime.tick(2)?.is_empty(), "{phase}");
@@ -1105,7 +1124,10 @@ fn uncertainty_holds_review_across_recovery_without_reversing_entry() -> TestRes
     assert_eq!(task.state, TaskState::Uncertain);
     assert!(task.frozen.as_ref().is_some_and(|s| s.entered));
     let policy = row.assessment.get("server").ok_or("lost review")?;
-    assert_eq!(policy.status(), "waiting");
+    assert_eq!(
+        policy.status(),
+        milkdrift_runtime::AssessmentStatus::Waiting
+    );
     assert!(policy.reason.contains("uncertain"));
     assert_eq!(policy.rounds, 0);
     assert!(fixture.runtime.next_assessment(&check.id)?.is_none());

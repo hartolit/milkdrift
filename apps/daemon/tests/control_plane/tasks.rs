@@ -119,10 +119,14 @@ async fn authoring_generation_refuses_changed_choices_but_preserves_exact_replay
     let profile = captured_file_profile(&directory)?;
     let plan = configuration_with_process_profiles(&directory, 32, vec![profile.clone()])?;
     let daemon = start(plan.clone(), CONTROLLER_TOKEN).await?;
-    let generation = daemon
-        .client
-        .task_session()
-        .await?
+    let session = daemon.client.task_session().await?;
+    assert!(
+        session
+            .authoring
+            .iter()
+            .all(|choice| session.capabilities.contains(&choice.capability))
+    );
+    let generation = session
         .authoring
         .into_iter()
         .find(|contract| contract.capability.id == "golden-local-process")

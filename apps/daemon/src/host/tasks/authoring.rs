@@ -3,6 +3,7 @@
 use super::{ActorSession, Owner, PublicFailure, failure};
 use milkdrift_authority::{AccessMode, AuthorityOperation};
 use milkdrift_blueprint::TaskInputValue;
+use milkdrift_capability_host::GenerationView;
 use milkdrift_control_protocol::{
     ErrorCode,
     tasks::{
@@ -19,10 +20,23 @@ impl Owner {
         &self,
         session: &ActorSession,
     ) -> Result<Vec<TaskCapabilityAuthoringDto>, PublicFailure> {
-        Ok(self
-            .capability_generations(session)?
+        Ok(Self::authoring_for(self.task_generations(session)?))
+    }
+
+    pub(super) fn task_generations(
+        &self,
+        session: &ActorSession,
+    ) -> Result<Vec<GenerationView>, PublicFailure> {
+        let mut generations = self.capability_generations(session)?;
+        generations.retain(|generation| generation.current && !generation.draining);
+        Ok(generations)
+    }
+
+    pub(super) fn authoring_for(
+        generations: Vec<GenerationView>,
+    ) -> Vec<TaskCapabilityAuthoringDto> {
+        generations
             .into_iter()
-            .filter(|generation| generation.current && !generation.draining)
             .flat_map(|generation| {
                 generation
                     .task_authoring
@@ -67,7 +81,7 @@ impl Owner {
                         default_output: contract.default_output,
                     })
             })
-            .collect())
+            .collect()
     }
 
     pub(super) fn task_filesystem_roots(session: &ActorSession) -> Vec<TaskFilesystemRootDto> {

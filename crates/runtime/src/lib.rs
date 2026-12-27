@@ -30,10 +30,10 @@ pub use executor::{
 };
 pub use tasks::{
     Assessment, AssessmentDecision, AssessmentDisposition, AssessmentProposal, AssessmentRequest,
-    CheckApproval, DirectionImpact, DirectionPreview, FrozenTaskStart, MAX_PEER_PROOF_BYTES,
-    MAX_PEER_PROOF_EVENTS, ModelAdmission, ModelAdmissionStatus, ModelResponseSource, PeerBinding,
-    PeerLookup, PeerObservationProof, PeerRecovery, PeerResolution, ReviewedChange, Steering,
-    StepAccount, StepEntry, StepKind, StepRequest, TaskExecutionDuration, TaskRecord, TaskResult,
-    TaskRows, TaskRuntime, TaskSelection, TaskState, TaskWindow, WorkflowCapacity, WorkflowPause,
-    WorkflowRecord, WorkflowState, WorkflowTasks,
+    AssessmentStatus, CheckApproval, DirectionImpact, DirectionPreview, FrozenTaskStart,
+    MAX_PEER_PROOF_BYTES, MAX_PEER_PROOF_EVENTS, ModelAdmission, ModelAdmissionStatus,
+    ModelResponseSource, PeerBinding, PeerLookup, PeerObservationProof, PeerRecovery,
+    PeerResolution, ReviewedChange, Steering, StepAccount, StepEntry, StepKind, StepRequest,
+    TaskExecutionDuration, TaskRecord, TaskResult, TaskRows, TaskRuntime, TaskSelection, TaskState,
+    TaskWindow, WorkflowCapacity, WorkflowPause, WorkflowRecord, WorkflowState, WorkflowTasks,
 };

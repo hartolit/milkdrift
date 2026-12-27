@@ -125,7 +125,7 @@ impl WorkIndex {
             record
                 .assessment
                 .values()
-                .filter(|p| p.source.is_some() || p.status() != "disabled")
+                .filter(|p| p.needs_capacity())
                 .count(),
         )?;
         if load.rows == 0 && reviews == 0 && unmet == 0 && assessments == 0 && !record.held() {

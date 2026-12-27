@@ -164,8 +164,10 @@ support the same cumulative workflow account; they do not create a second schedu
 
 `TaskActionPolicy` and `TaskTool` are task-definition contracts. Runtime's `ModelAdmission` and its
 status retain the source response, decision and exact receipt linkage; control consumes them to
-recover admission, while public DTOs expose a bounded projection. `admit_model_batch` uses the same
-runtime edit transaction as humans. The host's `ModelToolLoopAdapter` consumes provider-neutral model
+recover admission, while public DTOs expose a bounded projection. Control saves the original
+proposal before resolving project defaults. It passes both to `admit_resolved_model_batch` so
+replay can compare the proposal exactly as submitted. Only test fixtures can omit this step.
+The host's `ModelToolLoopAdapter` consumes provider-neutral model
 messages and the configured adapter's maximum envelope; its loop cannot create workflow tasks.
 Frozen dispatch tool fields carry explicit permissions into that host boundary, never UI state.
 

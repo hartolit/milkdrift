@@ -9,6 +9,7 @@ mod decisions;
 mod direction;
 pub use assessment::{
     Assessment, AssessmentDecision, AssessmentDisposition, AssessmentProposal, AssessmentRequest,
+    AssessmentStatus,
 };
 mod dispatch;
 mod duration;

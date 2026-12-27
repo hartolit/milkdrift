@@ -240,7 +240,11 @@ impl Review {
     fn launch(&self, fixture: &Fixture) -> TestResult<ExecutionDispatch> {
         fixture.process()?;
         let policy = self.policy(fixture)?;
-        assert_eq!(policy.status(), "reviewing", "{policy:?}");
+        assert_eq!(
+            policy.status(),
+            milkdrift_runtime::AssessmentStatus::Reviewing,
+            "{policy:?}"
+        );
         let source = policy.source.as_ref().ok_or("missing reviewer")?;
         fixture.process()?;
         assert_eq!(self.policy(fixture)?, policy);
@@ -519,7 +523,10 @@ fn review_after_redirect_refuses_a_reworded_repeat_of_an_entered_manual_measurem
     let refusal = policy.decisions.front().ok_or("missing refusal")?;
     assert_eq!(refusal.disposition, "refused", "{refusal:?}");
     assert!(refusal.reason.contains("already tried"), "{refusal:?}");
-    assert_eq!(policy.status(), "waiting");
+    assert_eq!(
+        policy.status(),
+        milkdrift_runtime::AssessmentStatus::Waiting
+    );
     let after = check.row(&fixture)?;
     assert_eq!(after.tasks.get(&measurement), Some(entered));
     assert_eq!(after.admitted_tasks, 3);
@@ -600,7 +607,11 @@ fn illegal_effects_unobserved_evidence_and_remove_plus_finish_refuse_the_whole_p
         let held = check.row(&fixture)?;
         let policy = check.policy(&fixture)?;
         assert_eq!(policy.rounds, 1, "{violation} {policy:?}");
-        assert_eq!(policy.status(), "waiting", "{violation} {policy:?}");
+        assert_eq!(
+            policy.status(),
+            milkdrift_runtime::AssessmentStatus::Waiting,
+            "{violation} {policy:?}"
+        );
         let refusal = policy.decisions.front().ok_or("missing refusal")?;
         assert!(refusal.tasks.is_empty() && !refusal.reason.is_empty());
         assert_eq!(held.admitted_tasks, 3);
@@ -702,7 +713,7 @@ fn each_review_and_disposition_needs_its_grant_sources_and_response_read() -> Te
             let policy = check.policy(&fixture)?;
             assert_eq!(
                 policy.status(),
-                "waiting",
+                milkdrift_runtime::AssessmentStatus::Waiting,
                 "{operation:?}, launch={at_launch}, response={response_only}, {policy:?}"
             );
             assert_eq!(policy.rounds, u16::from(!at_launch));
@@ -743,7 +754,11 @@ fn bounded_format_repair_charges_every_round_and_waits_across_restart() -> TestR
     fixture.process()?;
     let before = check.row(&fixture)?;
     let policy = check.policy(&fixture)?;
-    assert_eq!(policy.status(), "waiting", "{policy:?}");
+    assert_eq!(
+        policy.status(),
+        milkdrift_runtime::AssessmentStatus::Waiting,
+        "{policy:?}"
+    );
     assert_eq!(policy.rounds, 2);
     assert_eq!(policy.streak, 2);
     assert_eq!(policy.decisions.len(), 2);
@@ -786,7 +801,11 @@ fn an_unresolved_measurement_waits_even_on_continue_but_does_not_block_independe
     check.edit(&fixture, "continue", TaskChange::Continue)?;
     fixture.process()?;
     let before = check.policy(&fixture)?;
-    assert_eq!(before.status(), "waiting", "{before:?}");
+    assert_eq!(
+        before.status(),
+        milkdrift_runtime::AssessmentStatus::Waiting,
+        "{before:?}"
+    );
     assert_eq!(before.rounds, 1);
     assert!(before.reason.contains("uncertain"));
     check.translate(&fixture, "labels")?;
@@ -812,7 +831,11 @@ fn unrelated_success_neither_invalidates_a_review_nor_resumes_its_wait() -> Test
         fixture.respond(dispatch, "Confirm the sample size", Some(question))?;
         fixture.process()?;
         let waiting = check.policy(&fixture)?;
-        assert_eq!(waiting.status(), "waiting", "{waiting:?}");
+        assert_eq!(
+            waiting.status(),
+            milkdrift_runtime::AssessmentStatus::Waiting,
+            "{waiting:?}"
+        );
         assert_eq!(
             waiting
                 .decisions
@@ -845,7 +868,10 @@ fn unrelated_success_neither_invalidates_a_review_nor_resumes_its_wait() -> Test
         fixture.respond(fresh, "Confirm the sample size", Some(question))?;
         fixture.process()?;
         let exhausted = check.policy(&fixture)?;
-        assert_eq!(exhausted.status(), "waiting");
+        assert_eq!(
+            exhausted.status(),
+            milkdrift_runtime::AssessmentStatus::Waiting
+        );
         assert_eq!((exhausted.rounds, exhausted.streak), (2, 2));
         check.edit(&fixture, "continue-again", TaskChange::Continue)?;
         fixture.process()?;
@@ -874,7 +900,11 @@ fn the_final_authorized_round_can_act_but_a_new_observation_cannot_exceed_it() -
     fixture.process()?;
     let policy = check.policy(&fixture)?;
     assert_eq!(policy.rounds, 1);
-    assert_eq!(policy.status(), "waiting", "{policy:?}");
+    assert_eq!(
+        policy.status(),
+        milkdrift_runtime::AssessmentStatus::Waiting,
+        "{policy:?}"
+    );
     assert_eq!(check.row(&fixture)?.admitted_tasks, 3);
     assert!(fixture.runtime.tick(1)?.is_empty());
     Ok(())
@@ -900,7 +930,11 @@ fn the_same_operation_under_a_new_alias_does_not_buy_another_attempt() -> TestRe
     fixture.respond(dispatch, "try it again", Some(renamed))?;
     fixture.process()?;
     let policy = check.policy(&fixture)?;
-    assert_eq!(policy.status(), "waiting", "{policy:?}");
+    assert_eq!(
+        policy.status(),
+        milkdrift_runtime::AssessmentStatus::Waiting,
+        "{policy:?}"
+    );
     assert_eq!(policy.rounds, 2);
     assert_eq!(policy.streak, 2);
     assert!(

@@ -121,7 +121,7 @@ fn earlier_opaque_operations_hold_the_pending_decision_and_preserve_manual_contr
     let fixture = reopen(root.path())?;
     fixture.process()?;
     let held = check.policy(&fixture)?;
-    assert_eq!(held.status(), "waiting");
+    assert_eq!(held.status(), milkdrift_runtime::AssessmentStatus::Waiting);
     assert_eq!((held.rounds, held.streak), (2, 2));
     assert_eq!(held.decisions.back(), policy.decisions.back());
     let refusal = held.decisions.front().ok_or("missing refusal")?;
@@ -155,7 +155,10 @@ fn earlier_opaque_operations_hold_the_pending_decision_and_preserve_manual_contr
     let current = check.row(&fixture)?;
     for name in ["server", "client"] {
         let account = current.assessment.get(name).ok_or("missing account")?;
-        assert_eq!((account.status(), account.rounds), ("waiting", 0));
+        assert_eq!(
+            (account.status(), account.rounds),
+            (milkdrift_runtime::AssessmentStatus::Waiting, 0)
+        );
         assert!(account.reason.contains("lacks comparable evidence"));
     }
     assert!(fixture.runtime.tick(2)?.is_empty());

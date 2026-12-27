@@ -186,7 +186,7 @@ fn a_renamed_requirement_needs_its_own_grant_and_keeps_the_spent_rounds() -> Tes
         .assessment
         .get("server")
         .ok_or("lost earlier review")?;
-    assert_eq!(old.status(), "disabled");
+    assert_eq!(old.status(), milkdrift_runtime::AssessmentStatus::Disabled);
     let prior = saved.assessment.get("client").ok_or("lost client review")?;
     assert_eq!((prior.rounds, prior.streak), (1, 1));
     let decision = assess("renamed", &check.evidence);

@@ -140,6 +140,21 @@ pub struct AssessmentRequest {
     key: String,
 }
 
+/// What a viewer can expect from an assessment under the current grant.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AssessmentStatus {
+    /// No new reviews are authorized. An earlier reply may still be outstanding.
+    Disabled,
+    /// A review has been admitted and still owns the response slot.
+    Reviewing,
+    /// A decision or more evidence is needed.
+    Waiting,
+    /// The latest observations have yet to be reviewed.
+    Pending,
+    /// The reviewer will wake on a relevant change.
+    Watching,
+}
+
 impl Assessment {
     pub(super) fn current(&self) -> bool {
         self.enabled && self.launched == self.epoch
@@ -147,18 +162,29 @@ impl Assessment {
 
     /// Current state of this permission, independent of global workflow pauses.
     #[must_use]
-    pub fn status(&self) -> &'static str {
+    pub fn status(&self) -> AssessmentStatus {
         if !self.enabled {
-            "disabled"
+            AssessmentStatus::Disabled
         } else if self.source.is_some() {
-            "reviewing"
+            AssessmentStatus::Reviewing
         } else if self.waiting {
-            "waiting"
+            AssessmentStatus::Waiting
         } else if self.dirty {
-            "pending"
+            AssessmentStatus::Pending
         } else {
-            "watching"
+            AssessmentStatus::Watching
         }
+    }
+
+    pub(super) fn needs_capacity(&self) -> bool {
+        self.enabled || self.source.is_some()
+    }
+
+    pub(super) fn blocks_finish(&self) -> bool {
+        matches!(
+            self.status(),
+            AssessmentStatus::Pending | AssessmentStatus::Reviewing | AssessmentStatus::Waiting
+        )
     }
 
     pub(super) fn may_enter(&self) -> bool {

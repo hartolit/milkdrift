@@ -396,11 +396,11 @@ impl TaskRuntime {
         Ok((resolved.snapshot().descriptor_revision(), digests))
     }
 
-    /// Applies already authorized model actions through the ordinary batch transaction.
-    /// `repair` selects a control-constructed feedback task after a retained rejection.
+    /// Exercise admission in fixtures where project defaults cannot change the batch.
     ///
     /// # Errors
     /// Refuses conflicting generations, unresolved source identity, exhausted policy or invalid edits.
+    #[cfg(feature = "test-support")]
     pub fn admit_model_batch(
         &self,
         actor: &str,
@@ -415,7 +415,7 @@ impl TaskRuntime {
     /// Retain the proposing model’s original content when Control binds project defaults.
     ///
     /// # Errors
-    /// Refuses a stale or conflicting proposal, as for [Self::admit_model_batch].
+    /// Refuses stale or conflicting proposals, missing sources and exhausted policy.
     pub fn admit_resolved_model_batch(
         &self,
         actor: &str,
