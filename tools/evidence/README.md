@@ -16,7 +16,9 @@ observations support the claim being made. Product crates never depend on the ev
 
 The connected fixture converts canonical native directories to durable grant roots at setup.
 It checks successful daemon exit after SIGINT on Unix or closure of the supervisor's private
-stdin pipe on Windows. A forced exit cannot satisfy this check.
+stdin pipe on Windows. On failure it tries to reap the daemon before
+draining its delivery log. A forced exit still fails the run. A pipe
+that stays open leaves the reader's shutdown unconfirmed.
 
 Build the production binaries before actual-application scenarios. Choose a fresh ignored output
 root or private external directory and preserve existing stores. The connected browser setup is:
@@ -29,7 +31,8 @@ cargo connected-tasks serve --root target/connected-browser --daemon target/debu
 The owner writes a private `browser.json` only after both daemons are ready. Supply its absolute path
 as `MILKDRIFT_BROWSER_CONFIG` to the [web browser suite](../../apps/web/README.md). The fixture's
 `control --root DIRECTORY` subcommand requests bounded restart/crash/stop actions from its live Rust
-owner. Tokens and private request bodies must not be printed or retained in browser traces.
+owner. A second request is refused while the first is waiting to be read.
+Tokens and private request bodies must not be printed or retained in browser traces.
 
 For the storage growth comparison, build the daemon and `connected-tasks` with `--release`.
 Run `target/release/connected-tasks baseline --root target/snapshot-probe --daemon target/release/milkdrift-daemon`

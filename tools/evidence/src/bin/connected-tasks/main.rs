@@ -165,6 +165,26 @@ enum Control {
     Stop,
 }
 
+impl Control {
+    fn publish(self, root: &Path) -> EvidenceResult {
+        use std::io::Write as _;
+        let operation = match self {
+            Self::RevokeVisitor => "revoke-visitor",
+            Self::RestartA => "restart-a",
+            Self::RestartB => "restart-b",
+            Self::CrashA => "crash-a",
+            Self::CrashB => "crash-b",
+            Self::Stop => "stop",
+        };
+        // The watcher consumes the file as soon as its name appears.
+        // Publish the full command without replacing another pending request.
+        let mut request = tempfile::NamedTempFile::new_in(root)?;
+        request.write_all(operation.as_bytes())?;
+        request.persist_noclobber(root.join("control-request"))?;
+        Ok(())
+    }
+}
+
 #[tokio::main]
 async fn main() -> EvidenceResult {
     match Arguments::parse().action {
@@ -234,23 +254,14 @@ async fn main() -> EvidenceResult {
             delay_ms,
             growth_barrier,
         } => report::run(&file, delay_ms, growth_barrier),
-        Action::Control { root, operation } => {
-            let operation = match operation {
-                Control::RevokeVisitor => "revoke-visitor",
-                Control::RestartA => "restart-a",
-                Control::RestartB => "restart-b",
-                Control::CrashA => "crash-a",
-                Control::CrashB => "crash-b",
-                Control::Stop => "stop",
-            };
-            write_private(&root.join("control-request"), operation.as_bytes())?;
-            Ok(())
-        }
+        Action::Control { root, operation } => operation.publish(&root),
     }
 }
 
 struct Daemon {
     child: OwnedChild,
+    // Drop the writer before the reader on a setup error or unwind.
+    delivery: Option<delivery::Capture>,
     config: PathBuf,
     endpoint: String,
     token: String,
@@ -259,6 +270,26 @@ struct Daemon {
     retention_token: Option<String>,
     cost: Option<growth::cost::Capture>,
     log: PathBuf,
+}
+
+// A failed signal or shutdown deadline can leave the child holding its
+// delivery pipe open. Reap it before draining readers, while keeping the
+// original failure even if forced termination succeeds.
+fn shutdown_daemon(
+    child: &mut OwnedChild,
+    shutdown: impl FnOnce(&mut OwnedChild) -> EvidenceResult,
+) -> EvidenceResult {
+    if let Err(error) = shutdown(child) {
+        let pid = child.id();
+        return match child.terminate() {
+            Ok(()) => Err(format!("daemon {pid} shutdown failed ({error}), cleanup=reaped").into()),
+            Err(cleanup) => Err(format!(
+                "daemon {pid} shutdown failed ({error}), child cleanup unconfirmed: {cleanup}"
+            )
+            .into()),
+        };
+    }
+    Ok(())
 }
 
 impl Daemon {
@@ -394,7 +425,6 @@ async fn run_fixture(
         "immutable report executable copy differs from the built tool",
     )?;
     let mut instances = Vec::new();
-    let mut captures = Vec::new();
     let mut model = model::Model::start(&root)?;
     let mut connections = serde_json::Map::new();
     let verifier = tool_root.join(format!("compare-delivery{}", std::env::consts::EXE_SUFFIX));
@@ -428,15 +458,16 @@ async fn run_fixture(
             .map_or(&configured.config, |review| &review.initial_config);
         let mut cost = (name == "a" && matches!(mode, Mode::Baseline { active: true, .. }))
             .then(growth::cost::Capture::default);
-        let capture = if matches!(mode, Mode::Pressure | Mode::ReturnVisits(_)) && name != "a" {
-            captures.push(delivery::Capture::new(&root, name)?);
-            captures.last_mut()
+        let mut delivery = if matches!(mode, Mode::Pressure | Mode::ReturnVisits(_)) && name != "a"
+        {
+            Some(delivery::Capture::new(&root, name)?)
         } else {
             None
         };
-        let child = spawn(&daemon, launch, &log, cost.as_mut(), capture)?;
+        let child = spawn(&daemon, launch, &log, cost.as_mut(), delivery.as_mut())?;
         let mut instance = Daemon {
             child,
+            delivery,
             config: configured.config,
             endpoint: configured.endpoint,
             token: configured.token,
@@ -622,7 +653,7 @@ async fn run_fixture(
     };
     let mut cleanup = Vec::new();
     for instance in &mut instances {
-        if let Err(error) = instance.child.shutdown() {
+        if let Err(error) = shutdown_daemon(&mut instance.child, OwnedChild::shutdown) {
             cleanup.push(error.to_string());
         } else if let Some(cost) = instance.cost.take()
             && let Err(error) = cost.save(&root)
@@ -630,8 +661,10 @@ async fn run_fixture(
             cleanup.push(error.to_string());
         }
     }
-    for capture in captures {
-        if let Err(error) = capture.finish() {
+    for instance in &mut instances {
+        if let Some(capture) = instance.delivery.take()
+            && let Err(error) = capture.finish()
+        {
             cleanup.push(error.to_string());
         }
     }
@@ -722,4 +755,55 @@ async fn serve_loop(
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_request_preserves_a_pending_revoke_before_stop() -> EvidenceResult {
+        let root = tempfile::tempdir()?;
+        let control = root.path().join("control-request");
+        Control::RevokeVisitor.publish(root.path())?;
+        assert!(Control::Stop.publish(root.path()).is_err());
+        assert_eq!(fs::read_to_string(&control)?, "revoke-visitor");
+        fs::remove_file(&control)?;
+        Control::Stop.publish(root.path())?;
+        assert_eq!(fs::read_to_string(&control)?, "stop");
+        assert_eq!(fs::read_dir(root.path())?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn failed_daemon_shutdown_reaps_the_writer_and_keeps_the_error() -> EvidenceResult {
+        use std::io::Read as _;
+        const CHILD: &str = "MILKDRIFT_HELD_DELIVERY_WRITER";
+        if std::env::var_os(CHILD).is_some() {
+            std::thread::sleep(Duration::from_secs(10));
+            return Ok(());
+        }
+        let mut child = OwnedChild::spawn(
+            Command::new(std::env::current_exe()?)
+                .args([
+                    "--exact",
+                    "tests::failed_daemon_shutdown_reaps_the_writer_and_keeps_the_error",
+                ])
+                .env(CHILD, "1")
+                .stdout(Stdio::piped()),
+        )?;
+        let pipe = child.take_stdout().ok_or("missing held writer")?;
+        let failure = shutdown_daemon(&mut child, |child| {
+            assert!(child.try_wait()?.is_none());
+            Err("signal delivery failed".into())
+        });
+        assert!(
+            matches!(failure, Err(error) if error.to_string().contains("signal delivery failed")
+            && error.to_string().contains("cleanup=reaped"))
+        );
+        assert!(child.try_wait()?.is_some_and(|status| !status.success()));
+        let mut bytes = Vec::new();
+        assert!(pipe.take(4096).read_to_end(&mut bytes)? < 4096);
+        Ok(())
+    }
 }

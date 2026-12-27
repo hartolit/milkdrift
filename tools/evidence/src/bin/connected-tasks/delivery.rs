@@ -15,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const MAX_LOG: u64 = 16 * 1024 * 1024;
@@ -109,6 +109,18 @@ pub(super) struct Capture {
     reader: Option<JoinHandle<Result<(), String>>>,
 }
 
+// Normally reaping the daemon closes its only writer. A failed kill or
+// another open writer must not keep the fixture from reporting failure.
+fn join_reader(reader: JoinHandle<Result<(), String>>, deadline: Instant) -> EvidenceResult {
+    while !reader.is_finished() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        ensure(!left.is_zero(), "delivery reader shutdown unconfirmed")?;
+        thread::sleep(left.min(Duration::from_millis(5)));
+    }
+    reader.join().map_err(|_| "delivery reader panicked")??;
+    Ok(())
+}
+
 impl Capture {
     pub(super) fn new(root: &Path, name: &str) -> EvidenceResult<Self> {
         Ok(Self {
@@ -133,12 +145,29 @@ impl Capture {
         Ok(child)
     }
 
-    pub(super) fn finish(self) -> EvidenceResult {
-        self.reader
-            .ok_or("delivery capture did not start")?
-            .join()
-            .map_err(|_| "delivery reader panicked")??;
-        Ok(())
+    pub(super) fn finish(mut self) -> EvidenceResult {
+        self.drain()
+    }
+
+    fn drain(&mut self) -> EvidenceResult {
+        let reader = self.reader.take().ok_or("delivery capture did not start")?;
+        join_reader(reader, Instant::now() + Duration::from_secs(2))
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        if self.reader.is_some()
+            && let Err(error) = self.drain()
+        {
+            #[expect(
+                clippy::print_stderr,
+                reason = "An early fixture exit cannot return the reader failure to its caller."
+            )]
+            {
+                eprintln!("delivery capture cleanup failed: {error}");
+            }
+        }
     }
 }
 
@@ -266,6 +295,32 @@ impl Client {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn delivery_shutdown_reports_a_pipe_that_stays_open() -> EvidenceResult {
+        let (input, writer) = std::io::pipe()?;
+        let (done, completion) = std::sync::mpsc::sync_channel(1);
+        let (release, held) = std::sync::mpsc::sync_channel(1);
+        let holder = thread::spawn(move || {
+            let result = held.recv_timeout(Duration::from_secs(2));
+            drop(writer);
+            result
+        });
+        let reader = thread::spawn(move || {
+            let result = record(input, std::io::sink()).map_err(|error| error.to_string());
+            done.send(result.clone())
+                .map_err(|error| error.to_string())?;
+            result
+        });
+        let result = join_reader(reader, Instant::now() + Duration::from_millis(25));
+        let released = release.send(());
+        holder.join().map_err(|_| "pipe holder panicked")??;
+        released?;
+        let ended = completion.recv_timeout(Duration::from_secs(2))?;
+        assert!(matches!(result, Err(error) if error.to_string().contains("shutdown unconfirmed")));
+        assert!(matches!(ended, Err(error) if error.contains("no delivery events")));
+        Ok(())
+    }
 
     #[test]
     fn only_bounded_correlated_events_can_reach_the_report() -> EvidenceResult {
