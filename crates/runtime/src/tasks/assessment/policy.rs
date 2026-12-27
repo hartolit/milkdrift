@@ -247,7 +247,7 @@ impl WorkflowRecord {
             self.assessment.insert(check.clone(), policy);
             return Ok(());
         }
-        let redirected = self
+        let objective_changed = self
             .steering
             .as_ref()
             .is_some_and(|s| changed_objective(s, next));
@@ -280,10 +280,20 @@ impl WorkflowRecord {
                 decision,
                 WorkflowDecision::Redirect { .. } | WorkflowDecision::Amend { .. }
             ) {
-                if redirected {
+                p.gap = gap(next, check).ok_or_else(|| invalid("check absent"))?;
+                // An unchanged requirement keeps the same direction and
+                // commissioned work. Refresh the review without losing a
+                // queued reader that may still need a different publication.
+                if matches!(decision, WorkflowDecision::Amend { .. }) {
+                    p.wake(
+                        generation,
+                        "The protected checks changed. Review the current evidence.",
+                    );
+                    continue;
+                }
+                if objective_changed {
                     p.streak = 0;
                 }
-                p.gap = gap(next, check).ok_or_else(|| invalid("check absent"))?;
                 p.sources.retain(|id| {
                     self.tasks.get(id).is_some_and(|task| next.permits(task))
                         || next.dissent.as_ref() == Some(id)

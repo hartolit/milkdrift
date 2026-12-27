@@ -348,6 +348,67 @@ fn raising_the_review_limit_preserves_the_unstarted_reader_after_restart() -> Te
     replace_blocked_reader(Blocker::Omitted, true)
 }
 
+#[test]
+fn unchanged_check_keeps_its_reader_when_the_owner_amends_approval() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::open(root.path())?;
+    let check = Review::enrolled(&fixture, Default::default(), None)?;
+    let (verifier, dispatch) = super::scope::freeze_verifier(&fixture, &check)?;
+    // Both the verifier and the replacement reader use the first report.
+    // Fail preparation so the verifier hasn't already tried that operation.
+    *fixture
+        .executor
+        .response
+        .lock()
+        .map_err(|_| "fixture lock")? = None;
+    fixture.runtime.execute(dispatch)?;
+    let approve = |owner_approval| WorkflowDecision::Amend {
+        reason: "Choose who can approve the verdict".into(),
+        checks: vec![milkdrift_blueprint::ProtectedCheck {
+            name: "objective".into(),
+            verifier: verifier.clone(),
+            output: "verdict".into(),
+            positive: "pass".into(),
+            owner_approval,
+        }],
+    };
+    guide(&fixture.control, &check.id, "protect", approve(true))?;
+    guide(
+        &fixture.control,
+        &check.id,
+        "delegate",
+        super::grants::limited("objective", &check.evidence, 1),
+    )?;
+    let (_, producer, reader) = block_reader(&check, &fixture, Blocker::Omitted)?;
+    let before = check.row(&fixture)?;
+    guide(&fixture.control, &check.id, "approval", approve(false))?;
+    drop(fixture);
+    let fixture = reopen(root.path())?;
+    fixture.process()?;
+    let policy = check.policy(&fixture)?;
+    assert_eq!(policy.status(), "waiting");
+    assert_eq!((policy.rounds, policy.streak), (1, 1));
+    assert_eq!(check.row(&fixture)?.admitted_tasks, before.admitted_tasks);
+    let sources = vec![check.evidence.clone(), producer.clone()];
+    extend_review(&check, &fixture, sources.clone())?;
+    propose_revision(&check, &fixture, &reader, 1, &sources)?;
+    fixture.process()?;
+    let policy = check.policy(&fixture)?;
+    let decision = policy.decisions.front().ok_or("lost revision")?;
+    assert_eq!(decision.disposition, "investigate", "{decision:?}");
+    assert_eq!(decision.tasks.as_slice(), std::slice::from_ref(&reader));
+    assert_eq!((policy.rounds, policy.streak), (2, 2));
+    let dispatch = fixture.runtime.tick(1)?.pop().ok_or("missing reader")?;
+    assert_eq!(dispatch.node().as_str(), reader.as_str());
+    fixture.respond(dispatch, "Read the original challenge", None)?;
+    let after = check.row(&fixture)?;
+    assert_eq!(after.tasks.get(&verifier), before.tasks.get(&verifier));
+    assert_eq!(after.tasks.get(&producer), before.tasks.get(&producer));
+    let revised = after.tasks.get(&reader).ok_or("reader missing")?;
+    assert_eq!((revised.version, revised.state), (2, TaskState::Completed));
+    fixture.verify_import(&check.id)
+}
+
 fn extend_review(check: &Review, fixture: &Fixture, sources: Vec<TaskId>) -> TestResult {
     guide(
         &fixture.control,
@@ -428,6 +489,7 @@ fn extending_a_review_replaces_the_pending_reply_but_keeps_the_reader_version_gu
 fn a_new_grant_cannot_recover_withdrawn_or_superseded_work() -> TestResult {
     enum Change {
         Disable,
+        Redirect,
         ReplaceRequirement,
         Replace,
         DropEvidence,
@@ -436,6 +498,7 @@ fn a_new_grant_cannot_recover_withdrawn_or_superseded_work() -> TestResult {
     }
     for change in [
         Change::Disable,
+        Change::Redirect,
         Change::ReplaceRequirement,
         Change::Replace,
         Change::DropEvidence,
@@ -455,6 +518,17 @@ fn a_new_grant_cannot_recover_withdrawn_or_superseded_work() -> TestResult {
                 WorkflowDecision::DisableAssessment {
                     check: "objective".into(),
                     reason: "Withdraw permission for the earlier reader".into(),
+                },
+            )?,
+            Change::Redirect => guide(
+                &fixture.control,
+                &check.id,
+                "redirect",
+                WorkflowDecision::Redirect {
+                    objective: "Explain the delay".into(),
+                    reason: "Keep both results but set the unfinished reader aside".into(),
+                    dissent: None,
+                    carry: sources.clone(),
                 },
             )?,
             Change::ReplaceRequirement => {

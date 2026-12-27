@@ -515,7 +515,9 @@ The verifier, output name and exact positive value identify the result
 being sought. Exchanging two check names disables both affected grants.
 Authorize each reviewer again using the new name and a ceiling above the
 rounds already spent on that result. A change to who may approve it
-preserves the spending and the count of rounds without progress. Replacing
+preserves the spending and the count of rounds without progress. Amending
+other checks or the approver also keeps the unchanged reviewer's queued work
+in view. A reply based on the earlier checks still needs a fresh review. Replacing
 the criterion can clear that count while keeping the rounds spent.
 The objective without checks has its own account, even if a protected
 check is also called `objective`.

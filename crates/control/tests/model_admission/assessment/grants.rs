@@ -35,7 +35,7 @@ fn ask(fixture: &Fixture, check: &Review, name: &str, key: &str) -> TestResult {
     Ok(())
 }
 
-fn limited(name: &str, evidence: &TaskId, rounds: u8) -> WorkflowDecision {
+pub(super) fn limited(name: &str, evidence: &TaskId, rounds: u8) -> WorkflowDecision {
     let mut decision = assess(name, evidence);
     if let WorkflowDecision::Assess {
         round_limit,
