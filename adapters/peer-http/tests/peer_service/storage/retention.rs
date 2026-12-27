@@ -377,6 +377,15 @@ fn archival_fault_boundaries_are_atomic_restart_safe_and_idempotent() -> TestRes
         let store = RedbStore::open_with_config(
             RedbStoreConfig::new(root.path()).with_fault_injector(Arc::new(FailOnce::new(point))),
         )?;
+        // A maintenance tick before the retention horizon must leave
+        // the transaction (and its fault boundary) for the actual archive.
+        let unchanged = store.archive_peer_executions(&PeerRetentionRequest {
+            terminal_before_or_at: TimestampMillis::new(1),
+            archived_at: TimestampMillis::new(boundary),
+            limit: PageSize::new(1)?,
+        })?;
+        assert_eq!(unchanged.archived, 0);
+        assert!(!unchanged.more);
         assert!(
             store
                 .archive_peer_executions(&PeerRetentionRequest {

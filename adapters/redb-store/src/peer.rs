@@ -918,6 +918,13 @@ impl PeerExecutionStore for RedbStore {
             request.archived_at.get(),
             request.limit.get(),
         )?;
+        // The periodic check shares the writer with workflow settlement.
+        // No accounting, index or observation changed before the first
+        // eligible terminal. Avoid a durable commit on every idle tick.
+        if page.archived == 0 {
+            write.abort().map_err(error::redb)?;
+            return Ok(page);
+        }
         self.faults.check(FaultPoint::BeforePeerArchiveCommit)?;
         write.commit().map_err(error::redb)?;
         self.faults.check(FaultPoint::AfterPeerArchiveCommit)?;
