@@ -90,7 +90,7 @@ impl WorkflowRecord {
             for (id, observation) in &prior.observed {
                 if let Some(task) = self.tasks.get(id)
                     && task.version == observation.version
-                    && self.operations.reserves_unstarted(task)
+                    && self.reserves_unstarted(task)
                     && direction.permits(task)
                     && task
                         .definition

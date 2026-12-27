@@ -257,6 +257,76 @@ fn assessment_refuses_an_unapproved_policy_invalid_source_and_an_edited_earlier_
 }
 
 #[test]
+fn enrollment_can_remember_an_open_attempt_once_and_manual_entry_needs_no_plan() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let open = || RedbStore::open_with_config(config(root.path()));
+    let store = open()?;
+    let mut first = direction_change(1)?;
+    super::producer(&mut first, "first", 64)?;
+    first.snapshot.load = Some(super::active::occupied(1));
+    let open_outputs = first.snapshot.open_outputs.clone();
+    store.commit_workflow(first)?;
+    let change = |generation, entered: Value| -> TestResult<WorkflowCommit> {
+        let mut edit = direction_change(generation)?;
+        edit.snapshot.activity.task_count = 1;
+        edit.snapshot.load = Some(super::active::occupied(1));
+        edit.snapshot.open_outputs = open_outputs.clone();
+        edit.snapshot.entered_invocations = open_outputs.keys().cloned().collect();
+        edit.snapshot
+            .document
+            .as_object_mut()
+            .ok_or("workflow")?
+            .insert(
+                "operations".into(),
+                json!({"entered":entered,"reserved":{},"truncated":false}),
+            );
+        Ok(edit)
+    };
+    let attempt = json!({"configuration":"a".repeat(64),"evidence":"empty"});
+    let manual = json!({"configuration":"b".repeat(64),"evidence":{"selected":"c".repeat(64)}});
+    let usage = store.workflow_storage_usage()?;
+    for bad in [
+        json!([attempt, manual]),
+        json!([{"configuration":"d".repeat(64),"evidence":{"selected":"wrong"}}]),
+        json!([{"configuration":"d".repeat(64),"evidence":{"pending":{
+            "task":"task-first","version":1,"required":true,"may_include_settlement":false
+        }}}]),
+        json!(["e".repeat(64)]),
+    ] {
+        assert!(store.commit_workflow(change(2, bad)?).is_err());
+    }
+    assert_eq!(store.workflow_storage_usage()?, usage);
+    assert!(store.workflow_receipt("alice", "edit-2")?.is_none());
+    store.commit_workflow(change(2, json!([attempt]))?)?;
+    let usage = store.workflow_storage_usage()?;
+    let mut edit = change(3, json!([attempt, manual]))?;
+    assert!(store.commit_workflow(edit.clone()).is_err());
+    assert_eq!(store.workflow_storage_usage()?, usage);
+    assert!(store.workflow_receipt("alice", "edit-3")?.is_none());
+    super::producer(&mut edit, "manual", 64)?;
+    edit.snapshot.load = Some(super::active::occupied(2));
+    edit.task_rows
+        .get_mut(&TaskId::new("task-manual")?)
+        .and_then(Value::as_object_mut)
+        .ok_or("manual entry")?
+        .insert("directions".into(), json!({"1":3}));
+    store.commit_workflow(edit.clone())?;
+    let receipt = store
+        .workflow_receipt("alice", "edit-3")?
+        .ok_or("receipt")?;
+    let usage = store.workflow_storage_usage()?;
+    drop(store);
+    let store = open()?;
+    assert_eq!(
+        store.commit_workflow(edit)?,
+        WorkflowCommitOutcome::Replay(receipt)
+    );
+    assert_eq!(store.workflow_storage_usage()?, usage);
+    assert!(failures(&store)?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn a_review_reservation_must_resolve_at_freeze_and_follow_its_entry() -> TestResult {
     let task = TaskId::new("probe")?;
     let invocation = milkdrift_capability::InvocationId::new("measurement")?;
@@ -309,6 +379,22 @@ fn a_review_reservation_must_resolve_at_freeze_and_follow_its_entry() -> TestRes
                 .insert("operations".into(), memory);
             Ok(change)
         };
+        let usage = store.workflow_storage_usage()?;
+        for (field, value) in [
+            ("/pending/task", json!("other")),
+            ("/pending", json!(["probe", 1, required, outcome])),
+            ("/pending/version", json!(2)),
+            ("/pending/required", json!(0)),
+            ("/pending/may_include_settlement", Value::Null),
+        ] {
+            let mut wrong = pending.clone();
+            *wrong.pointer_mut(field).ok_or("pending reader")? = value;
+            assert!(
+                store.commit_workflow(change(2, &wrong)?).is_err(),
+                "{field}"
+            );
+        }
+        assert_eq!(store.workflow_storage_usage()?, usage);
         store.commit_workflow(change(2, &pending)?)?;
         let usage = store.workflow_storage_usage()?;
         let mut invalid = vec![pending.clone(), json!({"selected": "incomplete"})];
@@ -382,7 +468,37 @@ fn releasing_a_review_reservation_requires_the_corresponding_task_change() -> Te
         .insert("inherited_direction".into(), json!([1, 2]));
     assert!(store.commit_workflow(forged).is_err());
     for (path, value) in [
+        (
+            "/operations",
+            json!([[], {"probe":{"version":1,"operation":operation}}, false]),
+        ),
+        ("/operations/reserved/probe", json!([1, operation])),
+        (
+            "/operations/reserved/probe/operation",
+            json!(["a".repeat(64), "empty"]),
+        ),
+        (
+            "/operations/reserved/probe/operation/evidence",
+            json!({"empty":null}),
+        ),
         ("/operations/reserved/probe/version", json!(2)),
+        (
+            "/operations/reserved/probe/operation/configuration",
+            json!("A".repeat(64)),
+        ),
+        (
+            "/operations/reserved/probe/operation/evidence",
+            json!({"selected":"wrong"}),
+        ),
+        (
+            "/operations/reserved/probe/operation/evidence",
+            json!({"unexpected":"b".repeat(64)}),
+        ),
+        (
+            "/operations/reserved/probe/operation",
+            json!({"configuration":"a".repeat(64),"evidence":"empty","other":null}),
+        ),
+        ("/operations/entered", json!([operation])),
         (
             "/operations/reserved",
             json!({"missing":{"version":1,"operation":operation}}),

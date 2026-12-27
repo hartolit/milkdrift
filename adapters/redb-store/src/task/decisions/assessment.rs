@@ -62,7 +62,7 @@ pub(crate) fn check_earlier_operations(
             .ok_or_else(invalid)?;
         for operation in operations {
             let key = operation.as_str().ok_or_else(invalid)?;
-            if !super::operations::valid_digest(key) {
+            if !review::valid_digest(key) {
                 return Err(invalid());
             }
         }

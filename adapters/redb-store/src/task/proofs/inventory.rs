@@ -149,6 +149,7 @@ pub(in crate::task) fn expand(
     {
         return Err(invalid());
     }
+    crate::task::decisions::check_entry_count(&full)?;
     Ok(full)
 }
 

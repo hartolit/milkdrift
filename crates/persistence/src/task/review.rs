@@ -7,6 +7,9 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeSet;
 
+mod operations;
+pub use operations::{Evidence, Operation, Operations, Reservation, valid_digest};
+
 /// Simultaneous assessment accounts held in a workflow.
 pub const MAX_CHECKS: usize = 8;
 /// Selected sources of a review grant.

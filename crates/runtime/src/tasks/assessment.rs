@@ -3,7 +3,7 @@
 mod admission;
 pub(super) mod context;
 mod operations;
-pub(super) use operations::Operations;
+pub(super) use milkdrift_persistence::review::Operations;
 mod policy;
 mod requirements;
 pub(super) use requirements::Displaced;
@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 
 use milkdrift_persistence::review::{
-    HISTORY, MAX_CHECKS, MAX_OBSERVED, MAX_OPERATIONS, MAX_REASON, MAX_SOURCES,
+    HISTORY, MAX_CHECKS, MAX_OBSERVED, MAX_OPERATIONS, MAX_REASON, MAX_SOURCES, valid_digest,
 };
 
 /// What a reviewer recommends. Only investigation and repair can add work.
@@ -116,7 +116,7 @@ pub struct Assessment {
     observed: BTreeMap<TaskId, Observation>,
     // Keep comparisons made by previous writers in their original review.
     // All subsequent claims and attempts share one workflow budget.
-    operations: Vec<operations::Operation>,
+    operations: Vec<operations::HistoricalOperation>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     operations_truncated: bool,
     // Physical 48 recorded the criterion at removal. A prior exchange
@@ -273,10 +273,6 @@ fn digest(value: &impl Serialize) -> Result<String, RuntimeError> {
         .to_string())
 }
 
-fn valid_digest(key: &str) -> bool {
-    blake3::Hash::from_hex(key).is_ok() && !key.bytes().any(|b| b.is_ascii_uppercase())
-}
-
 impl WorkflowRecord {
     pub(super) fn assessment_roots(&self) -> impl Iterator<Item = &TaskId> {
         self.assessment
@@ -302,8 +298,7 @@ impl WorkflowRecord {
     pub(super) fn check_assessments(&self, stopped_copy: bool) -> Result<(), RuntimeError> {
         let mut outstanding = std::collections::BTreeSet::new();
         self.check_requirements()?;
-        if !self.operations.valid()
-            || (!self.operations.is_empty() && self.steering.is_none())
+        if (!self.operations.is_empty() && self.steering.is_none())
             || self.assessment.len() > MAX_CHECKS
             || self.assessment.iter().any(|(check, p)| {
                 self.steering

@@ -27,7 +27,7 @@ mod steering;
 pub(super) use admissions::read;
 pub(crate) use assessment::check_earlier_operations;
 pub(super) use integrity::{check, check_backfill, check_owner, check_owners};
-pub(super) use operations::transition as check_operations;
+pub(super) use operations::{check_entry_count, transition as check_operations};
 pub(super) use steering::inherit;
 
 const CONTROL_FIELDS: [&str; 10] = [

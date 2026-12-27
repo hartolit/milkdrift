@@ -332,7 +332,68 @@ fn physical_48_resumes_the_record_of_entered_work_without_editing_the_pending_re
             .is_err()
     );
     assert_eq!(store.workflow_storage_usage()?, usage);
-    assert_eq!(store.workflow(&saved.workflow)?, Some(expected));
+    assert_eq!(store.workflow(&saved.workflow)?.as_ref(), Some(&expected));
+    check_reconstructed_operation(&store, expected)
+}
+
+// An adopted comparison is bound to the decision head before the first
+// post-cutover edit. Give the sound and damaged copies matching checksums,
+// head digests and byte counts so only the comparison itself can distinguish them.
+fn check_reconstructed_operation(store: &RedbStore, mut prior: WorkflowSnapshot) -> TestResult {
+    use milkdrift_persistence::{IntegrityScanRequest, PageSize, StorageAdmin};
+    let comparison = |digit: &str| json!({"configuration": digit.repeat(64), "evidence": "empty"});
+    for (entered, truncated, valid) in [
+        (vec![comparison("e")], false, true),
+        (vec![comparison("z")], false, false),
+        (vec![comparison("e")], true, true),
+        (vec![comparison("e"), comparison("c")], true, false),
+    ] {
+        let mut next = prior.clone();
+        *next.document.get_mut("operations").ok_or("comparison")? =
+            json!({"entered": entered, "reserved": {}, "truncated": truncated});
+        let write = store.database().begin_write()?;
+        crate::task::decisions::adopt(&write, &prior, &next)?;
+        let bytes = json::encode(&next, "task workflow")?;
+        let previous = write
+            .open_table(TASK_WORKFLOWS)?
+            .insert(next.workflow.as_str(), bytes.as_slice())?
+            .ok_or("workflow")?
+            .value()
+            .len();
+        let mut balances = write.open_table(TASK_ACCOUNTING)?;
+        let mut totals: Accounting = json::decode(
+            balances.get("global")?.ok_or("missing accounting")?.value(),
+            "task accounting",
+        )?;
+        totals.history_bytes = replace(
+            totals.history_bytes,
+            u64::try_from(previous)?,
+            u64::try_from(bytes.len())?,
+        )?;
+        balances.insert(
+            "global",
+            json::encode(&totals, "task accounting")?.as_slice(),
+        )?;
+        drop(balances);
+        write.commit()?;
+        assert_eq!(store.workflow(&next.workflow)?.as_ref(), Some(&next));
+        let scan = store.scan_integrity(IntegrityScanRequest {
+            cursor: None,
+            limit: PageSize::new(128)?,
+            verify_artifact_content: false,
+        })?;
+        assert!(scan.next_cursor.is_none());
+        if valid {
+            assert!(scan.failures.is_empty());
+        } else {
+            assert!(
+                scan.failures
+                    .iter()
+                    .any(|f| f.component.as_str() == "task_workflow")
+            );
+        }
+        prior = next;
+    }
     Ok(())
 }
 

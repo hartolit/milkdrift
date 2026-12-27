@@ -9,6 +9,69 @@ use milkdrift_persistence::{PersistenceError, WorkflowCommit, WorkflowStore};
 use milkdrift_runtime::{AssessmentProposal, RuntimeError};
 
 #[test]
+fn an_unchanged_review_cannot_acquire_an_attempt_by_advancing_the_generation() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::open(root.path())?;
+    let check = Review::prepare(&fixture, 5, 4)?;
+    let saved = fixture.store.workflow(&check.id)?.ok_or("workflow")?;
+    let usage = fixture.store.workflow_storage_usage()?;
+    fixture.verify_import(&check.id)?;
+    let advance = |mut snapshot: milkdrift_persistence::WorkflowSnapshot| -> TestResult {
+        snapshot.generation = saved
+            .generation
+            .checked_add(1)
+            .ok_or("generation overflow")?;
+        *snapshot
+            .document
+            .get_mut("generation")
+            .ok_or("generation")? = snapshot.generation.into();
+        fixture.store.commit_workflow(WorkflowCommit {
+            project_id: None,
+            project_guard: None,
+            method_activation: None,
+            expected_generation: Some(saved.generation),
+            snapshot,
+            task_rows: Default::default(),
+            input_bindings: vec![],
+            command: None,
+            lineage_changes: Default::default(),
+        })?;
+        Ok(())
+    };
+    for (evidence, malformed) in [
+        (json!({"selected":"wrong"}), true),
+        (json!({"settlement":"D".repeat(64)}), true),
+        (json!("empty"), false),
+    ] {
+        let mut changed = saved.clone();
+        changed.document.as_object_mut().ok_or("workflow")?.insert(
+            "operations".into(),
+            json!({
+                "entered":[{"configuration":"a".repeat(64),"evidence":evidence}],
+                "reserved":{}, "truncated":false
+            }),
+        );
+        if malformed {
+            assert!(
+                super::WorkflowRecord::verify_import(fixture.store.as_ref(), changed.clone())
+                    .is_err()
+            );
+        }
+        assert!(advance(changed).is_err(), "{evidence}");
+        assert_eq!(fixture.store.workflow_storage_usage()?, usage);
+        assert_eq!(fixture.store.workflow(&check.id)?.as_ref(), Some(&saved));
+    }
+    advance(saved.clone())?;
+    drop(fixture);
+    let fixture = reopen(root.path())?;
+    fixture.verify_import(&check.id)?;
+    let dispatch = check.launch(&fixture)?;
+    fixture.respond(dispatch, "No new measurement", None)?;
+    fixture.process()?;
+    fixture.verify_import(&check.id)
+}
+
+#[test]
 fn pending_and_accepted_reviews_verify_and_only_the_exact_disposition_replays() -> TestResult {
     let root = tempfile::tempdir()?;
     let fixture = Fixture::open(root.path())?;

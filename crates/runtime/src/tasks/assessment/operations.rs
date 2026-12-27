@@ -4,119 +4,83 @@
 use super::{TaskId, TaskRecord, TaskState, WorkflowRecord, invalid};
 mod identity;
 use crate::{RuntimeError, tasks::inputs::Readiness};
-use identity::Evidence;
-pub(super) use identity::Operation;
-use milkdrift_persistence::{WorkflowReader, review::MAX_WORKFLOW_OPERATIONS};
+use milkdrift_persistence::{
+    WorkflowReader,
+    review::{MAX_WORKFLOW_OPERATIONS, Operation, Operations, Reservation, valid_digest},
+};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 
 const FULL: &str =
     "Review operation memory is full. Inspect the entered work and submit further tasks manually.";
 const INCOMPLETE: &str = "Earlier review history lacks comparable evidence. Inspect those decisions and submit any further work manually.";
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(in crate::tasks) struct Operations {
-    entered: Vec<Operation>,
-    reserved: BTreeMap<TaskId, Reservation>,
-    // A direct owner command may still enter at capacity. The workflow
-    // must remember that its comparisons can no longer rule out a repeat.
-    truncated: bool,
+// A pre-comparison digest cannot establish what was selected. Preserve it in
+// its original per-check window, never as a new claim or evidence of entry.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub(super) enum HistoricalOperation {
+    Earlier(String),
+    Compared(Operation),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Reservation {
-    version: u64,
-    operation: Operation,
-}
-
-impl Operation {
-    fn pending(&self) -> Option<(&TaskId, u64)> {
-        if let Self::Compared {
-            evidence: Evidence::Pending { task, version, .. },
-            ..
-        } = self
-        {
-            Some((task, *version))
-        } else {
-            None
+impl HistoricalOperation {
+    pub(super) fn valid(&self) -> bool {
+        match self {
+            Self::Earlier(key) => valid_digest(key),
+            Self::Compared(op) => op.valid(),
         }
     }
 }
 
-impl Operations {
+fn remember(operations: &mut Operations, operation: Operation) {
+    if !operations.entered.contains(&operation) {
+        if operations.occupied() == MAX_WORKFLOW_OPERATIONS {
+            operations.truncated = true;
+        } else {
+            operations.entered.push(operation);
+        }
+    }
+}
+
+fn reserve_uncertain(operations: &mut Operations, task: &TaskRecord, operation: Operation) {
+    if operations.occupied() == MAX_WORKFLOW_OPERATIONS {
+        operations.truncated = true;
+    } else {
+        operations.reserved.insert(
+            task.id.clone(),
+            Reservation {
+                version: task.version,
+                operation,
+            },
+        );
+    }
+}
+
+impl WorkflowRecord {
     pub(super) fn reserves_unstarted(&self, task: &TaskRecord) -> bool {
         task.state == TaskState::Queued
             && task.frozen.is_none()
             && self
+                .operations
                 .reserved
                 .get(&task.id)
                 .is_some_and(|claim| claim.version == task.version)
     }
 
-    pub(in crate::tasks) fn is_empty(&self) -> bool {
-        !self.truncated && self.entered.is_empty() && self.reserved.is_empty()
-    }
-
-    fn len(&self) -> usize {
-        self.entered.len() + self.reserved.len()
-    }
-
-    pub(in crate::tasks) fn valid(&self) -> bool {
-        let comparable = |op: &Operation| matches!(op, Operation::Compared { .. }) && op.valid();
-        self.len() <= MAX_WORKFLOW_OPERATIONS
-            && self
-                .entered
-                .iter()
-                .all(|op| comparable(op) && op.pending().is_none())
-            && self.reserved.iter().all(|(id, claim)| {
-                claim.version != 0
-                    && comparable(&claim.operation)
-                    && claim
-                        .operation
-                        .pending()
-                        .is_none_or(|key| key == (id, claim.version))
-            })
-    }
-
-    fn remember(&mut self, operation: Operation) {
-        if !self.entered.contains(&operation) {
-            if self.len() == MAX_WORKFLOW_OPERATIONS {
-                self.truncated = true;
-            } else {
-                self.entered.push(operation);
-            }
-        }
-    }
-
-    fn uncertain(&mut self, task: &TaskRecord, operation: Operation) {
-        if self.len() == MAX_WORKFLOW_OPERATIONS {
-            self.truncated = true;
-        } else {
-            self.reserved.insert(
-                task.id.clone(),
-                Reservation {
-                    version: task.version,
-                    operation,
-                },
-            );
-        }
-    }
-
-    fn check(&self, operation: &Operation) -> Result<(), RuntimeError> {
+    fn check_operation(&self, operation: &Operation) -> Result<(), RuntimeError> {
         for prior in self
+            .operations
             .entered
             .iter()
-            .chain(self.reserved.values().map(|r| &r.operation))
+            .chain(self.operations.reserved.values().map(|r| &r.operation))
         {
-            operation.distinguish(prior)?;
+            if operation.configuration == prior.configuration {
+                identity::distinguish(&operation.evidence, &prior.evidence)?;
+            }
         }
         Ok(())
     }
-}
 
-impl WorkflowRecord {
     pub(in crate::tasks) fn remember_at_enrollment(&mut self) -> Result<(), RuntimeError> {
         let mut operations = Operations::default();
         for task in self.tasks.values().filter(|task| !task.state.is_settled()) {
@@ -143,11 +107,11 @@ impl WorkflowRecord {
         };
         if task.definition.actions.is_none() {
             if start.entered {
-                operations.remember(self.operation_identity(task)?);
+                remember(operations, self.operation_identity(task)?);
             } else if task.state == TaskState::Uncertain
                 && !operations.reserved.contains_key(&task.id)
             {
-                operations.uncertain(task, self.operation_identity(task)?);
+                reserve_uncertain(operations, task, self.operation_identity(task)?);
             }
         }
         Ok(())
@@ -165,7 +129,7 @@ impl WorkflowRecord {
                     || policy
                         .operations
                         .iter()
-                        .any(|op| matches!(op, Operation::Earlier(_)))
+                        .any(|op| matches!(op, HistoricalOperation::Earlier(_)))
             })
         {
             return Some(INCOMPLETE);
@@ -174,7 +138,7 @@ impl WorkflowRecord {
     }
 
     pub(super) fn review_hold(&self) -> Option<&'static str> {
-        (self.operations.len() == MAX_WORKFLOW_OPERATIONS)
+        (self.operations.occupied() == MAX_WORKFLOW_OPERATIONS)
             .then_some(FULL)
             .or_else(|| self.missing_proof())
     }
@@ -189,7 +153,7 @@ impl WorkflowRecord {
                 .is_none_or(|task| task.version == claim.version && !task.state.is_settled())
         });
         for claim in self.operations.reserved.values_mut() {
-            claim.operation.observe_start(&self.tasks, &self.inputs)?;
+            identity::observe_start(&mut claim.operation, &self.tasks, &self.inputs)?;
         }
         Ok(())
     }
@@ -199,7 +163,7 @@ impl WorkflowRecord {
         // or new claim is visible until the guarded edit and receipt commit.
         self.refresh_operations()?;
         for id in reviewed {
-            if self.operations.len() == MAX_WORKFLOW_OPERATIONS {
+            if self.operations.occupied() == MAX_WORKFLOW_OPERATIONS {
                 return Err(invalid(FULL));
             }
             let task = self
@@ -217,7 +181,7 @@ impl WorkflowRecord {
                 )));
             }
             let operation = self.operation_identity(task)?;
-            self.operations.check(&operation)?;
+            self.check_operation(&operation)?;
             let claim = Reservation {
                 version: task.version,
                 operation,
@@ -253,9 +217,9 @@ impl WorkflowRecord {
         }
         let operation = self.operation_identity(task)?;
         if automatic.is_some() {
-            self.operations.check(&operation)?;
+            self.check_operation(&operation)?;
         }
-        self.operations.remember(operation);
+        remember(&mut self.operations, operation);
         Ok(())
     }
 
@@ -272,8 +236,8 @@ impl WorkflowRecord {
             && task.frozen.as_ref().is_some_and(|start| !start.entered)
             && !self.operations.reserved.contains_key(id)
         {
-            self.operations
-                .uncertain(task, self.operation_identity(task)?);
+            let operation = self.operation_identity(task)?;
+            reserve_uncertain(&mut self.operations, task, operation);
         }
         Ok(())
     }
@@ -356,7 +320,7 @@ impl WorkflowRecord {
                     continue;
                 }
                 let operation = self.operation_identity(task)?;
-                if operations.len() == MAX_WORKFLOW_OPERATIONS
+                if operations.occupied() == MAX_WORKFLOW_OPERATIONS
                     || operations
                         .reserved
                         .insert(id, Reservation { version, operation })

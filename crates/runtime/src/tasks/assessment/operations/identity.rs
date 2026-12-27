@@ -1,43 +1,14 @@
 //! Permission to investigate is local to one check. The same external work
 //! cannot be commissioned twice by citing a different check or renaming a gap.
-use super::{RuntimeError, TaskId, WorkflowRecord, invalid};
+use super::{RuntimeError, WorkflowRecord, invalid};
 use crate::tasks::{
     TaskRecord, TaskState, WorkflowTasks,
-    assessment::{digest, valid_digest},
+    assessment::digest,
     inputs::{Outcome, Selection, select_input},
 };
 use milkdrift_blueprint::{TaskInputBinding as Binding, TaskInputValue as Value, TaskTool};
-use serde::{Deserialize, Serialize};
+use milkdrift_persistence::review::{Evidence, Operation};
 use std::collections::{BTreeMap, BTreeSet};
-
-// A digest written before the result comparison does not reveal what was
-// selected. Preserve it exactly, but never infer permission from a mismatch.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(untagged, deny_unknown_fields)]
-pub(in crate::tasks::assessment) enum Operation {
-    Earlier(String),
-    Compared {
-        configuration: String,
-        evidence: Evidence,
-    },
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub(in crate::tasks::assessment) enum Evidence {
-    Empty,
-    Selected(String),
-    Settlement(String),
-    // A proposed reader can depend on a measurement in the same batch.
-    // Its definition coordinates let us complete the comparison when it
-    // freezes, but they never distinguish two proposed measurements.
-    Pending {
-        task: TaskId,
-        version: u64,
-        required: bool,
-        may_include_settlement: bool,
-    },
-}
 
 // A successful publication is the same evidence through a named output,
 // an inline handle or the enclosing outcome. Failures can carry no outputs
@@ -77,148 +48,100 @@ fn content(value: &Value) -> Result<Option<String>, RuntimeError> {
     }))
 }
 
-impl Evidence {
-    fn select(
-        task: &TaskRecord,
-        tasks: &WorkflowTasks,
-        supplied: &BTreeMap<String, Value>,
-    ) -> Result<Self, RuntimeError> {
-        let mut inputs = BTreeSet::new();
-        let mut pending = false;
-        let mut required = false;
-        let mut settlement = false;
-        for (name, binding) in &task.definition.inputs {
-            let selected = match &task.frozen {
-                Some(start) => {
-                    let value = start
-                        .inputs
-                        .get(name)
-                        .ok_or_else(|| invalid("missing frozen input"))?;
-                    Selection::frozen(binding, value)
-                }
-                None => select_input(tasks, supplied, binding),
+fn select(
+    task: &TaskRecord,
+    tasks: &WorkflowTasks,
+    supplied: &BTreeMap<String, Value>,
+) -> Result<Evidence, RuntimeError> {
+    let mut inputs = BTreeSet::new();
+    let mut pending = false;
+    let mut required = false;
+    let mut settlement = false;
+    for (name, binding) in &task.definition.inputs {
+        let selected = match &task.frozen {
+            Some(start) => {
+                let value = start
+                    .inputs
+                    .get(name)
+                    .ok_or_else(|| invalid("missing frozen input"))?;
+                Selection::frozen(binding, value)
             }
-            .map_err(invalid)?;
-            match selected {
-                Selection::Pending => {
-                    pending = true;
-                    required |= !matches!(binding, Binding::TaskOutput { optional: true, .. });
-                    settlement |= matches!(binding, Binding::SettledOutcome { .. });
-                }
-                Selection::Outcome(outcome) => {
-                    settlement |= add_outcome(&outcome, &mut inputs)?;
-                }
-                Selection::Value(value) => {
-                    if let Some(key) = content(&value)? {
-                        inputs.insert(key);
-                    }
-                }
-            }
+            None => select_input(tasks, supplied, binding),
         }
-        if pending {
-            Ok(Self::Pending {
-                task: task.id.clone(),
-                version: task.version,
-                required: required || !inputs.is_empty(),
-                may_include_settlement: settlement,
-            })
-        } else if settlement {
-            Ok(Self::Settlement(digest(&inputs)?))
-        } else if inputs.is_empty() {
-            Ok(Self::Empty)
-        } else {
-            Ok(Self::Selected(digest(&inputs)?))
+        .map_err(invalid)?;
+        match selected {
+            Selection::Pending => {
+                pending = true;
+                required |= !matches!(binding, Binding::TaskOutput { optional: true, .. });
+                settlement |= matches!(binding, Binding::SettledOutcome { .. });
+            }
+            Selection::Outcome(outcome) => {
+                settlement |= add_outcome(&outcome, &mut inputs)?;
+            }
+            Selection::Value(value) => {
+                if let Some(key) = content(&value)? {
+                    inputs.insert(key);
+                }
+            }
         }
     }
-
-    fn distinguish(&self, other: &Self) -> Result<(), RuntimeError> {
-        match (self, other) {
-            (Self::Empty, Self::Pending { required: true, .. })
-            | (Self::Pending { required: true, .. }, Self::Empty)
-            | (
-                Self::Settlement(_),
-                Self::Pending {
-                    may_include_settlement: false,
-                    ..
-                },
-            )
-            | (
-                Self::Pending {
-                    may_include_settlement: false,
-                    ..
-                },
-                Self::Settlement(_),
-            ) => Ok(()),
-            (Self::Pending { .. }, _) | (_, Self::Pending { .. }) => Err(invalid(
-                "cannot distinguish these operations until their inputs settle. Review the selected evidence before continuing",
-            )),
-            _ if self == other => Err(invalid(
-                "this operation and evidence were already tried. Supply distinct evidence or change the investigation",
-            )),
-            _ => Ok(()),
-        }
+    if pending {
+        Ok(Evidence::Pending {
+            task: task.id.clone(),
+            version: task.version,
+            required: required || !inputs.is_empty(),
+            may_include_settlement: settlement,
+        })
+    } else if settlement {
+        Ok(Evidence::Settlement(digest(&inputs)?))
+    } else if inputs.is_empty() {
+        Ok(Evidence::Empty)
+    } else {
+        Ok(Evidence::Selected(digest(&inputs)?))
     }
 }
 
-impl Operation {
-    pub(in crate::tasks::assessment) fn valid(&self) -> bool {
-        match self {
-            Self::Earlier(key) => valid_digest(key),
-            Self::Compared {
-                configuration,
-                evidence,
-            } => {
-                valid_digest(configuration)
-                    && match evidence {
-                        Evidence::Empty => true,
-                        Evidence::Selected(key) | Evidence::Settlement(key) => valid_digest(key),
-                        Evidence::Pending { version, .. } => *version != 0,
-                    }
-            }
-        }
+pub(super) fn distinguish(first: &Evidence, other: &Evidence) -> Result<(), RuntimeError> {
+    match (first, other) {
+        (Evidence::Empty, Evidence::Pending { required: true, .. })
+        | (Evidence::Pending { required: true, .. }, Evidence::Empty)
+        | (
+            Evidence::Settlement(_),
+            Evidence::Pending {
+                may_include_settlement: false,
+                ..
+            },
+        )
+        | (
+            Evidence::Pending {
+                may_include_settlement: false,
+                ..
+            },
+            Evidence::Settlement(_),
+        ) => Ok(()),
+        (Evidence::Pending { .. }, _) | (_, Evidence::Pending { .. }) => Err(invalid(
+            "cannot distinguish these operations until their inputs settle. Review the selected evidence before continuing",
+        )),
+        _ if first == other => Err(invalid(
+            "this operation and evidence were already tried. Supply distinct evidence or change the investigation",
+        )),
+        _ => Ok(()),
     }
+}
 
-    pub(in crate::tasks::assessment) fn observe_start(
-        &mut self,
-        tasks: &WorkflowTasks,
-        supplied: &BTreeMap<String, Value>,
-    ) -> Result<(), RuntimeError> {
-        if let Self::Compared { evidence, .. } = self
-            && let Evidence::Pending { task, version, .. } = evidence
-            && let Some(reader) = tasks.get(task)
-            && reader.version == *version
-            && reader.frozen.is_some()
-        {
-            *evidence = Evidence::select(reader, tasks, supplied)?;
-        }
-        Ok(())
+pub(super) fn observe_start(
+    operation: &mut Operation,
+    tasks: &WorkflowTasks,
+    supplied: &BTreeMap<String, Value>,
+) -> Result<(), RuntimeError> {
+    if let Evidence::Pending { task, version, .. } = &operation.evidence
+        && let Some(reader) = tasks.get(task)
+        && reader.version == *version
+        && reader.frozen.is_some()
+    {
+        operation.evidence = select(reader, tasks, supplied)?;
     }
-
-    pub(in crate::tasks::assessment) fn distinguish(
-        &self,
-        other: &Self,
-    ) -> Result<(), RuntimeError> {
-        match (self, other) {
-            (Self::Earlier(_), _) | (_, Self::Earlier(_)) => Err(invalid(
-                "earlier review history lacks comparable evidence. Inspect those decisions and submit any further work manually",
-            )),
-            (
-                Self::Compared {
-                    configuration,
-                    evidence,
-                },
-                Self::Compared {
-                    configuration: previous,
-                    evidence: prior,
-                },
-            ) => {
-                if configuration == previous {
-                    evidence.distinguish(prior)?;
-                }
-                Ok(())
-            }
-        }
-    }
+    Ok(())
 }
 
 impl WorkflowRecord {
@@ -282,9 +205,9 @@ impl WorkflowRecord {
                 binding.access,
             )
         });
-        Ok(Operation::Compared {
+        Ok(Operation {
             configuration: digest(&(capability, paths, tools, project))?,
-            evidence: Evidence::select(task, &self.tasks, &self.inputs)?,
+            evidence: select(task, &self.tasks, &self.inputs)?,
         })
     }
 }
