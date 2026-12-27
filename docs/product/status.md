@@ -24,6 +24,14 @@ the evidence. For a verifier with several outputs, compare the named
 publication with the required verdict. The daemon checks the actual bytes,
 sources and current authority at approval.
 
+The preview distinguishes direction membership from a request to stop.
+An owner with current withdrawal permission can end a review even after
+a grant change prevents funding new work. The reviewer loses implicit
+access to a reader when its owner replaces the definition. Explicitly
+chosen evidence remains available under its own permissions. Changing
+the name and verdict together preserves spending, including on a later
+replacement that restores the original verdict.
+
 A direction can include an authenticated peer process visible to the
 reviewer. That choice uses the selected peer generation and does not
 grant tools or access to a local project. If a local process sees a stop
@@ -95,7 +103,9 @@ edits, correction, stop, removal, wait/resume, completion, limits and proposal d
 requests and up to eight dirty drawings remain scoped in memory to the daemon and actor. Conflicts
 retain the drawing for review; lost replies offer exact recovery. Layout has no scheduling meaning.
 After a rejected cursor or a first hint without a prior position, the
-browser rechecks access before reusing earlier results. **Check workflow
+browser rechecks access before reusing earlier results, queued method
+uses or folder choices. A permitted draft can survive that check without
+restoring a folder the daemon no longer offers. **Check workflow
 access** lets the user reopen a draft whose workflow is outside the current
 views. A refusal removes that draft. A delayed page read cannot overwrite
 a newer answer selected by its receipt.
@@ -271,9 +281,9 @@ do not establish physical-phone or deployed HTTPS operation.
 
 ## Current validation/evidence snapshot
 
-The [reopened Linux review](../development/verification-evidence.md#reopened-review-on-linux)
-at `db569b14` passed the strict gate, 1,587 automatic Rust cases and all
-ten manual cases. Web checks included 280 unit tests and 57 Chromium
+The [Linux review and recovery checks](../development/verification-evidence.md#review-authority-and-recovery-on-linux)
+at `b8449ee8` passed the strict gate, 1,600 automatic Rust cases and all
+ten manual cases. Web checks included 292 unit tests and 57 Chromium
 cases. After a lost reply the CLI verified the receipt and revised
 a reader to depend on the accepted task. The browser opened that
 same off-page answer without submitting again. After exchanging
@@ -285,14 +295,16 @@ dissent and failed tasks. A real project worker read a disposable folder.
 With unrelated intervals the comparison stayed blocked. With matched
 browser evidence the owner approved and finished, then reopened under a
 new direction that required fresh approval. A deliberately mixed pair
-failed verification. All three investigations confirmed installation
-removal and service shutdown. Earlier timeouts still lack removal receipts.
+failed verification. A concurrent run exceeded the twelve-second peer
+wait. With the same binaries and limit the quiet repeat passed. All four
+runs confirmed installation removal and service shutdown. Earlier
+timeouts still lack removal receipts.
 
 Both ordinary and steered workflows reached 8,192 admissions through two
 renewals and expired 8,161 tasks. The pinned evidence remained available.
 A stop cancelled an entered process while a second remained held.
 A late stop preserved a completed report and its charge.
-Receipts still grow. In the [pressure trials](../development/verification-evidence.md#discovery-during-a-stop-and-a-new-start)
+Receipts still grow. In the [pressure trials](../development/verification-evidence.md#growth-and-competing-requests)
 stops and new tasks reached the queue during discovery. Reading a large
 workflow can still take many turns. The cause of the earlier 40.7-second
 return including setup remains unknown.

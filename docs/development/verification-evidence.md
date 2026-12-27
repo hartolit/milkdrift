@@ -11,6 +11,220 @@ physical-host containment.
 Raw logs, API inventories, timings and private fixture state belong under ignored `target/` or in
 CI artifacts. Preserve source identity, commands, environment, executed cases, failures and limits.
 
+## Review authority and recovery on Linux
+
+On December 27, 2026 we tested clean `b8449ee8` on Arch Linux with
+Rust 1.95.0, Node 26.15.1, Chromium 156, rootless Podman 6.2.1 and
+systemd 263. This repeats the [earlier qualification](#reopened-review-on-linux)
+after a further independent review found gaps. The private directory
+`target/sprint4/continuity8/` holds checksums, commands, results and
+timings. Office updates used a separate checkout.
+
+### What the independent challenges changed
+
+| Question | Observed on the integrated revision |
+| --- | --- |
+| Can a reviewer revise the owner's replacement or acquire its publication? | [Control and redb](../../crates/control/tests/model_admission/assessment/operations.rs) covered uninterrupted and extended grants, stale replies and restart. An unselected replacement left the old scope. Selecting the publication explicitly made it available. An unchanged blocked reader could still be revised. A reservation alone could not prove an older revision was commissioned. |
+| Can editing a check restore spent rounds? | [Grant cases](../../crates/control/tests/model_admission/assessment/grants.rs) changed name and verdict together and in either order. The same one-round ceiling refused all three. A further probe spent another round and restored the old verdict. The first implementation refunded that round. The maintained test now keeps both. Adding an independent check separately kept its own balance. |
+| What does withdrawal stop? | The [Control test](../../crates/control/tests/model_admission/assessment.rs) compared preview and acceptance for queued, frozen and entered reviewers. The first two requested a stop despite continued direction membership. The third could settle. A separate Rust fixture varied grant ID, revision, digest and revocation one at a time. Every mismatch prevented funding under the old claim. The scoped owner could still withdraw. |
+| Can inconsistent comparison records be accepted? | [Storage tests](../../adapters/redb-store/tests/task_workflows/decisions.rs) refused malformed digests, mismatched pending coordinates, unresolved freeze and entries without proof. They accepted enrollment with an open attempt and manual entry. A matched storage envelope with excess comparisons failed offline checking. The count bounds possible attempts. Runtime still compares the effective inputs. |
+| Can an access change restore a stale choice? | The [application](../../apps/web/src/App.test.ts), [method](../../apps/web/src/components/Methods.test.ts) and [project](../../apps/web/src/components/Projects.test.ts) tests changed scope during reads, on a first hint without a cursor and on resync. Queued purpose, links and withdrawn folder choices cleared. A pending rename survived an unrelated root change. Rechecking a browser choice did not send a typed path. |
+
+A second reviewer found that renewing a grant dropped a redirect's
+dissent. The first repair changed selection but omitted the source from
+the bounded read. The new regression checks the actual manifest and
+publication binding after renewal. The redirected manual measurement
+cases exercised settlement on both sides of redirect. Entry, expiry,
+failed publication and blocked readers were checked separately from
+future review permission. A frozen verifier was recorded as unentered
+until the durable invocation boundary.
+
+The [stopped-store checks](#review-history-and-permission-costs) in
+`store/frozen1/` passed eight reader cases with 24 conversions of
+22 archived physical 47 and 48 inputs. All 21 growth counters matched
+the prior run. With 31 queued tasks the replacement read and changed
+zero task rows in all three stores. The 4,096-ID copy retained a
+3,003-byte document and a 1,026-byte decision and wrote 131,392 bytes.
+Redirect read 90 rows in each store. Original and withdrawal receipts
+replayed and changed requests conflicted after restart at 4,095 and
+4,096 commands and at byte exhaustion with 1,056 commands. All 1,236
+reader, helper and source checksums matched after the runs.
+
+### Gate and clients
+
+All 33 [strict checks](workflow.md#strict-static-gate) passed with
+`--secret-base 3b2f0612`. Tool probes passed 13 checks and rejected
+three deliberately invalid inputs. The workspace run and separate
+listing matched 1,610 cases by suite and name. The 1,600 automatic
+passes included 16 doctests. A credential test repeated in its child
+process. Ten manual tests were listed separately. The [release stress
+suites](workflow.md#storage-boundary-stress) passed 351 cases. The CLI
+retained eight tasks from one initial client task and three accepted
+model batches. Both external scenarios succeeded only in fixture mode.
+
+Both [API inventories](../reference/public-api-policy.md#review-method)
+covered 21 libraries. In `target/public-api/s4-continuity-b8449ee8`,
+runtime, persistence and Control protocol differed from `s4-reopen-db569b14`.
+The original `s4-base` comparison also includes model, model provider
+and evidence changes. Runtime exposes typed review status and binds
+authority before returning a preview. The convenience batch call is
+absent from defaults. The product feature tree excluded test and
+evidence features. A separate local profile exercise checked matching
+session choices for ordinary names and for names beginning with
+`workflow.` and `controller.`. A scoped observer received neither list.
+The Rust documentation build retained the known `ts-rs` attribute warning.
+
+The offline web install, diagnostics, lint and production build
+passed. One [draft overflow case](../../apps/web/src/App.test.ts)
+exceeded its five-second test limit during concurrent compilation.
+It passed in 3.70 s alone and 4.22 s in the unchanged 292-test rerun.
+The [two-client comparison](../../apps/web/tests/browser/comparison.spec.ts)
+recovered both lost replies. Discovery to answer took 3.43 s and
+the browser follow-up 8.78 s. The workflow finished at generation
+65 and reopened at 66. Both publications in pair 0, selected before
+the run, matched the inputs used for physical recovery.
+
+In Chromium the two paging rehearsals preceded the complete 51-case
+canvas suite. The [receipt checks](../../apps/web/tests/browser/z-canvas-seeds.spec.ts)
+matched the selected task to its receipt, focused the panel and read
+the result with one submission each. The two off-page results at 51
+and 152 tasks took 4.34 and 1.23 s respectively. The on-page control
+at 52 took 1.86 s. The CLI recovered the lost reply at 51 and revised
+a reader to depend on that result. Populated search needed one choice
+over five pages in 2.62 s. Five matched comparisons passed. Mixed
+and incomplete evidence failed verification as intended.
+
+Four [assessment cases](../../apps/web/tests/browser/assessment.spec.ts)
+checked who could approve, the ceiling after exchanged names, a
+superseded proposal and current evidence. The browser retrieved the
+restarted peer result once. The fixture exited after disconnect.
+This makes 57 Chromium cases in addition to the two rehearsals.
+The sessions used local controlled identities. No volunteer took part.
+
+### When proof arrives during a pause
+
+A disposable variant of the [two-daemon test](../../apps/daemon/tests/two_daemon_peer/recovery/redirect.rs)
+moved peer proof ahead of repair and resume. It omitted the intervening
+untrusted input edit. The proof cleared the single uncertain start
+and released one of six reservations. The pause remained in place.
+This used the local process fixture. The managed runs kept the original
+repair-first ordering.
+
+The first unpaired investigation ran alongside workspace, browser
+and growth checks. After resume the two report readers entered
+45 ms apart. They completed in 6.01 and 6.47 s. The provider saw
+the sixth review 13.10 s after the resume marker. The twelve-second
+wait for a controlled response expired before polling the workflow.
+The stopped copy retained both reader completions and the new review
+response awaiting admission. Removal and shutdown succeeded. The
+timing establishes a late request. It does not isolate disk delay
+from scheduling or establish reliable operation within that deadline.
+
+We repeated the unpaired investigation after the workspace, browser
+and growth runs ended. With the original binaries and deadline the
+sixth wait took 6.52 s. The workflow stayed blocked at generation 251
+without approval. The paired run took 6.58 s at that wait. Both
+published digests matched. The owner approved at 255 and finished at
+256. Reopening at 257 required another approval at 258 before finish
+at 259. Both runs preserved the old references and failed work,
+resolved the original peer entry after repair and ended with no
+active starts, uncertain waits or pending releases.
+
+We matched the ten manual successes to the ten listed names. They
+comprised six [managed Linux cases](#podman-project-attachment),
+peer turnover, browser recovery and the two physical investigations.
+
+The deliberate mismatch used the first trace from pair 0 and the second
+from pair 1 in the positive test. The verifier failed where the test
+expected completion and the process exited 101. This negative control
+is excluded from the ten passes. The timeout, quiet repeat, matched
+run and mismatch all recorded managed removal and confirmed service
+shutdown. Host inspection found no remaining test containers, units,
+Quadlet files or project mounts. All 123 earlier volumes remained.
+The 18 new labelled volumes were unmounted and matched their owners.
+We retained them under the preservation policy. These checks do not
+supply missing removal receipts for earlier revisions.
+
+### Growth and competing requests
+
+The [growth harness](../../tools/evidence/README.md) reached 8,192
+admissions and restarted in all three modes. The withdrawal control
+retained one task, one reservation and a 2,474-byte document. Restart
+to readiness took 353 ms. Both active modes refused additional work at
+4,096, 6,144 and 8,192. They recorded 27 controlled model calls,
+8,129 stops before entry, 8,161 expirations and 31 retained tasks.
+Direction eight survived in the steered case. Repeating the final
+same-value edit rewrote zero task rows in both runs. The counters
+included 34 task reads since the prior commit and a 1,077-byte decision.
+
+| Active mode at 8,192 | Document bytes | Charged receipt bytes | Restart to ready | Reserved output bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Ordinary | 2,449 | 20,818,557 | 319 ms | 0 |
+| Steered | 4,297 | 20,816,150 | 1,831 ms | 0 |
+
+The active runs overlapped other checks. These are individual restart
+observations. They do not measure the incremental cost of steering.
+Maximum document sizes were 2,537 and 4,440 bytes across 9,340 and
+9,318 commits respectively. The largest indexes were 8,360 and
+8,822 bytes. Only the surviving report retained its hold after
+cancellation. Both it and the waiting neighbor completed. Late stops
+preserved completion and charges. Stop replay succeeded and changed
+reuse conflicted.
+
+The [72 contention trials](../../tools/evidence/README.md#measure-competing-workflow-requests)
+ran separately under the unchanged ten-second HTTP and fifteen-second
+trial limits. Neither store recorded a timeout, overload or resync.
+We matched request IDs to the corresponding daemon log. The direct read,
+stop and new start reached the queue during the first search turn in
+all 12 heavy trials with controls. Each heavy search read 100,000,000
+bytes across 26 requests. No turn exceeded 4,000,000 bytes. The longest
+turn took 321 ms and the longest search took 5.45 s.
+
+With both controls and an active observer, these were the sample maxima
+in milliseconds. Observation times include polling.
+
+| Store | Direct read | Stop queue wait | Stop reply | Stopped observed | New start observed | Whole search |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fresh | 432 | 292 | 319 | 895 | 918 | 5,088 |
+| Populated | 193 | 307 | 348 | 1,028 | 1,049 | 5,446 |
+
+The web and daemon tests also exercised empty continuations, dropped
+replies, cancellation, late results and renewed access checks on resume.
+Cancelling a client read cannot prove a running operation stopped.
+
+### Scheduling and limits
+
+Three workers owned separate runtime, storage and browser changes.
+The coordinator handled shared interfaces, Rust builds and integration.
+The workers then checked each other's decisions. The new cases above
+came from those challenges. We retained the initial failures and the
+corrected tests. A withdrawal test originally treated a frozen start
+as entered. We moved its observation to the executor's entry callback
+and kept both cases. We also separated executor loss from grant change
+in the daemon test so each refusal could be observed.
+
+The first timing record was at 21:55 UTC. Implementation, review and
+focused checks took about 20 minutes before the freeze at 22:14:56.
+During qualification the 3 min 28 s strict run overlapped the
+release builds. Collecting debug test paths took 54 s including a
+Cargo lock wait. The web gate finished 53 s before the release pins
+were ready. Browser fixtures occupied 11 min 56 s and overlapped
+the 6 min 24 s workspace run, 69 s API review, conversions and
+about ten minutes of active growth. After the failed peer run,
+we waited about 5 min 29 s for other work to finish. The remaining
+sequence was browser recovery, the three isolated investigations,
+then contention. Reserve a quiet period for physical recovery as
+well as timing trials. We have no equivalent serial run for a
+speed comparison.
+
+From freeze to final hash verification took 21 min 54 s, including
+3 min 39 s for contention. The 1,149 tracked file hashes, release and
+debug pins, profile helper, browser build and selected publications
+matched after the runs. The dependency checks passed with duplicate
+version warnings for `getrandom`, `r-efi` and `syn`. These local results
+leave live provider interoperability, a physical second device, hosted
+CI and unassisted operator acceptance unverified.
+
 ## Reopened review on Linux
 
 The [first qualification](#review-continuity-on-linux) missed several
