@@ -5,6 +5,10 @@ use super::{
     TestResult, WorkflowDecision, WorkflowReader, actor, guide, json, measurement,
     redirect_after_entry, reopen, scope::assess, summary, trace,
 };
+use milkdrift_capability_host::{
+    AdapterExecutionContext, InvocationDataAccess, MaterializationLimits,
+};
+use milkdrift_model::ModelResponseDocument;
 use milkdrift_persistence::WorkflowStore;
 use milkdrift_runtime::{ModelAdmissionStatus, TaskSelection};
 
@@ -442,6 +446,7 @@ fn replace_blocked_reader(blocker: Blocker) -> TestResult {
                 reference: publication.clone()
             })
         );
+        verify_frozen_report(&fixture, &start.dispatch, publication)?;
         assert_eq!(after.tasks.get(&original), before.tasks.get(&original));
         assert_eq!(
             after.admissions.get(&reviewer),
@@ -449,6 +454,44 @@ fn replace_blocked_reader(blocker: Blocker) -> TestResult {
         );
         assert_eq!((after.admitted_tasks, after.admitted_model_batches), (5, 2));
     }
+    Ok(())
+}
+
+// Read the input the adapter received. The reader's controlled reply alone
+// cannot establish which bytes reached its invocation after restart.
+fn verify_frozen_report(
+    fixture: &Fixture,
+    dispatch: &super::ExecutionDispatch,
+    publication: &milkdrift_capability::ArtifactReference,
+) -> TestResult {
+    let report = dispatch
+        .request()
+        .inputs()
+        .iter()
+        .find(|input| input.name() == "report")
+        .ok_or("revised invocation lacks the report")?;
+    let context = AdapterExecutionContext::from_dispatch(dispatch)?;
+    let data = &fixture.executor.data;
+    assert_eq!(
+        data.resolve_artifact_reference(&context, report)?,
+        *publication
+    );
+    let bytes = data.read_input_bytes(
+        &context,
+        report,
+        MaterializationLimits {
+            max_files: 1,
+            max_file_bytes: 262_144,
+            max_total_bytes: 262_144,
+            max_path_bytes: 4096,
+            max_directory_depth: 8,
+            chunk_bytes: 262_144,
+        },
+    )?;
+    assert_eq!(
+        ModelResponseDocument::from_json(&bytes)?.body().text(),
+        "The slow path includes client setup"
+    );
     Ok(())
 }
 
