@@ -520,7 +520,8 @@ Amending checks or reusing names can also retain up to eight displaced
 balances across the workflow. Spending follows each amendment even if
 the owner makes several edits before granting permission again. If an
 amendment exceeds that space, only known balances can support further
-grants. A grant that would erase a balance fails. The owner can still
+grants. Freeing a slot later cannot establish how much the omitted
+requirement spent. A grant that would erase a balance fails. The owner can still
 direct work manually.
 
 A review freezes up to 32 observations and a bounded manifest with named

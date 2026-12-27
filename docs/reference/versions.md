@@ -152,8 +152,11 @@ limit of 256 comparisons. If earlier evidence cannot rule out repetition,
 including an older opaque digest, automatic review pauses across all checks
 in that workflow. The criterion recorded at removal in physical 48 cannot
 prove which grant paid for the work before an exchange of names. Preserve
-that record separately from the grant's current requirement. Scoped manual
-decisions remain available.
+that record separately from the grant's current requirement. Two older
+names can also carry separate charges for the same result. Disabling
+either grant leaves the charges in place. If the daemon cannot account
+for them unambiguously, all automatic checks in that workflow wait.
+The owner can still direct individual tasks.
 
 On a stopped copy with steering, conversion checks the original work index
 and rebuilds comparisons from retained evidence. Earlier decisions and exact

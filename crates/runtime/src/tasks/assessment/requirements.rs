@@ -49,15 +49,19 @@ pub(super) struct Allocation {
     pub(super) detached: Displaced,
 }
 
+impl Assessment {
+    // Earlier writers charged each name independently. Disabling a grant
+    // ends its authority but leaves every spent round to be accounted for.
+    fn needs_binding(&self) -> bool {
+        self.requirement.is_none() && (self.enabled || self.rounds != 0)
+    }
+}
+
 impl WorkflowRecord {
     // Older writers did not identify an active grant's criterion. A truncated
     // decision window or an amendment after delegation can conceal a swap.
     pub(in crate::tasks) fn ambiguous_grants(&self) -> bool {
-        if self
-            .assessment
-            .values()
-            .all(|p| p.requirement.is_some() || !p.enabled && p.rounds == 0)
-        {
+        if !self.assessment.values().any(Assessment::needs_binding) {
             return false;
         }
         let Some(direction) = &self.steering else {
@@ -72,9 +76,9 @@ impl WorkflowRecord {
         {
             return true;
         }
-        let mut active = BTreeSet::new();
+        let mut claimed = BTreeSet::new();
         self.assessment.iter().any(|(name, p)| {
-            if p.requirement.is_some() || !p.enabled && p.rounds == 0 {
+            if !p.needs_binding() {
                 return false;
             }
             if p.retired_requirement.is_some() {
@@ -92,7 +96,7 @@ impl WorkflowRecord {
             let Some(c) = direction.checks.iter().find(|c| &c.name == name) else {
                 return !direction.checks.is_empty() || name != "objective";
             };
-            p.enabled && !active.insert((&c.verifier, &c.output, &c.positive))
+            !claimed.insert((&c.verifier, &c.output, &c.positive))
         })
     }
 
@@ -101,7 +105,7 @@ impl WorkflowRecord {
             && let Some(direction) = &self.steering
         {
             for (name, p) in &mut self.assessment {
-                if p.requirement.is_none() && (p.enabled || p.rounds != 0) {
+                if p.needs_binding() {
                     p.requirement = requirement(direction, name)?;
                 }
             }
@@ -113,6 +117,12 @@ impl WorkflowRecord {
     // next grant loses intermediate renames and can charge an unrelated
     // survivor after a swap. A replacement can clear stalls, never rounds.
     pub(super) fn amend_balances(&mut self, next: &Steering) -> Result<(), RuntimeError> {
+        // A grant can free a slot after overflow. A seemingly new criterion
+        // could still be the omitted one, with more spending than today's
+        // replacement would inherit. Only existing balances remain provable.
+        if self.detached_reviews.incomplete {
+            return Ok(());
+        }
         let Some(previous) = &self.steering else {
             return Ok(());
         };
@@ -208,7 +218,9 @@ impl WorkflowRecord {
             .remove(&key)
             .or_else(|| accounts.get(&key).map(|(_, p)| (p.rounds, p.streak)));
         if spent.is_none() && detached.incomplete {
-            return Err(invalid(FULL));
+            return Err(invalid(
+                "An earlier amendment exceeded the displaced review account limit. Spending for this requirement is unknown. Direct the work manually.",
+            ));
         }
         let (rounds, streak) = spent.unwrap_or_default();
         if let Some((basis, (_, prior))) = accounts.iter().find(|(_, (label, _))| *label == name)

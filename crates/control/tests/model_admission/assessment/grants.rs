@@ -35,7 +35,7 @@ fn ask(fixture: &Fixture, check: &Review, name: &str, key: &str) -> TestResult {
     Ok(())
 }
 
-fn one_round(name: &str, evidence: &TaskId) -> WorkflowDecision {
+fn limited(name: &str, evidence: &TaskId, rounds: u8) -> WorkflowDecision {
     let mut decision = assess(name, evidence);
     if let WorkflowDecision::Assess {
         round_limit,
@@ -43,8 +43,8 @@ fn one_round(name: &str, evidence: &TaskId) -> WorkflowDecision {
         ..
     } = &mut decision
     {
-        *round_limit = 1;
-        *stall_limit = 1;
+        *round_limit = u16::from(rounds);
+        *stall_limit = rounds;
     }
     decision
 }
@@ -57,7 +57,7 @@ fn assert_spent(fixture: &Fixture, check: &Review, name: &str) -> TestResult {
             &actor()?,
             &check.id,
             row.generation,
-            &one_round(name, &check.evidence),
+            &limited(name, &check.evidence, 1),
         )
         .err()
         .ok_or("spent allowance accepted again")?;
@@ -106,6 +106,144 @@ fn exchanging_labels_moves_neither_the_grant_nor_the_spent_round() -> TestResult
     Ok(())
 }
 
+fn install_earlier_balances(fixture: &Fixture, check: &Review) -> TestResult {
+    use milkdrift_persistence::{WorkflowCommandAcceptance, WorkflowCommit, WorkflowStore};
+    use serde_json::json;
+
+    // Each name has one real review and decision. Physical 48 recorded
+    // each charge separately, with no identity for the shared criterion.
+    let mut snapshot = fixture
+        .store
+        .workflow(&check.id)?
+        .ok_or("missing snapshot")?;
+    let grants = snapshot
+        .document
+        .get_mut("assessment")
+        .and_then(Value::as_object_mut)
+        .ok_or("missing assessments")?;
+    assert_eq!(grants.len(), 2);
+    for grant in grants.values_mut() {
+        let fields = grant.as_object_mut().ok_or("missing grant")?;
+        assert!(fields.remove("requirement").is_some());
+        assert_eq!(
+            fields
+                .get("decisions")
+                .and_then(Value::as_array)
+                .map(Vec::len),
+            Some(1)
+        );
+        fields.insert("rounds".into(), 1.into());
+        fields.insert("streak".into(), 1.into());
+    }
+    let mut stopped = snapshot.clone();
+    stopped
+        .document
+        .as_object_mut()
+        .ok_or("metadata")?
+        .remove("operations");
+    WorkflowRecord::upgrade_work_index(fixture.store.as_ref(), stopped, 48)?;
+
+    // Overlay just the old balances in the disposable store, keeping the
+    // existing operation comparisons, receipts, decisions and task rows.
+    let generation = snapshot.generation;
+    snapshot.generation = generation.checked_add(1).ok_or("generation overflow")?;
+    *snapshot
+        .document
+        .get_mut("generation")
+        .ok_or("missing generation")? = snapshot.generation.into();
+    fixture.store.commit_workflow(WorkflowCommit {
+        project_id: None,
+        project_guard: None,
+        method_activation: None,
+        expected_generation: Some(generation),
+        command: Some(WorkflowCommandAcceptance {
+            actor: snapshot.owner_actor.clone(),
+            key: "install-earlier-balances".into(),
+            reserved_action: None,
+            canonical_request: serde_json::to_vec(
+                &json!({"fixture":"earlier balances","workflow":check.id}),
+            )?,
+            result: json!({"workflow_id":check.id,"generation":snapshot.generation,"aliases":{}}),
+        }),
+        snapshot,
+        task_rows: Default::default(),
+        input_bindings: vec![],
+        lineage_changes: Default::default(),
+    })?;
+    fixture.verify_import(&check.id)
+}
+
+#[test]
+fn disabled_earlier_grants_cannot_hide_separate_charges_for_the_same_result() -> TestResult {
+    for (first, last, same_result) in [
+        ("server", "client", true),
+        ("client", "server", true),
+        ("server", "client", false),
+    ] {
+        let root = tempfile::tempdir()?;
+        let fixture = Fixture::open(root.path())?;
+        let check = Review::enrolled(&fixture, Default::default(), None)?;
+        let [server, mut client] = protect(&fixture, &check)?;
+        if same_result {
+            client.positive.clone_from(&server.positive);
+            amend(&fixture, &check, "shared", vec![server, client])?;
+        }
+        let disable = |fixture: &Fixture, name: &str| {
+            guide(
+                &fixture.control,
+                &check.id,
+                &format!("disable-{name}"),
+                WorkflowDecision::DisableAssessment {
+                    check: name.into(),
+                    reason: "Stop this reviewer".into(),
+                },
+            )
+        };
+        ask(&fixture, &check, first, "first")?;
+        disable(&fixture, first)?;
+        ask(&fixture, &check, last, "last")?;
+        install_earlier_balances(&fixture, &check)?;
+        drop(fixture);
+        let fixture = reopen(root.path())?;
+        let before = check.row(&fixture)?;
+        check.edit(&fixture, "resume", TaskChange::Continue)?;
+        fixture.process()?;
+        let current = check.row(&fixture)?;
+        let active = current.assessment.get(last).ok_or("lost active grant")?;
+        if !same_result {
+            assert_eq!((active.status(), active.rounds), ("reviewing", 2));
+            assert_eq!(fixture.runtime.tick(2)?.len(), 1);
+            continue;
+        }
+        assert_eq!(current.admitted_tasks, before.admitted_tasks);
+        assert_eq!((active.status(), active.rounds), ("waiting", 1));
+        assert!(active.reason.contains("cannot be matched"), "{active:?}");
+        disable(&fixture, last)?;
+        drop(fixture);
+        let fixture = reopen(root.path())?;
+        let disabled = check.row(&fixture)?;
+        for (name, original) in &before.assessment {
+            let grant = disabled.assessment.get(name).ok_or("lost earlier grant")?;
+            assert_eq!((grant.status(), grant.rounds), ("disabled", 1));
+            assert_eq!(grant.decisions, original.decisions);
+            let decision = limited(name, &check.evidence, 2);
+            let refusal = fixture
+                .control
+                .preview_direction(&actor()?, &check.id, disabled.generation, &decision)
+                .err()
+                .ok_or("reused a spent round")?;
+            assert!(
+                refusal.to_string().contains("cannot be linked"),
+                "{refusal}"
+            );
+        }
+        assert_eq!(check.row(&fixture)?, disabled);
+        check.translate(&fixture, "manual")?;
+        fixture.verify_import(&check.id)?;
+    }
+    Ok(())
+}
+
 #[test]
 fn an_intervening_grant_cannot_change_which_check_inherits_spending() -> TestResult {
     for regrant in [false, true] {
@@ -133,7 +271,7 @@ fn an_intervening_grant_cannot_change_which_check_inherits_spending() -> TestRes
             &fixture.control,
             &check.id,
             "unspent",
-            one_round("server", &check.evidence),
+            limited("server", &check.evidence, 1),
         )?;
         left.name = "renamed".into();
         amend(
@@ -176,7 +314,7 @@ fn retiring_exchanged_labels_does_not_move_the_spending_to_the_last_occupant() -
         &fixture.control,
         &check.id,
         "authorize",
-        one_round("other", &check.evidence),
+        limited("other", &check.evidence, 1),
     )?;
     fixture.process()?;
     assert_eq!(fixture.runtime.tick(2)?.len(), 1);
@@ -201,7 +339,7 @@ fn review_verifier(fixture: &Fixture, check: &Review) -> TestResult<(TaskId, Exe
         &fixture.control,
         &check.id,
         "inspect",
-        one_round("server", &check.evidence),
+        limited("server", &check.evidence, 1),
     )?;
     Ok((id, dispatch))
 }
@@ -323,7 +461,7 @@ fn three_requirements_keep_distinct_balances_through_reuse_and_repeated_swaps() 
         &fixture.control,
         &check.id,
         "fresh",
-        one_round("server", &check.evidence),
+        limited("server", &check.evidence, 1),
     )?;
     drop(fixture);
     let fixture = reopen(root.path())?;
@@ -427,7 +565,7 @@ fn objective_and_identically_named_protected_check_cannot_exchange_grants() -> T
         &fixture.control,
         &check.id,
         "named",
-        one_round("objective", &check.evidence),
+        limited("objective", &check.evidence, 1),
     )?;
     assert_eq!(check.policy(&fixture)?.rounds, 0);
     amend(&fixture, &check, "remove", vec![])?;
@@ -602,6 +740,78 @@ fn retaining_the_last_displaced_balance_keeps_the_old_grant_recoverable() -> Tes
         .get("server")
         .ok_or("missing original account")?;
     assert_eq!((restored.rounds, restored.streak), (1, 1));
+    Ok(())
+}
+
+#[test]
+fn freeing_a_slot_cannot_reconstruct_an_unknown_balance_from_a_cheaper_check() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::open(root.path())?;
+    let check = Review::prepare(&fixture, 5, 4)?;
+    let [mut server, mut client] = protect(&fixture, &check)?;
+    ask(&fixture, &check, "server", "first")?;
+    ask(&fixture, &check, "server", "second")?;
+    ask(&fixture, &check, "client", "third")?;
+    // Each replacement inherits two rounds. The ninth balance cannot fit.
+    for i in 1..=9 {
+        server.positive = format!("value-{i}");
+        amend(
+            &fixture,
+            &check,
+            &format!("replace-{i}"),
+            vec![server.clone(), client.clone()],
+        )?;
+    }
+    let unknown = |fixture: &Fixture, name: &str| -> TestResult {
+        let before = check.row(fixture)?;
+        let refusal = fixture
+            .control
+            .preview_direction(
+                &actor()?,
+                &check.id,
+                before.generation,
+                &limited(name, &check.evidence, 2),
+            )
+            .err()
+            .ok_or("granted an unknown balance")?;
+        assert!(
+            refusal.to_string().contains("displaced review account"),
+            "{refusal}"
+        );
+        assert_eq!(check.row(fixture)?, before);
+        Ok(())
+    };
+    unknown(&fixture, "server")?;
+    // Moving a retained balance to a new name frees a slot. The owner
+    // can still review it, but the omitted balance remains unknown.
+    let mut known = server.clone();
+    known.name = "restored".into();
+    known.positive = "value-1".into();
+    amend(
+        &fixture,
+        &check,
+        "restore",
+        vec![known.clone(), client.clone()],
+    )?;
+    guide(
+        &fixture.control,
+        &check.id,
+        "grant",
+        assess("restored", &check.evidence),
+    )?;
+    drop(fixture);
+    let fixture = reopen(root.path())?;
+    client.positive = server.positive;
+    amend(&fixture, &check, "reuse", vec![known, client])?;
+    unknown(&fixture, "client")?;
+    drop(fixture);
+    let fixture = reopen(root.path())?;
+    unknown(&fixture, "client")?;
+    fixture.process()?;
+    let row = check.row(&fixture)?;
+    let restored = row.assessment.get("restored").ok_or("lost known balance")?;
+    assert_eq!((restored.status(), restored.rounds), ("reviewing", 3));
+    assert_eq!(fixture.runtime.tick(2)?.len(), 1);
     Ok(())
 }
 

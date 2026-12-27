@@ -97,6 +97,42 @@ impl Review {
         limits: milkdrift_blueprint::WorkflowLimits,
         carried: Option<TaskDefinition>,
     ) -> TestResult<Self> {
+        let pending = carried.is_some();
+        let check = Self::enrolled(fixture, limits, carried)?;
+        guide(
+            &fixture.control,
+            &check.id,
+            "delegate",
+            WorkflowDecision::Assess {
+                check: "objective".into(),
+                reviewer: MODEL.into(),
+                sources: vec![check.evidence.clone()],
+                round_limit: rounds,
+                stall_limit: stalls,
+                reason: "Check alternative explanations while I am away".into(),
+            },
+        )?;
+        if pending {
+            // A selected source has not settled. No maintenance turn may
+            // substitute a partial manifest or launch a speculative review.
+            fixture.process()?;
+            assert!(fixture.runtime.next_assessment(&check.id)?.is_none());
+            check.settle(fixture)?;
+        }
+        Ok(check)
+    }
+
+    fn settle(&self, fixture: &Fixture) -> TestResult {
+        let dispatch = fixture.runtime.tick(1)?.pop().ok_or("missing challenge")?;
+        assert_eq!(dispatch.node().as_str(), self.evidence.as_str());
+        fixture.respond(dispatch, "The slow path includes client setup", None)
+    }
+
+    fn enrolled(
+        fixture: &Fixture,
+        limits: milkdrift_blueprint::WorkflowLimits,
+        carried: Option<TaskDefinition>,
+    ) -> TestResult<Self> {
         let mut initial = task(
             "Challenge the explanation",
             "Check whether the trace identifies a slow server.",
@@ -133,12 +169,8 @@ impl Review {
                 .and_then(Value::as_str)
                 .ok_or("missing source")?,
         )?;
-        let mut carry = vec![evidence.clone()];
-        let settle = || -> TestResult {
-            let dispatch = fixture.runtime.tick(1)?.pop().ok_or("missing challenge")?;
-            assert_eq!(dispatch.node().as_str(), evidence.as_str());
-            fixture.respond(dispatch, "The slow path includes client setup", None)
-        };
+        let check = Self { id, evidence };
+        let mut carry = vec![check.evidence.clone()];
         if carried.is_some() {
             carry.push(TaskId::new(
                 receipt
@@ -152,30 +184,10 @@ impl Review {
             // Start the investigation with an existing report. A carried
             // entry with selected inputs would itself compete with a future
             // reader whose publication remains unknown.
-            settle()?;
+            check.settle(fixture)?;
         }
-        guide(&fixture.control, &id, "enroll", Self::enroll(carry))?;
-        guide(
-            &fixture.control,
-            &id,
-            "delegate",
-            WorkflowDecision::Assess {
-                check: "objective".into(),
-                reviewer: MODEL.into(),
-                sources: vec![evidence.clone()],
-                round_limit: rounds,
-                stall_limit: stalls,
-                reason: "Check alternative explanations while I am away".into(),
-            },
-        )?;
-        if carried.is_some() {
-            // A selected source has not settled. No maintenance turn may
-            // substitute a partial manifest or launch a speculative review.
-            fixture.process()?;
-            assert!(fixture.runtime.next_assessment(&id)?.is_none());
-            settle()?;
-        }
-        Ok(Self { id, evidence })
+        guide(&fixture.control, &check.id, "enroll", Self::enroll(carry))?;
+        Ok(check)
     }
 
     fn row(&self, fixture: &Fixture) -> TestResult<WorkflowRecord> {
