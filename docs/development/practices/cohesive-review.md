@@ -138,6 +138,10 @@ believed, what could be wrong and the next decision without reconstructing a lon
 
 ## Hand over work that can actually be executed
 
+Use [sprint orchestration](orchestration.md#plan-the-work-and-the-checks-together)
+to turn the accepted decisions into assignments. Identify which questions
+can be investigated together and which answers other owners need first.
+
 When implementation is justified, each assignment owns a complete user or system responsibility:
 implementation, actual producers/consumers, refusal and recovery paths, supported-data treatment,
 removal of superseded paths, documentation and relevant verification. Name prerequisites and a usable

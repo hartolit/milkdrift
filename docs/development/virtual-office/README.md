@@ -52,6 +52,10 @@ they are not instructions to resume it. The earlier preservation branch/tag rema
 
 ## Start a sprint
 
+Use [sprint orchestration](../practices/orchestration.md) to plan the work,
+schedule checks and coordinate execution. Link that practice from the sprint
+README and record only the assignments and decisions specific to this sprint.
+
 Review the whiteboard overview for topics relevant to the sprint's purpose. Use the
 [preparation prompt](whiteboard/prepare-sprint.md) when a topic needs investigation before planning.
 The board may be empty, and unrelated topics may remain open.
@@ -79,15 +83,15 @@ assigns its stated scope unless the user narrows it. Continue through that scope
 another assignment for each package or internal milestone; start further areas only within the
 work the user has authorized.
 
-When delegation is explicitly assigned, coordinate shared files before editing them and keep
-workspace Cargo jobs with one owner. Do not create further agent tasks merely because a phase
-prompt exists. Preserve other contributors' changes.
+When delegation is explicitly assigned, [coordinate parallel work](../practices/orchestration.md#coordinate-parallel-work).
+Keep one short entry per assignment in the sprint directory. Follow the
+[handoff schedule](../practices/orchestration.md#keep-handoffs-current) throughout
+planning and execution. On [resumption](../practices/orchestration.md#start-or-resume)
+check the live work against the handoffs before reassigning it. Link broader
+findings on the whiteboard. Raw logs and generated inventories belong under
+ignored `target/` or in CI artifacts.
 
-Keep one short current handoff per assignment; update it rather than appending daily reports.
-If a session ends before the assignment is complete, record completed coverage and where to resume
-so the next session can continue the same work. Link to broader findings on the whiteboard.
-Raw logs and generated inventories belong under ignored
-`target/` or in CI artifacts. Reviews assess the result against its acceptance criteria and the
+Reviews assess the result against its acceptance criteria and the
 applicable practices and workflow requirements. If review stalls, state the unresolved question
 and seek a concrete decision or a better-scoped assignment; do not continue an open-ended polishing loop.
 
@@ -99,7 +103,9 @@ and seek a concrete decision or a better-scoped assignment; do not continue an o
 2. Put lasting explanations and decisions in their existing owners. Preserve useful broader
    findings on the whiteboard, with enough context to survive removal of sprint notes. Update
    affected overview rows and replace links to temporary files.
-3. Remove the completed sprint directory and its entry here. Keep this README, the whiteboard,
+3. Preserve the checked handoffs before removal. When commits are assigned, record the
+   packet commit in [preserved history](#preserved-history).
+   Remove the completed sprint directory and its entry here. Keep this README, the whiteboard,
    and other active sprints. Run documentation link checks after removal.
 4. Report the result, evidence, and accepted follow-up work. Git retains committed history; do not
    paste the sprint log into product documents or create another sprint automatically.

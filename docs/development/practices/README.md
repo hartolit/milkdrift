@@ -10,6 +10,7 @@ rules and examples; [AGENTS.md](../../../AGENTS.md) remains the repository entry
 | --- | --- |
 | [Implementation](implementation.md) | Designing, implementing, refactoring, or reviewing code, including Rust mechanisms, ownership, adoption, and module boundaries. |
 | [Documentation](documentation.md) | Developing or reviewing explanations in prose, API docs, comments, package introductions, and examples. |
+| [Sprint orchestration](orchestration.md) | Planning, running or resuming a sprint. Coordinate owners, choose what can overlap, keep handoffs current and improve the schedule from measured results. Includes launch prompts. |
 | [Cohesive review](cohesive-review.md) | Reassessing a product thesis or the fit between systems, and running a planning sprint that earns a complete implementation sprint or an explicit decision to reframe. Includes a portable kickoff prompt. |
 
 Read the practices relevant to the actual work, including when an assignment omits an explicit

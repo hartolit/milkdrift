@@ -3,9 +3,10 @@
 This document owns assignment procedure, scope and findings policy, completion requirements,
 and build, test, lint, fixture, and focused verification commands.
 Use the exact toolchain in [rust-toolchain.toml](../../rust-toolchain.toml).
-[Development practices](practices/README.md) own implementation and documentation guidance.
-[Virtual office](virtual-office/README.md) explains how to divide long-running work into temporary,
-coherent assignments and remove sprint coordination files after completion. Its
+[Development practices](practices/README.md) guide implementation, documentation and review.
+For sprints, follow [sprint orchestration](practices/orchestration.md) from planning
+through verification. The [virtual office](virtual-office/README.md) holds assignments
+and current handoffs until closure. Its
 [whiteboard](virtual-office/whiteboard/README.md) carries broader topics into sprint preparation.
 
 ## Carry out an assignment
@@ -29,6 +30,8 @@ or a fixed sequence of practices.
 Apply the selected practices, including the [implementation steps](practices/implementation.md#5-apply-an-implementation-change)
 when changing code. Revisit the design and explanation when evidence changes; preserve the
 assignment's responsibility and exclusions.
+During a sprint, [update the handoff](practices/orchestration.md#keep-handoffs-current)
+as work returns and checks finish so another session can continue safely.
 
 ### Verify the client experience
 
@@ -161,10 +164,11 @@ interoperability claims need the evidence required by their owner, regardless of
 ### Explicit multi-phase sprint schedule
 
 An explicitly assigned multi-phase sprint may name its final prompt as the owner of the full
-gate and integrated operator journey. Its README must identify the ordered phases, focused
-checks for each phase, and final acceptance prompt before implementation starts. This changes
-when the full gate runs, not which behavior must work or which tests must pass. Ordinary work
-outside that schedule keeps the requirements above.
+gate and integrated operator journey. [Plan dependencies and verification together](practices/orchestration.md#plan-the-work-and-the-checks-together).
+The sprint README must identify the ordered phases, focused checks for each phase and final
+acceptance prompt before implementation starts. Only the timing of the full gate changes.
+All behavior and test requirements still apply. Ordinary work outside that schedule keeps
+the requirements above.
 
 During implementation, compile affected packages and callers; run focused behavior, refusal,
 recovery and affected example checks. Write and run a regression with its fix, verify that test

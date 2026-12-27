@@ -19,6 +19,8 @@ condition; there is no quota of topics to review or create.
    responsibility, owner to assign, exclusions, checks, and stop condition. Keep unresolved context
    in the topic and link it from the plan.
 
+Use [sprint orchestration](../../practices/orchestration.md#plan-the-work-and-the-checks-together)
+to organize accepted work into a plan with dependencies, owners and checks.
 Only mark work assigned when an actual sprint/task accepts it. Topics not investigated remain
 available for later preparation. Stop at the requested review or planning result; use
 [the office procedure](../README.md) for coordination and

@@ -25,6 +25,7 @@ Executable constants, readers and golden fixtures establish supported versions.
 
 Use [AGENTS](../AGENTS.md), [workflow](development/workflow.md), the
 [practice guide](development/practices/README.md) and [verification evidence](development/verification-evidence.md).
+Use [sprint orchestration](development/practices/orchestration.md) to plan, run or resume a sprint.
 Temporary assignments and their handoffs belong in the [virtual office](development/virtual-office/README.md).
 Design decisions remain in [ADRs](decisions/README.md); older decisions and preserved evidence do
 not advertise retired routes as current functionality.

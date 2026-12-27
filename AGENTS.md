@@ -14,6 +14,8 @@ rules remain with their canonical owners; do not copy them into task notes or ne
 
 Before planning a change, use the [practice guide](docs/development/practices/README.md) to select
 and read the practices relevant to the actual work, even when the assignment omits their links.
+For sprint planning, execution or resumption, follow the
+[orchestration practice](docs/development/practices/orchestration.md).
 
 ## Source-of-truth map
 
