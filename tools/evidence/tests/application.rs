@@ -95,6 +95,13 @@ fn accept(listener: &TcpListener) -> EvidenceResult<TcpStream> {
 
 #[test]
 fn enclosing_deadline_kills_and_reaps_stalled_cli_without_restarting_budget() -> EvidenceResult {
+    for input in [None, Some(b"{}".as_slice())] {
+        stalled_call(input)?;
+    }
+    Ok(())
+}
+
+fn stalled_call(input: Option<&[u8]>) -> EvidenceResult {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let runner = runner(
         PathBuf::from(env!("CARGO_BIN_EXE_evidence-process-helper")),
@@ -104,7 +111,7 @@ fn enclosing_deadline_kills_and_reaps_stalled_cli_without_restarting_budget() ->
     let deadline = started + Duration::from_secs(2);
     thread::scope(|scope| -> EvidenceResult {
         let command = scope.spawn(|| {
-            runner.run_until(
+            runner.success_until(
                 &[
                     "--timeout-secs",
                     "30",
@@ -112,7 +119,7 @@ fn enclosing_deadline_kills_and_reaps_stalled_cli_without_restarting_budget() ->
                     "show",
                     "private-input-must-not-appear",
                 ],
-                None,
+                input,
                 deadline,
             )
         });

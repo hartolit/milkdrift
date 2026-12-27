@@ -91,7 +91,7 @@ pub(super) async fn wait_after(
 #[tokio::test]
 async fn waiting_for_a_response_and_reading_the_workflow_share_one_deadline() -> TestResult {
     use super::{Ipv4Addr, OWNER_TOKEN, TcpListener, Url, control_client};
-    use tokio::{sync::Notify, time::timeout};
+    use tokio::sync::Notify;
 
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let owner = control_client(
@@ -99,7 +99,8 @@ async fn waiting_for_a_response_and_reading_the_workflow_share_one_deadline() ->
         OWNER_TOKEN,
     )?;
     let gate = Notify::new();
-    let budget = Duration::from_millis(250);
+    let budget = Duration::from_millis(1600);
+    let started = Instant::now();
     let mut observation =
         std::pin::pin!(wait_after(&owner, "held", gate.notified(), budget, |_| {
             true
@@ -107,7 +108,7 @@ async fn waiting_for_a_response_and_reading_the_workflow_share_one_deadline() ->
     tokio::select! {
         _ = &mut observation => return Err("accepted an absent response".into()),
         _ = listener.accept() => return Err("polled while the provider was still working".into()),
-        () = sleep(Duration::from_millis(25)) => gate.notify_one(),
+        () = sleep(Duration::from_secs(1)) => gate.notify_one(),
     }
     // Keep an actual request open. The client transport timeout is much
     // longer than this observation and must not extend it.
@@ -115,7 +116,10 @@ async fn waiting_for_a_response_and_reading_the_workflow_share_one_deadline() ->
         _ = &mut observation => return Err("did not attempt an authoritative read".into()),
         connection = listener.accept() => connection?,
     };
-    let result = timeout(Duration::from_secs(2), observation).await?;
+    // A fresh budget for the HTTP read would permit at least 2.6 seconds.
+    // Allow scheduling slack while still distinguishing those two cases.
+    let result = timeout_at(started + Duration::from_millis(2100), observation).await?;
+    assert!(started.elapsed() >= budget);
     assert!(matches!(result, Err(error) if error.to_string().contains("deadline")));
     Ok(())
 }
