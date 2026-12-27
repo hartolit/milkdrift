@@ -1,12 +1,12 @@
 # Roadmap
 
 The [Linux review checks](../development/verification-evidence.md#review-continuity-on-linux)
-closed Sprint 4. [Status](status.md) records current behavior and remaining limits.
+record the first Sprint 4 qualification. [Status](status.md) records current behavior and remaining limits.
 
 ## Current sprint
 
-None. No successor sprint is authorized. The [virtual office](../development/virtual-office/README.md#preserved-history)
-retains the checkpoint for the completed assignments.
+[Sprint 4](../development/virtual-office/review-continuity/README.md) is reopened for the independent review findings.
+Correct review recovery, client access, reservation integrity and timing evidence, then repeat acceptance. No successor sprint is authorized.
 
 ## Scope
 
