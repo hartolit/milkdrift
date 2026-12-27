@@ -71,7 +71,8 @@ reopened store, checks that at most one task changes and requires no task
 rewrite on the last identical input. The separate contention exercise
 brackets readiness with two daemon observations around the input change.
 
-The private `active.json` includes the raw observations. For tasks ready
+The private `active.json` and `steered.json` files contain the raw
+observations from their respective runs. For tasks ready
 at admission, the difference between the creation and start timestamps
 measures scheduling delay. Input waits are separate. The time from local
 submission to first observation includes transport and polling. The driver
@@ -281,7 +282,9 @@ Start a fresh comparison as above with the additional flag
 `--return-visits`. This mode starts a controlled loopback model on A and
 issues a disposable second credential. It also prepares a configuration
 for restarting A with that credential revoked. Never point it at a live
-installation. In `apps/web` run the browser test with the matching tools.
+installation. Use a private root. On Linux, set `umask 077` before starting
+the fixture and browser so each pair directory is private too. In
+`apps/web` run the browser test with the matching tools.
 
 ```sh
 export MILKDRIFT_COMPARISON_CONFIG="$PWD/../../target/delivery/browser.json"
@@ -335,16 +338,51 @@ Run the ordinary cases with the built daemon and shared process helper.
 cargo test -p milkdrift-daemon --test two_daemon_peer --all-features recovery::redirect::
 ```
 
-For the physical case, use the [qualified project worker](../../docs/development/verification-evidence.md#podman-project-attachment)
+For the physical cases, use the [qualified project worker](../../docs/development/verification-evidence.md#podman-project-attachment)
 in a disposable rootless Linux session. Set the recipe, private evidence
 parent, Quadlet parent and user systemd directory as for that case. Build
 `connected-tasks`, `compare-delivery`, the daemon and the process helper
 together in release mode. Keep the executables in the same directory.
+Use a fresh private parent for each case. Run them one at a time.
+
+The first case deliberately offers two unrelated intervals. It must refuse
+approval and keep the failed comparison when the peer returns proof.
 
 ```sh
 cargo test --release -p milkdrift-daemon --test two_daemon_peer --all-features \
   recovery::redirect::project_method_redirect_and_late_peer_proof -- --ignored --exact
 ```
+
+For the positive case, first run [the return exercise](#return-from-another-client)
+on the same release build. Set `MILKDRIFT_DELIVERY_PAIR` to its first pair
+as selected before measurement. Check the two files against the publications
+in the fixture root. Do not copy a verdict or an approval. The interrupted
+investigation has its own daemon, workflow, verifier and test owner.
+For a byte-for-byte comparison, compile the peer test with `--no-run`
+first. Build the release tools together, start the browser fixture and
+then invoke the compiled test directly with the filter and harness flags
+below. Another Cargo invocation can replace the daemon in that profile.
+
+```sh
+export MILKDRIFT_DELIVERY_PAIR="$PWD/target/delivery/pair-0"
+cmp "$MILKDRIFT_DELIVERY_PAIR/first.json" target/delivery/first.json
+cmp "$MILKDRIFT_DELIVERY_PAIR/second.json" target/delivery/second.json
+cargo test --release -p milkdrift-daemon --test two_daemon_peer --all-features \
+  recovery::redirect::interrupted_pair_requires_owner_approval_before_finish -- --ignored --exact
+```
+
+In both cases a loopback relay drops the successful replies to creation
+and method activation. Another client checks each receipt and exact replay.
+The owner changes the shared instructions between queueing and activation.
+The workflow keeps the selected generations even after a local edit.
+Once the reviewer is working alone, the test changes direction, pauses
+before entry and restarts with a peer outcome still unknown.
+
+The positive case publishes both traces through ordinary tasks. The owner
+checks the retrieved bytes against the original files and the verifier's
+frozen inputs. A passing result says only that the observations can be
+compared. Finishing requires a separate approval after reviewing the
+evidence. A new direction must reopen the decision.
 
 The peer runs a pinned process with an observer credential for a separate
 loopback daemon. It times a read of the first of 16 completed workflows.
@@ -352,7 +390,8 @@ Only the observation returns to the investigator as a named output. The
 test compares its bytes to the peer's own record, checks the single entry
 and reopens the origin to check which model steps ran. The private
 `redirect-` directory retains the method origin, worker result, late read,
-review and installation removal report. If interrupted, inspect the
+review and installation removal report. Check the workflow outcome and
+the installation report independently. If interrupted, inspect the
 installation through its owner before any cleanup. The measurements and
 approvals are disposable and have no authority over a real investigation.
 

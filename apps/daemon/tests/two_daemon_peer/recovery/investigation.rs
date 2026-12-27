@@ -1,5 +1,8 @@
 //! Carry the original question through the local project and remote measurement.
 //! Only the disposable project worker sees the local fixture file.
+#[path = "investigation/returning.rs"]
+mod returning;
+
 use super::*;
 use milkdrift_authority::{AccessMode, FilesystemScope};
 use milkdrift_capability::managed::{
@@ -198,7 +201,7 @@ async fn task(
     })
 }
 
-async fn result(
+pub(super) async fn result(
     owner: &ControlClient,
     workflow: &str,
     id: &str,
@@ -256,85 +259,6 @@ fn text(value: &str) -> InputBinding {
     }
 }
 
-async fn plain(owner: &ControlClient) -> TestResult<String> {
-    let mut definition = task(
-        owner,
-        "controlled-model",
-        "Distinguish a delayed commit from a delayed display",
-        "final_text",
-    )
-    .await?;
-    definition.inputs.insert("report".into(),text("Redacted incident. The other tab sometimes takes seconds to show my edit. This includes setup."));
-    let mut request = CreateWorkflowRequest {
-        request_id: "report-delay".into(),
-        project_id: None,
-        title: "Compare delivery".into(),
-        description: "Find out which part of one client update was slow.".into(),
-        tasks: vec![NewTaskDto {
-            alias: "report".into(),
-            definition,
-        }],
-        inputs: BTreeMap::new(),
-        finish_when_settled: false,
-        limits: None,
-    };
-    owner.create_workflow(&request).await?;
-    let receipt = owner.workflow_receipt(&request.request_id).await?;
-    assert_eq!(owner.create_workflow(&request).await?, receipt);
-    request.title.push_str(" again");
-    assert!(
-        matches!(owner.create_workflow(&request).await,Err(ClientError::Api(error)) if error.code==ErrorCode::Conflict)
-    );
-    let workflow = receipt.workflow_id;
-    let first = receipt.aliases.get("report").ok_or("no report")?;
-    let (_, bytes) = result(owner, &workflow, first, "final_text").await?;
-    assert_eq!(bytes,b"A slow display and a slow commit can look identical. Setup is included in the reported total.");
-    let mut definition = task(
-        owner,
-        "controlled-model",
-        "Which timestamps distinguish those hypotheses?",
-        "final_text",
-    )
-    .await?;
-    definition.inputs.insert(
-        "previous".into(),
-        InputBinding::TaskOutput {
-            task: first.clone(),
-            output: "final_text".into(),
-            optional: false,
-        },
-    );
-    definition.dependencies.push(first.clone());
-    definition
-        .dependency_predicates
-        .insert(first.clone(), DependencyPredicateDto::Success);
-    let reply = change(
-        owner,
-        &workflow,
-        "ask-timing",
-        vec![TaskChangeDto::Add {
-            alias: "timestamps".into(),
-            definition,
-        }],
-    )
-    .await?;
-    assert_eq!(owner.workflow_receipt("ask-timing").await?, reply);
-    let (answer, bytes) = result(
-        owner,
-        &workflow,
-        reply.aliases.get("timestamps").ok_or("missing followup")?,
-        "final_text",
-    )
-    .await?;
-    assert_eq!(
-        bytes,
-        b"Record submit, acceptance, invalidation, refresh and first paint for one edit."
-    );
-    assert!(answer.definition.tools.is_empty() && answer.definition.actions.is_none());
-    assert_eq!(owner.workflow(&workflow).await?.tasks.len(), 2);
-    Ok(workflow)
-}
-
 fn supplied(name: &str) -> InputBinding {
     InputBinding::Supplied {
         name: name.into(),
@@ -356,7 +280,14 @@ fn call(id: &str, command: MethodCommandDto) -> MethodCommandRequest {
     }
 }
 
-async fn compare(root: &TempDir, owner: &ControlClient, workflow: &str) -> TestResult {
+async fn compare(
+    root: &TempDir,
+    endpoint: &Url,
+    owner: &ControlClient,
+    reports: &WorkflowReceipt,
+    remote: &str,
+) -> TestResult {
+    let workflow = reports.workflow_id.as_str();
     let start = Instant::now();
     let observation = owner.workflow(workflow).await?;
     let brief=serde_json::json!({"fixture":"direct-read","workflow":workflow,"generation":observation.generation,
@@ -407,6 +338,9 @@ async fn compare(root: &TempDir, owner: &ControlClient, workflow: &str) -> TestR
     .await?;
     clock.execution = standalone();
     clock.inputs.insert("reading".into(), supplied("reading"));
+    // Review the actual executor generations before queueing. The preview
+    // and activation must stay bound to the same direction.
+    super::redirect::enroll(owner, reports, remote, &[], &[&reader, &clock]).await?;
     let mut template = MethodTemplateDto {
         name: "Calibrate clocks".into(),
         parameters: BTreeMap::from([("reading".into(), MethodParameterDto::LateText)]),
@@ -498,9 +432,7 @@ async fn compare(root: &TempDir, owner: &ControlClient, workflow: &str) -> TestR
             expected_version: queued.generation,
         },
     );
-    owner.method_command(&activate).await?;
-    let accepted = owner.method_receipt(&queued.id).await?;
-    assert_eq!(owner.method_command(&activate).await?, accepted);
+    let accepted = returning::activate(endpoint, owner, &activate).await?;
     let id = accepted
         .aliases
         .get("clock:calibrate")
@@ -579,11 +511,21 @@ pub(super) async fn begin(
     operator: &ControlClient,
     owner: &ControlClient,
     request: CreateWorkflowRequest,
+    endpoint: &Url,
+    traces: Option<&super::redirect::Traces>,
 ) -> TestResult<WorkflowReceipt> {
-    let workflow = plain(owner).await?;
-    super::redirect::comparison(owner, &workflow).await?;
+    let workflow = returning::plain(endpoint, owner).await?;
+    let reports = super::redirect::comparison(owner, &workflow, traces).await?;
+    assert_eq!(reports.workflow_id, workflow);
     attach(root, operator, owner, &workflow).await?;
-    compare(root, owner, &workflow).await?;
+    let remote = &request
+        .tasks
+        .first()
+        .ok_or("missing peer task")?
+        .definition
+        .capability
+        .id;
+    compare(root, endpoint, owner, &reports, remote).await?;
     assert!(request.inputs.is_empty());
     let additions = request
         .tasks

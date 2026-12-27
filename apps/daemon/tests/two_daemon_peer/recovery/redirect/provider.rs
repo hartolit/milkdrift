@@ -1,8 +1,9 @@
 //! A loopback provider controls delivery only. The daemon must select the
 //! assessment, its evidence, the next task and any correction on its own.
-use super::{BROWSER, CHECK, CLIENT, CORRECTION, INITIAL, PLANNER, REVIEW, TestResult};
+use super::{BROWSER, CHECK, CLIENT, CORRECTION, INITIAL, PLANNER, REVIEW, TestResult, pair};
 use axum::{Json, Router, extract::State, http::StatusCode, routing::post};
 use milkdrift_authority::{NetworkProfileRef, NetworkScope};
+use milkdrift_blueprint::{DependencyPredicate, TaskDefinition, TaskId, TaskInputBinding};
 use milkdrift_capability::{CapabilityId, CapabilityRequirement, OperationId};
 use milkdrift_daemon::{DaemonConfig, ModelProfileConfig};
 use serde_json::{Value, json};
@@ -26,13 +27,15 @@ const FIRST: &str =
     "A slow display and a slow commit can look identical. Setup is included in the reported total.";
 const FOLLOW: &str =
     "Record submit, acceptance, invalidation, refresh and first paint for one edit.";
-const DISSENT: &str = "The slow test includes setup. It cannot establish daemon blame.";
+pub(super) const DISSENT: &str = "The slow test includes setup. It cannot establish daemon blame.";
 pub(super) const QUESTION: &str =
     "Will you review the repaired timing? Paired browser evidence is still missing.";
 pub(super) const TOOL: &str = "Inspect the local calibration note before measuring.";
 pub(super) const RESERVE: &str = "Reserve the refresh fixture during setup.";
 pub(super) const SUMMARY: &str = "Read only the adopted refresh publication.";
-pub(super) const REPAIRED: &str = "The refresh measurement needs a matching second client.";
+pub(super) const READER: &str = "Identify the published report in the settled outcome.";
+pub(super) const READERS: [(&str, &str); 2] =
+    [("read_first", pair::FIRST), ("read_second", pair::SECOND)];
 
 #[derive(Default)]
 pub(super) struct Barrier {
@@ -61,6 +64,7 @@ pub(super) struct Responses {
     calls: AtomicUsize,
     folder: PathBuf,
     physical: bool,
+    paired: bool,
 }
 
 pub(super) struct Provider {
@@ -74,6 +78,7 @@ impl Provider {
         root: &Path,
         config: &mut DaemonConfig,
         physical: bool,
+        paired: bool,
     ) -> TestResult<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let address = listener.local_addr()?;
@@ -145,6 +150,7 @@ impl Provider {
         let replies = Arc::new(Responses {
             folder,
             physical,
+            paired,
             ..Default::default()
         });
         let app = Router::new()
@@ -221,7 +227,25 @@ fn text(message: &str) -> (Value, &'static str) {
     (json!({"role":"assistant","content":message}), "stop")
 }
 
+fn select_outcome(definition: &mut TaskDefinition, input: &str, task: TaskId) {
+    definition.dependencies.insert(task.clone());
+    definition
+        .dependency_predicates
+        .insert(task.clone(), DependencyPredicate::Settled);
+    definition
+        .inputs
+        .insert(input.into(), TaskInputBinding::SettledOutcome { task });
+}
+
 impl Responses {
+    pub(super) fn question(&self) -> &'static str {
+        if self.paired {
+            "Will you review the repaired timing alongside the paired client evidence?"
+        } else {
+            QUESTION
+        }
+    }
+
     async fn respond(&self, body: &Value, user: &str) -> TestResult<(Value, &'static str)> {
         if user.starts_with(REVIEW) && user.contains("40.7 seconds including setup") {
             self.challenge.hold().await?;
@@ -231,7 +255,7 @@ impl Responses {
             self.reserved.hold().await?;
             return Ok(text("Fixture ready."));
         }
-        if user.starts_with(super::pair::RECHECK) {
+        if user.starts_with(pair::RECHECK) {
             let first = body
                 .get("messages")
                 .and_then(Value::as_array)
@@ -241,11 +265,11 @@ impl Responses {
                 .flatten()
                 .filter_map(|part| part.get("text")?.as_str())
                 .flat_map(str::lines)
-                .find(|line| line.starts_with(super::pair::SAMPLE))
+                .find(|line| line.starts_with(pair::SAMPLE))
                 .ok_or("missing prior calibration artifact")?;
             let second = user
                 .lines()
-                .find(|line| line.starts_with(super::pair::SAMPLE))
+                .find(|line| line.starts_with(pair::SAMPLE))
                 .ok_or("missing new calibration")?;
             return Ok(text(&format!(
                 "Before restart, {first}\nAfter restart, {second}"
@@ -263,11 +287,27 @@ impl Responses {
             self.tool.hold().await?;
             return Ok((message, "tool_calls"));
         }
+        if user.starts_with(READER) {
+            let (_, input) = user
+                .split_once("\nInput report:\n")
+                .ok_or("missing report outcome")?;
+            let outcome: Value = serde_json::from_str(input)?;
+            let digest = outcome
+                .pointer("/result/outputs/report/digest")
+                .and_then(Value::as_str)
+                .ok_or("missing report digest")?;
+            return Ok(text(digest));
+        }
+        let repaired = if self.paired {
+            "Use the two client traces to separate refresh from setup."
+        } else {
+            "The refresh measurement needs a matching second client."
+        };
         if user.starts_with(CORRECTION) && user.contains("failed") {
             self.repairs.fetch_add(1, Ordering::SeqCst);
-            return Ok(text(REPAIRED));
+            return Ok(text(repaired));
         }
-        if user.starts_with(SUMMARY) && body.to_string().contains(REPAIRED) {
+        if user.starts_with(SUMMARY) && body.to_string().contains(repaired) {
             self.reports.fetch_add(1, Ordering::SeqCst);
             return Ok(text("Report uses the replacement measurement."));
         }
@@ -317,8 +357,8 @@ impl Responses {
         if !original && manifest.get("objective").and_then(Value::as_str) != Some(BROWSER) {
             return Err("wrong direction".into());
         }
-        let paired = manifest.get("check").and_then(Value::as_str) == Some(CHECK);
-        if paired {
+        let comparison = manifest.get("check").and_then(Value::as_str) == Some(CHECK);
+        if comparison {
             let review = find(REVIEW).and_then(|r| r.get("task")).ok_or("R absent")?;
             if !body.to_string().contains(DISSENT)
                 || (!original && manifest.get("dissent") != Some(review))
@@ -331,10 +371,10 @@ impl Responses {
         }
         if let Some(task) = find(CLIENT).and_then(|r| r.get("task")) {
             evidence.push(task.clone());
-        } else if !paired {
+        } else if !comparison {
             return Err("no source failure to review".into());
         }
-        let mut definition: milkdrift_blueprint::TaskDefinition = serde_json::from_value(
+        let mut definition: TaskDefinition = serde_json::from_value(
             snapshot
                 .get("definition_example")
                 .ok_or("no example")?
@@ -343,12 +383,43 @@ impl Responses {
         let mut changes = Vec::new();
         let disposition;
         let reason;
-        if find(CORRECTION).is_some() {
+        let repeat =
+            comparison && (original || manifest.get("round").and_then(Value::as_u64) == Some(2));
+        if !repeat {
+            definition.outputs.insert(
+                "final_text".into(),
+                serde_json::from_value(
+                    json!({"required":true,"media_type":"text/plain","max_bytes":16384}),
+                )?,
+            );
+        }
+        if comparison && find(CORRECTION).is_some() && find(READER).is_none() {
+            disposition = "investigate";
+            reason =
+                "Check which report each client actually published before reviewing the repair.";
+            definition.title = READER.into();
+            definition.instructions = READER.into();
+            for (alias, title) in READERS {
+                let report = find(title)
+                    .filter(|row| row.get("state").and_then(Value::as_str) == Some("completed"))
+                    .and_then(|row| row.get("task"))
+                    .ok_or("missing completed client report")?;
+                let mut reader = definition.clone();
+                select_outcome(
+                    &mut reader,
+                    "report",
+                    TaskId::new(report.as_str().ok_or("missing report ID")?)?,
+                );
+                reader.validate()?;
+                evidence.push(report.clone());
+                changes.push(json!({"kind":"add","alias":alias,"definition":reader}));
+            }
+        } else if find(CORRECTION).is_some() {
             disposition = "ask";
-            reason = QUESTION;
+            reason = self.question();
         } else {
             let alias;
-            if paired && (original || manifest.get("round").and_then(Value::as_u64) == Some(2)) {
+            if repeat {
                 let remote = manifest
                     .get("operations")
                     .and_then(Value::as_array)
@@ -378,54 +449,38 @@ impl Responses {
                 reason = "R disputes daemon blame. Measure the old store once more.";
                 disposition = "investigate";
                 alias = if original { "repeat" } else { "renamed" };
-            } else {
-                definition.outputs.insert(
-                    "final_text".into(),
-                    serde_json::from_value(
-                        json!({"required":true,"media_type":"text/plain","max_bytes":16384}),
-                    )?,
-                );
-                if let Some(failed) = find(CLIENT) {
-                    let id = failed
-                        .get("task")
-                        .and_then(Value::as_str)
-                        .ok_or("C absent")?;
-                    if failed.get("state").and_then(Value::as_str) != Some("failed")
-                        || !user.contains("Input outcome_")
-                    {
-                        return Err("failure not observed".into());
-                    }
-                    let task = milkdrift_blueprint::TaskId::new(id)?;
-                    definition.corrective_of = Some(task.clone());
-                    definition.dependencies.insert(task.clone());
-                    definition.dependency_predicates.insert(
-                        task.clone(),
-                        milkdrift_blueprint::DependencyPredicate::Settled,
-                    );
-                    definition.inputs.insert(
-                        "failure".into(),
-                        milkdrift_blueprint::TaskInputBinding::SettledOutcome { task },
-                    );
-                    definition.title = CORRECTION.into();
-                    alias = "correction";
-                    disposition = "repair";
-                    reason = "The original sample failed. Inspect that settled failure before repairing it.";
-                } else {
-                    if let milkdrift_blueprint::TaskExecution::Explicit { access, .. } =
-                        &mut definition.execution
-                    {
-                        *access = milkdrift_blueprint::TaskProjectAccess::Read;
-                    }
-                    definition.paths.push(milkdrift_blueprint::TaskPathAccess {
-                        path: self.folder.join("trace").to_string_lossy().into_owned(),
-                        write: false,
-                    });
-                    definition.title = CLIENT.into();
-                    alias = "trace";
-                    disposition = "investigate";
-                    reason =
-                        "Measure a browser refresh independently of the interrupted peer read.";
+            } else if let Some(failed) = find(CLIENT) {
+                let id = failed
+                    .get("task")
+                    .and_then(Value::as_str)
+                    .ok_or("C absent")?;
+                if failed.get("state").and_then(Value::as_str) != Some("failed")
+                    || !user.contains("Input outcome_")
+                {
+                    return Err("failure not observed".into());
                 }
+                let task = TaskId::new(id)?;
+                definition.corrective_of = Some(task.clone());
+                select_outcome(&mut definition, "failure", task);
+                definition.title = CORRECTION.into();
+                alias = "correction";
+                disposition = "repair";
+                reason =
+                    "The original sample failed. Inspect that settled failure before repairing it.";
+            } else {
+                if let milkdrift_blueprint::TaskExecution::Explicit { access, .. } =
+                    &mut definition.execution
+                {
+                    *access = milkdrift_blueprint::TaskProjectAccess::Read;
+                }
+                definition.paths.push(milkdrift_blueprint::TaskPathAccess {
+                    path: self.folder.join("trace").to_string_lossy().into_owned(),
+                    write: false,
+                });
+                definition.title = CLIENT.into();
+                alias = "trace";
+                disposition = "investigate";
+                reason = "Measure a browser refresh independently of the interrupted peer read.";
             }
             definition.instructions = definition.title.clone();
             definition.validate()?;

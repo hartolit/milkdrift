@@ -2,6 +2,8 @@
 //! HTTP endpoint holds responses. It never submits work on the owner's behalf.
 #[path = "redirect/allowance.rs"]
 mod allowance;
+#[path = "redirect/completion.rs"]
+mod completion;
 #[path = "redirect/pair.rs"]
 mod pair;
 #[path = "redirect/provider.rs"]
@@ -23,7 +25,7 @@ use milkdrift_control_protocol::{
         WorkflowOperationDto, WorkflowReadDto, WorkflowReceipt,
     },
 };
-pub(super) use pair::comparison;
+pub(super) use pair::{Traces, comparison};
 use provider::{Provider, Responses};
 use serde_json::json;
 use std::{sync::atomic::Ordering, time::Duration};
@@ -41,16 +43,23 @@ const WAIT: Duration = Duration::from_secs(12);
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn lost_peer_reply_does_not_restore_the_old_direction_or_repeat_a_paused_measurement()
 -> TestResult {
-    run(false).await
+    run(false, None).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 #[ignore = "requires the approved local Podman image, isolated rootless user session and compare-delivery"]
 async fn project_method_redirect_and_late_peer_proof() -> TestResult {
-    run(true).await
+    run(true, None).await
 }
 
-async fn run(physical: bool) -> TestResult {
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+#[ignore = "requires a fresh pair of client observations, the approved Podman worker and compare-delivery"]
+async fn interrupted_pair_requires_owner_approval_before_finish() -> TestResult {
+    let traces = Traces::read()?;
+    run(true, Some(&traces)).await
+}
+
+async fn run(physical: bool, traces: Option<&Traces>) -> TestResult {
     let parent = if physical {
         PathBuf::from(std::env::var("MILKDRIFT_LINUX_EVIDENCE_PARENT")?)
     } else {
@@ -67,7 +76,7 @@ async fn run(physical: bool) -> TestResult {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let mut relay = Relay::start(Recovery::Redirect, &listener).await?;
     let mut config = origin_configuration(&origin, &relay.endpoint, Recovery::Redirect)?;
-    let provider = Provider::start(origin.path(), &mut config, physical).await?;
+    let provider = Provider::start(origin.path(), &mut config, physical, traces.is_some()).await?;
     let network = config
         .actors
         .iter()
@@ -126,7 +135,15 @@ async fn run(physical: bool) -> TestResult {
     assert!(operator.peer_action("peer-a", "connect").await?.connected);
     let request = opening(&first.client, &folder, physical).await?;
     let receipt = if physical {
-        investigation::begin(&origin, &operator, &first.client, request).await?
+        investigation::begin(
+            &origin,
+            &operator,
+            &first.client,
+            request,
+            &first.endpoint,
+            traces,
+        )
+        .await?
     } else {
         first.client.create_workflow(&request).await?
     };
@@ -138,9 +155,31 @@ async fn run(physical: bool) -> TestResult {
     assert_eq!(original.state, TaskStateDto::Running);
     assert!(original.frozen.as_ref().is_some_and(|s| s.entered));
     if !physical {
-        comparison(&first.client, workflow).await?;
+        let reports = comparison(&first.client, workflow, None).await?;
+        let initial: Vec<_> = receipt.aliases.values().cloned().collect();
+        enroll(
+            &first.client,
+            &reports,
+            &original.definition.capability.id,
+            &initial,
+            &[],
+        )
+        .await?;
     }
-    let carry = enroll(&first.client, &receipt, &original, physical).await?;
+    let key = if traces.is_some() {
+        pair::PAIRED
+    } else {
+        pair::UNPAIRED
+    };
+    let reports = first.client.workflow_receipt(key).await?;
+    assert_eq!(reports.workflow_id, *workflow);
+    let carry = authorize(
+        &first.client,
+        &receipt,
+        &reports,
+        physical && traces.is_none(),
+    )
+    .await?;
     // Drop the client's connection pool, including its idle HTTP connections.
     // The binary owner keeps only an unused handle until cleanup.
     drop(std::mem::replace(
@@ -152,7 +191,7 @@ async fn run(physical: bool) -> TestResult {
     replies.challenge.release.notify_one();
     timeout(WAIT, replies.stale.arrived.notified()).await?;
     let second = control_client(&first.endpoint, OWNER_TOKEN)?.with_daemon_identity("peer-b")?;
-    let generation = redirect(&second, &receipt, carry).await?;
+    let generation = redirect(&second, &receipt, carry, traces.is_some()).await?;
     replies.stale.release.notify_one();
     let rejected = wait(&second, workflow, |view| {
         assessment(view).is_ok_and(|p| p.status == "waiting")
@@ -197,11 +236,19 @@ async fn run(physical: bool) -> TestResult {
         physical,
     )
     .await?;
+    // A terminal proof settles the task. Releasing its executor can still
+    // require a separate wake after the workflow has no active starts.
+    let released = wait(&owner, workflow, |view| view.capacity.pending_releases == 0).await?;
+    assert_eq!(released.capacity.active_starts, 0);
+    assert_eq!(released.capacity.waits.uncertain, 0);
     assert_eq!(relay.lookups(), 4);
     if physical {
         investigation::check_measurement(&serving, &origin, &owner, workflow, measured).await?;
         if let Some(store) = fixture {
             store.stop().await?;
+        }
+        if let Some(traces) = traces {
+            completion::finish(&origin, &resumed.endpoint, &owner, &receipt, traces).await?;
         }
         investigation::finish(&origin, &resumed.client, &owner, workflow).await?;
         fs::write(
@@ -365,50 +412,20 @@ async fn decide(
     Ok(accepted)
 }
 
-async fn enroll(
+pub(super) async fn enroll(
     owner: &ControlClient,
-    receipt: &WorkflowReceipt,
-    original: &TaskReadDto,
-    physical: bool,
-) -> TestResult<Vec<String>> {
-    let id = &receipt.workflow_id;
-    let view = wait(owner, id, |v| {
-        v.tasks
-            .iter()
-            .filter(|t| {
-                t.reason
-                    .as_deref()
-                    .is_some_and(|r| r.starts_with("missing supplied input"))
-            })
-            .count()
-            >= 3
-    })
-    .await?;
-    let mut carry = Vec::new();
-    for title in [pair::CLOCK, pair::FIRST, pair::SECOND, pair::VERIFIER] {
-        let task = view
-            .tasks
-            .iter()
-            .find(|t| t.title == title)
-            .ok_or("missing comparison task")?;
-        if title == pair::VERIFIER {
-            assert_eq!(
-                task.state,
-                if physical {
-                    TaskStateDto::Failed
-                } else {
-                    TaskStateDto::Completed
-                }
-            );
-        }
-        carry.push(task.id.clone());
-    }
-    let verifier = carry.last().ok_or("missing verifier")?.clone();
-    let mut all = carry.clone();
-    all.extend(receipt.aliases.values().cloned());
+    reports: &WorkflowReceipt,
+    remote: &str,
+    initial: &[String],
+    method: &[&TaskDefinitionDto],
+) -> TestResult {
+    let id = &reports.workflow_id;
+    let view = owner.workflow(id).await?;
+    let mut all: Vec<_> = reports.aliases.values().cloned().collect();
+    let verifier = alias(reports, "verifier")?.to_owned();
+    all.extend_from_slice(initial);
     let mut operations = Vec::new();
     let choices = owner.capabilities().await?;
-    let remote = original.definition.capability.id.as_str();
     for capability in [remote, PLANNER, pair::PUBLISH, pair::COMPARE] {
         let generation = choices
             .iter()
@@ -426,6 +443,20 @@ async fn enroll(
             generation,
             allow_tools: capability == PLANNER,
             allow_writes: capability == PLANNER || capability == remote,
+        });
+    }
+    // The local model and worker advertise unknown and writing effects.
+    // Review those exact operations here. Neither receives tools, and the
+    // separate project and filesystem grants still restrict the mount to read.
+    for definition in method {
+        operations.push(WorkflowOperationDto {
+            capability: definition.capability.id.clone(),
+            operation: definition.capability.operation.clone(),
+            generation: definition
+                .authoring_generation
+                .ok_or("method generation absent")?,
+            allow_tools: false,
+            allow_writes: true,
         });
     }
     let enroll = WorkflowDecisionDto::Enroll {
@@ -463,10 +494,44 @@ async fn enroll(
         "{result:?}"
     );
     decide(owner, id, "enroll", enroll).await?;
+    Ok(())
+}
+
+async fn authorize(
+    owner: &ControlClient,
+    receipt: &WorkflowReceipt,
+    reports: &WorkflowReceipt,
+    expect_failure: bool,
+) -> TestResult<Vec<String>> {
+    let id = &receipt.workflow_id;
+    wait(owner, id, |v| {
+        v.tasks
+            .iter()
+            .filter(|t| {
+                t.reason
+                    .as_deref()
+                    .is_some_and(|r| r.starts_with("missing supplied input"))
+            })
+            .count()
+            >= 3
+    })
+    .await?;
+    assert_eq!(reports.aliases.len(), 4);
+    let verifier = alias(reports, "verifier")?;
+    let expected = if expect_failure {
+        TaskStateDto::Failed
+    } else {
+        TaskStateDto::Completed
+    };
+    assert_eq!(owner.task(id, verifier).await?.state, expected);
     let assessment = WorkflowDecisionDto::Assess {
         check: CHECK.into(),
         reviewer: PLANNER.into(),
-        sources: vec![alias(receipt, "review")?.into()],
+        sources: vec![
+            alias(receipt, "review")?.into(),
+            alias(reports, "first")?.into(),
+            alias(reports, "second")?.into(),
+        ],
         round_limit: 8,
         stall_limit: 8,
         reason: "Test competing explanations when the challenge arrives.".into(),
@@ -490,13 +555,14 @@ async fn enroll(
         ],
     )
     .await?;
-    Ok(carry)
+    Ok(reports.aliases.values().cloned().collect())
 }
 
 async fn redirect(
     owner: &ControlClient,
     receipt: &WorkflowReceipt,
     carry: Vec<String>,
+    paired: bool,
 ) -> TestResult<u64> {
     let id = &receipt.workflow_id;
     let before = wait(owner, id, |v| {
@@ -552,27 +618,29 @@ async fn redirect(
         .find(|t| t.title == pair::VERIFIER)
         .ok_or("verifier absent")?;
     assert!(review.protected.contains(&verifier.id));
-    let denied = owner
-        .preview_direction(
-            id,
-            &DirectionPreviewRequest {
-                expected_generation: view.generation,
-                decision: WorkflowDecisionDto::Attest {
-                    check: CHECK.into(),
-                    reason: "Try to accept the two incomplete observations.".into(),
+    if !paired {
+        let denied = owner
+            .preview_direction(
+                id,
+                &DirectionPreviewRequest {
+                    expected_generation: view.generation,
+                    decision: WorkflowDecisionDto::Attest {
+                        check: CHECK.into(),
+                        reason: "Try to accept the two incomplete observations.".into(),
+                    },
                 },
-            },
-        )
-        .await;
-    let why = if verifier.state == TaskStateDto::Completed {
-        "positive verdict"
-    } else {
-        "wait for a successful verifier"
-    };
-    assert!(
-        matches!(denied,Err(ClientError::Api(ref error)) if error.message.contains(why)),
-        "{denied:?}"
-    );
+            )
+            .await;
+        let why = if verifier.state == TaskStateDto::Completed {
+            "positive verdict"
+        } else {
+            "wait for a successful verifier"
+        };
+        assert!(
+            matches!(denied,Err(ClientError::Api(ref error)) if error.message.contains(why)),
+            "{denied:?}"
+        );
+    }
     let remove = ChangeWorkflowRequest {
         request_id: "erase-check".into(),
         expected_generation: view.generation,

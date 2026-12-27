@@ -21,7 +21,7 @@ async fn failed_refresh_requires_remaining_authority_and_a_separate_spending_app
         Recovery::Redirect,
     )?;
     config.peers = PeerHostConfig::Disabled;
-    let provider = Provider::start(root.path(), &mut config, false).await?;
+    let provider = Provider::start(root.path(), &mut config, false, false).await?;
     let reviewer = config
         .actors
         .iter_mut()

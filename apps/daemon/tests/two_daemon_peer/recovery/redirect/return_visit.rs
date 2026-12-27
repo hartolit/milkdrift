@@ -6,8 +6,102 @@ use super::{
     TaskStateDto, TempDir, TestResult, Url, WorkflowReceipt, alias, assessment, change,
     control_client, provider, wait,
 };
-use milkdrift_control_protocol::tasks::TaskBindingRedirectDto;
+use milkdrift_control_protocol::tasks::{InputBinding, TaskBindingRedirectDto, WorkflowReadDto};
 use milkdrift_persistence::WorkflowStore;
+use serde_json::Value;
+use std::collections::BTreeSet;
+
+async fn verify_readers(owner: &ControlClient, view: &WorkflowReadDto) -> TestResult {
+    let decision = assessment(view)?
+        .decisions
+        .iter()
+        .find(|d| d.disposition == "investigate" && d.tasks.len() == 2)
+        .ok_or("both outcome readers must be admitted together")?;
+    let key = view
+        .admissions
+        .iter()
+        .find(|entry| entry.task_id == decision.source)
+        .and_then(|entry| entry.receipt_key.as_deref())
+        .ok_or("missing reader admission receipt")?;
+    let receipt = owner.workflow_receipt(key).await?;
+    assert_eq!(receipt.workflow_id, view.id);
+    assert_eq!(receipt.generation, decision.generation);
+    assert_eq!(receipt.aliases.len(), 2);
+    let mut digests = BTreeSet::new();
+    for (name, title) in provider::READERS {
+        let reader = owner.task(&view.id, alias(&receipt, name)?).await?;
+        assert!(decision.tasks.contains(&reader.id));
+        assert_eq!(reader.state, TaskStateDto::Completed);
+        assert_eq!(reader.definition.title, provider::READER);
+        let producer = view
+            .tasks
+            .iter()
+            .find(|t| t.title == title)
+            .ok_or("missing report task")?;
+        assert_eq!(producer.state, TaskStateDto::Completed);
+        assert_eq!(
+            reader.definition.inputs.get("report"),
+            Some(&InputBinding::SettledOutcome {
+                task: producer.id.clone(),
+            })
+        );
+        let start = reader.frozen.ok_or("reader never started")?;
+        assert!(start.entered);
+        assert_eq!(start.inputs.len(), 1);
+        let frozen = start.inputs.get("report").ok_or("missing reader input")?;
+        assert_eq!(frozen.kind, "json");
+        assert!(!frozen.text_truncated);
+        let outcome: Value =
+            serde_json::from_str(frozen.text.as_deref().ok_or("missing outcome")?)?;
+        assert_eq!(
+            outcome.get("task").and_then(Value::as_str),
+            Some(producer.id.as_str())
+        );
+        assert_eq!(
+            outcome.get("state").and_then(Value::as_str),
+            Some("completed")
+        );
+
+        let publication = owner
+            .task(&view.id, &producer.id)
+            .await?
+            .result
+            .ok_or("missing report publication")?;
+        let report = publication
+            .outputs
+            .get("report")
+            .ok_or("missing report output")?;
+        let artifact = report.artifact_id.as_deref().ok_or("report hidden")?;
+        let bytes = owner
+            .artifact_range(
+                artifact,
+                0,
+                report.bytes.checked_sub(1).ok_or("empty report")?,
+            )
+            .await?
+            .bytes;
+        let digest = blake3::hash(&bytes).to_hex().to_string();
+        assert_eq!(
+            outcome
+                .pointer("/result/outputs/report/identity")
+                .and_then(Value::as_str),
+            Some(artifact)
+        );
+        assert_eq!(
+            outcome
+                .pointer("/result/outputs/report/digest")
+                .and_then(Value::as_str),
+            Some(digest.as_str())
+        );
+        let answer = reader.result.ok_or("missing reader result")?;
+        assert_eq!(answer.text.lines().next(), Some(digest.as_str()));
+        assert!(
+            digests.insert(digest),
+            "the two readers received the same report"
+        );
+    }
+    Ok(())
+}
 
 pub(super) async fn repair(
     owner: &ControlClient,
@@ -52,6 +146,10 @@ pub(super) async fn repair(
     assert_eq!(owner.change_workflow(id, &resume).await?, resumed);
     let view = wait(owner, id, |v| {
         assessment(v).is_ok_and(|p| p.status == "waiting")
+            && v.tasks
+                .iter()
+                .filter(|t| t.title == provider::READER)
+                .all(|t| t.state == TaskStateDto::Completed)
             && v.tasks.iter().any(|t| {
                 t.title == super::pair::RECHECK
                     && t.state == TaskStateDto::Completed
@@ -61,7 +159,8 @@ pub(super) async fn repair(
     .await?;
     assert_eq!(view.capacity.waits.uncertain, 1);
     let policy = assessment(&view)?;
-    assert_eq!(policy.reason, provider::QUESTION, "{policy:?}");
+    assert_eq!(policy.reason, replies.question(), "{policy:?}");
+    verify_readers(owner, &view).await?;
     let correction = policy
         .decisions
         .iter()
