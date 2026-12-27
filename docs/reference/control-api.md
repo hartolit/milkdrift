@@ -520,6 +520,12 @@ the criterion can clear that count while keeping the rounds spent.
 The objective without checks has its own account, even if a protected
 check is also called `objective`.
 
+The assessment rows describe grants recorded under their original names.
+After a name is reused, the earlier balance can survive outside these rows.
+If the proposed total cannot cover another round, the authorized preview
+returns a conflict with the decimal count in `details.assessment_rounds_spent`.
+An absent count says nothing about the balance.
+
 Two labels for the same result cannot authorize concurrent reviews.
 Wait for an outstanding reply to close before reassigning its name or
 requirement. Earlier decisions stay under the names used at the time.

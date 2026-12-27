@@ -28,6 +28,12 @@ pub enum RuntimeError {
     /// A requested transition is not valid from the exact projection.
     #[error("invalid task transition: {0}")]
     InvalidTransition(String),
+    /// The proposed cumulative review limit cannot pay for another round.
+    #[error("Allow for the rounds already spent on this requirement ({rounds}).")]
+    AssessmentLimit {
+        /// Rounds charged to the current criterion across all of its names.
+        rounds: u16,
+    },
     /// Pure eligibility or condition evaluation failed.
     #[error("deterministic scheduling failed: {0}")]
     Scheduling(String),

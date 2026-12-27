@@ -106,6 +106,47 @@ fn exchanging_labels_moves_neither_the_grant_nor_the_spent_round() -> TestResult
     Ok(())
 }
 
+#[test]
+fn reassignment_reports_displaced_rounds_even_after_the_old_label_is_reused() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::open(root.path())?;
+    let check = Review::prepare(&fixture, 5, 4)?;
+    let [mut left, mut right] = protect(&fixture, &check)?;
+    ask(&fixture, &check, "server", "inspect")?;
+    std::mem::swap(&mut left.name, &mut right.name);
+    amend(&fixture, &check, "swap", vec![left, right])?;
+    guide(
+        &fixture.control,
+        &check.id,
+        "replace",
+        limited("server", &check.evidence, 2),
+    )?;
+    drop(fixture);
+    let fixture = reopen(root.path())?;
+    let row = check.row(&fixture)?;
+    assert!(row.assessment.values().all(|policy| policy.rounds == 0));
+    let result = fixture.control.preview_direction(
+        &actor()?,
+        &check.id,
+        row.generation,
+        &limited("client", &check.evidence, 1),
+    );
+    assert!(matches!(
+        result,
+        Err(milkdrift_control::ControlError::Runtime(
+            milkdrift_runtime::RuntimeError::AssessmentLimit { rounds: 1 }
+        ))
+    ));
+    assert_eq!(check.row(&fixture)?, row);
+    fixture.control.preview_direction(
+        &actor()?,
+        &check.id,
+        row.generation,
+        &limited("client", &check.evidence, 2),
+    )?;
+    Ok(())
+}
+
 fn install_earlier_balances(fixture: &Fixture, check: &Review) -> TestResult {
     use milkdrift_persistence::{WorkflowCommandAcceptance, WorkflowCommit, WorkflowStore};
     use serde_json::json;

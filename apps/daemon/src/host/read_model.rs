@@ -129,6 +129,15 @@ pub(super) fn public_control(error: ControlError) -> PublicFailure {
                 milkdrift_runtime::ExecutorError::AuthorityDenied { .. },
             ),
         ) => unauthorized(),
+        ControlError::Runtime(
+            error @ milkdrift_runtime::RuntimeError::AssessmentLimit { rounds },
+        ) => {
+            let mut failure = conflict(&error.to_string());
+            failure
+                .details
+                .insert("assessment_rounds_spent".into(), rounds.to_string());
+            failure
+        }
         ControlError::Runtime(error @ milkdrift_runtime::RuntimeError::InvalidTransition(_)) => {
             conflict(&bounded(&error.to_string()))
         }
@@ -256,6 +265,22 @@ pub(super) fn public_persistence(error: PersistenceError) -> PublicFailure {
 #[cfg(test)]
 mod tests {
     use super::{ErrorCode, PersistenceError, public_persistence};
+
+    #[test]
+    fn assessment_conflict_returns_the_requirement_charge() {
+        let failure = super::public_control(
+            milkdrift_runtime::RuntimeError::AssessmentLimit { rounds: 3 }.into(),
+        );
+        assert_eq!(failure.code, ErrorCode::Conflict);
+        assert_eq!(
+            failure
+                .details
+                .get("assessment_rounds_spent")
+                .map(String::as_str),
+            Some("3")
+        );
+        assert!(!failure.retryable);
+    }
 
     #[test]
     fn storage_refusals_name_only_the_relevant_limit_and_withhold_totals() {

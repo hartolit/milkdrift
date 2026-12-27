@@ -117,6 +117,65 @@ fn failure(status: u16, code: &str) -> String {
 }
 
 #[test]
+fn a_displaced_balance_is_reported_only_from_the_assessment_preview() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let plan = root.path().join("decision.json");
+    fs::write(
+        &plan,
+        serde_json::to_vec(&json!({
+            "kind":"assess","check":"Second","reviewer":"clock","sources":[],
+            "round_limit":1,"stall_limit":1,"reason":"Check the clock"
+        }))?,
+    )?;
+    let args = [
+        "workflow",
+        "preview-direction",
+        "review",
+        plan.to_str().ok_or("plan")?,
+        "--generation",
+        "7",
+    ];
+    for (count, expected) in [
+        ("1", "This requirement has spent 1"),
+        ("32", "No more rounds"),
+        (PROOF, "earlier grants"),
+        ("0", "earlier grants"),
+    ] {
+        let refusal = || {
+            http(
+                409,
+                json!({"protocol":ProtocolVersion::CURRENT,"request_id":null,
+            "code":"conflict","message":PROOF,"retryable":false,
+            "details":{"assessment_rounds_spent":count}})
+                .to_string(),
+            )
+        };
+        let server = Server::new(vec![
+            negotiation(),
+            response(start::choices()?),
+            refusal(),
+            negotiation(),
+            response(start::choices()?),
+            refusal(),
+        ])?;
+        let (exit, _, stderr) = invoke_mode(&server.endpoint, &args, false, false)?;
+        assert_eq!(exit, 4);
+        assert!(stderr.contains(expected), "{stderr}");
+        let (exit, records, errors) = server.invoke(&args, false)?;
+        assert_eq!(exit, 4);
+        assert!(
+            records
+                .first()
+                .and_then(|r| r.pointer("/error/detail"))
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.contains(expected))
+        );
+        assert!(!format!("{records:?}{errors}{stderr}").contains(PROOF));
+    }
+    Ok(())
+}
+
+#[test]
 fn direction_conflicts_explain_the_requested_action_without_daemon_diagnostics() -> TestResult {
     let root = tempfile::tempdir()?;
     let plan = root.path().join("decision.json");

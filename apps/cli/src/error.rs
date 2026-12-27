@@ -13,10 +13,7 @@ pub(crate) enum CliError {
     #[error(transparent)]
     Client(#[from] ClientError),
     #[error("{guidance}")]
-    DirectionConflict {
-        guidance: &'static str,
-        retryable: bool,
-    },
+    DirectionConflict { guidance: String, retryable: bool },
     #[error("resource not found: {0}")]
     NotFound(String),
     #[error("invocation was refused or did not complete successfully")]
@@ -139,7 +136,7 @@ fn emit_error(
     let limit = active_limit(error);
     let (classification, detail) = match error {
         CliError::Guidance(message) => ("invalid_input", *message),
-        CliError::DirectionConflict { guidance, .. } => ("conflict", *guidance),
+        CliError::DirectionConflict { guidance, .. } => ("conflict", guidance.as_str()),
         CliError::Invalid(_) | CliError::Client(ClientError::Configuration(_)) => (
             "invalid_input",
             "input rejected; check command help and the document contract",

@@ -59,7 +59,7 @@ pub(super) async fn preview(
                 && api.code == ErrorCode::Conflict
             {
                 return CliError::DirectionConflict {
-                    guidance: conflict(&request.decision),
+                    guidance: conflict(&request.decision, api),
                     retryable: error.retryable(),
                 };
             }
@@ -109,10 +109,32 @@ pub(super) async fn preview(
 
 // A conflict can mean a stale generation or an unmet requirement. Give
 // checks for the requested action without trusting free-form diagnostics.
-fn conflict(decision: &WorkflowDecisionDto) -> &'static str {
-    match decision {
-        WorkflowDecisionDto::Assess { .. } | WorkflowDecisionDto::DisableAssessment { .. } => {
-            "Assessment change refused. Check the current direction, owner grant, reviewer, evidence sources and remaining rounds in workflow show WORKFLOW."
+fn conflict(
+    decision: &WorkflowDecisionDto,
+    api: &milkdrift_control_protocol::ErrorEnvelope,
+) -> String {
+    if let WorkflowDecisionDto::Assess { round_limit, .. } = decision
+        && let Some(spent) = api
+            .details
+            .get("assessment_rounds_spent")
+            .and_then(|value| value.parse::<u16>().ok())
+        && (1..=32).contains(&spent)
+        && spent >= *round_limit
+    {
+        let next = if spent == 32 {
+            "No more rounds are available. Direct further work manually."
+        } else {
+            "If you intend to authorize further reviews, preview a higher total limit. Renaming a check keeps its spending."
+        };
+        let unit = if spent == 1 { "round" } else { "rounds" };
+        return format!("This requirement has spent {spent} {unit}. {next}");
+    }
+    let guidance = match decision {
+        WorkflowDecisionDto::Assess { .. } => {
+            "Assessment change refused. Check the direction, owner grant, reviewer and evidence in workflow show WORKFLOW. Earlier rounds count toward the total even when earlier grants are no longer listed."
+        }
+        WorkflowDecisionDto::DisableAssessment { .. } => {
+            "Check the current generation, owner grant and active assessment name in workflow show WORKFLOW."
         }
         WorkflowDecisionDto::Attest { .. } => {
             "Approval preview refused. Check the generation, open check and owner requirement in workflow show WORKFLOW. Inspect the frozen sources with workflow task WORKFLOW VERIFIER. Use --json workflow result WORKFLOW VERIFIER to find the artifact ID under outputs for the check’s named publication. Fetch it with milkdrift artifact get ID --output NEW_FILE and compare its bytes to the exact required verdict, including whitespace. The combined preview can include other outputs. Preview again after resolving the conflict."
@@ -132,7 +154,8 @@ fn conflict(decision: &WorkflowDecisionDto) -> &'static str {
         WorkflowDecisionDto::Stop { .. } => {
             "Stop was refused. Check workflow show WORKFLOW for the current generation, any existing stop and unsettled effects before reviewing again."
         }
-    }
+    };
+    guidance.to_owned()
 }
 
 pub(super) async fn guide(session: &CliSession, path: &Path, key: &str) -> Result<(), CliError> {

@@ -65,7 +65,10 @@ Control deserializes `AssessmentProposal` and passes it to `admit_assessment`
 or records a refusal with `reject_assessment`. Only runtime mutates
 `Assessment` and its recent `AssessmentDecision` entries. The daemon
 projects them to [both clients](control-api.md#ongoing-assessment), checking
-access to the published response before showing its explanation. Offline
+access to the published response before showing its explanation.
+`RuntimeError::AssessmentLimit` lets the daemon report the cumulative
+charge of the selected requirement even when its old grant is no longer
+listed. The CLI uses this count without interpreting diagnostic text. Offline
 conversion uses `WorkflowIndexUpgrade::hold_planners` to keep pending or
 future replies under individual review.
 

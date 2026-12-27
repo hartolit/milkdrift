@@ -137,8 +137,9 @@ impl WorkflowRecord {
                 {
                     return Err(invalid("select a reviewed model.generate capability"));
                 }
-                if self.allocation(direction, check)?.rounds >= *round_limit {
-                    return Err(invalid("allow for the rounds already spent"));
+                let rounds = self.allocation(direction, check)?.rounds;
+                if rounds >= *round_limit {
+                    return Err(RuntimeError::AssessmentLimit { rounds });
                 }
                 for id in sources {
                     if self.tasks.get(id).is_none_or(|t| {

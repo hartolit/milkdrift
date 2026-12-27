@@ -166,6 +166,12 @@ works with `workflow preview-direction`. Inspect the preview before accepting.
 Selected sources must settle before the reviewer can use them. You can now
 disconnect. The daemon checks the evidence and admits permitted work.
 
+After renaming a check, review the exact result it requires. A grant
+listed under its new name may concern a different result. If your proposed
+total has already been spent, the preview reports how many rounds the
+requirement used, even after the original grant disappears from the list.
+Approve a higher total only if you intend to fund another review.
+
 When you return, read the current direction, evidence gap and latest decision.
 Open the cited challenge and any admitted tasks. A conflict means the old
 recommendation could not change work. Check the newer review. When a reviewer
