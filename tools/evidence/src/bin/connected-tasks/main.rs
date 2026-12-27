@@ -552,9 +552,10 @@ async fn run_fixture(
     }
     let connections = serde_json::Value::Object(connections);
     if matches!(mode, Mode::Assessment) {
+        let owner = instances.first_mut().ok_or("assessment owner absent")?;
         tokio::time::timeout(
             Duration::from_secs(120),
-            assessment::run(&root, &connections, &model),
+            assessment::run(&root, &connections, &model, &daemon, owner),
         )
         .await??;
     }

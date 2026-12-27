@@ -14,7 +14,9 @@ use milkdrift_evidence::{
     application::{ensure, required_text, write_private},
 };
 pub(super) use observation::run as observe;
-pub(super) use publication::{CALIBRATE, Publication, capabilities, profiles, publish};
+pub(super) use publication::{
+    CALIBRATE, CHECK_CLOCK, Publication, capabilities, profiles, publish,
+};
 use publication::{CHALLENGE, MEASURE, Measurement, PRODUCE, VERIFY};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -59,7 +61,7 @@ fn generation(session: &TaskSessionDto, capability: &str) -> EvidenceResult<u64>
         .ok_or_else(|| format!("configured process {capability} missing from owner session").into())
 }
 
-fn definition(
+pub(super) fn definition(
     session: &TaskSessionDto,
     capability: &str,
     title: &str,
@@ -94,7 +96,7 @@ fn alias<'a>(receipt: &'a WorkflowReceipt, name: &str) -> EvidenceResult<&'a str
         .ok_or_else(|| format!("missing accepted task for {name}").into())
 }
 
-async fn completed(
+pub(super) async fn completed(
     client: &ControlClient,
     receipt: &WorkflowReceipt,
     count: usize,

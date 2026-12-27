@@ -331,9 +331,13 @@ the earlier reasons and evidence digests.
 Use **View challenge** or **View verifier** to inspect retained results. Follow the frozen inputs
 to their sources. **Close evidence** returns focus to the source you opened
 when it is still available. The preview also identifies the exact named
-publications and digests. A verifier result alone cannot approve the check. With
-approval access, choose **Draft approval** for the check and explain why those
-observations support your conclusion. Preview the decision, then confirm it. **Finish workflow** asks the daemon to recheck the evidence,
+publications and digests. For a verifier with several outputs, download the one named
+by the check. The result preview may show another output. A completed verifier can still report a negative verdict or
+use different inputs from the ones the check requires. With approval access, choose
+**Draft approval** and explain why the observations support your conclusion. Preview
+checks the evidence. If it refuses approval, review the result and its sources
+before trying again. Only confirmation submits the approval.
+**Finish workflow** asks the daemon to recheck the evidence,
 approvals and remaining work. **Stop workflow** withdraws future work and requests cancellation
 of outstanding effects. After reconnecting, open **Your recent acceptances** to check a personal
 receipt by request ID and generation without sending the decision again.
@@ -356,8 +360,12 @@ On return, choose **Review direction** to see what the reviewer recommended, wha
 daemon accepted or declined and why. Open a reviewer response or an admitted task to
 inspect its instructions and result. If progress stalls, read the evidence gap and the
 next step. A redirect keeps the limits and asks for a fresh assessment. To change the
-reviewer, sources or limits, choose **Allow ongoing assessment** again. Previous rounds
-still count. **Disable assessment** ends permission for future reviews of that requirement.
+reviewer, sources or limits, choose **Allow ongoing assessment** again.
+**Grant history** shows the rounds recorded under each name, including earlier
+grants that are now disabled. A different check can use the same name today.
+Rounds already spent on the same verifier, output and verdict still count
+after a rename. Use **Preview decision** to check the total limit.
+**Disable assessment** ends permission for future reviews under that grant.
 Work already underway can still finish and incur charges.
 
 ## Check a lost peer reply
@@ -491,6 +499,14 @@ The automatic-work browser cases require `planning_capability` from that Rust ha
 submits only the initial planning task, observes daemon-created research/composition/correction, checks recorded
 parallel intervals and the failed original, and asserts that the browser sent no continuation
 batch. The fixture controls external responses and delays; it does not schedule child work.
+
+For assessment, start a fresh Rust **serve --assessment** fixture. Set
+`MILKDRIFT_ASSESSMENT_CONFIG` to its private `browser.json` and run
+`npm run test:browser -- assessment.spec.ts`. Alongside the two unattended
+reviews, this checks a grant after a restart and an exchange of check names.
+An evidence approver inspects the verifier result without the owner's
+approval rights. The owner submits one new grant on the separate workflow
+used for that exchange.
 
 For the separate steering case, start a fresh Rust **serve --comparison** fixture with the
 comparison verifier. Set `MILKDRIFT_COMPARISON_CONFIG` to that fixture’s private `browser.json`

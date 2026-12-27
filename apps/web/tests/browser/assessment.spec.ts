@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { findWorkflow } from './discovery';
+import { button, connect, read, record } from './return-visits';
+import { decodeResponse, type WorkflowReadDto, type WorkflowReceipt } from '../../src/lib/protocol.generated';
 
 // Each run starts with a new browser profile. The only fixture information
 // used to resume is the endpoint and its token file.
@@ -27,7 +29,7 @@ async function returnToReview(page: Page, path: string, host: 'a' | 'b') {
   await button('List').click();
   await button('Workflow').click();
   const review = page.getByRole('region', { name: 'Workflow decisions' });
-  const assessment = review.getByRole('article', { name: 'Assessment for objective' });
+  const assessment = review.getByRole('article', { name: 'Assessment recorded under objective' });
   await expect(review.getByRole('heading', { name: /^Current direction/ })).toBeVisible();
   await expect(review.getByText(/^Next step · /)).toBeVisible();
   await expect(assessment.getByText('objective · waiting')).toBeVisible();
@@ -41,6 +43,97 @@ async function returnToReview(page: Page, path: string, host: 'a' | 'b') {
 
 const path = process.env.MILKDRIFT_ASSESSMENT_CONFIG;
 if (path) {
+  test('an evidence approver can inspect the clock report but neither owner-only check offers approval', async ({ page }) => {
+    const root = dirname(path);
+    await connect(page, root, 'a', 'approver');
+    const receipt = read<WorkflowReceipt>(root, 'clock-exchange.json');
+    const workflow = await findWorkflow(page, 'Check how the clock was calibrated');
+    const opening = page.waitForResponse(r => r.url().endsWith('/v1/workflows/' + receipt.workflow_id) && r.request().method() === 'GET');
+    await workflow.match.press('Enter');
+    const view = decodeResponse<WorkflowReadDto>(await (await opening).json());
+    expect(view.review).toMatchObject({ can_attest: true, is_owner: false, can_steer: false });
+    await button(page, 'Workflow').click();
+    const review = page.getByRole('region', { name: 'Workflow decisions' });
+    await expect(review.getByText('Only the original owner can approve this check.', { exact: true })).toHaveCount(2);
+    await expect(review.getByRole('button', { name: /^Draft approval/ })).toHaveCount(0);
+    await review.getByRole('button', { name: /^View verifier/ }).first().click();
+    await expect(review.locator('pre')).toContainText('local');
+  });
+
+  test('a restarted owner sees spending follow the verdict after two existing names are exchanged', async ({ page }) => {
+    const root = dirname(path);
+    await connect(page, root, 'a');
+    const receipt = read<WorkflowReceipt>(root, 'clock-exchange.json');
+    const base = '/v1/workflows/' + receipt.workflow_id;
+    const workflow = await findWorkflow(page, 'Check how the clock was calibrated');
+    const opening = page.waitForResponse(r => r.url().endsWith(base) && r.request().method() === 'GET');
+    await workflow.match.press('Enter');
+    const view = decodeResponse<WorkflowReadDto>(await (await opening).json());
+    expect(view.generation).toBe(receipt.generation);
+    expect(view.admitted_tasks).toBe(3);
+    expect(view.review?.assessments).toMatchObject([{ check: 'First', status: 'disabled', rounds: 1 }]);
+    const checks = view.review!.direction!.checks;
+    expect(checks).toMatchObject([
+      { name: 'Second', positive: 'local', output: 'report' },
+      { name: 'First', positive: 'paired', output: 'report' },
+    ]);
+    expect(checks[0].verifier).toBe(checks[1].verifier);
+    await button(page, 'Workflow').click();
+    const review = page.getByRole('region', { name: 'Workflow decisions' });
+    const click = (name: string) => button(page, name).click();
+    const writes: string[] = [];
+    page.on('request', r => { if (r.method() === 'POST') writes.push(new URL(r.url()).pathname); });
+    const grant = review.getByRole('article', { name: 'Assessment recorded under First' });
+    await expect(review.getByRole('button', { name: /^Draft approval/ })).toHaveCount(2);
+    const check = review.getByLabel('Assess which requirement?');
+    const rounds = review.getByLabel('Maximum rounds');
+    const stall = review.getByLabel('Consecutive rounds without progress');
+    const count = review.getByText(/Rounds already used still count/);
+    const advice = review.getByText(/A grant recorded under this name may belong to another requirement/);
+    await expect(review.getByRole('button', { name: /^Disable assessment/ })).toHaveCount(0);
+    await click('Allow ongoing assessment');
+    await check.selectOption('First');
+    await review.getByRole('combobox', { name: 'Reviewer' }).selectOption('controlled-planner');
+    await rounds.fill('1');
+    await stall.fill('1');
+    await review.getByLabel('Reason for this decision').fill('Review the matched requirement.');
+    await expect(count).toHaveCount(0);
+    await expect(advice).toBeVisible();
+    await expect(grant).toContainText('Grant history · 1 of 2 rounds used');
+    await click('Preview decision');
+    await expect(button(page, 'Confirm assessment')).toBeEnabled();
+    await expect(count).toHaveCount(0);
+    await expect(advice).toBeVisible();
+    await expect(review.getByText('Assess · First', { exact: true })).toBeVisible();
+    await click('Edit decision');
+    await check.selectOption('Second');
+    await click('Preview decision');
+    await expect(review.getByRole('alert')).toContainText(/rounds already spent/i);
+    await expect(check).toHaveValue('Second');
+    await rounds.fill('2');
+    await stall.fill('2');
+    await click('Preview decision');
+    await expect(review.getByText('Assess · Second', { exact: true })).toBeVisible();
+    await expect(count).toHaveCount(0);
+    await expect(advice).toBeVisible();
+    const returned = page.waitForResponse(async r => r.url().endsWith(base) && r.request().method() === 'GET'
+      && !!decodeResponse<WorkflowReadDto>(await r.json()).review?.assessments?.some(item => item.check === 'Second' && item.status === 'waiting'));
+    await click('Confirm assessment');
+    const after = decodeResponse<WorkflowReadDto>(await (await returned).json());
+    expect(after.admitted_tasks).toBe(4);
+    expect(after.tasks.filter(t => t.title === 'Assess Second · round 2')).toMatchObject([{ entered: true, state: 'completed' }]);
+    expect(after.review?.assessments?.find(item => item.check === 'Second')).toMatchObject({
+      rounds: 2, round_limit: 2, streak: 2, decisions: [{ disposition: 'ask' }],
+    });
+    const current = review.getByRole('article', { name: 'Assessment recorded under Second' });
+    await expect(current).toContainText('Grant history · 2 of 2 rounds used');
+    await expect(button(page, 'Disable assessment for Second')).toBeVisible();
+    await expect(button(page, 'Disable assessment for First')).toHaveCount(0);
+    await expect(grant).toContainText('1 of 2 rounds used');
+    expect(writes).toEqual([...Array(3).fill(base + '/direction-preview'), base + '/changes']);
+    record(root, 'clock-return.json', { generation: after.generation, assessments: after.review?.assessments, writes });
+  });
+
   test('an unattended review compares setup and a direct read once', async ({ page }) => {
     const { review, assessment, writes } = await returnToReview(page, path, 'a');
     await expect(assessment).toContainText('2 of 5 rounds used');
@@ -87,7 +180,8 @@ if (path) {
     await expect(source).toBeChecked();
     await rounds.fill('5');
     await button('Preview decision').click();
-    await expect(review.getByText(/Rounds already used still count \(3\)/)).toBeVisible();
+    await expect(assessment).toContainText('Grant history · 3 of 5 rounds used');
+    await expect(review.getByText(/Earlier rounds for this requirement still count/)).toBeVisible();
     await expect(review.getByRole('button', { name: /^View selected evidence · R/ })).toBeVisible();
     await expect(button('Confirm assessment')).toBeEnabled();
     // Leave the original wait intact for another returning operator.

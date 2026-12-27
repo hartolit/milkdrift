@@ -1,14 +1,15 @@
 //! Start two independent investigations on production daemons. After the owner
 //! leaves, only the loopback provider can signal that a review actually entered.
+mod manual;
 mod provider;
 pub(super) use provider::respond;
 
-use super::comparison::{client, observe};
+use super::comparison::{CALIBRATE, CHECK_CLOCK, client, completed, definition, observe};
 use milkdrift_control_client::ControlClient;
 use milkdrift_control_protocol::tasks::{
     AssessmentDto, ChangeWorkflowRequest, CreateWorkflowRequest, DirectionPreviewRequest,
-    InputValue, TaskChangeDto, TaskStateDto, WorkflowDecisionDto, WorkflowOperationDto,
-    WorkflowReadDto, WorkflowReceipt,
+    InputValue, ProtectedCheckDto, TaskChangeDto, TaskStateDto, WorkflowDecisionDto,
+    WorkflowOperationDto, WorkflowReadDto, WorkflowReceipt,
 };
 use milkdrift_evidence::{
     EvidenceResult,
@@ -25,6 +26,8 @@ const CLIENT: &str = "C · Trace invalidation and client refresh";
 const INITIAL: &str = "Test whether slow daemon reads explain the delay.";
 const REDIRECT: &str = "Measure browser refresh separately from notification delivery.";
 const QUESTION: &str = "Browser paint timing is missing. Capture the first visible frame for the same edit in a browser before assigning a cause.";
+const CLOCK: &str = "Check how the clock was calibrated";
+const VERIFIER: &str = "Identify the clock report";
 
 pub(super) async fn decide(
     api: &ControlClient,
@@ -64,8 +67,9 @@ pub(super) async fn decide(
 
 async fn authorize(
     api: &ControlClient,
-    observations: &[Value; 2],
-) -> EvidenceResult<(String, String)> {
+    key: &str,
+    title: &str,
+) -> EvidenceResult<(WorkflowReceipt, String)> {
     let session = api.task_session().await?;
     let selected = session
         .authoring
@@ -79,7 +83,7 @@ async fn authorize(
     // Keep R queued until assessment is authorized. Its result is the wake
     // under test, and no client should need to submit the follow-up.
     let create: CreateWorkflowRequest = serde_json::from_value(json!({
-        "request_id":"review-open","title":TITLE,
+        "request_id":format!("{key}-open"),"title":title,
         "description":"A redacted report of 40.7 seconds includes setup. Two terminal clients observed one edit.",
         "tasks":[{"alias":"review","definition":{
             "title":REVIEW,"description":"Separate the reported total from the observed intervals.",
@@ -119,7 +123,7 @@ async fn authorize(
         api,
         &workflow,
         waiting,
-        "review-enroll",
+        &format!("{key}-enroll"),
         WorkflowDecisionDto::Enroll {
             objective: INITIAL.into(),
             reason:
@@ -143,7 +147,7 @@ async fn authorize(
         api,
         &workflow,
         enrolled.generation,
-        "review-authorize",
+        &format!("{key}-authorize"),
         WorkflowDecisionDto::Assess {
             check: "objective".into(),
             reviewer: REVIEWER.into(),
@@ -159,21 +163,30 @@ async fn authorize(
         assessment(&pending)?.rounds == 0 && pending.admitted_tasks == 1,
         "a reviewer started before the selected evidence arrived",
     )?;
-    api.change_workflow(
-        &workflow,
-        &ChangeWorkflowRequest {
-            expected_generation: authorized.generation,
-            request_id: "review-supply".into(),
-            changes: vec![TaskChangeDto::BindInput {
-                name: "observations".into(),
-                value: InputValue::Text {
-                    text: serde_json::to_string(observations)?,
-                },
-            }],
-        },
-    )
-    .await?;
-    Ok((workflow, source))
+    Ok((authorized, source))
+}
+
+async fn supply(
+    api: &ControlClient,
+    current: &WorkflowReceipt,
+    key: &str,
+    observations: &[Value; 2],
+) -> EvidenceResult<WorkflowReceipt> {
+    Ok(api
+        .change_workflow(
+            &current.workflow_id,
+            &ChangeWorkflowRequest {
+                expected_generation: current.generation,
+                request_id: format!("{key}-supply"),
+                changes: vec![TaskChangeDto::BindInput {
+                    name: "observations".into(),
+                    value: InputValue::Text {
+                        text: serde_json::to_string(observations)?,
+                    },
+                }],
+            },
+        )
+        .await?)
 }
 
 fn assessment(view: &WorkflowReadDto) -> EvidenceResult<&AssessmentDto> {
@@ -351,11 +364,16 @@ async fn verify(
     Ok(())
 }
 
-async fn run_case(root: &Path, browser: &Value, name: &str) -> EvidenceResult {
+async fn run_case(root: &Path, browser: &Value, name: &str) -> EvidenceResult<[Value; 2]> {
     let directory = root.join(format!("assessment-{name}"));
     fs::create_dir(&directory)?;
     let pair = observe(browser, name, "assessment", 0).await?;
-    let (workflow, source) = authorize(&client(browser, name)?, &pair).await?;
+    let (workflow, source) = {
+        let api = client(browser, name)?;
+        let (authorized, source) = authorize(&api, "review", TITLE).await?;
+        supply(&api, &authorized, "review", &pair).await?;
+        (authorized.workflow_id, source)
+    };
     // The short-lived Control client above has dropped. These markers
     // release only external HTTP responses, never a daemon task or command.
     write_private(&directory.join("away"), b"")?;
@@ -386,15 +404,120 @@ async fn run_case(root: &Path, browser: &Value, name: &str) -> EvidenceResult {
             &serde_json::to_vec_pretty(&view)?,
         )?;
     }
-    run
+    run?;
+    Ok(pair)
+}
+
+// Keep the unattended investigations intact. A separate pair shares a
+// verifier and output so that only the required verdict distinguishes them.
+async fn exchange_labels(api: &ControlClient) -> EvidenceResult<WorkflowReceipt> {
+    let session = api.task_session().await?;
+    let clock = definition(&session, CALIBRATE, "Reference clock", json!({}), &[])?;
+    let verify = definition(
+        &session,
+        CHECK_CLOCK,
+        VERIFIER,
+        json!({"source":{"kind":"task_output","task":"clock","output":"report","optional":false}}),
+        &["clock"],
+    )?;
+    let created = api
+        .create_workflow(&serde_json::from_value(json!({
+            "request_id":"clock-open","title":CLOCK,"description":"Review the clock report.",
+            "tasks":[{"alias":"clock","definition":clock},{"alias":"verify","definition":verify}],
+            "inputs":{},"finish_when_settled":false,"limits":null
+        }))?)
+        .await?;
+    let view = completed(api, &created, 2).await?;
+    let verifier = created
+        .aliases
+        .get("verify")
+        .ok_or("missing clock verifier")?;
+    let check = |name: &str, positive: &str| ProtectedCheckDto {
+        name: name.into(),
+        positive: positive.into(),
+        verifier: verifier.clone(),
+        output: "report".into(),
+        owner_approval: true,
+    };
+    let operations = session
+        .authoring
+        .iter()
+        .filter(|entry| {
+            matches!(
+                entry.capability.id.as_str(),
+                CALIBRATE | CHECK_CLOCK | REVIEWER
+            )
+        })
+        .map(|entry| WorkflowOperationDto {
+            capability: entry.capability.id.clone(),
+            operation: entry.capability.operation.clone(),
+            generation: entry.generation,
+            allow_tools: false,
+            allow_writes: entry.capability.id == REVIEWER,
+        })
+        .collect();
+    let enrolled = decide(
+        api,
+        &view.id,
+        view.generation,
+        "clock-enroll",
+        WorkflowDecisionDto::Enroll {
+            objective: CLOCK.into(),
+            reason: "Distinguish local and paired calibration.".into(),
+            operations,
+            checks: vec![check("First", "local"), check("Second", "paired")],
+            carry: created.aliases.values().cloned().collect(),
+        },
+    )
+    .await?;
+    decide(
+        api,
+        &view.id,
+        enrolled.generation,
+        "clock-assess",
+        WorkflowDecisionDto::Assess {
+            check: "First".into(),
+            reviewer: REVIEWER.into(),
+            sources: Vec::new(),
+            round_limit: 2,
+            stall_limit: 2,
+            reason: "Review local calibration.".into(),
+        },
+    )
+    .await?;
+    let reviewed = settled(api, &view.id).await?;
+    let grant = assessment(&reviewed)?;
+    ensure(
+        grant.check == "First"
+            && grant.rounds == 1
+            && grant
+                .decisions
+                .first()
+                .is_some_and(|d| d.disposition == "ask")
+            && reviewed.admitted_tasks == 3,
+        "clock review did not spend one round on the local verdict",
+    )?;
+    decide(
+        api,
+        &view.id,
+        reviewed.generation,
+        "clock-exchange",
+        WorkflowDecisionDto::Amend {
+            checks: vec![check("Second", "local"), check("First", "paired")],
+            reason: "Exchange only the names.".into(),
+        },
+    )
+    .await
 }
 
 pub(super) async fn run(
     root: &Path,
     browser: &Value,
     model: &super::model::Model,
+    daemon: &Path,
+    owner: &mut super::Daemon,
 ) -> EvidenceResult {
-    run_case(root, browser, "a").await?;
+    let observations = run_case(root, browser, "a").await?;
     // R, its assessment, a single trace and the follow-up question.
     ensure(
         model.call_count() == 4,
@@ -404,5 +527,44 @@ pub(super) async fn run(
     ensure(
         model.call_count() == 9,
         "redirect should add just one fresh assessment to the same sequence",
-    )
+    )?;
+    let receipt = exchange_labels(&client(browser, "a")?).await?;
+    ensure(
+        model.call_count() == 10,
+        "unexpected clock assessment count",
+    )?;
+    let directory = root.join("assessment-a");
+    let first = manual::measure(&directory, browser, &observations, false).await?;
+    let second = manual::measure(&directory, browser, &observations, true).await?;
+    ensure(
+        model.call_count() == 14,
+        "expected two challenges and two manual measurements",
+    )?;
+    owner.child.shutdown()?;
+    owner.relaunch(daemon)?;
+    super::ready(owner).await?;
+    let fresh = client(browser, "a")?;
+    let view = fresh.workflow(&receipt.workflow_id).await?;
+    let grant = assessment(&view)?;
+    ensure(
+        receipt == fresh.workflow_receipt(&receipt.request_id).await?
+            && grant.check == "First"
+            && grant.rounds == 1
+            && grant.status == "disabled"
+            && view.admitted_tasks == 3
+            && model.call_count() == 14,
+        "the old clock review survived its changed requirement or lost its spending",
+    )?;
+    write_private(
+        &root.join("clock-exchange.json"),
+        &serde_json::to_vec(&receipt)?,
+    )?;
+    for (index, case) in [first, second].iter().enumerate() {
+        manual::challenge(&directory, &fresh, case).await?;
+        ensure(
+            model.call_count() == 15 + index,
+            "repeated a manual measurement after redirect",
+        )?;
+    }
+    Ok(())
 }

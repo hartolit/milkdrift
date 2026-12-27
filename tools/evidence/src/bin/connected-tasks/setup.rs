@@ -137,13 +137,19 @@ pub(super) fn configure(
         _ => None,
     };
     let assessment = matches!(mode, Mode::Assessment);
-    let mut identities = match mode {
-        Mode::Comparison(_) | Mode::ReturnVisits(_) => {
-            super::comparison::capabilities(verifier.is_some()).to_vec()
+    let processes = match mode {
+        Mode::Assessment if name == "a" => {
+            &[super::comparison::CALIBRATE, super::comparison::CHECK_CLOCK]
         }
-        Mode::Assessment => vec![super::comparison::CALIBRATE, super::assessment::REVIEWER],
+        _ => super::comparison::capabilities(verifier.is_some()),
+    };
+    let mut identities = match mode {
+        Mode::Comparison(_) | Mode::ReturnVisits(_) | Mode::Assessment => processes.to_vec(),
         _ => vec!["cargo-report", "controlled-model", "controlled-planner"],
     };
+    if assessment {
+        identities.push(super::assessment::REVIEWER);
+    }
     let visits = matches!(mode, Mode::ReturnVisits(_)) && name == "a";
     if visits {
         identities.push("controlled-model");
@@ -226,7 +232,9 @@ pub(super) fn configure(
         mode,
         Mode::Comparison(_) | Mode::ReturnVisits(_) | Mode::Assessment
     ) {
-        process_profiles.extend(super::comparison::profiles(&directory, &profile, verifier)?);
+        process_profiles.extend(super::comparison::profiles(
+            &directory, &profile, verifier, processes,
+        )?);
     }
     if canvas_cases {
         process_profiles.extend(canvas_profiles(&directory, &profile)?);
@@ -294,6 +302,19 @@ pub(super) fn configure(
     fs::create_dir(&credentials)?;
     private_directory(&credentials)?;
     let token = credential(&mut validated, &credentials, "operator")?;
+    if assessment && name == "a" {
+        let mut approver = validated
+            .actors
+            .first()
+            .cloned()
+            .ok_or("missing assessment owner")?;
+        approver.actor = "human:assessment-approver".into();
+        approver.grant_id = "grant:assessment-approver".into();
+        approver.credential_ref = "credential:approver".into();
+        approver.preset = AuthorityPresetConfig::EvidenceApprover;
+        validated.actors.push(approver);
+        credential(&mut validated, &credentials, "approver")?;
+    }
     // Keep an independently validated configuration for the same daemon
     // without the visitor. A restart changes no other actor or grant.
     let visitor = if visits {

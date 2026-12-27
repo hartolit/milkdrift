@@ -246,9 +246,52 @@ it('reviews a new grant for an objective without assuming previous sources or re
   await click('Allow ongoing assessment');
   await setReviewer('objective', '6', '2');
   await reasonAndPreview('New evidence available');
-  expect(screen.getByText(/Rounds already used still count \(3\)/)).toBeTruthy();
+  expect(screen.getByRole('article', { name: 'Assessment recorded under objective' }).textContent).toContain('3 of 6 rounds used');
+  expect(screen.getByText(/Earlier rounds for this requirement still count/)).toBeTruthy();
   await click('Confirm assessment');
   expect(submissions()[0].changes[0]).toMatchObject({ decision: { kind: 'assess', check: 'objective', sources: [], round_limit: 6, stall_limit: 2 } });
+});
+
+it.each(['disabled', 'waiting'])('keeps a %s grant’s spending historical when two checks exchange names', async status => {
+  const second = { ...check, name: 'Timing', positive: 'paired' };
+  const grant = { ...assessment, check: check.name, rounds: 1, streak: 1 };
+  const { snapshot, rerender, submissions, request } = setup({
+    can_assess: true, assessments: [grant], direction: { ...direction, checks: [check, second] },
+  });
+  await click('Workflow');
+  await click('Allow ongoing assessment');
+  await setReviewer(check.name, '2', '2');
+  const history = (name: string) => screen.getByRole('article', { name: 'Assessment recorded under ' + name });
+  expect(history(check.name).textContent).toContain('1 of 6 rounds used');
+  const checks = [{ ...check, name: second.name }, { ...second, name: check.name }];
+  const moved = { ...snapshot.review, assessments: [{ ...grant, status, sources: [] }],
+    direction: { ...direction, checks, version: 6 } };
+  await rerender({ workflow: { ...snapshot, generation: 6, review: moved } });
+  expect(screen.queryByText(/Rounds already used still count \(1\)/)).toBeNull();
+  expect(history(check.name).textContent).toContain('1 of 6 rounds used');
+  expect(screen.queryByText(/Disable assessment for/)).toBeNull();
+  expect(screen.getByText(/Earlier rounds for this requirement still count/)).toBeTruthy();
+  request.mockResolvedValueOnce({ ...preview, generation: 6, checks });
+  await reasonAndPreview('Review the newly named check');
+  expect(screen.queryByText(/Rounds already used still count/)).toBeNull();
+  expect(screen.getByText(/Earlier rounds for this requirement still count/)).toBeTruthy();
+  await click('Edit decision');
+  await click('Discard decision');
+  const regranted = { ...grant, check: second.name, rounds: 2, version: 7 };
+  await rerender({ workflow: { ...snapshot, generation: 7, review: { ...moved, assessments: [...moved.assessments, regranted] } } });
+  expect(!!screen.queryByText('Disable assessment for Compare traces')).toBe(status === 'waiting');
+  expect(button('Disable assessment for Timing')).toBeTruthy();
+  await click('Allow ongoing assessment');
+  await setReviewer(second.name, '3', '2');
+  expect(history(second.name).textContent).toContain('2 of 6 rounds used');
+  expect(screen.getByText(/Earlier rounds for this requirement still count/)).toBeTruthy();
+  request.mockResolvedValueOnce({ ...preview, generation: 7, checks });
+  await reasonAndPreview('Review the current grant');
+  expect(screen.queryByText(/Rounds already used still count/)).toBeNull();
+  expect(screen.getByText(/Earlier rounds for this requirement still count/)).toBeTruthy();
+  expect(history(check.name).textContent).toContain('1 of 6 rounds used');
+  expect(history(second.name).textContent).toContain('2 of 6 rounds used');
+  expect(submissions()).toEqual([]);
 });
 
 it('enrolls from the list with explicit generations, selected work and no effects by default, leaving a drawing separate', async () => {
@@ -316,6 +359,27 @@ it('selects a real named verdict and requires a complete reviewed replacement ev
   expect(submissions()[0].changes).toEqual([{ kind: 'guide', preview: preview.proof, decision: { kind: 'amend', reason: 'Review the evidence', checks: [check] } }]);
 });
 
+it('points to the named verdict when a different output leads the evidence preview', async () => {
+  const { request, submissions } = setup({ direction: { ...direction, checks: [check] } });
+  await click('Workflow');
+  const verifier = acceptedTask('v');
+  verifier.state = 'completed';
+  verifier.result = {
+    text: 'pass\nfail', text_truncated: false, text_unavailable: false, artifacts: [], input_digests: {}, digest: 'review', follow_up_output: null,
+    outputs: {
+      final_text: { available: true, artifact_id: 'summary', bytes: 4, media_type: 'text/plain' },
+      verdict: { available: true, artifact_id: 'report', bytes: 4, media_type: 'text/plain' },
+    },
+  };
+  request.mockResolvedValueOnce(verifier);
+  await click('View verifier · Trace verifier · v');
+  expect(await screen.findByText('pass', { selector: 'pre' })).toBeTruthy();
+  expect(screen.getByText('fail', { selector: 'code' })).toBeTruthy();
+  expect(screen.getByText(/Check the named output/)).toBeTruthy();
+  expect(button('Download verdict · 4 bytes')).toBeTruthy();
+  expect(submissions()).toEqual([]);
+});
+
 it('links the retained challenge and the exact trace in a scoped approval, then drops the proof when access changes', async () => {
   const { snapshot, rerender, submissions, request } = setup({ can_steer: false, can_amend: false, is_owner: false,
     direction: { ...direction, dissent: 'r', checks: [check] } });
@@ -380,6 +444,36 @@ it('shows the visible verifier state without inferring approval or guessing abou
   expect(submissions()).toEqual([]);
 });
 
+it('keeps approval guidance conditional on the grant for each check even when a verifier is off page', async () => {
+  const delegated = { ...check, name: 'Delegate review', owner_approval: false, verifier: 'r' };
+  const { snapshot, rerender, submissions } = setup({ is_owner: false, direction: { ...direction, checks: [check, delegated] } });
+  const page = { ...snapshot, tasks: snapshot.tasks.slice(0, 2), next_task_cursor: 'more' };
+  await rerender({ workflow: page });
+  await click('Workflow');
+  expect(screen.getByText('Only the original owner can approve this check.')).toBeTruthy();
+  expect(screen.queryByText('Draft approval for Compare traces')).toBeNull();
+  expect(button('Draft approval for Delegate review')).toBeTruthy();
+  await click('View verifier · v');
+  await screen.findByText('Evidence · Trace verifier');
+  expect(screen.getByText('No retained result is available yet.')).toBeTruthy();
+  await rerender({ workflow: { ...page, review: { ...page.review, can_attest: false } } });
+  expect(screen.queryByText('Evidence · Trace verifier')).toBeNull();
+  expect(screen.queryByText(/^Draft approval/)).toBeNull();
+  expect(screen.getAllByText('Your current grant does not allow approval.')).toHaveLength(2);
+  expect(submissions()).toEqual([]);
+});
+
+it('retains the draft but stops offering approval when someone else approves the check', async () => {
+  const { snapshot, rerender, submissions } = setup({ direction: { ...direction, checks: [check] } });
+  await click('Workflow');
+  await click('Draft approval for Compare traces');
+  const approvals = { [check.name]: { actor: 'actor-a', generation: 6, reason: 'Reviewed', evidence: 'pair-digest' } };
+  await rerender({ workflow: { ...snapshot, generation: 6, review: { ...snapshot.review, direction: { ...direction, checks: [check], approvals } } } });
+  expect(screen.getByText('This decision is unavailable. Your draft is retained.')).toBeTruthy();
+  expect(screen.queryByText('Preview decision')).toBeNull();
+  expect(submissions()).toEqual([]);
+});
+
 it('keeps protected tasks inspectable, requires a fresh approval for the check and separately confirms finish', async () => {
   const { snapshot, rerender, submissions, request } = setup({ protected: ['v'], direction: { ...direction, checks: [check] } });
   await click('Trace verifier · queued');
@@ -388,7 +482,7 @@ it('keeps protected tasks inspectable, requires a fresh approval for the check a
   expect(screen.queryByText('Edit task')).toBeNull();
   expect(button('Request stop')).toBeTruthy();
   await click(/Review direction ·/);
-  expect(screen.getByText('The verifier must pass first. Approval and finish are separate decisions.')).toBeTruthy();
+  expect(screen.getByText('Use View verifier to inspect the inputs and result. Preview checks the evidence before you can confirm.')).toBeTruthy();
   await click('Draft approval for Compare traces');
   expect(submissions()).toEqual([]);
   request.mockResolvedValueOnce({ ...preview, checks: [check] });

@@ -16,7 +16,7 @@ use std::{
 pub(super) const CHALLENGE: &str = "The slow test took 40.7 seconds including setup. Do the two terminal observations establish daemon blame?";
 const OBJECTION: &str = "The slow test includes setup. It cannot isolate daemon latency from the time until a client refreshes.";
 const READ: &str = "Compare setup and the direct read on the accepted edit.";
-const REFRESH: &str = "Compare notification and refresh intervals on the two terminals.";
+pub(super) const REFRESH: &str = "Compare notification and refresh intervals on the two terminals.";
 
 fn wait_for(path: &Path) -> EvidenceResult {
     let deadline = Instant::now() + Duration::from_secs(8);
@@ -56,6 +56,10 @@ fn reply(directory: &Path, race: bool, body: &Value, user: &str) -> EvidenceResu
         return Ok(format!("{OBJECTION}\n{}", serde_json::to_string(&pair)?));
     }
     if let Some((instructions, input)) = user.split_once("\n\nInput timing:\n") {
+        if !race && instructions == REFRESH && directory.join("hold").try_exists()? {
+            write_private(&directory.join("entered"), b"")?;
+            wait_for(&directory.join("release"))?;
+        }
         return trace(instructions, &serde_json::from_str(input)?);
     }
     ensure(
@@ -66,7 +70,11 @@ fn reply(directory: &Path, race: bool, body: &Value, user: &str) -> EvidenceResu
     )?;
     let (event, proposal) = proposal(body, user)?;
     let response = serde_json::to_string(&proposal)?;
-    write_private(&directory.join(event), response.as_bytes())?;
+    // On A two independent manual investigations request this same trace.
+    // Each keeps the complete reply in its own daemon result.
+    if race || event != "client.json" {
+        write_private(&directory.join(event), response.as_bytes())?;
+    }
     if race && event == "direct.json" {
         wait_for(&directory.join("redirected"))?;
     }
@@ -128,8 +136,31 @@ fn proposal(body: &Value, user: &str) -> EvidenceResult<(&'static str, Value)> {
         )?;
         required_text(row, &["task"])
     };
-    let review = id(REVIEW)?;
     let objective = required_text(&manifest, &["objective"])?;
+    let generation = required_u64(&snapshot, &["expected_generation"])?;
+    if objective == super::CLOCK {
+        let verifier = id(super::VERIFIER)?;
+        ensure(
+            observations.len() == 1 && evidence(body)?.contains(&"local"),
+            "expected the clock verifier's local result",
+        )?;
+        let event = match (
+            required_text(&manifest, &["check"])?.as_str(),
+            required_u64(&manifest, &["round"])?,
+        ) {
+            ("First", 1) => "clock-first.json",
+            ("Second", 2) => "clock-second.json",
+            _ => return Err("unexpected clock grant or round".into()),
+        };
+        return Ok((
+            event,
+            json!({
+                "disposition":"ask","reason":"Review the local clock before continuing.",
+                "evidence":[verifier],"batch":{"expected_generation":generation,"changes":[]}
+            }),
+        ));
+    }
+    let review = id(REVIEW)?;
     let dissent = manifest
         .get("dissent")
         .ok_or("missing reviewed challenge selection")?;
@@ -145,7 +176,6 @@ fn proposal(body: &Value, user: &str) -> EvidenceResult<(&'static str, Value)> {
         .ok_or("reviewer did not receive R's named output")?;
     let pair: [Value; 2] = serde_json::from_str(source)?;
     let timing = select(&pair, instructions)?;
-    let generation = required_u64(&snapshot, &["expected_generation"])?;
     if observations.len() == 2 {
         let result = trace(instructions, &timing)?;
         ensure(
@@ -198,7 +228,7 @@ fn proposal(body: &Value, user: &str) -> EvidenceResult<(&'static str, Value)> {
 
 // Each operation selects the actual intervals it needs. A different task
 // name alone would still be the same observation.
-fn select([a, b]: &[Value; 2], instructions: &str) -> EvidenceResult<Value> {
+pub(super) fn select([a, b]: &[Value; 2], instructions: &str) -> EvidenceResult<Value> {
     for key in ["installation", "fixture", "workflow", "request_id"] {
         ensure(
             required_text(a, &[key])? == required_text(b, &[key])?,

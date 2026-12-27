@@ -88,7 +88,6 @@
   </label>
 {:else if decision.kind === 'assess' && workflow.review?.direction}
   {@const selection = decision}
-  {@const previous = workflow.review.assessments?.find((item) => item.check === selection.check)}
   <p>While you’re away, the daemon can run this reviewer and accept new work within the existing permissions and budget. Protected approvals stay separate.</p>
   <label>Assess which requirement?
     <select required bind:value={selection.check}>
@@ -98,7 +97,6 @@
       {/each}
     </select>
   </label>
-  {#if previous}<p>These choices will replace the previous settings. Rounds already used still count ({previous.rounds}).</p>{/if}
   <label>Reviewer
     <select required bind:value={selection.reviewer}>
       <option value="">Choose a model</option>
@@ -185,7 +183,7 @@
     <button type="button" disabled={decision.checks.length >= 32} onclick={addCheck}>Add protected check</button>
   </fieldset>
 {/if}
-{#if decision.kind === 'attest'}<p>Approve evidence for <strong>{decision.check}</strong>. Consider whether the result supports the objective.</p>{/if}
+{#if decision.kind === 'attest'}<p>Review the evidence for <strong>{decision.check}</strong>. If preview refuses approval, check the verifier’s result and sources before trying again. Finishing is a separate decision.</p>{/if}
 {#if decision.kind === 'stop'}<p>Withdraw future work and request cancellation. Entered work can still settle and incur charges.</p>{/if}
 {#if decision.kind === 'finish'}<p>Ask the daemon to verify current approvals, evidence and outstanding work before closing.</p>{/if}
 <label>Reason for this decision<textarea rows="3" required maxlength="1024" bind:value={decision.reason}></textarea></label>

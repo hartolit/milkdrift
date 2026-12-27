@@ -17,6 +17,7 @@ use std::{
 pub(super) const MEASURE: &str = "delivery-read";
 pub(super) const CHALLENGE: &str = "delivery-challenge";
 pub(crate) const CALIBRATE: &str = "delivery-calibration";
+pub(crate) const CHECK_CLOCK: &str = "delivery-check-clock";
 pub(super) const PRODUCE: &str = "delivery-trace";
 pub(super) const VERIFY: &str = "compare-delivery";
 
@@ -32,10 +33,11 @@ pub(crate) fn profiles(
     directory: &Path,
     base: &Path,
     verifier: Option<&Path>,
+    processes: &[&str],
 ) -> EvidenceResult<Vec<PathBuf>> {
     let original: Value = serde_json::from_slice(&fs::read(base)?)?;
     let mut files = Vec::new();
-    for &capability in capabilities(verifier.is_some()) {
+    for &capability in processes {
         let mut document = original.clone();
         let profile = document
             .get_mut("profile")
@@ -93,6 +95,7 @@ pub(crate) fn profiles(
                 MEASURE => "measurement",
                 CHALLENGE => "challenge",
                 CALIBRATE => "calibration",
+                CHECK_CLOCK => "check-clock",
                 PRODUCE => "trace",
                 _ => return Err("unconfigured evidence process".into()),
             };
@@ -122,6 +125,7 @@ pub(crate) enum Publication {
     Measurement,
     Challenge,
     Calibration,
+    CheckClock,
     Trace,
 }
 
@@ -188,6 +192,13 @@ fn write_output(root: &Path, kind: Publication) -> EvidenceResult {
                 minimum.ok_or("local monotonic clock did not advance")?
             )
         }
+        Publication::CheckClock => {
+            ensure(
+                source(root)?.starts_with("Local monotonic calibration over 4,096 samples."),
+                "expected the clock report",
+            )?;
+            "local".to_owned()
+        }
         Publication::Trace => {
             let original = source(root)?;
             write_private(&root.join("trace.json"), original.as_bytes())?;
@@ -209,6 +220,13 @@ mod tests {
         let path = root.path();
         write_output(path, Publication::Calibration)?;
         assert!(fs::read_to_string(path.join("report.txt"))?.contains("4,096 samples"));
+        let check = tempfile::tempdir()?;
+        let input = check.path().join("source.txt");
+        fs::write(&input, "unrelated")?;
+        assert!(write_output(check.path(), Publication::CheckClock).is_err());
+        fs::copy(path.join("report.txt"), &input)?;
+        write_output(check.path(), Publication::CheckClock)?;
+        assert_eq!(fs::read(check.path().join("report.txt"))?, b"local");
         let measure = tempfile::tempdir()?;
         let sample = Measurement {
             installation: "fixture".into(),

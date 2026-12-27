@@ -19,7 +19,10 @@ and recent request keys for the signed-in actor. With a separate [assessment gra
 an owner can allow an external reviewer to investigate or correct failed
 work while clients are away. Both clients show the gap, the last decisions,
 charges and the reason a check is waiting. The owner still chooses whether
-to adopt a correction or finish.
+to adopt a correction or finish. An open check directs the viewer to inspect
+the evidence. For a verifier with several outputs, compare the named
+publication with the required verdict. The daemon checks the actual bytes,
+sources and current authority at approval.
 
 A direction can include an authenticated peer process visible to the
 reviewer. That choice uses the selected peer generation and does not
@@ -115,10 +118,6 @@ The local model loop checks every turn and tool call. A pause between calls ends
 task with its reported evidence. Resume cannot automatically repeat those effects.
 
 ## Limitations now
-
-Check the actual execution record and verdict before relying on review
-guidance. A suggestion to approve can appear
-before the evidence qualifies. The approval command still checks the evidence.
 
 A required flag alone still allows authorized removal of a queued task.
 For a consequential decision, [protect the check](../operations/daemon.md#review-a-change-of-direction)

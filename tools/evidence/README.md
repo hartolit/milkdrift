@@ -174,6 +174,21 @@ Both runs end with a question about missing browser paint timing. These are
 controlled responses and terminal observations. Neither measures a browser
 frame or establishes why the original delay occurred.
 
+A separate workflow on A gives two names to different required verdicts
+from one verifier. It spends one round, exchanges the names and restarts
+the daemon. In the browser, compare the earlier grant with the requirement
+being authorized and check which one retains the charge. An evidence
+approver can inspect both checks. Only the original owner can approve them.
+
+Two more investigations on A withdraw the review before an owner measures
+refresh time. The same redirect happens just after settlement in one and
+while the endpoint holds the other reply. After restart the reviewer
+proposes each trace under a different name. Both must be refused without
+calling the endpoint again for the measurement. The two original cases
+use four and five calls, the clock uses one and the two manual cases use
+three each. Authorizing the remaining clock round in the browser adds one
+call to those sixteen.
+
 In `apps/web`, set `MILKDRIFT_ASSESSMENT_CONFIG` to the absolute path of
 `target/assessment/browser.json` and run `npm run test:browser -- assessment.spec.ts`.
 For a direct return, connect to B with its private token file. Open **What

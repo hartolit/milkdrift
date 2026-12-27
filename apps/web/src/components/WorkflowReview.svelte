@@ -114,6 +114,7 @@
     });
   }
   function canReview(decision: WorkflowDecisionDto) {
+    if (decision.kind === 'attest' && direction && Object.hasOwn(direction.approvals, decision.check)) return false;
     if (decision.kind === 'disable_assessment' && !ongoing.some((item) => item.check === decision.check)) return false;
     if (decision.kind === 'assess' && (!requirements.length || !reviewers.length)) return false;
     return !direction?.stopped && (decision.kind === 'enroll') === !direction
@@ -191,18 +192,19 @@
     {#if direction.dissent}<button class="quiet" disabled={reading} onclick={(event) => showEvidence(direction.dissent!, event.currentTarget)}>View challenge · {taskLabel(direction.dissent)}</button>{/if}
     <p class="notice">{assessments.length ? 'Next step · ' : ''}{review.next_decision}</p>
     {#if assessments.length}
-      <h3>Ongoing assessment</h3>
+      <h3>{ongoing.length ? 'Ongoing assessment' : 'Earlier assessments'}</h3>
       {#if workflow.execution_grant}
         <p>Owner’s execution grant · {workflow.execution_grant.grant_id} · revision {workflow.execution_grant.grant_revision}</p>
       {/if}
       {#each assessments as item (item.check)}
         {@const disable = { kind: 'disable_assessment' as const, check: item.check, reason: '' }}
-        <article class="obligation" aria-label={`Assessment for ${item.check}`}>
-          <strong>{item.check} · {item.status}</strong>
+        {@const disabledGrant = item.status === 'disabled'}
+        <article class="obligation" aria-label={`Assessment recorded under ${item.check}`}>
+          <strong>{disabledGrant ? 'Earlier grant · ' : ''}{item.check} · {item.status}</strong>
           <p class:notice={item.status === 'waiting'} class:warning={item.status === 'waiting'}>{item.reason}</p>
           {#if item.gap}<p>Evidence gap · {item.gap}</p>{/if}
           <p>Reviewer · {item.reviewer} · direction {item.version}
-            <small>{item.rounds} of {item.round_limit} rounds used · {item.streak} of {item.stall_limit} consecutive rounds without progress</small>
+            <small>Grant history · {item.rounds} of {item.round_limit} rounds used · {item.streak} of {item.stall_limit} consecutive rounds without progress</small>
           </p>
           {#if item.source}
             <button class="connection-row" disabled={reading} onclick={(event) => showEvidence(item.source!, event.currentTarget)}>View outstanding review · {taskLabel(item.source)}</button>
@@ -260,7 +262,13 @@
         {:else}
           {@const decision = { kind: 'attest' as const, check: check.name, reason: '' }}
           <p>Approval pending</p>
-          <p class="field-hint">The verifier must pass first. Approval and finish are separate decisions.</p>
+          {#if !review.can_attest}
+            <p class="field-hint">Your current grant does not allow approval.</p>
+          {:else if check.owner_approval && !review.is_owner}
+            <p class="field-hint">Only the original owner can approve this check.</p>
+          {:else if canReview(decision)}
+            <p class="field-hint">Use View verifier to inspect the inputs and result. Preview checks the evidence before you can confirm.</p>
+          {/if}
           {#if !draft && canReview(decision)}
             <button disabled={locked || capacityBlocked} onclick={() => start(decision)}>Draft approval for {check.name}</button>
           {/if}
@@ -321,12 +329,18 @@
           </details>
         {/if}
       {/if}
+      {#if Object.keys(evidence.result.outputs).length > 1}
+        <p class="notice">This result has multiple outputs. The preview may show a different one. Check the named output for each requirement before approving.</p>
+      {/if}
       <OutputDownloads outputs={evidence.result.outputs} disabled={reading} showIdentity ondownload={download} />
     {:else}<p>No retained result is available yet.</p>{/if}
     <button class="quiet" disabled={reading} onclick={closeEvidence}>Close evidence</button>
   {/if}
   {#if draft}
     <h3 tabindex="-1" bind:this={heading}>{preview ? 'Review' : 'Draft'} · {decisionLabels[draft.decision.kind]}</h3>
+    {#if draft.decision.kind === 'assess' && draft.decision.check && assessments.length}
+      <p class="notice">Earlier rounds for this requirement still count even if it changed names. A grant recorded under this name may belong to another requirement. Preview checks the total limit.</p>
+    {/if}
     {#if !canReview(draft.decision)}
       <p class="notice warning">This decision is unavailable. Your draft is retained.</p>
     {:else if preview}
@@ -339,11 +353,9 @@
       {#if decision.kind === 'attest'}<p>Approve · {decision.check}</p>{/if}
       {#if decision.kind === 'assess'}
         {@const reviewer = reviewers.find((op) => op.capability === decision.reviewer)}
-        {@const previous = assessments.find((item) => item.check === decision.check)}
         <p>Assess · {decision.check}</p>
         <p>Reviewer · {decision.reviewer}{reviewer ? ` · generation ${reviewer.generation}` : ''}</p>
         <p>Maximum rounds · {decision.round_limit}. Ask for help after {decision.stall_limit} {decision.stall_limit === 1 ? 'round' : 'consecutive rounds'} without progress.</p>
-        {#if previous}<p class="notice warning">This replaces the previous settings. Rounds already used still count ({previous.rounds}).</p>{/if}
         {#each decision.sources as id (id)}
           <button class="connection-row" disabled={reading} onclick={(event) => showEvidence(id, event.currentTarget)}>View selected evidence · {taskLabel(id)}</button>
         {:else}<p>No additional evidence sources selected.</p>{/each}
@@ -356,7 +368,7 @@
       {:else if decision.kind === 'attest' && ongoing.some((item) => item.check === decision.check)}
         <p>Approval ends ongoing assessment for this check.</p>
       {:else if decision.kind === 'amend' && ongoing.length}
-        <p class="notice warning">Assessments continue for requirements you keep. Removing a requirement ends its assessment.</p>
+        <p class="notice warning">Removing or renaming a check ends its assessment. Changing the verifier, output or required verdict also needs a fresh grant. Renaming keeps the rounds already spent.</p>
       {/if}
       <p>Reason · {decision.reason}</p>
       {#if decision.kind === 'amend' || decision.kind === 'redirect'}
