@@ -90,6 +90,153 @@ cases check an entered writer through activation and reject mismatched
 markers without touching the source. These are storage fixtures. A live
 container and a peer each require their own physical evidence.
 
+## Workflow delivery under load
+
+The Linux comparison used release builds on the same host and filesystem,
+the [controlled workloads](../../tools/evidence/README.md#measure-competing-workflow-requests)
+and fresh private stores. `dd79574d` includes the diagnostic probes. It
+keeps the previous search and client behavior. `2693387a` changed search
+and `b4b690d1` changed the CLI. The web measurements below use their
+combined build with the return changes before the later pagination fix. No compiler, managed case
+or second browser suite ran during measurement. Raw trials are under
+`target/sprint3/`.
+
+Keep the early failures separate. The first pressure setup hit the
+example actor's 64 MiB allowance. Only the pressure fixture uses 128 MiB.
+A one-millisecond start offset sometimes queued the stop before search
+began serving. Both measured builds use 50 ms and check actual overlap
+on the daemon clock. The first browser comparison lost its correlation
+header at the allowed origin. The [origin regression](../../apps/daemon/src/http/browser.rs)
+checks exposure only on instrumented responses. See `logs/c-pressure1.log`,
+`logs/c-pressure2.log` and `logs/c-visits1.log`.
+
+### Contending with discovery
+
+Each store has 36 trials. Three trials in each cell use the same search,
+second observer activity and control load. Each heavy search must read
+50 nonmatching results totalling 100,000,000 bytes before reaching the
+selected title. Each competing stop targets a running, entered process.
+Start and stop observations include polling, the read and its own queue
+wait. The time a request spends in the owner queue is measured separately.
+
+In `pressure3` and `pressure5`, all 12 competing stops in each run
+arrived during actual search service. All 12 additions also reached the
+queue during discovery. No case timed out, overloaded or resynchronized.
+The table reports median and maximum milliseconds in the heavy cells
+with both controls and an actively refreshing observer.
+
+| Store and build | Direct read | Stop queue wait | Stop reply | Stopped observed | New start observed | Whole search |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fresh before | 5,995 / 6,257 | 6,129 / 6,256 | 6,154 / 6,285 | 6,471 / 6,667 | 6,574 / 6,714 | 6,406 / 6,539 |
+| Fresh after | 219 / 228 | 217 / 302 | 247 / 367 | 949 / 989 | 969 / 1,048 | 5,119 / 5,135 |
+| Populated before | 5,803 / 6,310 | 5,953 / 6,309 | 5,979 / 6,336 | 6,491 / 6,916 | 6,516 / 6,941 | 6,262 / 6,610 |
+| Populated after | 197 / 247 | 373 / 416 | 408 / 448 | 1,123 / 1,168 | 1,151 / 1,192 | 5,562 / 5,643 |
+
+With the second observer idle the worst stop wait on either store
+fell from 6,116 to 239 ms. With active refresh and no search the worst
+stop wait was 300 ms before and 198 ms after. With a title match those
+figures were 237 and 222 ms. The queue delay came from reading and
+checking retained results in a single turn.
+
+[Discovery](../../apps/daemon/src/host/tasks/reads/search.rs) now yields
+after a complete result. Each heavy search took 26 requests instead of
+two. The largest turn read 4,000,000 text bytes instead of 100,000,000.
+Elapsed time can still vary. With active refresh and no competing edits
+one repaired turn still took 2.19 seconds and one full search took
+9.46 seconds. The extra pages matter for manual search. Continue from
+the cursor even on a page without matches.
+
+### Returning from another client
+
+The [return exercise](../../tools/evidence/README.md#return-from-another-client)
+used two Chromium sessions and five accepted edits per store. Each browser
+brackets submission on its own clock. Each daemon records wait, service and
+response on its own clock. The final browser observation requires the same
+notice through two frame callbacks. It cannot establish physical display
+time. These are separate stores from the pressure trials.
+
+For each column below the two numbers are the median and maximum in
+milliseconds, rounded across ten browser observations. Each direct read
+was made once per edit. Setup is outside these intervals. The largest
+clock alignment uncertainty was 60 ms before and 76 ms after. No pair
+needed a retry, resynchronization or overload response.
+
+| Store and build | Direct read | Wait for hint | Session and workflow refresh | Selection to frame | Acceptance to visible |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fresh before | 23 / 56 | 1,343 / 1,829 | 173 / 207 | 24 / 30 | 1,517 / 1,978 |
+| Fresh after | 35 / 65 | 1,331 / 1,747 | 143 / 161 | 24 / 31 | 1,502 / 1,928 |
+| Populated before | 24 / 31 | 1,231 / 1,734 | 146 / 190 | 27 / 32 | 1,416 / 1,911 |
+| Populated after | 25 / 38 | 1,268 / 1,738 | 148 / 163 | 25 / 33 | 1,441 / 1,918 |
+
+In `visitsc3` and `visitsc5`, the longest selected browser read waited
+less than 28 ms in the daemon queue. Service took at most 34 ms and
+response construction less than a millisecond. Selection took at most
+1.4 ms after decoding. The two-second [stream hint](../../apps/daemon/src/http/tasks.rs)
+explains most of the quiet wait. Keep the existing coalesced refresh.
+These observations do not establish the cause of the earlier 40.7 seconds
+including setup. The pressure trials isolate a separate control delay.
+
+Using the issue and the two designated files from `visitsc3/pair-0/`
+took one agent read and about four seconds to identify matching edits,
+compare the intervals and leave the cause open. Each edit reached generation
+seven. The two clients saw it after about 1.85 and 1.98 seconds on B and
+1.33 and 1.91 seconds on C. The files do not say who can approve, what
+is held or how much the workflow can still spend. Those answers required
+the workflow review. The pause was at 28, the current direction at 30 and
+the criterion changed at 32. The terminal showed eight admissions used out
+of 256 and no active starts. Its approval prompt preceded the verdict.
+
+On `directc3`, an agent lost the CLI create reply through the relay.
+A search during settlement returned a generic conflict. Repeating the
+mistyped search, correcting it, checking the receipt, reading the answer
+and asking once took about nine seconds. Choosing the follow-up after
+an ambiguous result required a separate workflow read and a second task
+selection, about nine more seconds. Agent times include command and tool
+overhead. The automated browser times below include script waits. Neither
+is a usability measurement from a volunteer.
+
+On `directc5` the same initial read conflict explained how to restart
+the search. The corrected search, receipt, answer, one follow-up and
+selection of its result took about 12 seconds in all. The ambiguous
+command displayed both results so the agent skipped the separate lookup.
+On the interrupted investigation, the terminal showed the queued
+verifier, lack of approval, 248 remaining admissions, 32 model batches, remaining execution
+time and zero uncertain outcomes. Both browser runs chose the wrong match
+deliberately, returned to the list a second time with an unsent question
+and submitted exactly once. The second needed 15 Enter actions instead of
+16. The last action came after 4.64 seconds versus 4.59 before. The client
+kept the query, returned focus to the chosen card and selected the accepted
+follow-up. All three evidence inspections returned focus to their source,
+up from zero. The card still shows a summary. Search explains that a
+retained answer can match without exposing its contents in the list.
+
+An agent also operated the production client in a fresh in-app browser
+against `agentbrowser5`. After a CLI submission lost its reply, a search
+for “slow committee” failed. “Slow commit” found the workflow by its answer.
+From connection, it took 25 seconds to read the original, 50 to read the
+one follow-up and 61 to confirm the generation-one receipt. The first
+uncertainty was which model the browser would use. The selector identified
+the sole model. Returning to the list kept focus as the card refreshed
+from one task to two. The agent disconnected and forgot the temporary
+address. This used one machine and no human participant.
+
+The first complete browser run on the repaired server failed nine
+of 49 cases. Eight stopped at a helper's eighth page. One expected
+two cards on the same page. The [browser checks](../../apps/web/tests/browser/discovery.ts)
+now follow the client's actual search and cursor, compare each rendered
+page with its response and reject repeated cursors. The separate
+[canvas case](../../apps/web/tests/browser/connected-task.spec.ts) checks
+both titles exactly once across all pages. No deadlines changed.
+
+The longer search exposed a keyboard problem. Replacing the page controls
+moved focus to the body. The [component regression](../../apps/web/src/App.test.ts)
+failed before repair and passed afterward. The browser now returns focus
+to the continuation on an empty page or to the first match, unless the
+user has already moved elsewhere. Searching through retained text can
+still take many explicit page turns. On `c71455d0` all 228 web unit tests, 49 connected and canvas cases,
+two assessment returns and the paired return passed. See `logs/c-web6.log`
+and `logs/c-revisit6.log`. The failed set is in `logs/c-webboth.log`.
+
 ## Integrated Linux verification
 
 On December 26, 2026, `c50eaeda` ran on the [qualified Linux host](#podman-project-attachment)

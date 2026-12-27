@@ -1,6 +1,6 @@
 # Sprint 3 · Keep a workflow usable as it grows
 
-**Phase C in progress.** The [roadmap](../../../product/roadmap.md) owns scope. The
+**Phase D in progress.** The [roadmap](../../../product/roadmap.md) owns scope. The
 [orchestrator](orchestrator.md) owns integration and acceptance. The scan starts at
 `008bc523`. The review and preparation checkpoint is `d6d1bd12`.
 
@@ -17,7 +17,8 @@ formats unchanged. Follow [04](04-removal.md#support-boundary) for the adoption 
 | 02 | `9d6738e1` removed competition for withdrawal space. Converted old copies at 4,095 and 4,096 receipts and at the byte ceiling. Verified replay, conflict, activation races and CLI and browser recovery. Recheck old copies after 04 and in 06. |
 | 03 | `9d6738e1` replaced state-only outcome identity. All 57 model admission cases and both browser returns passed. Earlier opaque evidence requires manual review. Keep this refusal through 04 and the interrupted run in 06. |
 | 04 | `82ec03f9` removed managed transfers and graph conversations. Old grants, entered writers, peer proof, scoped receipt checks, direct refusal, follow-up, tool calls and all supported layouts passed. Peer artifacts arrive after acceptance and must pass preparation. Repeat on the integrated candidate in 06. |
-| 05 | Start from `82ec03f9`. Freeze measurement changes first. Compare identical release workloads before changing search or refresh, then repeat the difficult returns and contend for the same controls. |
+| 05 | `c71455d0` removed the long single-turn search, misleading approval hints and lost selection. The worst competing stop wait fell from 6,309 to 416 ms. All 52 browser cases passed after the paging repair. See [measurements](../../verification-evidence.md#workflow-delivery-under-load). Recheck the tradeoff in 06. |
+| 06 | Start from `c71455d0`. Use a fresh matched pair in the interrupted workflow. Preserve the unpaired refusals and require a distinct owner approval before the full gate. |
 
 Phase A took about 37 minutes from launch. The shared run passed 979 cases,
 including all 30 repository contracts. The manual Podman case belongs to 06.
@@ -37,6 +38,17 @@ static checks. A lint on a required stored null cost one static rerun.
 The longest shared test run took about four minutes after the queue wait.
 Keep timing runs exclusive in C. Separate the measurement and repair
 checkpoints so a change in instrumentation cannot explain the result.
+
+Phase C took 48 minutes, starting with instrumentation only. Two setup errors and a missing
+browser header delayed the matched runs. Freezing the measurement build
+kept the repairs separate but held three writers for about 11 minutes.
+The 376 automatic Rust checks shared one run. The manual project case
+remains for 06. The first browser run passed 40 of 49 and exposed a focus
+loss and two fixture assumptions about pages. Repeating the browser runs
+and unit checks cost another seven and a half minutes. Rust inputs stayed fixed.
+Check continuation consumers before the next long run. In D, rehearse
+both the valid and deliberately unpaired paths before the full gate.
+Keep release helpers together and browser and managed runs exclusive.
 
 A person should be able to leave an investigation running, return to the same objective,
 renew it, cancel unwanted work and compare different results. A history of earlier decisions
