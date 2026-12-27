@@ -4,18 +4,23 @@
 mod allowance;
 #[path = "redirect/completion.rs"]
 mod completion;
+#[path = "redirect/observation.rs"]
+mod observation;
 #[path = "redirect/pair.rs"]
 mod pair;
 #[path = "redirect/provider.rs"]
 mod provider;
 #[path = "redirect/return_visit.rs"]
 mod return_visit;
+#[path = "redirect/services.rs"]
+mod services;
 use super::{
     Accepted, BinaryDaemon, ClientError, ControlClient, DaemonConfig, ErrorCode, Ipv4Addr,
     OPERATOR_TOKEN, OWNER_TOKEN, Path, PathBuf, REVIEW_TOKEN, Recovery, Relay, TcpListener,
     TempDir, TestResult, Url, control_client, fs, investigation, origin_configuration,
     placement_config, remote_request, start_plan, wait_status,
 };
+use futures_util::FutureExt;
 use milkdrift_control_protocol::{
     task_execution::{TaskExecutionDto, TaskProjectAccessDto},
     tasks::{
@@ -25,11 +30,15 @@ use milkdrift_control_protocol::{
         WorkflowOperationDto, WorkflowReadDto, WorkflowReceipt,
     },
 };
+use observation::{wait, wait_after};
 pub(super) use pair::{Traces, comparison};
 use provider::{Provider, Responses};
 use serde_json::json;
-use std::{sync::atomic::Ordering, time::Duration};
-use tokio::time::{Instant, sleep, timeout};
+use services::Services;
+use std::{
+    os::unix::fs::PermissionsExt, panic::AssertUnwindSafe, sync::atomic::Ordering, time::Duration,
+};
+use tokio::time::timeout;
 
 const PLANNER: &str = "controlled-planner";
 const REVIEW: &str = "R · Challenge the daemon explanation";
@@ -60,6 +69,7 @@ async fn interrupted_pair_requires_owner_approval_before_finish() -> TestResult 
 }
 
 async fn run(physical: bool, traces: Option<&Traces>) -> TestResult {
+    observation::enable_delivery_log()?;
     let parent = if physical {
         PathBuf::from(std::env::var("MILKDRIFT_LINUX_EVIDENCE_PARENT")?)
     } else {
@@ -69,14 +79,70 @@ async fn run(physical: bool, traces: Option<&Traces>) -> TestResult {
     let mut origin = tempfile::Builder::new()
         .prefix("redirect-")
         .tempdir_in(&parent)?;
+    let mut serving = tempfile::Builder::new()
+        .prefix("serving-")
+        .tempdir_in(&parent)?;
+    for root in [&origin, &serving] {
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
+    }
     if physical {
         origin.disable_cleanup(true);
+        serving.disable_cleanup(true);
     }
-    let serving = TempDir::new_in(&parent)?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-    let mut relay = Relay::start(Recovery::Redirect, &listener).await?;
-    let mut config = origin_configuration(&origin, &relay.endpoint, Recovery::Redirect)?;
-    let provider = Provider::start(origin.path(), &mut config, physical, traces.is_some()).await?;
+    let mut services = Services::new(Relay::start(Recovery::Redirect, &listener).await?);
+    // Keep resources outside the unwind boundary. Only shutdown may use
+    // them after an assertion failed, and the original panic still fails the test.
+    let result = AssertUnwindSafe(investigate(
+        &mut services,
+        &origin,
+        &serving,
+        listener,
+        physical,
+        traces,
+    ))
+    .catch_unwind()
+    .await;
+    let shutdown = services
+        .shutdown(&origin, matches!(result, Ok(Ok(_))))
+        .await;
+    let workflow = match result {
+        Ok(Ok(workflow)) => workflow,
+        Ok(Err(error)) => {
+            return Err(format!("investigation failed ({error}), shutdown {shutdown:?}").into());
+        }
+        Err(panic) => {
+            observation::report(format_args!(
+                "after assertion failure, shutdown {shutdown:?}"
+            ));
+            std::panic::resume_unwind(panic);
+        }
+    };
+    shutdown?;
+    assert_eq!(
+        fs::read_to_string(serving.path().join("entries"))?,
+        super::MEASUREMENT
+    );
+    return_visit::verify_steps(&origin, &workflow)?;
+    if physical {
+        serving.close()?;
+    }
+    Ok(())
+}
+
+async fn investigate(
+    services: &mut Services,
+    origin: &TempDir,
+    serving: &TempDir,
+    listener: TcpListener,
+    physical: bool,
+    traces: Option<&Traces>,
+) -> TestResult<String> {
+    let relay = &mut services.relay;
+    let mut config = origin_configuration(origin, &relay.endpoint, Recovery::Redirect)?;
+    let provider = services
+        .provider
+        .insert(Provider::start(origin.path(), &mut config, physical, traces.is_some()).await?);
     let network = config
         .actors
         .iter()
@@ -95,7 +161,7 @@ async fn run(physical: bool, traces: Option<&Traces>) -> TestResult {
         .network = network;
     pair::configure(origin.path(), &mut config, physical)?;
     if physical {
-        investigation::prepare(&origin, &mut config)?;
+        investigation::prepare(origin, &mut config)?;
     }
     let folder = origin.path().join("folder");
     for subdir in ["trace", "notes", "old"] {
@@ -104,15 +170,18 @@ async fn run(physical: bool, traces: Option<&Traces>) -> TestResult {
     fs::write(folder.join("notes/brief"), "Independent local calibration.")?;
     let path = origin.path().join("daemon.toml");
     fs::write(&path, toml::to_string(&config)?)?;
-    let mut first = BinaryDaemon::start(
-        &path,
-        Url::parse("http://127.0.0.1:0/")?,
-        origin.path(),
-        |endpoint| control_client(endpoint, OWNER_TOKEN),
-        |dir| fs::read_to_string(dir.join("daemon.stderr")).unwrap_or_default(),
-    )
-    .await?;
-    let host = placement_config(&serving, "peer-a", "peer-b", &first.endpoint, "measurement")?;
+    let first = services.first.insert(
+        BinaryDaemon::start(
+            &path,
+            Url::parse("http://127.0.0.1:0/")?,
+            origin.path(),
+            |endpoint| control_client(endpoint, OWNER_TOKEN),
+            |dir| fs::read_to_string(dir.join("daemon.stderr")).unwrap_or_default(),
+        )
+        .await?,
+    );
+    let mut host = placement_config(serving, "peer-a", "peer-b", &first.endpoint, "measurement")?;
+    normal_maintenance(&mut host);
     // Spare capacity ensures a reworded M must be refused on its substance
     // even while the original invocation occupies a real serving permit.
     let profile = host
@@ -125,23 +194,24 @@ async fn run(physical: bool, traces: Option<&Traces>) -> TestResult {
         .pointer_mut("/profile/max_concurrent")
         .ok_or("missing serving bound")? = json!(2);
     fs::write(profile, serde_json::to_vec(&serving_process)?)?;
-    let fixture = if physical {
-        Some(investigation::measurement(&serving, &host).await?)
-    } else {
-        None
-    };
-    let server = start_plan(host.validate(serving.path())?, listener).await?;
+    if physical {
+        investigation::measurement(serving, &host, &mut services.fixture).await?;
+    }
+    let server = services
+        .server
+        .insert(start_plan(host.validate(serving.path())?, listener).await?);
     let operator = control_client(&first.endpoint, OPERATOR_TOKEN)?;
     assert!(operator.peer_action("peer-a", "connect").await?.connected);
     let request = opening(&first.client, &folder, physical).await?;
     let receipt = if physical {
         investigation::begin(
-            &origin,
+            origin,
             &operator,
             &first.client,
             request,
             &first.endpoint,
             traces,
+            &mut services.installation,
         )
         .await?
     } else {
@@ -193,11 +263,12 @@ async fn run(physical: bool, traces: Option<&Traces>) -> TestResult {
     let second = control_client(&first.endpoint, OWNER_TOKEN)?.with_daemon_identity("peer-b")?;
     let generation = redirect(&second, &receipt, carry, traces.is_some()).await?;
     replies.stale.release.notify_one();
-    let rejected = wait(&second, workflow, |view| {
-        assessment(view).is_ok_and(|p| p.status == "waiting")
+    let rejected = wait_after(&second, workflow, replies.repeat.notified(), WAIT, |view| {
+        assessment(view).is_ok_and(|p| p.decisions.len() >= 2)
     })
     .await?;
     let policy = assessment(&rejected)?;
+    assert_eq!(policy.status, "waiting", "{policy:?}");
     let [repeat, stale] = policy.decisions.as_slice() else {
         return Err(format!("expected two declined proposals: {policy:?}").into());
     };
@@ -212,13 +283,19 @@ async fn run(physical: bool, traces: Option<&Traces>) -> TestResult {
     drop(operator);
     drop(second);
     assert_eq!(relay.lookups(), 0);
-    first.stop()?;
+    services
+        .first
+        .take()
+        .ok_or("origin never started")?
+        .stop()?;
     relay.origin_exited();
-    let resumed = start_plan(
-        DaemonConfig::load(&path)?,
-        TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?,
-    )
-    .await?;
+    let resumed = services.resumed.insert(
+        start_plan(
+            DaemonConfig::load(&path)?,
+            TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?,
+        )
+        .await?,
+    );
     let owner = control_client(&resumed.endpoint, OWNER_TOKEN)?;
     let held = wait_status(&owner, workflow, measured, "waiting").await?;
     assert_eq!(held.frozen, original.frozen);
@@ -243,29 +320,25 @@ async fn run(physical: bool, traces: Option<&Traces>) -> TestResult {
     assert_eq!(released.capacity.waits.uncertain, 0);
     assert_eq!(relay.lookups(), 4);
     if physical {
-        investigation::check_measurement(&serving, &origin, &owner, workflow, measured).await?;
-        if let Some(store) = fixture {
-            store.stop().await?;
-        }
+        investigation::check_measurement(serving, origin, &owner, workflow, measured).await?;
         if let Some(traces) = traces {
-            completion::finish(&origin, &resumed.endpoint, &owner, &receipt, traces).await?;
+            completion::finish(origin, &resumed.endpoint, &owner, &receipt, traces).await?;
         }
-        investigation::finish(&origin, &resumed.client, &owner, workflow).await?;
+        investigation::verify_brief(origin, workflow)?;
         fs::write(
             origin.path().join("redirect.json"),
             serde_json::to_vec_pretty(&owner.workflow(workflow).await?)?,
         )?;
     }
-    resumed.stop().await?;
-    relay.stop().await?;
-    server.stop().await?;
-    provider.finish().await?;
-    assert_eq!(
-        fs::read_to_string(serving.path().join("entries"))?,
-        super::MEASUREMENT
-    );
-    return_visit::verify_steps(&origin, workflow)?;
-    Ok(())
+    Ok(workflow.clone())
+}
+
+// Workflow progress is signalled by commits and deadlines. The accelerated
+// retention fixture also samples durable clocks on every maintenance pass.
+// Use the daemon's ordinary cadence across all three cooperating hosts.
+pub(super) fn normal_maintenance(config: &mut DaemonConfig) {
+    config.runtime.maintenance_interval_ms =
+        milkdrift_daemon::RuntimeHostConfig::default().maintenance_interval_ms;
 }
 
 async fn opening(
@@ -340,24 +413,6 @@ fn assessment(view: &WorkflowReadDto) -> TestResult<&AssessmentDto> {
         return Err("expected one assessment".into());
     };
     Ok(item)
-}
-
-async fn wait(
-    api: &ControlClient,
-    id: &str,
-    condition: impl Fn(&WorkflowReadDto) -> bool,
-) -> TestResult<WorkflowReadDto> {
-    let until = Instant::now() + WAIT;
-    loop {
-        let view = api.workflow(id).await?;
-        if condition(&view) {
-            return Ok(view);
-        }
-        if Instant::now() >= until {
-            return Err(format!("workflow did not reach expected state: {view:?}").into());
-        }
-        sleep(Duration::from_millis(20)).await;
-    }
 }
 
 async fn change(

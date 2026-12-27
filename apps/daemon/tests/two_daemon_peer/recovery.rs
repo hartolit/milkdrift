@@ -13,6 +13,7 @@ use super::{
     binary::BinaryDaemon,
     control_client,
     placement::{placement_config, reopened_workflow},
+    read_before,
     relay::{Accepted, Recovery, Relay},
     remote_request, start_plan, write_secret,
 };
@@ -97,6 +98,10 @@ fn origin_configuration(
     scenario: Recovery,
 ) -> TestResult<DaemonConfig> {
     let mut origin = placement_config(root, "peer-b", "peer-a", relay, "calibration")?;
+    #[cfg(target_os = "linux")]
+    if scenario == Recovery::Redirect {
+        redirect::normal_maintenance(&mut origin);
+    }
     if scenario == Recovery::Interrupted {
         // Leave the five-second process its full allowance, then let the original
         // deadline pass before asking for the retained bytes.
@@ -223,7 +228,9 @@ async fn interrupt(scenario: Recovery, browser_token: Option<&Path>) -> TestResu
     // decides whether this exercise uses contiguous observations or a tombstone.
     let deadline = Instant::now() + RUN_OBSERVATION_TIMEOUT;
     loop {
-        let health = server.client.health().await?.peer_executions;
+        let health = read_before(deadline, server.client.health())
+            .await?
+            .peer_executions;
         if (health.hot_terminal_count, health.tombstone_count)
             == if scenario == Recovery::Hot {
                 (1, 0)
@@ -350,7 +357,7 @@ async fn wait_status(
 ) -> TestResult<TaskReadDto> {
     let deadline = Instant::now() + RUN_OBSERVATION_TIMEOUT;
     loop {
-        let read = owner.task(workflow, task).await?;
+        let read = read_before(deadline, owner.task(workflow, task)).await?;
         if read
             .peer_recovery
             .as_ref()
@@ -479,7 +486,7 @@ async fn independent_work(
         .await?;
     let deadline = Instant::now() + RUN_OBSERVATION_TIMEOUT;
     loop {
-        let snapshot = owner.workflow(&receipt.workflow_id).await?;
+        let snapshot = read_before(deadline, owner.workflow(&receipt.workflow_id)).await?;
         let ready = snapshot
             .tasks
             .iter()

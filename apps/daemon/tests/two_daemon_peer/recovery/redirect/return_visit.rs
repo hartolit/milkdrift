@@ -4,7 +4,7 @@ use super::{
     Accepted, BROWSER, CLIENT, ChangeWorkflowRequest, ClientError, ControlClient, ErrorCode,
     InputValue, Ordering, Paused, REVIEW_TOKEN, Responses, TaskChangeDto, TaskReadDto,
     TaskStateDto, TempDir, TestResult, Url, WorkflowReceipt, alias, assessment, change,
-    control_client, provider, wait,
+    control_client, provider, wait, wait_after,
 };
 use milkdrift_control_protocol::tasks::{InputBinding, TaskBindingRedirectDto, WorkflowReadDto};
 use milkdrift_persistence::WorkflowStore;
@@ -142,20 +142,29 @@ pub(super) async fn repair(
             pause_generation: paused.generation,
         }],
     };
+    replies
+        .resume
+        .set(tokio::time::Instant::now())
+        .map_err(|_| "second resume")?;
     let resumed = owner.change_workflow(id, &resume).await?;
     assert_eq!(owner.change_workflow(id, &resume).await?, resumed);
-    let view = wait(owner, id, |v| {
-        assessment(v).is_ok_and(|p| p.status == "waiting")
-            && v.tasks
-                .iter()
-                .filter(|t| t.title == provider::READER)
-                .all(|t| t.state == TaskStateDto::Completed)
-            && v.tasks.iter().any(|t| {
-                t.title == super::pair::RECHECK
-                    && t.state == TaskStateDto::Completed
-                    && t.has_result
-            })
-    })
+    let view = wait_after(
+        owner,
+        id,
+        replies.question_ready.notified(),
+        super::WAIT,
+        |v| {
+            let mut readers = v.tasks.iter().filter(|t| t.title == provider::READER);
+            assessment(v).is_ok_and(|p| p.status == "waiting")
+                && readers.clone().count() == provider::READERS.len()
+                && readers.all(|t| t.state == TaskStateDto::Completed)
+                && v.tasks.iter().any(|t| {
+                    t.title == super::pair::RECHECK
+                        && t.state == TaskStateDto::Completed
+                        && t.has_result
+                })
+        },
+    )
     .await?;
     assert_eq!(view.capacity.waits.uncertain, 1);
     let policy = assessment(&view)?;

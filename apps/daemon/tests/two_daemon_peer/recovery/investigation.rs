@@ -6,7 +6,8 @@ mod returning;
 use super::*;
 use milkdrift_authority::{AccessMode, FilesystemScope};
 use milkdrift_capability::managed::{
-    MANAGED_SCHEMA_VERSION, ManagedAction, ManagedName, ManagedRequest,
+    MANAGED_SCHEMA_VERSION, ManagedAction, ManagedName, ManagedRequest, ManagedResponse,
+    RecipeReference,
 };
 use milkdrift_control_protocol::{
     methods::{
@@ -108,6 +109,7 @@ async fn attach(
     operator: &ControlClient,
     owner: &ControlClient,
     workflow: &str,
+    installation: &mut Option<Installation>,
 ) -> TestResult {
     let recipe = LinuxRecipe::from_json(&fs::read(std::env::var("MILKDRIFT_LINUX_RECIPE")?)?)?
         .reference()?;
@@ -118,7 +120,15 @@ async fn attach(
         },
     )?;
     assert!(owner.manage_resources(&preview).await.is_err());
-    assert_eq!(operator.manage_resources(&preview).await?.state, "prepared");
+    let prepared = operator.manage_resources(&preview).await?;
+    assert_eq!(prepared.state, "prepared");
+    assert_eq!(prepared.version, 0, "expected a fresh installation");
+    // Apply can lose its response after the daemon has accepted it.
+    // Save the intended generation before submitting the mutation.
+    *installation = Some(Installation {
+        recipe: recipe.clone(),
+        generation: prepared.generation,
+    });
     let accepted = operator
         .manage_resources(&managed("apply", ManagedAction::Apply { recipe })?)
         .await?;
@@ -209,7 +219,7 @@ pub(super) async fn result(
 ) -> TestResult<(TaskReadDto, Vec<u8>)> {
     let deadline = Instant::now() + RUN_OBSERVATION_TIMEOUT;
     loop {
-        let task = owner.task(workflow, id).await?;
+        let task = read_before(deadline, owner.task(workflow, id)).await?;
         if task.state == TaskStateDto::Completed {
             let output = task
                 .result
@@ -217,14 +227,16 @@ pub(super) async fn result(
                 .and_then(|result| result.outputs.get(name))
                 .ok_or("named output missing")?;
             let artifact = output.artifact_id.as_deref().ok_or("named output hidden")?;
-            let bytes = owner
-                .artifact_range(
+            let bytes = read_before(
+                deadline,
+                owner.artifact_range(
                     artifact,
                     0,
                     output.bytes.checked_sub(1).ok_or("empty answer")?,
-                )
-                .await?
-                .bytes;
+                ),
+            )
+            .await?
+            .bytes;
             return Ok((task, bytes));
         }
         if Instant::now() >= deadline
@@ -513,11 +525,12 @@ pub(super) async fn begin(
     request: CreateWorkflowRequest,
     endpoint: &Url,
     traces: Option<&super::redirect::Traces>,
+    installation: &mut Option<Installation>,
 ) -> TestResult<WorkflowReceipt> {
     let workflow = returning::plain(endpoint, owner).await?;
     let reports = super::redirect::comparison(owner, &workflow, traces).await?;
     assert_eq!(reports.workflow_id, workflow);
-    attach(root, operator, owner, &workflow).await?;
+    attach(root, operator, owner, &workflow, installation).await?;
     let remote = &request
         .tasks
         .first()
@@ -541,31 +554,73 @@ pub(super) async fn begin(
     change(owner, &workflow, &request.request_id, additions).await
 }
 
-pub(super) async fn finish(
-    root: &TempDir,
-    operator: &ControlClient,
-    owner: &ControlClient,
-    workflow: &str,
-) -> TestResult {
-    let inspect = managed("inspect", ManagedAction::Inspect {})?;
-    let installed = operator.manage_resources(&inspect).await?;
-    let mut remove = managed("remove", ManagedAction::Remove {})?;
-    remove.expected_version = installed.version;
-    operator.manage_resources(&remove).await?;
-    let state = operator.manage_resources(&inspect).await?;
-    fs::write(
-        root.path().join("removal.json"),
-        serde_json::to_vec_pretty(&state)?,
-    )?;
-    assert_eq!(state.state, "removed", "{:?}", state.diagnostics);
-    assert!(
-        !owner
+pub(super) struct Installation {
+    recipe: RecipeReference,
+    generation: u64,
+}
+
+impl Installation {
+    fn remove_request(&self, installed: &ManagedResponse) -> TestResult<ManagedRequest> {
+        let mut remove = managed("remove", ManagedAction::Remove {})?;
+        if installed.installation != remove.installation
+            || installed.recipe.as_ref() != Some(&self.recipe)
+            || installed.generation != self.generation
+            || installed.pending.is_some()
+            || !installed.blockers.is_empty()
+            || !matches!(installed.state.as_str(), "running" | "stopped")
+            || installed.observed_running.is_none()
+            || installed.observed_running != installed.desired_running
+        {
+            return Err(
+                "retaining changed, blocked or uncertain installation, inspect inspection.json"
+                    .into(),
+            );
+        }
+        remove.expected_version = installed.version;
+        Ok(remove)
+    }
+
+    pub(super) async fn remove(self, root: &TempDir, endpoint: &Url) -> TestResult {
+        let operator = control_client(endpoint, OPERATOR_TOKEN)?;
+        let inspect = managed("inspect", ManagedAction::Inspect {})?;
+        let installed = operator.manage_resources(&inspect).await?;
+        let inspection = fs::write(
+            root.path().join("inspection.json"),
+            serde_json::to_vec_pretty(&installed)?,
+        );
+        let remove = self.remove_request(&installed)?;
+        // Even a lost reply must be followed by an independent inspection.
+        // Do not retry the mutation or treat acceptance as proof of removal.
+        let acceptance = operator.manage_resources(&remove).await;
+        let state = operator.manage_resources(&inspect).await?;
+        fs::write(
+            root.path().join("removal.json"),
+            serde_json::to_vec_pretty(&state)?,
+        )?;
+        if state.state != "removed" || state.pending.is_some() || !state.blockers.is_empty() {
+            return Err(format!(
+                "removal unconfirmed ({:?}), response {acceptance:?}",
+                state.diagnostics
+            )
+            .into());
+        }
+        let owner = control_client(endpoint, OWNER_TOKEN)?;
+        if owner
             .project_environments()
             .await?
             .items
             .iter()
             .any(|e| e.available && matches!(e.environment, ProjectEnvironmentDto::Podman { .. }))
-    );
+        {
+            return Err("project worker still advertised after removal".into());
+        }
+        acceptance?;
+        inspection?;
+        Ok(())
+    }
+}
+
+pub(super) fn verify_brief(root: &TempDir, workflow: &str) -> TestResult {
     let direct: serde_json::Value =
         serde_json::from_slice(&fs::read(root.path().join("folder/brief"))?)?;
     assert_eq!(
@@ -575,12 +630,68 @@ pub(super) async fn finish(
     Ok(())
 }
 
+#[test]
+fn cleanup_preserves_uncertain_or_changed_installations() -> TestResult {
+    let expected = Installation {
+        recipe: RecipeReference {
+            name: ManagedName::new("probe")?,
+            digest: blake3::hash(b"disposable-recipe").to_string(),
+        },
+        generation: 1,
+    };
+    let mut observed = ManagedResponse {
+        accepted_evaluation: None,
+        evaluation: None,
+        schema_version: MANAGED_SCHEMA_VERSION,
+        installation: ManagedName::new("pair")?,
+        version: 19,
+        generation: 1,
+        state: "running".into(),
+        desired_running: Some(true),
+        observed_running: Some(true),
+        recipe: Some(expected.recipe.clone()),
+        resources: vec![],
+        blockers: vec![],
+        pending: None,
+        capabilities: vec![],
+        diagnostics: vec![],
+    };
+    let request = expected.remove_request(&observed)?;
+    assert_eq!(request.expected_version, 19);
+    assert_eq!(request.action, ManagedAction::Remove {});
+    observed.observed_running = None;
+    assert!(expected.remove_request(&observed).is_err());
+    observed.observed_running = Some(true);
+    observed.pending = Some("apply".into());
+    assert!(expected.remove_request(&observed).is_err());
+    observed.pending = None;
+    observed
+        .blockers
+        .push(milkdrift_capability::managed::ManagedBlocker {
+            use_id: "reader".into(),
+            execution: "measurement".into(),
+            generation: 1,
+            claim: 1,
+            editing: vec![],
+            state: "uncertain".into(),
+        });
+    assert!(expected.remove_request(&observed).is_err());
+    observed.blockers.clear();
+    observed.generation = 2;
+    assert!(expected.remove_request(&observed).is_err());
+    observed.generation = 1;
+    observed.recipe = None;
+    assert!(expected.remove_request(&observed).is_err());
+    Ok(())
+}
+
 // The measuring process gets only an observer credential for a separate
 // fixture on its host. The owner of the investigation never reads that store.
 pub(super) async fn measurement(
     serving: &TempDir,
     host: &DaemonConfig,
-) -> TestResult<crate::RunningDaemon> {
+    fixture: &mut Option<crate::RunningDaemon>,
+) -> TestResult {
     let root = tempfile::tempdir_in(serving.path())?;
     let mut config = origin_configuration(
         &root,
@@ -604,11 +715,16 @@ pub(super) async fn measurement(
         observer.credential_ref.clone(),
         SecretSourceConfig::File { path },
     );
-    let daemon = start_plan(
-        config.validate(root.path())?,
-        TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?,
-    )
-    .await?;
+    let daemon = fixture.insert(
+        start_plan(
+            config.validate(root.path())?,
+            TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?,
+        )
+        .await?,
+    );
+    // Keep this store under the serving root through shutdown, including
+    // when an error interrupts population partway through.
+    drop(root.keep());
     let owner = control_client(&daemon.endpoint, OWNER_TOKEN)?;
     let mut first = None;
     for index in 0..16 {
@@ -665,9 +781,7 @@ pub(super) async fn measurement(
         workflow
     ]);
     fs::write(profile, serde_json::to_vec(&document)?)?;
-    // The serving host's TempDir owns this subdirectory through shutdown.
-    drop(root.keep());
-    Ok(daemon)
+    Ok(())
 }
 
 pub(super) async fn check_measurement(

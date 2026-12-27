@@ -57,11 +57,31 @@ struct RunningDaemon {
 
 impl RunningDaemon {
     async fn stop(self) -> TestResult {
-        let signal = self.stop.send(());
-        tokio::time::timeout(Duration::from_secs(10), self.task).await???;
-        signal.map_err(|()| "daemon shutdown receiver disappeared")?;
-        Ok(())
+        stop_listener(self.stop, self.task, Duration::from_secs(10)).await
     }
+}
+
+// Sending the shutdown signal can fail when a server already exited.
+// Always join it so a failed handler or early exit stays visible.
+async fn stop_listener<E: std::error::Error + 'static>(
+    stop: oneshot::Sender<()>,
+    mut task: JoinHandle<Result<(), E>>,
+    limit: Duration,
+) -> TestResult {
+    let signal = stop.send(());
+    match tokio::time::timeout(limit, &mut task).await {
+        Ok(result) => result??,
+        Err(_) => {
+            task.abort();
+            let joined = tokio::time::timeout(Duration::from_secs(1), task).await;
+            return Err(format!(
+                "listener shutdown unconfirmed after {limit:?}, abort join {joined:?}"
+            )
+            .into());
+        }
+    }
+    signal.map_err(|()| "listener shutdown receiver disappeared")?;
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -283,8 +303,9 @@ async fn start_plan(
     config: DaemonPlan,
     listener: tokio::net::TcpListener,
 ) -> TestResult<RunningDaemon> {
-    let host = DaemonHost::start(config)?;
     let endpoint = Url::parse(&format!("http://{}/", listener.local_addr()?))?;
+    let client = control_client(&endpoint, OPERATOR_TOKEN)?;
+    let host = DaemonHost::start(config)?;
     let (stop, stopped) = oneshot::channel();
     let task = tokio::spawn(serve(listener, host, async move {
         // Sender loss also requests shutdown when a test exits early.
@@ -292,14 +313,17 @@ async fn start_plan(
             tracing::debug!("fixture caller exited; shutting down daemon");
         }
     }));
-    let client = control_client(&endpoint, OPERATOR_TOKEN)?;
-    client.readiness().await?;
-    Ok(RunningDaemon {
+    let daemon = RunningDaemon {
         endpoint,
         client,
         stop,
         task,
-    })
+    };
+    if let Err(error) = daemon.client.readiness().await {
+        let shutdown = daemon.stop().await;
+        return Err(format!("daemon readiness failed ({error}), shutdown {shutdown:?}").into());
+    }
+    Ok(daemon)
 }
 
 fn control_client(
@@ -500,10 +524,26 @@ async fn remote_request(
     Ok(request)
 }
 
+// A client has its own transport timeouts and read retries. A poll cannot
+// spend another transport allowance after its observation budget expires.
+async fn read_before<T>(
+    deadline: tokio::time::Instant,
+    read: impl Future<Output = Result<T, milkdrift_control_client::ClientError>>,
+) -> TestResult<T> {
+    if tokio::time::Instant::now() >= deadline {
+        return Err("peer observation deadline reached before read".into());
+    }
+    let response = tokio::time::timeout_at(deadline, read).await??;
+    if tokio::time::Instant::now() >= deadline {
+        return Err("peer observation deadline reached during read".into());
+    }
+    Ok(response)
+}
+
 async fn completed_tasks(client: &ControlClient, workflow: &str) -> TestResult<Vec<TaskReadDto>> {
     let deadline = tokio::time::Instant::now() + RUN_OBSERVATION_TIMEOUT * 2;
     loop {
-        let read = client.workflow(workflow).await?;
+        let read = read_before(deadline, client.workflow(workflow)).await?;
         if read.tasks.iter().any(|task| {
             matches!(
                 task.state,
@@ -512,7 +552,7 @@ async fn completed_tasks(client: &ControlClient, workflow: &str) -> TestResult<V
         }) {
             let mut details = Vec::new();
             for task in &read.tasks {
-                details.push(client.task(workflow, &task.id).await?);
+                details.push(read_before(deadline, client.task(workflow, &task.id)).await?);
             }
             return Err(format!("peer task execution failed: {details:?}").into());
         }
@@ -523,15 +563,17 @@ async fn completed_tasks(client: &ControlClient, workflow: &str) -> TestResult<V
         {
             let mut tasks = Vec::new();
             for task in &read.tasks {
-                tasks.push(client.task(workflow, &task.id).await?);
+                tasks.push(read_before(deadline, client.task(workflow, &task.id)).await?);
             }
             tasks.sort_by(|a, b| a.definition.title.cmp(&b.definition.title));
             return Ok(tasks);
         }
-        if tokio::time::Instant::now() >= deadline {
+        if tokio::time::timeout_at(deadline, tokio::time::sleep(Duration::from_millis(20)))
+            .await
+            .is_err()
+        {
             return Err(format!("peer workflow did not settle: {read:?}").into());
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 

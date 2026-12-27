@@ -415,8 +415,18 @@ test compares its bytes to the peer's own record, checks the single entry
 and reopens the origin to check which model steps ran. The private
 `redirect-` directory retains the method origin, worker result, late read,
 review and installation removal report. Check the workflow outcome and
-the installation report independently. If interrupted, inspect the
-installation through its owner before any cleanup. The measurements and
+the installation report independently. The three hosts use the daemon's
+ordinary maintenance interval. Turnover tests separately force frequent
+maintenance. The return test waits for the controlled response before
+reading the workflow. Both steps share the same 12 seconds. With
+`--nocapture`, check the elapsed time, time spent in reads and reader
+start and end times. Use `RUST_LOG=milkdrift_delivery=debug` for queue timings.
+
+An error or assertion triggers shutdown and retains the private serving
+directory as well. Check `inspection.json` and `removal.json`. Removal
+requires the same unblocked installation, generation and recipe with a
+confirmed state. If interrupted or cleanup is unconfirmed, inspect the
+installation through its owner before any further action. The measurements and
 approvals are disposable and have no authority over a real investigation.
 
 ## Compare delivery traces

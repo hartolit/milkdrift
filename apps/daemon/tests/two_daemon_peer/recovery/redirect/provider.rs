@@ -53,6 +53,9 @@ impl Barrier {
 
 #[derive(Default)]
 pub(super) struct Responses {
+    pub(super) resume: std::sync::OnceLock<tokio::time::Instant>,
+    pub(super) repeat: Notify,
+    pub(super) question_ready: Notify,
     pub(super) challenge: Barrier,
     pub(super) stale: Barrier,
     pub(super) reserved: Barrier,
@@ -174,9 +177,15 @@ impl Provider {
     }
 
     pub(super) async fn finish(self) -> TestResult {
-        self.stop.send(()).map_err(|()| "provider exited early")?;
-        tokio::time::timeout(Duration::from_secs(30), self.task).await???;
-        Ok(())
+        for gate in [
+            &self.replies.challenge,
+            &self.replies.stale,
+            &self.replies.reserved,
+            &self.replies.tool,
+        ] {
+            gate.release.notify_one();
+        }
+        crate::stop_listener(self.stop, self.task, Duration::from_secs(30)).await
     }
 }
 
@@ -204,6 +213,16 @@ async fn reply(
             .filter_map(|v| v.get("content")?.as_str())
             .collect::<Vec<_>>()
             .join("\n");
+        if let Some(start) = state.resume.get() {
+            let stage = [CLIENT, pair::RECHECK, CORRECTION, READER, SUMMARY]
+                .into_iter()
+                .find(|title| user.starts_with(*title))
+                .unwrap_or("review");
+            super::observation::report(format_args!(
+                "+{:?} provider {id} {stage}",
+                start.elapsed()
+            ));
+        }
         if user.starts_with(CLIENT) {
             state.measurement.fetch_add(1, Ordering::SeqCst);
             return Err(StatusCode::SERVICE_UNAVAILABLE);
@@ -417,6 +436,7 @@ impl Responses {
         } else if find(CORRECTION).is_some() {
             disposition = "ask";
             reason = self.question();
+            self.question_ready.notify_one();
         } else {
             let alias;
             if repeat {
@@ -449,6 +469,9 @@ impl Responses {
                 reason = "R disputes daemon blame. Measure the old store once more.";
                 disposition = "investigate";
                 alias = if original { "repeat" } else { "renamed" };
+                if !original {
+                    self.repeat.notify_one();
+                }
             } else if let Some(failed) = find(CLIENT) {
                 let id = failed
                     .get("task")

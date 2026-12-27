@@ -114,17 +114,19 @@ impl Relay {
     }
 
     pub(super) async fn stop(self) -> TestResult {
-        self.stop.send(()).map_err(|()| "peer relay exited early")?;
-        let mut task = self.task;
-        match tokio::time::timeout(Duration::from_secs(12), &mut task).await {
-            Ok(result) => result??,
-            Err(_) => {
-                task.abort();
-                return Err(format!("peer relay drain timed out: {:?}", task.await).into());
-            }
+        if self.drain().await? != 1 {
+            return Err("peer relay did not receive a submission".into());
         }
-        assert_eq!(self.link.submissions.load(Ordering::SeqCst), 1);
         Ok(())
+    }
+
+    pub(super) async fn drain(self) -> TestResult<usize> {
+        super::stop_listener(self.stop, self.task, Duration::from_secs(12)).await?;
+        let count = self.link.submissions.load(Ordering::SeqCst);
+        if count > 1 {
+            return Err(format!("peer relay received {count} submissions").into());
+        }
+        Ok(count)
     }
 }
 
