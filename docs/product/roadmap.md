@@ -1,19 +1,12 @@
 # Roadmap
 
-The [workflow repair checks](../development/verification-evidence.md#workflow-repair-on-linux)
-closed Sprint 3. [Status](status.md) records current behavior and remaining limits.
+The [Linux review checks](../development/verification-evidence.md#review-continuity-on-linux)
+closed Sprint 4. [Status](status.md) records current behavior and remaining limits.
 
 ## Current sprint
 
-[Sprint 4](../development/virtual-office/review-continuity/README.md) covers the six
-findings from the review of Sprint 3. First keep assessment spending, evidence and
-authority accurate through entry, revision, redirect and recovery. Simplify the
-shared storage rules and supported adoption path. Then remove unused interfaces
-and repair approval guidance and selection across pages in the CLI and Svelte
-client. Verify the combined journey under [ADR 0054](../decisions/0054-continuous-workflows.md)
-and [ADR 0055](../decisions/0055-stopped-store-adoption.md).
-Authorization ends with integrated acceptance and office closure in
-[assignment 06](../development/virtual-office/review-continuity/06-acceptance.md).
+None. No successor sprint is authorized. The [virtual office](../development/virtual-office/README.md#preserved-history)
+retains the checkpoint for the completed assignments.
 
 ## Scope
 

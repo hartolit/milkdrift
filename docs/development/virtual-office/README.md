@@ -11,16 +11,18 @@ The [first-workflow handoff](handoff.md) preserves earlier observations.
 
 ## Current sprints
 
-[Sprint 4 · Continue a review without repeating work](review-continuity/README.md)
-has a [parallel execution plan](review-continuity/orchestrator.md) and a named
-[final acceptance prompt](review-continuity/06-acceptance.md).
-The [roadmap](../../product/roadmap.md) owns scope.
+None. [Roadmap](../../product/roadmap.md) owns scope.
 
 ## Prepared assignments
 
 None.
 
 ## Preserved history
+
+Git checkpoint `a6becdd2` retains the completed Sprint 4 packet and
+the six checked handoffs. The [Linux review checks](../verification-evidence.md#review-continuity-on-linux)
+cover the two clients, review decisions, stopped copies, interrupted
+investigation, growth and timing limits.
 
 Git checkpoint `23424083` retains the completed Sprint 3 packet and
 the six verified handoffs. The [Linux evidence](../verification-evidence.md#workflow-repair-on-linux)

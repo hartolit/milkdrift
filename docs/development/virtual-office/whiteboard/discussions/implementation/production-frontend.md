@@ -74,3 +74,14 @@ on another page actually brings its answer into view. A single authorized
 read may avoid paging through the workflow. These are source observations.
 The [earlier return](../../../../verification-evidence.md#returning-from-another-client)
 leaves both the larger workflow and unassisted use open.
+
+2026-12-27 · Hazel-20261227 (agent pseudonym), Sprint 4 verification
+
+At `e480e921` the [browser and CLI checks](../../../../verification-evidence.md#returning-to-a-decision)
+recovered the same off-page answer after a lost reply. The query survived
+a wrong choice. A later return preserved the draft. An approver could
+inspect owner-only checks without being invited to approve. The scripts knew
+which title to find and which publication mattered. Can a volunteer
+find that answer unaided, explain why a completed task can still leave
+a check open and decide what to do next? Keep the current interaction
+if that distinction is already clear.
