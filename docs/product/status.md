@@ -262,26 +262,28 @@ do not establish physical-phone or deployed HTTPS operation.
 
 ## Current validation/evidence snapshot
 
-The [workflow repair run](../development/verification-evidence.md#workflow-repair-on-linux)
-at `0a8ac1d8` passed the strict gate, 1,513 automatic Rust cases and all
-ten manual cases. The CLI and Chromium recovered each other's submissions.
-The browser returned to a result, submitted a single follow-up and kept
-the selected task. Web checks included 228 unit tests, 49 connected and
-canvas cases and separate assessment, comparison and peer returns.
+The [Linux review checks](../development/verification-evidence.md#review-continuity-on-linux)
+at `e480e921` passed the strict gate, 1,555 automatic Rust cases and all
+ten manual cases. Web checks included 244 unit tests and 57 Chromium
+cases. After a lost reply the CLI verified the receipt and revised
+a reader to depend on the accepted task. The browser opened that
+same off-page answer without submitting again. After exchanging
+check names the owner saw which grant was historical and which
+requirement had already spent a round.
 
 The interrupted investigation kept its original receipts, late peer proof,
 dissent and failed tasks. A real project worker read a disposable folder.
 With unrelated intervals the comparison stayed blocked. With matched
 browser evidence the owner approved and finished, then reopened under a
-new direction that required fresh approval. Both installations were removed
-independently of the workflow outcome.
+new direction that required fresh approval. Both completed runs verified
+installation removal. Peer recovery also hit timeouts in separate attempts.
 
 Both ordinary and steered workflows reached 8,192 admissions through two
 renewals and expired 8,161 tasks. The pinned evidence remained available.
-Receipts still grow. The [pressure trials](../development/verification-evidence.md#contending-with-discovery)
-show shorter waits for controls during large searches. Discovery can
-require more page turns. The cause of the earlier 40.7-second return
-including setup remains unknown.
+Receipts still grow. In the [pressure trials](../development/verification-evidence.md#discovery-with-competing-controls)
+stops and new tasks reached the queue during discovery. Reading a large
+workflow can still take many turns. The cause of the earlier 40.7-second
+return including setup remains unknown.
 
 Earlier [Windows observations](../development/verification-evidence.md#durable-pause-and-one-off-return)
 cover a different revision. The Linux tests used disposable identities,

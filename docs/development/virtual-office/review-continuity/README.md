@@ -22,17 +22,53 @@ under the [multi-phase schedule](../../workflow.md#explicit-multi-phase-sprint-s
 
 | Phase | Assignment and owner | Focused checks | Current handoff |
 | --- | --- | --- | --- |
-| A | [01 · Entered and future operations](01-operations.md) · Runtime maintainer | F1, F4, model admission, runtime, peer recovery | `30838fc6`, `f37f0f6a` and `d74d1f47` passed enrollment and redirect orders, replacement including frozen bytes, expiry, full comparisons and isolated peer redirect. Fixed uncertain preparation and revision after an omitted output. The loopback endpoint saw one manual measurement per order. Repeat on the final reader in 06. |
-| A | [02 · Check grants and observations](02-checks.md) · Assessment maintainer | F2, F3, steering, admission and reviewer manifests | `30838fc6` and `b7624b38` passed grant permutations, amendments after overflow, restart, running entry, late proof and control plane. Regrant now refuses all four physical 48 split histories. Check the browser after the exchange in 06. |
-| A | [03 · Storage and supported history](03-storage.md) · Persistence maintainer | Adoption, integrity, pressure, inherited permission costs | `30838fc6` passed interrupted copies, withdrawal accounts and [permission comparison](../../verification-evidence.md#review-history-and-permission-costs). Through `f37f0f6a` all five additional physical 48 copies converted, including the waiting reader. Repeat growth and challenge the final reader in 06. |
-| B | [04 · Remove unused interfaces](04-removal.md) · Contract maintainer | Provider negotiation, runtime callers, API and dependency checks | `8733a81f` passed focused model, host, peer, daemon, runtime, adoption and contract checks. Reviewed intentional removals and changed persistence contract in both inventories. Repeat inventories and dependency audit in 06. |
-| B | [05 · Return across pages](05-return.md) · Daemon and client maintainer | F5, F6, control plane, CLI, web and connected returns | `36cae687`, `c0c1c29e` and `bef7d1e0` passed daemon, protocol, CLI, named verdict, 244 unit, four assessment and comparison cases. In Chromium 50 of 51 ordinary cases passed and one corrected discovery assumption passed on the same store. One post opened the exact task at 51, 52 and 152. Rerun together in 06. |
-| C | [06 · Integrated acceptance](06-acceptance.md) · Orchestrator | Full gate, independent challenges and actual clients | The independent challenge checked both grant orders, the running verifier, blocked readers, later selection, different viewers and contradictory publications. Rehearsal passed on controlled copies and loopback clients. Freeze after this handoff. Run the gate and complete journey with fresh outputs. |
+| A | [01 · Entered and future operations](01-operations.md) · Runtime maintainer | F1, F4, model admission, runtime, peer recovery | `30838fc6`, `f37f0f6a` and `d74d1f47` checked together at `e480e921`. Control, recovery and the endpoint refused repeats on both sides of redirect. Entry, expiry and uncertain preparation survived restart. Readers ran on different verified bytes after failure or omission. No live provider was used. |
+| A | [02 · Check grants and observations](02-checks.md) · Assessment maintainer | F2, F3, steering, admission and reviewer manifests | `30838fc6` and `b7624b38` checked at `e480e921`. Running entry invalidated stale work. Exchange, regrant, overflow, restart and four split histories passed. The browser confirmed the actual second round. Unprovable charges still hold automation. |
+| A | [03 · Storage and supported history](03-storage.md) · Persistence maintainer | Adoption, integrity, pressure, inherited permission costs | `30838fc6` through `f37f0f6a` checked at `e480e921`. Damaged and interrupted copies, full withdrawal, the 47 and 48 matrix and five extra 48 stores passed. Compare [inherited costs](../../verification-evidence.md#review-history-and-permission-costs) with [fresh growth](../../verification-evidence.md#admission-and-restart-costs). Opaque evidence stays opaque. |
+| B | [04 · Remove unused interfaces](04-removal.md) · Contract maintainer | Provider negotiation, runtime callers, API and dependency checks | `8733a81f` and `49cbfa05` checked at `e480e921`. Unsupported documents never reached HTTP, including after peer acceptance. Production callers and supported content passed. Both API inventories and the dependency review matched the intended removals. No new provider path. |
+| B | [05 · Return across pages](05-return.md) · Daemon and client maintainer | F5, F6, control plane, CLI, web and connected returns | `36cae687`, `c0c1c29e` and `bef7d1e0` checked at `e480e921`. CLI and daemon rejected advice based on combined text. All 244 unit and 57 Chromium cases passed. One post opened the receipt’s exact task at 51, 52 and 152. Keep [unassisted use](../whiteboard/discussions/implementation/production-frontend.md) open. |
+| C | [06 · Integrated acceptance](06-acceptance.md) · Orchestrator | Full gate, independent challenges and actual clients | `e480e921` passed [integrated verification](../../verification-evidence.md#review-continuity-on-linux) on one Linux host. The full gate, independent challenges, ten manual cases, client and peer returns, discovery, adoption and both growth modes passed. Keep the timing failures and limits with the evidence. Preserve this packet, remove it and verify closure. Stop here. |
 
 Replace each handoff with its tested commit, checks, limits and exact next action.
 Use the [office procedure](../README.md#assign-execute-and-review) for interruptions.
 Keep raw output in private ignored directories. A passing handoff establishes
 only the covered behavior.
+
+### Coordination observed on December 27 (UTC)
+
+* The clock in `target/sprint4/` starts at 06:37:47 with `b460e377`.
+  Earlier B qualification, API comparison and release preparation took
+  234, 131 and 207 seconds. All three overlapped for 118 seconds in a
+  span of 235 seconds. The last earlier browser event was at 07:34:38.
+  The resumed B clock started at 09:49:24. Keep that 2 h 14 min 46 s gap
+  separate. We cannot attribute the whole interval to the interruption.
+* On resumption the coordinator checked the 54 changed files and two new
+  tests against the handoff and preserved backup. The owners tested
+  overflow, stopped stores and browser behavior in parallel. Independent
+  review challenged enrollment during uncertainty, entry after a reviewer
+  reply, missing publications, different viewers and late selection.
+  Coordinator builds for the web fixture and the archived writer each
+  waited 76 seconds for Cargo. A later web build waited 66 seconds.
+  The last assessment preview waited 107 seconds for the other journey.
+  B finished at 10:16:52 after 27 min 28 s on the resumed clock.
+* The final release and web checks overlapped for 32 seconds. The
+  comparison waited 450 seconds for the canvas preview. Running the
+  workspace suite with the canvas and both growth cases gave 346 seconds
+  of shared execution. Peer recovery crossed its test deadline. Both
+  growth fixtures reached 8,192 but missed their cancellation windows.
+  The failed runs cannot establish the requested outcomes.
+* The isolated peer test, full workspace repeat, list and name match
+  occupied 10:29:30–10:36:05. A wrapper substituted a session number
+  for a command after the match. Pinning resumed at 10:36:17. The peer
+  browser disconnected cleanly, then the physical tests each needed a
+  fresh store after timeout. The last managed case needed the preloaded
+  verifier image variable. All ten manual names matched at 10:46:35.
+  The critical path continued through discovery (229 seconds) and the
+  fresh ordinary run (393 seconds), then the steered run (395 seconds).
+  From the freeze to the last run at 11:03:32 elapsed time was
+  46 min 40 s. Including resumed B gives 74 min 8 s through that run.
+  There was no serial baseline for estimating speedup. See `clock`,
+  `web-worker/events` and `web-resume/events` in the private evidence.
 
 ## Working agreement
 
