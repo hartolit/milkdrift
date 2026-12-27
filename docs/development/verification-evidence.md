@@ -233,9 +233,206 @@ moved focus to the body. The [component regression](../../apps/web/src/App.test.
 failed before repair and passed afterward. The browser now returns focus
 to the continuation on an empty page or to the first match, unless the
 user has already moved elsewhere. Searching through retained text can
-still take many explicit page turns. On `c71455d0` all 228 web unit tests, 49 connected and canvas cases,
-two assessment returns and the paired return passed. See `logs/c-web6.log`
+still take many explicit page turns. On `c71455d0` all 228 web unit tests,
+49 connected and canvas cases, two assessment returns and the paired
+return passed. See `logs/c-web6.log`
 and `logs/c-revisit6.log`. The failed set is in `logs/c-webboth.log`.
+
+## Workflow repair on Linux
+
+On December 27, 2026, `0a8ac1d8` ran on x86-64 Arch Linux with kernel
+7.3.11, rootless Podman 6.2.1 and Rust 1.95.0. All daemons, actors,
+projects, peers and endpoints were local disposable fixtures. Logs below
+are under `target/sprint3/logs/` and raw reports under `target/sprint3/`
+unless otherwise stated.
+
+The [local gate](workflow.md#full-local-gate) started on a clean tree.
+The [scanner probes](workflow.md#strict-static-gate) detected the invalid workflow expression, unsafe
+workflow and synthetic secret. All 33 strict checks passed in 117 seconds,
+including 30 repository contracts. The secret scan used
+`--secret-base 008bc523`. See `final1-probes/checks.json` and
+`final1-strict/checks.json`.
+
+The workspace run and discovery agreed on 1,523 distinct cases across
+104 test groups. `final1-test.log` records 1,513 automatic passes in 330
+seconds and ten manual cases. `final1-list.log` accounts for each by
+name and target. The environment test runs itself in a child, explaining
+one extra pass in the raw totals. The dependency checks also ran separately.
+The production tree contained
+none of the helper-only features.
+
+The 42 inventories in `target/public-api/s3-final1/` cover all 21 libraries
+with default and all features. Relative to `review-008bc523`, seven
+libraries changed. Capability, model and model-provider removed the
+retired request forms. Control, runtime, persistence and redb-store changed
+receipt checks, direction membership, method capacity and release tracking.
+Both feature selections matched the reviewed `s3-b` inventories. The
+existing ts-rs warning about `deny_unknown_fields` still appears. The
+inventories measure Rust exports.
+
+### One investigation through interruption
+
+Use the [interrupted measurement](../../tools/evidence/README.md#check-an-interrupted-measurement)
+to distinguish three independent facts. A late peer result resolves that
+invocation. The comparison checks whether both clients observed the
+same accepted edit in each store. The owner decides whether to approve
+those observations and finish. Removing the project worker establishes
+none of those facts.
+
+The rehearsal used `visitsd1`. Rebuilding with the test dependencies and
+then with a changed checkout replaced the daemon binary. The byte check
+stopped the first launch. The two rehearsal cases used the saved daemon
+and byte-checked tools. Both passed. The final run compiled the test first
+and compared the release executables with the private copies before use.
+The regular unpaired case returns a report in place of a verdict.
+The physical unpaired case runs the real verifier against two unrelated
+intervals. Both refuse approval.
+
+The [browser comparison](#returning-from-another-client) in `visitsfinal1`
+measured five edits on fresh store B and five on populated store C.
+Both sessions identified the same
+receipt within each condition. All five pairs passed. Mixing trials zero
+and one failed. Median and maximum acceptance to visible notice were
+1,518 and 1,891 ms on B and 1,440 and 1,894 ms on C. The largest clock
+bracket uncertainty was 62.2 ms. The return took 15 Enter actions. One
+submission selected the accepted task and each evidence view returned
+focus to its source.
+
+In `final1-paired`, a loopback relay saw each successful response but
+closed the submitting socket before forwarding any bytes. The other
+connection recovered the original question and method activation. Each
+key replayed the same receipt and refused a changed request. The named
+answer fed one follow-up. Enrolling before queueing held the same
+direction through activation. The local edit preserved generation two
+of the calibration and generation one of the comparison. The actual
+project worker read the private brief from `/project` with read access.
+
+The daemon rejected a stale proposal and refused a renamed repeat.
+The owner could keep the independent calibration but could not carry the writer.
+The final assessment history has seven rounds. Its two identically
+worded readers used different settled publications. Correction redirected
+a future reader, leaving the failed measurement and the dissent intact.
+The peer entered once. The cancellation response did not settle the
+uncertain task. A separate reviewer supplied the late proof. The
+remaining executor release was checked independently.
+
+The workflow on A used the predetermined pair from trial zero. The test
+retrieved each publication, checked the frozen inputs to the pinned
+verifier and reviewed the evidence in the approval preview. After
+shutdown a second byte comparison of the stored artifacts matched
+`first.json`, `second.json` and `verdict.txt`. A successful comparison
+did not grant approval to the reconciler. The owner ended assessment
+and withdrew two tasks that had never entered. Approval at generation
+252 and finish at 253 left 22 completed tasks, two failures and two
+withdrawals. Reopening at 254 invalidated the approval. Exact replay
+recovered the old receipt without reapproving. A different request with
+the old preview failed. The new approval and finish at 255 and 256
+left no active starts, pending releases, open proposals, uncertain
+effects or reserved outputs. See `paired-evidence.json`, `completion.json`,
+`reopened.json` and `redirect.json` in the private investigation.
+
+With unrelated intervals in `final1-unpaired`, the peer again
+resolved and the installation was removed. The workflow stayed blocked
+at generation 246 with no approval, two queued tasks and their two
+reserved outputs. Neither case had a pending executor release. See the
+separate `removal.json` reports. The owner decisions used scripted
+clients and disposable data. They establish no conclusion about the original
+delay or a real person's approval.
+
+### Responsiveness and recovery
+
+The [same pressure matrix](#contending-with-discovery) on the final
+build completed all 72 trials. During the large searches all 12 stop
+requests arrived during a search turn and all 12 competing additions
+arrived during discovery.
+No trial timed out, overloaded or required a resync. For the fresh and
+populated stores respectively, the largest stop queue waits with an
+active observer were 368 and 375 ms. The longest stop reply took
+398 ms. A stopped state was visible within 1,119 ms and the competing
+start within 1,140 ms in those trials. The 100 MB search took 26
+requests. The largest turn read four million bytes. One search took
+10.23 seconds, including a 1.63-second turn. These sample maxima
+apply only to the trials under `pressurefinal1`.
+
+### Actual clients, storage and worker checks
+
+The [web build](../../apps/web/README.md#maintain-and-verify) used
+`npm ci`, type checking, lint and all 228 unit tests. Chromium passed
+49 connected and canvas cases, two assessment returns, the matched
+comparison and a browser peer return on separate fixtures. The reviewer
+saw three automatic checks, submitted a single request to check the
+original operation and inspected its digest after reconciliation.
+See `final1-web.log`, `final1-canvas.log`, `final1-assessment.log`,
+`d-final1-visits.log` and `final1-peer-web.log`.
+
+The [actual binaries](#actual-binary-scenarios) used the same release
+tools. `cli-final1/check.json` confirms two isolated daemons, a captured
+Cargo input retained after a local edit, exact replay after restart,
+changed-request conflict and successful shutdown. The correction journey
+kept eight tasks and three accepted model batches. The client supplied
+no continuation batch. Both process and model scenarios in
+`external-final1/report.json` passed on the clean revision in explicitly
+nonqualifying fixture mode.
+
+The ten manual cases matched the workspace list by name. Two physical
+investigations ran with the release test executable and the browser peer
+case ran with the debug fixture. The [six managed tests](#podman-project-attachment)
+used the same approved local Slotbook image and host setup. All six
+passed, including the collision and protected verification cases.
+Inspection found no remaining test container, service, Quadlet file or
+project pin. The three volumes designated for preservation remained.
+The final manual case checked peer turnover and restart in release mode.
+The [storage stress suites](workflow.md#storage-boundary-stress) also passed
+all 346 cases. See `final1-managed.log`, `final1-long.log` and
+`final1-storage.log`.
+
+The workspace exercised interrupted activation, damaged guards, host
+identity and the refusal to reactivate an old source. The earlier
+[archived format 47 probe](#rechecking-the-review-cases) ran again
+against the final binaries. All three stopped copies converted, withdrew
+the pending use and retained exact replay and conflict across restart.
+The source bytes matched. See `final1-cut.log`. No live store changed.
+
+These checks used controlled providers and one Linux machine. A
+phone-sized viewport cannot establish physical phone or deployed HTTPS
+behavior. No volunteer, second physical device or hosted CI run was
+part of this verification.
+
+### Continuing through two renewals
+
+The [growth exercises](../../tools/evidence/README.md) ran separately
+on disk with the release tools. The withdrawal control kept one live
+task, replayed the original creation and refused a changed request.
+Its workflow document was 2,474 bytes at both 4,096 and 8,192 admissions.
+See `withdrawfinal1/baseline.json`.
+
+Each active workflow accepted renewals at 4,096 and 6,144 after refusing
+the next admission. Both refused again at 8,192. The steered workflow
+kept direction eight. Each run recorded 27 model calls, 8,129 stops
+before entry, 8,161 expirations and 31 retained tasks. The table shows
+logical bytes at each stopped checkpoint from `plainfinal1/active.json`
+and `steerfinal1/steered.json`. Restart time in milliseconds includes
+the session readiness poll.
+
+| Admissions | Retained | Ordinary document | Steered document | Ordinary receipts | Steered receipts | Ordinary restart | Steered restart |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 2,026 | 2,824 | 15,654 | 18,846 | 232 | 220 |
+| 257 | 15 | 2,429 | 3,162 | 692,093 | 693,901 | 193 | 213 |
+| 481 | 20 | 2,430 | 3,163 | 1,272,774 | 1,275,056 | 225 | 224 |
+| 4,096 | 25 | 2,448 | 3,181 | 10,429,960 | 10,439,492 | 270 | 265 |
+| 4,097 | 26 | 2,457 | 3,190 | 10,437,670 | 10,447,208 | 274 | 279 |
+| 8,192 | 31 | 2,449 | 3,182 | 20,810,247 | 20,821,837 | 266 | 324 |
+
+The two `workflow-cost.json` reports cover 9,282 and 9,279 commits
+respectively. An ordinary edit did not scan all earlier task identities.
+Across all commits, including batches and expiry, the maximum was 32
+changed rows and 328 task reads between commits. The ordinary and steered
+document maxima were 2,537 and 3,325 bytes. The work index peaked at
+8,360 and 8,822 bytes and an appended decision at 1,360 and 1,407 bytes.
+Both runs recorded peaks of 8,515,584 bytes read and 5,687,552 written
+between commits. These include other redb activity and exclude cache
+hits. Receipts continue to grow. Both pressure exercises still permitted
+a reserved stop, exact replay and a changed-request conflict after restart.
 
 ## Integrated Linux verification
 

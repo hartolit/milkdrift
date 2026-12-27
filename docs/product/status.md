@@ -255,18 +255,27 @@ do not establish physical-phone or deployed HTTPS operation.
 
 ## Current validation/evidence snapshot
 
-The [integrated Linux run](../development/verification-evidence.md#integrated-linux-verification)
-at `c50eaeda` passed the strict gate, 1,450 regular Rust cases and all
-nine manual cases. The CLI and Chromium recovered each other's submissions.
-The web build, static checks, 223 unit tests and 49 connected cases passed.
-Separate browser fixtures covered steering, live delivery, evidence approval
-and peer recovery. The rootless Slotbook worker used a real attached folder.
-The remote measurement settled after restart without repeating the invocation
-or satisfying the missing comparison.
+The [workflow repair run](../development/verification-evidence.md#workflow-repair-on-linux)
+at `0a8ac1d8` passed the strict gate, 1,513 automatic Rust cases and all
+ten manual cases. The CLI and Chromium recovered each other's submissions.
+The browser returned to a result, submitted a single follow-up and kept
+the selected task. Web checks included 228 unit tests, 49 connected and
+canvas cases and separate assessment, comparison and peer returns.
 
-One workflow reached 8,192 admissions through two renewals. The active
-exercise expired 8,162 withdrawals, kept the pinned answer and replayed
-the original receipt under storage pressure. Retained receipts still grow.
+The interrupted investigation kept its original receipts, late peer proof,
+dissent and failed tasks. A real project worker read a disposable folder.
+With unrelated intervals the comparison stayed blocked. With matched
+browser evidence the owner approved and finished, then reopened under a
+new direction that required fresh approval. Both installations were removed
+independently of the workflow outcome.
+
+Both ordinary and steered workflows reached 8,192 admissions through two
+renewals and expired 8,161 tasks. The pinned evidence remained available.
+Receipts still grow. The [pressure trials](../development/verification-evidence.md#contending-with-discovery)
+show shorter waits for controls during large searches. Discovery can
+require more page turns. The cause of the earlier 40.7-second return
+including setup remains unknown.
+
 Earlier [Windows observations](../development/verification-evidence.md#durable-pause-and-one-off-return)
 cover a different revision. The Linux tests used disposable identities,
 separate clients on one machine and controlled providers. Human acceptance,

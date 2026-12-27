@@ -1,6 +1,6 @@
 # Sprint 3 · Keep a workflow usable as it grows
 
-**Phase D in progress.** The [roadmap](../../../product/roadmap.md) owns scope. The
+**Phase D verified.** The [roadmap](../../../product/roadmap.md) owns scope. The
 [orchestrator](orchestrator.md) owns integration and acceptance. The scan starts at
 `008bc523`. The review and preparation checkpoint is `d6d1bd12`.
 
@@ -18,7 +18,7 @@ formats unchanged. Follow [04](04-removal.md#support-boundary) for the adoption 
 | 03 | `9d6738e1` replaced state-only outcome identity. All 57 model admission cases and both browser returns passed. Earlier opaque evidence requires manual review. Keep this refusal through 04 and the interrupted run in 06. |
 | 04 | `82ec03f9` removed managed transfers and graph conversations. Old grants, entered writers, peer proof, scoped receipt checks, direct refusal, follow-up, tool calls and all supported layouts passed. Peer artifacts arrive after acceptance and must pass preparation. Repeat on the integrated candidate in 06. |
 | 05 | `c71455d0` removed the long single-turn search, misleading approval hints and lost selection. The worst competing stop wait fell from 6,309 to 416 ms. All 52 browser cases passed after the paging repair. See [measurements](../../verification-evidence.md#workflow-delivery-under-load). Recheck the tradeoff in 06. |
-| 06 | Start from `c71455d0`. Use a fresh matched pair in the interrupted workflow. Preserve the unpaired refusals and require a distinct owner approval before the full gate. |
+| 06 | `0a8ac1d8` passed the [integrated checks](../../verification-evidence.md#workflow-repair-on-linux). All 1,513 automatic and ten manual cases passed. The paired investigation required fresh approval after reopening. The unpaired case stayed blocked. No volunteer or second physical device was available. Preserve this handoff, then close the office. |
 
 Phase A took about 37 minutes from launch. The shared run passed 979 cases,
 including all 30 repository contracts. The manual Podman case belongs to 06.
@@ -49,6 +49,26 @@ and unit checks cost another seven and a half minutes. Rust inputs stayed fixed.
 Check continuation consumers before the next long run. In D, rehearse
 both the valid and deliberately unpaired paths before the full gate.
 Keep release helpers together and browser and managed runs exclusive.
+
+Phase D took about 60 minutes including verification. The final fixture
+was the dependency for the rehearsal. Three workers split reply loss,
+outcome readers and comparison approval. The review found two missing
+checks before the first physical run. Compare the selected reports with
+the actual stored publications, and wait for executor release after
+the peer settles. The rehearsal caught a rebuilt daemon before launch.
+Pin the release tools after compiling the test and measure on a clean
+tree. Rebuilding the daemon twice after the first compile cost about a
+minute. No physical result from the rehearsal counted toward acceptance.
+
+The full gate took 7 minutes 53 seconds. Strict checks used 117 seconds
+and the automatic run used 330 seconds. Sharing that run covered the
+earlier Rust suites with one build. The private 144-second conversion
+ran alongside API checks, audits and preparation of the release tests.
+The browser peer fixture waited about a minute for its explicit close
+after Chromium finished. Send the stop signal as soon as the browser
+disconnects. The longest chain after the gate was fresh client observation,
+two exclusive physical runs, contention, the client and managed suites
+and disk-backed growth. There was no serial comparison.
 
 A person should be able to leave an investigation running, return to the same objective,
 renew it, cancel unwanted work and compare different results. A history of earlier decisions
