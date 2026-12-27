@@ -413,6 +413,10 @@ The owner changes the shared instructions between queueing and activation.
 The workflow keeps the selected generations even after a local edit.
 Once the reviewer is working alone, the test changes direction, pauses
 before entry and restarts with a peer outcome still unknown.
+While a different workflow holds the project, another preparation can
+advance the generation without entering the measurement. The test lets
+that happen, checks the stale pause left no receipt and reviews the
+unchanged work before submitting the pause under a fresh request ID.
 
 The positive case publishes both traces through ordinary tasks. The owner
 checks the retrieved bytes against the original files and the verifier's

@@ -8,6 +8,8 @@ mod completion;
 mod observation;
 #[path = "redirect/pair.rs"]
 mod pair;
+#[path = "redirect/pause.rs"]
+mod pause;
 #[path = "redirect/provider.rs"]
 mod provider;
 #[path = "redirect/return_visit.rs"]
@@ -821,21 +823,11 @@ async fn pause(
             optional: false,
         },
     );
-    let pause = change(
-        owner,
-        id,
-        "pause",
-        vec![
-            TaskChangeDto::Wait {
-                question: "Resume from the frozen client trace?".into(),
-            },
-            TaskChangeDto::Add {
-                alias: "consumer".into(),
-                definition: reader,
-            },
-        ],
+    let pause = timeout(
+        WAIT,
+        pause::after_contention(owner, &frozen, &trace, reader),
     )
-    .await?;
+    .await??;
     replies.tool.release.notify_one();
     replies.reserved.release.notify_one();
     wait(operator, &holder.workflow_id, |v| {
