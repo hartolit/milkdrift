@@ -136,10 +136,15 @@ cannot carry over. Submit new work for it under the new direction.
 Check the pause separately before resuming. An earlier planner's answer
 can still arrive and needs individual review.
 
-Before finishing, inspect each verifier's inputs and result. The daemon
-checks exact evidence again at approval and finish. A revoked grant,
-unreadable result or changed executor can prevent closure. A criteria
-change reopens the checks and keeps earlier approvals in the history.
+For each open check, inspect the verifier's frozen inputs and named result.
+Use the [CLI's output list](../../apps/cli/README.md) to retrieve that
+publication separately when the result contains several outputs.
+Completion alone says nothing about whether the verdict was positive.
+Check that the inputs match distinct original publications. If a preview
+fails, refresh the direction and your permissions, then check the evidence
+before trying again. A revoked grant, unreadable result or changed executor
+can prevent approval or finish. A redirect or criteria change reopens the
+checks and keeps earlier approvals in the history.
 The [disposable comparison](../../tools/evidence/README.md) exercises the
 steps on two local fixtures.
 

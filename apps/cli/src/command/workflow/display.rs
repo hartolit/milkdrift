@@ -404,7 +404,13 @@ pub(super) fn result(
     if value.text.is_empty() && value.outputs.is_empty() && !value.text_unavailable {
         line(format_args!("No text in this result."))?;
     }
-    if value.text.is_empty() || value.text_unavailable {
+    let multiple = value.outputs.len() > 1;
+    if multiple {
+        line(format_args!(
+            "For a verifier, compare the exact named output required by the check."
+        ))?;
+    }
+    if multiple || value.text.is_empty() || value.text_unavailable {
         for (name, output) in &value.outputs {
             let name = name.escape_debug();
             if output.available
@@ -424,7 +430,7 @@ pub(super) fn result(
         line(format_args!(
             "\nUse --json for the combined preview and artifact IDs."
         ))?;
-    } else {
+    } else if !multiple {
         for id in &value.artifacts {
             line(format_args!("Artifact: {}", id.escape_debug()))?;
         }

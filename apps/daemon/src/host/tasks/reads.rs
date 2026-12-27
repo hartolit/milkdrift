@@ -173,6 +173,7 @@ impl Owner {
                     .is_ok()
         };
         let owner = session.context.actor().as_str() == record.owner_actor;
+        let can_edit = permitted(AuthorityOperation::Apply);
         let can_renew = !owner && permitted(AuthorityOperation::RenewWorkflow);
         let (execution_grant, offered_grant) =
             super::grants::review(self.workflow()?, &record, owner, can_renew)?;
@@ -182,6 +183,7 @@ impl Owner {
                 &record,
                 session.context.actor().as_str(),
                 &page,
+                can_edit,
                 permitted,
                 |artifact| match self.artifact_range(session, artifact, 0, 1, "review-explanation")
                 {
@@ -203,7 +205,7 @@ impl Owner {
             execution_grant,
             offered_grant,
             can_renew,
-            can_edit: permitted(AuthorityOperation::Apply),
+            can_edit,
             can_stop: permitted(AuthorityOperation::Cancel),
             spending_currency: record.spending_currency,
             account: milkdrift_control_protocol::tasks::WorkflowAccountDto {

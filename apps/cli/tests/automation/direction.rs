@@ -225,6 +225,9 @@ fn direction_preview_shows_consequences_and_saves_exact_proof_only_in_new_file()
         let (exit, records, errors) = server(failure(status, code))?.invoke(&args, false)?;
         assert_eq!(exit, expected_exit, "{records:?}");
         assert!(!path.exists());
+        if status == 403 {
+            assert!(format!("{records:?}").contains("your current permissions in workflow show"));
+        }
         assert!(!format!("{records:?}{errors}").contains(PROOF));
     }
     let mut stale = preview();
@@ -339,6 +342,7 @@ fn guide_retries_only_the_saved_decision_and_recovers_by_request() -> TestResult
     assert!(!format!("{records:?}{errors}").contains(PROOF));
     let (exit, records, errors) = server.invoke(&args, false)?;
     assert_eq!(exit, 3);
+    assert!(format!("{records:?}").contains("workflow receipt REQUEST_ID"));
     assert!(!format!("{records:?}{errors}").contains(PROOF));
     Ok(())
 }

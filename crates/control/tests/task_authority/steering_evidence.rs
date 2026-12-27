@@ -31,6 +31,7 @@ pub(super) struct Publisher {
     process: DeterministicExecutor,
     store: Arc<RedbStore>,
     verifier: OnceLock<TaskId>,
+    interrupt_after_output: OnceLock<TaskId>,
 }
 
 impl Publisher {
@@ -50,6 +51,7 @@ impl Publisher {
             process: DeterministicExecutor::new(process.body().clone()),
             store,
             verifier: OnceLock::new(),
+            interrupt_after_output: OnceLock::new(),
         })
     }
 
@@ -147,6 +149,13 @@ impl TaskExecutor for Publisher {
                         reference: reference.clone(),
                     },
                 )?)?;
+                if self
+                    .interrupt_after_output
+                    .get()
+                    .is_some_and(|id| id.as_str() == dispatch.node().as_str())
+                {
+                    return Err(ExecutorError::BoundaryAfterEntry("terminal lost".into()));
+                }
                 reporter.invocation(InvocationEvent::new(
                     invocation.clone(),
                     2,
@@ -171,6 +180,47 @@ impl TaskExecutor for Publisher {
     ) -> Result<CancellationAcknowledgement, ExecutorError> {
         self.inner.cancel(request)
     }
+}
+
+#[test]
+fn queued_frozen_and_uncertain_verifiers_cannot_authorize_an_approval() -> TestResult {
+    let case = Case::new()?;
+    case.enroll()?;
+    case.publisher
+        .interrupt_after_output
+        .set(case.verify.clone())
+        .map_err(|_| "duplicate interruption")?;
+    let verify_open = |state, entered| -> TestResult {
+        let before = case.row()?;
+        let verifier = before.tasks.get(&case.verify).ok_or("lost verifier")?;
+        assert_eq!(verifier.state, state);
+        assert_eq!(verifier.frozen.as_ref().map(|start| start.entered), entered);
+        let Err(refusal) = case.preview("owner", attest()) else {
+            return Err("unexpected approval".into());
+        };
+        assert!(
+            refusal
+                .to_string()
+                .contains("wait for a successful verifier")
+        );
+        case.reject(
+            "owner",
+            vec![milkdrift_blueprint::TaskChange::Guide {
+                decision: attest(),
+                preview: "no successful verifier".into(),
+            }],
+        )
+    };
+    verify_open(TaskState::Queued, None)?;
+    for source in [&case.capture, &case.trace] {
+        let start = case.runtime.tick(1)?.pop().ok_or("missing source")?;
+        assert_eq!(start.node().as_str(), source.as_str());
+        case.runtime.execute(start)?;
+    }
+    let start = case.runtime.tick(1)?.pop().ok_or("missing verifier")?;
+    verify_open(TaskState::Running, Some(false))?;
+    case.runtime.execute(start)?;
+    verify_open(TaskState::Uncertain, Some(true))
 }
 
 fn completed() -> TestResult<Case> {

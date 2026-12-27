@@ -14,6 +14,8 @@ mod diagnostics;
 mod direct;
 #[path = "control_plane/direct_preparation.rs"]
 mod direct_preparation;
+#[path = "control_plane/direction.rs"]
+mod direction;
 #[path = "control_plane/independent_client.rs"]
 mod independent_client;
 #[path = "control_plane/metadata.rs"]

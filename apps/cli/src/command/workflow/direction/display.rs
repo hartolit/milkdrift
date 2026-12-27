@@ -251,20 +251,27 @@ pub(in crate::command::workflow) fn review(
                 ))?;
                 if task.has_result {
                     line(format_args!(
-                        "    Inspect the result with milkdrift workflow result {} {}",
+                        "    Find the named output with milkdrift --json workflow result {} {}",
                         workflow.escape_debug(),
                         task.id.escape_debug()
                     ))?;
                 }
             } else {
                 line(format_args!(
-                    "    Verifier outside this page. No approval recorded."
+                    "    Verifier outside this page. No approval recorded. If available, find the named output with milkdrift --json workflow result {} {}",
+                    workflow.escape_debug(),
+                    item.verifier.escape_debug()
                 ))?;
             }
         }
         for assessment in view.assessments.iter().flatten() {
             line(format_args!(
-                "  Assessment {} by {}  {}  rounds {}/{}  without progress {}/{}",
+                "  {} {} by {}  {}  rounds {}/{}  without progress {}/{}",
+                if assessment.status == "disabled" {
+                    "Earlier assessment"
+                } else {
+                    "Assessment"
+                },
                 assessment.check.escape_debug(),
                 assessment.reviewer.escape_debug(),
                 assessment.status.escape_debug(),

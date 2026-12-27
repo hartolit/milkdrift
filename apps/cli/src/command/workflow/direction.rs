@@ -115,7 +115,7 @@ fn conflict(decision: &WorkflowDecisionDto) -> &'static str {
             "Assessment change refused. Check the current direction, owner grant, reviewer, evidence sources and remaining rounds in workflow show WORKFLOW."
         }
         WorkflowDecisionDto::Attest { .. } => {
-            "Approval was refused. Check the generation, check name and owner requirement in workflow show WORKFLOW. Use workflow task WORKFLOW VERIFIER and workflow result WORKFLOW VERIFIER to verify the frozen sources, successful outcome and exact required verdict, including whitespace."
+            "Approval preview refused. Check the generation, open check and owner requirement in workflow show WORKFLOW. Inspect the frozen sources with workflow task WORKFLOW VERIFIER. Use --json workflow result WORKFLOW VERIFIER to find the artifact ID under outputs for the check’s named publication. Fetch it with milkdrift artifact get ID --output NEW_FILE and compare its bytes to the exact required verdict, including whitespace. The combined preview can include other outputs. Preview again after resolving the conflict."
         }
         WorkflowDecisionDto::Finish { .. } => {
             "Finish was refused. Use workflow show WORKFLOW to check the generation, open checks, unsettled tasks, proposals and holds. Each current check needs a valid approval on readable evidence. A superseded approval cannot close a check."

@@ -178,6 +178,14 @@ fn emit_error(
                 "authorization",
                 "Project access refused. Check the actor, folder, requested write permission and selected capability with the daemon operator.",
             ),
+            ErrorCode::Unauthorized if operation == "workflow.preview-direction" => (
+                "authorization",
+                "Preview refused. Check your current permissions in workflow show WORKFLOW and ask the operator about access to the executors and evidence.",
+            ),
+            ErrorCode::Unauthorized if operation == "workflow.guide" => (
+                "authorization",
+                "Decision refused. Check workflow receipt REQUEST_ID as the original actor, then review your permissions and the current direction in workflow show WORKFLOW.",
+            ),
             ErrorCode::Unauthenticated | ErrorCode::Unauthorized => {
                 ("authorization", "authentication or authority refused")
             }

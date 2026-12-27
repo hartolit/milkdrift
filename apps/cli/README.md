@@ -174,10 +174,19 @@ inspect `workflow show WORKFLOW_ID`. It shows your permissions, recent accepted 
 the next decision, spending and any outstanding effects on this page. Use the cursor to
 inspect more tasks. After enrollment the same view shows the objective, reasons, challenge,
 protected checks, current approvals and earlier approvals reopened by a change.
-Check the recorded verifier state and read the named evidence. A successful
-verifier still needs a separate approval decision. The remaining allowances
-show how much of each current workflow limit is unused. Other holds or host
-limits can still prevent a start.
+The remaining allowances show how much of each current workflow limit is
+unused. Other holds or host limits can still prevent a start.
+
+For an open check, use the displayed `workflow task` command to review the
+verifier's frozen inputs, even if it is on another page. Read the result
+when available. A completed verifier can still report a negative verdict.
+The visible answer and combined preview can contain text from other
+publications. Find the check's exact output name under `outputs` in
+`milkdrift --json workflow result WORKFLOW VERIFIER`. Use its `artifact_id`
+with `milkdrift artifact get ID --output NEW_FILE` and compare the file with
+the required text, including whitespace. If the daemon refuses an approval preview, refresh
+`workflow show` and check your grant, any owner restriction and the exact
+sources and verdict before reviewing again.
 
 Put **one decision** in a JSON file. For example, to redirect an enrolled workflow after a
 review, replace the example task IDs with the IDs of a completed challenge and an independent

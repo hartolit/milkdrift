@@ -124,6 +124,7 @@ fn only_a_daemon_offered_answer_has_a_follow_up_command() -> TestResult {
 fn settlement_and_verifier_success_are_distinct_from_approval() -> TestResult {
     for (state, verifier, status) in [
         ("queued", "first", "Verifier  Queued"),
+        ("running", "first", "Verifier  Frozen · no entry recorded"),
         ("completed", "first", "Verifier  Completed"),
         ("failed", "first", "Verifier  Failed"),
         ("uncertain", "first", "Verifier  Uncertain"),
@@ -135,9 +136,10 @@ fn settlement_and_verifier_success_are_distinct_from_approval() -> TestResult {
             .and_then(|v| v.as_object_mut())
             .ok_or("missing task")?;
         task.insert("state".into(), json!(state));
-        task.insert("entered".into(), json!(state != "queued"));
+        let before_entry = matches!(state, "queued" | "running");
+        task.insert("entered".into(), json!(!before_entry));
         task.insert("has_result".into(), json!(state == "completed"));
-        if state == "queued" || state == "uncertain" {
+        if before_entry || state == "uncertain" {
             task.insert("ended_at".into(), json!(null));
         }
         if state == "queued" {
@@ -167,13 +169,18 @@ fn settlement_and_verifier_success_are_distinct_from_approval() -> TestResult {
         assert!(text.contains("Remaining under current limits  254 tasks  32 model batches  0 ms"));
         assert!(text.contains(status), "{text}");
         assert!(text.contains("No approval recorded."));
+        assert!(text.contains(&format!("workflow task review {verifier}")));
+        assert_eq!(
+            text.contains(&format!("workflow result review {verifier}")),
+            state == "completed"
+        );
         assert!(!text.contains("Awaiting evidence approval"));
         assert!(!text.contains("Current approval"));
         assert_eq!(
             text.contains("Settled history"),
             matches!(state, "completed" | "failed")
         );
-        assert_eq!(text.contains("Held outside"), state == "queued");
+        assert_eq!(text.contains("Held outside"), before_entry);
     }
     Ok(())
 }

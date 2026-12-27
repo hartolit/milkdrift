@@ -439,8 +439,16 @@ Read the workflow's `review` alongside its capacity, pause and spending. Before
 enrollment, `direction` is null. The response includes current permissions,
 the next decision, and the caller's entries among the last eight ordinary
 direct acceptances. Look up an older key individually. Held, carried, protected
-and outstanding task IDs refer to the displayed page. Follow task and result
-links under your current grant to review the evidence.
+and outstanding task IDs refer to the displayed page.
+
+`review.next_decision` points the caller to work that needs attention.
+`can_attest` describes the caller's approval grant. For an `owner_approval`
+check, the caller also needs `is_owner`. Neither field establishes that the
+evidence qualifies. Use the check's `verifier` ID to read its frozen inputs
+and result under the current grant, even when it is outside this page.
+A completed verifier can publish a negative verdict or use the same
+publication twice. The daemon checks the exact sources, verdict and current
+authority at preview and again at submission.
 
 Send `expected_generation` and one `decision` to the preview route. For example,
 to keep only a calibration task and cite a completed review, replace the IDs in
@@ -463,7 +471,7 @@ a new preview. Use an unchanged request ID and body to recover an accepted reply
 | `amend` | Supply the entire replacement set of checks and explain the loss. Prior dispositions stay with the earlier change. |
 | `assess` | Authorize [ongoing assessment](#ongoing-assessment) of an open requirement using a named external reviewer. |
 | `disable_assessment` | Withdraw that permission for a named check. Existing effects retain their original status. |
-| `attest` | Name one check and explain the judgment. The daemon checks the exact successful verifier, frozen publications, positive verdict and any owner restriction. |
+| `attest` | Name one open check and explain the judgment. Approval closes only that check. |
 | `stop` | Withdraw unstarted work and request cancellation of outstanding effects. A request leaves the outcome open until evidence arrives. |
 | `finish` | Require successful obligations, no remaining waits or effects, matching evidence and current approval grants. |
 

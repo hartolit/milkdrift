@@ -251,6 +251,7 @@ pub(super) fn review(
     record: &TaskWindow,
     actor: &str,
     page: &[TaskSummaryDto],
+    can_edit: bool,
     permitted: impl Fn(AuthorityOperation) -> bool,
     may_read: impl Fn(&str) -> Result<bool, PublicFailure>,
 ) -> Result<WorkflowReviewDto, PublicFailure> {
@@ -278,18 +279,27 @@ pub(super) fn review(
             outstanding.push(id.to_string());
         }
     }
+    let is_owner = actor == record.owner_actor;
+    let can_steer = permitted(AuthorityOperation::SteerWorkflow);
+    let can_attest = permitted(AuthorityOperation::ApproveWorkflowEvidence);
     let next_decision = match steering {
-        None => "Continue with ordinary tasks or choose a direction.",
+        None if can_steer => "Continue with ordinary tasks or choose a direction.",
+        None => "Review the workflow tasks.",
         Some(s) if s.stopped => "Work was stopped. Check any remaining effects.",
         Some(_) if record.header.activity.state == "completed" => {
-            "Complete. Review the evidence or choose a new direction."
+            if can_steer {
+                "Complete. Review the evidence or choose a new direction."
+            } else {
+                "Complete. Review the evidence."
+            }
         }
+        Some(_) if record.pause.is_some() && !can_edit => "Review the pause.",
         Some(_) if record.pause.is_some() => "Review the pause before resuming.",
         Some(_) if record.header.activity.wait_question.is_some() => {
-            "Resolve the outstanding question."
+            "Review the outstanding question."
         }
         Some(_) if record.assessment.values().any(|a| a.status() == "waiting") => {
-            "Check what the reviewer needs before continuing or changing direction."
+            "Check what the reviewer needs."
         }
         Some(_)
             if record
@@ -297,15 +307,28 @@ pub(super) fn review(
                 .values()
                 .any(|a| matches!(a.status(), "pending" | "reviewing")) =>
         {
-            "The daemon is reviewing the evidence. You can leave or change direction."
+            "The daemon is reviewing the evidence. You can leave and return later."
         }
         Some(_) if record.header.activity.active_starts > 0 => {
-            "Wait for outstanding work or change direction."
+            "Check the outstanding work and any unresolved effects."
         }
+        // A task page cannot prove that the verifier consumed the required
+        // publications and returned the exact verdict. Preview checks both.
         Some(s) if s.checks.len() != s.approvals.len() => {
-            "Review the open checks and attest to the verified evidence."
+            if !can_attest {
+                "Review the open checks. Your current grant does not allow approval."
+            } else if !is_owner
+                && s.checks
+                    .iter()
+                    .all(|check| check.owner_approval || s.approvals.contains_key(&check.name))
+            {
+                "Review the open checks. Only the original owner can approve these checks."
+            } else {
+                "Review the open checks. Inspect each verifier’s inputs and result."
+            }
         }
-        Some(_) => "Review remaining work before finishing.",
+        Some(_) if can_steer => "Review remaining work before finishing.",
+        Some(_) => "Review remaining work.",
     };
     // Reviewers can quote their inputs. Recheck the response before
     // disclosing model text, even when its task is outside the visible page.
@@ -353,16 +376,13 @@ pub(super) fn review(
     }
     Ok(WorkflowReviewDto {
         can_assess: Some(
-            actor == record.owner_actor
-                && permitted(AuthorityOperation::AssessWorkflow)
-                && permitted(AuthorityOperation::Apply)
-                && permitted(AuthorityOperation::SteerWorkflow),
+            is_owner && can_edit && can_steer && permitted(AuthorityOperation::AssessWorkflow),
         ),
         assessments: (!assessments.is_empty()).then_some(assessments),
-        can_steer: permitted(AuthorityOperation::SteerWorkflow),
+        can_steer,
         can_amend: permitted(AuthorityOperation::AmendWorkflowCriteria),
-        can_attest: permitted(AuthorityOperation::ApproveWorkflowEvidence),
-        is_owner: actor == record.owner_actor,
+        can_attest,
+        is_owner,
         direction: steering.map(direction).transpose()?,
         recent: record
             .recent_acceptances(actor)

@@ -141,6 +141,7 @@ fn request() -> TestResult<WorkflowCreate> {
 struct Case {
     control: TaskControlService,
     runtime: Arc<TaskRuntime>,
+    publisher: Arc<evidence::Publisher>,
     store: Arc<RedbStore>,
     grants: Vec<AuthorityGrant>,
     id: WorkflowId,
@@ -190,6 +191,7 @@ impl Case {
         Ok(Self {
             control,
             runtime,
+            publisher: executor,
             store,
             grants,
             id,
