@@ -6,7 +6,7 @@ use milkdrift_control_protocol::{
     ErrorCode,
     tasks::{
         ChangeWorkflowRequest, TaskBindingRedirectDto, TaskChangeDto, TaskDefinitionDto,
-        TaskReadDto, TaskStateDto, WorkflowReadDto,
+        TaskReadDto, TaskStateDto, TaskSummaryDto, WorkflowReadDto,
     },
 };
 use milkdrift_evidence::{EvidenceResult, application::ensure};
@@ -54,6 +54,20 @@ fn evidence(task: &TaskReadDto) -> Value {
         "corrective_of":task.definition.corrective_of,
         "started_at_ms":task.started_at,"ended_at_ms":task.ended_at
     })
+}
+
+// The producer failed before the reader was added. The scheduler records
+// the reader's first explanation separately, advancing the edit generation.
+fn waiting_on_failure(task: &TaskSummaryDto, failed: &str) -> EvidenceResult<bool> {
+    ensure(
+        task.state == TaskStateDto::Queued
+            && task.version == 1
+            && task.started_at.is_none()
+            && !task.entered
+            && task.dependencies == [failed],
+        "the queued reader changed before adoption",
+    )?;
+    Ok(task.reason.is_some())
 }
 
 impl Exercise<'_> {
@@ -120,7 +134,20 @@ impl Exercise<'_> {
             queued.state == TaskStateDto::Queued && queued.version == 1 && queued.frozen.is_none(),
             "a success consumer ran before approval",
         )?;
-        let waiting = self.read(10).await?;
+        let waiting = self
+            .after_cleanup(10, |row| {
+                let task = row
+                    .tasks
+                    .iter()
+                    .find(|task| task.id == reader)
+                    .ok_or("missing queued reader")?;
+                ensure(
+                    row.capacity.live_tasks == 1 && row.capacity.waits.dependencies == 1,
+                    "expected only the reader to be waiting on a dependency",
+                )?;
+                waiting_on_failure(task, &original.id)
+            })
+            .await?;
         let invalid = ChangeWorkflowRequest {
             request_id: "adopt-failed".into(),
             expected_generation: waiting.generation,
@@ -173,4 +200,30 @@ impl Exercise<'_> {
             }),
         ))
     }
+}
+
+#[test]
+fn adoption_waits_for_the_queued_reader_to_report_its_blocker() -> EvidenceResult {
+    let mut task = TaskSummaryDto {
+        id: "reader".into(),
+        version: 1,
+        title: "Read a report".into(),
+        description: String::new(),
+        dependencies: vec!["failed".into()],
+        state: TaskStateDto::Queued,
+        entered: false,
+        reason: None,
+        started_at: None,
+        ended_at: None,
+        stop_requested: false,
+        stop_request_id: "stop:reader".into(),
+        has_result: false,
+    };
+    assert!(!waiting_on_failure(&task, "failed")?);
+    task.reason = Some("The required report failed".into());
+    assert!(waiting_on_failure(&task, "failed")?);
+    assert!(waiting_on_failure(&task, "other").is_err());
+    task.started_at = Some(12);
+    assert!(waiting_on_failure(&task, "failed").is_err());
+    Ok(())
 }

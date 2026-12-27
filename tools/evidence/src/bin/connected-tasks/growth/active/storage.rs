@@ -1,6 +1,9 @@
 //! Stop the child before opening redb. Full verification and task inventory
 //! are deliberately outside the timed client commands and restart interval.
-use super::{Exercise, Sample, bind, brief, change, client, ready, verify_pages, write_private};
+use super::{
+    Exercise, POLL, Sample, TASK_TIMEOUT, bind, brief, change, client, ready, verify_pages,
+    write_private,
+};
 use crate::growth::cost::Interval;
 use milkdrift_blueprint::{MAX_TASK_OUTPUT_BYTES, TaskId, WorkflowId};
 use milkdrift_control_protocol::tasks::{WorkflowLoadDto, WorkflowReadDto, WorkflowReceipt};
@@ -29,6 +32,32 @@ pub(super) fn load(value: &WorkflowLoadDto) -> WorkflowLoad {
 }
 
 impl Exercise<'_> {
+    // A terminal report can be visible while its executor still holds a
+    // reservation. Cleanup can then change capacity at the same generation.
+    pub(super) async fn after_cleanup(
+        &self,
+        admissions: u32,
+        ready: impl Fn(&WorkflowReadDto) -> EvidenceResult<bool>,
+    ) -> EvidenceResult<WorkflowReadDto> {
+        tokio::time::timeout(TASK_TIMEOUT, async {
+            loop {
+                let row = self.read(admissions).await?;
+                ensure(
+                    row.capacity.active_starts == 0,
+                    "unexpected active start after the last report",
+                )?;
+                if ready(&row)? && row.capacity.pending_releases == 0 {
+                    return Ok(row);
+                }
+                tokio::time::sleep(POLL).await;
+            }
+        })
+        .await
+        .map_err(|_| {
+            format!("did not observe executor cleanup and expected task state at {admissions} admissions")
+        })?
+    }
+
     pub(super) async fn checkpoint(
         &mut self,
         row: &WorkflowReadDto,
@@ -76,6 +105,20 @@ impl Exercise<'_> {
         queued: Option<&str>,
         samples: &[Sample],
     ) -> EvidenceResult<Value> {
+        ensure(
+            row.capacity.active_starts == 0
+                && row.capacity.live_tasks == u32::from(queued.is_some()),
+            "unexpected live work at the stopped-store checkpoint",
+        )?;
+        if row.capacity.pending_releases > 0 {
+            let released = self
+                .after_cleanup(u32::try_from(row.admitted_tasks)?, |_| Ok(true))
+                .await?;
+            ensure(
+                released.generation == row.generation,
+                "workflow changed while waiting for executor cleanup",
+            )?;
+        }
         let previous = self
             .previous
             .as_ref()
@@ -109,6 +152,7 @@ impl Exercise<'_> {
         let after = self.read(u32::try_from(row.admitted_tasks)?).await?;
         ensure(
             after.generation == row.generation
+                && after.capacity.pending_releases == 0
                 && after.expired_tasks == row.expired_tasks
                 && after.active_execution_ms == row.active_execution_ms
                 && after.pause == row.pause
@@ -155,6 +199,7 @@ impl Exercise<'_> {
         };
         ensure(
             snapshot.generation == row.generation
+                && store.workflow_pending_releases(&workflow, row.generation)? == 0
                 && snapshot.activity.task_count == row.task_count
                 && snapshot.activity.expired_tasks == row.expired_tasks
                 && snapshot.task_bytes == row.capacity.task_bytes
@@ -169,7 +214,7 @@ impl Exercise<'_> {
                 && store
                     .next_workflow_wake(WorkflowWakeReason::Deadline)?
                     .is_none(),
-            "unexpected pending start, wake or output reservation",
+            "unexpected pending release, start, wake or output reservation",
         )?;
         let document = serde_json::to_vec(&snapshot.document)?.len();
         let task_bytes = snapshot.task_bytes;

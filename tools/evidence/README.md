@@ -54,6 +54,9 @@ The controlled model receives the preceding published
 answer. A separate pair of concurrent processes supplies a repair and a
 neighboring result. The driver checks rejection of a failed correction,
 adoption of the successful correction and the reader's frozen input.
+Before comparing the rejected edit or inspecting a stopped store, it checks
+that terminal reports have released their executor slots. The queued reader
+still waits for a successful report when the driver tries the invalid edit.
 One consumer stays pinned through each set of withdrawals and a restart.
 A separate test operator previews a one-second period in this disposable
 store, approves it and restores 30 days after the eligible withdrawals
