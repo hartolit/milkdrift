@@ -52,13 +52,14 @@
     && canvas.selected && !draftTask && !selectedSource && selectedNode?.kind !== 'source'
     && !['workflow', 'methods'].includes(canvas.selected)
     && !canvas.selected.startsWith('supplied:') && !canvas.selected.startsWith('inline:'));
-  // A receipt can name a task outside the current page. Without a summary
-  // to compare, recheck its detail when the workflow or read scope changes.
+  // A receipt can name a task outside the page. A scope or retention change
+  // invalidates its read immediately. Other progress asks for one more read.
   const pointKey = $derived(outside && canvas.inspector && workflow && canvas.target.kind === 'existing'
     && workflow.generation >= canvas.target.generation
-    ? JSON.stringify([retryPoint, canvas.selected, session.daemon_id, session.actor_id, detailScope(workflow),
-      workflow.generation, workflow.updated_at, workflow.expired_tasks]) : undefined);
-  let point = $state<{ key: string; error?: string }>();
+    ? JSON.stringify([retryPoint, canvas.selected, session.daemon_id, session.actor_id, detailScope(workflow), workflow.expired_tasks]) : undefined);
+  const progress = $derived(workflow && JSON.stringify([workflow.generation, workflow.updated_at]));
+  interface PointRead { key: string; controller: AbortController; checking: boolean; error?: string }
+  let point = $state<PointRead>();
   const selectedTask = $derived(canvas.details.find(task => task.id === canvas.selected
     && (summary ? matchesSummary(task, summary) : pointKey && point?.key === pointKey && !point.error)));
   let selectedEdges = $derived(graph.edges.filter((edge) => edge.target === canvas.selected));
@@ -103,7 +104,11 @@
   let detailReads = new AbortController();
   let pendingPage = false;
   let peerGeneration: number | undefined;
-  let downloading = $state(false);
+  const downloadKey = $derived(reading && selectedTask?.result && workflow
+    ? JSON.stringify([session.daemon_id, session.actor_id, detailScope(workflow), selectedTask.id, selectedTask.version,
+      selectedTask.result.digest, selectedTask.result.outputs]) : undefined);
+  let download = $state<AbortController>();
+  const downloading = $derived(!!download);
   const pendingControl = $derived(canvas.pending?.control && 'changes' in canvas.pending.request ? canvas.pending.request.changes[0] : null);
   function canSend(change: TaskChangeDto | null) {
     if (change?.kind === 'guide') return canGuide(workflow, change.decision);
@@ -125,18 +130,32 @@
     const key = pointKey;
     if (!key) return;
     const controller = new AbortController();
-    untrack(() => void loadSelection(key, controller.signal));
+    untrack(() => {
+      canvas.details = canvas.details.filter(task => task.id !== canvas.selected);
+      point = { key, controller, checking: false };
+    });
     return () => { controller.abort(); point = undefined; };
+  });
+  $effect(() => {
+    const read = point;
+    if (read && progress) untrack(() => void loadSelection(read));
+  });
+  $effect(() => {
+    if (downloadKey) return cancelDownload;
   });
   $effect(() => {
     const initial = graph.nodes.filter((node) => !canvas.positions[node.id]).map((node) => ({ id: node.id, position: node.position }));
     untrack(() => { for (const node of initial) if (Object.keys(canvas.positions).length < 600) canvas.positions[node.id] = node.position; });
   });
 
+  function cancelDownload() {
+    download?.abort();
+    download = undefined;
+  }
+
   function cancelDetails() {
     detailReads.abort();
     detailReads = new AbortController();
-    downloading = false;
     pendingPage = false;
     loading = false;
   }
@@ -144,8 +163,12 @@
   async function refreshReview(accessDenied = false) {
     if (accessDenied) {
       cancelDetails();
+      cancelDownload();
       canvas.details = [];
-      if (pointKey) point = { key: pointKey, error: 'Task access changed. Check your permissions before retrying.' };
+      if (point) {
+        point.controller.abort();
+        point.error = 'Task access changed. Check your permissions before retrying.';
+      }
     }
     await onrefresh();
   }
@@ -154,24 +177,30 @@
     return client.request<TaskReadDto>(`/v1/workflows/${encodeURIComponent(workflowId)}/tasks/${encodeURIComponent(id)}`, undefined, signal);
   }
 
-  async function loadSelection(key: string, signal: AbortSignal) {
-    if (!workflow || canvas.disposed) return;
+  async function loadSelection(read: PointRead) {
+    const { signal } = read.controller;
+    if (read.checking || signal.aborted || canvas.disposed || !workflow || read.key !== pointKey) return;
     const id = canvas.selected;
-    canvas.details = canvas.details.filter(task => task.id !== id);
+    read.checking = true;
     try {
-      const task = await readTask(workflow.id, id, signal);
-      if (signal.aborted || canvas.disposed || pointKey !== key || point?.error) return;
-      if (task.id !== id) throw new Error('The reply did not identify this task.');
-      cacheTask(canvas, task);
-      point = { key };
+      let observed;
+      do {
+        observed = progress;
+        const task = await readTask(workflow.id, id, signal);
+        if (signal.aborted || canvas.disposed || read.key !== pointKey) return;
+        if (task.id !== id) throw new Error('The reply did not identify this task.');
+        cacheTask(canvas, task);
+        read.error = undefined;
+      } while (observed !== progress);
     } catch (failure) {
-      if (signal.aborted || canvas.disposed || pointKey !== key) return;
-      point = { key, error: failure instanceof DaemonError && failure.status === 404
+      if (signal.aborted || canvas.disposed || read.key !== pointKey) return;
+      canvas.details = canvas.details.filter(task => task.id !== id);
+      read.error = failure instanceof DaemonError && failure.status === 404
         ? 'The task is unavailable. Its details may have expired.'
-        : failure instanceof Error ? failure.message : 'Could not load this task.' };
+        : failure instanceof Error ? failure.message : 'Could not load this task.';
       if (failure instanceof DaemonError && failure.status === 403) await refreshReview(true);
       else onerror(failure);
-    }
+    } finally { read.checking = false; }
   }
 
   async function loadPage(snapshot: WorkflowReadDto) {
@@ -187,17 +216,22 @@
     const expired = canvas.observedExpiryCount !== snapshot.expired_tasks;
     canvas.observedExpiryCount = snapshot.expired_tasks;
     // Checks can stop or find a dispute without changing the task summary.
+    // Recheck the peer without closing an unchanged result in the reader.
     const peerChanged = peerGeneration !== snapshot.generation;
-    peerGeneration = snapshot.generation;
     const valid = canvas.details.filter(detail => {
-      if (peerChanged && detail.peer_recovery) return false;
       const current = snapshot.tasks.find(task => task.id === detail.id);
+      const selectedResult = detail.id === canvas.selected && detail.result && (pointKey || current);
+      if (peerChanged && detail.peer_recovery && !selectedResult) return false;
       return current ? matchesSummary(detail, current) : !expired;
     });
     if (valid.length !== canvas.details.length) canvas.details = valid;
-    const queue = snapshot.tasks.filter(task => !valid.some(known => known.id === task.id));
+    const queue = snapshot.tasks.filter(task => {
+      const cached = valid.find(detail => detail.id === task.id);
+      return !cached || peerChanged && cached.peer_recovery;
+    });
     if (!queue.length) return;
     if (loading) { pendingPage = true; return; }
+    peerGeneration = snapshot.generation;
     const { signal } = detailReads;
     loading = true;
     try {
@@ -206,7 +240,12 @@
           const index = queue.findIndex(task => task.id === canvas.selected);
           const [task] = queue.splice(Math.max(0, index), 1);
           if (!workflow?.tasks.some(current => current.id === task.id)) continue;
-          const detail = await readTask(snapshot.id, task.id, signal);
+          let detail: TaskReadDto;
+          try { detail = await readTask(snapshot.id, task.id, signal); }
+          catch (failure) {
+            if (!signal.aborted && !canvas.disposed) canvas.details = canvas.details.filter(detail => detail.id !== task.id);
+            throw failure;
+          }
           if (signal.aborted || canvas.disposed) return;
           const current = workflow?.tasks.find(item => item.id === task.id);
           if (!current || !matchesSummary(detail, current)) continue;
@@ -215,7 +254,7 @@
         }
       }));
     } catch (failure) {
-      if (!signal.aborted && !canvas.disposed) { cancelDetails(); report(failure); }
+      if (!signal.aborted && !canvas.disposed) { peerGeneration = undefined; cancelDetails(); report(failure); }
     } finally {
       if (!signal.aborted) {
         loading = false;
@@ -696,27 +735,27 @@
   }
 
   async function downloadResult(publication?: { id: string; bytes: number; name: string }) {
-    const task = selectedTask;
-    if (downloading || !reading || !task || !workflow) return;
-    const { signal } = detailReads;
-    downloading = true;
+    const task = selectedTask, key = downloadKey;
+    if (downloading || !key || !task || !workflow) return;
+    download = new AbortController();
+    const { signal } = download;
     canvas.error = '';
     try {
       const data = publication
         ? await client.downloadPublication(publication.id, publication.bytes, session.task_output_limit_bytes, signal)
         : await client.download(`/v1/workflows/${encodeURIComponent(workflow.id)}/tasks/${encodeURIComponent(task.id)}/result/content`, signal);
-      if (signal.aborted || canvas.disposed || !reading || task !== selectedTask) return;
+      if (signal.aborted || canvas.disposed || key !== downloadKey) return;
       const filename = publication
         ? `output-${publication.name.replace(/[^a-zA-Z0-9_-]/g, '_')}.bin`
         : `${task.definition.title}-result.txt`;
       saveBlob(filename, data);
     } catch (failure) {
-      if (signal.aborted || canvas.disposed || task !== selectedTask) return;
+      if (signal.aborted || canvas.disposed || key !== downloadKey) return;
       if (failure instanceof DaemonError && (failure.status === 403 || failure.status === 404)) {
         canvas.error = failure.message;
         await refreshReview(true);
       } else report(failure);
-    } finally { if (!signal.aborted) downloading = false; }
+    } finally { if (!signal.aborted) download = undefined; }
   }
   function downloadOutput(id: string, bytes: number, name: string) {
     void downloadResult({ id, bytes, name });

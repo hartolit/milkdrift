@@ -113,6 +113,58 @@ async fn task_stream_cursor_is_actor_bound_and_resynchronizes_after_restart() ->
     restarted.stop().await
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn revised_grant_rejects_the_old_stream_cursor_before_incarnation_recovery() -> TestResult {
+    let directory = TempDir::new()?;
+    let profile = configured_process_profile(&directory)?;
+    let mut document = configuration_document_with_process_profiles(&directory, 32, vec![profile])?;
+    let daemon = start(
+        document.clone().validate(directory.path())?,
+        CONTROLLER_TOKEN,
+    )
+    .await?;
+    let raw = reqwest::Client::new();
+    let stream = |endpoint: &Url| -> TestResult<reqwest::RequestBuilder> {
+        Ok(raw
+            .get(endpoint.join("v1/workflows/stream")?)
+            .bearer_auth(CONTROLLER_TOKEN))
+    };
+    let mut first = stream(&daemon.endpoint)?.send().await?.error_for_status()?;
+    let event = task_event(&mut first).await?;
+    let id = event
+        .lines()
+        .find_map(|line| line.strip_prefix("id: "))
+        .ok_or("missing cursor")?;
+    drop(first);
+    daemon.stop().await?;
+    let actor = document.actors.first_mut().ok_or("controller")?;
+    actor.grant_revision = 3;
+    actor.authority.resources.artifacts = ArtifactAuthorityScope::none();
+    let revised = start(document.validate(directory.path())?, CONTROLLER_TOKEN).await?;
+    let obsolete = stream(&revised.endpoint)?
+        .header("Last-Event-ID", id)
+        .send()
+        .await?;
+    assert_eq!(obsolete.status(), reqwest::StatusCode::BAD_REQUEST);
+    let refusal: milkdrift_control_protocol::ErrorEnvelope =
+        serde_json::from_slice(&obsolete.bytes().await?)?;
+    assert_eq!(
+        refusal.code,
+        milkdrift_control_protocol::ErrorCode::InvalidInput
+    );
+    let mut fresh = stream(&revised.endpoint)?
+        .send()
+        .await?
+        .error_for_status()?;
+    assert!(
+        task_event(&mut fresh)
+            .await?
+            .contains("event: workflow_changed")
+    );
+    drop(fresh);
+    revised.stop().await
+}
+
 type Subscription =
     Pin<Box<dyn futures_util::Stream<Item = Result<ObservationEnvelope, ClientError>> + Send>>;
 

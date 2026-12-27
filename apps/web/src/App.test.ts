@@ -137,7 +137,7 @@ it('stops a search after eight empty continuations and resumes from the last che
   expect(seen.slice(9)).toEqual(['9', '10', '10']);
 });
 
-it.each(['end', 'expired_cursor', 'forbidden'])('ends a continued search on %s and lets the user restart', async stop => {
+it.each(['end', 'expired_cursor', 'invalid_input', 'forbidden'])('ends a continued search on %s and lets the user restart', async stop => {
   idleStream();
   const seen: (string | null)[] = [];
   vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string) => {
@@ -146,7 +146,7 @@ it.each(['end', 'expired_cursor', 'forbidden'])('ends a continued search on %s a
     if (!query.get('search')) return { items: [], next_cursor: null, truncated: false } as T;
     const cursor = query.get('cursor');
     seen.push(cursor);
-    if (cursor && stop !== 'end') throw new DaemonError(stop, 'The search grant changed', stop === 'expired_cursor' ? 410 : 403);
+    if (cursor && stop !== 'end') throw new DaemonError(stop, 'The search grant changed', stop === 'expired_cursor' ? 410 : stop === 'invalid_input' ? 400 : 403);
     return { items: [], next_cursor: cursor ? null : 'more', truncated: !cursor } as T;
   });
   await connectApp();
@@ -160,7 +160,9 @@ it.each(['end', 'expired_cursor', 'forbidden'])('ends a continued search on %s a
     expect(screen.getByRole('alert').textContent).toContain('The search grant changed');
     expect(search).toHaveProperty('value', '');
   }
-  expect(seen).toEqual(stop === 'expired_cursor' ? [null, 'more', null] : [null, 'more']);
+  const restarted = stop === 'expired_cursor' || stop === 'invalid_input';
+  expect(seen).toEqual(restarted ? [null, 'more', null] : [null, 'more']);
+  if (restarted) expect(search).toHaveProperty('value', 'old phrase');
   expect(screen.queryByRole('button', { name: 'Cancel search' })).toBeNull();
   await fireEvent.input(search, { target: { value: 'new phrase' } });
   await fireEvent.submit(search.closest('form')!);
@@ -232,7 +234,7 @@ it('publishes the slow workflow read before its single trailing refresh and igno
   expect(requests.mock.calls.every(([, body]) => !body)).toBe(true);
 });
 
-it.each(['resync_required', 'expired_cursor'])('resumes from fresh task detail after %s without losing a permitted draft', async kind => {
+it.each(['resync_required', 'expired_cursor', 'invalid_input'])('resumes from fresh task detail after %s without losing a permitted draft', async kind => {
   const emit = observedStream();
   const task = acceptedTask();
   task.state = 'completed';
@@ -259,7 +261,7 @@ it.each(['resync_required', 'expired_cursor'])('resumes from fresh task detail a
   if (kind === 'resync_required') {
     await emit({ event: kind, data: '{}' });
     old.reject(new DaemonError('forbidden', 'Stale denial', 403));
-  } else old.reject(new DaemonError(kind, 'Start from the first page', 410));
+  } else old.reject(new DaemonError(kind, 'Start from the first page', kind === 'invalid_input' ? 400 : 410));
   await waitFor(() => expect(requests.mock.calls.filter(([path]) => path.endsWith('/tasks/accepted-task'))).toHaveLength(2));
   expect(screen.getByLabelText('What should this task do?')).toHaveProperty('value', 'Keep this proposal');
   await fireEvent.click(screen.getByRole('button', { name: 'Accepted task · completed' }));
@@ -267,6 +269,130 @@ it.each(['resync_required', 'expired_cursor'])('resumes from fresh task detail a
   expect(screen.queryByText(/Previous private result|Stale denial/)).toBeNull();
   expect(requests.mock.calls.filter(([path]) => path.includes('cursor=second'))).toHaveLength(1);
   expect(requests.mock.calls.filter(([path]) => path === '/v1/workflows/workflow-a')).toHaveLength(2);
+});
+
+it('drops private answers before checking a replacement stream grant and reconnects without its rejected cursor', async () => {
+  const close = delayedRead<void>(), fresh = delayedRead<unknown>();
+  const stream = idleStream().mockImplementationOnce(() => close.promise)
+    .mockRejectedValueOnce(new DaemonError('invalid_input', 'Invalid stream cursor', 400))
+    .mockRejectedValueOnce(new DaemonError('invalid_input', 'Fresh stream refused', 400));
+  const task = acceptedTask();
+  task.state = 'completed';
+  task.result = { text: 'Previous private result', text_unavailable: false, text_truncated: false, digest: 'digest',
+    follow_up_output: null, outputs: {}, artifacts: [], input_digests: {} };
+  const first = workflowFixture([task]);
+  let restarted = false;
+  const requests = vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string) => {
+    if (path === '/v1/session') return (restarted ? await fresh.promise : fixture.value) as T;
+    if (path === '/v1/workflows/workflow-a') return first as T;
+    if (path.endsWith('/tasks/accepted-task')) return (restarted ? { ...task, result: null, result_restricted: true } : task) as T;
+    return { items: [workflowSummary(first)], next_cursor: null, truncated: false } as T;
+  });
+  await connectApp();
+  await fireEvent.click(discoveryButton(first.title));
+  await fireEvent.click(await screen.findByRole('button', { name: 'Read result' }));
+  await screen.findByText('Previous private result');
+  stream.mock.calls[0][1]({ event: 'workflow_changed', data: '{}', id: 'old-grant' });
+  await settleReplies();
+  restarted = true;
+  vi.useFakeTimers();
+  try {
+    close.resolve();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(stream.mock.calls.map(call => call[3])).toEqual([undefined, 'old-grant']);
+    expect(screen.queryByText('Previous private result')).toBeNull();
+    expect(requests.mock.calls.at(-1)?.[0]).toBe('/v1/session');
+    fresh.resolve(fixture.value);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(stream.mock.calls.map(call => call[3])).toEqual([undefined, 'old-grant', undefined]);
+    expect(screen.getByText('This connection cannot read the retained result.')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toContain('Fresh stream refused');
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(stream.mock.calls[3][3]).toBeUndefined();
+    expect(requests.mock.calls.filter(([path]) => path.endsWith('/tasks/accepted-task'))).toHaveLength(2);
+    expect(requests.mock.calls.every(([, body]) => !body)).toBe(true);
+  } finally { vi.useRealTimers(); }
+});
+
+it.each(['Next projects', 'Next folders'])('discards the previous stream and project observations when %s rejects its cursor', async next => {
+  const stream = idleStream();
+  let revised = false;
+  const requests = vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string) => {
+    if (path === '/v1/session') return { ...fixture.value, can_inspect_projects: true, can_manage_projects: true } as T;
+    if (path.includes('cursor=more')) {
+      revised = true;
+      throw new DaemonError('invalid_input', 'Previous project cursor', 400);
+    }
+    if (path.startsWith('/v1/project-directories?')) return { parent: null, items: [{ path: '/prior', name: 'Earlier directory' }], next_cursor: 'more' } as T;
+    return { items: [], next_cursor: path.startsWith('/v1/projects?') && !revised ? 'more' : null, truncated: false } as T;
+  });
+  await connectApp();
+  await fireEvent.click(screen.getByRole('button', { name: 'Projects' }));
+  await fireEvent.click(await screen.findByRole('button', { name: 'Browse permitted folders' }));
+  await screen.findByText('/prior');
+  const [, event, signal] = stream.mock.calls[0];
+  event({ event: 'workflow_changed', data: '{}', id: 'old-grant' });
+  await settleReplies();
+  vi.useFakeTimers();
+  try {
+    await fireEvent.click(screen.getByRole('button', { name: next }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(signal.aborted).toBe(true);
+    event({ event: 'workflow_changed', data: '{}', id: 'obsolete' });
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(stream.mock.calls.map(call => call[3])).toEqual([undefined, undefined]);
+    expect(screen.queryByText('/prior')).toBeNull();
+    expect(screen.queryByText('Previous project cursor')).toBeNull();
+    expect(requests.mock.calls.filter(([path]) => path.includes('cursor=more'))).toHaveLength(1);
+    expect(requests.mock.calls.filter(([path]) => path === '/v1/session')).toHaveLength(3);
+    expect(requests.mock.calls.at(-1)?.[0]).toBe('/v1/project-environments');
+  } finally { vi.useRealTimers(); }
+});
+
+it('surfaces a first-page error after a rejected cursor without retrying the bad query', async () => {
+  idleStream();
+  const requests = vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string) => {
+    if (path === '/v1/session') return fixture.value as T;
+    if (requests.mock.calls.length === 2) return { items: [], next_cursor: 'more', truncated: true } as T;
+    throw new DaemonError('invalid_input', path.includes('cursor=more') ? 'Previous cursor' : 'Invalid search', 400);
+  });
+  await connectApp();
+  await fireEvent.click(await screen.findByRole('button', { name: 'Next page' }));
+  await settleReplies();
+  expect(screen.getByRole('alert').textContent).toContain('Invalid search');
+  expect(requests.mock.calls.map(([path]) => path)).toEqual([
+    '/v1/session', '/v1/workflows?limit=50&search=', '/v1/workflows?limit=50&search=&cursor=more',
+    '/v1/session', '/v1/workflows?limit=50&search=',
+  ]);
+});
+
+it('rechecks the actor before a manual retry if session recovery failed after a cursor rejection', async () => {
+  idleStream();
+  const task = acceptedTask();
+  const page = { ...workflowFixture([task]), next_task_cursor: 'obsolete', task_count: 2 };
+  let sessions = 0;
+  const requests = vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string) => {
+    if (path === '/v1/session') {
+      sessions++;
+      if (sessions === 2) throw new DaemonError('unavailable', 'Session unavailable', 503);
+      return { ...fixture.value, actor_id: sessions === 1 ? fixture.value.actor_id : 'different-actor' } as T;
+    }
+    if (path.endsWith('?cursor=obsolete')) throw new DaemonError('invalid_input', 'Obsolete cursor', 400);
+    if (path === '/v1/workflows/workflow-a') return page as T;
+    if (path.endsWith('/' + task.id)) return task as T;
+    return { items: [workflowSummary(page)], next_cursor: null, truncated: false } as T;
+  });
+  await connectApp();
+  await fireEvent.click(discoveryButton(page.title));
+  await fireEvent.click(await screen.findByRole('button', { name: 'Next task page' }));
+  await screen.findByText('Session unavailable');
+  expect(screen.queryByText(page.title)).toBeNull();
+  await fireEvent.click(screen.getByRole('button', { name: 'Retry workflow' }));
+  await settleReplies();
+  expect(sessions).toBe(3);
+  expect(screen.getByRole('alert').textContent).toContain('The signed-in actor changed');
+  expect(screen.queryByRole('button', { name: 'Disconnect' })).toBeNull();
+  expect(requests.mock.calls.filter(([path]) => path === '/v1/workflows/workflow-a')).toHaveLength(1);
 });
 
 it('immediately clears a revoked connection while a snapshot is outstanding and rejects its late reply', async () => {

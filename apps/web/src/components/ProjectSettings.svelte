@@ -7,10 +7,10 @@
   import { DaemonClient, DaemonError } from '../lib/transport';
   import ProjectChooser from './ProjectChooser.svelte';
 
-  let { client, session, catalog, draft = $bindable(), workflow, onpage, onrefresh, onerror, onback }: {
+  let { client, session, catalog, draft = $bindable(), workflow, onpage, onrefresh, onresync, onerror, onback }: {
     client: DaemonClient; session: TaskSessionDto; catalog: ProjectCatalog; draft: ProjectDraft;
     workflow: WorkflowReadDto | null; onpage: (cursor?: string) => void; onrefresh: () => Promise<void>;
-    onerror: (failure: unknown) => void; onback: () => void;
+    onresync: () => void; onerror: (failure: unknown) => void; onback: () => void;
   } = $props();
 
   let directories = $state<ProjectDirectoryPageDto | null>(null);
@@ -52,8 +52,10 @@
       if (parent && !cursor && directories?.parent) trail = [...trail, directories.parent].slice(-32);
       directories = result;
     } catch (failure) {
+      if (lifetime.signal.aborted) return;
       directories = null;
-      report(failure);
+      if (failure instanceof DaemonError && failure.rejectsCursor(cursor)) onresync();
+      else report(failure);
     } finally { loading = false; }
   }
 

@@ -30,6 +30,13 @@ export class DaemonError extends Error {
   get authorizationLost(): boolean {
     return this.status === 401 || this.status === 403;
   }
+
+  // A changed grant can fail the cursor binding check before the daemon
+  // can report an older incarnation. Only retry a request that had a cursor.
+  rejectsCursor(cursor: string | null | undefined): boolean {
+    return !!cursor && (this.status === 410 || this.code === 'expired_cursor'
+      || this.status === 400 && this.code === 'invalid_input');
+  }
 }
 
 export interface StreamEvent {

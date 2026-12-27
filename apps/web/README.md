@@ -30,6 +30,10 @@ durable work. Within an existing workflow, **Add task** or **Apply changes** acc
 through one guarded request. Cards and wires remain drafts until that explicit action.
 If you are still viewing a new card in an existing workflow when the reply arrives,
 the client uses the receipt to open the accepted task without changing pages.
+Even when a link to the new task is already visible, the client requests its
+details by ID. If other tasks change while that request is in flight, it
+finishes the read and checks again. You can keep reading or downloading an
+unchanged answer while the workflow progresses.
 
 A proposal from a planner carried over during an upgrade stays on hold. Select its task
 and review the response beside the canvas. Add the tasks and connections you want, choose
@@ -215,6 +219,9 @@ While a workflow is open, live updates refresh its tasks and the recent list. Re
 to **All workflows** keeps the query and returns keyboard focus to the
 card you opened when it is still on the page. A phrase in a retained answer
 can match even if it is absent from the title and description.
+If the daemon rejects a saved page or stream position after a restart or
+access change, the client clears the old results, checks the session and
+starts again from fresh pages. A failed fresh request stays visible.
 For one task, choose
 **View task** to inspect progress or **Read result** when a result arrives. With several tasks,
 open the one you want. The reader shows the answer once. For a model answer, expand **Response

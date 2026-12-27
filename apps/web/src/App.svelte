@@ -44,6 +44,7 @@
     reading: boolean;
     pending: 'observed' | 'page' | null;
     sessionGeneration: number;
+    sessionRequired: boolean;
     sessionRead?: Promise<boolean>;
     recent: WorkflowSummaryDto[];
     drafts: TaskDraft[];
@@ -55,7 +56,8 @@
     taskCursor: string | undefined;
     error: string;
     observation: string;
-    stream: AbortController;
+    lifetime: AbortController;
+    observations: AbortController;
     cursor: string | undefined;
   }
 
@@ -202,7 +204,7 @@
   }
 
   function fail(connection: Connection, failure: unknown) {
-    if (connection.stream.signal.aborted) return;
+    if (connection.lifetime.signal.aborted) return;
     if (failure instanceof Error && failure.name === 'AbortError') return;
     const message = failure instanceof Error ? failure.message : 'The daemon request failed.';
     if (failure instanceof DaemonError && (failure.authorizationLost || failure.code === 'daemon_identity_mismatch')) {
@@ -214,7 +216,7 @@
   }
 
   function disconnect(connection: Connection) {
-    connection.stream.abort();
+    connection.lifetime.abort();
     connection.projectRead?.abort();
     connection.client.disconnect();
     connection.storage = null;
@@ -254,7 +256,7 @@
   }
 
   function renamed(connection: Connection, receipt: RenameDaemonReceipt) {
-    if (connection.stream.signal.aborted || receipt.daemon_id !== connection.session.daemon_id || receipt.generation < connection.session.daemon_name_generation) return;
+    if (connection.lifetime.signal.aborted || receipt.daemon_id !== connection.session.daemon_id || receipt.generation < connection.session.daemon_name_generation) return;
     connection.session.daemon_name = receipt.name;
     connection.session.daemon_name_generation = receipt.generation;
     cacheName(connection, receipt.name);
@@ -267,7 +269,7 @@
     // A live hint started a newer check. A manual refresh can confirm only
     // the session that actually supplies the displayed data.
     return read.then(accepted => {
-      if (connection.stream.signal.aborted) return false;
+      if (connection.lifetime.signal.aborted) return false;
       return connection.sessionRead ?? accepted;
     });
   }
@@ -276,7 +278,7 @@
     const generation = ++connection.sessionGeneration;
     try {
       const session = await connection.client.request<TaskSessionDto>('/v1/session', undefined, signal);
-      if (signal?.aborted || connection.stream.signal.aborted || generation !== connection.sessionGeneration) return false;
+      if (signal?.aborted || connection.lifetime.signal.aborted || generation !== connection.sessionGeneration) return false;
       if (session.daemon_id !== connection.profile.daemonId) {
         fail(connection, new DaemonError('daemon_identity_mismatch', 'This address now connects to a different daemon.', 409));
         return false;
@@ -316,6 +318,7 @@
       const name = session.daemon_name_generation >= connection.session.daemon_name_generation
         ? session : connection.session;
       connection.session = { ...session, daemon_name: name.daemon_name, daemon_name_generation: name.daemon_name_generation };
+      connection.sessionRequired = false;
       cacheName(connection, connection.session.daemon_name);
       if (scopeChanged) resync(connection, 'page');
       return true;
@@ -341,10 +344,18 @@
 
   function resync(connection: Connection, mode: 'observed' | 'page' = 'observed') {
     cancelSnapshot(connection);
+    // A grant can change without altering any of the visible session fields.
+    // Keep retries behind the identity check even if the first check fails.
+    connection.sessionRequired = mode === 'observed';
+    connection.observations.abort();
+    connection.observations = new AbortController();
+    connection.projectRead?.abort();
+    connection.projects = emptyCatalog();
     connection.cursor = undefined;
     connection.pageCursor = undefined;
     connection.taskCursor = undefined;
     connection.nextCursor = null;
+    connection.truncated = false;
     connection.discoveryKey = undefined;
     connection.recent = [];
     connection.workflows = [];
@@ -356,7 +367,7 @@
   // Finish the visible read even under a burst of hints. Keep just one rerun,
   // including a session check if any of the hints came from the live stream.
   async function refresh(connection: Connection, mode: 'observed' | 'page' = 'page') {
-    if (connection.stream.signal.aborted) return;
+    if (connection.lifetime.signal.aborted) return;
     if (connection.reading) {
       if (connection.pending !== 'observed') connection.pending = mode;
       return;
@@ -364,7 +375,7 @@
     const { signal } = connection.snapshot;
     connection.reading = true;
     try {
-      if (mode === 'observed' && !await refreshSession(connection, signal)) return;
+      if ((mode === 'observed' || connection.sessionRequired) && !await refreshSession(connection, signal)) return;
       if (signal.aborted) return;
       if (connection.session.can_inspect_workflows) await readPage(connection, signal);
       if (!signal.aborted && connection.session.can_inspect_projects && !connection.projects.loading) await readProjects(connection, connection.projects.cursor);
@@ -378,21 +389,20 @@
     }
   }
 
-  function expiredCursor(failure: unknown) {
-    return failure instanceof DaemonError && (failure.status === 410 || failure.code === 'expired_cursor');
-  }
-
   async function readProjects(connection: Connection, cursor?: string): Promise<void> {
-    if (!connection.session.can_inspect_projects || connection.stream.signal.aborted) return;
+    if (!connection.session.can_inspect_projects || connection.lifetime.signal.aborted) return;
+    if (connection.sessionRequired) return refresh(connection, 'observed');
     connection.projectRead?.abort();
     connection.projectRead = new AbortController();
     const { signal } = connection.projectRead;
     connection.projects.loading = true;
+    let readingPage = true;
     try {
       const query = new SvelteURLSearchParams({ limit: '30' });
       if (cursor) query.set('cursor', cursor);
       const page = await connection.client.request<ProjectPageDto>(`/v1/projects?${query}`, undefined, signal);
       if (signal.aborted) return;
+      readingPage = false;
       // Keep the current selection visible even if it is outside this catalog page.
       const drawing = connection.drafts.find(item => item.id === connection.visibleDraftId);
       const pins = [connection.projectEdit.id, connection.selected?.project_id,
@@ -430,7 +440,7 @@
     } catch (failure) {
       if (signal.aborted) return;
       connection.projects = emptyCatalog();
-      if (cursor && expiredCursor(failure)) return readProjects(connection);
+      if (readingPage && failure instanceof DaemonError && failure.rejectsCursor(cursor)) return resync(connection);
       if (failure instanceof DaemonError && failure.status === 403) connection.projectEdit = projectDraft();
       else if (failure instanceof DaemonError && (failure.status === 401 || failure.code === 'daemon_identity_mismatch')) fail(connection, failure);
       connection.projects.error = failure instanceof Error ? failure.message : 'Project choices are unavailable.';
@@ -446,7 +456,9 @@
   }
 
   async function refreshProjects(connection: Connection) {
+    const { signal } = connection.observations;
     await readProjects(connection, connection.projects.cursor);
+    if (signal.aborted) return;
     if (connection.projectFilter && connection.projectFilter !== 'unassociated'
       && !connection.projects.items.some(item => item.id === connection.projectFilter)) {
       connection.projectFilter = '';
@@ -509,7 +521,7 @@
       else await refreshRecent(connection, signal);
     } catch (failure) {
       if (signal.aborted) return;
-      if (pageCursor && expiredCursor(failure)) resync(connection);
+      if (failure instanceof DaemonError && failure.rejectsCursor(pageCursor)) resync(connection);
       else discoveryFailure(connection, failure);
     } finally {
       if (!signal.aborted) {
@@ -534,16 +546,16 @@
   }
 
   async function observe(connection: Connection) {
-    const signal = connection.stream.signal;
-    while (!signal.aborted) {
-      let gap = false;
+    const lifetime = connection.lifetime.signal;
+    while (!lifetime.aborted) {
+      const { cursor } = connection;
+      const signal = AbortSignal.any([lifetime, connection.observations.signal]);
       try {
         connection.observation = 'Connecting live updates';
         await connection.client.stream('/v1/workflows/stream', (event) => {
           if (signal.aborted) return;
           connection.observation = 'Live updates';
           if (event.event === 'resync_required') {
-            gap = true;
             resync(connection);
           } else if (event.event === 'workflow_changed') {
             if (event.id) connection.cursor = event.id;
@@ -551,20 +563,19 @@
           } else if (event.event === 'forbidden') {
             fail(connection, new DaemonError('unauthorized', 'Observation authority changed.', 403));
           }
-        }, signal, connection.cursor);
+        }, signal, cursor);
       } catch (failure) {
-        if (signal.aborted) return;
-        if (expiredCursor(failure)) {
-          gap = true;
-          resync(connection);
-        } else fail(connection, failure);
+        if (!signal.aborted) {
+          if (failure instanceof DaemonError && failure.rejectsCursor(cursor)) resync(connection);
+          else fail(connection, failure);
+        }
       }
-      if (signal.aborted) return;
-      connection.observation = gap ? 'Refreshing snapshot' : 'Reconnecting live updates';
+      if (lifetime.aborted) return;
+      connection.observation = signal.aborted ? 'Refreshing snapshot' : 'Reconnecting live updates';
       await new Promise<void>((resolve) => {
         const timer = window.setTimeout(finish, 1500);
-        function finish() { window.clearTimeout(timer); signal.removeEventListener('abort', finish); resolve(); }
-        signal.addEventListener('abort', finish, { once: true });
+        function finish() { window.clearTimeout(timer); lifetime.removeEventListener('abort', finish); resolve(); }
+        lifetime.addEventListener('abort', finish, { once: true });
       });
     }
   }
@@ -603,8 +614,8 @@
         projects: emptyCatalog(), projectFilter: '', projectEdit: projectDraft(),
         library: { id: '', pending: null },
         workflows: [], nextCursor: null, pageCursor: undefined, seeking: false, truncated: false, search: '', appliedSearch: '', selected: null, taskCursor: undefined,
-        selectedId: '', sessionGeneration: 0, recent: [], drafts: [], visibleDraftId: '', view: session.can_inspect_workflows ? 'work' : 'settings', loading: session.can_inspect_workflows, discoveryKey: undefined,
-        error: '', observation: 'Connecting live updates', stream: new AbortController(), cursor: undefined,
+        selectedId: '', sessionGeneration: 0, sessionRequired: false, recent: [], drafts: [], visibleDraftId: '', view: session.can_inspect_workflows ? 'work' : 'settings', loading: session.can_inspect_workflows, discoveryKey: undefined,
+        error: '', observation: 'Connecting live updates', lifetime: new AbortController(), observations: new AbortController(), cursor: undefined,
         snapshot: new AbortController(), reading: false, pending: null,
       };
       connections = [...connections, connection];
@@ -669,7 +680,7 @@
     }
     catch (failure) {
       if (signal.aborted) return;
-      if (connection.taskCursor && expiredCursor(failure)) resync(connection);
+      if (failure instanceof DaemonError && failure.rejectsCursor(connection.taskCursor)) resync(connection);
       else if (failure instanceof DaemonError && (failure.status === 403 || failure.status === 404)) {
         cancelSnapshot(connection);
         connection.drafts = connection.drafts.filter((draft) => {
@@ -805,7 +816,7 @@
   }
 
   function reviewed(connection: Connection, draft: TaskDraft, workflow: WorkflowReadDto) {
-    if (draft.disposed || connection.stream.signal.aborted || connection.selectedId !== workflow.id) return;
+    if (draft.disposed || connection.lifetime.signal.aborted || connection.selectedId !== workflow.id) return;
     if (connection.selected && connection.selected.generation > workflow.generation) return;
     cancelSnapshot(connection);
     connection.taskCursor = undefined;
@@ -813,7 +824,7 @@
   }
 
   async function accepted(connection: Connection, draft: TaskDraft, receipt: WorkflowReceipt) {
-    if (connection.stream.signal.aborted || draft.disposed) return;
+    if (connection.lifetime.signal.aborted || draft.disposed) return;
     if (connection.selectedId === receipt.workflow_id && connection.reading) cancelSnapshot(connection);
     const stillHere = activeId === connection.profile.id && connection.visibleDraftId === draft.id && connection.view === 'work' && !connectionForm;
     // Keep the current selection even if it changed while the reply was
@@ -840,7 +851,7 @@
     else if (!draft.inspector) document.querySelector<HTMLButtonElement>('[data-add-task]')?.focus();
   }
 
-  onDestroy(() => { cancelBootstrap(); for (const connection of connections) { connection.stream.abort(); connection.snapshot.abort(); connection.client.disconnect(); } });
+  onDestroy(() => { cancelBootstrap(); for (const connection of connections) { connection.lifetime.abort(); connection.snapshot.abort(); connection.projectRead?.abort(); connection.client.disconnect(); } });
 </script>
 
 <svelte:head><meta name="description" content="Submit work to your Milkdrift daemon, follow its progress, and return to retained results." /></svelte:head>
@@ -897,9 +908,11 @@
           <DaemonSettings client={active.client} session={active.session} bind:draft={active.rename} bind:storage={active.storage} bind:retention={active.retention} onrenamed={renamed.bind(null, active)} onrefresh={refreshSession.bind(null, active)} onerror={fail.bind(null, active)} onback={() => { active!.view = 'work'; rememberLocation(); }} />
         {:else if active.view === 'projects' && active.session.can_inspect_projects}
           {@const connection = active}
-          <ProjectSettings client={connection.client} session={connection.session} catalog={connection.projects} workflow={connection.selected}
-            bind:draft={connection.projectEdit} onpage={readProjects.bind(null, connection)} onrefresh={refreshProjects.bind(null, connection)}
-            onerror={fail.bind(null, connection)} onback={() => { connection.view = 'work'; rememberLocation(); }} />
+          {#key connection.observations}
+            <ProjectSettings client={connection.client} session={connection.session} catalog={connection.projects} workflow={connection.selected}
+              bind:draft={connection.projectEdit} onpage={readProjects.bind(null, connection)} onrefresh={refreshProjects.bind(null, connection)}
+              onresync={resync.bind(null, connection)} onerror={fail.bind(null, connection)} onback={() => { connection.view = 'work'; rememberLocation(); }} />
+          {/key}
         {:else if active.view === 'models'}
           <ModelsAgents client={active.client} session={active.session} onrefresh={refreshSession.bind(null, active)} onerror={fail.bind(null, active)} onback={() => { active!.view = 'work'; rememberLocation(); }} />
         {:else if active.view === 'methods' && (active.session.can_use_methods || active.session.can_edit_methods)}

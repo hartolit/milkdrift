@@ -616,7 +616,7 @@ it('reuses the in-flight task read on selection and ignores its late result afte
   expect(state.tasks[0].definition.instructions).toBe('Unsubmitted instructions');
 });
 
-it('rechecks a selected task before the current page on progress, expiry and changed access', async () => {
+it('rechecks a selected task before the current page on expiry and changed access', async () => {
   const inPage = acceptedTask('later'), selected = acceptedTask('earlier');
   const snapshot = { ...workflow([inPage]), task_count: 2 };
   const initial = createCanvas(session(), { kind: 'existing', workflowId: snapshot.id, title: snapshot.title, generation: 5 });
@@ -649,7 +649,7 @@ it('rechecks a selected task before the current page on progress, expiry and cha
   expect(screen.queryByText('Outdated report')).toBeNull();
   await rerender({ workflow: { ...snapshot } });
   expect(signals).toHaveLength(1);
-  const changed = { ...snapshot, generation: 6 };
+  const changed = { ...snapshot, generation: 6, can_stop: false };
   await rerender({ workflow: changed });
   await screen.findByText('Current report');
   expect(signals[0].aborted).toBe(true);
@@ -671,21 +671,167 @@ it('rechecks a selected task before the current page on progress, expiry and cha
   expect(signals).toHaveLength(5);
 });
 
-it('drops an off-page dependency after a refused download, even before a new workflow snapshot', async () => {
-  const here = acceptedTask('later'), source = measurement();
+function offPageResult() {
+  const here = acceptedTask('here'), source = measurement();
   here.definition.dependencies = [source.id];
+  source.result!.text = 'Retained answer';
+  source.result!.digest = 'answer-digest';
   const snapshot = { ...workflow([here]), task_count: 2 };
   const initial = createCanvas(session(), { kind: 'existing', workflowId: snapshot.id, title: snapshot.title, generation: 5 });
-  initial.inspector = true;
   initial.selected = source.id;
+  initial.inspector = true;
+  return { here, source, snapshot, initial };
+}
+
+it('finishes a slow off-page read under continuous changes and rechecks once without losing answer focus', async () => {
+  const { here, source, snapshot, initial } = offPageResult();
+  const { connection, request } = client();
+  const reads = [delayedRead<TaskReadDto>(), delayedRead<TaskReadDto>(), delayedRead<TaskReadDto>()];
+  const signals: AbortSignal[] = [];
+  request.mockImplementation(async <T>(path: string, _body?: unknown, signal?: AbortSignal) => {
+    if (path.endsWith('/here')) return here as T;
+    expect(path).toBe('/v1/workflows/workflow-a/tasks/accepted-task');
+    signals.push(signal!);
+    return await reads[signals.length - 1].promise as T;
+  });
+  const { rerender } = render(CanvasWorkspaceTestHarness, { initial, workflow: snapshot, session: session(), client: connection });
+  await screen.findByText('Loading the selected task…');
+  for (let generation = 6; generation <= 11; generation++) {
+    await rerender({ workflow: { ...snapshot, generation, updated_at: generation } });
+  }
+  expect(signals).toHaveLength(1);
+  expect(signals[0].aborted).toBe(false);
+  reads[0].resolve(source);
+  const read = await screen.findByRole('button', { name: 'Read result' });
+  read.focus();
+  await fireEvent.click(read);
+  expect(screen.getByTestId('task-id').textContent).toBe(source.id);
+  expect(signals).toHaveLength(2);
+  for (let updated_at = 12; updated_at <= 17; updated_at++) {
+    await rerender({ workflow: { ...snapshot, generation: 11, updated_at } });
+    expect(screen.getByTestId('result-output').textContent).toBe('Retained answer');
+    expect(document.activeElement).toBe(read);
+  }
+  expect(signals).toHaveLength(2);
+  reads[1].resolve(copy(source));
+  await waitFor(() => expect(signals).toHaveLength(3));
+  expect(document.activeElement).toBe(read);
+  reads[2].resolve({ ...source, result: null, result_restricted: true });
+  await screen.findByText('This connection cannot read the retained result.');
+  expect(screen.queryByText('Retained answer')).toBeNull();
+  expect(signals).toHaveLength(3);
+});
+
+it.each(['text', 'publication', 'denied', 'failure'])('honors an off-page %s download across an unrelated update', async outcome => {
+  const { here, source, snapshot, initial } = offPageResult();
+  const { connection, request } = client(session(), [here, source]);
+  const late = delayedRead<Blob>();
+  const download = vi.spyOn(connection, 'download').mockReturnValue(late.promise);
+  const publication = vi.spyOn(connection, 'downloadPublication').mockReturnValue(late.promise);
+  const save = vi.spyOn(presentation, 'saveBlob').mockImplementation(() => {});
+  const { rerender } = render(CanvasWorkspaceTestHarness, { initial, workflow: snapshot, session: session(), client: connection });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Read result' }));
+  const binary = outcome === 'publication' || outcome === 'denied';
+  if (binary) await fireEvent.click(screen.getByText('Individual outputs'));
+  await fireEvent.click(screen.getByRole('button', { name: binary ? /^Download host_result/ : 'Download result' }));
+  const signal = binary ? publication.mock.calls[0][3] : download.mock.calls[0][1];
+  request.mockResolvedValueOnce(copy(source));
+  await rerender({ workflow: { ...snapshot, generation: 6 } });
+  await waitFor(() => expect(request.mock.calls.filter(([path]) => path.endsWith('/' + source.id))).toHaveLength(2));
+  expect(signal.aborted).toBe(false);
+  expect(screen.getByTestId('result-output').textContent).toBe('Retained answer');
+  if (outcome === 'denied' || outcome === 'failure') {
+    late.reject(new DaemonError('unavailable', 'Could not download answer', outcome === 'denied' ? 403 : 503));
+    await screen.findByText('Could not download answer');
+    expect(save).not.toHaveBeenCalled();
+    if (outcome === 'denied') {
+      expect(screen.queryByText('Retained answer')).toBeNull();
+      expect(screen.getByRole('button', { name: 'Retry task' })).toBeTruthy();
+    } else {
+      expect(screen.getByRole('button', { name: 'Download result' })).toHaveProperty('disabled', false);
+    }
+  } else {
+    const bytes = new Blob([binary ? 'raw' : 'Retained answer']);
+    late.resolve(bytes);
+    await waitFor(() => expect(save).toHaveBeenCalledExactlyOnceWith(binary ? 'output-host_result.bin' : 'Accepted task-result.txt', bytes));
+  }
+});
+
+it.each(['on the page', 'outside the page'])('keeps downloading a confirmed result %s when a different task cannot refresh', async where => {
+  const { here, source, snapshot, initial } = offPageResult();
+  const { connection, request } = client(session(), [here, source]);
+  const page = where === 'on the page' ? workflow([source, here]) : snapshot;
+  const late = delayedRead<Blob>();
+  const download = vi.spyOn(connection, 'download').mockReturnValue(late.promise);
+  const save = vi.spyOn(presentation, 'saveBlob').mockImplementation(() => {});
+  const { rerender } = render(CanvasWorkspaceTestHarness, { initial, workflow: page, session: session(), client: connection });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Read result' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Download result' }));
+  request.mockImplementation(async <T>(path: string) => {
+    if (path.endsWith('/here')) throw new DaemonError('unavailable', 'New task unavailable', 503);
+    return copy(source) as T;
+  });
+  await rerender({ workflow: { ...page, generation: 6, tasks: page.tasks.map(item => item.id === here.id ? { ...item, version: 2 } : item) } });
+  await screen.findByText('New task unavailable');
+  expect(download.mock.calls[0][1].aborted).toBe(false);
+  const bytes = new Blob(['Retained answer']);
+  late.resolve(bytes);
+  await waitFor(() => expect(save).toHaveBeenCalledExactlyOnceWith('Accepted task-result.txt', bytes));
+});
+
+it.each(['access', 'restriction', 'expiry', 'different output', 'new selection', 'closed reader'])('cancels the off-page download on %s and ignores late bytes', async change => {
+  const { here, source, snapshot, initial } = offPageResult();
+  const { connection, request } = client(session(), [here, source]);
+  const late = delayedRead<Blob>();
+  const publication = vi.spyOn(connection, 'downloadPublication').mockReturnValue(late.promise);
+  const save = vi.spyOn(presentation, 'saveBlob').mockImplementation(() => {});
+  const { rerender } = render(CanvasWorkspaceTestHarness, { initial, workflow: snapshot, session: session(), client: connection });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Read result' }));
+  await fireEvent.click(screen.getByText('Individual outputs'));
+  await fireEvent.click(screen.getByRole('button', { name: /^Download host_result/ }));
+  if (change === 'new selection') await fireEvent.click(screen.getByRole('button', { name: 'Accepted task · queued' }));
+  else if (change === 'closed reader') {
+    await fireEvent.click(screen.getByRole('button', { name: 'Hide result' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Read result' }));
+  } else {
+    const replacement = copy(source);
+    replacement.result!.outputs.host_result.artifact_id = 'different';
+    request.mockImplementation(async <T>(path: string) => {
+      if (path.endsWith('/here')) return here as T;
+      if (change === 'expiry') throw new DaemonError('not_found', 'Task expired', 404);
+      return (change === 'different output' ? replacement : { ...source, result: null, result_restricted: true }) as T;
+    });
+    await rerender({ workflow: { ...snapshot, generation: 6, can_edit: change !== 'access', expired_tasks: change === 'expiry' ? 1 : 0 } });
+  }
+  await waitFor(() => expect(publication.mock.calls[0][3].aborted).toBe(true));
+  late.resolve(new Blob(['raw']));
+  await late.promise;
+  expect(save).not.toHaveBeenCalled();
+  if (['access', 'restriction', 'expiry'].includes(change)) expect(screen.queryByText('Retained answer')).toBeNull();
+});
+
+it('drops an off-page dependency after a refused download, even before a new workflow snapshot', async () => {
+  const { here, source, snapshot, initial } = offPageResult();
   source.result!.text = 'Private report';
-  const { connection } = client(session(), [here, source]);
+  const { connection, request } = client(session(), [here, source]);
   vi.spyOn(connection, 'download').mockRejectedValue(new DaemonError('forbidden', 'No download', 403));
-  render(CanvasWorkspaceTestHarness, { initial, workflow: snapshot, session: session(), client: connection });
+  const { rerender } = render(CanvasWorkspaceTestHarness, { initial, workflow: snapshot, session: session(), client: connection });
   await fireEvent.click(await screen.findByRole('button', { name: 'Read result' }));
   expect(screen.getByTestId('result-output').textContent).toBe('Private report');
+  const old = delayedRead<TaskReadDto>();
+  request.mockReturnValueOnce(old.promise);
+  await rerender({ workflow: { ...snapshot, updated_at: 20 } });
+  const refresh = request.mock.calls.at(-1)!;
+  expect(refresh[0]).toBe('/v1/workflows/workflow-a/tasks/accepted-task');
   await fireEvent.click(screen.getByRole('button', { name: 'Download result' }));
   await screen.findByRole('button', { name: 'Retry task' });
+  expect(screen.queryByText('Private report')).toBeNull();
+  expect(refresh[2]?.aborted).toBe(true);
+  request.mockResolvedValueOnce({ ...source, result: null, result_restricted: true });
+  await fireEvent.click(screen.getByRole('button', { name: 'Retry task' }));
+  await screen.findByText('This connection cannot read the retained result.');
+  old.resolve(source);
+  await old.promise;
   expect(screen.queryByText('Private report')).toBeNull();
 });
 
