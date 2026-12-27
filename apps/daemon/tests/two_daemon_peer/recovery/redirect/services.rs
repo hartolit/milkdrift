@@ -2,6 +2,15 @@
 //! crash. An assertion in the journey must still leave a way to inspect them.
 use super::{BinaryDaemon, Provider, Relay, TempDir, TestResult, investigation, observation};
 use crate::RunningDaemon;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+// ChildOwner retries an unconfirmed exit on drop and can panic if that
+// also fails. Report the failure and still shut down the other hosts.
+fn stop_original(stop: impl FnOnce() -> TestResult) -> TestResult {
+    catch_unwind(AssertUnwindSafe(stop)).unwrap_or_else(|_| {
+        Err("original daemon exit unconfirmed after child cleanup panicked".into())
+    })
+}
 
 pub(super) struct Services {
     pub(super) relay: Relay,
@@ -50,7 +59,7 @@ impl Services {
             check("managed removal", removed);
         }
         if let Some(first) = self.first.take() {
-            check("original daemon exit", first.stop());
+            check("original daemon exit", stop_original(|| first.stop()));
         }
         if let Some(resumed) = self.resumed {
             check("restarted daemon exit", resumed.stop().await);
@@ -79,6 +88,12 @@ impl Services {
             Err(errors.join(", ").into())
         }
     }
+}
+
+#[test]
+fn an_unconfirmed_exit_fails_without_unwinding_the_remaining_shutdown() {
+    let result = stop_original(|| std::panic::resume_unwind(Box::new("unconfirmed exit")));
+    assert!(matches!(result, Err(error) if error.to_string().contains("unconfirmed")));
 }
 
 #[tokio::test]
