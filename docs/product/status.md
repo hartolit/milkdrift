@@ -128,7 +128,9 @@ An entered producer draws only on its own allowance. Settled outputs count towar
 storage and pending writes keep their charge until they commit or abort. Workflow lists
 and worker selection use compact headers. Opening one task fetches that row and the
 workflow metadata. The canvas reads one page at a time. Each search can fetch up to
-50 tasks across workflows. Continue to the next page even if no matches appeared.
+50 tasks across workflows. When checking large or numerous publications,
+[search yields sooner](../reference/control-api.md#reads-pages-and-streams) to
+let other requests through. Continue to the next page even if no matches appeared.
 Control checks just the referenced producers and correction inputs before an edit.
 Selecting a proposal reads the workflow metadata and candidate sources. Ordinary
 input replacements can skip the task rows when each final value fits its previous

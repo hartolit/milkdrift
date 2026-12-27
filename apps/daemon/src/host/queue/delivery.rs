@@ -15,6 +15,15 @@ use std::{
 
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 static NEXT: AtomicU64 = AtomicU64::new(1);
+static OPTED_IN: LazyLock<bool> =
+    LazyLock::new(|| std::env::var("RUST_LOG").is_ok_and(|filter| requested(&filter)));
+
+// A general debug filter must not start disclosing a cross-request counter.
+fn requested(filter: &str) -> bool {
+    filter
+        .split(',')
+        .any(|entry| entry.trim() == "milkdrift_delivery=debug")
+}
 
 fn micros() -> u64 {
     u64::try_from(START.elapsed().as_micros()).unwrap_or(u64::MAX)
@@ -49,9 +58,14 @@ tokio::task_local! {
 }
 
 pub(crate) async fn measure<T>(work: impl Future<Output = T>) -> (T, Option<Arc<Observation>>) {
-    if tracing::enabled!(target: "milkdrift_delivery", tracing::Level::DEBUG)
-        && let Ok(id) =
-            NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+    if !tracing::enabled!(target: "milkdrift_delivery", tracing::Level::DEBUG) || !*OPTED_IN {
+        return (work.await, None);
+    }
+    observed(work).await
+}
+
+async fn observed<T>(work: impl Future<Output = T>) -> (T, Option<Arc<Observation>>) {
+    if let Ok(id) = NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
     {
         let trace = Arc::new(Observation {
             id,
@@ -172,6 +186,20 @@ mod tests {
     use std::io::{Read, Seek};
 
     #[test]
+    fn delivery_requires_an_explicit_target_even_under_general_debug_logging() {
+        for filter in [
+            "debug",
+            "trace",
+            "not_milkdrift_delivery=debug",
+            "milkdrift_delivery=info",
+            "debug,milkdrift_delivery_extra=debug",
+        ] {
+            assert!(!requested(filter));
+        }
+        assert!(requested("off,milkdrift_delivery=debug"));
+    }
+
+    #[test]
     fn a_sample_follows_the_owner_turn_without_recording_its_payload()
     -> Result<(), Box<dyn std::error::Error>> {
         let mut file = tempfile::tempfile()?;
@@ -185,7 +213,7 @@ mod tests {
             runtime.block_on(async {
                 let mut ids = Vec::new();
                 for turns in 0..=2 {
-                    let (result, trace) = measure(async {
+                    let (result, trace) = observed(async {
                         for _ in 0..turns {
                             let observation = queued();
                             std::thread::spawn(move || {

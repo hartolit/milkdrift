@@ -1,6 +1,9 @@
 //! Ordinary task admission, prospective edits, frozen inputs and durable discovery.
 use super::support::*;
 
+#[path = "tasks/results.rs"]
+mod results;
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shared_source_sensitivity_is_restricted_without_weakening_artifact_lookup_masking()
 -> TestResult {
@@ -1151,120 +1154,4 @@ async fn search_and_download_share_the_result_guard_for_mixed_output_grants() ->
     assert_eq!(received.status(), reqwest::StatusCode::OK);
     assert_eq!(received.text().await?, text);
     daemon.stop().await
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn maximum_text_outputs_allow_bounded_separators_and_non_utf8_keeps_lifecycle_readable()
--> TestResult {
-    for non_utf8 in [false, true] {
-        let directory = TempDir::new()?;
-        let profile = configured_process_profile(&directory)?;
-        let mut document: serde_json::Value = serde_json::from_slice(&fs::read(&profile)?)?;
-        let invalid_bytes = [0xff, 0xfe, b'a'];
-        if non_utf8 {
-            *document
-                .pointer_mut("/profile/arguments")
-                .ok_or("profile arguments absent")? = serde_json::json!(["non-utf8-output"]);
-            *document
-                .pointer_mut("/profile/outputs")
-                .ok_or("profile outputs absent")? = serde_json::json!([{"name":"report","relative_path":"result.txt","media_type":"text/plain","required":true}]);
-        } else {
-            *document
-                .pointer_mut("/profile/arguments")
-                .ok_or("profile arguments absent")? =
-                serde_json::json!(["text-output-pair", "1048576"]);
-            *document
-                .pointer_mut("/profile/outputs")
-                .ok_or("profile outputs absent")? = serde_json::json!([
-                {"name":"stdout","relative_path":"stdout.txt","media_type":"text/plain","required":true},
-                {"name":"stderr","relative_path":"stderr.txt","media_type":"text/plain","required":true}
-            ]);
-            *document
-                .pointer_mut("/profile/limits/max_file_bytes")
-                .ok_or("profile max_file_bytes absent")? = serde_json::json!(1_048_576);
-            *document
-                .pointer_mut("/profile/limits/max_total_materialized_bytes")
-                .ok_or("profile max_total_materialized_bytes absent")? =
-                serde_json::json!(2_097_152);
-            *document
-                .pointer_mut("/profile/limits/max_total_output_bytes")
-                .ok_or("profile max_total_output_bytes absent")? = serde_json::json!(2_097_152);
-            *document
-                .pointer_mut("/profile/limits/max_output_files")
-                .ok_or("profile max_output_files absent")? = serde_json::json!(2);
-            *document
-                .pointer_mut("/profile/limits/artifact_chunk_bytes")
-                .ok_or("profile artifact_chunk_bytes absent")? = serde_json::json!(65_536);
-        }
-        fs::write(&profile, serde_json::to_vec(&document)?)?;
-        let daemon = start(
-            configuration_with_process_profiles(&directory, 32, vec![profile])?,
-            CONTROLLER_TOKEN,
-        )
-        .await?;
-        let request = create_request(
-            if non_utf8 {
-                "non-utf8-result"
-            } else {
-                "maximum-result"
-            },
-            true,
-        );
-        let accepted = daemon.client.create_workflow(&request).await?;
-        let task = accepted
-            .aliases
-            .get("inspect")
-            .ok_or("task alias missing")?;
-        let completed = wait_task(
-            &daemon.client,
-            &accepted.workflow_id,
-            task,
-            TaskStateDto::Completed,
-        )
-        .await?;
-        let result = completed.result.as_ref().ok_or("retained result absent")?;
-        assert!(!completed.result_restricted);
-        let response = reqwest::Client::new()
-            .get(daemon.endpoint.join(&format!(
-                "v1/workflows/{}/tasks/{task}/result/content",
-                accepted.workflow_id
-            ))?)
-            .bearer_auth(CONTROLLER_TOKEN)
-            .send()
-            .await?;
-        if non_utf8 {
-            assert!(result.text_unavailable);
-            assert!(result.text.is_empty() && !result.text_truncated);
-            assert_eq!(
-                result.digest,
-                format!("b3_{}", blake3::hash(&invalid_bytes))
-            );
-            assert_eq!(result.artifacts.len(), 1);
-            let artifact = result.artifacts.first().ok_or("output artifact missing")?;
-            assert_eq!(
-                daemon.client.artifact_range(artifact, 0, 2).await?.bytes,
-                invalid_bytes
-            );
-            assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
-            assert!(response.text().await?.contains("individual artifacts"));
-        } else {
-            assert!(!result.text_unavailable && result.text_truncated);
-            assert_eq!(result.artifacts.len(), 2);
-            assert_eq!(response.status(), reqwest::StatusCode::OK);
-            let bytes = response.bytes().await?;
-            assert_eq!(bytes.len(), 2_097_153);
-            assert_eq!(
-                bytes.iter().filter(|byte| **byte == b'o').count(),
-                1_048_576
-            );
-            assert_eq!(
-                bytes.iter().filter(|byte| **byte == b'e').count(),
-                1_048_576
-            );
-            assert_eq!(bytes.iter().filter(|byte| **byte == b'\n').count(), 1);
-            assert_eq!(result.digest, format!("b3_{}", blake3::hash(&bytes)));
-        }
-        daemon.stop().await?;
-    }
-    Ok(())
 }

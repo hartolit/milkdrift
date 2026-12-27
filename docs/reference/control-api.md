@@ -668,8 +668,17 @@ An earlier proposal cannot use the new grant for automatic feedback.
 
 Discovery searches workflow and task titles, descriptions and authorized retained text results.
 One request examines at most 4,000 workflow headers and fetches at most 50 task rows across
-the whole search. A title or description match on a workflow needs no task rows. Follow
-`next_cursor` even when `items` is empty. The next page may continue within a single workflow.
+the whole search. A title or description match on a workflow needs no task rows.
+
+Retained results can be large. After reading 2 MiB of text or attempting eight artifact
+ranges, discovery finishes the current task before yielding to other requests. The last
+task can add up to its full 2 MiB of text. Keeping its outputs together preserves matches
+across output boundaries and requires access to the whole result. Small named results
+also count toward the range threshold because each publication requires a permission check.
+
+Follow `next_cursor` even when `items` is empty. A page may end within a workflow. Its
+cursor follows the last task searched, even if the daemon fetched more rows. Stop asking
+for pages to cancel a search. The page already dispatched can finish.
 Cursors bind the daemon, actor, grant and search. A changed workflow can cause a generation
 conflict during a page read. Restart the search to get a fresh view. Workflow task pages use
 `next_task_cursor` and contain summaries without captured inputs. These live

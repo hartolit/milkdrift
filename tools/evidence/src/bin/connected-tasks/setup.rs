@@ -247,7 +247,10 @@ pub(super) fn configure(
     if matches!(mode, Mode::Pressure) {
         // Fifty independent 2 MB publications exceed the example operator's
         // cumulative 64 MiB allowance. Keep this grant local to the two fixtures.
-        let actor = validated.actors.first_mut().ok_or("missing pressure owner")?;
+        let actor = validated
+            .actors
+            .first_mut()
+            .ok_or("missing pressure owner")?;
         actor.authority.budget.artifact_bytes = Some(128 * 1024 * 1024);
     }
     if matches!(mode, Mode::Baseline { active: true, .. }) {

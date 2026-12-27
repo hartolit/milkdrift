@@ -6,6 +6,14 @@ use milkdrift_control_protocol::tasks::TaskPublishedOutputDto;
 use milkdrift_runtime::TaskResult;
 use std::collections::BTreeMap;
 
+// Charge range attempts before authorization and count text as it arrives,
+// even when a later sibling makes the whole result unavailable.
+#[derive(Default)]
+pub(super) struct ResultReads {
+    pub(super) ranges: usize,
+    pub(super) text_bytes: u64,
+}
+
 pub(super) struct ResultContent {
     pub(super) artifacts: Vec<String>,
     pub(super) outputs: BTreeMap<String, TaskPublishedOutputDto>,
@@ -38,11 +46,12 @@ impl Owner {
         session: &ActorSession,
         task: &TaskRecord,
         search: &str,
+        reads: &mut ResultReads,
     ) -> Result<bool, PublicFailure> {
         let Some(result) = task.effective_result() else {
             return Ok(false);
         };
-        match self.task_content(session, result) {
+        match self.task_content(session, result, reads) {
             Ok(content) => Ok(std::str::from_utf8(&content.bytes)
                 .is_ok_and(|text| text.to_lowercase().contains(search))),
             Err(error)
@@ -63,6 +72,7 @@ impl Owner {
         &self,
         session: &ActorSession,
         result: &TaskResult,
+        reads: &mut ResultReads,
     ) -> Result<ResultContent, PublicFailure> {
         let artifacts = result
             .terminal
@@ -77,6 +87,7 @@ impl Owner {
             .outputs
             .iter()
             .map(|(name, output)| {
+                reads.ranges += 1;
                 self.artifact_range(session, output.identity(), 0, 1, "task-published-output")?;
                 let metadata = self.artifact_metadata(session, output.identity())?;
                 Ok((
@@ -93,7 +104,7 @@ impl Owner {
         Ok(ResultContent {
             artifacts,
             outputs,
-            bytes: self.task_text_bytes(session, result)?,
+            bytes: self.task_text_bytes(session, result, reads)?,
         })
     }
 
@@ -101,10 +112,16 @@ impl Owner {
         &self,
         session: &ActorSession,
         result: &TaskResult,
+        reads: &mut ResultReads,
     ) -> Result<Vec<u8>, PublicFailure> {
         let mut bytes = Vec::new();
-        let maximum =
-            2_097_152usize.saturating_add(result.terminal.outputs().len().saturating_sub(1));
+        let maximum = usize::try_from(milkdrift_blueprint::MAX_TASK_OUTPUT_BYTES)
+            .map_err(failure)?
+            .saturating_add(result.terminal.outputs().len().saturating_sub(1));
+        // Each range verifies the whole backing blob. This internal loader
+        // can use the full store chunk without encoding it in an HTTP page.
+        let chunk =
+            u32::try_from(milkdrift_persistence::MAX_ARTIFACT_CHUNK_BYTES).map_err(failure)?;
         // A model's answer is the first readable content; canonical response and tool evidence
         // remain in the complete download, in their retained order after that named output.
         let answer = result
@@ -128,20 +145,18 @@ impl Owner {
             }
             let mut offset = 0;
             loop {
-                let content = self.artifact_range(
-                    session,
-                    output.identity(),
-                    offset,
-                    524_288,
-                    "task-result",
-                )?;
+                reads.ranges += 1;
+                let content =
+                    self.artifact_range(session, output.identity(), offset, chunk, "task-result")?;
                 crate::host::delivery::artifact_chunk(offset == 0, content.bytes.len());
                 if bytes.len().saturating_add(content.bytes.len()) > maximum {
                     return Err(failure(
                         "combined text result exceeds 2 MiB; download individual artifacts",
                     ));
                 }
-                offset += u64::try_from(content.bytes.len()).map_err(failure)?;
+                let count = u64::try_from(content.bytes.len()).map_err(failure)?;
+                reads.text_bytes += count;
+                offset += count;
                 bytes.extend_from_slice(&content.bytes);
                 if content.end {
                     break;
@@ -168,9 +183,11 @@ impl Owner {
             .get(&task_id)
             .and_then(TaskRecord::effective_result)
             .ok_or_else(crate::host::read_model::not_found)?;
-        String::from_utf8(self.task_content(session, result)?.bytes).map_err(|_| {
-            failure("declared text output is not UTF-8; download individual artifacts")
-        })
+        String::from_utf8(
+            self.task_content(session, result, &mut Default::default())?
+                .bytes,
+        )
+        .map_err(|_| failure("declared text output is not UTF-8; download individual artifacts"))
     }
 }
 #[cfg(test)]
