@@ -1,13 +1,12 @@
 # Roadmap
 
-The [reopened Linux review](../development/verification-evidence.md#reopened-review-on-linux)
-records the corrections and repeated Sprint 4 qualification.
+The [Linux review and recovery checks](../development/verification-evidence.md#review-authority-and-recovery-on-linux)
+record the eight corrections and repeated Sprint 4 qualification.
 [Status](status.md) records current behavior and remaining limits.
 
 ## Current sprint
 
-Sprint 4 is reopened for the [eight review findings](../development/virtual-office/review-continuity/README.md)
-and repeated full qualification. No successor sprint is authorized.
+Sprint 4 is closed. No successor sprint is authorized.
 
 ## Scope
 
