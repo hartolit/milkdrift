@@ -25,17 +25,18 @@ the candidate with fresh reviewers before closing.
 
 | Phase | Assignment and owner | Current handoff |
 | --- | --- | --- |
-| Repairs | [01](01-operations.md) and [02](02-checks.md) · Runtime | `db569b14` passed workspace7, manual measurement refusals before and after settlement, and all four assessment7 Chromium cases. Regrant kept unchanged pending readers. The old response, impossible new reader and withdrawn work remained blocked. The owner funded round two after the name exchange. Record F1 through F4 with the copy evidence. |
-| Repairs | [03](03-storage.md) · Coordinator | `db569b14` passed 350 release cases, eight archived comparisons, all three full withdrawal copies and three 8,192-admission runs. `costs_both.log` matched the active and steered reports to their commits. Both stopped an entered process, preserved the survivor, rejected changed replays and recorded 34 reads and zero rewrites on replacement. Record limits and recheck hashes at exit. |
-| Repairs | [04](04-removal.md) · Coordinator | `db569b14` passed api7 and production feature checks. Both inventories for 21 libraries retain the four reviewed package changes. New evidence exports bind child input to the original deadline. Runtime supplies a typed charge to the daemon. Reconcile this in the final evidence. |
-| Repairs | [05](05-return.md) · Browser and coordinator | `db569b14` passed all 57 Chromium cases and 280 units. Both clients recovered lost replies, the owner finished and reopened, and a returning reviewer requested the original peer result once. All fixtures shut down (`browserpeer7.log`). Check queues, empty turns and cancellation against pressure7. |
-| Repairs | [06](06-acceptance.md) · Peer and coordinator | `db569b14` unpaired7 remained blocked at generation 250 with one measurement, no pending release or unresolved executor. `unpaired_check7.log` matched removal and five exits plus three new preserved volumes. Run paired7 on pair 0 then the deliberate mixed failure and inventory. |
-| Acceptance | [06](06-acceptance.md) · Coordinator | `db569b14` passed strict and workspace gates with nine manual cases verified. The last listed case is paired7. Check the deliberate mixture separately, then run pressure7 alone. Source review is complete. Reconcile results, docs and handoffs before closure. |
+| Repairs | [01](01-operations.md) and [02](02-checks.md) · Runtime | `db569b14` passed model admission, workflow, assessment7 and stopped-copy checks. The settled and unsettled orders refused repeat entry. Regrant preserved the unchanged reader. New impossible readers and replies on stale observations stayed blocked. Swapped names kept the charge. F1 through F4 recorded in `f6d1fd5c`. |
+| Repairs | [03](03-storage.md) · Coordinator | `db569b14` passed 350 release cases, eight reader cases, full withdrawal on three accounts and three growth runs through 8,192. `costs_both.log` confirms 34 reads and zero rewrites at the last replacement in both active modes. Both stopped an entered process, preserved the survivor and refused changed reuse. `inputcheck7.log` verified hashes. |
+| Repairs | [04](04-removal.md) · Coordinator | `db569b14` passed api7 and production feature checks. Both inventories for 21 libraries retain the earlier removals. The deadline and cumulative charge exports have consumers. `f6d1fd5c` records the review and limits. |
+| Repairs | [05](05-return.md) · Browser and coordinator | `db569b14` passed 280 units and 57 Chromium cases with confirmed shutdown. All three follow-ups matched the receipts with one submission. F5 and F6 and the scripted-use limit are recorded in the evidence. All 12 heavy control trials placed the three arrivals inside the first turn (`overlap7.log`). |
+| Repairs | [06](06-acceptance.md) · Peer and coordinator | `db569b14` unpaired7 stayed blocked at 250. Pair 0 required two approvals and finished at 259. Independent evidence review confirmed the three lookups, repair before the fourth lookup, release and ten listed passes. `mixture7` deliberately exited 101 as in `mixture5`. All three removal records, five exits per run and the failure shutdown matched. All 108 prior and 15 new volumes preserved (`ownership7.log`). |
+| Acceptance | [06](06-acceptance.md) · Coordinator | `db569b14` passed all 33 strict checks with `3b2f0612` as the change scan base. All 1,597 Rust cases reconciled, including ten manual cases. A final independent read matched the claims to the evidence. `inputcheck7.log` confirms hashes and inventory after pressure7. Eight documentation and two CLI documentation checks passed. Preserve this checkpoint, remove the packet and rerun repository contracts. No successor sprint. |
 
-Use private `target/sprint4/reopen/` for the clock and new evidence. The
-eight files handed back on top of `9b09dcca` have a verified recovery copy
-in `resume-0OaGTe/` there. Compare against the live diff before resuming.
-Keep earlier results and use fresh output paths.
+Private `target/sprint4/reopen/` holds the clock and prior results.
+The eight files returned on top of `9b09dcca` matched the recovery
+copy in `resume-0OaGTe/` before integration. The logs above are in
+`qualified7/`. The [final evidence](../../verification-evidence.md#reopened-review-on-linux)
+distinguishes the observed cases from the remaining limits.
 
 ## Working agreement
 

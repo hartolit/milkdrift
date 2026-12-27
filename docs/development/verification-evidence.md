@@ -150,12 +150,13 @@ Slotbook image and a disposable project.
 The two investigations kept the original measurement and its receipt
 through restart. The stale proposal admitted nothing. The stale
 resume failed and the exact resume replayed. Three lookups
-left the original entry uncertain. The fourth resolved it. We
-checked one physical measurement per investigation, independent
+left the original entry uncertain. The reviewer proposed a repair
+and the owner adopted it before the fourth lookup resolved that
+entry. We checked one physical measurement per investigation, independent
 executor release and no remaining uncertain wait. The old report
-remained held. With unrelated intervals the
-workflow stayed blocked at generation 250. With pair 0, selected
-before the run, the owner approved at 255 and finished at 256.
+remained held. With unrelated intervals the workflow stayed
+blocked at generation 250. With pair 0, selected before the run,
+the owner approved at 255 and finished at 256.
 Reopening at 257 left the workflow waiting until another approval
 at 258 allowed finish at 259. The round-six waits were 6.31 and
 6.18 s respectively. The reverse order of peer proof and repair
@@ -281,8 +282,10 @@ runtime and timing review began at 20:06:20. A separate integrated
 review ran from 20:14:08 to 20:17:58 and checked the draft repair
 through `db569b14`. The runtime reviewer considered reauthorization
 before the producer failed. The timing reviewer traced the earlier
-mismatch and then took over the fixture shutdown changes. The
-coordinator ran the shared Cargo jobs. The store lint job waited
+mismatch and then took over the fixture shutdown changes. A final
+read-only check matched the approval sequence, manual names, timings,
+growth and cleanup to the logs. The coordinator ran the shared
+Cargo jobs. The store lint job waited
 for the build directory during its 14 s run. The workspace run
 reported a package cache wait. Neither log measures the wait alone.
 
