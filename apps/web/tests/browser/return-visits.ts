@@ -1,9 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, type Browser, type Page } from '@playwright/test';
+import { expect, type Browser, type Page, type Request } from '@playwright/test';
 import { decodeResponse, type TaskSessionDto, type WorkflowReceipt } from '../../src/lib/protocol.generated';
-import { findWorkflow } from './discovery';
 
 export function record(root: string, file: string, observation: unknown) {
   writeFileSync(join(root, file), JSON.stringify(observation), { flag: 'wx', mode: 0o600 });
@@ -81,8 +80,14 @@ export async function exchange(browser: Browser, root: string) {
       accepted = decodeResponse<WorkflowReceipt>(await response.json());
       await route.abort('failed');
     });
+    const submission = (request: Request) => request.method() === 'POST' && request.url().endsWith('/v1/workflows');
+    let attempts = 0;
+    sender.on('request', request => { if (submission(request)) attempts++; });
+    const lost = sender.waitForEvent('requestfailed', submission);
     await button(sender, 'Start workflow').click();
+    expect((await lost).failure()).toBeTruthy();
     await expect(button(sender, 'Find submission receipt')).toBeVisible();
+    expect(attempts).toBe(1);
   } finally { await sender.close(); }
   const disconnected = performance.now();
   visit(root, 'follow');
@@ -92,39 +97,84 @@ export async function exchange(browser: Browser, root: string) {
   const fresh = await browser.newPage();
   try {
     await connect(fresh, root, 'a');
-    const { match } = await findWorkflow(fresh, goals.cli);
-    await match.press('Enter');
-    await button(fresh, 'List').press('Enter');
-    await button(fresh, 'Workflow').press('Enter');
+    const connected = performance.now();
+    const actions: { choice: string; elapsed_ms: number }[] = [];
+    async function choose(choice: string, control = button(fresh, choice)) {
+      await control.press('Enter');
+      actions.push({ choice, elapsed_ms: performance.now() - connected });
+    }
+    let changes = 0;
+    fresh.on('request', request => {
+      if (request.method() === 'POST' && request.url().endsWith('/changes')) changes++;
+    });
+    // Both clients asked about the same report. Recover by the retained
+    // answer, then distinguish the two matches without retyping the query.
+    const phrase = 'A slow display and a slow commit';
+    const search = fresh.getByRole('searchbox');
+    const match = (title: string) => fresh.locator('.workflow-list').getByRole('button')
+      .filter({ has: fresh.getByRole('heading', { name: title, exact: true }) });
+    const result = match(goals.cli);
+    await search.fill(phrase);
+    const matches = fresh.waitForResponse(response => {
+      const url = new URL(response.url());
+      return response.request().method() === 'GET' && url.pathname === '/v1/workflows' && url.searchParams.get('search') === phrase;
+    });
+    await choose('Search by answer', search);
+    expect((await matches).ok()).toBe(true);
+    await expect(result).toBeVisible();
+    const answerOnCard = (await result.innerText()).includes(phrase);
+    const wrong = match(goals.browser);
+    await choose('Open wrong match', wrong);
+    await expect(fresh.getByRole('heading', { level: 1, name: goals.browser, exact: true })).toBeVisible();
+    await choose('All workflows');
+    await expect(search).toHaveValue(phrase);
+    await expect(wrong).toBeVisible();
+    const choiceRestored = await wrong.evaluate(element => element === document.activeElement);
+    await choose('Open original request', result);
+    await expect(fresh.getByRole('heading', { level: 1, name: goals.cli, exact: true })).toBeVisible();
+    await choose('List');
+    await choose('Workflow');
     const review = fresh.getByRole('region', { name: 'Workflow decisions' });
-    await review.getByText('Your recent acceptances', { exact: true }).press('Enter');
-    await button(fresh, `Find receipt · generation ${cli.cli.generation} · ${cli.cli.request_id}`).press('Enter');
+    await choose('Recent acceptances', review.getByText('Your recent acceptances', { exact: true }));
+    await choose('Find receipt', button(fresh, `Find receipt · generation ${cli.cli.generation} · ${cli.cli.request_id}`));
     await expect(review.getByText(/Receipt confirmed/)).toContainText(cli.cli.workflow_id);
     const select = (name: string) => fresh.getByRole('region', { name: 'Tasks and inputs' })
       .getByRole('button').filter({ has: fresh.getByText(name, { exact: true }) });
-    await select(goals.cli).press('Enter');
-    await button(fresh, 'Read result').press('Enter');
-    await expect(fresh.getByTestId('result-output')).toContainText('A slow display and a slow commit');
+    await choose('Select original task', select(goals.cli));
+    await choose('Read result');
+    await expect(fresh.getByTestId('result-output')).toContainText(phrase);
     const firstAnswer = performance.now();
-    await button(fresh, 'Follow up').press('Enter');
+    await choose('Follow up');
     const prompt = fresh.getByLabel('What should this task do?');
     await expect(prompt).toBeFocused();
     await prompt.fill(goals.question);
+    await choose('All workflows');
+    await expect(search).toHaveValue(phrase);
+    await choose('Return to draft', result);
+    await expect(prompt).toHaveValue(goals.question);
+    await expect(select(goals.question)).toHaveAttribute('aria-pressed', 'true');
+    expect(changes).toBe(0);
     const added = fresh.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/changes'));
-    await button(fresh, 'Add task').press('Enter');
+    await choose('Add task');
     const response = await added;
     expect(response.ok()).toBe(true);
     const receipt = decodeResponse<WorkflowReceipt>(await response.json());
     expect(receipt.workflow_id).toBe(cli.cli.workflow_id);
     record(root, 'browser-follow.json', receipt);
-    await button(fresh, 'List').press('Enter');
+    await expect(button(fresh, 'List')).toHaveAttribute('aria-pressed', 'true');
     await expect(select(goals.question)).toContainText('completed');
-    await select(goals.question).press('Enter');
-    await button(fresh, 'Read result').press('Enter');
+    const selected = await select(goals.question).getAttribute('aria-pressed') === 'true';
+    await choose('Select follow-up', select(goals.question));
+    await choose('Read result');
     await expect(fresh.getByTestId('result-output')).toContainText('first paint of that revision');
+    expect(changes).toBe(1);
     record(root, 'browser-return.json', {
       send_until_disconnect_ms: disconnected - started, discovery_until_answer_ms: firstAnswer - returned,
       follow_up_until_result_ms: performance.now() - firstAnswer,
+    });
+    record(root, 'return-choices.json', {
+      connect_ms: connected - returned, actions, answer_on_card: answerOnCard, focus_on_return: choiceRestored,
+      selected_after_submission: selected, submitted_changes: changes,
     });
   } finally { await fresh.close(); }
   visit(root, 'investigate');

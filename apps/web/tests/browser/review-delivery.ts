@@ -11,6 +11,7 @@ export async function reviewDelivery(page: Page, root: string, base: string) {
   expect(check).toEqual({ name: 'Paired client delivery', verifier: traces.aliases.verifier, output: 'verdict', positive: 'pass', owner_approval: true });
   const review = page.getByRole('region', { name: 'Workflow decisions' });
   const action = (name: string) => button(page, name).click();
+  const pending = review.getByText('Approval pending', { exact: true });
 
   async function preview(reason: string, refusal?: string) {
     await review.getByLabel('Reason for this decision').fill(reason);
@@ -49,6 +50,13 @@ export async function reviewDelivery(page: Page, root: string, base: string) {
   const list = page.getByRole('region', { name: 'Tasks and inputs' });
   const verifier = list.getByRole('button', { name: /^Verify the paired client observations / });
   await expect(verifier).toContainText('queued');
+  await expect(review).toContainText('Compare client refresh for the same accepted edit on fresh and populated stores.');
+  await expect(review).toContainText('Review the pause before resuming.');
+  await expect(page.getByRole('region', { name: 'Workflow pause' })).toContainText('Entered work can still finish');
+  const spending = page.getByRole('complementary', { name: 'Selected item' }).locator('.spending');
+  await expect(spending).toContainText('Model batches');
+  await expect(spending).toContainText('Execution time');
+  await expect(spending).toContainText('left');
   await action('Change protected checks');
   await action('Add protected check');
   await review.getByLabel('Check name').fill(check.name);
@@ -59,13 +67,16 @@ export async function reviewDelivery(page: Page, root: string, base: string) {
   const amend = await preview(amendment.reason);
   expect(amend?.checks).toEqual(amendment.checks);
   await confirm('Confirm amendment', amendment, amend!);
-  await expect(review.getByText('Approval pending')).toBeVisible();
+  await expect(pending).toBeVisible();
   visit(root, 'protected');
   const attest = 'Approve evidence for ' + check.name;
   await action(attest);
   await preview('Check whether the two traces have arrived.', 'wait for a successful verifier result');
   await action('Resume workflow');
   await expect(verifier).toContainText('completed', { timeout: 45_000 });
+  await expect(review).toContainText('Review the open checks and attest to the verified evidence.');
+  await expect(pending).toBeVisible();
+  await expect(review.getByText(/^Approved by /)).toHaveCount(0);
   await action('Finish workflow');
   await preview('Check what remains before closing.', 'close every protected check');
   await action(attest);
@@ -76,25 +87,36 @@ export async function reviewDelivery(page: Page, root: string, base: string) {
   } as const;
   const proof = await preview(approval.reason);
   expect(proof?.checks).toEqual(amendment.checks);
+  await expect(review).toContainText('Approve · ' + check.name);
   const originals = [
     { alias: 'first', output: 'trace', bytes: readFileSync(join(root, 'pair-0', 'first.json')) },
     { alias: 'second', output: 'trace', bytes: readFileSync(join(root, 'pair-0', 'second.json')) },
     { alias: 'verifier', output: 'verdict', bytes: Buffer.from('pass') },
   ];
+  const inspections = [];
   for (const { alias, output, bytes } of originals) {
+    const opening = performance.now();
     const id = traces.aliases[alias];
     const artifact = proof?.evidence.find(item => item.task === id && item.output === output);
     expect(artifact?.digest).toBeTruthy();
-    await review.getByRole('button', { name: new RegExp('^View ' + output + ' · ') }).filter({ hasText: id }).click();
+    const source = review.getByRole('button', { name: new RegExp('^View ' + output + ' · ') }).filter({ hasText: id });
+    await source.press('Enter');
     await expect(review.getByText(artifact!.artifact_id, { exact: true })).toBeVisible();
     const download = page.waitForEvent('download');
-    await action(`Download ${output} · ${bytes.length} bytes`);
+    await button(page, `Download ${output} · ${bytes.length} bytes`).press('Enter');
     expect(readFileSync(await (await download).path())).toEqual(bytes);
-    await action('Close evidence');
+    const close = button(page, 'Close evidence');
+    await close.press('Enter');
+    await expect(close).toHaveCount(0);
+    const returned = await source.evaluate(element => element === document.activeElement);
+    inspections.push({ alias, returned_to_source: returned, elapsed_ms: performance.now() - opening });
   }
+  await expect(pending).toBeVisible();
   const inspected = performance.now();
+  record(root, 'review-choices.json', inspections);
   const approvalReceipt = await confirm('Confirm approval', approval, proof!);
   await expect(review.getByText(/^Approved by /)).toContainText(approval.reason);
+  await expect(review).toContainText('Review remaining work before finishing.');
   await action('Finish workflow');
   const finish = { kind: 'finish', reason: 'The agreed pair was checked. The original delay still has no established cause.' } as const;
   const finalReview = await preview(finish.reason);

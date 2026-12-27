@@ -238,6 +238,43 @@ device's clock. A missed event, refusal, resync or timeout aborts capture.
 Keep that outcome and repeat on a new root. One pair per condition cannot
 establish a distribution.
 
+## Measure competing workflow requests
+
+Use the release build on a quiet machine. Pick a new private directory on
+the same filesystem for each run. Keep both the failed and completed runs.
+
+```sh
+cargo build --locked --release -p milkdrift-daemon --bin milkdrift-daemon -p milkdrift-evidence --bin connected-tasks
+target/release/connected-tasks pressure --daemon target/release/milkdrift-daemon --root target/delivery-pressure
+```
+
+Each daemon starts with four workflows for the measurement. The second
+has 16 additional completed workflows. In the first workflow 50 process
+tasks each publish a 2,000,000 byte text result. Search either matches its title immediately or must read all
+50 results before it finds the next workflow. A third condition omits
+search. The driver repeats each combination three times, with the second
+reader idle or refreshing its session, list and selection three times.
+It measures a direct workflow read alone and alongside a stop for an
+entered task and a new ready task on a separate workflow.
+
+The driver starts competing requests 50 milliseconds after starting the
+search. Check the actual overlap on the daemon clock in `pressure.json`.
+The report separates setup, request queue, service, response construction,
+the client's complete HTTP time, first observed start and confirmed stop.
+Polling at 10 ms and the read itself contribute to the last two observations.
+The byte counts measure encoded tasks and text loaded for search. They do
+not measure physical disk traffic. Empty search pages with a cursor must
+advance. A skipped or repeated text payload invalidates the run.
+
+The driver uses ten-second HTTP and fifteen-second trial deadlines. A
+missing sample, failed request or absence of contention in a nonmatching
+cell with controls invalidates the comparison. Inspect the individual
+trial files and `delivery-b.jsonl` and `delivery-c.jsonl` for the cause.
+Only the fixture enables the daemon's `milkdrift_delivery` debug target.
+Its numeric response ID is local to one process. Keep each side of a
+restart separate. The reader limits each trace to 16 MiB and retains only
+route labels, status, counts and monotonic intervals.
+
 ## Return from another client
 
 Start a fresh comparison as above with the additional flag
@@ -268,13 +305,25 @@ files in the private root. Setup ends when the pause action becomes
 visible. Each observer brackets the sender on its own monotonic clock.
 The estimated acceptance time can be off by half that bracket plus a
 millisecond. The sender also times its HTTP submission and a direct read.
-Neither interval isolates daemon queueing. After the stream hint, the
+Match these intervals to the corresponding `fresh-N-delivery.json` or
+`populated-N-delivery.json`. The process-local IDs link each submission,
+direct read and both clients' session and selected workflow reads to
+their daemon queue, service and response intervals. A missing, repeated,
+out-of-order or incompatible ID invalidates the pair. Only elapsed time
+can be compared across clock origins. After the stream hint, the
 browser records dispatch, session refresh, the wait before the workflow
 read, decoding, selection of the matching notice and two animation frames
 with that notice visible. Refresh includes the workflow read. Do not add
 them together or compare absolute timestamps across clients. A refresh
 already underway, missing observation, timeout or resync invalidates the
 run. Keep failed observations separate and start again on fresh stores.
+
+The return exercise also keeps the actual output of fresh CLI invocations
+in `cli-first.json`, `cli-selection.json`, `cli-interrupted.json` and
+`cli-protected.json`. Inspect the two browser choice reports in
+`return-choices.json` and `review-choices.json` for repeated selections
+and lost keyboard focus. Their elapsed times include automation and
+network waits. They do not measure a person's reading speed.
 
 ## Check an interrupted measurement
 

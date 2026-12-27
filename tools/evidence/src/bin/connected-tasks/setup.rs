@@ -62,7 +62,7 @@ pub(super) fn configure(
     for folder in ["motion", "training", "render"] {
         fs::create_dir_all(directory.join("animation-project").join(folder))?;
     }
-    let profile = process_profile(&directory, executable)?;
+    let profile = process_profile(&directory, executable, matches!(mode, Mode::Pressure))?;
     let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .canonicalize()?;
@@ -244,6 +244,12 @@ pub(super) fn configure(
         json!({"process_profiles":process_profiles,"model_profiles":model_profiles}),
     )?;
     let mut validated: DaemonConfig = serde_json::from_value(configuration)?;
+    if matches!(mode, Mode::Pressure) {
+        // Fifty independent 2 MB publications exceed the example operator's
+        // cumulative 64 MiB allowance. Keep this grant local to the two fixtures.
+        let actor = validated.actors.first_mut().ok_or("missing pressure owner")?;
+        actor.authority.budget.artifact_bytes = Some(128 * 1024 * 1024);
+    }
     if matches!(mode, Mode::Baseline { active: true, .. }) {
         let actor = validated.actors.first_mut().ok_or("missing growth owner")?;
         actor.preset = AuthorityPresetConfig::WorkflowOwner;
@@ -560,9 +566,9 @@ fn manager(
     credential(configuration, directory, role)
 }
 
-fn process_profile(directory: &Path, executable: &Path) -> EvidenceResult<PathBuf> {
+fn process_profile(directory: &Path, executable: &Path, pressure: bool) -> EvidenceResult<PathBuf> {
     let (digest, size) = hash_file(executable)?;
-    let profile = json!({
+    let mut profile = json!({
         "schema_version":2,
         "profile":{
             "profile_id":"cargo-report-profile","revision":1,"capability":"cargo-report","descriptor_revision":1,
@@ -583,6 +589,28 @@ fn process_profile(directory: &Path, executable: &Path) -> EvidenceResult<PathBu
             "restart":"retain_uncertain","platform":milkdrift_local_process::PlatformSupport::current(),"max_concurrent":2,"extensions":{}
         }
     });
+    if pressure {
+        let body = profile
+            .get_mut("profile")
+            .ok_or("missing process profile")?;
+        set(body, "/arguments", json!(["pressure-output"]))?;
+        set(
+            body,
+            "/inputs",
+            json!([{"input":"file","relative_path":"size.txt"}]),
+        )?;
+        set(body, "/limits/max_file_bytes", json!(2_097_152))?;
+        set(
+            body,
+            "/implementation/package_revision",
+            json!("connected-tasks-pressure-v1"),
+        )?;
+        set(
+            body,
+            "/implementation/documentation_reference",
+            json!("urn:milkdrift:connected-tasks:pressure"),
+        )?;
+    }
     let validated =
         milkdrift_local_process::ProcessProfileDocument::from_json(&serde_json::to_vec(&profile)?)?;
     write_private(

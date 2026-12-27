@@ -135,6 +135,7 @@ impl Owner {
                     524_288,
                     "task-result",
                 )?;
+                crate::host::delivery::artifact_chunk(offset == 0, content.bytes.len());
                 if bytes.len().saturating_add(content.bytes.len()) > maximum {
                     return Err(failure(
                         "combined text result exceeds 2 MiB; download individual artifacts",

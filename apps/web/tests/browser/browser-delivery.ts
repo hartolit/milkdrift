@@ -12,13 +12,17 @@ interface Probe {
   title: string;
   repetitions: number;
 }
-interface Render {
+interface Session {
+  invalidation_us: number;
+  session_id: number;
+  session_us: number;
+  session_finished_us: number;
+}
+interface Render extends Session {
   workflow: string;
   request_id: string;
   observed_generation: number;
-  invalidation_us: number;
-  session_us: number;
-  session_finished_us: number;
+  read_id: number;
   read_started_us: number;
   read_finished_us: number;
   selected_us?: number;
@@ -27,6 +31,7 @@ interface Render {
 interface Observation {
   resyncs: number;
   timeouts: number;
+  overloads: number;
   invalidation?: number;
   refreshed?: number;
   visible?: Render;
@@ -40,26 +45,49 @@ declare global {
 // synthetic invalidation, second workflow fetch or replacement response.
 function observe(workflow: string) {
   const now = () => Math.round(performance.now() * 1000);
-  const state: Observation = { resyncs: 0, timeouts: 0 };
+  const state: Observation = { resyncs: 0, timeouts: 0, overloads: 0 };
   window.delivery = state;
+  function deliveryId(response: Response) {
+    const raw = response.headers.get('x-milkdrift-delivery') ?? '';
+    return /^[1-9]\d{0,15}$/.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) : 0;
+  }
   const target = '/v1/workflows/' + encodeURIComponent(workflow);
+  const question = (key: string) => 'Was this edit visible on both clients? ' + key;
   let streamCount = 0;
   let invalidation = 0;
-  let session = 0;
-  let sessionFinished = 0;
+  let sessionAttempt = 0;
+  let session: Session | undefined;
   const original = window.fetch;
   window.fetch = async (...args) => {
     const started = now();
-    const [url] = args;
+    const [url, options] = args;
     const path = new URL(url instanceof Request ? url.url : url, location.href).pathname;
-    if (path === '/v1/session') session = started;
-    const response = await original(...args);
+    const method = options?.method ?? (url instanceof Request ? url.method : 'GET');
+    const checking = path === '/v1/session' && method === 'GET';
+    const reading = path === target && method === 'GET';
+    // Bind each step at dispatch. A later hint or session must not relabel
+    // a workflow read that was already in flight.
+    const event = invalidation;
+    const check = session;
+    const attempt = checking ? ++sessionAttempt : sessionAttempt;
+    if (checking) {
+      state.refreshed = undefined;
+      session = undefined;
+    }
+    const response = await original(...args).catch(error => {
+      if (error instanceof Error && error.name === 'TimeoutError') state.timeouts++;
+      throw error;
+    });
     if (response.status === 410) state.resyncs++;
-    if (path === '/v1/session' && response.ok) {
+    if (response.status === 429) state.overloads++;
+    if (checking && response.ok) {
       const json = response.json.bind(response);
+      const session_id = deliveryId(response);
       response.json = async () => {
         const result = await json();
-        sessionFinished = now();
+        if (attempt === sessionAttempt) {
+          session = { invalidation_us: event, session_us: started, session_finished_us: now(), session_id };
+        }
         return result;
       };
     }
@@ -89,22 +117,22 @@ function observe(workflow: string) {
         return reader;
       } });
     }
-    if (path === target && response.ok) {
+    if (reading && response.ok) {
       const json = response.json.bind(response);
-      const event = invalidation;
-      const check = session;
-      const checked = sessionFinished;
+      const read_id = deliveryId(response);
       response.json = async () => {
         const result = await json();
         const finished = now();
         const view = result.value as WorkflowReadDto;
-        if (event && check >= event && started >= check) state.refreshed = event;
+        if (check && event && check.invalidation_us === event && check === session) state.refreshed = event;
         const receipt = view.review?.recent.find(entry => entry.generation === view.generation);
-        if (view.pause && view.pause.generation === view.generation && receipt && !state.visible) {
+        if (view.pause && view.pause.generation === view.generation && receipt && !state.visible
+          && view.pause.question === question(receipt.request_id)) {
           state.visible = {
             workflow: view.id, request_id: receipt.request_id, observed_generation: view.generation,
-            invalidation_us: event, session_us: check, session_finished_us: checked,
-            read_started_us: started, read_finished_us: finished,
+            invalidation_us: check?.invalidation_us ?? 0, session_us: check?.session_us ?? 0,
+            session_finished_us: check?.session_finished_us ?? 0, session_id: check?.session_id ?? 0,
+            read_started_us: started, read_finished_us: finished, read_id,
           };
         } else if (!view.pause) state.visible = undefined;
         return result;
@@ -116,7 +144,7 @@ function observe(workflow: string) {
     const row = state.visible;
     if (!row || row.selected_us !== undefined) return;
     const notice = document.querySelector<HTMLElement>('[aria-label="Workflow pause"] p');
-    if (!notice?.textContent?.endsWith(row.request_id)) return;
+    if (!notice || notice.textContent !== question(row.request_id)) return;
     row.selected_us = now();
     // Two frame callbacks bracket a browser rendering opportunity, not a
     // hardware display timestamp. Require the exact pause to remain visible.
@@ -124,7 +152,7 @@ function observe(workflow: string) {
       const box = notice.getBoundingClientRect();
       const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
       if (document.visibilityState === 'visible' && notice.checkVisibility() && notice.contains(hit)
-        && state.visible === row && notice.textContent?.endsWith(row.request_id)) row.rendered_us = now();
+        && state.visible === row && notice.textContent === question(row.request_id)) row.rendered_us = now();
     }));
   });
   observer.observe(document, { subtree: true, childList: true, characterData: true });
@@ -149,8 +177,7 @@ async function measure(browser: Browser, root: string, condition: string) {
   const pages = [await browser.newPage(), await browser.newPage()];
   try {
     const clients = await Promise.all(pages.map((page, index) => open(page, root, probe, index ? 'second' : 'first')));
-    expect(probe.repetitions).toBeGreaterThan(1);
-    expect(probe.repetitions).toBeLessThanOrEqual(10);
+    expect(probe.repetitions).toBe(5);
     for (let index = 0; index < probe.repetitions; index++) {
       if (index) {
         visit(root, condition);
@@ -181,16 +208,28 @@ async function measure(browser: Browser, root: string, condition: string) {
           record(root, filename, await page.evaluate(() => ({ ...window.delivery, timeouts: 1 })));
           throw error;
         }
-        const { visible, resyncs, timeouts } = await page.evaluate(() => window.delivery);
+        const { visible, resyncs, timeouts, overloads } = await page.evaluate(() => window.delivery);
         record(root, filename, {
           ...visible, installation, actor, client_id: id, before_us: before[ordinal],
-          after_us: after[ordinal], setup_us, resyncs, timeouts,
+          after_us: after[ordinal], setup_us, resyncs, timeouts, overloads,
         });
         expect(resyncs).toBe(0);
+        expect(timeouts).toBe(0);
+        expect(overloads).toBe(0);
+        expect(visible?.session_id).toBeGreaterThan(0);
+        expect(visible?.read_id).toBeGreaterThan(0);
+        expect(visible?.session_id).not.toBe(visible?.read_id);
+        expect(visible?.workflow).toBe(receipt.workflow_id);
         expect(visible?.observed_generation).toBe(receipt.generation);
         await expect(page.getByRole('region', { name: 'Workflow pause' })).toContainText(receipt.request_id);
       }));
     }
+  } catch (error) {
+    // Keep diagnostics even when setup or the live-readiness deadline fails
+    // before there is an accepted edit to match.
+    record(root, condition + '-failure.json', await Promise.all(pages.map(page =>
+      page.evaluate(() => window.delivery).catch(() => null))));
+    throw error;
   } finally { await Promise.all(pages.map(page => page.close())); }
 }
 

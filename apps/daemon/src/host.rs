@@ -41,6 +41,7 @@ mod uploads;
 pub(crate) use metadata::DaemonMetadataRequest;
 pub(crate) use methods::MethodRequest;
 pub(crate) use projects::ProjectRequest;
+pub(crate) use queue::delivery;
 pub(crate) use tasks::TaskRequest;
 
 use clock::DurableClock;

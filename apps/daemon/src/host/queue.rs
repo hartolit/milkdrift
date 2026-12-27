@@ -5,6 +5,8 @@
 //! A panicking request closes ordinary admission but leaves final persistence and shutdown
 //! calls serviceable so workers can relinquish their owned work.
 
+pub(crate) mod delivery;
+
 use std::{
     sync::Arc,
     sync::Weak,
@@ -238,6 +240,7 @@ impl DaemonHost {
         let started = tokio::time::Instant::now();
         let (reply, receiver) = oneshot::channel();
         let request_health = self.health.clone();
+        let observation = delivery::queued();
         let mut pending = OwnerRequest {
             execute: Box::new(move |owner| {
                 if require_ready && !request_health.accepting_controls() {
@@ -253,7 +256,8 @@ impl DaemonHost {
                     }
                     return;
                 }
-                if reply.send(operation(owner)).is_err() {
+                let result = delivery::serve(observation, || operation(owner));
+                if reply.send(result).is_err() {
                     tracing::debug!(
                         "control operation completed after its caller stopped waiting; retained evidence governs retry"
                     );

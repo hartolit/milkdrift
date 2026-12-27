@@ -872,6 +872,7 @@ async fn bounded_task_read<T: serde::de::DeserializeOwned>(
 ) -> TestResult<T> {
     let response = http.get(url).bearer_auth(CONTROLLER_TOKEN).send().await?;
     assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert!(!response.headers().contains_key("x-milkdrift-delivery"));
     let bytes = response.bytes().await?;
     assert!(bytes.len() <= milkdrift_control_protocol::MAX_DOCUMENT_BYTES);
     let envelope: milkdrift_control_protocol::ResponseEnvelope<T> = decode_json(&bytes)?;

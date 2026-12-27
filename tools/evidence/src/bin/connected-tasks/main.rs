@@ -5,10 +5,12 @@ mod assessment;
 mod canvas_seeds;
 mod check;
 mod comparison;
+mod delivery;
 mod grant_review;
 mod growth;
 mod model;
 mod peer_read;
+mod pressure;
 mod report;
 mod setup;
 
@@ -106,6 +108,15 @@ enum Action {
         #[arg(long)]
         cli: PathBuf,
     },
+    /// Compare discovery, reads and stop delivery across two controlled stores.
+    Pressure {
+        #[arg(long)]
+        root: PathBuf,
+        #[arg(long)]
+        daemon: PathBuf,
+    },
+    /// Run the bounded text producer configured only in the pressure fixture.
+    PressureOutput,
     /// Measure the cost of continuing one workflow across independent renewals.
     Baseline {
         /// Run controlled starts and results at each checkpoint.
@@ -148,6 +159,8 @@ enum Control {
 #[tokio::main]
 async fn main() -> EvidenceResult {
     match Arguments::parse().action {
+        Action::Pressure { root, daemon } => run_fixture(&root, &daemon, 900, Mode::Pressure).await,
+        Action::PressureOutput => pressure::output(),
         Action::PeerRead {
             root,
             port,
@@ -244,13 +257,19 @@ impl Daemon {
     }
 
     fn relaunch(&mut self, executable: &Path) -> EvidenceResult {
-        self.child = spawn(executable, &self.config, &self.log, self.cost.as_mut())?;
+        self.child = spawn(
+            executable,
+            &self.config,
+            &self.log,
+            self.cost.as_mut(),
+            None,
+        )?;
         Ok(())
     }
 }
 
 fn start(executable: &Path, config: &Path, log: &Path) -> EvidenceResult<OwnedChild> {
-    spawn(executable, config, log, None)
+    spawn(executable, config, log, None, None)
 }
 
 fn spawn(
@@ -258,6 +277,7 @@ fn spawn(
     config: &Path,
     log: &Path,
     cost: Option<&mut growth::cost::Capture>,
+    delivery: Option<&mut delivery::Capture>,
 ) -> EvidenceResult<OwnedChild> {
     let stderr = fs::OpenOptions::new().create(true).append(true).open(log)?;
     let mut command = Command::new(executable);
@@ -267,6 +287,9 @@ fn spawn(
         .stderr(Stdio::from(stderr));
     if let Some(cost) = cost {
         return cost.spawn(&mut command);
+    }
+    if let Some(capture) = delivery {
+        return capture.spawn(&mut command);
     }
     OwnedChild::spawn_daemon(command.stdout(Stdio::null()))
 }
@@ -300,6 +323,7 @@ async fn ready(daemon: &mut Daemon) -> EvidenceResult {
 
 #[derive(Clone, Copy)]
 enum Mode<'a> {
+    Pressure,
     Serve { canvas_cases: bool },
     Comparison(&'a Path),
     ReturnVisits(&'a Path),
@@ -352,6 +376,7 @@ async fn run_fixture(
         "immutable report executable copy differs from the built tool",
     )?;
     let mut instances = Vec::new();
+    let mut captures = Vec::new();
     let mut model = model::Model::start(&root)?;
     let mut connections = serde_json::Map::new();
     let verifier = tool_root.join(format!("compare-delivery{}", std::env::consts::EXE_SUFFIX));
@@ -370,6 +395,8 @@ async fn run_fixture(
             },
             ["a", "b", "c"].as_slice(),
         )
+    } else if matches!(mode, Mode::Pressure) {
+        (mode, ["b", "c"].as_slice())
     } else {
         (mode, ["a", "b"].as_slice())
     };
@@ -383,7 +410,13 @@ async fn run_fixture(
             .map_or(&configured.config, |review| &review.initial_config);
         let mut cost = (name == "a" && matches!(mode, Mode::Baseline { active: true, .. }))
             .then(growth::cost::Capture::default);
-        let child = spawn(&daemon, launch, &log, cost.as_mut())?;
+        let capture = if matches!(mode, Mode::Pressure | Mode::ReturnVisits(_)) && name != "a" {
+            captures.push(delivery::Capture::new(&root, name)?);
+            captures.last_mut()
+        } else {
+            None
+        };
+        let child = spawn(&daemon, launch, &log, cost.as_mut(), capture)?;
         let mut instance = Daemon {
             child,
             config: configured.config,
@@ -533,7 +566,17 @@ async fn run_fixture(
             root.join("browser.json").display()
         );
     }
-    let outcome = if let Mode::Baseline { active, steered } = mode {
+    let outcome = if matches!(mode, Mode::Pressure) {
+        match tokio::time::timeout(
+            Duration::from_secs(lifetime_secs),
+            Box::pin(pressure::run(&root, &instances)),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => Err("delivery measurement exceeded its deadline".into()),
+        }
+    } else if let Mode::Baseline { active, steered } = mode {
         match tokio::time::timeout(
             Duration::from_secs(lifetime_secs),
             Box::pin(growth::run(&root, &daemon, &mut instances, active, steered)),
@@ -568,6 +611,11 @@ async fn run_fixture(
             cleanup.push(error.to_string());
         }
     }
+    for capture in captures {
+        if let Err(error) = capture.finish() {
+            cleanup.push(error.to_string());
+        }
+    }
     if let Err(error) = model.finish() {
         cleanup.push(error.to_string());
     }
@@ -587,6 +635,7 @@ async fn run_fixture(
     };
     let report_name = match mode {
         Mode::Check(_) => "check.json",
+        Mode::Pressure => "pressure.json",
         Mode::Baseline { steered: true, .. } => "steered.json",
         Mode::Baseline { active: true, .. } => "active.json",
         Mode::Baseline { active: false, .. } => "baseline.json",

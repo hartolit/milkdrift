@@ -1,6 +1,6 @@
 //! Browser, CLI and raw JSON callers share these authenticated task operations.
 use super::{ApiError, AppState, authenticate, owner_error, protocol_error, success};
-use crate::host::TaskRequest;
+use crate::host::{TaskRequest, delivery};
 use axum::{
     body::{Body, Bytes},
     extract::{Path, Query, State},
@@ -10,6 +10,8 @@ use axum::{
 };
 use milkdrift_control_protocol::{Cursor, ErrorCode, decode_json};
 use serde::Deserialize;
+
+pub(super) const DELIVERY_HEADER: &str = "x-milkdrift-delivery";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -57,12 +59,68 @@ async fn execute(
 ) -> Result<Response, ApiError> {
     let (request_id, session) = authenticate(state, headers)?;
     let expected = expected_daemon(headers, &request_id)?;
-    let value = state
-        .host
-        .task_request(session, expected, operation)
-        .await
-        .map_err(|error| owner_error(error, request_id.clone()))?;
-    success(request_id, value)
+    let download = matches!(operation, TaskRequest::ResultContent { .. });
+    let name = match &operation {
+        TaskRequest::Session => "session",
+        TaskRequest::List { search, .. } if !search.is_empty() => "search",
+        TaskRequest::List { .. } => "list",
+        TaskRequest::Workflow { .. } => "workflow",
+        TaskRequest::Task { .. } => "task",
+        TaskRequest::Result { .. } => "result",
+        TaskRequest::ResultContent { .. } => "content",
+        TaskRequest::Receipt(_) => "receipt",
+        TaskRequest::VerifyReceipt { .. } => "verify",
+        TaskRequest::PreviewDirection { .. } => "preview",
+        TaskRequest::Create { .. } => "create",
+        TaskRequest::Change { request, .. }
+            if matches!(
+                request.changes.as_slice(),
+                [milkdrift_control_protocol::tasks::TaskChangeDto::Stop { .. }]
+            ) =>
+        {
+            "stop"
+        }
+        TaskRequest::Change { .. } => "change",
+        TaskRequest::Upload(_) => "upload",
+    };
+    measured(name, async {
+        let value = state
+            .host
+            .task_request(session, expected, operation)
+            .await
+            .map_err(|error| owner_error(error, request_id.clone()))?;
+        if download {
+            let mut response =
+                Response::new(Body::from(value.as_str().unwrap_or_default().to_owned()));
+            response.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/plain; charset=utf-8"),
+            );
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            Ok(response)
+        } else {
+            success(request_id, value)
+        }
+    })
+    .await
+}
+
+async fn measured(
+    name: &'static str,
+    work: impl Future<Output = Result<Response, ApiError>>,
+) -> Result<Response, ApiError> {
+    let (result, trace) = delivery::measure(work).await;
+    let Some(trace) = trace else {
+        return result;
+    };
+    let mut response = result.unwrap_or_else(IntoResponse::into_response);
+    let id = trace.report(name, response.status().as_u16());
+    response
+        .headers_mut()
+        .insert(DELIVERY_HEADER, HeaderValue::from(id));
+    Ok(response)
 }
 
 pub(super) async fn session(
@@ -244,27 +302,12 @@ pub(super) async fn result_content(
     headers: HeaderMap,
     Path((workflow, task)): Path<(String, String)>,
 ) -> Result<Response, ApiError> {
-    let (request_id, session) = authenticate(&state, &headers)?;
-    let expected = expected_daemon(&headers, &request_id)?;
-    let result = state
-        .host
-        .task_request(
-            session,
-            expected,
-            TaskRequest::ResultContent { workflow, task },
-        )
-        .await
-        .map_err(|error| owner_error(error, request_id))?;
-    let text = result.as_str().unwrap_or_default().to_owned();
-    let mut response = Response::new(Body::from(text));
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/plain; charset=utf-8"),
-    );
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    Ok(response)
+    execute(
+        &state,
+        &headers,
+        TaskRequest::ResultContent { workflow, task },
+    )
+    .await
 }
 
 pub(super) async fn stream(
@@ -272,6 +315,15 @@ pub(super) async fn stream(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let (request_id, session) = authenticate(&state, &headers)?;
+    measured("stream", open_stream(state, headers, request_id, session)).await
+}
+
+async fn open_stream(
+    state: AppState,
+    headers: HeaderMap,
+    request_id: String,
+    session: crate::auth::ActorSession,
+) -> Result<Response, ApiError> {
     let bearer = super::bearer_header(&headers)
         .ok_or_else(|| ApiError::unauthenticated(request_id.clone()))?;
     let expected = expected_daemon(&headers, &request_id)?;

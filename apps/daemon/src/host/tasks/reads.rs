@@ -330,11 +330,14 @@ impl Owner {
         selection: TaskSelection<'_>,
     ) -> Result<TaskRows, PublicFailure> {
         self.authorize_task_workflow(session, id, AuthorityOperation::InspectRun)?;
-        self.workflow()?
+        let rows = self
+            .workflow()?
             .tasks
             .task_rows(id, generation, selection)
             .map_err(runtime_failure)?
-            .ok_or_else(super::super::read_model::not_found)
+            .ok_or_else(super::super::read_model::not_found)?;
+        crate::host::delivery::tasks(&rows.tasks);
+        Ok(rows)
     }
 
     pub(in crate::host) fn read_task_workflow(
@@ -365,6 +368,7 @@ impl Owner {
                 limit: 50,
             },
         )?;
+        crate::host::delivery::tasks(&record.tasks);
         let mut tasks = record.tasks.values().peekable();
         let mut page = Vec::new();
         let mut page_bytes = 0;
@@ -723,6 +727,7 @@ impl Owner {
         let id = WorkflowId::new(workflow).map_err(failure)?;
         let task_id = TaskId::new(task).map_err(failure)?;
         let record = self.task_window(session, &id, TaskSelection::One(&task_id))?;
+        crate::host::delivery::tasks(&record.tasks);
         let task = record
             .tasks
             .get(&task_id)

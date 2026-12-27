@@ -114,7 +114,8 @@ impl Observer {
                 && receipt.workflow_id == workflow
                 && page.id == workflow
                 && page.generation == receipt.generation
-                && pause.generation == receipt.generation,
+                && pause.generation == receipt.generation
+                && pause.question == question(key),
             "observer failed to select the accepted edit",
         )?;
         let selected = micros(origin)?;
@@ -194,40 +195,61 @@ struct Display {
     rendered: u64,
 }
 
-pub(super) struct Edit {
-    pub(super) receipt: WorkflowReceipt,
+struct Edit {
+    receipt: WorkflowReceipt,
     sent: u64,
     returned: u64,
-    pub(super) direct_read: u64,
+    direct_read: u64,
 }
 
-pub(super) async fn pause(
+pub(super) fn question(key: &str) -> String {
+    format!("Was this edit visible on both clients? {key}")
+}
+
+pub(super) fn pause_request(generation: u64, key: &str) -> ChangeWorkflowRequest {
+    ChangeWorkflowRequest {
+        request_id: key.into(),
+        expected_generation: generation,
+        changes: vec![TaskChangeDto::Wait {
+            question: question(key),
+        }],
+    }
+}
+
+pub(super) fn check_pause(
+    target: &WorkflowReadDto,
+    request: &ChangeWorkflowRequest,
+    receipt: &WorkflowReceipt,
+    direct: &WorkflowReadDto,
+) -> EvidenceResult {
+    ensure(
+        receipt.request_id == request.request_id
+            && receipt.workflow_id == target.id
+            && target.generation.checked_add(1) == Some(receipt.generation)
+            && direct.id == target.id
+            && direct.generation == receipt.generation
+            && direct.pause.as_ref().is_some_and(|pause| {
+                pause.generation == receipt.generation
+                    && pause.question == question(&request.request_id)
+            }),
+        "control read lost the accepted edit",
+    )
+}
+
+async fn pause(
     owner: &ControlClient,
     target: &WorkflowReadDto,
     key: &str,
     origin: Instant,
 ) -> EvidenceResult<Edit> {
-    let request = ChangeWorkflowRequest {
-        request_id: key.into(),
-        expected_generation: target.generation,
-        changes: vec![TaskChangeDto::Wait {
-            question: format!("Was this edit visible on both clients? {key}"),
-        }],
-    };
+    let request = pause_request(target.generation, key);
     let sent = micros(origin)?;
     let receipt = owner.change_workflow(&target.id, &request).await?;
     let returned = micros(origin)?;
     let begin = Instant::now();
     let direct = owner.workflow(&target.id).await?;
     let direct_read = micros(begin)?;
-    ensure(
-        direct.id == target.id
-            && direct.generation == receipt.generation
-            && direct.pause.is_some_and(|pause| {
-                pause.generation == receipt.generation && pause.question.ends_with(key)
-            }),
-        "control read lost the accepted generation",
-    )?;
+    check_pause(target, &request, &receipt, &direct)?;
     Ok(Edit {
         receipt,
         sent,
@@ -237,7 +259,7 @@ pub(super) async fn pause(
 }
 
 impl Edit {
-    pub(super) fn elapsed(&self) -> EvidenceResult<u64> {
+    fn elapsed(&self) -> EvidenceResult<u64> {
         self.returned
             .checked_sub(self.sent)
             .ok_or_else(|| "reply precedes submission".into())

@@ -2,6 +2,7 @@
 //! original browser request crosses the disconnect, never an execution plan.
 mod browsers;
 mod guards;
+mod terminal;
 use super::{client, completed, investigate, save};
 use clap::ValueEnum;
 use milkdrift_control_client::{ClientError, ControlClient};
@@ -24,6 +25,10 @@ use std::{
     io::{Read, Write},
     net::{SocketAddr, TcpStream},
     path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -94,10 +99,20 @@ pub(crate) async fn visit(root: &Path, cli: &Path, step: Visit) -> EvidenceResul
         Visit::Prepare => browsers::prepare(root, &browser).await,
         Visit::Fresh => browsers::edit(root, &browser, "fresh").await,
         Visit::Populated => browsers::edit(root, &browser, "populated").await,
-        Visit::Protected => guards::protected(&owner).await,
-        Visit::Closed => guards::closed(root, &runner, &owner).await,
-        Visit::Reopened => guards::reopened(root, &runner, &owner).await,
+        Visit::Protected => {
+            terminal::review(root, &runner, "cli-protected.json")?;
+            guards::protected(&owner).await
+        }
+        Visit::Closed => {
+            terminal::review(root, &runner, "cli-closed.json")?;
+            guards::closed(root, &runner, &owner).await
+        }
+        Visit::Reopened => {
+            terminal::review(root, &runner, "cli-reopened.json")?;
+            guards::reopened(root, &runner, &owner).await
+        }
         Visit::Publish => {
+            terminal::review(root, &runner, "cli-interrupted.json")?;
             browsers::publish(root, &browser, &owner).await?;
             let workflow = required_text(&load(root, "investigation.json")?, &["workflow"])?;
             let input = root.join("trace-changes.json");
@@ -133,6 +148,8 @@ fn start(root: &Path, mut runner: CliRunner) -> EvidenceResult {
         "POST /v1/workflows ",
     ]
     .into_iter();
+    let dropped = Arc::new(AtomicBool::new(false));
+    let observed = dropped.clone();
     let mut relay = LoopbackServer::start(move |stream| {
         let request = read_request(stream)?;
         let route = next
@@ -158,6 +175,8 @@ fn start(root: &Path, mut runner: CliRunner) -> EvidenceResult {
         }
         if route != "POST /v1/workflows " {
             stream.write_all(&reply)?;
+        } else {
+            observed.store(true, Ordering::SeqCst);
         }
         Ok(())
     })?;
@@ -178,6 +197,10 @@ fn start(root: &Path, mut runner: CliRunner) -> EvidenceResult {
         None,
     );
     relay.finish()?;
+    ensure(
+        dropped.load(Ordering::SeqCst),
+        "no successful creation reply was dropped",
+    )?;
     let lost = lost?;
     assert_error(&lost, 5, "unavailable", None)?;
     ensure(
@@ -187,7 +210,7 @@ fn start(root: &Path, mut runner: CliRunner) -> EvidenceResult {
     save(
         root,
         "cli-disconnected.json",
-        &json!({"key":START,"elapsed_us":super::micros(start)?}),
+        &json!({"key":START,"elapsed_us":super::micros(start)?, "dropped_after_success":true}),
     )
 }
 
@@ -213,9 +236,12 @@ async fn follow(
     let [found] = page.items.as_slice() else {
         return Err("expected one discoverable browser workflow".into());
     };
+    let discovery_us = super::micros(start)?;
     let original: Value = load(root, "browser-request.json")?;
     let key = required_text(&original, &["request_id"])?;
     let receipt = lookup(runner, &key)?;
+    let receipt_us = super::micros(start)? - discovery_us;
+    let controls = Instant::now();
     let version = ProtocolVersion::CURRENT;
     let query = WorkflowReceiptQuery {
         major: version.major,
@@ -288,13 +314,20 @@ async fn follow(
             Some("unauthenticated"),
         )?;
     }
+    let controls_us = super::micros(controls)?;
+    let wait = Instant::now();
     completed(owner, &receipt, 1).await?;
+    let wait_us = super::micros(wait)?;
+    terminal::find(root, runner, &receipt)?;
+    let reading = Instant::now();
     let result: TaskResultDto = value(runner.success(&["workflow", "result", &found.id])?)?;
     ensure(
         result.text.starts_with("A slow display and a slow commit")
             && result.follow_up_output.as_deref() == Some("final_text"),
         "CLI did not recover the named browser answer",
     )?;
+    let result_us = super::micros(reading)?;
+    let follow = Instant::now();
     let next: WorkflowReceipt = value(runner.success(&[
         "--command-id",
         "return-from-cli",
@@ -310,7 +343,9 @@ async fn follow(
     save(
         root,
         "cli-return.json",
-        &json!({"cli":cli,"browser":receipt,"next":next,"elapsed_us":super::micros(start)?}),
+        &json!({"cli":cli,"browser":receipt,"next":next,"elapsed_us":super::micros(start)?,
+            "discovery_us":discovery_us,"receipt_us":receipt_us,"controls_us":controls_us,
+            "wait_us":wait_us,"result_us":result_us,"follow_and_confirm_us":super::micros(follow)?}),
     )
 }
 
@@ -395,6 +430,7 @@ async fn continue_visit(root: &Path, runner: &CliRunner, owner: &ControlClient) 
         "browser follow-up was not confirmed by the CLI",
     )?;
     let goal = check_answer(owner, &receipt("cli")?, &browser).await?;
+    terminal::select(root, runner, &browser)?;
     let other = check_answer(owner, &receipt("browser")?, &receipt("next")?).await?;
     ensure(
         goal.id != other.id && owner.workflows("", None, 5).await?.items.len() == 2,

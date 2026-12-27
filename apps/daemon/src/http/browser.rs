@@ -11,7 +11,7 @@ use axum::{
 };
 use milkdrift_control_protocol::ErrorCode;
 
-use super::response::ApiError;
+use super::{response::ApiError, tasks::DELIVERY_HEADER};
 
 const REQUEST_HEADERS: [&str; 5] = [
     "authorization",
@@ -102,11 +102,14 @@ pub(super) async fn allow_origin(
             "Origin, Access-Control-Request-Method, Access-Control-Request-Headers",
         ),
     );
+    let exposed = if response.headers().contains_key(DELIVERY_HEADER) {
+        "content-type, content-length, content-range, x-request-id, x-milkdrift-daemon, x-milkdrift-delivery"
+    } else {
+        "content-type, content-length, content-range, x-request-id, x-milkdrift-daemon"
+    };
     response.headers_mut().insert(
         header::ACCESS_CONTROL_EXPOSE_HEADERS,
-        HeaderValue::from_static(
-            "content-type, content-length, content-range, x-request-id, x-milkdrift-daemon",
-        ),
+        HeaderValue::from_static(exposed),
     );
     response
         .headers_mut()
@@ -127,6 +130,47 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
     };
     use tower::ServiceExt as _;
+
+    #[tokio::test]
+    async fn only_instrumented_responses_expose_delivery_to_an_allowed_origin()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let router = Router::new()
+            .route("/ordinary", post(|| async { "ordinary" }))
+            .route(
+                "/measured",
+                post(|| async { [(super::DELIVERY_HEADER, "17")] }),
+            )
+            .layer(axum::middleware::from_fn_with_state(
+                Arc::new(vec!["https://work.example".to_owned()]),
+                super::allow_origin,
+            ));
+        let ordinary =
+            "content-type, content-length, content-range, x-request-id, x-milkdrift-daemon";
+        for (path, expected) in [
+            ("/ordinary", ordinary.to_owned()),
+            ("/measured", format!("{ordinary}, x-milkdrift-delivery")),
+        ] {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(path)
+                        .header(header::ORIGIN, "https://work.example")
+                        .body(Body::empty())?,
+                )
+                .await?;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                response
+                    .headers()
+                    .get(header::ACCESS_CONTROL_EXPOSE_HEADERS)
+                    .and_then(|v| v.to_str().ok()),
+                Some(expected.as_str())
+            );
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn origin_refusal_precedes_effect_and_preflight_is_bounded()
