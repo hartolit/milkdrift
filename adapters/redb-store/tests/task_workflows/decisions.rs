@@ -310,8 +310,32 @@ fn releasing_a_review_reservation_requires_the_corresponding_task_change() -> Te
         assert!(store.commit_workflow(invalid).is_err(), "{path}");
     }
     assert_eq!(store.workflow_storage_usage()?, usage);
+    let mut rewritten = direction_change(3)?;
+    rewritten.snapshot.activity.task_count = 1;
+    rewritten.snapshot.document["operations"] = reserve.snapshot.document["operations"].clone();
     store.commit_workflow(reserve)?;
     let usage = store.workflow_storage_usage()?;
+    for (field, replacement) in [
+        ("configuration", json!("b".repeat(64))),
+        ("evidence", json!({"selected": "c".repeat(64)})),
+    ] {
+        let mut edit = rewritten.clone();
+        edit.snapshot.document["operations"]["reserved"]["probe"]["operation"][field] = replacement;
+        assert!(store.commit_workflow(edit.clone()).is_err());
+        edit.task_rows.insert(id.clone(), row.clone());
+        assert!(store.commit_workflow(edit).is_err(), "{field}");
+    }
+    assert_eq!(store.workflow_storage_usage()?, usage);
+    drop(store);
+    let store = open()?;
+    assert!(failures(&store)?.is_empty());
+    assert_eq!(
+        store
+            .workflow(&WorkflowId::new("brief")?)?
+            .ok_or("lost workflow")?
+            .document["operations"],
+        rewritten.snapshot.document["operations"]
+    );
     let mut release = direction_change(3)?;
     release.snapshot.activity.task_count = 1;
     assert!(store.commit_workflow(release.clone()).is_err());

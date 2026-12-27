@@ -76,6 +76,38 @@ fn live_version(document: &Value) -> Option<u64> {
     .flatten()
 }
 
+// Runtime selects the evidence. Within one version the only refinement
+// is when that task first captures inputs which were pending at admission.
+fn freezes_claim(
+    task: &TaskId,
+    version: u64,
+    before: &Value,
+    after: &Value,
+    row: &Value,
+    generation: u64,
+) -> bool {
+    let Some(pending) = before.pointer("/evidence/pending") else {
+        return false;
+    };
+    let resolved = match after.get("evidence") {
+        Some(Value::String(kind)) => kind == "empty",
+        Some(Value::Object(fields)) if fields.len() == 1 => fields
+            .get("selected")
+            .or_else(|| fields.get("settlement"))
+            .is_some_and(Value::is_string),
+        _ => false,
+    };
+    resolved
+        && row
+            .pointer("/frozen/accepted_generation")
+            .and_then(Value::as_u64)
+            == Some(generation)
+        && before.get("configuration").is_some_and(Value::is_string)
+        && before.get("configuration") == after.get("configuration")
+        && pending.get("task").and_then(Value::as_str) == Some(task.as_str())
+        && pending.get("version").and_then(Value::as_u64) == Some(version)
+}
+
 pub(in crate::task) fn transition(
     prior: Option<&WorkflowSnapshot>,
     next: &WorkflowSnapshot,
@@ -103,6 +135,13 @@ pub(in crate::task) fn transition(
     for (task, claim) in &after.reserved {
         if let Some(row) = changes.get(task) {
             if live_version(row) != Some(claim.0) {
+                return Err(invalid());
+            }
+            if let Some((version, operation)) = before.reserved.get(task)
+                && *version == claim.0
+                && *operation != claim.1
+                && !freezes_claim(task, *version, operation, claim.1, row, next.generation)
+            {
                 return Err(invalid());
             }
         } else if before.reserved.get(task) != Some(claim) {
