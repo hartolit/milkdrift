@@ -1,7 +1,10 @@
 //! Occupy both report permits. An unrelated ready model must finish while a
 //! third report still waits. Separate workflows isolate each execution clock.
 use super::{BRIEF, POLL, TASK_TIMEOUT, brief, client, delay_review, probe, renewal, repair};
-use crate::{Daemon, report::GrowthBarrier};
+use crate::{
+    Daemon,
+    report::{GrowthBarrier, WALL_MS},
+};
 use milkdrift_control_client::ControlClient;
 use milkdrift_control_protocol::tasks::{
     ChangeWorkflowRequest, CreateWorkflowRequest, InputValue, NewTaskDto, TaskChangeDto,
@@ -9,7 +12,10 @@ use milkdrift_control_protocol::tasks::{
 };
 use milkdrift_evidence::{EvidenceResult, application::ensure};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
 
 async fn submit(
     api: &ControlClient,
@@ -275,7 +281,7 @@ async fn completed_report(
 
 pub(super) async fn run(instance: &Daemon) -> EvidenceResult<Value> {
     let api = client(instance)?;
-    let barrier = GrowthBarrier::arm(
+    let barrier = GrowthBarrier::prepare(
         instance
             .config
             .parent()
@@ -292,8 +298,12 @@ pub(super) async fn run(instance: &Daemon) -> EvidenceResult<Value> {
         },
     );
     let third = submit(&api, "waiting", definition, BTreeMap::new()).await?;
+    let deadline = Instant::now() + Duration::from_millis(WALL_MS);
     let first = report(&api, "cancel").await?;
     let second = report(&api, "occupied").await?;
+    // The daemon records entry before spawning the child. Require both
+    // actual helpers to reach the barrier before making the third ready.
+    barrier.wait_for_helpers(deadline).await?;
     let a = observe(&api, &first, Observation::ChargedAfter(0)).await?;
     let b = observe(&api, &second, Observation::ChargedAfter(0)).await?;
     let unbound = api.workflow(&third).await?;
@@ -351,6 +361,7 @@ pub(super) async fn run(instance: &Daemon) -> EvidenceResult<Value> {
         Observation::ChargedAfter(occupied.active_execution_ms),
     )
     .await?;
+    barrier.confirm_survivor()?;
     barrier.release()?;
     let survivor = completed_report(&api, &second, "occupied").await?;
     ensure(
@@ -372,6 +383,7 @@ pub(super) async fn run(instance: &Daemon) -> EvidenceResult<Value> {
         "the waiting report's readiness interval is reversed",
     )?;
     Ok(json!({
+        "both_helpers_waited":true, "only_survivor_held_before_release":true,
         "busy_before_neighbor":busy.capacity.waits.busy,
         "busy_after_neighbor":waiting.capacity.waits.busy,
         "waiting_created_at_ms":busy.created_at,

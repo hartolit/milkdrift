@@ -11,6 +11,8 @@ use std::{
 };
 
 pub(super) const WALL_MS: u64 = 30_000;
+const CANCEL: &str = "cancel";
+const OCCUPIED: &str = "occupied";
 
 // Only the pinned copy under tools/ can use the private growth fixture.
 // Neither the submitted task nor the helper's arguments choose a release path.
@@ -36,10 +38,81 @@ pub(super) fn growth_directory(executable: &Path) -> EvidenceResult<PathBuf> {
 pub(super) struct GrowthBarrier(PathBuf);
 
 impl GrowthBarrier {
-    pub(super) fn arm(directory: &Path) -> EvidenceResult<Self> {
+    pub(super) fn prepare(directory: &Path) -> EvidenceResult<Self> {
+        let barrier = Self::arm(directory)?;
+        for role in [CANCEL, OCCUPIED] {
+            write_private(&barrier.arrival_path(role), b"")?;
+        }
+        Ok(barrier)
+    }
+
+    fn arm(directory: &Path) -> EvidenceResult<Self> {
         let barrier = Self(directory.join("release-reports"));
         ensure(!barrier.released()?, "growth reports were already released")?;
         Ok(barrier)
+    }
+
+    fn arrival_path(&self, role: &str) -> PathBuf {
+        self.0.with_file_name(format!("report-{role}.lock"))
+    }
+
+    // The helper opens an existing file read-only. Its shared lock disappears
+    // even on forced termination, unlike a marker left behind by a dead child.
+    fn arrive(&self, role: &str, deadline: Instant) -> EvidenceResult<fs::File> {
+        let handle = fs::File::open(self.arrival_path(role))?;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            ensure(!remaining.is_zero(), "growth report arrival timed out")?;
+            match handle.try_lock_shared() {
+                Ok(()) => return Ok(handle),
+                // A driver checking for arrival briefly owns the exclusive lock.
+                Err(fs::TryLockError::WouldBlock) => {
+                    std::thread::sleep(remaining.min(Duration::from_millis(5)));
+                }
+                Err(fs::TryLockError::Error(error)) => return Err(error.into()),
+            }
+        }
+    }
+
+    fn present(&self, role: &str) -> EvidenceResult<bool> {
+        let handle = fs::File::options()
+            .read(true)
+            .write(true)
+            .open(self.arrival_path(role))?;
+        match handle.try_lock() {
+            Ok(()) => Ok(false),
+            Err(fs::TryLockError::WouldBlock) => Ok(true),
+            Err(fs::TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+
+    pub(super) async fn wait_for_helpers(&self, deadline: Instant) -> EvidenceResult {
+        loop {
+            let cancel = self.present(CANCEL)?;
+            let occupied = self.present(OCCUPIED)?;
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(format!(
+                    "growth report helpers did not reach the barrier in time (cancel={cancel}, occupied={occupied})"
+                )
+                .into());
+            }
+            if cancel && occupied {
+                return Ok(());
+            }
+            tokio::time::sleep(remaining.min(Duration::from_millis(25))).await;
+        }
+    }
+
+    pub(super) fn confirm_survivor(&self) -> EvidenceResult {
+        ensure(
+            !self.present(CANCEL)?,
+            "cancelled report still held its lock",
+        )?;
+        ensure(
+            self.present(OCCUPIED)?,
+            "surviving report left before release",
+        )
     }
 
     fn released(&self) -> EvidenceResult<bool> {
@@ -68,12 +141,12 @@ impl GrowthBarrier {
     }
 }
 
-fn held_report(growth_barrier: bool, bytes: &[u8]) -> bool {
-    growth_barrier
-        && matches!(
-            bytes,
-            b"[package]\nname='cancel'\n" | b"[package]\nname='occupied'\n"
-        )
+fn held_report(growth_barrier: bool, bytes: &[u8]) -> Option<&'static str> {
+    match (growth_barrier, bytes) {
+        (true, b"[package]\nname='cancel'\n") => Some(CANCEL),
+        (true, b"[package]\nname='occupied'\n") => Some(OCCUPIED),
+        _ => None,
+    }
 }
 
 pub(super) fn run(path: &Path, delay_ms: u64, growth_barrier: bool) -> EvidenceResult {
@@ -86,9 +159,11 @@ pub(super) fn run(path: &Path, delay_ms: u64, growth_barrier: bool) -> EvidenceR
     let text = std::str::from_utf8(&bytes)?;
     let manifest: toml::Value = toml::from_str(text)?;
     let result = describe(&manifest, &bytes)?;
-    if held_report(growth_barrier, &bytes) {
+    if let Some(role) = held_report(growth_barrier, &bytes) {
         let directory = growth_directory(&std::env::current_exe()?)?;
-        GrowthBarrier::arm(&directory)?.wait(deadline)?;
+        let barrier = GrowthBarrier::arm(&directory)?;
+        let _arrival = barrier.arrive(role, deadline)?;
+        barrier.wait(deadline)?;
     } else {
         std::thread::sleep(Duration::from_millis(delay_ms));
     }
@@ -189,14 +264,52 @@ mod tests {
 
     #[test]
     fn only_the_two_occupied_growth_reports_wait_for_release() {
-        for manifest in ["[package]\nname='cancel'\n", "[package]\nname='occupied'\n"] {
-            assert!(held_report(true, manifest.as_bytes()));
-            assert!(!held_report(false, manifest.as_bytes()));
+        for role in ["cancel", "occupied"] {
+            let manifest = format!("[package]\nname='{role}'\n");
+            assert_eq!(held_report(true, manifest.as_bytes()), Some(role));
+            assert!(held_report(false, manifest.as_bytes()).is_none());
         }
         for name in ["waiting", "neighbor", "repaired", "../cancel"] {
             let manifest = format!("[package]\nname='{name}'\n");
-            assert!(!held_report(true, manifest.as_bytes()));
+            assert!(held_report(true, manifest.as_bytes()).is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn growth_barrier_requires_two_live_helpers_then_only_the_survivor() -> EvidenceResult {
+        let directory = tempfile::tempdir()?;
+        let driver = GrowthBarrier::prepare(directory.path())?;
+        let helper = GrowthBarrier::arm(directory.path())?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let cancel = helper.arrive(CANCEL, deadline)?;
+        assert!(driver.present(CANCEL)?);
+        assert!(!driver.present(OCCUPIED)?);
+        let survivor = helper.arrive(OCCUPIED, deadline)?;
+        driver.wait_for_helpers(deadline).await?;
+        assert!(driver.confirm_survivor().is_err());
+        drop(cancel);
+        driver.confirm_survivor()?;
+        drop(survivor);
+        assert!(driver.confirm_survivor().is_err());
+        assert!(!driver.released()?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn growth_barrier_reports_the_missing_helper_without_releasing() -> EvidenceResult {
+        let directory = tempfile::tempdir()?;
+        let driver = GrowthBarrier::prepare(directory.path())?;
+        let helper = GrowthBarrier::arm(directory.path())?;
+        let _arrival = helper.arrive(CANCEL, Instant::now() + Duration::from_secs(2))?;
+        let missing = driver
+            .wait_for_helpers(Instant::now() + Duration::from_millis(10))
+            .await;
+        assert!(
+            matches!(missing, Err(error) if error.to_string().contains("cancel=true, occupied=false"))
+        );
+        assert!(!driver.released()?);
+        assert!(helper.arrive(OCCUPIED, Instant::now()).is_err());
+        Ok(())
     }
 
     #[test]

@@ -61,9 +61,11 @@ expire. The first collection stops partway through and resumes on restart.
 After resume, the consumer waits for an input while the client stays idle.
 The driver also checks service beside busy workers, cancellation, receipt
 exhaustion and protected controls. In both active modes two reports wait
-for an explicit release within the existing 30-second process limit. Stop
-one, let the waiting report finish while the other still accrues charges,
-then release the survivor. Stopping the finished report must preserve its
+for an explicit release within the existing 30-second process limit. The
+driver checks that each helper holds its own file lock before continuing.
+Stop one, let the waiting report finish while the other still accrues charges,
+then confirm only the survivor still holds its lock and release it.
+Stopping the finished report must preserve its
 publication and spending. Compare `charged_before_release_ms` and
 `late_stop` with the settled reports. Use a release build for cost comparisons.
 
