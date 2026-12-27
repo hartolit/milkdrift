@@ -67,8 +67,10 @@ grant is not actor-only read isolation.
 
 The process scenario starts one coding task, a verifier with a deliberate failed check, and an
 independent reviewer bound to that settled verification. The verifier retains its check report but
-omits a required attestation, so the task owner's output contract fails. At the settled review boundary,
-the runner kills and reaps the daemon, then reopens the same store and compares the retained facts.
+omits a required attestation, so the task owner's output contract fails. Before either restart,
+the runner waits for all started tasks to settle and for the executors to acknowledge release.
+An acknowledgment can reduce the pending count without changing the workflow generation.
+The runner then kills and reaps the daemon, reopens the same store and compares the full workflow.
 An explicit atomic change adds fresh corrective coding and verification. The good verifier publishes
 the required attestation; adoption checks the original output contract and retains the failed original.
 The repository commit/tree must remain unchanged and its uncommitted diff must be nonempty.

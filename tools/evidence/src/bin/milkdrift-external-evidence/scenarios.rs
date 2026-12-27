@@ -6,7 +6,7 @@ use super::{
 };
 use milkdrift_control_protocol::tasks::{
     ChangeWorkflowRequest, DependencyPredicateDto, InputBinding, InputValue, TaskChangeDto,
-    TaskReadDto, TaskStateDto, WorkflowReadDto,
+    TaskReadDto, TaskStateDto, WorkflowCapacityDto, WorkflowReadDto,
 };
 
 #[expect(
@@ -42,10 +42,11 @@ pub(super) async fn run_process_scenario(
     let weak = alias(&receipt.aliases, "verify")?;
     let review = alias(&receipt.aliases, "review")?;
     let before = wait_for_workflow(&client, workflow, timeout, |state| {
-        state
-            .tasks
-            .iter()
-            .all(|task| matches!(task.state, TaskStateDto::Completed | TaskStateDto::Failed))
+        ready_for_restart(&state.capacity, 0)
+            && state
+                .tasks
+                .iter()
+                .all(|task| matches!(task.state, TaskStateDto::Completed | TaskStateDto::Failed))
     })
     .await?;
     let original = client.task(workflow, &coding).await.map_err(client_error)?;
@@ -282,13 +283,18 @@ pub(super) async fn run_model_scenario(
     let workflow = &receipt.workflow_id;
     let model = alias(&receipt.aliases, "model")?;
     let before = wait_for_workflow(&client, workflow, timeout, |state| {
-        state
-            .tasks
-            .iter()
-            .filter(|task| task.id != model)
-            .all(|task| task.state == TaskStateDto::Completed)
+        ready_for_restart(&state.capacity, 1)
+            && state
+                .tasks
+                .iter()
+                .filter(|task| task.id != model)
+                .all(|task| task.state == TaskStateDto::Completed)
             && state.tasks.iter().any(|task| {
-                task.id == model && task.state == TaskStateDto::Queued && task.reason.is_some()
+                task.id == model
+                    && task.state == TaskStateDto::Queued
+                    && !task.entered
+                    && task.started_at.is_none()
+                    && task.reason.as_deref() == Some("missing supplied input release")
             })
     })
     .await?;
@@ -493,6 +499,18 @@ async fn read_artifacts(
     }
     Ok(artifacts)
 }
+
+// The worker acknowledges release after terminal settlement. That changes
+// the read at the same generation. Only the model scenario leaves a task
+// live across restart, waiting for the owner's explicit release input.
+fn ready_for_restart(capacity: &WorkflowCapacityDto, waiting_for_input: u32) -> bool {
+    capacity.active_starts == 0
+        && capacity.pending_releases == 0
+        && capacity.live_tasks == waiting_for_input
+        && capacity.waits.missing_input == waiting_for_input
+        && capacity.waits.dependencies == 0
+}
+
 async fn wait_for_workflow(
     client: &ControlClient,
     workflow: &str,
@@ -512,7 +530,13 @@ async fn wait_for_workflow(
         if predicate(&state) {
             return Ok(state);
         }
-        last = format!("{} tasks, state {}", state.task_count, state.state);
+        last = format!(
+            "{} tasks, state {}, {} active starts, {} pending releases",
+            state.task_count,
+            state.state,
+            state.capacity.active_starts,
+            state.capacity.pending_releases
+        );
         if tokio::time::timeout_at(deadline, tokio::time::sleep(Duration::from_millis(25)))
             .await
             .is_err()
@@ -529,6 +553,32 @@ async fn wait_for_workflow(
 mod tests {
     use super::*;
     use milkdrift_control_client::{BearerCredential, ClientConfig};
+
+    #[test]
+    fn terminal_reports_can_still_owe_a_release_at_the_same_generation()
+    -> Result<(), serde_json::Error> {
+        for queued in [0, 1] {
+            let mut observed: WorkflowCapacityDto = serde_json::from_value(json!({
+                "active":{"rows":queued,"edges":0,"checks":0,"reservations":queued,"bytes":128},
+                "live_tasks":queued,"open_proposals":0,"pending_releases":1,
+                "live_limit":8,"retained_limit":32,"active_starts":0,"effective_concurrency":1,
+                "runtime_reserved_bytes":0,"reserved_receipts":0,"promised_output_bytes":0,"task_bytes":128,
+                "waits":{"missing_input":queued,"dependencies":0,"busy":0,"uncertain":0,"stopping":0,
+                    "unmet":0,"exhausted_lineages":0},"exhausted":[]
+            }))?;
+            assert!(!ready_for_restart(&observed, queued));
+            observed.pending_releases = 0;
+            assert!(ready_for_restart(&observed, queued));
+            assert!(!ready_for_restart(&observed, 1 - queued));
+            observed.active_starts = 1;
+            assert!(!ready_for_restart(&observed, queued));
+            observed.active_starts = 0;
+            observed.waits.dependencies = 1;
+            assert!(!ready_for_restart(&observed, queued));
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn workflow_deadline_includes_a_stalled_daemon_read()
     -> Result<(), Box<dyn std::error::Error>> {
