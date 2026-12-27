@@ -106,7 +106,7 @@ fn completion_without_entry_during_preparation_cannot_release_the_claim() -> Tes
     let twin_root = tempfile::tempdir()?;
     let twin = Fixture::open(twin_root.path())?;
     assert_eq!(twin.create(1)?, id);
-    assert_eq!(twin.runtime.tick(1)?, [dispatch.clone()]);
+    assert_eq!(twin.runtime.tick(1)?, std::slice::from_ref(&dispatch));
     twin.runtime.execute(dispatch.clone())?;
     let completed = twin.store.workflow(&id)?.ok_or("twin snapshot absent")?;
     WorkflowRecord::verify_import(twin.store.as_ref(), completed.clone())?;

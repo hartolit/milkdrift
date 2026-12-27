@@ -277,7 +277,7 @@ fn block_reader(
         "investigate",
         vec![
             TaskChange::Add {
-                alias: probe.clone(),
+                alias: probe,
                 definition,
             },
             TaskChange::Add {
@@ -371,7 +371,10 @@ fn replace_blocked_reader(blocker: Blocker) -> TestResult {
         let rebuilt =
             super::WorkflowRecord::upgrade_work_index(fixture.store.as_ref(), snapshot, 48)?;
         assert_eq!(
-            rebuilt.operations.as_ref().and_then(|op| op.get("reserved")),
+            rebuilt
+                .operations
+                .as_ref()
+                .and_then(|op| op.get("reserved")),
             Some(expected.get("reserved").ok_or("lost reader reservation")?)
         );
         let previous = before.tasks.get(&queued).ok_or("missing reader")?;

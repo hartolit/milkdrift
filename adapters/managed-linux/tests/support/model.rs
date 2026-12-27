@@ -134,7 +134,7 @@ impl CapabilityAdapter for ControlledModel {
                 .flat_map(|message| message.parts())
                 .find_map(|part| match part {
                     ContentPart::Text { text } => Some(text),
-                    _ => None,
+                    ContentPart::Image { .. } => None,
                 })
                 .ok_or_else(|| failure("managed process tool feedback absent"))?;
             let feedback: serde_json::Value = serde_json::from_str(text).map_err(failure)?;
