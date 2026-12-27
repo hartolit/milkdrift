@@ -40,6 +40,9 @@ fn each_decision_round_trips_from_preview_to_one_exact_guide() -> TestResult {
         json!({"kind":"enroll","objective":"Compare","reason":"Review both clients",
             "operations":operations,"checks":[check()],"carry":["V"]}),
         json!({"kind":"amend","reason":"Replace source","checks":[check()]}),
+        json!({"kind":"assess","check":"paired","reviewer":"clock","sources":["K"],
+            "round_limit":2,"stall_limit":1,"reason":"Check the clock"}),
+        json!({"kind":"disable_assessment","check":"paired","reason":"Pause review"}),
         json!({"kind":"attest","reason":"Reviewed the verdict","check":"paired"}),
         json!({"kind":"stop","reason":"Withdraw outstanding work"}),
         json!({"kind":"finish","reason":"Evidence reviewed"}),
@@ -103,6 +106,30 @@ fn each_decision_round_trips_from_preview_to_one_exact_guide() -> TestResult {
             false,
         )?;
         assert_eq!(exit, 0, "{records:?} {errors}");
+    }
+    Ok(())
+}
+
+#[test]
+fn malformed_review_guidance_includes_both_assessment_decisions() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let plan = root.path().join("decision.json");
+    fs::write(&plan, br#"{"kind":"assess"}"#)?;
+    let (exit, records, _) = Server::new(vec![negotiation()])?.invoke(
+        &[
+            "workflow",
+            "preview-direction",
+            "review",
+            plan.to_str().ok_or("decision path")?,
+            "--generation",
+            "7",
+        ],
+        false,
+    )?;
+    assert_ne!(exit, 0);
+    let message = format!("{records:?}");
+    for kind in ["assess,", "disable_assessment"] {
+        assert!(message.contains(kind), "{message}");
     }
     Ok(())
 }

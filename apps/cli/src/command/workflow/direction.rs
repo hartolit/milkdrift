@@ -41,7 +41,7 @@ pub(super) async fn preview(
         .read_json(decision, MAX_DOCUMENT_BYTES, "direction decision")
         .await?;
     let decision = serde_json::from_value(document)
-        .map_err(|_| CliError::Guidance("Supply a decision object with kind enroll, redirect, amend, attest, stop or finish and its required fields."))?;
+        .map_err(|_| CliError::Guidance("Supply a decision object with kind enroll, redirect, amend, assess, disable_assessment, attest, stop or finish and its required fields."))?;
     let request = DirectionPreviewRequest {
         expected_generation: generation,
         decision,

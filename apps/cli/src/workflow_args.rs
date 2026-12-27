@@ -131,7 +131,7 @@ pub(crate) enum WorkflowCommand {
     /// Review a proposed direction or evidence decision with the daemon. Submit nothing.
     PreviewDirection {
         workflow: String,
-        /// JSON decision with kind enroll, redirect, amend, attest, stop or finish.
+        /// JSON decision with kind enroll, redirect, amend, assess, disable_assessment, attest, stop or finish.
         decision: PathBuf,
         /// Exact workflow generation shown by workflow show.
         #[arg(long)]
