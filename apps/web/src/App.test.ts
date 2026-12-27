@@ -568,7 +568,7 @@ it('immediately clears a revoked connection while a snapshot is outstanding and 
   expect(screen.queryByRole('button', { name: 'Disconnect' })).toBeNull();
 });
 
-it('removes a refused workflow and its draft without losing permitted work on the same connection', async () => {
+it.each(['selected', 'hidden', 'off page'])('rechecks a %s workflow draft without losing permitted work on the same connection', async state => {
   const emit = observedStream(), a = workflow('a', 'First workflow'), b = workflow('b', 'Other workflow');
   let allowed = true;
   vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string) => {
@@ -586,8 +586,22 @@ it('removes a refused workflow and its draft without losing permitted work on th
     await fireEvent.click(await screen.findByRole('button', { name: '+ Add task' }));
     await fireEvent.input(screen.getByLabelText('What should this task do?'), { target: { value: 'Draft for ' + entry.title } });
   }
+  if (state !== 'selected') await fireEvent.click(recentButton(b.title));
   allowed = false;
   await emit({ event: 'workflow_changed', data: '{}' });
+  if (state !== 'selected') {
+    await fireEvent.click(screen.getByText('Drafts (2/8)', { selector: 'summary' }));
+    expect(screen.queryAllByText(/First workflow/)).toHaveLength(0);
+    expect(screen.getByLabelText('What should this task do?')).toHaveProperty('value', 'Draft for Other workflow');
+    allowed = state === 'off page';
+    await fireEvent.click(screen.getByRole('button', { name: /Check workflow access/ }));
+    if (allowed) {
+      expect(await screen.findByLabelText('What should this task do?')).toHaveProperty('value', 'Draft for First workflow');
+      expect(screen.getByText('Drafts (2/8)')).toBeTruthy();
+      return;
+    }
+    await screen.findByRole('alert');
+  }
   expect(screen.getByRole('alert').textContent).toContain('Access removed');
   expect(screen.queryByText(/First workflow/)).toBeNull();
   expect(screen.getByText('Drafts (1/8)')).toBeTruthy();

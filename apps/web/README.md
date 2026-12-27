@@ -420,7 +420,11 @@ submit the retained request.
 The draft retains the exact destination and request across navigation. A confirmed receipt opens
 its workflow if that draft is still current; it never pulls you away from another workflow or daemon.
 A generation conflict keeps the draft for **Refresh workflow for review** and a new explicit
-submission. After a complete browser restart,
+submission. In **Drafts**, **Check workflow access** means the workflow is
+outside the current views or its permissions need checking. Select the draft
+to read the workflow again. If access is refused or the workflow is gone,
+the client removes that draft and keeps your other work.
+After a complete browser restart,
 authenticate and discover the accepted work through the workflow list and search instead.
 
 ## Host independently

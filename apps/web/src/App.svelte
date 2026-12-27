@@ -825,6 +825,15 @@
     rememberLocation(true);
   }
 
+  function draftDestination(connection: Connection, target: TaskDraftTarget) {
+    if (target.kind === 'new') return 'New workflow';
+    // A revision can contain a title copied from the server. Wait for a
+    // current read of the workflow before displaying either label.
+    if (connection.selected?.id === target.workflowId) return connection.selected.title;
+    return connection.recent.find(item => item.id === target.workflowId)?.title
+      ?? connection.workflows.find(item => item.id === target.workflowId)?.title;
+  }
+
   async function resumeDraft(connection: Connection, draft: TaskDraft) {
     if (draft.disposed || !mayLeaveWork()) return;
     if (draft.guide && !draft.tasks.length) { draft.selected = 'workflow'; draft.inspector = true; }
@@ -918,7 +927,19 @@
         {#if active.session.can_inspect_workflows}<button class:active={active.view === 'models'} onclick={showModels}><span aria-hidden="true">✦</span> Models & agents</button>{/if}
         <button class:active={active.view === 'settings'} onclick={showSettings}><span aria-hidden="true">⚙</span> Daemon settings</button>
       </nav>
-      {#if active.drafts.some(hasDraft)}<details class="workspace-drafts"><summary>Drafts ({active.drafts.filter(hasDraft).length}/{maxDrafts})</summary><p class="field-hint">Drafts stay in this authenticated browser session.</p>{#each active.drafts.filter(hasDraft) as draft (draft.id)}<button onclick={() => resumeDraft(active!, draft)}>{draft.title || draft.tasks[0]?.definition.title || (draft.guide ? 'Workflow decision' : draft.renewal ? 'Renew allowance' : draft.methodDraft || draft.pendingMethod ? 'Method use' : 'Unsaved changes')}<small>{draft.target.kind === 'new' ? 'New workflow' : draft.target.title}{draft.busy ? ' · Sending' : draft.pending || draft.pendingMethod ? ' · Reply unconfirmed' : ''}</small></button>{/each}</details>{/if}
+      {#if active.drafts.some(hasDraft)}
+        <details class="workspace-drafts">
+          <summary>Drafts ({active.drafts.filter(hasDraft).length}/{maxDrafts})</summary>
+          <p class="field-hint">Drafts stay in this authenticated browser session.</p>
+          {#each active.drafts.filter(hasDraft) as draft, index (draft.id)}
+            {@const destination = draftDestination(active, draft.target)}
+            <button onclick={() => resumeDraft(active!, draft)}>
+              {destination ? draft.title || draft.tasks[0]?.definition.title || (draft.guide ? 'Workflow decision' : draft.renewal ? 'Renew allowance' : draft.methodDraft || draft.pendingMethod ? 'Method use' : 'Unsaved changes') : `Draft ${index + 1}`}
+              <small>{destination ?? 'Check workflow access'}{draft.busy ? ' · Sending' : draft.pending || draft.pendingMethod || draft.pendingUpload ? ' · Reply unconfirmed' : ''}</small>
+            </button>
+          {/each}
+        </details>
+      {/if}
       <div class="connection-detail"><p class="eyebrow">Connected daemon</p><strong>{active.session.daemon_name}</strong><p class="connection-address">{active.profile.endpoint}</p><p aria-live="polite"><span class="status-dot connected" aria-hidden="true"></span> {active.observation}</p><button class="quiet" onclick={() => { if (confirmDeparture(active!)) { disconnect(active!); closeNavigation(); } }}>Disconnect</button></div>
     {/if}
     <p class="sidebar-footer">Closing this client leaves your daemon running.</p>
