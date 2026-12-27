@@ -318,7 +318,7 @@
       const name = session.daemon_name_generation >= connection.session.daemon_name_generation
         ? session : connection.session;
       connection.session = { ...session, daemon_name: name.daemon_name, daemon_name_generation: name.daemon_name_generation };
-      connection.sessionRequired = false;
+      if (signal) connection.sessionRequired = false;
       cacheName(connection, connection.session.daemon_name);
       if (scopeChanged) resync(connection, 'page');
       return true;
@@ -342,6 +342,16 @@
     connection.seeking = false;
   }
 
+  function clearWorkflowReads(connection: Connection) {
+    connection.recent = [];
+    if (connection.workflows.length) {
+      connection.discoveryKey = undefined;
+      connection.workflows = [];
+    }
+    connection.selected = null;
+    for (const draft of connection.drafts) draft.details = [];
+  }
+
   function resync(connection: Connection, mode: 'observed' | 'page' = 'observed') {
     cancelSnapshot(connection);
     // A grant can change without altering any of the visible session fields.
@@ -357,10 +367,7 @@
     connection.nextCursor = null;
     connection.truncated = false;
     connection.discoveryKey = undefined;
-    connection.recent = [];
-    connection.workflows = [];
-    connection.selected = null;
-    for (const draft of connection.drafts) draft.details = [];
+    clearWorkflowReads(connection);
     void refresh(connection, mode);
   }
 
@@ -504,7 +511,7 @@
       // Publish each checked cursor so cancellation leaves a way to resume.
       for (let turn = 0; turn < searchBatch; turn++) {
         const page = await connection.client.request<WorkflowPageDto>(`/v1/workflows?${query}`, undefined, signal);
-        if (signal.aborted) return;
+        if (signal.aborted || connection.sessionRequired) return;
         connection.workflows = page.items;
         connection.pageCursor = pageCursor ?? undefined;
         connection.nextCursor = page.next_cursor;
@@ -520,7 +527,7 @@
       if (!pageCursor && !connection.appliedSearch) updateRecent(connection, connection.workflows);
       else await refreshRecent(connection, signal);
     } catch (failure) {
-      if (signal.aborted) return;
+      if (signal.aborted || connection.sessionRequired) return;
       if (failure instanceof DaemonError && failure.rejectsCursor(pageCursor)) resync(connection);
       else discoveryFailure(connection, failure);
     } finally {
@@ -534,8 +541,8 @@
   async function refreshRecent(connection: Connection, signal: AbortSignal) {
     try {
       const page = await connection.client.request<WorkflowPageDto>('/v1/workflows?limit=8&search=', undefined, signal);
-      if (!signal.aborted) updateRecent(connection, page.items);
-    } catch (failure) { if (!signal.aborted) discoveryFailure(connection, failure); }
+      if (!signal.aborted && !connection.sessionRequired) updateRecent(connection, page.items);
+    } catch (failure) { if (!signal.aborted && !connection.sessionRequired) discoveryFailure(connection, failure); }
   }
 
   function updateRecent(connection: Connection, items: WorkflowSummaryDto[]) {
@@ -549,6 +556,7 @@
     const lifetime = connection.lifetime.signal;
     while (!lifetime.aborted) {
       const { cursor } = connection;
+      let firstWithoutCursor = !cursor;
       const signal = AbortSignal.any([lifetime, connection.observations.signal]);
       try {
         connection.observation = 'Connecting live updates';
@@ -558,6 +566,15 @@
           if (event.event === 'resync_required') {
             resync(connection);
           } else if (event.event === 'workflow_changed') {
+            // Without a cursor the daemon cannot compare grants. Reads before
+            // this first hint may include answers or whole workflows the
+            // viewer can no longer see. Keep the query and recheck its page.
+            if (firstWithoutCursor) {
+              firstWithoutCursor = false;
+              if (connection.selectedId) cancelSnapshot(connection);
+              connection.sessionRequired = true;
+              clearWorkflowReads(connection);
+            }
             if (event.id) connection.cursor = event.id;
             void refresh(connection, 'observed');
           } else if (event.event === 'forbidden') {
@@ -696,6 +713,11 @@
         connection.workflows = connection.workflows.filter(item => item.id !== id);
         connection.error = failure.message;
         if (connection === active) rememberLocation(true);
+        // The rejected selection also cancelled its concurrent sidebar read.
+        // Refill discovery under the same cancellation rules as navigation.
+        const recovery = connection.snapshot.signal;
+        await refresh(connection);
+        if (!recovery.aborted && !connection.error) connection.error = failure.message;
       } else fail(connection, failure);
     }
   }
@@ -716,10 +738,14 @@
     if (!id && connection.visibleDraftId) return;
     const reading = refresh(connection);
     if (previous && !id) {
-      // Return to the card on the retained page without waiting for a fresh
-      // search to finish or moving focus again when the next hint arrives.
+      // Use the retained page immediately. If a grant check cleared the
+      // cards, wait for the fresh search unless the user has moved on.
+      const { signal } = connection.snapshot;
+      const focus = document.activeElement;
       await tick();
-      if (active === connection && !connection.selectedId && connection.view === 'work') {
+      if (!connection.workflows.length) { await reading; await tick(); }
+      if (!signal.aborted && active === connection && !connection.selectedId && connection.view === 'work'
+        && (document.activeElement === focus || document.activeElement === document.body)) {
         const cards = document.querySelectorAll<HTMLButtonElement>('.workflow-card');
         Array.from(cards).find(card => card.dataset.workflow === previous)?.focus();
       }

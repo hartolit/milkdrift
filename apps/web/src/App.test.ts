@@ -198,6 +198,34 @@ it('refreshes an open task without rerunning its hidden result search until retu
   expect(request.mock.calls.some(([path]) => path.endsWith('search=typing'))).toBe(false);
 });
 
+it.each(['return', 'typing'])('preserves %s focus when a fresh search replaces the page from before the first hint', async intent => {
+  const emit = observedStream(), delayed = delayedRead<unknown>();
+  const task = workflow('chosen', 'Matching result');
+  const page = { items: [workflowSummary(task)], next_cursor: null, truncated: false };
+  let visits = 0;
+  vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string) => {
+    if (path === '/v1/session') return fixture.value as T;
+    if (path === '/v1/workflows/chosen') return task as T;
+    if (path.endsWith('search=needle') && ++visits > 1) return await delayed.promise as T;
+    return page as T;
+  });
+  await connectApp();
+  await fireEvent.input(screen.getByRole('searchbox'), { target: { value: 'needle' } });
+  await fireEvent.submit(screen.getByRole('searchbox').closest('form')!);
+  await fireEvent.click(discoveryButton(task.title));
+  await emit({ event: 'workflow_changed', data: '{}', id: 'checked-grant' });
+  const back = screen.getByRole('button', { name: 'All workflows' });
+  back.focus();
+  await fireEvent.click(back);
+  expect(screen.queryByRole('heading', { name: task.title })).toBeNull();
+  const search = screen.getByRole('searchbox');
+  expect(search).toHaveProperty('value', 'needle');
+  if (intent === 'typing') search.focus();
+  delayed.resolve(page);
+  await settleReplies();
+  expect(document.activeElement).toBe(intent === 'typing' ? search : discoveryButton(task.title));
+});
+
 it('publishes the slow workflow read before its single trailing refresh and ignores a regressed generation', async () => {
   const stream = idleStream();
   const invalidate = () => stream.mock.calls[0][1]({ event: 'workflow_changed', data: '{}' });
@@ -234,12 +262,17 @@ it('publishes the slow workflow read before its single trailing refresh and igno
   expect(requests.mock.calls.every(([, body]) => !body)).toBe(true);
 });
 
-it.each(['resync_required', 'expired_cursor', 'invalid_input'])('resumes from fresh task detail after %s without losing a permitted draft', async kind => {
-  const emit = observedStream();
+function privateResult() {
   const task = acceptedTask();
   task.state = 'completed';
   task.result = { text: 'Previous private result', text_unavailable: false, text_truncated: false, digest: 'digest',
     follow_up_output: null, outputs: {}, artifacts: [], input_digests: {} };
+  return task;
+}
+
+it.each(['resync_required', 'expired_cursor', 'invalid_input'])('resumes from fresh task detail after %s without losing a permitted draft', async kind => {
+  const emit = observedStream();
+  const task = privateResult();
   const first = { ...workflowFixture([task]), task_count: 2, next_task_cursor: 'second' };
   const old = delayedRead<WorkflowReadDto>();
   let permitted = true;
@@ -271,45 +304,161 @@ it.each(['resync_required', 'expired_cursor', 'invalid_input'])('resumes from fr
   expect(requests.mock.calls.filter(([path]) => path === '/v1/workflows/workflow-a')).toHaveLength(2);
 });
 
-it('drops private answers before checking a replacement stream grant and reconnects without its rejected cursor', async () => {
-  const close = delayedRead<void>(), fresh = delayedRead<unknown>();
-  const stream = idleStream().mockImplementationOnce(() => close.promise)
-    .mockRejectedValueOnce(new DaemonError('invalid_input', 'Invalid stream cursor', 400))
-    .mockRejectedValueOnce(new DaemonError('invalid_input', 'Fresh stream refused', 400));
-  const task = acceptedTask();
-  task.state = 'completed';
-  task.result = { text: 'Previous private result', text_unavailable: false, text_truncated: false, digest: 'digest',
-    follow_up_output: null, outputs: {}, artifacts: [], input_digests: {} };
-  const first = workflowFixture([task]);
-  let restarted = false;
+// The session and workflow still look identical after losing only artifact access.
+function privateResultReads() {
+  const fresh = delayedRead<unknown>();
+  const task = privateResult(), page = workflowFixture([task]);
+  let restricted = false;
   const requests = vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string) => {
-    if (path === '/v1/session') return (restarted ? await fresh.promise : fixture.value) as T;
-    if (path === '/v1/workflows/workflow-a') return first as T;
-    if (path.endsWith('/tasks/accepted-task')) return (restarted ? { ...task, result: null, result_restricted: true } : task) as T;
-    return { items: [workflowSummary(first)], next_cursor: null, truncated: false } as T;
+    if (path === '/v1/session') return (restricted ? await fresh.promise : fixture.value) as T;
+    if (path === '/v1/workflows/workflow-a') return page as T;
+    if (path.endsWith('/tasks/accepted-task')) return (restricted ? { ...task, result: null, result_restricted: true } : task) as T;
+    return { items: [workflowSummary(page)], next_cursor: null, truncated: false } as T;
   });
+  const details = () => requests.mock.calls.filter(([path]) => path.endsWith('/tasks/accepted-task')).length;
+  return { page, requests, details, restrict: () => { restricted = true; }, fresh };
+}
+
+it.each(['delayed', 'dropped', 'resynced'])('rechecks private answers on the first hint from a %s stream without a cursor', async kind => {
+  const close = delayedRead<void>();
+  const stream = idleStream().mockImplementationOnce(() => close.promise);
+  const { page, requests, details, restrict, fresh } = privateResultReads();
   await connectApp();
-  await fireEvent.click(discoveryButton(first.title));
+  if (kind === 'resynced') {
+    stream.mock.calls[0][1]({ event: 'workflow_changed', data: '{}', id: 'old-grant' });
+    await settleReplies();
+  }
+  await fireEvent.click(discoveryButton(page.title));
   await fireEvent.click(await screen.findByRole('button', { name: 'Read result' }));
   await screen.findByText('Previous private result');
-  stream.mock.calls[0][1]({ event: 'workflow_changed', data: '{}', id: 'old-grant' });
-  await settleReplies();
-  restarted = true;
   vi.useFakeTimers();
   try {
-    close.resolve();
+    if (kind !== 'delayed') {
+      close.resolve();
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(stream.mock.calls).toHaveLength(2);
+    }
+    if (kind === 'resynced') {
+      expect(stream.mock.calls[1][3]).toBe('old-grant');
+      stream.mock.calls[1][1]({ event: 'resync_required', data: '{}', id: 'after-restart' });
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(stream.mock.calls).toHaveLength(3);
+      expect(details()).toBe(2);
+    }
+    const [, hint, signal, cursor] = stream.mock.calls.at(-1)!;
+    expect(cursor).toBeUndefined();
+    expect(screen.getByText('Previous private result')).toBeTruthy();
+    const before = details();
+    restrict();
+    hint({ event: 'workflow_changed', data: '{}', id: 'new-grant' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.queryByText('Previous private result')).toBeNull();
+    expect(requests.mock.calls.at(-1)?.[0]).toBe('/v1/session');
+    fresh.resolve(fixture.value);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.getByText('This connection cannot read the retained result.')).toBeTruthy();
+    expect(signal.aborted).toBe(false);
+    hint({ event: 'workflow_changed', data: '{}', id: 'new-grant' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.queryByText('Previous private result')).toBeNull();
+    expect(details()).toBe(before + 1);
+    expect(requests.mock.calls.every(([, body]) => !body)).toBe(true);
+  } finally { vi.useRealTimers(); }
+});
+
+it('drops earlier discovery and recent titles when the first hint overtakes a list refresh', async () => {
+  const emit = observedStream(), old = delayedRead<unknown>(), fresh = delayedRead<unknown>();
+  const privateWork = workflow('private', 'Private investigation'), shared = workflow('shared', 'Shared investigation');
+  const original = { items: [privateWork, shared].map(workflowSummary), next_cursor: null, truncated: false };
+  let pages = 0;
+  vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string) => {
+    if (path === '/v1/session') return fixture.value as T;
+    if (++pages === 1) return original as T;
+    return await (pages === 2 ? old : fresh).promise as T;
+  });
+  await connectApp();
+  expect(recentButton(privateWork.title)).toBeTruthy();
+  await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+  await emit({ event: 'workflow_changed', data: '{}', id: 'narrower-grant' });
+  old.resolve(original);
+  await waitFor(() => expect(pages).toBe(3));
+  expect(screen.queryAllByText(privateWork.title)).toHaveLength(0);
+  fresh.resolve({ items: [workflowSummary(shared)], next_cursor: null, truncated: false });
+  await screen.findByRole('heading', { name: shared.title });
+  expect(recentButton(shared.title)).toBeTruthy();
+  expect(screen.queryAllByText(privateWork.title)).toHaveLength(0);
+});
+
+it('ignores a late private result after the first hint and keeps the unsent task', async () => {
+  const emit = observedStream(), task = privateResult(), page = workflowFixture([task]);
+  const old = delayedRead<typeof task>();
+  let reads = 0;
+  const requests = vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string) => {
+    if (path === '/v1/session') return fixture.value as T;
+    if (path === '/v1/workflows/workflow-a') return page as T;
+    if (path.endsWith('/tasks/accepted-task')) return (++reads === 1 ? await old.promise : { ...task, result: null, result_restricted: true }) as T;
+    return { items: [workflowSummary(page)], next_cursor: null, truncated: false } as T;
+  });
+  await connectApp();
+  await fireEvent.click(discoveryButton(page.title));
+  await fireEvent.click(await screen.findByRole('button', { name: '+ Add task' }));
+  await fireEvent.input(screen.getByLabelText('What should this task do?'), { target: { value: 'Keep my draft' } });
+  const signal = requests.mock.calls.find(([path]) => path.endsWith('/tasks/accepted-task'))![2];
+  await emit({ event: 'workflow_changed', data: '{}', id: 'new-grant' });
+  old.resolve(task);
+  await settleReplies();
+  expect(signal?.aborted).toBe(true);
+  expect(reads).toBe(2);
+  expect(screen.getByLabelText('What should this task do?')).toHaveProperty('value', 'Keep my draft');
+  await fireEvent.click(screen.getByRole('button', { name: 'Accepted task · completed' }));
+  expect(screen.getByText('This connection cannot read the retained result.')).toBeTruthy();
+  expect(screen.queryByText('Previous private result')).toBeNull();
+});
+
+it('keeps the active download on a matched cursor and drops private answers when the cursor is rejected', async () => {
+  const firstStream = delayedRead<void>(), resumed = delayedRead<void>();
+  const stream = idleStream().mockImplementationOnce(() => firstStream.promise)
+    .mockImplementationOnce(() => resumed.promise)
+    .mockRejectedValueOnce(new DaemonError('invalid_input', 'Invalid stream cursor', 400))
+    .mockRejectedValueOnce(new DaemonError('invalid_input', 'Fresh stream refused', 400));
+  const pending = delayedRead<Blob>();
+  const download = vi.spyOn(DaemonClient.prototype, 'download').mockImplementation(() => pending.promise);
+  const { page, requests, details, restrict, fresh } = privateResultReads();
+  await connectApp();
+  stream.mock.calls[0][1]({ event: 'workflow_changed', data: '{}', id: 'old-grant' });
+  await settleReplies();
+  await fireEvent.click(discoveryButton(page.title));
+  await fireEvent.click(await screen.findByRole('button', { name: 'Read result' }));
+  await screen.findByText('Previous private result');
+  await fireEvent.click(screen.getByRole('button', { name: 'Download result' }));
+  const signal = download.mock.calls[0][1];
+  stream.mock.calls[0][1]({ event: 'workflow_changed', data: '{}', id: 'old-grant' });
+  await settleReplies();
+  vi.useFakeTimers();
+  try {
+    firstStream.resolve();
     await vi.advanceTimersByTimeAsync(1500);
     expect(stream.mock.calls.map(call => call[3])).toEqual([undefined, 'old-grant']);
+    stream.mock.calls[1][1]({ event: 'workflow_changed', data: '{}', id: 'old-grant' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(signal.aborted).toBe(false);
+    expect(screen.getByTestId('result-output').textContent).toBe('Previous private result');
+    restrict();
+    resumed.resolve();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(stream.mock.calls.map(call => call[3])).toEqual([undefined, 'old-grant', 'old-grant']);
+    expect(signal.aborted).toBe(true);
+    pending.resolve(new Blob());
     expect(screen.queryByText('Previous private result')).toBeNull();
     expect(requests.mock.calls.at(-1)?.[0]).toBe('/v1/session');
     fresh.resolve(fixture.value);
     await vi.advanceTimersByTimeAsync(1500);
-    expect(stream.mock.calls.map(call => call[3])).toEqual([undefined, 'old-grant', undefined]);
+    expect(stream.mock.calls.map(call => call[3])).toEqual([undefined, 'old-grant', 'old-grant', undefined]);
     expect(screen.getByText('This connection cannot read the retained result.')).toBeTruthy();
     expect(screen.getByRole('alert').textContent).toContain('Fresh stream refused');
     await vi.advanceTimersByTimeAsync(1500);
-    expect(stream.mock.calls[3][3]).toBeUndefined();
-    expect(requests.mock.calls.filter(([path]) => path.endsWith('/tasks/accepted-task'))).toHaveLength(2);
+    expect(stream.mock.calls[4][3]).toBeUndefined();
+    expect(details()).toBe(2);
     expect(requests.mock.calls.every(([, body]) => !body)).toBe(true);
   } finally { vi.useRealTimers(); }
 });

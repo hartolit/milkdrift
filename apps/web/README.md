@@ -458,9 +458,11 @@ Do not edit `src/lib/protocol.generated.ts` by hand or add a second task semanti
 TypeScript. The client handles presentation, drafts and HTTP/SSE transport; daemon responses decide
 readiness and outcomes. Fetch-based SSE sends bearer headers. While a selected workflow or
 discovery page is loading, further invalidations request one more refresh. Changing pages
-cancels the earlier read. A stream gap or expired cursor clears cached task details and
-restarts at the first page with current permissions. The client keeps permitted drafts
-and rechecks task details when workflow access changes, even at the same task version.
+cancels the earlier read. With no previous stream cursor, the first hint cannot
+confirm that the viewer still has the same access. The client clears recent
+titles, search results and task details, then rechecks the selected page.
+A stream gap or rejected cursor restarts discovery at the first page with
+current permissions. Permitted drafts and the search query survive either check.
 
 Run the frontend checks from this directory:
 
