@@ -64,10 +64,10 @@ impl TaskRuntime {
             .generation
             .checked_add(1)
             .ok_or_else(|| invalid("generation exhausted"))?;
-        let Some(p) = record
+        let Some((check, p)) = record
             .assessment
-            .values_mut()
-            .find(|p| p.source.as_ref() == Some(id))
+            .iter_mut()
+            .find(|(_, p)| p.source.as_ref() == Some(id))
         else {
             return Ok(());
         };
@@ -78,7 +78,7 @@ impl TaskRuntime {
         if entry.status != ModelAdmissionStatus::Pending {
             return Ok(());
         }
-        let stale = !p.current() || p.dirty;
+        let stale = !p.current() || p.dirty || !p.proven(record.steering.as_ref(), check);
         let (kind, message) = if stale {
             (
                 "conflict",
@@ -168,14 +168,15 @@ impl WorkflowRecord {
         source: &TaskId,
         proposal: &AssessmentProposal,
     ) -> Result<(), RuntimeError> {
-        let p = self
-            .assessment_for(source)
+        let (check, p) = self
+            .reviewing(source)
             .ok_or_else(|| invalid("no active review for this source"))?;
         let entry = self
             .admissions
             .get(source)
             .ok_or_else(|| invalid("assessment response absent"))?;
         if !p.current()
+            || !p.proven(self.steering.as_ref(), check)
             || p.waiting
             || p.dirty
             || !self.permits_task(source)
@@ -220,7 +221,7 @@ impl WorkflowRecord {
                 .tasks
                 .get(id)
                 .ok_or_else(|| invalid("observation missing"))?;
-            if Observation::read(task)? != *observation || task.state == TaskState::Uncertain {
+            if observation.refresh(task)? != *observation || task.state == TaskState::Uncertain {
                 return Err(invalid(
                     "current evidence does not support this recommendation",
                 ));
@@ -308,7 +309,7 @@ impl WorkflowRecord {
         for id in reviewed {
             p.observed.insert(
                 id.clone(),
-                Observation::read(
+                Observation::commissioned(
                     self.tasks
                         .get(id)
                         .ok_or_else(|| invalid("missing admitted task"))?,

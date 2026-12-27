@@ -428,6 +428,46 @@ fn extend_review(check: &Review, fixture: &Fixture, sources: Vec<TaskId>) -> Tes
     )
 }
 
+#[test]
+fn ongoing_assessment_keeps_dissent_when_extending_the_grant() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::open(root.path())?;
+    let check = Review::prepare(&fixture, 5, 4)?;
+    let challenge = super::scope::add(&fixture, &check, "counterexample", measurement()?)?;
+    let dispatch = fixture.runtime.tick(1)?.pop().ok_or("missing dissent")?;
+    assert_eq!(dispatch.node().as_str(), challenge.as_str());
+    fixture.respond(dispatch, "Client setup explains most of the delay", None)?;
+    guide(
+        &fixture.control,
+        &check.id,
+        "redirect",
+        WorkflowDecision::Redirect {
+            objective: "Investigate the client".into(),
+            reason: "Separate setup time".into(),
+            dissent: Some(challenge.clone()),
+            carry: vec![check.evidence.clone()],
+        },
+    )?;
+    for phase in ["redirect", "grant"] {
+        if phase == "grant" {
+            extend_review(&check, &fixture, vec![check.evidence.clone()])?;
+        }
+        let request = fixture
+            .runtime
+            .next_assessment(&check.id)?
+            .ok_or("missing review")?;
+        let [TaskChange::Add { definition, .. }] = request.batch.changes.as_slice() else {
+            return Err("expected one assessment".into());
+        };
+        assert!(
+            super::grants::observation(&definition.instructions, &challenge)?.is_some(),
+            "{phase} dropped dissent"
+        );
+        assert!(definition.inputs.values().any(|binding| matches!(binding, super::TaskInputBinding::TaskOutput { task, .. } if task == &challenge)), "{phase} dropped the dissent publication");
+    }
+    Ok(())
+}
+
 fn propose_revision(
     check: &Review,
     fixture: &Fixture,
@@ -486,6 +526,277 @@ fn extending_a_review_replaces_the_pending_reply_but_keeps_the_reader_version_gu
     assert_eq!(after.admitted_model_batches, 1);
     assert!(fixture.runtime.tick(2)?.is_empty());
     Ok(())
+}
+
+#[test]
+fn owner_replacement_with_an_active_grant_invalidates_the_reply_and_ends_revision_rights()
+-> TestResult {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::open(root.path())?;
+    let check = Review::prepare(&fixture, 5, 4)?;
+    let (_, producer, reader) = block_reader(&check, &fixture, Blocker::Omitted)?;
+    let sources = vec![check.evidence.clone(), producer];
+    let old = propose_revision(&check, &fixture, &reader, 1, &sources)?;
+    let mut definition = check
+        .row(&fixture)?
+        .tasks
+        .get(&reader)
+        .ok_or("lost reader")?
+        .definition
+        .clone();
+    definition.instructions = "Follow the owner's revised procedure".into();
+    check.edit(
+        &fixture,
+        "replace",
+        TaskChange::Revise {
+            task: reader.clone(),
+            expected_version: 1,
+            definition,
+        },
+    )?;
+    let saved = check.row(&fixture)?;
+    drop(fixture);
+    let fixture = reopen(root.path())?;
+    let current = propose_revision(&check, &fixture, &reader, 2, &sources)?;
+    fixture.process()?;
+    let policy = check.policy(&fixture)?;
+    let mut decisions = policy.decisions.iter();
+    let denied = decisions.next().ok_or("lost refusal")?;
+    assert_eq!(denied.source, current);
+    assert_eq!(denied.disposition, "refused", "{denied:?}");
+    assert!(denied.reason.contains("observed future"), "{denied:?}");
+    let superseded = decisions.next().ok_or("lost stale reply")?;
+    assert_eq!(superseded.source, old);
+    assert_eq!(superseded.disposition, "conflict");
+    let after = check.row(&fixture)?;
+    assert_eq!(after.tasks.get(&reader), saved.tasks.get(&reader));
+    assert_eq!((policy.rounds, after.admitted_model_batches), (3, 1));
+    assert!(fixture.runtime.tick(2)?.is_empty());
+    fixture.verify_import(&check.id)
+}
+
+#[test]
+fn owner_replacement_publishes_to_the_reviewer_only_when_selected_as_evidence() -> TestResult {
+    enum Grant {
+        Original,
+        Extended,
+        SelectedBefore,
+        SelectedAfter,
+    }
+    for grant in [
+        Grant::Original,
+        Grant::Extended,
+        Grant::SelectedBefore,
+        Grant::SelectedAfter,
+    ] {
+        let root = tempfile::tempdir()?;
+        let fixture = Fixture::open(root.path())?;
+        let check = Review::prepare(&fixture, 5, 4)?;
+        let (_, producer, reader) = block_reader(&check, &fixture, Blocker::Omitted)?;
+        let selected = matches!(grant, Grant::SelectedBefore | Grant::SelectedAfter);
+        let mut sources = vec![check.evidence.clone(), producer];
+        if selected {
+            sources.push(reader.clone());
+        }
+        if matches!(grant, Grant::SelectedBefore) {
+            extend_review(&check, &fixture, sources.clone())?;
+        }
+        check.edit(
+            &fixture,
+            "replace",
+            TaskChange::Revise {
+                task: reader.clone(),
+                expected_version: 1,
+                definition: measurement()?,
+            },
+        )?;
+        if matches!(grant, Grant::Extended | Grant::SelectedAfter) {
+            extend_review(&check, &fixture, sources)?;
+        }
+        let direct = fixture.runtime.tick(1)?.pop().ok_or("missing owner task")?;
+        assert_eq!(direct.node().as_str(), reader.as_str());
+        fixture.respond(direct, "Owner measurement", None)?;
+        drop(fixture);
+        let fixture = reopen(root.path())?;
+        let dispatch = check.launch(&fixture)?;
+        let row = check.row(&fixture)?;
+        let review = row
+            .tasks
+            .get(&TaskId::new(dispatch.node().as_str())?)
+            .and_then(|task| task.frozen.as_ref())
+            .ok_or("missing reviewer start")?;
+        let observation = super::grants::observation(&review.definition.instructions, &reader)?;
+        assert_eq!(observation.is_some(), selected);
+        let published = row
+            .tasks
+            .get(&reader)
+            .and_then(|task| task.effective_result())
+            .and_then(|result| result.outputs.get("model_response"))
+            .ok_or("missing owner's published answer")?;
+        let included = review.inputs.values().any(|value|
+            matches!(value, TaskInputValue::Artifact { reference } if reference == published)
+        );
+        assert_eq!(included, selected);
+        let ask = check.proposal(&fixture, &dispatch, "ask", vec![])?;
+        fixture.respond(dispatch, "Which evidence?", Some(ask))?;
+        fixture.process()?;
+        fixture.verify_import(&check.id)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn earlier_implicit_revision_waits_before_launch_entry_or_acceptance_until_reselected() -> TestResult
+{
+    for phase in ["due", "frozen", "answered"] {
+        let root = tempfile::tempdir()?;
+        let fixture = Fixture::open(root.path())?;
+        let check = Review::prepare(&fixture, 5, 4)?;
+        let (_, producer, reader) = block_reader(&check, &fixture, Blocker::Omitted)?;
+        let sources = vec![check.evidence.clone(), producer];
+        propose_revision(&check, &fixture, &reader, 1, &sources)?;
+        fixture.process()?;
+        let revised = fixture
+            .runtime
+            .tick(1)?
+            .pop()
+            .ok_or("missing revised reader")?;
+        assert_eq!(revised.node().as_str(), reader.as_str());
+        fixture.respond(revised, "Revised summary", None)?;
+        let mut dispatch = None;
+        if phase != "due" {
+            let review = check.launch(&fixture)?;
+            let source = TaskId::new(review.node().as_str())?;
+            let row = check.row(&fixture)?;
+            let definition = &row.tasks.get(&source).ok_or("missing reviewer")?.definition;
+            let observed = super::grants::observation(&definition.instructions, &reader)?
+                .ok_or("the authorized revision disappeared")?;
+            assert_eq!(observed.get("version"), Some(&json!(2)));
+            if phase == "answered" {
+                let proposal = check.proposal(&fixture, &review, "ask", vec![])?;
+                fixture.respond(review, "Review this summary?", Some(proposal))?;
+            } else {
+                dispatch = Some(review);
+            }
+        }
+        let before = check.row(&fixture)?;
+        replace_observation_stamp(&fixture, &check, &reader, false)?;
+        if let Some(review) = dispatch {
+            fixture.runtime.execute(review)?;
+        }
+        drop(fixture);
+        let fixture = reopen(root.path())?;
+        fixture.process()?;
+        let parked = check.policy(&fixture)?;
+        assert!(parked.reason.contains("commissioned"), "{parked:?}");
+        assert_eq!(parked.rounds, if phase == "due" { 2 } else { 3 });
+        if phase == "answered" {
+            assert_eq!(
+                parked.decisions.front().map(|d| d.disposition.as_str()),
+                Some("conflict")
+            );
+        }
+        let after = check.row(&fixture)?;
+        assert_eq!(after.committed_allowance, before.committed_allowance);
+        assert_eq!(after.admitted_model_batches, 2);
+        assert!(fixture.runtime.tick(2)?.is_empty());
+        extend_review(
+            &check,
+            &fixture,
+            vec![check.evidence.clone(), reader.clone()],
+        )?;
+        let review = check.launch(&fixture)?;
+        let ask = check.proposal(&fixture, &review, "ask", vec![])?;
+        fixture.respond(review, "Use that summary?", Some(ask))?;
+        fixture.process()?;
+        fixture.verify_import(&check.id)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_queued_reservation_alone_cannot_give_a_reviewer_a_revised_plan() -> TestResult {
+    for proof in ["current", "earlier", "malformed"] {
+        let root = tempfile::tempdir()?;
+        let fixture = Fixture::open(root.path())?;
+        let check = Review::prepare(&fixture, 5, 4)?;
+        let (_, producer, reader) = block_reader(&check, &fixture, Blocker::Omitted)?;
+        let sources = vec![check.evidence.clone(), producer];
+        propose_revision(&check, &fixture, &reader, 1, &sources)?;
+        fixture.process()?;
+        if proof != "current" {
+            replace_observation_stamp(&fixture, &check, &reader, proof == "malformed")?;
+        }
+        drop(fixture);
+        let fixture = reopen(root.path())?;
+        let before = check.row(&fixture)?;
+        let queued = before.tasks.get(&reader).ok_or("lost revision")?;
+        assert_eq!((queued.version, queued.state), (2, TaskState::Queued));
+        assert!(queued.frozen.is_none());
+        extend_review(&check, &fixture, sources)?;
+        let request = fixture
+            .runtime
+            .next_assessment(&check.id)?
+            .ok_or("missing review")?;
+        let [TaskChange::Add { definition, .. }] = request.batch.changes.as_slice() else {
+            return Err("expected one assessment".into());
+        };
+        let observed = super::grants::observation(&definition.instructions, &reader)?;
+        assert_eq!(observed.is_some(), proof == "current", "{proof}");
+        assert_eq!(check.row(&fixture)?.tasks.get(&reader), Some(queued));
+        fixture.verify_import(&check.id)?;
+    }
+    Ok(())
+}
+
+// Keep the original task rows, frozen starts and responses. Earlier
+// writers saved only the observation digest for a revised definition.
+fn replace_observation_stamp(
+    fixture: &Fixture,
+    check: &Review,
+    reader: &TaskId,
+    malformed: bool,
+) -> TestResult {
+    let mut snapshot = fixture
+        .store
+        .workflow(&check.id)?
+        .ok_or("missing workflow")?;
+    let stamp = snapshot
+        .document
+        .pointer_mut("/assessment/objective/observed")
+        .and_then(|map| map.get_mut(reader.as_str()))
+        .and_then(|observation| observation.get_mut("stamp"))
+        .ok_or("missing reader observation")?;
+    let earlier = stamp
+        .as_str()
+        .and_then(|s| s.strip_prefix("commissioned:"))
+        .ok_or("missing proof of the revision")?;
+    *stamp = if malformed {
+        "commissioned:wrong"
+    } else {
+        earlier
+    }
+    .into();
+    let generation = snapshot.generation;
+    snapshot.generation = generation.checked_add(1).ok_or("generation overflow")?;
+    *snapshot
+        .document
+        .get_mut("generation")
+        .ok_or("missing generation")? = snapshot.generation.into();
+    fixture
+        .store
+        .commit_workflow(milkdrift_persistence::WorkflowCommit {
+            project_id: None,
+            project_guard: None,
+            method_activation: None,
+            expected_generation: Some(generation),
+            snapshot,
+            task_rows: Default::default(),
+            input_bindings: vec![],
+            command: None,
+            lineage_changes: Default::default(),
+        })?;
+    fixture.verify_import(&check.id)
 }
 
 #[test]

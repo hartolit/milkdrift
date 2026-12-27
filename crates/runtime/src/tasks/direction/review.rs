@@ -98,6 +98,7 @@ impl WorkflowRecord {
         let mut ids = BTreeSet::new();
         if let WorkflowDecision::Assess { sources, .. } = decision {
             ids.extend(sources.iter().cloned());
+            ids.extend(self.steering.iter().flat_map(|s| s.dissent.iter().cloned()));
         }
         if let Some(s) = &self.steering {
             ids.extend(s.protected.iter().cloned());

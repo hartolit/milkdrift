@@ -117,53 +117,72 @@ impl WorkflowRecord {
     // next grant loses intermediate renames and can charge an unrelated
     // survivor after a swap. A replacement can clear stalls, never rounds.
     pub(super) fn amend_balances(&mut self, next: &Steering) -> Result<(), RuntimeError> {
-        // A grant can free a slot after overflow. A seemingly new criterion
-        // could still be the omitted one, with more spending than today's
-        // replacement would inherit. Only existing balances remain provable.
-        if self.detached_reviews.incomplete {
-            return Ok(());
-        }
         let Some(previous) = &self.steering else {
             return Ok(());
         };
-        let checks = |s: &Steering| {
+        let criteria = |s: &Steering| {
             s.checks
                 .iter()
-                .map(|c| Ok((c.name.clone(), criterion(c)?)))
-                .collect::<Result<BTreeMap<_, _>, RuntimeError>>()
+                .map(criterion)
+                .collect::<Result<BTreeSet<_>, RuntimeError>>()
         };
-        let before = checks(previous)?;
-        let after = checks(next)?;
-        let mut floors = BTreeMap::<&String, u16>::new();
-        for (name, old) in &before {
-            let Some(new) = after.get(name) else { continue };
-            if after.values().any(|key| key == old)
-                || before.values().any(|key| key == new)
-                || self.detached_reviews.balances.contains_key(new)
-                || self
-                    .assessment
-                    .values()
-                    .any(|p| p.requirement.as_ref() == Some(new))
-            {
+        let before = criteria(previous)?;
+        let after = criteria(next)?;
+        let mut balances = BTreeMap::new();
+        for (key, rounds) in self
+            .assessment
+            .values()
+            .filter_map(|p| Some((p.requirement.as_ref()?, p.rounds)))
+            .chain(
+                self.detached_reviews
+                    .balances
+                    .iter()
+                    .map(|(key, p)| (key, p.0)),
+            )
+        {
+            let spent = balances.entry(key.clone()).or_insert(0);
+            *spent = (*spent).max(rounds);
+        }
+        // An omitted floor could have come from any retained account.
+        // Actual spending is never discarded to make space for a grant.
+        let unknown = if self.detached_reviews.incomplete {
+            balances.values().copied().max().unwrap_or_default()
+        } else {
+            0
+        };
+        // A label can move in the same edit as its verdict changes. Once
+        // exact survivors are set aside, any disappearing result could be
+        // the predecessor of a new one. Preserve the largest possible floor
+        // without combining independent accounts or charging aliases twice.
+        let rounds = before
+            .difference(&after)
+            .map(|old| balances.get(old).copied().unwrap_or(unknown))
+            .max()
+            .unwrap_or_default();
+        if rounds == 0 {
+            return Ok(());
+        }
+        // Raise returning accounts first. Their old grants remain readable
+        // and must never serve as a cheaper fallback on the next grant.
+        let mut introduced: Vec<_> = after.difference(&before).collect();
+        introduced.sort_by_key(|key| !balances.contains_key(*key));
+        for key in introduced {
+            let prior = balances.get(key);
+            if prior.is_some_and(|spent| *spent >= rounds) {
                 continue;
             }
-            let spent = self
-                .assessment
-                .values()
-                .filter(|p| p.requirement.as_ref() == Some(old))
-                .map(|p| p.rounds)
-                .chain(self.detached_reviews.balances.get(old).map(|p| p.0))
-                .max()
-                .unwrap_or_default();
-            if spent != 0 {
-                let floor = floors.entry(new).or_default();
-                *floor = (*floor).max(spent);
+            if prior.is_none() && self.detached_reviews.incomplete {
+                // Freeing a slot cannot reconstruct an omitted balance.
+                break;
             }
-        }
-        for (key, rounds) in floors {
-            if self.detached_reviews.balances.len() == MAX_CHECKS {
-                // Manual amendments still work. From here only known
-                // balances can prove how much an automatic grant has left.
+            if self.detached_reviews.balances.len() == MAX_CHECKS
+                && !self.detached_reviews.balances.contains_key(key)
+            {
+                if prior.is_some() {
+                    return Err(invalid(FULL));
+                }
+                // A new account without a retained floor cannot be granted.
+                // The owner can still direct that work manually.
                 self.detached_reviews.incomplete = true;
                 break;
             }

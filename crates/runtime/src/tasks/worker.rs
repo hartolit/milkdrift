@@ -23,7 +23,8 @@ impl WorkflowRecord {
         id: &TaskId,
         selected: &ResolvedCapabilitySnapshot,
     ) -> bool {
-        self.assessment_for(id).is_none_or(|p| p.may_enter())
+        self.reviewing(id)
+            .is_none_or(|(check, p)| p.may_enter() && p.proven(self.steering.as_ref(), check))
             && self
                 .steering
                 .as_ref()

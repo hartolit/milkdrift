@@ -550,6 +550,142 @@ fn three_requirements_keep_distinct_balances_through_reuse_and_repeated_swaps() 
 }
 
 #[test]
+fn a_new_name_and_verdict_keep_spending_in_either_order_or_one_amendment() -> TestResult {
+    enum First {
+        Name,
+        Verdict,
+        Together,
+    }
+    for first in [First::Name, First::Verdict, First::Together] {
+        let root = tempfile::tempdir()?;
+        let fixture = Fixture::open(root.path())?;
+        let check = Review::prepare(&fixture, 5, 4)?;
+        let [mut left, right] = protect(&fixture, &check)?;
+        ask(&fixture, &check, "server", "inspect")?;
+        let before = check.row(&fixture)?;
+        if matches!(first, First::Name) {
+            left.name = "renamed".into();
+            amend(&fixture, &check, "name", vec![left.clone(), right.clone()])?;
+        }
+        left.positive = "corrected".into();
+        if matches!(first, First::Verdict) {
+            amend(
+                &fixture,
+                &check,
+                "verdict",
+                vec![left.clone(), right.clone()],
+            )?;
+        }
+        left.name = "renamed".into();
+        amend(&fixture, &check, "both", vec![right, left])?;
+        drop(fixture);
+        let fixture = reopen(root.path())?;
+        fixture.process()?;
+        assert_eq!(check.row(&fixture)?.admitted_tasks, before.admitted_tasks);
+        assert_spent(&fixture, &check, "renamed")?;
+        guide(
+            &fixture.control,
+            &check.id,
+            "permit",
+            limited("renamed", &check.evidence, 2),
+        )?;
+        fixture.process()?;
+        let current = check.row(&fixture)?;
+        let policy = current.assessment.get("renamed").ok_or("lost review")?;
+        assert_eq!((policy.rounds, policy.streak), (2, 0));
+        assert_eq!(fixture.runtime.tick(2)?.len(), 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn ambiguous_replacements_keep_the_largest_floor_without_charging_survivors_or_additions()
+-> TestResult {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::open(root.path())?;
+    let check = Review::prepare(&fixture, 5, 4)?;
+    let [mut left, mut right] = protect(&fixture, &check)?;
+    ask(&fixture, &check, "server", "first")?;
+    ask(&fixture, &check, "server", "second")?;
+    ask(&fixture, &check, "client", "third")?;
+    // Introduce another requirement independently, before retiring either.
+    let mut extra = ProtectedCheck {
+        name: "extra".into(),
+        positive: "other".into(),
+        ..left.clone()
+    };
+    amend(
+        &fixture,
+        &check,
+        "add",
+        vec![left.clone(), right.clone(), extra.clone()],
+    )?;
+    let old = right.clone();
+    extra.name = "server".into();
+    left.name = "client".into();
+    left.positive = "revised".into();
+    right.name = "renamed".into();
+    right.positive = "different".into();
+    let alias = ProtectedCheck {
+        name: "alias".into(),
+        ..left.clone()
+    };
+    amend(
+        &fixture,
+        &check,
+        "replace",
+        vec![right.clone(), alias.clone(), extra.clone(), left],
+    )?;
+    guide(
+        &fixture.control,
+        &check.id,
+        "fresh",
+        limited("server", &check.evidence, 1),
+    )?;
+    drop(fixture);
+    let fixture = reopen(root.path())?;
+    let row = check.row(&fixture)?;
+    assert_eq!(row.assessment.get("server").map(|p| p.rounds), Some(0));
+    for name in ["client", "renamed", "alias"] {
+        let rejected = fixture.control.preview_direction(
+            &actor()?,
+            &check.id,
+            row.generation,
+            &limited(name, &check.evidence, 2),
+        );
+        assert!(
+            matches!(
+                rejected,
+                Err(milkdrift_control::ControlError::Runtime(
+                    milkdrift_runtime::RuntimeError::AssessmentLimit { rounds: 2 }
+                ))
+            ),
+            "{name}"
+        );
+    }
+    // Restoring an independent account displaces nothing. Keep the
+    // replacement under its other name until after the restoration.
+    let restored = vec![extra, old, right];
+    let mut alongside = restored.clone();
+    alongside.push(alias);
+    amend(&fixture, &check, "restore", alongside)?;
+    amend(&fixture, &check, "retire", restored)?;
+    guide(
+        &fixture.control,
+        &check.id,
+        "restored",
+        limited("client", &check.evidence, 2),
+    )?;
+    let restored = check.row(&fixture)?;
+    let previous = restored
+        .assessment
+        .get("client")
+        .ok_or("lost prior grant")?;
+    assert_eq!((previous.rounds, previous.streak), (1, 1));
+    fixture.verify_import(&check.id)
+}
+
+#[test]
 fn replacement_can_clear_stalls_but_cannot_refund_spending_or_copy_a_grant() -> TestResult {
     let root = tempfile::tempdir()?;
     let fixture = Fixture::open(root.path())?;
@@ -687,6 +823,102 @@ fn changing_the_execution_grant_before_launch_needs_the_new_authority() -> TestR
     fixture.process()?;
     assert_eq!(check.policy(&fixture)?.rounds, 1);
     Ok(())
+}
+
+#[test]
+fn reverting_a_replacement_keeps_its_additional_round() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::open(root.path())?;
+    let check = Review::prepare(&fixture, 5, 4)?;
+    let [original, right] = protect(&fixture, &check)?;
+    ask(&fixture, &check, "server", "spend-one")?;
+    let replacement = ProtectedCheck {
+        name: "replacement".into(),
+        positive: "adjusted verdict".into(),
+        ..original.clone()
+    };
+    amend(
+        &fixture,
+        &check,
+        "replace",
+        vec![replacement, right.clone()],
+    )?;
+    ask(&fixture, &check, "replacement", "spend-two")?;
+    assert_eq!(
+        check
+            .row(&fixture)?
+            .assessment
+            .get("replacement")
+            .map(|p| p.rounds),
+        Some(2)
+    );
+    amend(&fixture, &check, "undo", vec![original, right])?;
+    drop(fixture);
+    let fixture = reopen(root.path())?;
+    let row = check.row(&fixture)?;
+    let held = fixture.control.preview_direction(
+        &actor()?,
+        &check.id,
+        row.generation,
+        &limited("server", &check.evidence, 2),
+    );
+    assert!(
+        matches!(
+            held,
+            Err(milkdrift_control::ControlError::Runtime(
+                milkdrift_runtime::RuntimeError::AssessmentLimit { rounds: 2 }
+            ))
+        ),
+        "restoring the only prior criterion discarded the second charge"
+    );
+    Ok(())
+}
+
+#[test]
+fn raising_a_historical_balance_refuses_if_the_floor_cannot_be_kept() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::open(root.path())?;
+    let check = Review::prepare(&fixture, 5, 4)?;
+    let [original, mut replacement] = protect(&fixture, &check)?;
+    ask(&fixture, &check, "server", "earlier")?;
+    ask(&fixture, &check, "client", "first")?;
+    ask(&fixture, &check, "client", "second")?;
+    for i in 1..=9 {
+        replacement.positive = format!("value-{i}");
+        amend(
+            &fixture,
+            &check,
+            &format!("replace-{i}"),
+            vec![replacement.clone()],
+        )?;
+    }
+    drop(fixture);
+    let fixture = reopen(root.path())?;
+    let before = check.row(&fixture)?;
+    let refusal = amend(&fixture, &check, "replace-again", vec![original.clone()])
+        .err()
+        .ok_or("restored the earlier, cheaper grant")?;
+    assert!(
+        refusal.to_string().contains("displaced review account"),
+        "{refusal}"
+    );
+    assert_eq!(check.row(&fixture)?, before);
+    amend(&fixture, &check, "independent", vec![replacement, original])?;
+    guide(
+        &fixture.control,
+        &check.id,
+        "restore",
+        limited("server", &check.evidence, 2),
+    )?;
+    assert_eq!(
+        check
+            .row(&fixture)?
+            .assessment
+            .get("server")
+            .map(|p| p.rounds),
+        Some(1)
+    );
+    fixture.verify_import(&check.id)
 }
 
 #[test]

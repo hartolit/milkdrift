@@ -5,8 +5,13 @@ use super::{
     WorkflowRecord, bounded, digest, invalid, requirements::requirement,
 };
 use crate::{CommandAuthorityClaim, RuntimeError, Steering, tasks::grant};
-use milkdrift_persistence::review::UNAVAILABLE;
+use milkdrift_persistence::review::{UNAVAILABLE, valid_digest};
 use std::collections::{BTreeSet, VecDeque};
+
+// Earlier refreshes followed an unselected task across any edit. An old
+// stamp alone cannot prove who commissioned a later definition.
+const COMMISSIONED: &str = "commissioned:";
+pub(super) const UNPROVEN: &str = "An earlier review cannot establish who commissioned a revision. Authorize the reviewer again and select any required evidence.";
 
 impl Observation {
     pub(super) fn read(task: &TaskRecord) -> Result<Self, RuntimeError> {
@@ -22,6 +27,50 @@ impl Observation {
                 &task.adopted_correction,
                 task.effective_result().map(|r| &r.outputs),
             ))?,
+        })
+    }
+
+    pub(super) fn commissioned(task: &TaskRecord) -> Result<Self, RuntimeError> {
+        let mut observation = Self::read(task)?;
+        if observation.version > 1 {
+            observation.stamp.insert_str(0, COMMISSIONED);
+        }
+        Ok(observation)
+    }
+
+    pub(super) fn refresh(&self, task: &TaskRecord) -> Result<Self, RuntimeError> {
+        if self.marked_revision() {
+            Self::commissioned(task)
+        } else {
+            Self::read(task)
+        }
+    }
+
+    fn marked_revision(&self) -> bool {
+        self.stamp
+            .strip_prefix(COMMISSIONED)
+            .is_some_and(valid_digest)
+    }
+
+    fn proves_commission(&self) -> bool {
+        self.version == 1 || self.marked_revision()
+    }
+}
+
+fn selected(direction: Option<&Steering>, check: &str, sources: &[TaskId], id: &TaskId) -> bool {
+    sources.contains(id)
+        || direction.is_some_and(|s| {
+            s.dissent.as_ref() == Some(id)
+                || s.checks
+                    .iter()
+                    .any(|c| c.name == check && &c.verifier == id)
+        })
+}
+
+impl Assessment {
+    pub(in crate::tasks) fn proven(&self, direction: Option<&Steering>, check: &str) -> bool {
+        self.observed.iter().all(|(id, observation)| {
+            observation.proves_commission() || selected(direction, check, &self.sources, id)
         })
     }
 }
@@ -55,6 +104,13 @@ fn changed_objective(previous: &Steering, next: &Steering) -> bool {
 }
 
 impl WorkflowRecord {
+    pub(in crate::tasks) fn reviewing(&self, source: &TaskId) -> Option<(&str, &Assessment)> {
+        self.assessment
+            .iter()
+            .find(|(_, p)| p.source.as_ref() == Some(source))
+            .map(|(check, p)| (check.as_str(), p))
+    }
+
     fn assessment_scope(
         &self,
         direction: &Steering,
@@ -63,6 +119,7 @@ impl WorkflowRecord {
         sources: &[TaskId],
     ) -> Result<BTreeSet<TaskId>, RuntimeError> {
         let mut selected: BTreeSet<_> = sources.iter().cloned().collect();
+        selected.extend(direction.dissent.iter().cloned());
         if let Some(c) = direction.checks.iter().find(|c| c.name == check) {
             selected.insert(c.verifier.clone());
         }
@@ -90,6 +147,7 @@ impl WorkflowRecord {
             for (id, observation) in &prior.observed {
                 if let Some(task) = self.tasks.get(id)
                     && task.version == observation.version
+                    && observation.proves_commission()
                     && self.reserves_unstarted(task)
                     && direction.permits(task)
                     && task
@@ -188,12 +246,7 @@ impl WorkflowRecord {
         } = decision
         {
             let authority = &self.execution_authority;
-            if claim.is_none_or(|c| {
-                c.grant() != authority.grant()
-                    || c.grant_revision() != authority.grant_revision()
-                    || c.grant_digest() != authority.grant_digest()
-                    || c.revocation_generation() != authority.revocation_generation()
-            }) {
+            if claim.is_none_or(|c| !c.matches_execution(authority)) {
                 return Err(invalid(
                     "use the current workflow execution grant for ongoing review",
                 ));
@@ -206,7 +259,12 @@ impl WorkflowRecord {
                         .tasks
                         .get(&id)
                         .ok_or_else(|| invalid("source absent"))?;
-                    Ok((id, Observation::read(task)?))
+                    let observation = if selected(Some(next), check, sources, &id) {
+                        Observation::read(task)?
+                    } else {
+                        Observation::commissioned(task)?
+                    };
+                    Ok((id, observation))
                 })
                 .collect::<Result<_, RuntimeError>>()?;
             let account = self.allocation(next, check)?;
@@ -368,10 +426,20 @@ impl WorkflowRecord {
             if !p.enabled {
                 continue;
             }
-            let mut changed = false;
+            // The admitting review has already installed observations
+            // for its own revisions. An edit from elsewhere instead
+            // withdraws that plan and invalidates any outstanding reply.
+            let prior = p.observed.len();
+            p.observed.retain(|id, observation| {
+                self.tasks
+                    .get(id)
+                    .is_none_or(|task| task.version == observation.version)
+                    || selected(self.steering.as_ref(), check, &p.sources, id)
+            });
+            let mut changed = p.observed.len() != prior;
             for (id, observation) in &mut p.observed {
                 if let Some(task) = self.tasks.get(id) {
-                    let latest = Observation::read(task)?;
+                    let latest = observation.refresh(task)?;
                     if latest != *observation {
                         // A named positive verdict is progress. A new task ID, a
                         // different explanation or another output alone is not.
@@ -405,7 +473,9 @@ impl WorkflowRecord {
                     "A relevant observation changed. Review the current evidence.",
                 );
             }
-            if p.grant != grant::reference(&self.execution_authority) {
+            if !p.proven(self.steering.as_ref(), check) {
+                p.wait(UNPROVEN);
+            } else if p.grant != grant::reference(&self.execution_authority) {
                 p.wait("The owner's execution grant changed. Authorize the reviewer again.");
             } else if p.observed.values().any(|o| o.state == TaskState::Uncertain) {
                 p.wait("Resolve the uncertain effect before another assessment.");

@@ -1,5 +1,5 @@
 use crate::RuntimeError;
-use milkdrift_authority::{GrantDigest, GrantId};
+use milkdrift_authority::{ExecutionAuthorityBasis, GrantDigest, GrantId};
 use serde::{Deserialize, Serialize};
 
 /// Exact grant revision and revocation generation presented with an external command.
@@ -13,6 +13,16 @@ pub struct CommandAuthorityClaim {
 }
 
 impl CommandAuthorityClaim {
+    /// Ongoing review spends the workflow's execution allowance. Another grant
+    /// for the same actor can permit withdrawal without permitting new rounds.
+    #[must_use]
+    pub fn matches_execution(&self, basis: &ExecutionAuthorityBasis) -> bool {
+        self.grant() == basis.grant()
+            && self.grant_revision() == basis.grant_revision()
+            && self.grant_digest() == basis.grant_digest()
+            && self.revocation_generation() == basis.revocation_generation()
+    }
+
     /// Constructs a production claim bound to the authenticated immutable grant digest.
     ///
     /// # Errors

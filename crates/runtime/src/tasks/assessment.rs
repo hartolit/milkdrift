@@ -281,9 +281,7 @@ impl WorkflowRecord {
     }
 
     pub(super) fn assessment_for(&self, source: &TaskId) -> Option<&Assessment> {
-        self.assessment
-            .values()
-            .find(|p| p.source.as_ref() == Some(source))
+        self.reviewing(source).map(|(_, policy)| policy)
     }
 
     pub(super) fn assessment_due(&self) -> bool {

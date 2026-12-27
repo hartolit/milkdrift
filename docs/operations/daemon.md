@@ -172,6 +172,14 @@ total has already been spent, the preview reports how many rounds the
 requirement used, even after the original grant disappears from the list.
 Approve a higher total only if you intend to fund another review.
 
+Changing both the name and the expected verdict still carries spending
+forward. When one amendment replaces several results, each new result
+inherits the largest round count among those removed. A returning result
+keeps the higher of that count and its own balance. To start or restore
+an independent check, add it alongside the existing ones before retiring
+any of them. If an amendment cannot retain a higher count for a returning
+result, it is refused. You can still direct tasks manually.
+
 When you return, read the current direction, evidence gap and latest decision.
 Open the cited challenge and any admitted tasks. A conflict means the old
 recommendation could not change work. Check the newer review. When a reviewer
@@ -185,7 +193,12 @@ same active review with the settled producer and the alternative evidence.
 Keep the earlier sources. Leave the blocked reader out of the source list,
 since a source must finish before review starts. An unchanged, unstarted
 reader commissioned by that review can then be revised within the grant.
-After withdrawing the grant, use a separate authorized edit instead.
+If you replace the reader yourself, the reviewer loses access to that plan.
+Select the replacement as a source to share its result. An older review
+can wait if the daemon cannot tell who revised the plan. Extending the
+grant will leave that revision out even if it is still queued. Select
+it as a source to share its eventual result, or make a separate authorized
+edit if the task itself needs a change.
 
 Withdraw assessment for that check to end automatic reviews. This leaves
 already admitted work in place. Use pause or stop for broader control.

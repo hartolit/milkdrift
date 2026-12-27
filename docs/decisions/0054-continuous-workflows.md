@@ -128,6 +128,21 @@ and coalesces newer evidence. It commits the disposition, any admitted work
 and the receipt together. An invalid reply closes that source with a recorded
 refusal. It cannot consume another reviewer's authorization.
 
+Commissioning a reader delegates the accepted definition. If the owner
+replaces it, the old review loses the implicit right to see its output or
+revise the replacement. The owner can still select that task explicitly.
+The verifier and the dissent cited in a redirect remain explicit evidence
+when renewing the review. An unresolved earlier delegation must wait if
+its records cannot establish who commissioned the revision.
+
+An amendment that retires results and introduces others at the same time
+is a replacement, even when both names and verdicts change. Preserve the
+largest round count among the retired results as a minimum for each new
+or returning result. Keep exact survivors separate. The owner can declare
+independence by adding a check in its own amendment before removing another.
+This conservative rule may require a higher limit for an ambiguous change.
+It prevents regrouping edits from refunding rounds or transferring grants.
+
 The current implementation treats a matching positive verifier result or a
 substantive change of direction or criteria as progress. It counts even a
 useful-looking intermediate trace against the consecutive limit. This can

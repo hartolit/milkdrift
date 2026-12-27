@@ -1,6 +1,6 @@
 //! Capture only the evidence the owner selected and the work that this
 //! assessment actually commissioned. Frozen task inputs carry the bytes.
-use super::{Assessment, Observation, TaskRecord, TaskState, WorkflowRecord, digest, invalid};
+use super::{Assessment, TaskRecord, TaskState, WorkflowRecord, digest, invalid, policy::UNPROVEN};
 use crate::RuntimeError;
 use milkdrift_blueprint::{
     DependencyPredicate, TaskActionPolicy, TaskDefinition, TaskInputBinding,
@@ -20,6 +20,9 @@ impl Assessment {
             .steering
             .as_ref()
             .ok_or_else(|| invalid("missing direction"))?;
+        if !self.proven(Some(direction), check) {
+            return Err(invalid(UNPROVEN));
+        }
         let mut inputs = BTreeMap::new();
         let mut predicates = BTreeMap::new();
         let mut facts = Vec::new();
@@ -28,7 +31,7 @@ impl Assessment {
                 .tasks
                 .get(id)
                 .ok_or_else(|| invalid("a required observation is unavailable"))?;
-            if Observation::read(task)? != *observation {
+            if observation.refresh(task)? != *observation {
                 return Err(invalid(
                     "the stored observation changed. Review the current evidence before authorizing a new assessment",
                 ));
