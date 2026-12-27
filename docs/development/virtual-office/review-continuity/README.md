@@ -22,9 +22,9 @@ under the [multi-phase schedule](../../workflow.md#explicit-multi-phase-sprint-s
 
 | Phase | Assignment and owner | Focused checks | Current handoff |
 | --- | --- | --- | --- |
-| A | [01 · Entered and future operations](01-operations.md) · Runtime maintainer | F1, F4, model admission, runtime, peer recovery | Ready to reproduce |
-| A | [02 · Check grants and observations](02-checks.md) · Assessment maintainer | F2, F3, steering, admission and reviewer manifests | Ready to reproduce |
-| A | [03 · Storage and supported history](03-storage.md) · Persistence maintainer | Adoption, integrity, pressure, inherited permission costs | Capture old stores first |
+| A | [01 · Entered and future operations](01-operations.md) · Runtime maintainer | F1, F4, model admission, runtime, peer recovery | `30838fc6` passed both enrollment and redirect orders, replacement, expiry, full comparisons and the peer redirect in isolation. Repeat physical pairs in 06. |
+| A | [02 · Check grants and observations](02-checks.md) · Assessment maintainer | F2, F3, steering, admission and reviewer manifests | `30838fc6` passed grant permutations, amend before regrant, running entry, late proof, control plane and unattended review. Check browser return in 05. |
+| A | [03 · Storage and supported history](03-storage.md) · Persistence maintainer | Adoption, integrity, pressure, inherited permission costs | `30838fc6` passed the storage suites, interrupted copies, archived withdrawal accounts and [permission comparison](../../verification-evidence.md#review-history-and-permission-costs). Repeat on the final build in 06. |
 | B | [04 · Remove unused interfaces](04-removal.md) · Contract maintainer | Provider negotiation, runtime callers, API and dependency checks | Await A |
 | B | [05 · Return across pages](05-return.md) · Daemon and client maintainer | F5, F6, control plane, CLI, web and connected returns | Await A |
 | C | [06 · Integrated acceptance](06-acceptance.md) · Orchestrator | Full gate, independent challenges and actual clients | Await A and B |
