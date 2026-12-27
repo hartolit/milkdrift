@@ -387,7 +387,12 @@ async fn read_result(
 ) -> Result<(), CliError> {
     let client = session.client();
     if let Some(task) = task {
-        return display::result(session, &client.task_result(workflow, task).await?);
+        return display::result(
+            session,
+            workflow,
+            task,
+            &client.task_result(workflow, task).await?,
+        );
     }
 
     // Keep discovery and the subsequent read on the same daemon. A page with one
@@ -395,15 +400,25 @@ async fn read_result(
     let identity = client.task_session().await?.daemon_id;
     let client = client.clone().with_daemon_identity(&identity)?;
     let snapshot = client.workflow(workflow).await?;
-    let task = only_result(&snapshot)?;
-    display::result(session, &client.task_result(workflow, task).await?)
+    let task = only_result(&snapshot, session.cli().json)?;
+    display::result(
+        session,
+        workflow,
+        task,
+        &client.task_result(workflow, task).await?,
+    )
 }
 
-fn only_result(snapshot: &WorkflowReadDto) -> Result<&str, CliError> {
+fn only_result(snapshot: &WorkflowReadDto, json: bool) -> Result<&str, CliError> {
     if snapshot.expired_tasks > 0 {
         if snapshot.task_count == 0 {
             return Err(CliError::Guidance(
                 "Task detail has expired. This workflow has no retained task to select.",
+            ));
+        }
+        if !json && display::result_choices(snapshot)? {
+            return Err(CliError::Guidance(
+                "Some task detail has expired. Choose a retained result above or use --from TASK for workflow follow-up. Run workflow show WORKFLOW to inspect other tasks.",
             ));
         }
         return Err(CliError::Guidance(
@@ -415,6 +430,11 @@ fn only_result(snapshot: &WorkflowReadDto) -> Result<&str, CliError> {
         snapshot.tasks.as_slice(),
         &snapshot.next_task_cursor,
     ) else {
+        if !json && display::result_choices(snapshot)? {
+            return Err(CliError::Guidance(
+                "Choose a result above or use --from TASK for workflow follow-up. Run workflow show WORKFLOW to inspect other tasks.",
+            ));
+        }
         return Err(CliError::Guidance(
             "Run workflow show WORKFLOW to find the task ID. Specify TASK for workflow result or --from TASK for workflow follow-up.",
         ));

@@ -29,6 +29,8 @@ mod methods;
 mod resource;
 #[path = "automation/retention.rs"]
 mod retention;
+#[path = "automation/return_visit.rs"]
+mod return_visit;
 #[path = "automation/start.rs"]
 mod start;
 #[path = "automation/upload_preparation.rs"]

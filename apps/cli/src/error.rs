@@ -181,6 +181,10 @@ fn emit_error(
             ErrorCode::Unauthenticated | ErrorCode::Unauthorized => {
                 ("authorization", "authentication or authority refused")
             }
+            ErrorCode::Conflict if !json && operation == "workflow.list" => (
+                "conflict",
+                "The workflow list changed or the cursor is stale. Retry from the first page with the same search and project options, omitting --cursor.",
+            ),
             ErrorCode::Conflict if operation == "project.preview" => (
                 "conflict",
                 "Run project show PROJECT_ID and project environments, then preview again with the current project and executor generations. No work was submitted.",

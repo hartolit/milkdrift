@@ -481,7 +481,7 @@ fn return_view_distinguishes_earlier_approvals_and_lists_only_projected_acceptan
         "Superseded approval",
         "verified-old",
         "approve evidence false",
-        "Held outside",
+        "Outside the current direction. The recorded entry can still settle.",
         "Protected by",
         "Effect still unsettled",
         "Resolve the open effect",

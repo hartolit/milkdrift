@@ -85,7 +85,7 @@ pub(super) async fn follow_up(
     let snapshot = client.workflow(workflow).await?;
     let task = match from {
         Some(task) => task,
-        None => super::only_result(&snapshot)?,
+        None => super::only_result(&snapshot, session.cli().json)?,
     };
     let source = client.task(workflow, task).await?;
     let Some(output) = source.result.and_then(|result| result.follow_up_output) else {

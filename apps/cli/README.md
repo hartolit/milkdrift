@@ -10,6 +10,13 @@ the affected resource. Check for outstanding work or executor cleanup
 before retrying. Narrow a large batch if it cannot fit. Workflow renewal
 does not change the [host limits](../../docs/operations/daemon.md#configuration-and-startup).
 
+To return after a lost reply, look up the original request with
+`milkdrift workflow receipt REQUEST_ID`. You can also search by a phrase
+in the answer with `milkdrift workflow list --search "phrase"`.
+If you see a cursor, repeat the same search and project options with
+`--cursor CURSOR`. A page can end before any matches. If a read conflicts
+while the workflow changes, repeat the search from the first page.
+
 Use `milkdrift workflow show WORKFLOW` to see waits across all pages.
 A paused task can still need an input or a producer. Use
 `milkdrift workflow capacity` for current totals across workflows.
@@ -167,6 +174,10 @@ inspect `workflow show WORKFLOW_ID`. It shows your permissions, recent accepted 
 the next decision, spending and any outstanding effects on this page. Use the cursor to
 inspect more tasks. After enrollment the same view shows the objective, reasons, challenge,
 protected checks, current approvals and earlier approvals reopened by a change.
+Check the recorded verifier state and read the named evidence. A successful
+verifier still needs a separate approval decision. The remaining allowances
+show how much of each current workflow limit is unused. Other holds or host
+limits can still prevent a start.
 
 Put **one decision** in a JSON file. For example, to redirect an enrolled workflow after a
 review, replace the example task IDs with the IDs of a completed challenge and an independent
@@ -232,7 +243,11 @@ milkdrift --json workflow result WORKFLOW_ID SECOND_TASK_ID
 ```
 
 Use the second receipt's `work` ID for the result. For a workflow with several tasks, specify
-`--from TASK_ID` on a follow-up. A single visible task on a partial page is insufficient.
+`--from TASK_ID` on a follow-up. A single visible task on a partial page
+is insufficient. If you omit the task, the terminal shows the retained
+results available on the current page and how to ask for a specific one.
+A result offers a follow-up command when the daemon identifies a readable
+publication for that action.
 Use `--agent ID` to choose another model or to continue from a process report. Follow-up
 requires permission to edit the workflow. The daemon identifies the answer available to
 your account in `follow_up_output` on the JSON result.

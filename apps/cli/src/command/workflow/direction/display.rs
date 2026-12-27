@@ -3,8 +3,8 @@
 use super::Review;
 use crate::{error::CliError, output::line};
 use milkdrift_control_protocol::tasks::{
-    CheckApprovalDto, ProtectedCheckDto, WorkflowDecisionDto, WorkflowOperationDto,
-    WorkflowReviewDto,
+    CheckApprovalDto, ProtectedCheckDto, TaskStateDto, TaskSummaryDto, WorkflowDecisionDto,
+    WorkflowOperationDto, WorkflowReadDto, WorkflowReviewDto,
 };
 
 fn permission(enabled: bool) -> &'static str {
@@ -222,9 +222,10 @@ fn approval(status: &str, name: &str, value: &CheckApprovalDto) -> Result<(), Cl
 }
 
 pub(in crate::command::workflow) fn review(
-    workflow: &str,
+    work: &WorkflowReadDto,
     view: &WorkflowReviewDto,
 ) -> Result<(), CliError> {
+    let workflow = &work.id;
     if let Some(current) = &view.direction {
         line(format_args!(
             "Direction {}  {}",
@@ -243,8 +244,22 @@ pub(in crate::command::workflow) fn review(
             check(workflow, item)?;
             if let Some(value) = current.approvals.get(&item.name) {
                 approval("Current", &item.name, value)?;
+            } else if let Some(task) = work.tasks.iter().find(|task| task.id == item.verifier) {
+                line(format_args!(
+                    "    Verifier  {}  No approval recorded.",
+                    super::super::display::status(task)
+                ))?;
+                if task.has_result {
+                    line(format_args!(
+                        "    Inspect the result with milkdrift workflow result {} {}",
+                        workflow.escape_debug(),
+                        task.id.escape_debug()
+                    ))?;
+                }
             } else {
-                line(format_args!("    Awaiting evidence approval"))?;
+                line(format_args!(
+                    "    Verifier outside this page. No approval recorded."
+                ))?;
             }
         }
         for assessment in view.assessments.iter().flatten() {
@@ -315,10 +330,6 @@ pub(in crate::command::workflow) fn review(
             view.can_assess.unwrap_or(false)
         ))?;
     }
-    line(format_args!(
-        "Next decision  {}",
-        view.next_decision.escape_debug()
-    ))?;
     if !view.recent.is_empty() {
         line(format_args!("Your recent accepted requests"))?;
         for accepted in &view.recent {
@@ -333,11 +344,20 @@ pub(in crate::command::workflow) fn review(
 
 pub(in crate::command::workflow) fn task(
     view: &WorkflowReviewDto,
-    id: &str,
+    task: &TaskSummaryDto,
 ) -> Result<(), CliError> {
-    let includes = |items: &[String]| items.iter().any(|item| item == id);
+    let includes = |items: &[String]| items.contains(&task.id);
     if includes(&view.held) {
-        line(format_args!("    Held outside the current direction"))?;
+        let scope = match task.state {
+            TaskStateDto::Completed | TaskStateDto::Stopped | TaskStateDto::Failed => {
+                "Settled history outside the current direction"
+            }
+            _ if task.entered => {
+                "Outside the current direction. The recorded entry can still settle."
+            }
+            _ => "Held outside the current direction",
+        };
+        line(format_args!("    {scope}"))?;
     }
     if includes(&view.carried) {
         line(format_args!("    Reviewed for carry-forward"))?;

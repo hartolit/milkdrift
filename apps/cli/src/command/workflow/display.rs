@@ -1,8 +1,8 @@
 //! Human views of first-task operations. Automation receives the complete protocol DTO.
 use crate::{error::CliError, output::line, session::CliSession};
 use milkdrift_control_protocol::tasks::{
-    TaskResultDto, TaskSessionDto, WorkflowGrantDto, WorkflowPageDto, WorkflowReadDto,
-    WorkflowReceipt,
+    TaskResultDto, TaskSessionDto, TaskStateDto, TaskSummaryDto, WorkflowGrantDto, WorkflowPageDto,
+    WorkflowReadDto, WorkflowReceipt,
 };
 
 fn grant(label: &str, value: &WorkflowGrantDto) -> Result<(), CliError> {
@@ -87,9 +87,13 @@ pub(super) fn list(session: &CliSession, page: &WorkflowPageDto) -> Result<(), C
         return session.output("workflow.list", page);
     }
     if page.items.is_empty() {
-        line(format_args!(
-            "No matching workflows on this page. Search covers retained history."
-        ))?;
+        if page.next_cursor.is_some() {
+            line(format_args!(
+                "No matches on this page. Continue searching retained history."
+            ))?;
+        } else {
+            line(format_args!("No matching workflows on this page."))?;
+        }
     }
     for item in &page.items {
         line(format_args!(
@@ -106,11 +110,19 @@ pub(super) fn list(session: &CliSession, page: &WorkflowPageDto) -> Result<(), C
                 "  Retained tasks  {}    Tasks with expired detail  {}",
                 item.task_count, item.expired_tasks
             ))?;
+        } else {
+            line(format_args!("  Retained tasks  {}", item.task_count))?;
         }
+    }
+    if let [item] = page.items.as_slice() {
+        line(format_args!(
+            "Inspect tasks with milkdrift workflow show {}",
+            item.id.escape_debug()
+        ))?;
     }
     if let Some(cursor) = &page.next_cursor {
         line(format_args!(
-            "Continue with --cursor {}",
+            "Continue with --cursor {} and keep the same search and project options.",
             cursor.escape_debug()
         ))?;
     }
@@ -136,9 +148,29 @@ pub(super) fn show(session: &CliSession, work: &WorkflowReadDto) -> Result<(), C
     if let Some(project) = &work.project_id {
         line(format_args!("Project  {}", project.escape_debug()))?;
     }
+    if let Some(review) = &work.review {
+        line(format_args!(
+            "Next decision  {}",
+            review.next_decision.escape_debug()
+        ))?;
+    }
+    line(format_args!(
+        "Remaining under current limits  {} tasks  {} model batches  {} ms of execution",
+        work.limits.tasks.saturating_sub(work.admitted_tasks),
+        work.limits
+            .model_batches
+            .saturating_sub(work.admitted_model_batches),
+        work.limits
+            .active_execution_ms
+            .saturating_sub(work.active_execution_ms),
+    ))?;
+    line(format_args!(
+        "Active starts  {}  Uncertain outcomes  {}  Stops awaiting proof  {}",
+        work.capacity.active_starts, work.capacity.waits.uncertain, work.capacity.waits.stopping,
+    ))?;
     holds(work)?;
     if let Some(review) = &work.review {
-        super::direction::review(&work.id, review)?;
+        super::direction::review(work, review)?;
     }
     super::capacity::workflow(work)?;
     if work.expired_tasks > 0 {
@@ -217,27 +249,29 @@ fn holds(work: &WorkflowReadDto) -> Result<(), CliError> {
     Ok(())
 }
 
+pub(super) fn status(task: &TaskSummaryDto) -> &'static str {
+    match task.state {
+        TaskStateDto::Uncertain => "Uncertain · outcome unresolved",
+        TaskStateDto::Stopped => "Stopped",
+        TaskStateDto::Completed => "Completed",
+        TaskStateDto::Failed => "Failed",
+        _ if task.stop_requested => "Stopping · settlement pending",
+        _ if task.entered => "Running · entry recorded",
+        _ if task.started_at.is_some() => "Frozen · no entry recorded",
+        _ => "Queued",
+    }
+}
+
 fn tasks(work: &WorkflowReadDto) -> Result<(), CliError> {
     for task in &work.tasks {
-        use milkdrift_control_protocol::tasks::TaskStateDto;
-        let label = match task.state {
-            TaskStateDto::Uncertain => "Uncertain · outcome unresolved",
-            TaskStateDto::Stopped => "Stopped",
-            TaskStateDto::Completed => "Completed",
-            TaskStateDto::Failed => "Failed",
-            _ if task.stop_requested => "Stopping · settlement pending",
-            _ if task.entered => "Running · entry recorded",
-            _ if task.started_at.is_some() => "Frozen · no entry recorded",
-            _ => "Queued",
-        };
         line(format_args!(
             "  {}  [{}]  {}",
             task.title.escape_debug(),
-            label,
+            status(task),
             task.id.escape_debug()
         ))?;
         if let Some(review) = &work.review {
-            super::direction::task(review, &task.id)?;
+            super::direction::task(review, task)?;
         }
         if let Some(reason) = &task.reason {
             line(format_args!("    {}", reason.escape_debug()))?;
@@ -276,7 +310,44 @@ fn tasks(work: &WorkflowReadDto) -> Result<(), CliError> {
     Ok(())
 }
 
-pub(super) fn result(session: &CliSession, value: &TaskResultDto) -> Result<(), CliError> {
+// A failed choice must leave stdout empty. Use only this authenticated
+// page and let the reader choose a task, even if only one result is visible.
+pub(super) fn result_choices(work: &WorkflowReadDto) -> Result<bool, CliError> {
+    use std::io::Write as _;
+    let mut errors = std::io::stderr().lock();
+    let mut shown = false;
+    for task in work.tasks.iter().filter(|task| task.has_result) {
+        shown = true;
+        writeln!(
+            errors,
+            "  {}  [{}]",
+            task.title.escape_debug(),
+            status(task)
+        )?;
+        writeln!(
+            errors,
+            "    milkdrift workflow result {} {}",
+            work.id.escape_debug(),
+            task.id.escape_debug()
+        )?;
+    }
+    if let Some(cursor) = &work.next_task_cursor {
+        writeln!(
+            errors,
+            "More tasks  milkdrift workflow show {} --cursor {}",
+            work.id.escape_debug(),
+            cursor.escape_debug()
+        )?;
+    }
+    Ok(shown)
+}
+
+pub(super) fn result(
+    session: &CliSession,
+    workflow: &str,
+    task: &str,
+    value: &TaskResultDto,
+) -> Result<(), CliError> {
     if session.cli().json {
         return session.output("workflow.result", value);
     }
@@ -350,12 +421,24 @@ pub(super) fn result(session: &CliSession, value: &TaskResultDto) -> Result<(), 
         }
     }
     if answer.is_some_and(|text| text.len() < value.text.len() || value.text_truncated) {
-        return line(format_args!(
+        line(format_args!(
             "\nUse --json for the combined preview and artifact IDs."
-        ));
+        ))?;
+    } else {
+        for id in &value.artifacts {
+            line(format_args!("Artifact: {}", id.escape_debug()))?;
+        }
     }
-    for id in &value.artifacts {
-        line(format_args!("Artifact: {}", id.escape_debug()))?;
+    if let Some(output) = &value.follow_up_output {
+        line(format_args!(
+            "A follow-up adds a task using {} as context. Choose a model with --agent if needed.",
+            output.escape_debug()
+        ))?;
+        line(format_args!(
+            "  milkdrift workflow follow-up {} 'QUESTION' --from {}",
+            workflow.escape_debug(),
+            task.escape_debug(),
+        ))?;
     }
     Ok(())
 }

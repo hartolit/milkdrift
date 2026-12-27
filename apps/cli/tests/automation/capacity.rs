@@ -136,6 +136,7 @@ fn inspection_keeps_the_pause_and_policy_hold_without_offering_an_unauthorized_r
     assert!(!text.contains("Workflow waits"));
     assert!(text.contains("Task admissions  256 used  256 current limit  256 approved  Exhausted"));
     assert!(text.contains("Model batches  32 used  32 current limit  32 approved  Exhausted"));
+    assert!(text.contains("Remaining under current limits  0 tasks  0 model batches"));
     Ok(())
 }
 
