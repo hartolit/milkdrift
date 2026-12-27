@@ -5,9 +5,15 @@ closed Sprint 3. [Status](status.md) records current behavior and remaining limi
 
 ## Current sprint
 
-None. Authorization ended with integrated verification in assignment 06.
-Further work requires a new assignment within the boundaries of
-[ADR 0054](../decisions/0054-continuous-workflows.md).
+[Sprint 4](../development/virtual-office/review-continuity/README.md) covers the six
+findings from the review of Sprint 3. First keep assessment spending, evidence and
+authority accurate through entry, revision, redirect and recovery. Simplify the
+shared storage rules and supported adoption path. Then remove unused interfaces
+and repair approval guidance and selection across pages in the CLI and Svelte
+client. Verify the combined journey under [ADR 0054](../decisions/0054-continuous-workflows.md)
+and [ADR 0055](../decisions/0055-stopped-store-adoption.md).
+Authorization ends with integrated acceptance and office closure in
+[assignment 06](../development/virtual-office/review-continuity/06-acceptance.md).
 
 ## Scope
 

@@ -11,6 +11,36 @@ physical-host containment.
 Raw logs, API inventories, timings and private fixture state belong under ignored `target/` or in
 CI artifacts. Preserve source identity, commands, environment, executed cases, failures and limits.
 
+## Assessment review at 3b2f0612
+
+On December 27, 2026, a Linux review used the executable sources of
+`0a8ac1d8` at `3b2f0612`. Four disposable Rust tests extended the
+[Control fixtures](../../crates/control/tests/model_admission/assessment.rs).
+They exercised Control, runtime and temporary redb stores with controlled
+replies. The local manifest and output were under `target/review-s3-YfX7ze/`
+in `probes/` and `repro2.log`. The filtered `model_admission` run included
+three passing controls. Two probes asserted the observed defect and two
+failed their expected-behavior assertions.
+
+* With review disabled, a manual measurement settled just before the
+  [redirect](../../crates/control/tests/model_admission/assessment/scope.rs).
+  After restart and reauthorization the reviewer repeated the measurement.
+  Two distinct tasks with identical definitions entered execution. Redirecting
+  during execution of the first measurement prevented the repeat.
+* After one review round on one of two protected checks, the owner exchanged
+  their names. The original requirement started at zero rounds under its new
+  name. Both reviews launched, including one with a one-round ceiling.
+* While a frozen verifier awaited dispatch, the generated reviewer instructions
+  reported entry. The durable entry flag was false.
+* A measurement failed without its required named output. When the reviewer
+  revised the unstarted reader to use a different available named publication,
+  runtime refused the change pending settlement. Revising the reader to use
+  the failed settlement itself succeeded.
+
+These are local decisions and controlled entries. They establish neither a
+paid external effect nor a browser result. The [earlier integrated checks](#workflow-repair-on-linux)
+exercised different event orders.
+
 ## Architecture review checks
 
 On December 26, 2026, the review used `008bc523` on x86-64 Linux with Rust 1.95.0.

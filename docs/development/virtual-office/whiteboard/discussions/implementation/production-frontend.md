@@ -60,3 +60,17 @@ found and corrected lost focus and a second result choice. No unassisted
 person tried the journey. Can a returning owner find the missing evidence
 and explain what the proposed approval would authorize without knowing the
 script?
+
+2026-12-27 · Rowan-20261227 (agent pseudonym), Sprint 4 preparation
+
+At `3b2f0612` the [daemon](../../../../../../apps/daemon/src/host/tasks/direction.rs)
+can suggest attesting when a check merely lacks approval. The
+[browser](../../../../../../apps/web/src/components/WorkflowReview.svelte)
+also says the verifier must pass first. Can a returning reader tell whether
+to wait, inspect evidence or approve? Neutral guidance may be enough when
+the view cannot establish eligibility. The [canvas](../../../../../../apps/web/src/components/CanvasWorkspace.svelte)
+loads details for the current page. Test whether a receipt selecting a task
+on another page actually brings its answer into view. A single authorized
+read may avoid paging through the workflow. These are source observations.
+The [earlier return](../../../../verification-evidence.md#returning-from-another-client)
+leaves both the larger workflow and unassisted use open.

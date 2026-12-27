@@ -116,6 +116,14 @@ task with its reported evidence. Resume cannot automatically repeat those effect
 
 ## Limitations now
 
+The [assessment review](../development/verification-evidence.md#assessment-review-at-3b2f0612)
+found that a reviewer can repeat a manual measurement settled before a redirect.
+Exchanging check names can reset spending for the original requirement. A reviewer
+can also see a frozen task described as entered, or be unable to redirect a
+queued reader after its producer fails. Check the actual execution record and
+verdict before relying on review guidance. A suggestion to approve can appear
+before the evidence qualifies. The approval command still checks the evidence.
+
 A required flag alone still allows authorized removal of a queued task.
 For a consequential decision, [protect the check](../operations/daemon.md#review-a-change-of-direction)
 and require the original owner's approval of the evidence.

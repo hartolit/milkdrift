@@ -11,7 +11,10 @@ The [first-workflow handoff](handoff.md) preserves earlier observations.
 
 ## Current sprints
 
-None.
+[Sprint 4 · Continue a review without repeating work](review-continuity/README.md)
+has a [parallel execution plan](review-continuity/orchestrator.md) and a named
+[final acceptance prompt](review-continuity/06-acceptance.md).
+The [roadmap](../../product/roadmap.md) owns scope.
 
 ## Prepared assignments
 
