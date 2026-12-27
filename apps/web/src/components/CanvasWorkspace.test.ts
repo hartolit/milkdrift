@@ -683,6 +683,74 @@ function offPageResult() {
   return { here, source, snapshot, initial };
 }
 
+it('keeps the selected answer and reads the new page when its old page request fails late', async () => {
+  const { here, source, snapshot, initial } = offPageResult();
+  const first = { ...workflow([source]), task_count: 2, next_task_cursor: 'more' };
+  const { connection, request } = client(session(), [source, here]);
+  const old = delayedRead<TaskReadDto>(), bytes = delayedRead<Blob>();
+  request.mockReturnValueOnce(old.promise);
+  const download = vi.spyOn(connection, 'download').mockReturnValue(bytes.promise);
+  const save = vi.spyOn(presentation, 'saveBlob').mockImplementation(() => {});
+  const onerror = vi.fn();
+  let state!: CanvasState;
+  const { rerender } = render(CanvasWorkspaceTestHarness, { initial, workflow: first, session: session(), client: connection,
+    onerror, onstate: value => state = value });
+  expect(request).toHaveBeenCalledOnce();
+  await rerender({ workflow: snapshot });
+  const read = await screen.findByRole('button', { name: 'Read result' });
+  read.focus();
+  await fireEvent.click(read);
+  await fireEvent.click(screen.getByRole('button', { name: 'Download result' }));
+  old.reject(new DaemonError('unavailable', 'Obsolete page failure', 503));
+  await waitFor(() => expect(state.details.map(task => task.id)).toContain(here.id));
+  expect(onerror).not.toHaveBeenCalled();
+  expect(screen.getByTestId('task-id').textContent).toBe(source.id);
+  expect(screen.getByTestId('result-output').textContent).toBe('Retained answer');
+  expect(document.activeElement).toBe(read);
+  expect(download.mock.calls[0][1].aborted).toBe(false);
+  const answer = new Blob(['Retained answer']);
+  bytes.resolve(answer);
+  await waitFor(() => expect(save).toHaveBeenCalledExactlyOnceWith('Accepted task-result.txt', answer));
+  expect(request.mock.calls.map(([path]) => path.split('/').at(-1))).toEqual([source.id, source.id, here.id]);
+});
+
+it.each([
+  new DaemonError('unauthorized', 'Access removed', 403),
+  new DaemonError('daemon_identity_mismatch', 'Different daemon', 409),
+])('reports a connection failure from a previous page immediately: $code', async failure => {
+  const { here, source, snapshot, initial } = offPageResult();
+  const { connection, request } = client(session(), [here, source]);
+  const old = delayedRead<TaskReadDto>(), onerror = vi.fn();
+  request.mockReturnValueOnce(old.promise);
+  const { rerender } = render(CanvasWorkspaceTestHarness, { initial, workflow: { ...workflow([source]), task_count: 2 },
+    session: session(), client: connection, onerror });
+  await rerender({ workflow: snapshot });
+  await screen.findByText('Retained answer');
+  old.reject(failure);
+  await waitFor(() => expect(onerror).toHaveBeenCalledExactlyOnceWith(failure));
+});
+
+it.each(['late answer', 'late failure'])('keeps a newer restriction after paging back before a %s', async outcome => {
+  const { here, source, snapshot, initial } = offPageResult();
+  const first = { ...workflow([source]), task_count: 2, next_task_cursor: 'more' };
+  const restricted = { ...source, result: null, result_restricted: true };
+  const { connection, request } = client(session(), [here, restricted]);
+  const old = delayedRead<TaskReadDto>(), onerror = vi.fn();
+  request.mockReturnValueOnce(old.promise);
+  const { rerender } = render(CanvasWorkspaceTestHarness, { initial, workflow: first, session: session(), client: connection, onerror });
+  await rerender({ workflow: snapshot });
+  await screen.findByText('This connection cannot read the retained result.');
+  await rerender({ workflow: first });
+  if (outcome === 'late answer') old.resolve(source);
+  else old.reject(new DaemonError('unavailable', 'Obsolete page failure', 503));
+  await Promise.allSettled(request.mock.results.map(result => result.value));
+  await rerender({ workflow: { ...first } });
+  expect(onerror).not.toHaveBeenCalled();
+  expect(screen.queryByText('Retained answer')).toBeNull();
+  expect(screen.getByText('This connection cannot read the retained result.')).toBeTruthy();
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
 it('finishes a slow off-page read under continuous changes and rechecks once without losing answer focus', async () => {
   const { here, source, snapshot, initial } = offPageResult();
   const { connection, request } = client();

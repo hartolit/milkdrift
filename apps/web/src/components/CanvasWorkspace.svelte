@@ -240,14 +240,22 @@
           const index = queue.findIndex(task => task.id === canvas.selected);
           const [task] = queue.splice(Math.max(0, index), 1);
           if (!workflow?.tasks.some(current => current.id === task.id)) continue;
+          // Paging away can start a newer point read, even if the user
+          // returns to this page before the original request settles.
+          const previous = canvas.details.find(detail => detail.id === task.id);
+          const currentSummary = () => canvas.details.find(detail => detail.id === task.id) === previous
+            ? workflow?.tasks.find(item => item.id === task.id) : undefined;
           let detail: TaskReadDto;
           try { detail = await readTask(snapshot.id, task.id, signal); }
           catch (failure) {
-            if (!signal.aborted && !canvas.disposed) canvas.details = canvas.details.filter(detail => detail.id !== task.id);
+            if (signal.aborted || canvas.disposed) return;
+            if (failure instanceof DaemonError && (failure.authorizationLost || failure.code === 'daemon_identity_mismatch')) throw failure;
+            if (!currentSummary()) continue;
+            canvas.details = canvas.details.filter(detail => detail.id !== task.id);
             throw failure;
           }
           if (signal.aborted || canvas.disposed) return;
-          const current = workflow?.tasks.find(item => item.id === task.id);
+          const current = currentSummary();
           if (!current || !matchesSummary(detail, current)) continue;
           if (detail.peer_recovery && workflow?.generation !== snapshot.generation) pendingPage = true;
           else cacheTask(canvas, detail);
