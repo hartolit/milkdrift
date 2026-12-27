@@ -676,6 +676,7 @@
   async function selectWorkflow(connection: Connection, id: string, cursor?: string, history = true, resumeDraft = true) {
     if (!connection.session.can_inspect_workflows) return;
     if (connection === active && connection.selectedId !== id && !mayLeaveWork()) return;
+    const previous = connection.selectedId;
     closeConnectionForm();
     if (connection.selectedId !== id || connection.taskCursor !== cursor) cancelSnapshot(connection);
     if (connection.selectedId !== id) connection.selected = null;
@@ -685,14 +686,36 @@
     if (resumeDraft) connection.visibleDraftId = connection.drafts.find((draft) => draft.target.kind === 'existing' && draft.target.workflowId === id)?.id ?? '';
     if (history) rememberLocation();
     closeNavigation();
-    if (id || !connection.visibleDraftId) await refresh(connection);
+    if (!id && connection.visibleDraftId) return;
+    const reading = refresh(connection);
+    if (previous && !id) {
+      // Return to the card on the retained page without waiting for a fresh
+      // search to finish or moving focus again when the next hint arrives.
+      await tick();
+      if (active === connection && !connection.selectedId && connection.view === 'work') {
+        const cards = document.querySelectorAll<HTMLButtonElement>('.workflow-card');
+        Array.from(cards).find(card => card.dataset.workflow === previous)?.focus();
+      }
+    }
+    await reading;
   }
 
-  function discover(connection: Connection, search: string, cursor?: string) {
+  async function discover(connection: Connection, search: string, cursor?: string) {
+    const paging = document.activeElement?.hasAttribute('data-workflow-page');
     if (connection.pageCursor !== cursor || connection.appliedSearch !== search) cancelSnapshot(connection);
     connection.pageCursor = cursor;
     connection.appliedSearch = search;
-    void refresh(connection);
+    const { signal } = connection.snapshot;
+    await refresh(connection);
+    if (!paging) return;
+    await tick();
+    // Paging removes the focused control while the daemon reads the next
+    // window. Leave any new focus the user chose during that read alone.
+    if (signal.aborted || active !== connection || connection.error || connection.view !== 'work'
+      || connectionForm || document.activeElement !== document.body) return;
+    const target = connection.workflows.length ? '.workflow-card'
+      : connection.nextCursor ? '[data-workflow-page="next"]' : '[data-workflow-page="first"]';
+    document.querySelector<HTMLButtonElement>(target)?.focus();
   }
 
   function ensureCanvas(connection: Connection, target: TaskDraftTarget) {
@@ -768,20 +791,28 @@
     if (connection.stream.signal.aborted || draft.disposed) return;
     if (connection.selectedId === receipt.workflow_id && connection.reading) cancelSnapshot(connection);
     const stillHere = activeId === connection.profile.id && connection.visibleDraftId === draft.id && connection.view === 'work' && !connectionForm;
-    // The operator can open Workflow while a drawing is in flight. Its inspector belongs
-    // to the existing workflow and survives the removal of the submitted draft cards.
-    const inspectingWorkflow = draft.target.kind === 'existing' && draft.target.workflowId === receipt.workflow_id
-      && draft.inspector && draft.selected === 'workflow';
+    // Keep the current selection even if it changed while the reply was
+    // outstanding. Only the receipt can map a submitted card to its task.
+    const existing = draft.target.kind === 'existing' && draft.target.workflowId === receipt.workflow_id;
+    const added = draft.tasks.some(task => task.id === draft.selected && task.version === null);
+    const acceptedId = existing && added && Object.hasOwn(receipt.aliases, draft.selected)
+      ? receipt.aliases[draft.selected] : undefined;
+    if (acceptedId) draft.selected = acceptedId;
+    else if (!existing || added || draft.sources.some(source => source.id === draft.selected)) {
+      draft.selected = '';
+      draft.inspector = false;
+    }
     for (const alias of Object.keys(receipt.aliases)) delete draft.positions[alias];
     for (const source of draft.sources) delete draft.positions[source.id];
     draft.target = { kind: 'existing', workflowId: receipt.workflow_id, title: draft.title || draft.tasks[0]?.definition.title || (draft.target.kind === 'existing' ? draft.target.title : 'Workflow'), generation: receipt.generation };
     draft.tasks = []; draft.sources = []; draft.changes = []; draft.bindings = {}; draft.conflict = false; draft.error = ''; draft.notice = '';
-    if (!inspectingWorkflow) { draft.selected = ''; draft.inspector = false; }
-    if (stillHere && !inspectingWorkflow) {
-      await selectWorkflow(connection, receipt.workflow_id);
-      await tick();
-      if (!draft.inspector && active === connection && connection.selected?.id === receipt.workflow_id && connection.view === 'work' && !connectionForm) document.querySelector<HTMLButtonElement>('[data-add-task]')?.focus();
-    } else await refresh(connection);
+    if (stillHere && !existing) await selectWorkflow(connection, receipt.workflow_id);
+    else await refresh(connection);
+    await tick();
+    if (!stillHere || active !== connection || visibleDraft !== draft || connection.view !== 'work' || connectionForm
+      || connection.selected?.id !== receipt.workflow_id || document.activeElement !== document.body) return;
+    if (draft.inspector && acceptedId && draft.selected === acceptedId) document.querySelector<HTMLElement>('.canvas-inspector')?.focus();
+    else if (!draft.inspector) document.querySelector<HTMLButtonElement>('[data-add-task]')?.focus();
   }
 
   onDestroy(() => { cancelBootstrap(); for (const connection of connections) { connection.stream.abort(); connection.snapshot.abort(); connection.client.disconnect(); } });
@@ -868,18 +899,27 @@
               catalog={active.projects} filter onchange={filterProjects.bind(null, active)} onpage={readProjects.bind(null, active)} />
           {/if}
           <form class="toolbar" onsubmit={(event) => { event.preventDefault(); discover(active!, active!.search); }}><label><span class="visually-hidden">Search workflows and retained results</span><input type="search" bind:value={active.search} placeholder="Search workflows and retained results" /></label><button>Search</button><button type="button" onclick={() => refresh(active!)}>Refresh</button></form>
-          {#if active.appliedSearch}<p class="field-hint">Search covers accessible workflows and retained results. Expired task details are outside the search.</p>{/if}
+          {#if active.appliedSearch}
+            <p class="field-hint" id="search-summary" role="status">
+              {#if active.workflows.length}
+                <strong>{active.workflows.length} {active.workflows.length === 1 ? 'match' : 'matches'} on this page for “{active.appliedSearch}”.</strong>
+                A match can appear in the summary, a task or a retained result.
+              {/if}
+              Expired task details are outside the search.
+            </p>
+          {/if}
           {#if active.workflows.length}
-            <ul class="workflow-list">{#each active.workflows as workflow (workflow.id)}<li><button class="workflow-card" onclick={() => selectWorkflow(active!, workflow.id)}><span><h3>{workflow.title}</h3><p>{workflow.description}</p>
+            <ul class="workflow-list" aria-describedby={active.appliedSearch ? 'search-summary' : undefined}>{#each active.workflows as workflow (workflow.id)}<li><button class="workflow-card" data-workflow={workflow.id} onclick={() => selectWorkflow(active!, workflow.id)}><span><h3>{workflow.title}</h3><p>{workflow.description}</p>
               {#if active.session.can_inspect_projects}
                 <small>{workflow.project_id ? active.projects.items.find(item => item.id === workflow.project_id)?.name ?? 'Project outside this page' : 'No visible project'} · </small>
               {/if}
               <small>{taskCountLabel(workflow)} · Updated {timeLabel(workflow.updated_at)}</small></span><span><span class="badge {workflow.state}">{workflow.state}</span></span></button></li>{/each}</ul>
           {:else if active.loading}<p role="status">Loading workflows…</p>
-          {:else if !active.error && (active.nextCursor || active.pageCursor)}
+          {:else if !active.error && (active.nextCursor || active.pageCursor || active.truncated)}
             <div class="panel empty" role="status">
               <h2>{active.appliedSearch ? 'No matches on this page' : 'No workflows on this page'}</h2>
-              <p>{active.nextCursor ? 'Choose Next page to keep looking.' : 'You’ve reached the last page. Go back to the first page or try another search.'}</p>
+              {#if active.nextCursor}<p>There’s more to check. Choose Next page to continue.</p>
+              {:else if !active.truncated}<p>You’ve reached the last page. Go back to the first page or try another search.</p>{/if}
             </div>
           {:else if !active.error}
             <div class="panel empty">
@@ -897,7 +937,12 @@
             </div>
           {/if}
           {#if active.truncated && !active.nextCursor}<p class="notice warning">The search stopped early. Try a more specific title or result phrase.</p>{/if}
-          {#if active.pageCursor || active.nextCursor}<div class="form-actions">{#if active.pageCursor}<button disabled={active.loading} onclick={() => discover(active!, active!.appliedSearch)}>First page</button>{/if}{#if active.nextCursor}<button disabled={active.loading} onclick={() => discover(active!, active!.appliedSearch, active!.nextCursor!)}>Next page</button>{/if}</div>{/if}
+          {#if active.pageCursor || active.nextCursor}
+            <div class="form-actions">
+              {#if active.pageCursor}<button data-workflow-page="first" disabled={active.loading} onclick={() => discover(active!, active!.appliedSearch)}>First page</button>{/if}
+              {#if active.nextCursor}<button data-workflow-page="next" disabled={active.loading} onclick={() => discover(active!, active!.appliedSearch, active!.nextCursor!)}>Next page</button>{/if}
+            </div>
+          {/if}
           {/if}
         {/if}
       {/key}

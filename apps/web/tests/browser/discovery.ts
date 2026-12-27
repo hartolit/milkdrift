@@ -1,18 +1,50 @@
 import { expect, type Page } from '@playwright/test';
+import { decodeResponse, type WorkflowPageDto } from '../../src/lib/protocol.generated';
 
-// A retained result can be beyond the daemon's first search window. The fixture
-// has fewer than eight pages, even after the connected cases add their own work.
-export async function findWorkflow(page: Page, title: string, query = title) {
+// A page can end after just a few publications. Exercise the visible
+// continuation, including empty pages, within the populated fixture's bound.
+async function* searchPages(page: Page, query: string) {
   const search = page.getByRole('searchbox');
+  const cards = page.locator('.workflow-list').getByRole('button');
+  const seen = new Set<string>();
+  let cursor: string | null = null;
   await search.fill(query);
-  await page.getByRole('button', { name: 'Search', exact: true }).click();
-  const match = page.locator('.workflow-list').getByRole('button').filter({ has: page.getByRole('heading', { name: title, exact: true }) });
-  const empty = page.getByRole('heading', { name: 'No matches on this page' });
-  for (let index = 0; index < 8; index++) {
-    await expect(match.or(empty)).toBeVisible();
+  for (let index = 0; index < 32; index++) {
+    const [response] = await Promise.all([
+      page.waitForResponse(response => {
+        const url = new URL(response.url());
+        return response.request().method() === 'GET' && url.pathname === '/v1/workflows'
+          && url.searchParams.get('search') === query && url.searchParams.get('cursor') === cursor;
+      }),
+      page.getByRole('button', { name: cursor ? 'Next page' : 'Search', exact: true }).click(),
+    ]);
+    expect(response.ok()).toBe(true);
+    const result: WorkflowPageDto = decodeResponse(await response.json());
     await expect(search).toHaveValue(query);
-    if (await match.isVisible()) return { match, index };
-    await page.getByRole('button', { name: 'Next page', exact: true }).click();
+    if (result.items.length) await expect(cards.getByRole('heading')).toHaveText(result.items.map(item => item.title));
+    else await expect(page.getByRole('heading', { name: /^No (matches on this page|matching workflows)$/ })).toBeVisible();
+    expect(result.truncated).toBe(!!result.next_cursor);
+    yield { cards, index };
+    cursor = result.next_cursor;
+    if (!cursor) return;
+    if (seen.has(cursor)) throw new Error('Workflow search repeated a continuation');
+    seen.add(cursor);
   }
-  throw new Error('Expected workflow was not found in the fixture search window');
+  throw new Error('Workflow search exceeded the populated fixture bound');
+}
+
+export async function findWorkflow(page: Page, title: string, query = title) {
+  for await (const { cards, index } of searchPages(page, query)) {
+    const match = cards.filter({ has: page.getByRole('heading', { name: title, exact: true }) });
+    if (await match.isVisible()) return { match, index };
+  }
+  throw new Error('Expected workflow was not found in the fixture');
+}
+
+export async function matchingTitles(page: Page, query: string) {
+  const titles: string[] = [];
+  for await (const { cards } of searchPages(page, query)) {
+    titles.push(...await cards.getByRole('heading').allTextContents());
+  }
+  return titles;
 }

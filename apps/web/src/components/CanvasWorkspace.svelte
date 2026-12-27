@@ -1008,7 +1008,7 @@
           {/if}
           {#if canAuthor}<p class="field-hint">The canvas holds up to 32 changes, 2 MiB of draft content and 200 loaded task details. Drafts live only in this authenticated browser session.</p>{/if}
           {#if canvas.details.length}<button class="quiet" onclick={clearCache}>Clear cached details</button>{/if}
-        {:else if !loading && workflow?.expired_tasks && canvas.selected && !selectedNode}
+        {:else if !loading && workflow && canvas.selected && !selectedNode}
           <p class="field-hint">The selection is outside this page or retained history. Select a current card to inspect it.</p>
         {:else}<p class="field-hint">{loading ? 'Loading task details…' : 'Select a card on the canvas.'}</p>{/if}
       </aside>

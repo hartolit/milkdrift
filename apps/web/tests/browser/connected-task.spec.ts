@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import type { MethodReceiptDto, StorageIncreaseReceipt, TaskSessionDto, WorkflowGrantDto, WorkflowPauseDto, WorkflowReadDto, WorkflowReceipt } from '../../src/lib/protocol.generated';
-import { findWorkflow } from './discovery';
+import { findWorkflow, matchingTitles } from './discovery';
 
 interface DaemonFixture { url: string; identity: string; token: string }
 interface BrowserFixture {
@@ -648,7 +648,12 @@ test('two workflows retain their own canvas drafts across navigation and ordinar
   await selectWorkflow(page, b); await expect(page.locator('.graph-node.task')).toHaveCount(1);
   expect(await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }))).not.toContain(draft);
   const fresh = await browser.newContext();
-  try { const observer = await fresh.newPage(); await observer.goto('/'); await connect(observer, config.a); await observer.getByRole('searchbox').fill(prefix); await observer.getByRole('button', { name: 'Search', exact: true }).click(); await expect(observer.locator('.workflow-list').getByRole('button')).toHaveCount(2); } finally { await fresh.close(); }
+  try {
+    const observer = await fresh.newPage();
+    await observer.goto('/');
+    await connect(observer, config.a);
+    expect((await matchingTitles(observer, prefix)).sort()).toEqual([a, b]);
+  } finally { await fresh.close(); }
 });
 
 test('ordinary additions isolate context and files while a human wait and missing input remain', async ({ page }) => {

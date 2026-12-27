@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { copy, detailScope } from '../lib/canvas';
-  import { resultPreview, saveBlob } from '../lib/presentation';
+  import { heldLabel, resultPreview, saveBlob, stateLabel } from '../lib/presentation';
   import type { AssessmentDecisionDto, CheckApprovalDto, DirectionPreviewDto, DirectionPreviewRequest, ProtectedCheckDto, RecentAcceptanceDto, TaskReadDto, TaskSessionDto, WorkflowDecisionDto, WorkflowOperationDto, WorkflowReadDto, WorkflowReceipt } from '../lib/protocol.generated';
   import { canGuide, confirmationLabels, decisionLabels, type DecisionDraft, type Guide } from '../lib/review';
   import { DaemonError, type DaemonClient } from '../lib/transport';
@@ -35,6 +35,7 @@
   let receipt = $state<WorkflowReceipt>();
   let heading = $state<HTMLHeadingElement>();
   let evidenceHeading = $state<HTMLHeadingElement>();
+  let evidenceOrigin: HTMLButtonElement | undefined;
   let controller = new AbortController();
   const locked = $derived(disabled || reading);
 
@@ -48,6 +49,7 @@
       if (observed !== scope && (reading || preview)) error = 'The workflow or your access changed. Review the current details and preview again.';
       preview = undefined;
       evidence = undefined;
+      evidenceOrigin = undefined;
       receipt = undefined;
       reading = false;
     };
@@ -65,6 +67,7 @@
       if (failure instanceof DaemonError && failure.code !== 'daemon_identity_mismatch' && (failure.status === 403 || failure.status === 409)) {
         preview = undefined;
         evidence = undefined;
+        evidenceOrigin = undefined;
         receipt = undefined;
         await onrefresh(failure.status === 403);
       } else onerror(failure);
@@ -74,16 +77,24 @@
     const task = workflow.tasks.find((item) => item.id === id);
     return task ? `${task.title} · ${id}` : id;
   }
-  async function showEvidence(id: string) {
+  async function showEvidence(id: string, origin?: HTMLButtonElement) {
     evidence = undefined;
     await read(async (signal) => {
       const task = await client.request<TaskReadDto>(`${base}/tasks/${encodeURIComponent(id)}`, undefined, signal);
       if (signal.aborted) return;
       if (task.id !== id) throw new Error('This response did not identify the selected task.');
+      // Following an input from within the evidence replaces that view.
+      // Keep the outside button as the way back through the whole chain.
+      if (origin) evidenceOrigin = origin;
       evidence = task;
       await tick();
       evidenceHeading?.focus();
     });
+  }
+  function closeEvidence() {
+    evidence = undefined;
+    evidenceOrigin?.focus();
+    evidenceOrigin = undefined;
   }
   function download(id: string, bytes: number) {
     void read(async (signal) => {
@@ -147,9 +158,15 @@
 {/snippet}
 
 {#snippet requirement(check: ProtectedCheckDto)}
+  {@const verifier = workflow.tasks.find(task => task.id === check.verifier)}
   <strong>{check.name}</strong> · {check.owner_approval ? 'Original owner approval' : 'Direct approval'}
   <p>{check.output} must equal <code>{JSON.stringify(check.positive)}</code></p>
-  <button class="quiet" disabled={reading} onclick={() => showEvidence(check.verifier)}>View verifier · {taskLabel(check.verifier)}</button>
+  {#if verifier}
+    <p>Verifier · {stateLabel(verifier)}</p>
+  {:else}
+    <p>The verifier is outside this page. Choose View verifier to check its state.</p>
+  {/if}
+  <button class="quiet" disabled={reading} onclick={(event) => showEvidence(check.verifier, event.currentTarget)}>View verifier · {taskLabel(check.verifier)}</button>
 {/snippet}
 
 {#snippet approval(item: CheckApprovalDto)}
@@ -160,9 +177,9 @@
 {#snippet assessmentDecision(item: AssessmentDecisionDto, displayedReason?: string)}
   <p><strong>Decision · {item.disposition.replaceAll('_', ' ')}</strong> · generation {item.generation}</p>
   {#if item.reason !== displayedReason}<p>{item.reason}</p>{/if}
-  <button class="quiet" disabled={reading} onclick={() => showEvidence(item.source)}>View reviewer response · {taskLabel(item.source)}</button>
+  <button class="quiet" disabled={reading} onclick={(event) => showEvidence(item.source, event.currentTarget)}>View reviewer response · {taskLabel(item.source)}</button>
   {#each item.tasks as id (id)}
-    <button class="connection-row" disabled={reading} onclick={() => showEvidence(id)}>View admitted task · {taskLabel(id)}</button>
+    <button class="connection-row" disabled={reading} onclick={(event) => showEvidence(id, event.currentTarget)}>View admitted task · {taskLabel(id)}</button>
   {/each}
 {/snippet}
 
@@ -171,7 +188,7 @@
     <h3>Current direction · generation {direction.version}</h3>
     <p class="objective">{direction.objective}</p>
     <p>Why · {direction.reason}</p>
-    {#if direction.dissent}<button class="quiet" disabled={reading} onclick={() => showEvidence(direction.dissent!)}>View challenge · {taskLabel(direction.dissent)}</button>{/if}
+    {#if direction.dissent}<button class="quiet" disabled={reading} onclick={(event) => showEvidence(direction.dissent!, event.currentTarget)}>View challenge · {taskLabel(direction.dissent)}</button>{/if}
     <p class="notice">{assessments.length ? 'Next step · ' : ''}{review.next_decision}</p>
     {#if assessments.length}
       <h3>Ongoing assessment</h3>
@@ -188,7 +205,7 @@
             <small>{item.rounds} of {item.round_limit} rounds used · {item.streak} of {item.stall_limit} consecutive rounds without progress</small>
           </p>
           {#if item.source}
-            <button class="connection-row" disabled={reading} onclick={() => showEvidence(item.source!)}>View outstanding review · {taskLabel(item.source)}</button>
+            <button class="connection-row" disabled={reading} onclick={(event) => showEvidence(item.source!, event.currentTarget)}>View outstanding review · {taskLabel(item.source)}</button>
           {/if}
           {#if item.decisions.length}
             {@render assessmentDecision(item.decisions[0], item.reason)}
@@ -205,7 +222,7 @@
             <details>
               <summary>Selected evidence sources ({item.sources.length})</summary>
               {#each item.sources as id (id)}
-                <button class="connection-row" disabled={reading} onclick={() => showEvidence(id)}>View evidence · {taskLabel(id)}</button>
+                <button class="connection-row" disabled={reading} onclick={(event) => showEvidence(id, event.currentTarget)}>View evidence · {taskLabel(id)}</button>
               {/each}
             </details>
           {:else}<p class="field-hint">No additional evidence sources selected.</p>{/if}
@@ -219,7 +236,16 @@
       <summary>Authorized operations and effects</summary>
       {@render operations(direction.operations)}
     </details>
-    {#each [['Held', review.held], ['Carried forward', review.carried], ['Protected', review.protected], ['Unsettled effects', review.outstanding]] as line (line[0])}
+    {#if review.held.length}
+      <p><strong>Outside the current direction on this page</strong></p>
+      <ul>
+        {#each review.held as id (id)}
+          {@const task = workflow.tasks.find(item => item.id === id)}
+          <li>{taskLabel(id)}{task ? ` · ${stateLabel(task)} · ${heldLabel(task)}` : ''}</li>
+        {/each}
+      </ul>
+    {/if}
+    {#each [['Carried forward', review.carried], ['Protected', review.protected], ['Unsettled effects', review.outstanding]] as line (line[0])}
       {#if Array.isArray(line[1]) && line[1].length}
         <p><strong>{line[0]} on this page</strong></p>
         <ul>{#each line[1] as task (task)}<li>{taskLabel(task)}</li>{/each}</ul>
@@ -234,8 +260,9 @@
         {:else}
           {@const decision = { kind: 'attest' as const, check: check.name, reason: '' }}
           <p>Approval pending</p>
+          <p class="field-hint">The verifier must pass first. Approval and finish are separate decisions.</p>
           {#if !draft && canReview(decision)}
-            <button disabled={locked || capacityBlocked} onclick={() => start(decision)}>Approve evidence for {check.name}</button>
+            <button disabled={locked || capacityBlocked} onclick={() => start(decision)}>Draft approval for {check.name}</button>
           {/if}
         {/if}
       </div>
@@ -296,7 +323,7 @@
       {/if}
       <OutputDownloads outputs={evidence.result.outputs} disabled={reading} showIdentity ondownload={download} />
     {:else}<p>No retained result is available yet.</p>{/if}
-    <button class="quiet" onclick={() => evidence = undefined}>Close evidence</button>
+    <button class="quiet" disabled={reading} onclick={closeEvidence}>Close evidence</button>
   {/if}
   {#if draft}
     <h3 tabindex="-1" bind:this={heading}>{preview ? 'Review' : 'Draft'} · {decisionLabels[draft.decision.kind]}</h3>
@@ -318,7 +345,7 @@
         <p>Maximum rounds · {decision.round_limit}. Ask for help after {decision.stall_limit} {decision.stall_limit === 1 ? 'round' : 'consecutive rounds'} without progress.</p>
         {#if previous}<p class="notice warning">This replaces the previous settings. Rounds already used still count ({previous.rounds}).</p>{/if}
         {#each decision.sources as id (id)}
-          <button class="connection-row" disabled={reading} onclick={() => showEvidence(id)}>View selected evidence · {taskLabel(id)}</button>
+          <button class="connection-row" disabled={reading} onclick={(event) => showEvidence(id, event.currentTarget)}>View selected evidence · {taskLabel(id)}</button>
         {:else}<p>No additional evidence sources selected.</p>{/each}
         <p>The daemon can run reviews and accept work while you’re away. Protected approvals stay separate. The following limits on operations and effects still apply.</p>
         {@render operations(direction?.operations ?? [])}
@@ -355,7 +382,7 @@
       {#if result.evidence.length}
         <h3>Evidence for this decision</h3>
         {#each result.evidence as item (JSON.stringify([item.task, item.output]))}
-          <button class="connection-row" disabled={reading} onclick={() => showEvidence(item.task)}>View {item.output} · {taskLabel(item.task)}</button>
+          <button class="connection-row" disabled={reading} onclick={(event) => showEvidence(item.task, event.currentTarget)}>View {item.output} · {taskLabel(item.task)}</button>
           <small>Artifact · {item.artifact_id}</small>
           <small>Digest · {item.digest}</small>
         {/each}

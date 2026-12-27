@@ -28,6 +28,8 @@ result the full space. **Show canvas** brings the drawing back without losing yo
 **Start workflow** accepts the first task or connected group together. An empty canvas creates no
 durable work. Within an existing workflow, **Add task** or **Apply changes** accepts the drawing
 through one guarded request. Cards and wires remain drafts until that explicit action.
+If you are still viewing the new card when the reply arrives, the client uses the
+receipt to select the accepted task on the current page.
 
 A proposal from a planner carried over during an upgrade stays on hold. Select its task
 and review the response beside the canvas. Add the tasks and connections you want, choose
@@ -208,7 +210,9 @@ Open a workflow from **Current & recent** or search **All workflows**. If the se
 **No matches on this page**, choose **Next page** when available. The next page may
 include more tasks from the same workflow. Submitting a new search starts at the beginning.
 While a workflow is open, live updates refresh its tasks and the recent list. Returning
-to **All workflows** refreshes your search without making you type it again.
+to **All workflows** keeps the query and returns keyboard focus to the
+card you opened when it is still on the page. A phrase in a retained answer
+can match even if it is absent from the title and description.
 For one task, choose
 **View task** to inspect progress or **Read result** when a result arrives. With several tasks,
 open the one you want. The reader shows the answer once. For a model answer, expand **Response
@@ -315,9 +319,11 @@ owner. Redirecting or replacing checks reopens previous approvals. **Recent deci
 the earlier reasons and evidence digests.
 
 Use **View challenge** or **View verifier** to inspect retained results. Follow the frozen inputs
-to their sources. The preview also identifies the exact named publications and digests. With
-approval access, choose **Approve evidence** for the check and explain why those observations
-support your conclusion. **Finish workflow** asks the daemon to recheck the evidence,
+to their sources. **Close evidence** returns focus to the source you opened
+when it is still available. The preview also identifies the exact named
+publications and digests. A verifier result alone cannot approve the check. With
+approval access, choose **Draft approval** for the check and explain why those
+observations support your conclusion. Preview the decision, then confirm it. **Finish workflow** asks the daemon to recheck the evidence,
 approvals and remaining work. **Stop workflow** withdraws future work and requests cancellation
 of outstanding effects. After reconnecting, open **Your recent acceptances** to check a personal
 receipt by request ID and generation without sending the decision again.

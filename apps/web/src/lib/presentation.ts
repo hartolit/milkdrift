@@ -60,6 +60,14 @@ export function stateLabel(task: Pick<TaskReadDto, 'state' | 'stop_requested' | 
   return task.stop_requested && task.state !== 'stopped' ? `${label} · stop requested` : label;
 }
 
+// A direction governs future entry. Earlier outcomes and unresolved effects
+// remain visible even when the daemon no longer permits the task.
+export function heldLabel(task: Pick<TaskSummaryDto, 'state' | 'entered'>): string {
+  if (task.state === 'completed' || task.state === 'failed' || task.state === 'stopped') return 'Settled history';
+  if (task.state === 'uncertain') return 'Outcome unresolved';
+  return task.entered ? 'Entered work can still settle' : 'Held before entry';
+}
+
 export function saveBlob(name: string, blob: Blob): void {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');

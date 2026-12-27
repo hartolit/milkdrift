@@ -68,12 +68,15 @@ export async function reviewDelivery(page: Page, root: string, base: string) {
   expect(amend?.checks).toEqual(amendment.checks);
   await confirm('Confirm amendment', amendment, amend!);
   await expect(pending).toBeVisible();
+  await expect(review).toContainText('Verifier · Queued');
   visit(root, 'protected');
-  const attest = 'Approve evidence for ' + check.name;
+  const attest = 'Draft approval for ' + check.name;
+  await expect(review).toContainText('The verifier must pass first. Approval and finish are separate decisions.');
   await action(attest);
   await preview('Check whether the two traces have arrived.', 'wait for a successful verifier result');
   await action('Resume workflow');
   await expect(verifier).toContainText('completed', { timeout: 45_000 });
+  await expect(review).toContainText('Verifier · Completed');
   await expect(review).toContainText('Review the open checks and attest to the verified evidence.');
   await expect(pending).toBeVisible();
   await expect(review.getByText(/^Approved by /)).toHaveCount(0);
@@ -108,6 +111,7 @@ export async function reviewDelivery(page: Page, root: string, base: string) {
     const close = button(page, 'Close evidence');
     await close.press('Enter');
     await expect(close).toHaveCount(0);
+    await expect(source).toBeFocused();
     const returned = await source.evaluate(element => element === document.activeElement);
     inspections.push({ alias, returned_to_source: returned, elapsed_ms: performance.now() - opening });
   }

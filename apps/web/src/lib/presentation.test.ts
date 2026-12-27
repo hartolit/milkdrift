@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { acceptedTask, workflow } from './canvas.test-fixtures';
-import { contextSource, executionLanes, readableReason, resultPreview, stateLabel } from './presentation';
+import { contextSource, executionLanes, heldLabel, readableReason, resultPreview, stateLabel } from './presentation';
 import type { TaskSummaryDto } from './protocol.generated';
 
 it('shows only connected context supplied at entry and visible to this reader', () => {
@@ -42,6 +42,15 @@ it('distinguishes frozen preparation and deferred entry from running or proven s
   expect(stateLabel({ ...frozen, state: 'uncertain', stop_requested: true })).toBe('Uncertain · stop requested');
   expect(stateLabel({ ...frozen, state: 'stopped', stop_requested: true })).toBe('Stopped');
   expect(readableReason('Project is in use')).toBe('Project is in use');
+});
+
+it('distinguishes holds before entry from earlier outcomes and unresolved effects', () => {
+  for (const state of ['completed', 'failed', 'stopped'] as const) {
+    expect(heldLabel({ state, entered: true })).toBe('Settled history');
+  }
+  expect(heldLabel({ state: 'uncertain', entered: false })).toBe('Outcome unresolved');
+  expect(heldLabel({ state: 'running', entered: true })).toBe('Entered work can still settle');
+  expect(heldLabel({ state: 'queued', entered: false })).toBe('Held before entry');
 });
 
 it('plots recorded overlapping intervals on the same axis and excludes queued work', () => {

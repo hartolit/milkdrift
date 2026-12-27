@@ -52,14 +52,44 @@ it('keeps the selected discovery page during observations and resets its cursor 
   await waitFor(() => expect(request.mock.calls.some(([path]) => path === '/v1/workflows?limit=50&search=new+search')).toBe(true));
   await screen.findByRole('heading', { name: 'No matches on this page' });
   expect(screen.getByText(/Expired task details are outside the search/)).toBeTruthy();
+  expect(screen.getByText('There’s more to check. Choose Next page to continue.')).toBeTruthy();
+  expect(request.mock.calls.some(([path]) => path.endsWith('search=new+search&cursor=page-two'))).toBe(false);
   expect(screen.queryByRole('button', { name: 'First page' })).toBeNull();
   await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
   await screen.findByRole('heading', { name: 'Second page task' });
+  expect(screen.getByText('1 match on this page for “new search”.')).toBeTruthy();
   expect(discoveryButton('Second page task').textContent).toContain('1 retained task · 3 expired');
   expect(request.mock.calls.some(([path]) => path === '/v1/workflows?limit=50&search=new+search&cursor=page-two')).toBe(true);
   expect(screen.getByRole('searchbox')).toHaveProperty('value', 'new search');
   await fireEvent.click(screen.getByRole('button', { name: 'First page' }));
   await screen.findByRole('heading', { name: 'No matches on this page' });
+});
+
+it('keeps keyboard focus on Next page over empty search pages and moves to the first match', async () => {
+  idleStream();
+  const found = workflow('found', 'The retained answer');
+  const cursors: (string | null)[] = [];
+  vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string): Promise<T> => {
+    if (path === '/v1/session') return fixture.value as T;
+    const query = new URL(path, 'http://127.0.0.1').searchParams;
+    if (query.get('search') !== 'needle') return { items: [], next_cursor: null, truncated: false } as T;
+    const cursor = query.get('cursor');
+    cursors.push(cursor);
+    if (cursor === 'third') return { items: [workflowSummary(found)], next_cursor: null, truncated: false } as T;
+    return { items: [], next_cursor: cursor ? 'third' : 'second', truncated: true } as T;
+  });
+  await connectApp();
+  const search = screen.getByRole('searchbox');
+  await fireEvent.input(search, { target: { value: 'needle' } });
+  await fireEvent.submit(search.closest('form')!);
+  const next = () => screen.getByRole('button', { name: 'Next page' });
+  (await screen.findByRole('button', { name: 'Next page' })).focus();
+  await fireEvent.click(next());
+  await waitFor(() => expect(document.activeElement).toBe(next()));
+  expect(cursors).toEqual([null, 'second']);
+  await fireEvent.click(next());
+  await waitFor(() => expect(document.activeElement).toBe(discoveryButton(found.title)));
+  expect(cursors).toEqual([null, 'second', 'third']);
 });
 
 it('refreshes an open task without rerunning its hidden result search until return', async () => {
@@ -84,6 +114,10 @@ it('refreshes an open task without rerunning its hidden result search until retu
   await screen.findByRole('searchbox');
   expect(queries()).toHaveLength(2);
   expect(screen.getByRole('searchbox')).toHaveProperty('value', 'needle');
+  expect(document.activeElement).toBe(discoveryButton(task.title));
+  await fireEvent.input(screen.getByRole('searchbox'), { target: { value: 'typing' } });
+  expect(screen.getByText('1 match on this page for “needle”.')).toBeTruthy();
+  expect(request.mock.calls.some(([path]) => path.endsWith('search=typing'))).toBe(false);
 });
 
 it('publishes the slow workflow read before its single trailing refresh and ignores a regressed generation', async () => {
@@ -473,6 +507,11 @@ it('keeps a loaded empty discovery result and refreshes the name while live read
   holdDiscovery = false;
   finish(emptyPage);
   await screen.findByRole('heading', { name: 'No matching workflows' });
+  emptyPage.truncated = true;
+  await emit({ event: 'workflow_changed', data: '{}' });
+  await screen.findByText(/The search stopped early/);
+  expect(screen.queryByRole('heading', { name: 'No matching workflows' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Next page' })).toBeNull();
 });
 
 const capacity: HostCapacityDto = {
@@ -1161,6 +1200,48 @@ it('replays an uncertain addition only against its original workflow after navig
   expect(request.mock.calls.filter(([, body]) => body).map(([path, body]) => ({ path, body }))).toEqual([
     { path: '/v1/workflows/a/changes', body: original }, { path: '/v1/workflows/a/changes', body: original },
   ]);
+});
+
+it('keeps the task page and follows the selected alias through acceptance and page changes', async () => {
+  idleStream();
+  const first = acceptedTask('first'), other = acceptedTask('other'), added = acceptedTask('recorded');
+  other.definition.title = added.definition.title = 'Compare the reports';
+  let submitted = false;
+  const page = (second: boolean) => {
+    const lastPage = submitted ? [other, added] : [other];
+    return {
+      ...workflowFixture(second ? lastPage : [first]),
+      generation: submitted ? 6 : 5, task_count: submitted ? 3 : 2, next_task_cursor: second ? null : 'more',
+    };
+  };
+  const request = vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string, body?: unknown): Promise<T> => {
+    if (path === '/v1/session') return fixture.value as T;
+    if (path === '/v1/workflows/workflow-a') return page(false) as T;
+    if (path === '/v1/workflows/workflow-a?cursor=more') return page(true) as T;
+    if (path.includes('/tasks/')) return [first, other, added].find(task => path.endsWith('/' + task.id)) as T;
+    if (path === '/v1/workflows/workflow-a/changes') {
+      submitted = true;
+      const { request_id, changes: [{ alias }] } = body as { request_id: string; changes: [{ alias: string }] };
+      return { request_id, workflow_id: 'workflow-a', generation: 6, aliases: { [alias]: added.id } } as T;
+    }
+    return { items: [workflowSummary(page(false))], next_cursor: null, truncated: false } as T;
+  });
+  await connectApp();
+  await fireEvent.click(discoveryButton(page(false).title));
+  const press = async (name: string) => fireEvent.click(await screen.findByRole('button', { name }));
+  await press('List');
+  await press('Next task page');
+  await screen.findByText(other.definition.title, { selector: 'strong' });
+  await press('+ Add task');
+  await fireEvent.input(screen.getByLabelText('What should this task do?'), { target: { value: added.definition.title } });
+  await submitCanvas();
+  await waitFor(() => expect(screen.getByTestId('task-id').textContent).toBe(added.id));
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('complementary', { name: 'Selected item' })));
+  await press('First task page');
+  await screen.findByText(first.definition.title, { selector: 'strong' });
+  await press('Next task page');
+  await waitFor(() => expect(screen.getByTestId('task-id').textContent).toBe(added.id));
+  expect(request.mock.calls.filter(([, body]) => body)).toHaveLength(1);
 });
 
 it('keeps the workflow inspector and pause question open when a pending addition is accepted', async () => {

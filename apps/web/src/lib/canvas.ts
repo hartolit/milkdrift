@@ -1,4 +1,4 @@
-import { readableReason, stateLabel } from './presentation';
+import { heldLabel, readableReason, stateLabel } from './presentation';
 import type { DecisionDraft } from './review';
 import { methodInputLabel, type MethodUseDraft } from './methods';
 import type { ChangeWorkflowRequest, CreateWorkflowRequest, InputBinding, InputValue, MethodCommandRequest, TaskCapability, TaskChangeDto, TaskDefinitionDto, TaskReadDto, TaskSessionDto, TaskSummaryDto, TaskUploadRequest, WorkflowLimitsDto, WorkflowReadDto, WorkflowRenewalDto, WorkflowRenewalReceiptDto } from './protocol.generated';
@@ -311,10 +311,12 @@ export function projectGraph(canvas: CanvasState, workflow: WorkflowReadDto | nu
     const column = columns.get(summary.id) ?? 1;
     const review = workflow?.review;
     const origin = detail?.method_origin;
+    const held = review?.held.includes(summary.id);
     const flags = [origin && `${origin.local_changes ? 'Edited locally' : 'Method'} · ${origin.sources.map(source => source.name).join(' / ')}`,
-      review?.held.includes(summary.id) && 'Held', review?.carried.includes(summary.id) && 'Carried forward',
+      held && `${heldLabel(summary)} · Outside the current direction`, review?.carried.includes(summary.id) && 'Carried forward',
       review?.protected.includes(summary.id) && 'Protected', review?.outstanding.includes(summary.id) && 'Unsettled effects'];
-    const description = workflow?.pause && summary.state === 'queued' ? 'Workflow paused' : readableReason(summary.reason) || (summary.started_at === null ? 'Ready when inputs arrive' : detail?.result?.text?.slice(0, 100) || summary.description || 'Inspect task');
+    const description = workflow?.pause && summary.state === 'queued' ? 'Workflow paused' : readableReason(summary.reason)
+      || (summary.started_at === null && !held ? 'Ready when inputs arrive' : detail?.result?.text?.slice(0, 100) || summary.description || 'Inspect task');
     nodes.push({ id: summary.id, kind: 'task', label: draft?.definition.title || summary.title, detail: [...flags, description].filter(Boolean).join(' · '), state: summary.state, status: stateLabel(summary).toLowerCase(), draft: !!draft, position: position(summary.id, column) });
   }
   for (const task of canvas.tasks.filter((item) => item.version === null)) nodes.push({ id: task.id, kind: 'task', label: task.definition.title || 'New task', detail: task.definition.instructions.slice(0, 100) || 'Describe the work', state: 'draft', draft: true, position: position(task.id, 1) });

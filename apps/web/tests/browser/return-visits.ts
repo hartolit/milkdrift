@@ -122,6 +122,8 @@ export async function exchange(browser: Browser, root: string) {
     await choose('Search by answer', search);
     expect((await matches).ok()).toBe(true);
     await expect(result).toBeVisible();
+    await expect(fresh.locator('.workflow-list')).toHaveAccessibleDescription(
+      '2 matches on this page for “' + phrase + '”. A match can appear in the summary, a task or a retained result. Expired task details are outside the search.');
     const answerOnCard = (await result.innerText()).includes(phrase);
     const wrong = match(goals.browser);
     await choose('Open wrong match', wrong);
@@ -129,6 +131,7 @@ export async function exchange(browser: Browser, root: string) {
     await choose('All workflows');
     await expect(search).toHaveValue(phrase);
     await expect(wrong).toBeVisible();
+    await expect(wrong).toBeFocused();
     const choiceRestored = await wrong.evaluate(element => element === document.activeElement);
     await choose('Open original request', result);
     await expect(fresh.getByRole('heading', { level: 1, name: goals.cli, exact: true })).toBeVisible();
@@ -163,8 +166,9 @@ export async function exchange(browser: Browser, root: string) {
     record(root, 'browser-follow.json', receipt);
     await expect(button(fresh, 'List')).toHaveAttribute('aria-pressed', 'true');
     await expect(select(goals.question)).toContainText('completed');
+    await expect(select(goals.question)).toHaveAttribute('aria-pressed', 'true');
+    await expect(fresh.getByRole('complementary', { name: 'Selected item' })).toBeFocused();
     const selected = await select(goals.question).getAttribute('aria-pressed') === 'true';
-    await choose('Select follow-up', select(goals.question));
     await choose('Read result');
     await expect(fresh.getByTestId('result-output')).toContainText('first paint of that revision');
     expect(changes).toBe(1);

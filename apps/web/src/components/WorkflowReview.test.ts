@@ -162,6 +162,8 @@ it('keeps the named challenge available across a redirect and paging and only of
     },
   } });
   await click('Workflow');
+  expect(screen.getByText('Challenge · r · Completed · Settled history')).toBeTruthy();
+  expect(screen.getByText('Trace verifier · v · Queued · Held before entry')).toBeTruthy();
   await click('Allow ongoing assessment');
   expect(screen.queryByRole('option', { name: closed.name })).toBeNull();
   expect(screen.getByRole('option', { name: check.name })).toBeTruthy();
@@ -321,15 +323,21 @@ it('links the retained challenge and the exact trace in a scoped approval, then 
   await click('Workflow');
   await click('View challenge · Challenge · r');
   expect(await screen.findByText('Measure the browser too')).toBeTruthy();
-  expect(screen.queryByText('Approve evidence for Compare traces')).toBeNull();
+  expect(screen.queryByText('Draft approval for Compare traces')).toBeNull();
   await rerender({ workflow: { ...snapshot, can_edit: false, review: { ...snapshot.review, is_owner: true } } });
   expect(screen.queryByText('Measure the browser too')).toBeNull();
-  await click('Approve evidence for Compare traces');
+  await click('Draft approval for Compare traces');
   request.mockResolvedValueOnce({ ...preview, checks: [check], evidence: [{ task: 'r', output: 'trace', digest: 'trace-one', artifact_id: 'exact-input' }] });
   await reasonAndPreview();
   expect(screen.getByText('Digest · trace-one')).toBeTruthy();
   await click('View trace · Challenge · r');
   expect(await screen.findByText('Measure the browser too')).toBeTruthy();
+  await waitFor(() => expect(button('Close evidence').hasAttribute('disabled')).toBe(false));
+  await click('Close evidence');
+  expect(document.activeElement).toBe(button('View trace · Challenge · r'));
+  expect(screen.queryByText('Measure the browser too')).toBeNull();
+  await click('View trace · Challenge · r');
+  await screen.findByText('Measure the browser too');
   await rerender({ workflow: snapshot });
   expect(screen.queryByText('Measure the browser too')).toBeNull();
   expect(screen.queryByText('Digest · trace-one')).toBeNull();
@@ -355,6 +363,23 @@ it('discards a late proof even when the generation is unchanged but task progres
   expect((screen.getByLabelText('Reason for this decision') as HTMLTextAreaElement).value).toBe('Review the evidence');
 });
 
+it('shows the visible verifier state without inferring approval or guessing about another page', async () => {
+  const { snapshot, rerender, submissions } = setup({ direction: { ...direction, checks: [check] } });
+  await click('Workflow');
+  expect(screen.getByText('Verifier · Queued')).toBeTruthy();
+  const tasks = snapshot.tasks.map(task => task.id === check.verifier ? { ...task, state: 'completed' as const } : task);
+  await rerender({ workflow: { ...snapshot, tasks } });
+  expect(screen.getByText('Verifier · Completed')).toBeTruthy();
+  expect(screen.getByText('Approval pending')).toBeTruthy();
+  expect(screen.queryByText(/^Approved by /)).toBeNull();
+  await rerender({ workflow: { ...snapshot, tasks: tasks.slice(0, 2), next_task_cursor: 'more' } });
+  expect(screen.queryByText('Verifier · Completed')).toBeNull();
+  expect(screen.getByText(/Choose View verifier to check its state/)).toBeTruthy();
+  expect(button('View verifier · v')).toBeTruthy();
+  expect(screen.getByText('Approval pending')).toBeTruthy();
+  expect(submissions()).toEqual([]);
+});
+
 it('keeps protected tasks inspectable, requires a fresh approval for the check and separately confirms finish', async () => {
   const { snapshot, rerender, submissions, request } = setup({ protected: ['v'], direction: { ...direction, checks: [check] } });
   await click('Trace verifier · queued');
@@ -363,7 +388,9 @@ it('keeps protected tasks inspectable, requires a fresh approval for the check a
   expect(screen.queryByText('Edit task')).toBeNull();
   expect(button('Request stop')).toBeTruthy();
   await click(/Review direction ·/);
-  await click('Approve evidence for Compare traces');
+  expect(screen.getByText('The verifier must pass first. Approval and finish are separate decisions.')).toBeTruthy();
+  await click('Draft approval for Compare traces');
+  expect(submissions()).toEqual([]);
   request.mockResolvedValueOnce({ ...preview, checks: [check] });
   await reasonAndPreview('The paired observations agree');
   await click('Confirm approval');
@@ -371,7 +398,7 @@ it('keeps protected tasks inspectable, requires a fresh approval for the check a
     decision: { kind: 'attest', check: check.name, reason: 'The paired observations agree' } }]);
   const approvals = { [check.name]: { actor: 'actor-a', generation: 6, reason: 'The paired observations agree', evidence: 'pair-digest' } };
   await rerender({ workflow: { ...snapshot, generation: 6, review: { ...snapshot.review, direction: { ...direction, checks: [check], approvals } } } });
-  expect(screen.queryByText('Approve evidence for Compare traces')).toBeNull();
+  expect(screen.queryByText('Draft approval for Compare traces')).toBeNull();
   expect(screen.getByText('Evidence digest · pair-digest')).toBeTruthy();
   await click('Finish workflow');
   request.mockResolvedValueOnce({ ...preview, generation: 6, proof: 'final-proof', checks: [check] });
@@ -408,8 +435,8 @@ it('clears scoped evidence after a denied approval preview and retains the unsen
   await click('Workflow');
   await click('View challenge · Challenge · r');
   await screen.findByText('Measure the browser too');
-  await waitFor(() => expect(button('Approve evidence for Compare traces').hasAttribute('disabled')).toBe(false));
-  await click('Approve evidence for Compare traces');
+  await waitFor(() => expect(button('Draft approval for Compare traces').hasAttribute('disabled')).toBe(false));
+  await click('Draft approval for Compare traces');
   await enter('Reason for this decision', 'I checked the traces');
   request.mockRejectedValueOnce(new DaemonError('forbidden', 'Trace access removed', 403));
   await click('Preview decision');
