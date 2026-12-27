@@ -16,6 +16,15 @@ use milkdrift_control_protocol::{
 use milkdrift_runtime::{CheckApproval, Steering};
 use std::collections::BTreeMap;
 
+// Withdrawing permission needs the actor's current grant, but it does
+// not need the former executors to remain available for new work.
+fn withdraws_permission(decision: &WorkflowDecision) -> bool {
+    matches!(
+        decision,
+        WorkflowDecision::Stop { .. } | WorkflowDecision::DisableAssessment { .. }
+    )
+}
+
 impl Owner {
     pub(super) fn direction_decision(
         &self,
@@ -28,7 +37,7 @@ impl Owner {
                 .map_err(failure)?;
         decision.validate().map_err(failure)?;
         match &decision {
-            WorkflowDecision::Stop { .. } | WorkflowDecision::DisableAssessment { .. } => {}
+            decision if withdraws_permission(decision) => {}
             WorkflowDecision::Enroll { operations, .. } => {
                 self.check_operations(session, operations)?
             }
@@ -118,7 +127,7 @@ impl Owner {
                 &decision,
             )
             .map_err(super::super::read_model::public_control)?;
-        if !matches!(decision, WorkflowDecision::Stop { .. }) {
+        if !withdraws_permission(&decision) {
             self.check_operations(session, &review.operations)?;
         }
         let (tasks, additional) = impact_window(review.tasks.into_iter().map(|impact| {

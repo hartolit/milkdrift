@@ -212,6 +212,111 @@ async fn refuse(
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_owner_can_withdraw_assessment_after_an_unused_executor_disappears() -> TestResult {
+    let directory = TempDir::new()?;
+    let endpoint = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    endpoint.set_nonblocking(true)?;
+    let mut config = super::model::configuration_with_model(&directory, endpoint.local_addr()?, 1)?;
+    config.actors.first_mut().ok_or("owner")?.preset = AuthorityPresetConfig::WorkflowAssessor;
+    let profile = &config
+        .adapters
+        .model_profiles
+        .first()
+        .ok_or("model")?
+        .profile;
+    let mut model: Value = serde_json::from_slice(&fs::read(profile)?)?;
+    *model.get_mut("features").ok_or("features")? = json!(["system_role", "structured_output"]);
+    fs::write(profile, serde_json::to_vec(&model)?)?;
+    config.adapters.process_profiles = vec![configured_process_profile(&directory)?];
+    let daemon = start(config.clone().validate(directory.path())?, CONTROLLER_TOKEN).await?;
+    let owner = &daemon.client;
+    let mut create = create_request("review", false);
+    create.finish_when_settled = false;
+    create.tasks.first_mut().ok_or("task")?.definition =
+        task_definition("writing-model", "model.generate");
+    let receipt = owner.create_workflow(&create).await?;
+    let id = &receipt.workflow_id;
+    let source = receipt.aliases.get("inspect").ok_or("source")?;
+    wait_task(owner, id, source, TaskStateDto::Queued).await?;
+    // Keep the source waiting for input and the review paused across restart.
+    // Neither the process nor the model needs to run to withdraw permission.
+    owner
+        .change_workflow(
+            id,
+            &ChangeWorkflowRequest {
+                request_id: "pause".into(),
+                expected_generation: owner.workflow(id).await?.generation,
+                changes: vec![TaskChangeDto::Wait {
+                    question: "Keep the review running?".into(),
+                }],
+            },
+        )
+        .await?;
+    let operations = owner
+        .task_session()
+        .await?
+        .authoring
+        .into_iter()
+        .map(|item| WorkflowOperationDto {
+            capability: item.capability.id,
+            operation: item.capability.operation,
+            generation: item.generation,
+            allow_tools: false,
+            allow_writes: item.category == "model",
+        })
+        .collect::<Vec<_>>();
+    assert!(operations.iter().any(|op| op.capability == COPY));
+    let enroll = WorkflowDecisionDto::Enroll {
+        objective: "Check the supplied brief.".into(),
+        reason: "Allow an independent process check if needed.".into(),
+        operations,
+        checks: vec![],
+        carry: vec![source.clone()],
+    };
+    decide(owner, id, "enroll", enroll).await?;
+    let assess = WorkflowDecisionDto::Assess {
+        check: "objective".into(),
+        reviewer: "writing-model".into(),
+        sources: vec![source.clone()],
+        round_limit: 2,
+        stall_limit: 1,
+        reason: "Review the brief when it arrives.".into(),
+    };
+    decide(owner, id, "authorize", assess.clone()).await?;
+    let before = owner.workflow(id).await?;
+    assert!(before.pause.is_some());
+    daemon.stop().await?;
+
+    config.adapters.process_profiles.clear();
+    let daemon = start(config.validate(directory.path())?, CONTROLLER_TOKEN).await?;
+    let owner = &daemon.client;
+    let view = review(owner, id).await?;
+    assert_eq!(view.can_assess, Some(true));
+    let active = view.assessments.ok_or("grant")?;
+    assert_eq!(active.first().ok_or("review")?.status, "waiting");
+    refuse(owner, id, assess, ErrorCode::Conflict, "executor").await?;
+    let withdraw = WorkflowDecisionDto::DisableAssessment {
+        check: "objective".into(),
+        reason: "Continue the investigation manually.".into(),
+    };
+    let observer = client(&daemon.endpoint, OBSERVER_TOKEN)?;
+    refuse(&observer, id, withdraw.clone(), ErrorCode::Unauthorized, "").await?;
+    decide(owner, id, "withdraw", withdraw).await?;
+    let after = owner.workflow(id).await?;
+    assert_eq!(after.pause, before.pause);
+    assert_eq!(after.admitted_tasks, 1);
+    let grants = after.review.ok_or("review")?.assessments.ok_or("grant")?;
+    let grant = grants.first().ok_or("withdrawn grant")?;
+    assert_eq!(grant.status, "disabled");
+    assert_eq!(grant.rounds, 0);
+    daemon.stop().await?;
+    assert!(
+        matches!(endpoint.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+    );
+    Ok(())
+}
+
 // Keep two pages of old work without launching any additional processes.
 // Enrollment will carry only the original publication and verifier.
 async fn pause_and_extend(owner: &ControlClient, id: &str) -> TestResult<u64> {

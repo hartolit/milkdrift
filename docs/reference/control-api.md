@@ -509,7 +509,9 @@ reviewed `model.generate` capability. Select up to eight distinct evidence
 tasks. A check can use 1–32 reviews in total, with a consecutive limit of
 1–8 without progress. The limit includes reviews already admitted, even
 when their replies arrive too late to use. For withdrawal send
-`disable_assessment` with `check` and `reason`.
+`disable_assessment` with `check` and `reason`. An authorized owner can
+withdraw permission even if an executor in the direction is no longer
+available. Authorizing further rounds still requires current executors.
 
 The verifier, output name and exact positive value identify the result
 being sought. Exchanging two check names disables both affected grants.
