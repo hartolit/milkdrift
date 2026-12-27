@@ -428,7 +428,9 @@ using [named inputs](../guides/model-continuation.md). The managed store uses
 original use can hold those claims. [0055](../decisions/0055-stopped-store-adoption.md)
 explains the remaining byte checks.
 
-Evidence library exports serve separate Rust fixture/measurement binaries. Product dependency
+Evidence library exports serve separate Rust fixture/measurement binaries.
+The connected browser fixture passes optional edit bytes to `CliRunner::success_until`
+so the receipt lookup and the edit share one deadline. Product dependency
 resolution must not enable `test-support`, `test-admin` or `operational-evidence` helper features.
 The shared child/HTTP fixture lifecycle preserves failure and cleanup evidence; it is not a product
 server implementation. UI caches and generated DTOs add no durable authority.

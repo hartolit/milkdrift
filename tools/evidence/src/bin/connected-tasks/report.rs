@@ -1,7 +1,83 @@
-use milkdrift_evidence::{EvidenceResult, application::ensure};
-use std::{fmt::Write as _, fs, io::Read as _, path::Path, time::Duration};
+use milkdrift_evidence::{
+    EvidenceResult,
+    application::{ensure, write_private},
+};
+use std::{
+    fmt::Write as _,
+    fs,
+    io::{ErrorKind, Read as _},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
-pub(super) fn run(path: &Path, delay_ms: u64) -> EvidenceResult {
+pub(super) const WALL_MS: u64 = 30_000;
+
+// Only the pinned copy under tools/ can use the private growth fixture.
+// Neither the submitted task nor the helper's arguments choose a release path.
+pub(super) fn growth_directory(executable: &Path) -> EvidenceResult<PathBuf> {
+    let executable = executable.canonicalize()?;
+    let helper = format!("tools/cargo-report{}", std::env::consts::EXE_SUFFIX);
+    ensure(
+        executable.ends_with(helper),
+        "expected the pinned growth report helper",
+    )?;
+    let root = executable
+        .parent()
+        .and_then(Path::parent)
+        .ok_or("missing growth fixture root")?;
+    let directory = root.join("daemon-a");
+    ensure(
+        directory.canonicalize()? == directory && directory.is_dir(),
+        "invalid growth daemon directory",
+    )?;
+    Ok(directory)
+}
+
+pub(super) struct GrowthBarrier(PathBuf);
+
+impl GrowthBarrier {
+    pub(super) fn arm(directory: &Path) -> EvidenceResult<Self> {
+        let barrier = Self(directory.join("release-reports"));
+        ensure(!barrier.released()?, "growth reports were already released")?;
+        Ok(barrier)
+    }
+
+    fn released(&self) -> EvidenceResult<bool> {
+        match fs::symlink_metadata(&self.0) {
+            Ok(file) if file.is_file() && file.len() == 0 => Ok(true),
+            Ok(_) => Err("invalid growth report release".into()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn wait(self, deadline: Instant) -> EvidenceResult {
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            ensure(!remaining.is_zero(), "growth report release timed out")?;
+            if self.released()? {
+                return Ok(());
+            }
+            std::thread::sleep(remaining.min(Duration::from_millis(25)));
+        }
+    }
+
+    pub(super) fn release(self) -> EvidenceResult {
+        write_private(&self.0, b"")?;
+        Ok(())
+    }
+}
+
+fn held_report(growth_barrier: bool, bytes: &[u8]) -> bool {
+    growth_barrier
+        && matches!(
+            bytes,
+            b"[package]\nname='cancel'\n" | b"[package]\nname='occupied'\n"
+        )
+}
+
+pub(super) fn run(path: &Path, delay_ms: u64, growth_barrier: bool) -> EvidenceResult {
+    let deadline = Instant::now() + Duration::from_millis(WALL_MS);
     ensure(delay_ms <= 10_000, "report delay exceeds fixture bound")?;
     let file = fs::File::open(path)?;
     let mut bytes = Vec::new();
@@ -10,7 +86,12 @@ pub(super) fn run(path: &Path, delay_ms: u64) -> EvidenceResult {
     let text = std::str::from_utf8(&bytes)?;
     let manifest: toml::Value = toml::from_str(text)?;
     let result = describe(&manifest, &bytes)?;
-    std::thread::sleep(Duration::from_millis(delay_ms));
+    if held_report(growth_barrier, &bytes) {
+        let directory = growth_directory(&std::env::current_exe()?)?;
+        GrowthBarrier::arm(&directory)?.wait(deadline)?;
+    } else {
+        std::thread::sleep(Duration::from_millis(delay_ms));
+    }
     fs::write("report.txt", result.as_bytes())?;
     Ok(())
 }
@@ -105,6 +186,47 @@ fn dependencies(output: &mut String, value: Option<&toml::Value>, label: &str) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_two_occupied_growth_reports_wait_for_release() {
+        for manifest in ["[package]\nname='cancel'\n", "[package]\nname='occupied'\n"] {
+            assert!(held_report(true, manifest.as_bytes()));
+            assert!(!held_report(false, manifest.as_bytes()));
+        }
+        for name in ["waiting", "neighbor", "repaired", "../cancel"] {
+            let manifest = format!("[package]\nname='{name}'\n");
+            assert!(!held_report(true, manifest.as_bytes()));
+        }
+    }
+
+    #[test]
+    fn growth_reports_require_a_new_release_before_the_deadline() -> EvidenceResult {
+        let directory = tempfile::tempdir()?;
+        let arm = || GrowthBarrier::arm(directory.path());
+        assert!(arm()?.wait(Instant::now()).is_err());
+        let report = arm()?;
+        let driver = arm()?;
+        let duplicate = arm()?;
+        assert!(!report.released()?);
+        driver.release()?;
+        report.wait(Instant::now() + Duration::from_secs(1))?;
+        assert!(duplicate.release().is_err());
+        assert!(arm().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_malformed_release_cannot_publish_the_report() -> EvidenceResult {
+        let directory = tempfile::tempdir()?;
+        let report = GrowthBarrier::arm(directory.path())?;
+        fs::write(&report.0, b"unexpected")?;
+        assert!(
+            report
+                .wait(Instant::now() + Duration::from_secs(1))
+                .is_err()
+        );
+        Ok(())
+    }
 
     #[test]
     fn report_follows_supplied_manifest_instead_of_returning_fixed_content() -> EvidenceResult {

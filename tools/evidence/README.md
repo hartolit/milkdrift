@@ -60,7 +60,12 @@ store, approves it and restores 30 days after the eligible withdrawals
 expire. The first collection stops partway through and resumes on restart.
 After resume, the consumer waits for an input while the client stays idle.
 The driver also checks service beside busy workers, cancellation, receipt
-exhaustion and protected controls. Use a release build for cost comparisons.
+exhaustion and protected controls. In both active modes two reports wait
+for an explicit release within the existing 30-second process limit. Stop
+one, let the waiting report finish while the other still accrues charges,
+then release the survivor. Stopping the finished report must preserve its
+publication and spending. Compare `charged_before_release_ms` and
+`late_stop` with the settled reports. Use a release build for cost comparisons.
 
 Keep the raw checkpoints, including the limits and the first and last
 generation of each measured interval. The driver requires a contiguous
@@ -110,7 +115,9 @@ the browser actually refreshed and read its result. Set `MILKDRIFT_CLI`
 to the absolute path of the matching `milkdrift` executable. After a lost
 reply the CLI recovers the receipt and revises a queued task to require
 the new answer. The browser then has to open the accepted task even
-though a link to it is already visible.
+though a link to it is already visible. Both CLI calls and the intervening
+reads share 25 seconds. The browser allows 30 seconds in all so the helper
+can start, reap a slow CLI child and report failure.
 The cases cover a paged graph, a rejected follow-up proposal with a separate human wait, and a failed
 historical producer whose undeclared report can be redirected to a compatible correction. Real Rust
 processes publish the correction files. The oversized case exceeds the original evidence declaration;

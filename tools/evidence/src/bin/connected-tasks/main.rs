@@ -143,6 +143,8 @@ enum Action {
         file: PathBuf,
         #[arg(long, default_value_t = 5000)]
         delay_ms: u64,
+        #[arg(long, hide = true)]
+        growth_barrier: bool,
     },
     /// Ask the running Rust fixture owner to perform a bounded lifecycle operation.
     Control {
@@ -187,13 +189,7 @@ async fn main() -> EvidenceResult {
             .await?
         }
         Action::Seed { root } => canvas_seeds::seed(&root).await,
-        Action::ConnectAnswer { root, cli } => {
-            tokio::time::timeout(
-                Duration::from_secs(30),
-                canvas_seeds::connect_answer(&root, &cli),
-            )
-            .await?
-        }
+        Action::ConnectAnswer { root, cli } => canvas_seeds::connect_answer(&root, &cli).await,
         Action::CanvasReport { kind } => canvas_seeds::report(&kind),
         Action::DeliveryReport { kind } => comparison::publish(kind),
         Action::Trace { root } => {
@@ -229,7 +225,11 @@ async fn main() -> EvidenceResult {
             active,
             steered,
         } => run_fixture(&root, &daemon, 1200, Mode::Baseline { active, steered }).await,
-        Action::CargoReport { file, delay_ms } => report::run(&file, delay_ms),
+        Action::CargoReport {
+            file,
+            delay_ms,
+            growth_barrier,
+        } => report::run(&file, delay_ms, growth_barrier),
         Action::Control { root, operation } => {
             let operation = match operation {
                 Control::RevokeVisitor => "revoke-visitor",

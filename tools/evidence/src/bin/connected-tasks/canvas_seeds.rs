@@ -143,21 +143,20 @@ async fn settled(
     workflow: &str,
     task: &str,
 ) -> EvidenceResult<TaskReadDto> {
-    let deadline = Instant::now() + Duration::from_secs(45);
-    loop {
-        let current = client.task(workflow, task).await?;
-        if matches!(
-            current.state,
-            TaskStateDto::Completed | TaskStateDto::Failed | TaskStateDto::Stopped
-        ) {
-            return Ok(current);
+    tokio::time::timeout(Duration::from_secs(45), async {
+        loop {
+            let current = client.task(workflow, task).await?;
+            if matches!(
+                current.state,
+                TaskStateDto::Completed | TaskStateDto::Failed | TaskStateDto::Stopped
+            ) {
+                return Ok(current);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        ensure(
-            Instant::now() < deadline,
-            "canvas fixture task did not settle",
-        )?;
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    })
+    .await
+    .map_err(|_| "canvas fixture task did not settle")?
 }
 
 // A queued task still needs a scheduler visit to record why it cannot start.
@@ -374,6 +373,16 @@ fn bind_answer(definition: &mut TaskDefinitionDto, producer: &str) {
 // Keep the receipt lookup separate from the new edit. The browser has
 // lost the reply and cannot supply an accepted task ID to this client.
 pub(super) async fn connect_answer(root: &Path, cli: &Path) -> EvidenceResult {
+    // The browser watchdog starts before this process. Leave five of its
+    // thirty seconds for launch, bounded child reaping and error reporting.
+    // A Tokio timer alone cannot interrupt a synchronous CLI call.
+    let deadline = Instant::now() + Duration::from_secs(25);
+    tokio::time::timeout_at(deadline.into(), recover_and_bind(root, cli, deadline))
+        .await
+        .map_err(|_| "answer recovery exceeded its deadline")?
+}
+
+async fn recover_and_bind(root: &Path, cli: &Path, deadline: Instant) -> EvidenceResult {
     let browser = fixture(root)?;
     let client = super::comparison::client(&browser, "a")?;
     let seeds: Value = serde_json::from_slice(&fs::read(root.join("canvas-seeds.json"))?)?;
@@ -389,15 +398,19 @@ pub(super) async fn connect_answer(root: &Path, cli: &Path) -> EvidenceResult {
         Ok(serde_json::from_value(value.take())?)
     };
     let version = ProtocolVersion::CURRENT;
-    let recovered = receipt(runner.success(&[
-        "workflow",
-        "verify-receipt",
-        path_text(&root.join("follow-up.json"))?,
-        "--protocol",
-        &format!("{}.{}", version.major, version.minor),
-        "--workflow",
-        &workflow,
-    ])?)?;
+    let recovered = receipt(runner.success_until(
+        &[
+            "workflow",
+            "verify-receipt",
+            path_text(&root.join("follow-up.json"))?,
+            "--protocol",
+            &format!("{}.{}", version.major, version.minor),
+            "--workflow",
+            &workflow,
+        ],
+        None,
+        deadline,
+    )?)?;
     ensure(
         recovered.workflow_id == workflow && recovered.aliases.len() == 1,
         "the browser edit must identify exactly one follow-up",
@@ -430,9 +443,10 @@ pub(super) async fn connect_answer(root: &Path, cli: &Path) -> EvidenceResult {
         "changes":[{"kind":"revise","task":reader.id,"expected_version":reader.version,
             "definition":reader.definition}]
     });
-    let revised = receipt(runner.success_with_input(
+    let revised = receipt(runner.success_until(
         &["workflow", "edit", &workflow, "-"],
-        &serde_json::to_vec(&edit)?,
+        Some(&serde_json::to_vec(&edit)?),
+        deadline,
     )?)?;
     ensure(
         revised.workflow_id == workflow
@@ -440,6 +454,10 @@ pub(super) async fn connect_answer(root: &Path, cli: &Path) -> EvidenceResult {
             && revised.request_id == "connect-accepted-answer"
             && revised.aliases.is_empty(),
         "the CLI did not confirm the revised reader",
+    )?;
+    ensure(
+        Instant::now() < deadline,
+        "answer edit exceeded its deadline",
     )?;
     write_private(
         &root.join("connected-answer.json"),

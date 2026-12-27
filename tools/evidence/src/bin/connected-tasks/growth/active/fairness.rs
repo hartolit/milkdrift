@@ -1,7 +1,7 @@
 //! Occupy both report permits. An unrelated ready model must finish while a
 //! third report still waits. Separate workflows isolate each execution clock.
 use super::{BRIEF, POLL, TASK_TIMEOUT, brief, client, delay_review, probe, renewal, repair};
-use crate::Daemon;
+use crate::{Daemon, report::GrowthBarrier};
 use milkdrift_control_client::ControlClient;
 use milkdrift_control_protocol::tasks::{
     ChangeWorkflowRequest, CreateWorkflowRequest, InputValue, NewTaskDto, TaskChangeDto,
@@ -147,15 +147,20 @@ fn retained_charge(start: u64, updated: u64, prior: u64, end: u64, total: u64) -
             .is_some_and(|maximum| total <= maximum)
 }
 
-async fn cancel(api: &ControlClient, before: &WorkflowReadDto) -> EvidenceResult<Value> {
+fn stop_request(before: &WorkflowReadDto) -> EvidenceResult<ChangeWorkflowRequest> {
     let current = task(before)?;
-    let stop = ChangeWorkflowRequest {
+    Ok(ChangeWorkflowRequest {
         request_id: current.stop_request_id.clone(),
         expected_generation: before.generation,
         changes: vec![TaskChangeDto::Stop {
             task: current.id.clone(),
         }],
-    };
+    })
+}
+
+async fn cancel(api: &ControlClient, before: &WorkflowReadDto) -> EvidenceResult<Value> {
+    let current = task(before)?;
+    let stop = stop_request(before)?;
     let id = &before.id;
     let receipt = api.change_workflow(id, &stop).await?;
     let after = observe(api, id, Observation::Settled(TaskStateDto::Stopped)).await?;
@@ -194,6 +199,46 @@ async fn cancel(api: &ControlClient, before: &WorkflowReadDto) -> EvidenceResult
     }))
 }
 
+// A late control still gets its own receipt. It cannot change a successful
+// publication into a cancellation or refund any of the executor's time.
+async fn late_stop(api: &ControlClient, id: &str) -> EvidenceResult<Value> {
+    let before = observe(api, id, Observation::Settled(TaskStateDto::Completed)).await?;
+    let current = task(&before)?;
+    let detail = api.task(id, &current.id).await?;
+    let result = api.task_result(id, &current.id).await?;
+    let stop = stop_request(&before)?;
+    let receipt = api.change_workflow(id, &stop).await?;
+    let after = api.workflow(id).await?;
+    ensure(
+        !current.stop_requested
+            && before.state == "completed"
+            && receipt.request_id == stop.request_id
+            && receipt.workflow_id == id
+            && before.generation.checked_add(1) == Some(receipt.generation)
+            && after.generation == receipt.generation
+            && after.state == before.state
+            && task(&after)? == current
+            && after.account == before.account
+            && after.active_execution_ms == before.active_execution_ms
+            && after.capacity.pending_releases == 0
+            && after.capacity.active_starts == 0
+            && api.task(id, &current.id).await? == detail
+            && api.task_result(id, &current.id).await? == result,
+        "late stop changed the completed report, its charge or its release",
+    )?;
+    renewal::verify_change(api, &stop, &receipt).await?;
+    ensure(
+        api.workflow(id).await? == after,
+        "late stop replay changed the settled workflow",
+    )?;
+    Ok(json!({
+        "workflow":id, "task":current.id, "state":current.state, "digest":result.digest,
+        "settled_generation":before.generation, "stop_generation":receipt.generation,
+        "charged_ms":after.active_execution_ms, "pending_releases":after.capacity.pending_releases,
+        "exact_stop_replay":true, "changed_reuse":"conflict"
+    }))
+}
+
 #[derive(serde::Serialize)]
 struct CompletedReport {
     workflow: String,
@@ -212,7 +257,9 @@ async fn completed_report(
     let report = task(&row)?;
     let result = api.task_result(id, &report.id).await?;
     ensure(
-        result.text.contains(&format!("Package: {name}")) && row.active_execution_ms > 0,
+        !report.stop_requested
+            && result.text.contains(&format!("Package: {name}"))
+            && row.active_execution_ms > 0,
         "report did not finish with its own manifest and elapsed charge",
     )?;
     Ok(CompletedReport {
@@ -228,6 +275,12 @@ async fn completed_report(
 
 pub(super) async fn run(instance: &Daemon) -> EvidenceResult<Value> {
     let api = client(instance)?;
+    let barrier = GrowthBarrier::arm(
+        instance
+            .config
+            .parent()
+            .ok_or("missing fixture directory")?,
+    )?;
     // Admission also requires an available capability. Accept the third
     // definition before filling the pool, then make its input ready last.
     let mut definition = repair::report("", None, true)?;
@@ -289,8 +342,28 @@ pub(super) async fn run(instance: &Daemon) -> EvidenceResult<Value> {
     )
     .await?;
     let cancelled = cancel(&api, &before_stop).await?;
-    let survivor = completed_report(&api, &second, "occupied").await?;
+    // Keep the second permit occupied until the waiting report finishes
+    // naturally. Only the cancelled process can have freed its place.
     let resumed = completed_report(&api, &third, "waiting").await?;
+    let held = observe(
+        &api,
+        &second,
+        Observation::ChargedAfter(occupied.active_execution_ms),
+    )
+    .await?;
+    barrier.release()?;
+    let survivor = completed_report(&api, &second, "occupied").await?;
+    ensure(
+        retained_charge(
+            survivor.started_at_ms,
+            held.updated_at,
+            held.active_execution_ms,
+            survivor.ended_at_ms,
+            survivor.active_execution_ms,
+        ),
+        "the surviving report lost its charge through release",
+    )?;
+    let late = late_stop(&api, &third).await?;
     let start = resumed.started_at_ms;
     // The binding receipt has no timestamp. The last pre-bind update
     // and the first observed busy update bracket readiness on one clock.
@@ -308,7 +381,8 @@ pub(super) async fn run(instance: &Daemon) -> EvidenceResult<Value> {
         "occupied_charges_after_neighbor_ms":[running.active_execution_ms,occupied.active_execution_ms],
         "ready_neighbor":{"workflow":ready.id,"created_at_ms":ready.created_at,
             "started_at_ms":served.started_at,"ended_at_ms":served.ended_at,"ready_delay_ms":delay},
-        "cancelled":cancelled,"other_report":survivor,"previously_busy":resumed
+        "cancelled":cancelled,"other_report":survivor,"previously_busy":resumed,
+        "charged_before_release_ms":held.active_execution_ms,"late_stop":late
     }))
 }
 

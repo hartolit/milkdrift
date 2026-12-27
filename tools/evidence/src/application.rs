@@ -500,8 +500,13 @@ impl CliRunner {
     /// # Errors
     /// Returns execution or JSON failure and refuses an exhausted enclosing deadline without
     /// granting the nested probe a fresh wait budget.
-    pub fn success_until(&self, arguments: &[&str], deadline: Instant) -> EvidenceResult<Value> {
-        let result = self.run_until(arguments, None, deadline);
+    pub fn success_until(
+        &self,
+        arguments: &[&str],
+        stdin: Option<&[u8]>,
+        deadline: Instant,
+    ) -> EvidenceResult<Value> {
+        let result = self.run_until(arguments, stdin, deadline);
         Self::success_result(arguments, result)
     }
 
@@ -1089,6 +1094,23 @@ mod tests {
         .ok_or("unrepresentable deadline accepted")?;
         assert_eq!(error.to_string(), "child command deadline overflow");
         Ok(())
+    }
+
+    #[test]
+    fn exhausted_journey_refuses_both_cli_reads_and_edits_before_spawn() {
+        let runner = CliRunner {
+            executable: PathBuf::from("must-not-start-on-an-expired-deadline"),
+            endpoint: String::new(),
+            token_file: PathBuf::from("unused-credential"),
+            forbidden_storage_path: PathBuf::from("unused-store"),
+        };
+        let end = Instant::now();
+        for input in [None, Some(b"{}".as_slice())] {
+            let result = runner.success_until(&["workflow", "edit"], input, end);
+            assert!(
+                matches!(result, Err(error) if error.to_string().contains("deadline exhausted before spawn"))
+            );
+        }
     }
 
     #[test]

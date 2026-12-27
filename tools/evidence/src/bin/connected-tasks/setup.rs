@@ -62,7 +62,7 @@ pub(super) fn configure(
     for folder in ["motion", "training", "render"] {
         fs::create_dir_all(directory.join("animation-project").join(folder))?;
     }
-    let profile = process_profile(&directory, executable, matches!(mode, Mode::Pressure))?;
+    let profile = process_profile(&directory, executable, mode)?;
     let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .canonicalize()?;
@@ -590,7 +590,7 @@ fn manager(
     credential(configuration, directory, role)
 }
 
-fn process_profile(directory: &Path, executable: &Path, pressure: bool) -> EvidenceResult<PathBuf> {
+fn process_profile(directory: &Path, executable: &Path, mode: Mode<'_>) -> EvidenceResult<PathBuf> {
     let (digest, size) = hash_file(executable)?;
     let mut profile = json!({
         "schema_version":2,
@@ -609,11 +609,22 @@ fn process_profile(directory: &Path, executable: &Path, pressure: bool) -> Evide
             "outputs":[{"name":"report","relative_path":"report.txt","media_type":"text/plain","required":true}],
             "limits":{"max_argv_entries":8,"max_argv_bytes":4096,"max_children_observed":4,"max_files":8,"max_file_bytes":1048576,"max_total_materialized_bytes":2097152,
                 "max_path_bytes":4096,"max_directory_depth":16,"artifact_chunk_bytes":65536,"max_output_files":4,"max_total_output_bytes":2097152,
-                "wall_timeout_ms":30000,"graceful_termination_ms":100,"forced_termination_ms":100,"heartbeat_interval_ms":100},
+                "wall_timeout_ms":super::report::WALL_MS,"graceful_termination_ms":100,"forced_termination_ms":100,"heartbeat_interval_ms":100},
             "restart":"retain_uncertain","platform":milkdrift_local_process::PlatformSupport::current(),"max_concurrent":2,"extensions":{}
         }
     });
-    if pressure {
+    if matches!(mode, Mode::Baseline { active: true, .. }) && directory.ends_with("daemon-a") {
+        ensure(
+            super::report::growth_directory(executable)? == directory,
+            "growth report barrier is outside its configured daemon directory",
+        )?;
+        profile
+            .pointer_mut("/profile/arguments")
+            .and_then(Value::as_array_mut)
+            .ok_or("missing process arguments")?
+            .push(json!("--growth-barrier"));
+    }
+    if matches!(mode, Mode::Pressure) {
         let body = profile
             .get_mut("profile")
             .ok_or("missing process profile")?;
@@ -704,6 +715,65 @@ fn private_directory(path: &Path) -> EvidenceResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_active_growth_on_the_first_daemon_configures_the_report_barrier() -> EvidenceResult {
+        let growth = Mode::Baseline {
+            active: true,
+            steered: false,
+        };
+        for (mode, daemon, held) in [
+            (growth, "daemon-a", true),
+            (growth, "daemon-b", false),
+            (
+                Mode::Baseline {
+                    active: true,
+                    steered: true,
+                },
+                "daemon-a",
+                true,
+            ),
+            (
+                Mode::Baseline {
+                    active: false,
+                    steered: false,
+                },
+                "daemon-a",
+                false,
+            ),
+            (Mode::Serve { canvas_cases: true }, "daemon-a", false),
+            (Mode::Check(Path::new("cli")), "daemon-a", false),
+        ] {
+            let root = tempfile::tempdir()?;
+            let directory = root.path().canonicalize()?.join(daemon);
+            fs::create_dir(&directory)?;
+            let tools = root.path().canonicalize()?.join("tools");
+            fs::create_dir(&tools)?;
+            let helper = tools.join(format!("cargo-report{}", std::env::consts::EXE_SUFFIX));
+            write_private(&helper, b"fixture")?;
+            let profile: Value =
+                serde_json::from_slice(&fs::read(process_profile(&directory, &helper, mode)?)?)?;
+            let mut arguments = vec!["cargo-report", "--file", "Cargo.toml", "--delay-ms", "5000"];
+            if held {
+                arguments.push("--growth-barrier");
+            }
+            assert_eq!(
+                profile.pointer("/profile/arguments"),
+                Some(&json!(arguments))
+            );
+            assert_eq!(
+                profile.pointer("/profile/limits/wall_timeout_ms"),
+                Some(&json!(30_000))
+            );
+            if held {
+                let wrong_root = tempfile::tempdir()?;
+                let wrong = wrong_root.path().join("daemon-a");
+                fs::create_dir(&wrong)?;
+                assert!(process_profile(&wrong, &helper, mode).is_err());
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn invalid_scope_never_falls_back_to_a_broader_grant() -> EvidenceResult {
