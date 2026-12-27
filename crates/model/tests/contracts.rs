@@ -66,6 +66,27 @@ fn model_task_document_is_canonical_and_rejects_hostile_shape() -> TestResult {
 }
 
 #[test]
+fn image_references_remain_valid_but_generic_parts_are_not_model_inputs() -> TestResult {
+    let mut document = serde_json::to_value(ModelTaskRequestDocument::new(request()?))?;
+    for kind in ["image", "file", "artifact"] {
+        *document
+            .pointer_mut("/request/messages/1/parts/0")
+            .ok_or("user part absent")? = json!({
+            "type":kind,
+            "reference":{"identity":"diagram","digest":"a".repeat(64),
+                         "media_type":"image/png","size_bytes":64}
+        });
+        let decoded = ModelTaskRequestDocument::from_json(&serde_json::to_vec(&document)?);
+        if kind == "image" {
+            assert_eq!(serde_json::to_value(decoded?)?, document);
+        } else {
+            assert!(decoded.is_err(), "accepted a generic {kind} part");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn fresh_marker_is_required_and_cannot_carry_prior_state() -> TestResult {
     let mut value = serde_json::to_value(ModelTaskRequestDocument::new(request()?))?;
     let field = value

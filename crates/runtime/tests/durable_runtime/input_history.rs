@@ -189,9 +189,16 @@ fn input_only_edits_preserve_a_paused_start_without_reading_unrelated_history() 
     // verification reader sees the intact neighbor from before the fault.
     let healthy = super::read_faults::ReadFaults::new(store.clone());
     healthy.replace_on_read(&id, intact)?;
-    expected.work_index = None;
-    expected.work_index = WorkflowRecord::project_work_index(&healthy, expected.clone())?;
-    assert_eq!(store.workflow(&id)?.as_ref(), Some(&expected));
+    let actual = store.workflow(&id)?.ok_or("edited snapshot absent")?;
+    WorkflowRecord::verify_import(&healthy, actual.clone())?;
+    // The edit advances the index digest but leaves both tasks in place.
+    assert_eq!(
+        expected.work_index.as_ref().and_then(|v| v.get(0)),
+        actual.work_index.as_ref().and_then(|v| v.get(0))
+    );
+    assert_ne!(expected.work_index, actual.work_index);
+    expected.work_index.clone_from(&actual.work_index);
+    assert_eq!(actual, expected);
     let window = runtime
         .task_window(&id, TaskSelection::One(&started))?
         .ok_or("missing start")?;

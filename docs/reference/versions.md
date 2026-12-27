@@ -10,7 +10,7 @@ version and redb format below.
 | --- | --- | --- |
 | Capability descriptor / resolved snapshot | 1 / 3 | Exact owning reader; incompatible input refused. |
 | Invocation request | 3 | Exact owning reader; incompatible input refused. |
-| Model document / endpoint profile | 1 / 2 | Requests keep the required fresh marker. Profiles cannot advertise provider sessions. |
+| Model document / endpoint profile | 1 / 2 | Requests require the fresh marker and accept text or image message parts. Use named inputs for captured text and prior answers. Profiles cannot advertise generic files or provider sessions. |
 | Authority grant / authorization decision | 5 / 3 | Earlier operation selectors keep their exact claims and digest. New managed bootstrap grants use revision 3. |
 | Administrative integrity cursor | 11 | Checks ownership of task records, invocation proofs, workflow decisions, dependencies, timestamps, supplied artifact links, expiry queue entries and both storage and retention approvals. A position can occupy 1,062 bytes to accommodate the longest stored receipt key. Restart older scans from the beginning. |
 | Peer hot record / compact tombstone | 5 / 3 | Exact owning reader; incompatible input refused. |

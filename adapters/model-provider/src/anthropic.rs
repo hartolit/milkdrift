@@ -51,11 +51,6 @@ pub(crate) fn request(
                     let data = base64::engine::general_purpose::STANDARD.encode(load(reference)?);
                     content.push(json!({"type":"image","source":{"type":"base64","media_type":media,"data":data}}));
                 }
-                ContentPart::Artifact { .. } | ContentPart::File { .. } => {
-                    return Err(HttpError::Policy(
-                        "Anthropic native mapping does not support generic artifact/file parts",
-                    ));
-                }
             }
         }
         for call in message.tool_calls() {

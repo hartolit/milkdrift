@@ -6,9 +6,10 @@ frozen instructions and explicitly named inputs; the configured model-provider a
 transport and feature negotiation.
 
 `ModelTaskRequestDocument` encodes a bounded, versioned request as canonical JSON. Hosted invocations
-supply that document as inline JSON or an immutable artifact under `MODEL_TASK_INPUT_NAME`. Explicit
-text and artifact inputs are materialized by the host with content integrity and source provenance;
-there is no implicit traversal of prior workflow history.
+supply that document as inline JSON or an immutable artifact under `MODEL_TASK_INPUT_NAME`.
+Within the document, a message can contain text and selected image references. Generic
+`file` and `artifact` parts fail decoding. Give captured text and previous answers their
+own named inputs so the host can check access and preserve where each value came from.
 
 The request's output allowance and the configured endpoint's supported token contract are distinct.
 The adapter must establish an enforceable bound before a task can enter. Unsupported roles, tools,

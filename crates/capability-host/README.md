@@ -17,6 +17,13 @@ using the current authorized catalog and durable clock. Clients need no snapshot
 or private profile rules. This performs no adapter preparation or execution: submission and final
 entry still recheck their own authority and lifecycle boundaries.
 
+For model calls, the host checks the [request document](../model/README.md)
+when preparing a direct request and again before accepting a new submission.
+An invalid inline document or direct upload leaves the request key free.
+A peer can supply the document as an artifact after acceptance. The adapter
+checks those bytes during preparation. A refusal then leaves a failed
+execution with its original receipt and no provider call.
+
 `DirectInputSelection` freezes explicit inputs. Ordinary task dispatch retains its real workflow
 coordinates in `AdapterInputSelection::Task` and uses the same bounded materializer as direct work.
 The accepted request carries the exact input bytes or immutable artifact references; no adapter

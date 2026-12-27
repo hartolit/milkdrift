@@ -42,7 +42,7 @@ impl PeerService {
                 )?;
                 Ok((!valid).then_some(InputRefusal {
                     code: "invalid_model_input",
-                    detail: "Supply a fresh model task document with named inputs",
+                    detail: "Supply a fresh model task with text or image parts. Use named inputs for captured text and prior answers",
                 }))
             }
             (crate::managed::MANAGED_COMMAND_SCHEMA_ID, "resource.manage") => {

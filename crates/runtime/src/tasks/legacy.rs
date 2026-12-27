@@ -214,24 +214,6 @@ impl WorkflowRecord {
         })
     }
 
-    /// Check the index projection against a complete invocation inventory.
-    /// A version 6 document carrying its original index uses its historical
-    /// lineage counts. Use [Self::upgrade_work_index] for offline replacement.
-    ///
-    /// # Errors
-    /// Refuses a generation conflict or inconsistent task evidence.
-    pub fn project_work_index(
-        store: &dyn WorkflowReader,
-        mut snapshot: WorkflowSnapshot,
-    ) -> Result<Option<serde_json::Value>, RuntimeError> {
-        let record = Self::projection_record(store, &mut snapshot)?;
-        if record.schema_version == 6 && snapshot.work_index.is_some() {
-            super::index::derive_historical(&record).map(Some)
-        } else {
-            super::index::reconstruct(&record, &snapshot).map(|rebuilt| Some(rebuilt.work_index))
-        }
-    }
-
     /// Verify a workflow after reopening a staged conversion. This checks both
     /// previously embedded tasks and stores that already had separate task rows.
     /// It never resumes work or asks an executor to repeat an observation.
@@ -430,14 +412,7 @@ impl WorkflowRecord {
         })
     }
 
-    /// Verify a historical task envelope on a stopped, privately copied generation.
-    /// The returned record is for inspection. It carries no authority to activate
-    /// the copy, execute a task or resume a model admission.
-    ///
-    /// # Errors
-    /// Refuses unsupported documents, contradictory identity, versions, reservations,
-    /// entry evidence and frozen managed execution facts.
-    pub fn inspect_legacy(snapshot: LegacyWorkflowSnapshot) -> Result<Self, RuntimeError> {
+    fn inspect_legacy(snapshot: LegacyWorkflowSnapshot) -> Result<Self, RuntimeError> {
         if snapshot
             .document
             .get("tasks")

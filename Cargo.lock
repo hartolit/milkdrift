@@ -1293,6 +1293,7 @@ dependencies = [
  "milkdrift-capability",
  "milkdrift-capability-host",
  "milkdrift-contracts",
+ "milkdrift-model-provider",
  "milkdrift-peer-protocol",
  "milkdrift-persistence",
  "milkdrift-redb-store",

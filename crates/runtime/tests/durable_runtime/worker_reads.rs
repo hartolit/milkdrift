@@ -101,14 +101,21 @@ fn completion_without_entry_during_preparation_cannot_release_the_claim() -> Tes
     let id = fixture.create(1)?;
     let dispatch = fixture.runtime.tick(1)?.pop().ok_or("start absent")?;
     let mut task = fixture.task(&dispatch)?;
+    // The deterministic twin really completed the same start. Its
+    // verified index alone cannot prove entry or settlement in this store.
+    let twin_root = tempfile::tempdir()?;
+    let twin = Fixture::open(twin_root.path())?;
+    assert_eq!(twin.create(1)?, id);
+    assert_eq!(twin.runtime.tick(1)?, [dispatch.clone()]);
+    twin.runtime.execute(dispatch.clone())?;
+    let completed = twin.store.workflow(&id)?.ok_or("twin snapshot absent")?;
+    WorkflowRecord::verify_import(twin.store.as_ref(), completed.clone())?;
     let store = fixture.store.clone();
-    let faults = fixture.read_faults.clone();
     let executor = &fixture.executor;
     executor.after_preparation.arm(move || {
         let mut broken = next_commit(&store, &id)?;
         task.state = TaskState::Completed;
         task.ended_at = task.started_at;
-        faults.replace_on_read(&id, &task)?;
         broken.lineage_changes.insert(task.id.clone(), Some(0));
         broken
             .task_rows
@@ -125,17 +132,11 @@ fn completion_without_entry_during_preparation_cannot_release_the_claim() -> Tes
         snapshot.reserved_receipts = 0;
         snapshot.reserved_bytes = 0;
         snapshot.load = Some(Default::default());
-        // Rebuild against the selected task generation before the write.
-        // The worker must reject the missing proof even with a valid index.
-        let mut source = snapshot.clone();
-        source.generation = broken.expected_generation.ok_or("generation absent")?;
-        *source
-            .document
-            .get_mut("generation")
-            .ok_or("generation absent")? = source.generation.into();
-        source.work_index = None;
-        snapshot.work_index = WorkflowRecord::project_work_index(faults.as_ref(), source)?;
-        faults.clear()?;
+        assert_eq!(
+            snapshot.document.get("decision_generation"),
+            completed.document.get("decision_generation")
+        );
+        snapshot.work_index = completed.work_index;
         store.commit_workflow(broken)?;
         Ok(())
     })?;

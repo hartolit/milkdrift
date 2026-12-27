@@ -679,14 +679,13 @@ fn a_stale_ready_index_cannot_hide_an_open_attempt_or_dispatch_it_twice() -> Tes
     let ready = store.workflow(&id)?.ok_or("snapshot absent")?;
     let start = runtime.tick(1)?.pop().ok_or("start absent")?;
     let mut running = store.workflow(&id)?.ok_or("snapshot absent")?;
+    WorkflowRecord::verify_import(store.as_ref(), running.clone())?;
     let accepted = running.work_index.take().ok_or("missing work index")?;
     assert!(matches!(
-        WorkflowRecord::from_snapshot(store.as_ref(), running.clone()),
+        WorkflowRecord::from_snapshot(store.as_ref(), running),
         Err(RuntimeError::InvalidHistory(_))
     ));
-    let projected = WorkflowRecord::project_work_index(store.as_ref(), running)?;
-    assert_eq!(projected.as_ref(), Some(&accepted));
-    assert_ne!(projected, ready.work_index);
+    assert_ne!(ready.work_index.as_ref(), Some(&accepted));
 
     // Both indexes came from healthy commits. Moving one beside another
     // generation's task rows must fail before the scheduler changes anything.
@@ -710,7 +709,7 @@ fn a_stale_ready_index_cannot_hide_an_open_attempt_or_dispatch_it_twice() -> Tes
     assert_eq!(executor.entry_count(), 0);
 
     let mut repaired = next_commit(&store, &id)?;
-    repaired.snapshot.work_index = projected;
+    repaired.snapshot.work_index = Some(accepted);
     store.commit_workflow(repaired)?;
     assert!(runtime.tick(1)?.is_empty());
     runtime.execute(start)?;

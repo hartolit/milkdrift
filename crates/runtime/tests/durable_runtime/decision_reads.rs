@@ -217,31 +217,49 @@ fn guarded_decisions_refuse_missing_misdirected_or_duplicate_history() -> TestRe
         .document
         .get_mut("admissions")
         .ok_or("admissions absent")? = values;
-    // A physical 33 comparison uses the current layout after upgrading
-    // the account, even though its prior index is still present.
-    assert_eq!(
-        WorkflowRecord::project_work_index(faults.as_ref(), historical.clone())?,
-        snapshot.work_index
-    );
+    let upgraded = WorkflowRecord::upgrade_work_index(faults.as_ref(), historical.clone(), 39)?;
+    assert_eq!(upgraded.previous, snapshot.work_index);
+    assert_eq!(upgraded.work_index, snapshot.work_index);
+    // Both planners succeeded. The document 6 owner stored aggregate
+    // flags but no counts for these closed roots. Hash its field order.
     let mut previous_layout = historical.clone();
+    previous_layout.load = None;
+    previous_layout.activity.wakes = None;
+    let previous = r#"{"live":{},"settled":{"count":2,"non_stopped":true,"failed":false,"unmet":false,"lineages":{}},"pending":[]}"#;
+    let digest =
+        blake3::hash(format!(r#"["{id}",{},{previous}]"#, original.decision_generation).as_bytes());
+    previous_layout.work_index = Some(json!([
+        serde_json::from_str::<Value>(previous)?,
+        digest.to_string()
+    ]));
     *previous_layout
         .document
         .get_mut("schema_version")
         .ok_or("missing version")? = 6.into();
-    assert!(WorkflowRecord::project_work_index(faults.as_ref(), previous_layout.clone()).is_err());
+    assert!(
+        WorkflowRecord::upgrade_work_index(faults.as_ref(), previous_layout.clone(), 33).is_err()
+    );
     previous_layout
         .document
         .as_object_mut()
         .ok_or("metadata absent")?
         .remove("account")
         .ok_or("account absent")?;
-    let previous = WorkflowRecord::project_work_index(faults.as_ref(), previous_layout.clone())?;
-    assert_ne!(previous, snapshot.work_index);
-    previous_layout.work_index = None;
+    let result = WorkflowRecord::upgrade_work_index(faults.as_ref(), previous_layout.clone(), 33)?;
+    assert_eq!(result.previous, previous_layout.work_index);
+    assert_ne!(result.previous, snapshot.work_index);
+    assert_eq!(result.work_index, snapshot.work_index);
     assert_eq!(
-        WorkflowRecord::project_work_index(faults.as_ref(), previous_layout)?,
-        snapshot.work_index
+        result.closed_lineages,
+        BTreeMap::from([(source.clone(), 0), (child.clone(), 0)])
     );
+    previous_layout.work_index = None;
+    assert!(
+        WorkflowRecord::upgrade_work_index(faults.as_ref(), previous_layout.clone(), 33).is_err()
+    );
+    let unindexed = WorkflowRecord::upgrade_work_index(faults.as_ref(), previous_layout, 27)?;
+    assert_eq!(unindexed.previous, None);
+    assert_eq!(unindexed.work_index, snapshot.work_index);
     assert!(faults.take_decision_reads()?.is_empty());
     historical.entered_invocations.clear();
     assert!(WorkflowRecord::from_snapshot(faults.as_ref(), historical).is_err());

@@ -59,12 +59,18 @@ independent. This retires the transfer part of
 
 Keep the explicit fresh marker in model requests. Omitting it would change
 accepted digests and leave ambiguous input. The direct host can reject
-old inline and locally readable requests before admission. A peer can
-stage an artifact only after acceptance. In that case the host keeps the
+old inline and locally readable requests before admission. A peer may
+stage an artifact after acceptance. In that case the host keeps the
 receipt and checks the document before provider entry. A new task can
 still select a named output and one invocation can still exchange tool
 messages. Neither requires the graph reconstruction in
 [0036](0036-explicit-model-continuation.md).
+
+Version 1 model requests now reject generic `file` and `artifact` message
+parts at decoding. No valid profile could send them. Text and selected image
+parts keep their encoding, as do whole requests supplied as artifacts.
+Retain earlier serving requests as opaque inputs for receipt comparison.
+Comparing a retry must never require decoding those inputs as a new call.
 
 ## Consequences
 

@@ -2,6 +2,9 @@
 
 use super::support::*;
 
+#[path = "artifact_transfer/model.rs"]
+mod model;
+
 #[test]
 fn request_bound_input_staging_precedes_acceptance_and_preserves_foreign_causes() -> TestResult {
     let root = tempfile::tempdir()?;

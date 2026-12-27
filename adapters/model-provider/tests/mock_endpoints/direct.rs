@@ -137,6 +137,25 @@ fn old_sessions_and_invalid_documents_refuse_inline_and_artifact_before_http() -
 }
 
 #[test]
+fn generic_message_parts_refuse_inline_and_artifact_before_http() -> TestResult {
+    let task = ModelTaskRequestDocument::new(super::uncertainty::ordinary_task(false)?);
+    let mut document = serde_json::to_value(task)?;
+    for kind in ["file", "artifact"] {
+        *document
+            .pointer_mut("/request/messages/0/parts/0")
+            .ok_or("part absent")? = json!({
+            "type":kind,
+            "reference":{"identity":"report","digest":"b".repeat(64),
+                         "media_type":"text/plain","size_bytes":128}
+        });
+        for artifact in [false, true] {
+            refuse_before_http(&document, artifact, "named inputs")?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn unadvertised_streaming_refuses_before_http() -> TestResult {
     let task = ModelTaskRequestDocument::new(super::uncertainty::ordinary_task(true)?);
     refuse_before_http(&serde_json::to_value(task)?, false, "streaming")

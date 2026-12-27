@@ -275,7 +275,7 @@ async fn controlled_model_uses_selected_text_and_file_then_only_the_named_answer
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn direct_model_refuses_old_sessions_before_acceptance_and_preserves_exact_replay()
+async fn direct_model_refuses_old_sessions_and_generic_parts_before_acceptance_and_preserves_exact_replay()
 -> TestResult {
     let directory = TempDir::new()?;
     let model = ModelFixture::start().await?;
@@ -307,6 +307,41 @@ async fn direct_model_refuses_old_sessions_before_acceptance_and_preserves_exact
         limits: None,
     };
     let fresh = client.prepare_invocation(&draft).await?;
+    let upload = async |name: &str, value: &Value| -> TestResult<InputReference> {
+        let metadata = client
+            .upload_input(&InputUploadRequest::from_content(
+                draft.host.to_string(),
+                format!("{name}-document"),
+                "application/json".into(),
+                "restricted".into(),
+                &serde_json::to_vec(value)?,
+            )?)
+            .await?;
+        Ok(InputReference::new(
+            "milkdrift.model_task",
+            InvocationValueReference::Artifact {
+                reference: ArtifactReference::new(
+                    metadata.artifact_id,
+                    metadata.digest,
+                    Some(metadata.content_type),
+                    Some(metadata.size),
+                )?,
+            },
+        )?)
+    };
+    let fresh_upload = upload("fresh", &document).await?;
+    let mut invalid = Vec::new();
+    for kind in ["file", "artifact"] {
+        let mut generic = document.clone();
+        *generic
+            .pointer_mut("/request/messages/0/parts/0")
+            .ok_or("missing message part")? = json!({
+            "type":kind,
+            "reference":{"identity":"notes","digest":"a".repeat(64),
+                         "size_bytes":18,"media_type":"text/plain"}
+        });
+        invalid.push((kind, generic));
+    }
     *document
         .pointer_mut("/request/session")
         .ok_or("session absent")? = json!({"type":"provider_managed","session_id":"previous"});
@@ -320,28 +355,14 @@ async fn direct_model_refuses_old_sessions_before_acceptance_and_preserves_exact
         "response":{"identity":"response","digest":"1".repeat(64),"size_bytes":1,
             "media_type":"application/vnd.milkdrift.model-response.v1+json"}
     });
-    let metadata = client
-        .upload_input(&InputUploadRequest::from_content(
-            draft.host.to_string(),
-            "history-document".into(),
-            "application/json".into(),
-            "restricted".into(),
-            &serde_json::to_vec(&document)?,
-        )?)
-        .await?;
-    let uploaded = InputReference::new(
-        "milkdrift.model_task",
-        InvocationValueReference::Artifact {
-            reference: ArtifactReference::new(
-                metadata.artifact_id,
-                metadata.digest,
-                Some(metadata.content_type),
-                Some(metadata.size),
-            )?,
-        },
-    )?;
+    invalid.push(("history", document));
+    let mut refused = vec![managed];
+    for (name, value) in invalid {
+        refused.push(upload(name, &value).await?);
+        refused.push(inline(value)?);
+    }
     let mut stale = fresh.clone();
-    for input in [managed, inline(document)?, uploaded] {
+    for input in refused {
         draft.inputs = vec![input];
         assert!(matches!(client.prepare_invocation(&draft).await,
             Err(ClientError::Api(error)) if error.code == ErrorCode::InvalidInput
@@ -371,37 +392,48 @@ async fn direct_model_refuses_old_sessions_before_acceptance_and_preserves_exact
             .map_err(|_| "fixture lock")?
             .is_empty()
     );
-    let InvocationAcceptance::Accepted {
-        execution,
-        replayed: false,
-        ..
-    } = client.invoke(&fresh).await?
-    else {
-        return Err("corrected request did not retain the free key".into());
-    };
-    assert!(matches!(client.invoke(&fresh).await?,
-        InvocationAcceptance::Accepted { replayed: true, execution: same, .. } if same == execution));
-    assert!(matches!(client.invoke(&stale).await?,
-        InvocationAcceptance::Rejected { code, known_execution: Some(same), .. }
-            if code == "idempotency_conflict" && same == execution));
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        let page = client.invocation_observations(&execution, 0, 32).await?;
-        if page.closed {
-            let terminal = page
-                .observations
-                .iter()
-                .find_map(|item| item.event.kind().terminal())
-                .ok_or("model terminal missing")?;
-            assert_eq!(terminal.status(), TerminalStatus::Success, "{page:?}");
-            break;
+    draft.inputs = vec![fresh_upload];
+    draft.request_id = PeerRequestId::new("direct-upload")?;
+    let uploaded = client.prepare_invocation(&draft).await?;
+    for request in [fresh, uploaded] {
+        let InvocationAcceptance::Accepted {
+            execution,
+            replayed: false,
+            ..
+        } = client.invoke(&request).await?
+        else {
+            return Err("corrected request did not retain the free key".into());
+        };
+        assert!(matches!(
+            client.invoke(&request).await?,
+            InvocationAcceptance::Accepted { replayed: true, execution: same, .. } if same == execution
+        ));
+        if request.request_id == stale.request_id {
+            assert!(matches!(
+                client.invoke(&stale).await?,
+                InvocationAcceptance::Rejected { code, known_execution: Some(same), .. }
+                    if code == "idempotency_conflict" && same == execution
+            ));
         }
-        if tokio::time::Instant::now() > deadline {
-            return Err("direct model did not finish".into());
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let page = client.invocation_observations(&execution, 0, 32).await?;
+            if page.closed {
+                let terminal = page
+                    .observations
+                    .iter()
+                    .find_map(|item| item.event.kind().terminal())
+                    .ok_or("model terminal missing")?;
+                assert_eq!(terminal.status(), TerminalStatus::Success, "{page:?}");
+                break;
+            }
+            if tokio::time::Instant::now() > deadline {
+                return Err("direct model did not finish".into());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert_eq!(model.requests.lock().map_err(|_| "fixture lock")?.len(), 1);
+    assert_eq!(model.requests.lock().map_err(|_| "fixture lock")?.len(), 2);
     daemon.stop().await
 }
 pub(super) fn configuration_with_model(

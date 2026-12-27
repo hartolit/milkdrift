@@ -552,12 +552,21 @@ fn endpoint_policy_rejects_remote_plaintext_and_cross_origin_redirects_by_defaul
     assert_eq!(contract.side_effect(), SideEffectClass::Unknown);
     assert_eq!(contract.idempotency(), IdempotencyBehavior::Unsupported);
     assert_eq!(contract.cancellation(), CancellationBehavior::BestEffort);
+    assert_eq!(
+        contract
+            .features()
+            .keys()
+            .map(|id| id.as_str())
+            .collect::<Vec<_>>(),
+        ["model.role.system"]
+    );
     let bytes = canonical.to_canonical_json()?;
     assert_eq!(EndpointProfile::from_json(&bytes)?, canonical);
     for (field, invalid) in [
         ("schema_version", json!(1)),
         ("surprise", json!(true)),
         ("features", json!(["system_role", "provider_sessions"])),
+        ("features", json!(["system_role", "files"])),
     ] {
         let mut hostile: Value = serde_json::from_slice(&bytes)?;
         hostile

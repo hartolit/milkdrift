@@ -102,8 +102,6 @@ pub enum ModelFeature {
     StructuredOutput,
     /// Image content parts.
     Images,
-    /// Generic file content parts.
-    Files,
     /// Typed reasoning controls.
     Reasoning,
 }
@@ -385,11 +383,6 @@ impl EndpointProfile {
                 ));
             }
             _ => {}
-        }
-        if self.features.contains(&ModelFeature::Files) {
-            return Err(ProfileError::Invalid(
-                "this adapter has no protocol mapping for generic files".to_owned(),
-            ));
         }
         Ok(())
     }

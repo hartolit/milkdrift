@@ -47,11 +47,6 @@ pub(crate) fn request(
                         "image_url": {"url": format!("data:{media};base64,{data}")}
                     }));
                 }
-                ContentPart::Artifact { .. } | ContentPart::File { .. } => {
-                    return Err(HttpError::Policy(
-                        "generic artifact/file mapping is unsupported by OpenAI-compatible chat",
-                    ));
-                }
             }
         }
         let content = match parts.as_slice() {

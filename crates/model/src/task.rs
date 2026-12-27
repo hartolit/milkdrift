@@ -31,11 +31,10 @@ pub enum MessageRole {
     ToolResult,
 }
 
-/// Text or an immutable content reference in a message.
+/// Text or an immutable image reference in a message.
 ///
-/// References keep large content out of the request document; the adapter materializes
-/// supported parts. The current mappings support configured images but refuse generic
-/// artifact/file parts. Representable contract variants do not imply endpoint support.
+/// Images require a mapping that can load the selected reference. Supply
+/// captured text and previous answers as named inputs to the invocation.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case", tag = "type", deny_unknown_fields)]
 pub enum ContentPart {
@@ -44,19 +43,9 @@ pub enum ContentPart {
         /// Bounded UTF-8 content.
         text: String,
     },
-    /// Generic immutable artifact reference.
-    Artifact {
-        /// Exact immutable artifact.
-        reference: ArtifactReference,
-    },
     /// Image reference with exact media facts in the artifact reference.
     Image {
         /// Exact immutable image artifact.
-        reference: ArtifactReference,
-    },
-    /// File/document reference.
-    File {
-        /// Exact immutable file artifact.
         reference: ArtifactReference,
     },
 }

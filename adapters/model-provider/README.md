@@ -58,7 +58,11 @@ then reject features they cannot encode rather than silently dropping them.
 | Developer role | Available when advertised | Refused |
 | Structured JSON output | Sends the requested schema; parses returned JSON | Refused |
 | Reasoning | Maps effort when advertised; reasoning-unit budget refused | Refused |
-| Generic files | Refused | Refused |
+
+Neither mapping offers a `files` profile feature. The [model document reader](../../crates/model/README.md)
+rejects generic file and artifact parts. You can still supply the entire request as an
+artifact or give a text file its own input name. The host checks the selected content
+before sending anything to the endpoint.
 
 These are Milkdrift mapping choices, not claims about every endpoint implementing either API.
 Anthropic and unqualified OpenAI-compatible profiles send `max_tokens`. A qualified text profile

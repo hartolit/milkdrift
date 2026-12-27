@@ -176,6 +176,15 @@ mod tests {
             .get_mut("token_limits")
             .ok_or("fixture token limits missing")? = json!({"type":"byte_bpe","maximum_input_tokens":65536,"maximum_output_tokens":4096,
             "template_tokens_per_message":64,"template_tokens_per_request":128,"output_control":"max_tokens","source":"controlled fixture"});
+        let mut unsupported = profile.clone();
+        unsupported
+            .get_mut("features")
+            .and_then(serde_json::Value::as_array_mut)
+            .ok_or("fixture features missing")?
+            .push(json!("files"));
+        fs::write(&source, serde_json::to_vec(&unsupported)?)?;
+        assert!(setup().is_err());
+        assert!(!output.exists());
         fs::write(&source, serde_json::to_vec(&profile)?)?;
         fs::create_dir(directory.path().join("data"))?;
         assert!(setup().is_err());

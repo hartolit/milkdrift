@@ -1064,15 +1064,18 @@ fn offline_legacy_wait_keeps_a_pause_start_and_receipt_at_row_cutover() -> TestR
         .as_object_mut()
         .ok_or("legacy document absent")?
         .insert("tasks".into(), serde_json::to_value(&*current.tasks)?);
-    let inspected = milkdrift_runtime::WorkflowRecord::inspect_legacy(historical.clone())?;
-    assert_eq!(inspected.account, current.account);
+    let projected = WorkflowRecord::project_legacy(historical.clone())?;
+    assert_eq!(
+        projected.snapshot.document.get("account"),
+        Some(&serde_json::to_value(current.account)?)
+    );
     let mut ambiguous = historical.clone();
     ambiguous
         .document
         .as_object_mut()
         .ok_or("document absent")?
         .insert("account".into(), serde_json::to_value(current.account)?);
-    assert!(WorkflowRecord::inspect_legacy(ambiguous).is_err());
+    assert!(WorkflowRecord::project_legacy(ambiguous).is_err());
     for field in [
         "/admitted_tasks",
         "/admitted_model_batches",
@@ -1086,18 +1089,15 @@ fn offline_legacy_wait_keeps_a_pause_start_and_receipt_at_row_cutover() -> TestR
             .ok_or("missing account")? = u64::MAX.into();
         assert!(
             matches!(
-                WorkflowRecord::inspect_legacy(malformed),
+                WorkflowRecord::project_legacy(malformed),
                 Err(milkdrift_runtime::RuntimeError::InvalidHistory(_))
             ),
             "{field}"
         );
     }
     assert_eq!(
-        inspected
-            .pause
-            .as_ref()
-            .map(|pause| pause.question.as_str()),
-        Some("Review old request")
+        projected.snapshot.document.get("pause"),
+        Some(&serde_json::json!({"generation": prior, "question": "Review old request"}))
     );
     // Online readers refuse the old envelope. Only a checked projection
     // of the historical state can be paired with the original task rows.
@@ -1105,7 +1105,6 @@ fn offline_legacy_wait_keeps_a_pause_start_and_receipt_at_row_cutover() -> TestR
         milkdrift_runtime::WorkflowRecord::from_snapshot(fixture.store.as_ref(), snapshot.clone())
             .is_err()
     );
-    let projected = WorkflowRecord::project_legacy(historical.clone())?;
     assert_eq!(projected.inputs, create.inputs);
     assert!(projected.snapshot.input_heads.is_empty());
     assert!(projected.snapshot.work_index.is_some());
@@ -1148,12 +1147,12 @@ fn offline_legacy_wait_keeps_a_pause_start_and_receipt_at_row_cutover() -> TestR
     wrong_proof
         .entered_invocations
         .push(dispatch.request().invocation().clone());
-    assert!(milkdrift_runtime::WorkflowRecord::inspect_legacy(wrong_proof).is_err());
+    assert!(WorkflowRecord::project_legacy(wrong_proof).is_err());
     let mut wrong_allowance = historical.clone();
     wrong_allowance.reserved_bytes = 0;
-    assert!(milkdrift_runtime::WorkflowRecord::inspect_legacy(wrong_allowance).is_err());
+    assert!(WorkflowRecord::project_legacy(wrong_allowance).is_err());
     historical.artifact_capacity = 0;
-    assert!(milkdrift_runtime::WorkflowRecord::inspect_legacy(historical).is_err());
+    assert!(WorkflowRecord::project_legacy(historical).is_err());
     fixture
         .store
         .commit_workflow(milkdrift_persistence::WorkflowCommit {

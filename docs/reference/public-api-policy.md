@@ -35,7 +35,11 @@ The command reader and store use `MAX_METHOD_WITHDRAWAL_REQUEST_BYTES`
 and `METHOD_WITHDRAWAL_BYTES` to check the largest withdrawal and the space
 that each pending use must keep available for its result.
 
-The model profile file reader and execution requirements are shared by daemon setup and runtime registration. The runtime exposes its ordinary task output allowance so setup can reject an incompatible profile using the scheduler's actual value.
+Daemon setup and registration share the [profile reader](../../adapters/model-provider/README.md)
+and execution requirements. Runtime exposes its ordinary task output allowance so setup can
+reject an incompatible profile using the scheduler's actual value. The serving host and
+provider share the [model request reader](../../crates/model/README.md). It checks the
+message parts whether the request itself arrived inline or as an artifact.
 
 ## Surface ownership
 
@@ -327,7 +331,8 @@ starts a worker or grants a workflow permission.
 `LegacyWorkflowSnapshot` keeps the historical envelope field order for
 `LegacyCopy::inspect_tasks`. Pass the destination limits in `RedbStoreConfig` and supply
 `WorkflowRecord::project_legacy` for inline tasks and `WorkflowRecord::project_addressed`
-for physical 25. Both receive the complete inventory of one workflow
+for physical 25. Inspect the returned `WorkflowImport` on a private copy.
+Both projectors receive the complete inventory of one workflow
 so they can identify planners whose replies require individual review, even before a
 reply exists. Physical 26 onward keeps its recorded bindings without either
 historical projector. Through physical 43, hold open planners for individual

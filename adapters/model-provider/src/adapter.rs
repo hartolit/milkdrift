@@ -585,7 +585,7 @@ impl ModelEndpointAdapter {
             .map(|document| document.body().clone())
             .map_err(|_| {
                 AdapterError::rejected(
-                    "invalid model task document. Supply a fresh request with named inputs",
+                    "Supply a fresh request with text or image parts. Use named inputs for captured text and prior answers",
                 )
             })
     }
@@ -661,9 +661,6 @@ impl ModelEndpointAdapter {
                 match part {
                     ContentPart::Image { .. } => {
                         require(ModelFeature::Images, "profile does not advertise images")?
-                    }
-                    ContentPart::File { .. } | ContentPart::Artifact { .. } => {
-                        require(ModelFeature::Files, "profile does not advertise files")?
                     }
                     ContentPart::Text { .. } => {}
                 }
@@ -924,7 +921,6 @@ pub fn descriptor_for_profile(
                 ModelFeature::Tools => "model.tools",
                 ModelFeature::StructuredOutput => "model.structured_output",
                 ModelFeature::Images => "model.images",
-                ModelFeature::Files => "model.files",
                 ModelFeature::Reasoning => "model.reasoning",
             })?;
             Ok((id.clone(), FeatureContract::new(id, None)))

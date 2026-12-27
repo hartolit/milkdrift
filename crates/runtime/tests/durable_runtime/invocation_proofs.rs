@@ -124,14 +124,13 @@ fn historical_envelopes_must_prove_even_a_completed_invocation() -> TestResult {
     let record = runtime.workflow(&id)?.ok_or("missing workflow")?;
     let mut saved = store.workflow(&id)?.ok_or("missing snapshot")?;
     assert!(saved.entered_invocations.is_empty());
-    assert!(WorkflowRecord::project_work_index(store.as_ref(), saved.clone()).is_err());
+    let mut historical = super::before_steering(saved.clone())?;
+    assert!(WorkflowRecord::upgrade_work_index(store.as_ref(), historical.clone(), 39).is_err());
+    historical.entered_invocations.push(invocation.clone());
+    let upgrade = WorkflowRecord::upgrade_work_index(store.as_ref(), historical, 39)?;
+    assert_eq!(upgrade.previous, saved.work_index);
+    assert_eq!(upgrade.work_index, saved.work_index);
     saved.entered_invocations.push(invocation.clone());
-    let current = saved.work_index.take();
-    assert_eq!(
-        WorkflowRecord::project_work_index(store.as_ref(), saved.clone())?,
-        current
-    );
-    saved.work_index = current;
     assert!(WorkflowRecord::from_snapshot(store.as_ref(), saved.clone()).is_err());
     assert!(WorkflowRecord::verify_import(store.as_ref(), saved.clone()).is_err());
 
