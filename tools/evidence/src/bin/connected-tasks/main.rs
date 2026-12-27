@@ -182,11 +182,15 @@ async fn main() -> EvidenceResult {
             .await?
         }
         Action::Visit { root, cli, step } => {
-            tokio::time::timeout(
-                Duration::from_secs(120),
-                comparison::visit(&root, &cli, step),
+            // A timer cannot interrupt a blocking child wait. Share the same
+            // cutoff so the browser watchdog still leaves time to reap it.
+            let deadline = Instant::now() + Duration::from_secs(120);
+            tokio::time::timeout_at(
+                deadline.into(),
+                comparison::visit(&root, &cli, step, deadline),
             )
-            .await?
+            .await??;
+            ensure(Instant::now() < deadline, "visit exceeded its deadline")
         }
         Action::Seed { root } => canvas_seeds::seed(&root).await,
         Action::ConnectAnswer { root, cli } => canvas_seeds::connect_answer(&root, &cli).await,

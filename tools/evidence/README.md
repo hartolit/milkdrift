@@ -339,6 +339,12 @@ pair is selected in advance for the protected check and the disposable
 owner's separate approval and finish decisions. Reopening requires a new
 decision. Stop the fixture from the repository root as above.
 
+Each `connected-tasks visit` has 120 seconds for its daemon requests,
+CLI calls and comparisons together. A CLI process can use at most ten
+seconds and a comparison at most five, both limited by the time left in
+that visit. The browser allows another five seconds for driver startup,
+child cleanup and diagnostics. Treat a timeout as a failed observation.
+
 Inspect `distribution.json` and the individual observation and receipt
 files in the private root. Setup ends when the pause action becomes
 visible. Each observer brackets the sender on its own monotonic clock.

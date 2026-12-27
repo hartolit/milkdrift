@@ -1,7 +1,7 @@
 //! Browser clocks have independent origins. Each observer brackets the whole
 //! sender process on its own clock. Only the sender knows its HTTP interval.
 mod correlation;
-use super::{client, load, save};
+use super::{client, load, run_probe, save};
 use crate::{
     comparison::{micros, observation, prepare_traces, reviewed},
     delivery,
@@ -16,7 +16,7 @@ use milkdrift_control_protocol::{
 };
 use milkdrift_evidence::{
     EvidenceResult,
-    application::{ensure, required_text, run_command},
+    application::{ensure, required_text},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -307,7 +307,13 @@ async fn capture(
     Ok(pair)
 }
 
-fn verify(root: &Path, name: &str, traces: &[Value; 2], pass: bool) -> EvidenceResult {
+fn verify(
+    root: &Path,
+    name: &str,
+    traces: &[Value; 2],
+    pass: bool,
+    deadline: Instant,
+) -> EvidenceResult {
     let trial = root.join(name);
     fs::create_dir(&trial)?;
     let [first, second] = traces;
@@ -317,10 +323,10 @@ fn verify(root: &Path, name: &str, traces: &[Value; 2], pass: bool) -> EvidenceR
         .join("tools")
         .join(format!("compare-delivery{}", std::env::consts::EXE_SUFFIX))
         .canonicalize()?;
-    let output = run_command(
+    let output = run_probe(
         Command::new(executable).arg("verify").current_dir(&trial),
-        None,
         Duration::from_secs(5),
+        deadline,
     )?;
     let expected = if pass { b"pass" } else { b"fail" };
     ensure(
@@ -381,7 +387,12 @@ fn distributions(trials: &[[Value; 2]]) -> EvidenceResult<Value> {
     Ok(Value::Object(result))
 }
 
-pub(super) async fn publish(root: &Path, browser: &Value, owner: &ControlClient) -> EvidenceResult {
+pub(super) async fn publish(
+    root: &Path,
+    browser: &Value,
+    owner: &ControlClient,
+    deadline: Instant,
+) -> EvidenceResult {
     let investigation = load(root, "investigation.json")?;
     let view = reviewed(owner, &investigation).await?;
     let mut trials = Vec::new();
@@ -394,7 +405,7 @@ pub(super) async fn publish(root: &Path, browser: &Value, owner: &ControlClient)
             json!({"client_id":"first","fresh":a,"populated":c}),
             json!({"client_id":"second","fresh":b,"populated":d}),
         ];
-        verify(root, &format!("pair-{index}"), &pair, true)?;
+        verify(root, &format!("pair-{index}"), &pair, true, deadline)?;
         trials.push(pair);
     }
     let [first, second, ..] = trials.as_slice() else {
@@ -402,7 +413,13 @@ pub(super) async fn publish(root: &Path, browser: &Value, owner: &ControlClient)
     };
     let [left, _] = first;
     let [_, right] = second;
-    verify(root, "mixed", &[left.clone(), right.clone()], false)?;
+    verify(
+        root,
+        "mixed",
+        &[left.clone(), right.clone()],
+        false,
+        deadline,
+    )?;
     let mut missing = first.clone();
     missing
         .first_mut()
@@ -410,7 +427,7 @@ pub(super) async fn publish(root: &Path, browser: &Value, owner: &ControlClient)
         .and_then(Value::as_object_mut)
         .ok_or("missing first observation")?
         .remove("rendered_us");
-    verify(root, "incomplete", &missing, false)?;
+    verify(root, "incomplete", &missing, false, deadline)?;
     // Select before measuring. A slow or inconsistent first pair cannot be
     // replaced with a later one to get a positive workflow verdict.
     save(
@@ -425,6 +442,25 @@ pub(super) async fn publish(root: &Path, browser: &Value, owner: &ControlClient)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exhausted_visit_cannot_start_another_comparison() -> EvidenceResult {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        fs::create_dir_all(
+            root.join("tools")
+                .join(format!("compare-delivery{}", std::env::consts::EXE_SUFFIX)),
+        )?;
+        let traces = [json!({}), json!({})];
+        let error = verify(root, "mixed", &traces, false, Instant::now())
+            .err()
+            .ok_or("expired comparison succeeded")?;
+        assert_eq!(
+            error.to_string(),
+            "child command deadline exhausted before spawn"
+        );
+        Ok(())
+    }
 
     #[test]
     fn both_clock_origins_need_a_complete_refresh_after_the_sender_returns() -> EvidenceResult {

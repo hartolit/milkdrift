@@ -1,11 +1,11 @@
 //! A new non-JSON CLI process for each choice. Keep the actual terminal
 //! text from this controlled fixture so a reviewer can check what was visible.
-use super::{WEB_GOAL, load, save, single};
+use super::{VisitCli, WEB_GOAL, load, run_probe, save, single};
 use crate::comparison::micros;
 use milkdrift_control_protocol::tasks::WorkflowReceipt;
 use milkdrift_evidence::{
     EvidenceResult,
-    application::{CliRunner, ensure, required_text, run_command},
+    application::{ensure, required_text},
 };
 use serde_json::{Value, json};
 use std::{
@@ -14,18 +14,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn read(runner: &CliRunner, args: &[&str], exit: i32, expected: &str) -> EvidenceResult<Value> {
+fn read(runner: &VisitCli, args: &[&str], exit: i32, expected: &str) -> EvidenceResult<Value> {
     let start = Instant::now();
-    let result = run_command(
-        Command::new(&runner.executable)
+    let result = run_probe(
+        Command::new(&runner.cli.executable)
             .arg("--endpoint")
-            .arg(&runner.endpoint)
+            .arg(&runner.cli.endpoint)
             .arg("--token-file")
-            .arg(&runner.token_file)
+            .arg(&runner.cli.token_file)
             .args(["--timeout-secs", "8", "workflow"])
             .args(args),
-        None,
         Duration::from_secs(10),
+        runner.deadline,
     )?;
     let elapsed_us = micros(start)?;
     ensure(
@@ -44,7 +44,7 @@ fn read(runner: &CliRunner, args: &[&str], exit: i32, expected: &str) -> Evidenc
     Ok(json!({"workflow":args, "exit":exit, "elapsed_us":elapsed_us, "text":text}))
 }
 
-pub(super) fn find(root: &Path, runner: &CliRunner, receipt: &WorkflowReceipt) -> EvidenceResult {
+pub(super) fn find(root: &Path, runner: &VisitCli, receipt: &WorkflowReceipt) -> EvidenceResult {
     let id = &receipt.workflow_id;
     let list = read(runner, &["list", "--search", WEB_GOAL], 0, id)?;
     let recovered = read(runner, &["receipt", &receipt.request_id], 0, id)?;
@@ -57,7 +57,7 @@ pub(super) fn find(root: &Path, runner: &CliRunner, receipt: &WorkflowReceipt) -
     save(root, "cli-first.json", &[list, recovered, first])
 }
 
-pub(super) fn select(root: &Path, runner: &CliRunner, next: &WorkflowReceipt) -> EvidenceResult {
+pub(super) fn select(root: &Path, runner: &VisitCli, next: &WorkflowReceipt) -> EvidenceResult {
     let id = &next.workflow_id;
     let task = single(next)?;
     // Repeat the one-task command after a second task has settled. The
@@ -73,7 +73,7 @@ pub(super) fn select(root: &Path, runner: &CliRunner, next: &WorkflowReceipt) ->
     save(root, "cli-selection.json", &[ambiguous, review, result])
 }
 
-pub(super) fn review(root: &Path, runner: &CliRunner, file: &str) -> EvidenceResult {
+pub(super) fn review(root: &Path, runner: &VisitCli, file: &str) -> EvidenceResult {
     let workflow = required_text(&load(root, "investigation.json")?, &["workflow"])?;
     let page = read(runner, &["show", &workflow], 0, "Generation")?;
     save(root, file, &page)

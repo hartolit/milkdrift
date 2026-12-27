@@ -430,7 +430,9 @@ explains the remaining byte checks.
 
 Evidence library exports serve separate Rust fixture/measurement binaries.
 The connected browser fixture passes optional edit bytes to `CliRunner::success_until`
-so the receipt lookup and the edit share one deadline. Product dependency
+so the receipt lookup and the edit share one deadline. The terminal and
+comparison probes pass the earlier of the visit and process deadlines
+to `run_command_until`. A delay before launch consumes that time. Product dependency
 resolution must not enable `test-support`, `test-admin` or `operational-evidence` helper features.
 The shared child/HTTP fixture lifecycle preserves failure and cleanup evidence; it is not a product
 server implementation. UI caches and generated DTOs add no durable authority.

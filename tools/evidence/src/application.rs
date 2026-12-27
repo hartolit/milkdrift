@@ -297,7 +297,13 @@ pub fn run_command(
     run_command_until(command, stdin, deadline)
 }
 
-fn run_command_until(
+/// Captures a child under an existing cutoff. Use this for a step in a
+/// timed journey so scheduling delays cannot renew the remaining allowance.
+///
+/// # Errors
+/// Returns the same capture and cleanup failures as [`run_command`].
+/// An expired cutoff refuses the launch.
+pub fn run_command_until(
     command: &mut ProcessCommand,
     stdin: Option<&[u8]>,
     deadline: Instant,

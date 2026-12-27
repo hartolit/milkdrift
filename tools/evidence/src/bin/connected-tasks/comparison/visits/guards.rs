@@ -1,5 +1,5 @@
 //! Test the daemon's refusal, separately from the browser hiding an action.
-use super::{load, lookup, save, value};
+use super::{VisitCli, load, save, value};
 use crate::comparison::{ADD_TRACES, alias};
 use milkdrift_control_client::{ClientError, ControlClient};
 use milkdrift_control_protocol::{
@@ -9,10 +9,7 @@ use milkdrift_control_protocol::{
         WorkflowDecisionDto, WorkflowReadDto, WorkflowReceipt,
     },
 };
-use milkdrift_evidence::{
-    EvidenceResult,
-    application::{CliRunner, ensure},
-};
+use milkdrift_evidence::{EvidenceResult, application::ensure};
 use serde_json::json;
 use std::path::Path;
 
@@ -132,7 +129,7 @@ pub(super) async fn protected(owner: &ControlClient) -> EvidenceResult {
 
 pub(super) async fn closed(
     root: &Path,
-    runner: &CliRunner,
+    runner: &VisitCli,
     owner: &ControlClient,
 ) -> EvidenceResult {
     let finish: WorkflowReceipt = load(root, "finished.json")?;
@@ -141,7 +138,7 @@ pub(super) async fn closed(
     ensure(
         view.generation == finish.generation
             && view.state == "completed"
-            && lookup(runner, &finish.request_id)? == finish,
+            && runner.lookup(&finish.request_id)? == finish,
         "finished workflow did not survive return by CLI",
     )?;
     refuse(
@@ -158,7 +155,7 @@ pub(super) async fn closed(
 
 pub(super) async fn reopened(
     root: &Path,
-    runner: &CliRunner,
+    runner: &VisitCli,
     owner: &ControlClient,
 ) -> EvidenceResult {
     let finish: WorkflowReceipt = load(root, "finished.json")?;
@@ -183,8 +180,8 @@ pub(super) async fn reopened(
             && old.generation < finish.generation
             && view.state != "completed"
             && direction.checks.len() == 1
-            && lookup(runner, &finish.request_id)? == finish
-            && lookup(runner, &change.request_id)? == change,
+            && runner.lookup(&finish.request_id)? == finish
+            && runner.lookup(&change.request_id)? == change,
         "prospective redirect reused approval or changed a prior receipt",
     )?;
     save(

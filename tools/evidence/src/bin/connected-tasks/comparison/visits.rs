@@ -15,7 +15,10 @@ use milkdrift_control_protocol::{
 };
 use milkdrift_evidence::{
     EvidenceResult,
-    application::{CliRunner, assert_error, ensure, path_text, required_text, write_private},
+    application::{
+        CliOutput, CliRunner, assert_error, ensure, path_text, required_text, run_command_until,
+        write_private,
+    },
     http_fixture::{LoopbackServer, read_request},
 };
 use serde::de::DeserializeOwned;
@@ -25,6 +28,7 @@ use std::{
     io::{Read, Write},
     net::{SocketAddr, TcpStream},
     path::Path,
+    process::Command,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -79,18 +83,53 @@ pub(crate) enum Visit {
     Reopened,
 }
 
-pub(crate) async fn visit(root: &Path, cli: &Path, step: Visit) -> EvidenceResult {
+struct VisitCli {
+    cli: CliRunner,
+    deadline: Instant,
+}
+
+impl VisitCli {
+    fn run(&self, arguments: &[&str], input: Option<&[u8]>) -> EvidenceResult<CliOutput> {
+        self.cli.run_until(arguments, input, self.deadline)
+    }
+
+    fn success(&self, arguments: &[&str]) -> EvidenceResult<Value> {
+        self.cli.success_until(arguments, None, self.deadline)
+    }
+
+    fn lookup(&self, key: &str) -> EvidenceResult<WorkflowReceipt> {
+        value(self.success(&["workflow", "receipt", key])?)
+    }
+}
+
+fn run_probe(
+    command: &mut Command,
+    limit: Duration,
+    deadline: Instant,
+) -> EvidenceResult<CliOutput> {
+    run_command_until(command, None, deadline.min(Instant::now() + limit))
+}
+
+pub(crate) async fn visit(
+    root: &Path,
+    cli: &Path,
+    step: Visit,
+    deadline: Instant,
+) -> EvidenceResult {
     let browser: Value = load(root, "browser.json")?;
     ensure(
         browser.get("return_visits") == Some(&json!(true)),
         "use a fresh --return-visits fixture",
     )?;
     let owner = client(&browser, "a")?;
-    let runner = CliRunner {
-        executable: cli.canonicalize()?,
-        endpoint: required_text(&browser, &["a", "url"])?,
-        token_file: root.join("credentials-a/operator.token"),
-        forbidden_storage_path: root.join("daemon-a/data"),
+    let runner = VisitCli {
+        cli: CliRunner {
+            executable: cli.canonicalize()?,
+            endpoint: required_text(&browser, &["a", "url"])?,
+            token_file: root.join("credentials-a/operator.token"),
+            forbidden_storage_path: root.join("daemon-a/data"),
+        },
+        deadline,
     };
     match step {
         Visit::Start => start(root, runner),
@@ -113,7 +152,7 @@ pub(crate) async fn visit(root: &Path, cli: &Path, step: Visit) -> EvidenceResul
         }
         Visit::Publish => {
             terminal::review(root, &runner, "cli-interrupted.json")?;
-            browsers::publish(root, &browser, &owner).await?;
+            browsers::publish(root, &browser, &owner, deadline).await?;
             let workflow = required_text(&load(root, "investigation.json")?, &["workflow"])?;
             let input = root.join("trace-changes.json");
             let file = path_text(&input)?;
@@ -135,8 +174,9 @@ pub(crate) async fn visit(root: &Path, cli: &Path, step: Visit) -> EvidenceResul
 
 // Complete protocol negotiation and session discovery. Relay only the
 // request for the final workflow creation and drop its successful reply.
-fn start(root: &Path, mut runner: CliRunner) -> EvidenceResult {
+fn start(root: &Path, mut runner: VisitCli) -> EvidenceResult {
     let target: SocketAddr = runner
+        .cli
         .endpoint
         .strip_prefix("http://")
         .ok_or("expected loopback")?
@@ -180,7 +220,7 @@ fn start(root: &Path, mut runner: CliRunner) -> EvidenceResult {
         }
         Ok(())
     })?;
-    runner.endpoint = format!("http://{}", relay.address());
+    runner.cli.endpoint = format!("http://{}", relay.address());
     let start = Instant::now();
     let lost = runner.run(
         &[
@@ -196,12 +236,15 @@ fn start(root: &Path, mut runner: CliRunner) -> EvidenceResult {
         ],
         None,
     );
-    relay.finish()?;
+    let lost = match (lost, relay.finish()) {
+        (Err(error), Err(relay)) => return Err(format!("{error}; relay: {relay}").into()),
+        (Ok(_), Err(error)) => return Err(error.into()),
+        (result, Ok(())) => result?,
+    };
     ensure(
         dropped.load(Ordering::SeqCst),
         "no successful creation reply was dropped",
     )?;
-    let lost = lost?;
     assert_error(&lost, 5, "unavailable", None)?;
     ensure(
         required_text(&lost.final_json()?, &["command_id"])? == START,
@@ -220,13 +263,9 @@ fn value<T: DeserializeOwned>(record: Value) -> EvidenceResult<T> {
     )?)
 }
 
-fn lookup(runner: &CliRunner, key: &str) -> EvidenceResult<WorkflowReceipt> {
-    value(runner.success(&["workflow", "receipt", key])?)
-}
-
 async fn follow(
     root: &Path,
-    runner: &CliRunner,
+    runner: &VisitCli,
     owner: &ControlClient,
     browser: &Value,
 ) -> EvidenceResult {
@@ -239,7 +278,7 @@ async fn follow(
     let discovery_us = super::micros(start)?;
     let original: Value = load(root, "browser-request.json")?;
     let key = required_text(&original, &["request_id"])?;
-    let receipt = lookup(runner, &key)?;
+    let receipt = runner.lookup(&key)?;
     let receipt_us = super::micros(start)? - discovery_us;
     let controls = Instant::now();
     let version = ProtocolVersion::CURRENT;
@@ -264,7 +303,7 @@ async fn follow(
         "conflict",
         Some("conflict"),
     )?;
-    let cli = lookup(runner, START)?;
+    let cli = runner.lookup(START)?;
     assert_error(
         &runner.run(
             &[
@@ -284,11 +323,23 @@ async fn follow(
         "conflict",
         Some("conflict"),
     )?;
-    let other = CliRunner {
-        executable: runner.executable.clone(),
-        endpoint: required_text(browser, &["b", "url"])?,
-        token_file: root.join("credentials-b/operator.token"),
-        forbidden_storage_path: root.join("daemon-b/data"),
+    let other = VisitCli {
+        cli: CliRunner {
+            executable: runner.cli.executable.clone(),
+            endpoint: required_text(browser, &["b", "url"])?,
+            token_file: root.join("credentials-b/operator.token"),
+            forbidden_storage_path: root.join("daemon-b/data"),
+        },
+        ..*runner
+    };
+    let visitor = VisitCli {
+        cli: CliRunner {
+            executable: runner.cli.executable.clone(),
+            endpoint: runner.cli.endpoint.clone(),
+            token_file: root.join("credentials-a/visitor.token"),
+            forbidden_storage_path: runner.cli.forbidden_storage_path.clone(),
+        },
+        ..*runner
     };
     let replaced =
         super::pinned_client(browser, "b", &required_text(browser, &["a", "identity"])?)?;
@@ -304,11 +355,7 @@ async fn follow(
             Some("not_found"),
         )?;
         assert_error(
-            &runner.run_with_token(
-                &root.join("credentials-a/visitor.token"),
-                &["workflow", "receipt", key],
-                None,
-            )?,
+            &visitor.run(&["workflow", "receipt", key], None)?,
             3,
             "authorization",
             Some("unauthenticated"),
@@ -337,7 +384,7 @@ async fn follow(
         QUESTION,
     ])?)?;
     ensure(
-        lookup(runner, &next.request_id)? == next,
+        runner.lookup(&next.request_id)? == next,
         "CLI follow-up receipt changed",
     )?;
     save(
@@ -417,7 +464,7 @@ async fn check_answer(
     Ok(view)
 }
 
-async fn continue_visit(root: &Path, runner: &CliRunner, owner: &ControlClient) -> EvidenceResult {
+async fn continue_visit(root: &Path, runner: &VisitCli, owner: &ControlClient) -> EvidenceResult {
     let returned: Value = load(root, "cli-return.json")?;
     let receipt = |name: &str| -> EvidenceResult<WorkflowReceipt> {
         Ok(serde_json::from_value(
@@ -426,7 +473,7 @@ async fn continue_visit(root: &Path, runner: &CliRunner, owner: &ControlClient) 
     };
     let browser: WorkflowReceipt = load(root, "browser-follow.json")?;
     ensure(
-        lookup(runner, &browser.request_id)? == browser,
+        runner.lookup(&browser.request_id)? == browser,
         "browser follow-up was not confirmed by the CLI",
     )?;
     let goal = check_answer(owner, &receipt("cli")?, &browser).await?;
@@ -477,4 +524,39 @@ async fn continue_visit(root: &Path, runner: &CliRunner, owner: &ControlClient) 
     )
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn exhausted_visit_refuses_json_and_terminal_commands_before_spawn() -> EvidenceResult {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        save(
+            root,
+            "browser.json",
+            &json!({"return_visits": true, "a": {
+                "url": "http://127.0.0.1:9", "identity": "host:browser-a", "token": "fixture"
+            }}),
+        )?;
+        save(root, "investigation.json", &json!({"workflow": "sample"}))?;
+        // A directory resolves as a path but cannot be executed. A launch
+        // attempt would expose an OS error instead of deadline exhaustion.
+        let deadline = Instant::now();
+        for step in [Visit::Start, Visit::Follow, Visit::Protected] {
+            let error = visit(root, root, step, deadline)
+                .await
+                .err()
+                .ok_or("expired visit succeeded")?;
+            assert!(
+                error
+                    .to_string()
+                    .contains("deadline exhausted before spawn"),
+                "{error}"
+            );
+        }
+        Ok(())
+    }
 }
