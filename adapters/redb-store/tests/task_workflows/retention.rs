@@ -118,8 +118,6 @@ pub(super) fn unexpected(
 fn current_review_pins_park_settlements_and_releasing_the_last_reference_restores_expiry()
 -> TestResult {
     use super::decisions::steering;
-    use std::sync::atomic::{AtomicU8, Ordering};
-    static VISITED: AtomicU8 = AtomicU8::new(0);
     let root = tempfile::tempdir()?;
     let open = || RedbStore::open_with_config(aged(root.path()));
     let store = open()?;
@@ -150,29 +148,21 @@ fn current_review_pins_park_settlements_and_releasing_the_last_reference_restore
     });
     store.commit_workflow(enroll)?;
     for _ in 0..3 {
-        assert!(store.collect_due_workflow_task(&[], |candidate| {
-            let pin = match candidate.task.as_str() {
-                "selected" => 1,
-                "observed" => 2,
-                "review" => 4,
-                _ => return unexpected(candidate),
-            };
-            assert_eq!(VISITED.fetch_or(pin, Ordering::Relaxed) & pin, 0);
-            Ok(None)
-        })?);
+        assert!(store.collect_due_workflow_task(&[], unexpected)?);
     }
-    assert_eq!(VISITED.load(Ordering::Relaxed), 7);
+    assert_eq!(
+        store
+            .workflow(&workflow)?
+            .ok_or("workflow")?
+            .activity
+            .expired_tasks,
+        0
+    );
     assert_eq!(store.next_workflow_expiry()?, None);
     assert!(failures(&store)?.is_empty());
     drop(store);
     let store = open()?;
     let mut decision = commit("brief", 3, Some("redirect"))?;
-    decision.released_pins = [
-        TaskId::new("selected")?,
-        TaskId::new("observed")?,
-        TaskId::new("review")?,
-    ]
-    .into();
     decision.snapshot = store.workflow(&workflow)?.ok_or("workflow")?;
     decision.snapshot.generation = 3;
     let document = &mut decision.snapshot.document;

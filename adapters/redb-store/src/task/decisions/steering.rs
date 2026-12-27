@@ -3,11 +3,12 @@
 //! clears approvals. Reconstruct the same control projection for integrity
 //! checks, including histories that began with full steering snapshots.
 use super::{Controls, PersistenceError, TaskId, Value, invalid};
+use milkdrift_persistence::review::{Action, RECENT_CHANGES};
+use serde::Deserialize;
 use serde_json::Map;
 use std::collections::BTreeSet;
 
 pub(super) const DELTA: &str = "steering_edit";
-const WINDOW: usize = 8;
 
 fn object(value: &Value) -> Result<&Map<String, Value>, PersistenceError> {
     value.as_object().ok_or_else(invalid)
@@ -19,17 +20,41 @@ fn ids(value: &Value) -> Result<BTreeSet<TaskId>, PersistenceError> {
         .iter()
         .map(|id| TaskId::new(id.as_str().ok_or_else(invalid)?).map_err(|_| invalid()))
         .collect::<Result<BTreeSet<_>, _>>()?;
-    if ids.len() != array.len() {
+    if ids.len() != array.len()
+        || ids.len() > milkdrift_blueprint::MAX_LIVE_WORKFLOW_TASKS as usize
+        || serde_json::to_value(&ids)? != *value
+    {
         return Err(invalid());
     }
     Ok(ids)
 }
 
+// Keep the full list in its historical decision. Its digest identifies
+// the source for every version-specific permission on the stopped copy.
+pub(in crate::task) fn inherit(steering: &mut Value) -> Result<BTreeSet<TaskId>, PersistenceError> {
+    let fields = steering.as_object_mut().ok_or_else(invalid)?;
+    let Some(allowed) = fields.remove("allowed") else {
+        return Ok(BTreeSet::new());
+    };
+    let tasks = ids(&allowed)?;
+    if fields.contains_key("survivors")
+        || fields
+            .insert(
+                "inherited".into(),
+                super::digest(&serde_json::to_vec(&allowed)?).into(),
+            )
+            .is_some()
+    {
+        return Err(invalid());
+    }
+    Ok(tasks)
+}
+
 fn apply(before: &Value, edit: &Value, generation: u64) -> Result<Value, PersistenceError> {
     let mut next = object(before)?.clone();
     let fields = object(edit)?;
-    // A definition revision consumes the old ID-only proof. The new
-    // permission lives in the appended definition, never in this list.
+    // Historical physical 48 decisions could retire inherited IDs. Replay
+    // those deltas before checking the final list against the cutover proof.
     if let Some(retired) = fields.get("retired") {
         let retired = ids(retired)?;
         let allowed = next.get_mut("allowed").ok_or_else(invalid)?;
@@ -42,23 +67,24 @@ fn apply(before: &Value, edit: &Value, generation: u64) -> Result<Value, Persist
         return Ok(Value::Object(next));
     }
     let change = fields.get("changes").ok_or_else(invalid)?;
-    let action = change
-        .get("action")
-        .and_then(Value::as_str)
-        .ok_or_else(invalid)?;
+    let action =
+        Action::deserialize(change.get("action").ok_or_else(invalid)?).map_err(|_| invalid())?;
     if fields.contains_key("allowed")
-        || fields.contains_key("version") != (action == "redirect")
+        || fields.contains_key("inherited")
+        || action == Action::Enroll
+        || fields.contains_key("version") != (action == Action::Redirect)
         || fields
             .get("version")
             .is_some_and(|v| v.as_u64() != Some(generation))
-        || fields.contains_key("survivors") && action != "redirect"
+        || fields.contains_key("survivors") && action != Action::Redirect
     {
         return Err(invalid());
     }
     // A redirect replaces the exact legacy permission set. It may never
     // be enlarged, even if a later definition has the same task identity.
-    if action == "redirect" {
+    if action == Action::Redirect {
         next.remove("allowed");
+        next.remove("inherited");
         if fields
             .get("survivors")
             .or_else(|| next.get("survivors"))
@@ -79,12 +105,12 @@ fn apply(before: &Value, edit: &Value, generation: u64) -> Result<Value, Persist
                     .get_mut(name)
                     .and_then(Value::as_array_mut)
                     .ok_or_else(invalid)?;
-                if prior.len() > WINDOW
+                if prior.len() > RECENT_CHANGES
                     || value.get("generation").and_then(Value::as_u64) != Some(generation)
                 {
                     return Err(invalid());
                 }
-                if prior.len() == WINDOW {
+                if prior.len() == RECENT_CHANGES {
                     prior.remove(0);
                 }
                 prior.push(value.clone());
@@ -96,12 +122,12 @@ fn apply(before: &Value, edit: &Value, generation: u64) -> Result<Value, Persist
                     .ok_or_else(invalid)?;
                 let approvals = object(value)?;
                 if approvals.is_empty() {
-                    if approved.is_empty() || !matches!(action, "redirect" | "amend") {
+                    if approved.is_empty() || !matches!(action, Action::Redirect | Action::Amend) {
                         return Err(invalid());
                     }
                     approved.clear();
                 } else {
-                    if action != "attest" || approvals.len() != 1 {
+                    if action != Action::Attest || approvals.len() != 1 {
                         return Err(invalid());
                     }
                     for (check, approval) in approvals {
@@ -134,7 +160,7 @@ pub(super) fn compact(
         return Ok(());
     };
     let Some(before) = prior.get("steering") else {
-        return if next.get("allowed").is_some() {
+        return if next.get("allowed").is_some() || next.get("inherited").is_some() {
             Err(invalid())
         } else {
             Ok(())
@@ -143,15 +169,6 @@ pub(super) fn compact(
     let previous = object(before)?;
     let mut edit = object(next)?.clone();
     edit.retain(|name, value| previous.get(name) != Some(value));
-    if let Some(allowed) = edit.remove("allowed") {
-        let prior = ids(previous.get("allowed").ok_or_else(invalid)?)?;
-        let retained = ids(&allowed)?;
-        let retired = prior.difference(&retained).collect::<Vec<_>>();
-        edit.insert(
-            "retired".into(),
-            serde_json::to_value(retired).map_err(|_| invalid())?,
-        );
-    }
     if let Some(window) = edit.get_mut("changes") {
         *window = window
             .as_array()
@@ -203,14 +220,26 @@ fn legacy_ids_are_only_evidence_of_a_prior_acceptance() -> Result<(), Box<dyn st
     });
     let prior = Controls::from([("steering".into(), previous)]);
     let previous = prior.get("steering").ok_or("direction")?;
+    let mut cutover = previous.clone();
+    assert_eq!(
+        inherit(&mut cutover)?,
+        BTreeSet::from([TaskId::new("old")?])
+    );
+    assert_eq!(
+        cutover.get("inherited"),
+        Some(&json!(super::digest(br#"["old"]"#)))
+    );
+    assert!(cutover.get("allowed").is_none());
+    for allowed in [json!(["old", "old"]), json!(["old", "new"]), json!([null])] {
+        assert!(inherit(&mut json!({"allowed":allowed})).is_err());
+    }
     let mut revised = prior.clone();
     *revised
         .get_mut("steering")
         .and_then(|s| s.get_mut("allowed"))
         .ok_or("permissions")? = json!([]);
-    let mut retirement = revised.clone();
-    compact(&prior, &mut retirement, 11)?;
-    assert_eq!(retirement.get(DELTA), Some(&json!({"retired":["old"]})));
+    let mut retirement = Controls::from([(DELTA.into(), json!({"retired":["old"]}))]);
+    assert!(compact(&prior, &mut revised.clone(), 11).is_err());
     restore(&prior, &mut retirement, 11)?;
     assert_eq!(retirement, revised);
     let change = json!({"generation":11,"action":"redirect"});
@@ -220,6 +249,7 @@ fn legacy_ids_are_only_evidence_of_a_prior_acceptance() -> Result<(), Box<dyn st
         json!({"retired":["old","old"]}),
         json!({"retired":["unknown"]}),
         json!({"version":11}),
+        json!({"changes":{"generation":11,"action":"unknown"}}),
         json!({"changes":change,"version":10,"survivors":{"old":1}}),
         json!({"changes":change,"version":11,"survivors":{"old":0}}),
         json!({"changes":change,"version":11}),

@@ -42,7 +42,7 @@ review. Include both sources in the proposal. Require the replacement to
 run on those bytes. Retain the control that reads the failed settlement.
 
 Separate the temporary claim of an admitted future version from the lasting
-[evidence of an attempt](../../../../crates/runtime/src/tasks/assessment/response/operation.rs).
+[evidence of an attempt](../../../../crates/runtime/src/tasks/assessment/operations/identity.rs).
 Release only a proven superseded, unentered reservation in the transaction
 that replaces or removes it. Failed edits, a stale version, concurrent
 freeze, pause, revoked authority or an unrelated change cannot erase an

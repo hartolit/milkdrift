@@ -21,7 +21,6 @@ fn waiting(id: &str) -> TestResult<WorkflowCommit> {
         project_id: None,
         project_guard: None,
         method_activation: None,
-        released_pins: Default::default(),
         lineage_changes: Default::default(),
         expected_generation: None,
         command: None,

@@ -4,7 +4,7 @@
 
 use super::{
     CONTROL_FIELDS, Change, Decision, Projection, add, admissions, assessment, charge, digest,
-    head, invalid, rows,
+    head, invalid, operations, rows,
 };
 use crate::{
     error,
@@ -77,6 +77,7 @@ fn inspect(
     let index = read.open_table(TASK_ADMISSIONS).map_err(error::redb)?;
     let tasks = read.open_table(TASK_ROWS).map_err(error::redb)?;
     assessment::check_pins(&tasks, snapshot)?;
+    operations::check(&tasks, snapshot)?;
     let saved = head(&decisions, workflow, snapshot.generation)?;
     let mut projection = Projection::default();
     let mut closed = BTreeSet::new();
@@ -85,7 +86,14 @@ fn inspect(
     let mut previous = None;
     let mut observed = None;
     let mut command = None;
-    let mut checked_layout = false;
+    let physical = read
+        .open_table(crate::schema::METADATA)
+        .map_err(error::redb)?
+        .get(crate::schema::SCHEMA_VERSION_KEY)
+        .map_err(error::redb)?
+        .ok_or_else(invalid)?
+        .value();
+    let mut recorded_operations = false;
     for item in decisions.range(base.as_str()..).map_err(error::redb)? {
         let (key, row) = item.map_err(error::redb)?;
         let key = key.value();
@@ -115,18 +123,10 @@ fn inspect(
         }
         let hash = digest(row.value());
         if let Change::Controls(fields) = &mut decision.change {
-            if !checked_layout && fields.contains_key(super::steering::DELTA) {
-                let physical = read
-                    .open_table(crate::schema::METADATA)
-                    .map_err(error::redb)?
-                    .get(crate::schema::SCHEMA_VERSION_KEY)
-                    .map_err(error::redb)?
-                    .ok_or_else(invalid)?
-                    .value();
-                if physical < 48 {
-                    return Err(invalid());
-                }
-                checked_layout = true;
+            if physical < 48 && fields.contains_key(super::steering::DELTA)
+                || physical < 49 && fields.contains_key(operations::KEY)
+            {
+                return Err(invalid());
             }
             super::steering::restore(&projection.controls, fields, decision.generation)?;
         }
@@ -142,6 +142,19 @@ fn inspect(
                     decision.receipt.as_deref(),
                 )?;
                 for (field, value) in fields {
+                    if field == operations::KEY {
+                        recorded_operations = true;
+                        if value.is_null() {
+                            projection.controls.remove(field);
+                            continue;
+                        }
+                        if value
+                            .as_str()
+                            .is_none_or(|s| blake3::Hash::from_hex(s).is_err())
+                        {
+                            return Err(invalid());
+                        }
+                    }
                     if assessment::restore(&mut projection.controls, field, value)? {
                         continue;
                     }
@@ -152,6 +165,7 @@ fn inspect(
                                 | "allowance"
                                 | "assessment"
                                 | "assessment_policy"
+                                | operations::KEY
                         ))
                         || projection.controls.get(field) == Some(value)
                     {
@@ -224,6 +238,20 @@ fn inspect(
         return Err(invalid());
     }
     let expected = Projection::at_head(snapshot, saved.as_ref())?;
+    // Adoption updates only the head's projection. Recover the inherited
+    // list from the original decisions, and bind the reconstructed operation
+    // memory to that head until the first subsequent change records it.
+    if snapshot.document.pointer("/steering/inherited").is_some() {
+        super::inherit(
+            projection
+                .controls
+                .get_mut("steering")
+                .ok_or_else(invalid)?,
+        )?;
+    }
+    if !recorded_operations {
+        operations::project(&snapshot.document, &mut projection.controls)?;
+    }
     match (saved, previous, expected) {
         (None, None, None) => Ok(0),
         (Some(saved), Some(last), Some(expected))

@@ -2,9 +2,9 @@ use crate::store::schema::ConversionSource;
 use milkdrift_persistence::PersistenceError;
 use redb::{ReadTransaction, ReadableTable, TableDefinition, TableHandle as _};
 
-pub(crate) const STORAGE_SCHEMA_VERSION: u64 = 48;
+pub(crate) const STORAGE_SCHEMA_VERSION: u64 = 49;
 pub(crate) const SCHEMA_VERSION_KEY: &str = "storage_schema_version";
-pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION: u64 = 48;
+pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION: u64 = 49;
 pub(crate) const INTERNAL_DOCUMENT_FORMAT_VERSION_KEY: &str = "internal_document_format_version";
 pub(crate) const CLOCK_WATERMARK_UNIX_MS_KEY: &str = "boundary_clock_high_water_unix_ms";
 pub(crate) const SECURITY_AUDIT_NEXT_SEQUENCE_KEY: &str = "security_audit_next_sequence";
@@ -66,63 +66,64 @@ macro_rules! physical_tables {
             let mut planners = blake3::Hasher::new();
             $(
                 if $table.name() != TASK_WORKFLOWS.name() && $table.name() != TASK_ACCOUNTING.name() {
-                    digest_preserved_table(read, &mut hash, $table)?;
+                    digest_preserved_table(read, source, &mut hash, $table)?;
                 } else if source >= ConversionSource::WithExpiryQueue {
-                    digest_preserved_table(read, &mut planners, $table)?;
+                    digest_preserved_table(read, source, &mut planners, $table)?;
                 }
             )*
-            digest_preserved_table(read, &mut hash, DAEMON_METADATA)?;
-            digest_preserved_table(read, &mut hash, DAEMON_RENAME_RECEIPTS)?;
+            digest_preserved_table(read, source, &mut hash, DAEMON_METADATA)?;
+            digest_preserved_table(read, source, &mut hash, DAEMON_RENAME_RECEIPTS)?;
             // Headers carry the runtime document version. Conversion checks
             // their old bytes before replacing them alongside each workflow.
             if source >= ConversionSource::WithInputs {
                 for table in [TASK_INPUTS, TASK_PROOFS] {
-                    digest_preserved_table(read, &mut hash, table)?;
+                    digest_preserved_table(read, source, &mut hash, table)?;
                 }
             }
             if source >= ConversionSource::WithFacts {
-                digest_preserved_table(read, &mut planners, TASK_ROWS)?;
-                digest_preserved_table(read, &mut hash, TASK_FACTS)?;
+                digest_preserved_table(read, source, &mut planners, TASK_ROWS)?;
+                digest_preserved_table(read, source, &mut hash, TASK_FACTS)?;
             }
             if source >= ConversionSource::WithReferences {
-                digest_preserved_table(read, &mut hash, TASK_REFERENCES)?;
-                digest_preserved_table(read, &mut hash, TASK_INPUT_PINS)?;
+                digest_preserved_table(read, source, &mut hash, TASK_REFERENCES)?;
+                digest_preserved_table(read, source, &mut hash, TASK_INPUT_PINS)?;
             }
             if source >= ConversionSource::WithDecisions {
-                digest_preserved_table(read, &mut hash, TASK_DECISIONS)?;
-                digest_preserved_table(read, &mut hash, TASK_ADMISSIONS)?;
+                digest_preserved_table(read, source, &mut hash, TASK_DECISIONS)?;
+                digest_preserved_table(read, source, &mut hash, TASK_ADMISSIONS)?;
             }
             if source >= ConversionSource::WithWakes {
-                digest_preserved_table(read, &mut planners, TASK_WAKES)?;
+                let target = if source < ConversionSource::WithAssessments { &mut planners } else { &mut hash };
+                digest_preserved_table(read, source, target, TASK_WAKES)?;
             }
             if source >= ConversionSource::WithClosedLineages {
-                digest_preserved_table(read, &mut hash, TASK_CLOSED_LINEAGES)?;
+                digest_preserved_table(read, source, &mut hash, TASK_CLOSED_LINEAGES)?;
             }
             if source >= ConversionSource::WithStorageApprovals {
-                digest_preserved_table(read, &mut hash, TASK_STORAGE_APPROVALS)?;
+                digest_preserved_table(read, source, &mut hash, TASK_STORAGE_APPROVALS)?;
             }
             if source >= ConversionSource::WithRetention {
-                digest_preserved_table(read, &mut hash, TASK_EXPIRED)?;
+                digest_preserved_table(read, source, &mut hash, TASK_EXPIRED)?;
             }
             if source >= ConversionSource::WithExpiryQueue {
                 // Earlier conversions rebuilt the queue and guarded collection
                 // until review. Physical 41 already has both decisions and pins.
-                digest_preserved_table(read, &mut planners, TASK_HEADERS)?;
+                digest_preserved_table(read, source, &mut planners, TASK_HEADERS)?;
                 for table in [TASK_RETENTION, TASK_EXPIRY_QUEUE] {
-                    digest_preserved_table(read, &mut hash, table)?;
+                    digest_preserved_table(read, source, &mut hash, table)?;
                 }
             }
             if source >= ConversionSource::WithSettlements {
-                digest_preserved_table(read, &mut hash, TASK_SETTLEMENTS)?;
+                digest_preserved_table(read, source, &mut hash, TASK_SETTLEMENTS)?;
             }
             if source >= ConversionSource::WithProjects {
                 for table in PROJECT_TABLES {
-                    digest_preserved_table(read, &mut hash, table)?;
+                    digest_preserved_table(read, source, &mut hash, table)?;
                 }
             }
             if source >= ConversionSource::WithMethods {
                 for table in METHOD_TABLES {
-                    digest_preserved_table(read, &mut hash, table)?;
+                    digest_preserved_table(read, source, &mut hash, table)?;
                 }
             }
             Ok(Preserved { fixed: hash.finalize(), planners: planners.finalize() })
@@ -230,6 +231,7 @@ macro_rules! physical_tables {
 
 fn digest_preserved_table<K: redb::Key, V: redb::Value>(
     read: &ReadTransaction,
+    source: ConversionSource,
     hash: &mut blake3::Hasher,
     definition: TableDefinition<'_, K, V>,
 ) -> Result<(), PersistenceError> {
@@ -251,11 +253,16 @@ fn digest_preserved_table<K: redb::Key, V: redb::Value>(
         }
         hash.update(b"row");
         frame(hash, bytes);
-        if name == TASK_EXPIRY_QUEUE_NAME && bytes == crate::task::expiry_queue::CURSOR.as_bytes() {
+        if source < ConversionSource::WithDefinitionDirections
+            && name == TASK_EXPIRY_QUEUE_NAME
+            && bytes == crate::task::expiry_queue::CURSOR.as_bytes()
+        {
             // The new sweep starts beside the original rotation coordinate.
             // Verify its link and compare the entire original coordinate.
             let cursor = crate::task::expiry_queue::original_cursor(read)?;
             frame(hash, cursor.as_bytes());
+        } else if source >= ConversionSource::WithSteering && name == TASK_DECISIONS_NAME {
+            crate::task::preserve_decision(hash, bytes, V::as_bytes(&value.value()).as_ref())?;
         } else {
             frame(hash, V::as_bytes(&value.value()).as_ref());
         }

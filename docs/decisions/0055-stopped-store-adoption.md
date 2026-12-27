@@ -10,19 +10,30 @@ external action that the owner had already paid for.
 
 ## Decision
 
-Move supported task stores directly to physical and internal format 48 on
+Move supported task stores directly to physical and internal format 49 on
 a private stopped copy. The [version table](../reference/versions.md) owns
-the precise input combinations. Physical 47 joins the earlier supported sources.
+the precise input combinations. This extends the decision that introduced
+format 48. A format 48 writer could mistake an admitted plan for a completed
+attempt or lose an actual attempt at redirect. It also keyed grants by
+changeable names. It cannot safely resume the new records.
 Keep manual document 7 and document 8, including old task versions and
 worker selections. Keep the original receipts and grant claims byte for byte.
 An earlier request may be compared with its accepted receipt. A miss cannot
 dispatch the obsolete request.
 
 Use the proof the source actually recorded. Its last permission list can
-justify only the corresponding accepted work. Later definitions carry their
-own direction. A bounded sweep revisits parked settlements, then restores
-normal rotation. An opaque assessment key keeps its place in the history and
-requires manual review when it cannot rule out a repeat.
+justify the exact task versions on the stopped copy. Attach that permission
+to each matching row and keep a digest in the workflow. Subsequent edits
+need no copy of the old list. Later definitions carry their own direction.
+A bounded sweep revisits parked settlements, then restores normal rotation.
+
+Reconstruct outstanding review proposals from accepted commands. Compare
+entered work across checks using frozen inputs. An unstarted revision can
+release a claim only for the superseded version. Retain the old decisions,
+including opaque operation keys. Missing comparisons or an ambiguous grant
+can affect every check in a workflow. Hold automatic review there and leave
+the owner free to direct individual tasks. Neither missing evidence nor a
+change of name grants another attempt.
 
 Reserve withdrawals when accepting new work. Old stores can already have
 spent their last ordinary slot or byte. Give only the uses waiting at cutover

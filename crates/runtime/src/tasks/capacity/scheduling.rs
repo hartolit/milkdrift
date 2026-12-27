@@ -85,7 +85,8 @@ pub(in crate::tasks) fn credit(
             })?;
         // Entry adds the final authorization, clock and durable proof even
         // after a prepared start has returned to the queue. Cover the
-        // dispatch ceiling plus its proof and bounded invocation identity.
+        // dispatch ceiling plus its proof, bounded invocation identity and
+        // the compact operation comparison published at the same entry.
         let entry = if work.pointer("/stage/queued").is_some()
             || work
                 .pointer("/stage/frozen/accounted_at")

@@ -8,7 +8,7 @@ use super::{
 use milkdrift_blueprint::{WorkflowGrant, WorkflowRenewal};
 use milkdrift_runtime::{RuntimeError, WorkflowRecord};
 
-fn new_owner_claim() -> TestResult<ActorAuthorityContext> {
+pub(super) fn new_owner_claim() -> TestResult<ActorAuthorityContext> {
     let owner = actor()?;
     Ok(ActorAuthorityContext::new(
         owner.actor().clone(),
@@ -21,7 +21,11 @@ fn new_owner_claim() -> TestResult<ActorAuthorityContext> {
     ))
 }
 
-fn bind(control: &TaskControlService, runtime: &TaskRuntime, id: &WorkflowId) -> TestResult {
+pub(super) fn bind(
+    control: &TaskControlService,
+    runtime: &TaskRuntime,
+    id: &WorkflowId,
+) -> TestResult {
     let reviewer = ActorAuthorityContext::new(
         ActorRef::new("human:reviewer")?,
         CommandAuthorityClaim::new(

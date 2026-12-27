@@ -1,17 +1,19 @@
 //! Only facts explicitly named by this check or admitted for it can wake it.
 //! Progress text and changes to other branches leave the evidence epoch alone.
 use super::{
-    Assessment, MAX_CHECKS, Observation, TaskId, TaskRecord, TaskState, WorkflowDecision,
-    WorkflowRecord, bounded, digest, invalid,
+    Assessment, Observation, TaskRecord, TaskState, WorkflowDecision, WorkflowRecord, bounded,
+    digest, invalid, requirements::requirement,
 };
 use crate::{CommandAuthorityClaim, RuntimeError, Steering, tasks::grant};
+use milkdrift_persistence::review::UNAVAILABLE;
 use std::collections::{BTreeMap, VecDeque};
 
 impl Observation {
     pub(super) fn read(task: &TaskRecord) -> Result<Self, RuntimeError> {
+        let entered = task.frozen.as_ref().is_some_and(|start| start.entered);
         Ok(Self {
             state: task.state,
-            entered: task.frozen.is_some(),
+            entered,
             version: task.version,
             stamp: digest(&(
                 task.version,
@@ -43,78 +45,16 @@ fn gap(direction: &Steering, check: &str) -> Option<String> {
     })
 }
 
-// Approval and display labels are separate from the missing observation.
-// Changing either one leaves an earlier investigation's spending in force.
-fn requirement<'a>(direction: &'a Steering, check: &str) -> Option<(&'a TaskId, &'a str, &'a str)> {
-    direction
-        .checks
-        .iter()
-        .find(|c| c.name == check)
-        .map(|c| (&c.verifier, c.output.as_str(), c.positive.as_str()))
-}
-
-fn changed_gap(previous: &Steering, next: &Steering, check: &str) -> bool {
+fn changed_objective(previous: &Steering, next: &Steering) -> bool {
     let words = |s: &str| {
         s.split_whitespace()
             .map(str::to_lowercase)
             .collect::<Vec<_>>()
     };
     words(&previous.objective) != words(&next.objective)
-        || requirement(previous, check) != requirement(next, check)
 }
 
 impl WorkflowRecord {
-    fn spent(&self, direction: &Steering, check: &str) -> Result<(u16, u8), RuntimeError> {
-        let basis = requirement(direction, check)
-            .as_ref()
-            .map(digest)
-            .transpose()?;
-        // A later validated observation can clear the streak. Do not revive
-        // an old streak just because that check used a different name.
-        Ok(self
-            .assessment
-            .iter()
-            .filter(|(name, policy)| {
-                *name == check || basis.is_some() && basis == policy.retired_requirement
-            })
-            .max_by_key(|(name, p)| (p.rounds, p.enabled, p.epoch, *name == check))
-            .map_or((0, 0), |(_, p)| (p.rounds, p.streak)))
-    }
-
-    fn remember_entered(&mut self, next: &Steering) -> Result<(), RuntimeError> {
-        if self.assessment.is_empty() || self.assessment.values().any(|p| p.operations_truncated) {
-            return Ok(());
-        }
-        for task in self.tasks.values().filter(|t| {
-            t.definition.actions.is_none()
-                && !next.permits(t)
-                && next.dissent.as_ref() != Some(&t.id)
-                && t.frozen.as_ref().is_some_and(|start| start.entered)
-        }) {
-            let key = self.operation_identity(task)?;
-            // Every check consults all earlier work. Record a manual operation
-            // once, including while its originating review is disabled.
-            if self
-                .assessment
-                .values()
-                .any(|p| p.operations.contains(&key))
-            {
-                continue;
-            }
-            if let Some(policy) = self
-                .assessment
-                .values_mut()
-                .find(|p| p.operations.len() < super::MAX_OPERATIONS)
-            {
-                policy.operations.push(key);
-            } else if let Some(policy) = self.assessment.values_mut().next() {
-                policy.operations_truncated = true;
-                break;
-            }
-        }
-        Ok(())
-    }
-
     pub(in crate::tasks) fn check_assessment_command(
         &self,
         actor: &str,
@@ -142,11 +82,8 @@ impl WorkflowRecord {
                 {
                     return Err(invalid("select a reviewed model.generate capability"));
                 }
-                if self.spent(direction, check)?.0 >= *round_limit {
+                if self.allocation(direction, check)?.rounds >= *round_limit {
                     return Err(invalid("allow for the rounds already spent"));
-                }
-                if !self.assessment.contains_key(check) && self.assessment.len() >= MAX_CHECKS {
-                    return Err(invalid("the workflow already has eight review accounts"));
                 }
                 for id in sources {
                     if self.tasks.get(id).is_none_or(|t| {
@@ -180,6 +117,10 @@ impl WorkflowRecord {
             .generation
             .checked_add(1)
             .ok_or_else(|| invalid("generation exhausted"))?;
+        self.bind_earlier_grants()?;
+        if matches!(decision, WorkflowDecision::Amend { .. }) {
+            self.amend_balances(next)?;
+        }
         if let WorkflowDecision::Assess {
             check,
             reviewer,
@@ -217,14 +158,15 @@ impl WorkflowRecord {
                     )?,
                 );
             }
-            let (rounds, streak) = self.spent(next, check)?;
+            let account = self.allocation(next, check)?;
+            self.detached_reviews = account.detached;
             let prior = self.assessment.remove(check);
             let mut policy = Assessment {
                 reviewer: reviewer.clone(),
                 sources: sources.clone(),
-                rounds,
+                rounds: account.rounds,
                 round_limit: *round_limit,
-                streak,
+                streak: account.streak,
                 stall_limit: *stall_limit,
                 reason: decision.reason().into(),
                 gap: gap(next, check).ok_or_else(|| invalid("check absent"))?,
@@ -242,6 +184,7 @@ impl WorkflowRecord {
                 operations: Vec::new(),
                 operations_truncated: false,
                 retired_requirement: None,
+                requirement: Some(account.requirement),
             };
             if let Some(old) = prior {
                 policy.source = old.source;
@@ -253,43 +196,40 @@ impl WorkflowRecord {
             self.assessment.insert(check.clone(), policy);
             return Ok(());
         }
-        if matches!(decision, WorkflowDecision::Redirect { .. }) {
-            self.remember_entered(next)?;
-        }
+        let redirected = self
+            .steering
+            .as_ref()
+            .is_some_and(|s| changed_objective(s, next));
         for (check, p) in &mut self.assessment {
             p.version = next.version;
+            if !p.enabled {
+                continue;
+            }
+            let changed = matches!(decision, WorkflowDecision::Amend { .. })
+                && (p.requirement.is_none() || p.requirement != requirement(next, check)?);
             if matches!(decision, WorkflowDecision::DisableAssessment {check:name,..} if name==check)
                 || next.stopped
                 || next.approvals.contains_key(check)
-                || gap(next, check).is_none()
+                || changed
                 || matches!(decision, WorkflowDecision::Finish { .. })
             {
-                if gap(next, check).is_none()
-                    && let Some(previous) = &self.steering
-                    && let Some(basis) = requirement(previous, check)
-                {
-                    p.retired_requirement = Some(digest(&basis)?);
-                }
                 p.enabled = false;
                 p.dirty = false;
                 p.sources.clear();
                 p.observed.clear();
                 p.epoch = generation;
-                p.reason = bounded(decision.reason());
-                continue;
-            }
-            if !p.enabled {
+                p.reason = if changed {
+                    "The requirement changed or moved. Authorize the reviewer for the current check.".into()
+                } else {
+                    bounded(decision.reason())
+                };
                 continue;
             }
             if matches!(
                 decision,
                 WorkflowDecision::Redirect { .. } | WorkflowDecision::Amend { .. }
             ) {
-                if self
-                    .steering
-                    .as_ref()
-                    .is_some_and(|s| changed_gap(s, next, check))
-                {
+                if redirected {
                     p.streak = 0;
                 }
                 p.gap = gap(next, check).ok_or_else(|| invalid("check absent"))?;
@@ -345,10 +285,8 @@ impl WorkflowRecord {
     }
 
     pub(in crate::tasks) fn refresh_assessments(&mut self) -> Result<(), RuntimeError> {
+        self.refresh_operations()?;
         for (check, p) in &mut self.assessment {
-            for operation in &mut p.operations {
-                operation.observe_start(&self.tasks, &self.inputs)?;
-            }
             if let Some(id) = p.source.clone()
                 && let Some(task) = self.tasks.get(&id)
                 && task.state.is_settled()
@@ -357,7 +295,7 @@ impl WorkflowRecord {
                 p.decide(
                     id,
                     self.generation,
-                    "unavailable",
+                    UNAVAILABLE,
                     "The reviewer did not supply a current response.",
                     Vec::new(),
                     None,
@@ -373,7 +311,7 @@ impl WorkflowRecord {
             for (id, observation) in &mut p.observed {
                 if let Some(task) = self.tasks.get(id) {
                     let latest = Observation::read(task)?;
-                    if latest.stamp != observation.stamp {
+                    if latest != *observation {
                         // A named positive verdict is progress. A new task ID, a
                         // different explanation or another output alone is not.
                         if latest.state == TaskState::Completed
@@ -392,7 +330,7 @@ impl WorkflowRecord {
                         {
                             p.streak = 0;
                         }
-                        changed |= latest.state.is_settled()
+                        changed |= latest.state.is_settled() && latest.stamp != observation.stamp
                             || latest.state == TaskState::Uncertain
                             || latest.version != observation.version
                             || p.source.is_some();

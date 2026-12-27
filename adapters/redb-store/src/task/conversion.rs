@@ -145,6 +145,7 @@ pub(super) fn check_initial_account(document: &Value) -> Result<(), PersistenceE
 // Keep the original receipt inventory pinned while indexing the converted task rows.
 pub(crate) struct Projected {
     pub(super) source: redb::ReadTransaction,
+    pub(super) steered: bool,
     pub(super) totals: Accounting,
     pub(super) workflows: u64,
     pub(super) receipts: u64,
@@ -242,6 +243,7 @@ pub(crate) fn convert(
         ));
     }
     Ok(Projected {
+        steered: false,
         source,
         totals,
         workflows,
@@ -337,10 +339,9 @@ pub(crate) fn finish(
         .map_err(error::redb)?
         .ok_or_else(|| error::corruption("missing conversion version"))?
         .value();
-    // Physical 44 already has the current work index and review authority.
-    // All addressed sources have passed the same inventory checks above.
-    // Never replay a review or reconstruct decisions just to change markers.
-    if version >= 44 {
+    // Through physical 43 planners need individual review. Later copies
+    // need a projection only when a direction can carry earlier work.
+    if version >= 44 && !projected.steered {
         publish(
             db,
             config,
@@ -372,6 +373,7 @@ pub(crate) fn finish(
         totals,
         workflows,
         receipts,
+        ..
     } = projected;
     // On resume every workflow may already have a durable checkpoint.
     // Recheck the combined load under today's limits before publication.
@@ -482,7 +484,7 @@ fn publish(
             ));
         }
     }
-    if version >= 42 {
+    if (42..48).contains(&version) {
         super::expiry_queue::start_revisit(&write)?;
     }
     {
@@ -581,7 +583,9 @@ fn index_workflows(
             ));
         }
         let prior: WorkflowSnapshot = json::decode(original.value(), "task workflow")?;
-        require_unenrolled(&prior.document, prior.work_index.as_ref())?;
+        if version < 44 {
+            require_unenrolled(&prior.document, prior.work_index.as_ref())?;
+        }
         if version >= 27 {
             progress::require_untouched_rows(&projected.source, &reader.0, key.value())?;
         }
@@ -623,7 +627,9 @@ fn index_workflows(
         }
         snapshot.work_index = upgrade.work_index;
         snapshot.load = Some(upgrade.load);
-        require_unenrolled(&snapshot.document, snapshot.work_index.as_ref())?;
+        if version < 44 {
+            require_unenrolled(&snapshot.document, snapshot.work_index.as_ref())?;
+        }
         super::require_work_index(&snapshot)?;
         totals.reserved_bytes = replace(
             totals.reserved_bytes,
@@ -644,17 +650,27 @@ fn index_workflows(
         }
         let write = db.begin_write().map_err(error::redb)?;
         if !upgrade.hold_planners.is_empty() {
-            if version < 26 {
-                return Err(error::corruption(
-                    "planner missing the initial projection hold",
-                ));
+            if !(26..44).contains(&version) {
+                return Err(error::corruption("unexpected planner hold at adoption"));
             }
-            rows::hold_planners(&write, &mut snapshot, &upgrade.hold_planners)?;
-            totals.history_bytes =
-                replace(totals.history_bytes, prior.task_bytes, snapshot.task_bytes)?;
             snapshot.activity.assess = false;
         }
-        require_parked(&snapshot)?;
+        if version < 44 {
+            require_parked(&snapshot)?;
+        }
+        let permissions = planners::adopt_review(&mut snapshot, upgrade.operations.as_ref())?;
+        rows::adopt(
+            &reader.0,
+            &write,
+            &mut snapshot,
+            &upgrade.hold_planners,
+            &permissions,
+        )?;
+        totals.history_bytes =
+            replace(totals.history_bytes, prior.task_bytes, snapshot.task_bytes)?;
+        if prior.document != snapshot.document && version >= 42 {
+            super::decisions::adopt(&write, &prior, &snapshot)?;
+        }
         if version >= 38 {
             // These rows already contributed to the source balance. Check
             // their assignments without replacing them or charging them twice.
@@ -671,7 +687,7 @@ fn index_workflows(
             )?
             .charge(totals.history_bytes)?;
         }
-        if (27..41).contains(&version) || prior.activity.assess {
+        if (27..41).contains(&version) || prior.activity.assess != snapshot.activity.assess {
             totals.history_bytes =
                 headers::replace(&write, Some(&prior), &snapshot, totals.history_bytes)?;
         }
@@ -747,7 +763,7 @@ fn index_workflows(
             // An acknowledged release or a delayed retry is part of the
             // source. Never replace its time with an immediate wake.
             super::wakes::check(&reader.0, &prior)?;
-            if prior.activity.assess {
+            if prior.activity.assess != snapshot.activity.assess {
                 super::wakes::park_assessment(&write, &prior)?;
             }
         }

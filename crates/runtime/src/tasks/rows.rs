@@ -10,6 +10,14 @@ use std::collections::{BTreeMap, BTreeSet};
 impl TaskRecord {
     pub(super) fn check_history(&self, id: &TaskId) -> Result<(), RuntimeError> {
         if id != &self.id
+            || self
+                .inherited_direction
+                .is_some_and(|(version, direction)| {
+                    !(1..=self.version).contains(&version)
+                        || direction < 2
+                        || self.directions.keys().next().copied()
+                            != (version < self.version).then(|| version + 1)
+                })
             || usize::try_from(self.version).ok() != self.previous_definitions.len().checked_add(1)
             || self.previous_definitions.len() > super::admission::MAX_PREVIOUS_DEFINITIONS
             || self

@@ -13,8 +13,8 @@ use milkdrift_persistence::TimestampMillis;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-pub(super) const MAX_REVIEW_SOURCES: usize = 256;
-const RECENT_CHANGES: usize = 8;
+pub(super) use milkdrift_persistence::review::MAX_REVIEW_SOURCES;
+use milkdrift_persistence::review::RECENT_CHANGES;
 
 /// A task can participate through its accepted definition or an explicit
 /// decision to keep that version. A redirect replaces only the latter.
@@ -39,10 +39,12 @@ pub struct Steering {
     pub stopped: bool,
     /// Recent explanations in acceptance order. Older control deltas remain in storage.
     pub changes: VecDeque<ReviewedChange>,
-    // Copies of earlier stores have only the exact IDs on their last
-    // accepted direction. No subsequent admission can enlarge this proof.
+    // Only the stopped source reader uses the old ID list. The activated
+    // copy binds each membership to the version the owner actually had.
     #[serde(rename = "allowed", default, skip_serializing_if = "Option::is_none")]
     previous_permissions: Option<BTreeSet<TaskId>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inherited: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     survivors: Option<BTreeMap<TaskId, u64>>,
     protected: BTreeSet<TaskId>,
@@ -141,16 +143,6 @@ impl TaskRecord {
 }
 
 impl Steering {
-    // Older stores proved an ID, without recording the accepted version.
-    // Retire that proof on the first revision. A missing stamp on the
-    // replacement must never fall back to the original permission.
-    pub(super) fn revise(&mut self, id: &TaskId) -> u64 {
-        if let Some(ids) = &mut self.previous_permissions {
-            ids.remove(id);
-        }
-        self.version
-    }
-
     /// Whether the selected definition can participate in this direction.
     /// Use the task read at the same workflow generation as this review.
     #[must_use]
@@ -164,7 +156,11 @@ impl Steering {
         if self.survivors.as_ref().and_then(|map| map.get(&task.id)) == Some(&task.version) {
             Some(self.version)
         } else {
-            task.directions.get(&task.version).copied()
+            task.directions.get(&task.version).copied().or_else(|| {
+                task.inherited_direction
+                    .filter(|&(version, _)| version == task.version && self.inherited.is_some())
+                    .map(|(_, direction)| direction)
+            })
         }
     }
 
@@ -292,11 +288,27 @@ impl Steering {
 }
 
 impl WorkflowRecord {
-    pub(super) fn retention_pins(&self) -> impl Iterator<Item = &TaskId> {
-        self.steering
-            .iter()
-            .flat_map(Steering::pins)
-            .chain(self.assessment_pins())
+    // Run after comparing the historical index. An expired task cannot
+    // execute again and needs no copy of its former permission.
+    pub(super) fn bind_inherited_direction(&mut self) -> Result<bool, RuntimeError> {
+        let Some(direction) = self.steering.as_mut() else {
+            return Ok(false);
+        };
+        let Some(ids) = direction.previous_permissions.take() else {
+            return Ok(false);
+        };
+        direction.inherited = Some(blake3::hash(&serde_json::to_vec(&ids)?).to_string());
+        for id in ids {
+            if let Some(task) = self.tasks.get_mut(&id) {
+                if !task.directions.is_empty() || task.inherited_direction.is_some() {
+                    return Err(RuntimeError::InvalidHistory(
+                        "overlapping direction proofs for a historical task".into(),
+                    ));
+                }
+                task.inherited_direction = Some((task.version, direction.version));
+            }
+        }
+        Ok(true)
     }
 
     pub(super) fn permits_task(&self, id: &TaskId) -> bool {
@@ -305,7 +317,7 @@ impl WorkflowRecord {
             .is_none_or(|s| self.tasks.get(id).is_some_and(|task| s.permits(task)))
     }
 
-    pub(super) fn check_direction(&self) -> Result<(), RuntimeError> {
+    pub(super) fn check_direction(&self, stopped_copy: bool) -> Result<(), RuntimeError> {
         let Some(s) = &self.steering else {
             return Ok(());
         };
@@ -320,7 +332,16 @@ impl WorkflowRecord {
             ),
         };
         if decision.validate().is_err()
-            || s.previous_permissions.is_some() == s.survivors.is_some()
+            || s.previous_permissions.is_some() && !stopped_copy
+            || s.inherited.is_some() && stopped_copy
+            || !matches!(
+                (&s.previous_permissions, &s.inherited, &s.survivors),
+                (Some(_), None, None) | (None, Some(_), None) | (None, None, Some(_))
+            )
+            || s.inherited.as_ref().is_some_and(|digest| {
+                blake3::Hash::from_hex(digest).is_err()
+                    || digest.bytes().any(|b| b.is_ascii_uppercase())
+            })
             || s.previous_permissions.as_ref().is_some_and(|ids| {
                 u32::try_from(ids.len()).map_or(true, |n| n > MAX_LIVE_WORKFLOW_TASKS)
                     || !s.stopped && !s.carried.is_subset(ids)
@@ -445,20 +466,4 @@ impl WorkflowRecord {
 
 fn invalid(message: impl std::fmt::Display) -> RuntimeError {
     RuntimeError::InvalidTransition(message.to_string())
-}
-
-#[test]
-fn a_revision_cannot_reuse_an_old_id_only_permission() -> Result<(), Box<dyn std::error::Error>> {
-    let mut steering: Steering = serde_json::from_value(serde_json::json!({
-        "version":3,"objective":"review","reason":"check","dissent":null,
-        "operations":[],"checks":[],"approvals":{},"stopped":false,
-        "changes":[],"allowed":["first","second"],"protected":[],"bindings":[],"carried":[]
-    }))?;
-    let first = TaskId::new("first")?;
-    assert!(steering.permits_indexed(&first, None));
-    let version = steering.revise(&first);
-    assert!(!steering.permits_indexed(&first, None));
-    assert!(steering.permits_indexed(&first, Some(version)));
-    assert!(steering.permits_indexed(&TaskId::new("second")?, None));
-    Ok(())
 }

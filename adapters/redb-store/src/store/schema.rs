@@ -96,9 +96,30 @@ fn check_headers(read: &redb::ReadTransaction) -> Result<(), PersistenceError> {
 
 // Each generation retains the preceding tables. Physical 19 first
 // acquires the metadata tables on the private copy and joins 20 here.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-#[repr(u64)]
-pub(crate) enum ConversionSource {
+macro_rules! conversion_sources {
+    ($($name:ident = $version:literal,)+) => {
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        #[repr(u64)]
+        pub(crate) enum ConversionSource {
+            $($name = $version,)+
+        }
+
+        impl ConversionSource {
+            fn markers(physical: u64) -> Result<(Self, u64), PersistenceError> {
+                let source = match physical {
+                    19 => Self::InlineTasks,
+                    $($version => Self::$name,)+
+                    _ => return Err(PersistenceError::InvalidDocument(
+                        "offline conversion requires physical 19, 20 or 25 through 48".into(),
+                    )),
+                };
+                Ok((source, if source == Self::InlineTasks { 22 } else { physical }))
+            }
+        }
+    };
+}
+
+conversion_sources! {
     InlineTasks = 20,
     AddressedTasks = 25,
     WithInputs = 26,
@@ -123,6 +144,7 @@ pub(crate) enum ConversionSource {
     WithProjects = 45,
     WithMethods = 46,
     WithWorkerAttachments = 47,
+    WithDefinitionDirections = 48,
 }
 
 /// Only a private offline copy enters this reader. Physical 19 first gains the
@@ -139,42 +161,7 @@ pub(crate) fn prepare_conversion(
         .map_err(error::redb)?
         .ok_or_else(|| error::corruption("missing conversion schema"))?
         .value();
-    let format = match physical {
-        19 | 20 => ConversionSource::InlineTasks,
-        25 => ConversionSource::AddressedTasks,
-        26 => ConversionSource::WithInputs,
-        27 => ConversionSource::WithFacts,
-        28 => ConversionSource::WithWorkIndex,
-        29 => ConversionSource::WithSettlements,
-        30 => ConversionSource::WithDecisions,
-        31 => ConversionSource::WithReferences,
-        32 => ConversionSource::WithOpenProofs,
-        33 => ConversionSource::WithLineageAccounts,
-        34 => ConversionSource::WithRenewals,
-        35 => ConversionSource::WithWakes,
-        36 => ConversionSource::WithFanout,
-        37 => ConversionSource::WithActiveLoad,
-        38 => ConversionSource::WithClosedLineages,
-        39 => ConversionSource::WithStorageApprovals,
-        40 => ConversionSource::WithRetention,
-        41 => ConversionSource::WithExpiryQueue,
-        42 => ConversionSource::WithSteering,
-        43 => ConversionSource::WithPeerRequests,
-        44 => ConversionSource::WithAssessments,
-        45 => ConversionSource::WithProjects,
-        46 => ConversionSource::WithMethods,
-        47 => ConversionSource::WithWorkerAttachments,
-        _ => {
-            return Err(PersistenceError::InvalidDocument(
-                "offline conversion requires physical 19, 20 or 25 through 47".into(),
-            ));
-        }
-    };
-    let internal = if format == ConversionSource::InlineTasks {
-        22
-    } else {
-        physical
-    };
+    let (format, internal) = ConversionSource::markers(physical)?;
     require_format(&read, physical, internal)?;
     crate::schema::validate_table_membership(&read, physical)?;
     if format >= ConversionSource::WithProjects {
@@ -210,6 +197,21 @@ pub(crate) fn prepare_conversion(
     write.commit().map_err(error::redb)?;
     faults.check(crate::fault::FaultPoint::AfterDaemonSchemaAdoptionCommit)?;
     Ok(format)
+}
+
+#[test]
+fn conversion_accepts_only_the_supported_marker_pairs() {
+    for physical in (0..=50).chain([u64::MAX]) {
+        let pair = ConversionSource::markers(physical)
+            .map(|(format, internal)| (format as u64, internal))
+            .ok();
+        let expected = match physical {
+            19 | 20 => Some((20, 22)),
+            25..=48 => Some((physical, physical)),
+            _ => None,
+        };
+        assert_eq!(pair, expected, "physical {physical}");
+    }
 }
 
 pub(crate) fn initialize_schema(

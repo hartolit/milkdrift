@@ -1,6 +1,5 @@
 //! A disposition and its children are one generation-guarded edit. Refusing
 //! a suggestion consumes only its own source and keeps the response readable.
-mod operation;
 use super::{
     AssessmentDisposition as Choice, AssessmentProposal, MAX_OBSERVED, MAX_REASON, Observation,
     TaskId, TaskRuntime, TaskState, WorkflowRecord, bounded, invalid,
@@ -12,9 +11,10 @@ use crate::{
         model_actions::admission_key,
     },
 };
-use milkdrift_blueprint::TaskChange;
+use milkdrift_blueprint::{
+    TaskChange, TaskDefinition, TaskInputBinding as Binding, TaskInputValue as Value,
+};
 use milkdrift_persistence::WorkflowCommandReceipt;
-pub(super) use operation::Operation;
 use std::collections::{BTreeMap, BTreeSet};
 
 impl TaskRuntime {
@@ -131,6 +131,44 @@ impl TaskRuntime {
 }
 
 impl WorkflowRecord {
+    fn check_assessment_inputs(
+        &self,
+        source: &TaskId,
+        definition: &TaskDefinition,
+    ) -> Result<(), RuntimeError> {
+        let start = self
+            .tasks
+            .get(source)
+            .and_then(|task| task.frozen.as_ref())
+            .ok_or_else(|| invalid("missing reviewer start"))?;
+        for input in definition.inputs.values() {
+            match input {
+                Binding::Supplied { .. } => {
+                    return Err(invalid(
+                        "a review cannot select an unobserved workflow input",
+                    ));
+                }
+                Binding::Inline {
+                    value: Value::Artifact { reference },
+                } if !start
+                    .inputs
+                    .values()
+                    .any(|value| matches!(value,Value::Artifact{reference:r} if r==reference)) =>
+                {
+                    return Err(invalid("an artifact was not part of this assessment"));
+                }
+                Binding::Inline {
+                    value:
+                        Value::TextFile {
+                            source_artifact: Some(_),
+                            ..
+                        },
+                } => return Err(invalid("select a reviewed source for file content")),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
     pub(in crate::tasks) fn check_proposal(
         &self,
         source: &TaskId,
@@ -160,6 +198,9 @@ impl WorkflowRecord {
             return Err(invalid(
                 "review snapshot conflict. Inspect the current evidence and authorization",
             ));
+        }
+        if let Some(reason) = self.review_hold() {
+            return Err(invalid(reason));
         }
         if self.admitted_model_batches >= self.limits.model_batches
             || self.active_execution_ms >= self.limits.active_execution_ms
@@ -251,7 +292,7 @@ impl WorkflowRecord {
         aliases: &BTreeMap<TaskId, TaskId>,
         reviewed: &[TaskId],
     ) -> Result<(), RuntimeError> {
-        let operations = self.new_operations(reviewed)?;
+        self.reserve_operations(reviewed)?;
         let generation = self
             .generation
             .checked_add(1)
@@ -261,9 +302,6 @@ impl WorkflowRecord {
             .values_mut()
             .find(|p| p.source.as_ref() == Some(source))
             .ok_or_else(|| invalid("missing assessment"))?;
-        if p.operations.len() + operations.len() > super::MAX_OPERATIONS {
-            return Err(invalid("review operation allowance exhausted"));
-        }
         for id in reviewed {
             p.observed.insert(
                 id.clone(),
@@ -274,7 +312,6 @@ impl WorkflowRecord {
                 )?,
             );
         }
-        p.operations.extend(operations);
         self.admitted_model_batches = self
             .admitted_model_batches
             .checked_add(1)

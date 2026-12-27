@@ -586,3 +586,64 @@ fn only_the_selected_definition_proves_permission_to_use_a_settled_result() -> T
     assert!(!approved.permits(row.tasks.get(&producer).ok_or("old task")?));
     Ok(())
 }
+
+#[test]
+fn an_inherited_permission_requires_the_exact_old_version_and_direction() -> TestResult {
+    use milkdrift_runtime::{Steering, TaskRecord};
+    use serde_json::json;
+    let dir = tempfile::tempdir()?;
+    let (runtime, _, control, _) = runtime_and_store(
+        dir.path(),
+        Arc::new(RevocableAuthority(AtomicBool::new(false))),
+        Arc::new(ManualClock::new(1_000)),
+        1,
+    )?;
+    let created = control.create(&context()?, "initial", optional()?)?;
+    let enrolled = enroll(&control, &created)?;
+    let row = runtime
+        .workflow(&created.workflow)?
+        .ok_or("missing workflow")?;
+    let original = row.tasks.values().next().ok_or("missing initial task")?;
+    let mut steering = serde_json::to_value(row.steering.ok_or("direction")?)?;
+    let fields = steering.as_object_mut().ok_or("direction fields")?;
+    fields.remove("survivors");
+    fields.insert(
+        "inherited".into(),
+        json!(blake3::hash(&serde_json::to_vec(&[&original.id])?).to_string()),
+    );
+    let direction: Steering = serde_json::from_value(steering)?;
+    assert!(!direction.permits(original));
+    let mut task = serde_json::to_value(original)?;
+    let proof = json!([original.version, enrolled.generation]);
+    task.as_object_mut()
+        .ok_or("task")?
+        .insert("inherited_direction".into(), proof.clone());
+    let bound: TaskRecord = serde_json::from_value(task)?;
+    assert!(direction.permits(&bound));
+
+    let mut definition = original.definition.clone();
+    definition
+        .instructions
+        .push_str(" Check the revised manifest.");
+    control.edit(
+        &context()?,
+        "revise",
+        &created.workflow,
+        TaskBatch {
+            expected_generation: enrolled.generation,
+            changes: vec![TaskChange::Revise {
+                task: original.id.clone(),
+                expected_version: original.version,
+                definition,
+            }],
+        },
+    )?;
+    let revised = runtime.workflow(&created.workflow)?.ok_or("workflow")?;
+    let mut updated = serde_json::to_value(revised.tasks.get(&original.id).ok_or("revised")?)?;
+    let fields = updated.as_object_mut().ok_or("task")?;
+    fields.insert("inherited_direction".into(), proof);
+    assert!(direction.permits(&serde_json::from_value(updated.clone())?));
+    updated.as_object_mut().ok_or("task")?.remove("directions");
+    assert!(!direction.permits(&serde_json::from_value(updated)?));
+    Ok(())
+}

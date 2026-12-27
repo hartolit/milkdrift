@@ -114,8 +114,11 @@ impl LegacyCopy {
     /// supply peer bindings for their starts. Physical 44 retains review grants,
     /// active reviewers and pending planner replies. Physical 45 also preserves
     /// project registrations, receipts and associations. Physical 46 keeps
-    /// its catalog, method uses, receipts and source snapshots. Only physical 47
-    /// can supply a project attachment to a worker. All sources must
+    /// its catalog, method uses, receipts and source snapshots. Physical 47
+    /// and 48 can supply a project attachment to a worker. Physical 48 keeps
+    /// its expiry cursor. For steered copies the runtime checks the original
+    /// work index and reconstructs comparison evidence before the converter
+    /// binds inherited permissions to their original versions. All sources must
     /// fit the queue and the reserve for the next storage increase.
     /// An index returned by either earlier projection must also match the rows.
     /// Once the copy reopens, `verify_workflow` must check each snapshot against

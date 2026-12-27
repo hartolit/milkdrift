@@ -17,7 +17,10 @@ fn physical_42_preserves_steering_and_receipts_without_backfilling_an_entered_pe
     let mut document = current_document()?;
     let fields = document.as_object_mut().ok_or("missing workflow")?;
     fields.insert("schema_version".into(), json!(8));
-    fields.insert("steering".into(), json!({"direction":"redirect"}));
+    fields.insert(
+        "steering".into(),
+        json!({"direction":"redirect", "protected":[], "carried":[]}),
+    );
     fields.insert(
         "recent_acceptances".into(),
         json!([{"actor":"actor","key":"create","generation":1}]),
@@ -120,7 +123,7 @@ fn physical_41_keeps_a_pause_manual_and_rejects_later_control_fields() -> TestRe
         RedbStore::open(source.path()),
         Err(PersistenceError::UnsupportedVersion {
             found: 41,
-            supported: 48,
+            supported: 49,
             ..
         })
     ));
@@ -209,7 +212,6 @@ fn source(root: &Path) -> TestResult<(WorkflowSnapshot, WorkflowCommandReceipt, 
             project_id: None,
             project_guard: None,
             method_activation: None,
-            released_pins: Default::default(),
             lineage_changes: Default::default(),
             snapshot: snapshot.clone(),
             task_rows,
@@ -407,7 +409,6 @@ fn physical_29_resume_requires_the_observed_decisions_and_keeps_the_earlier_rece
             project_id: None,
             project_guard: None,
             method_activation: None,
-            released_pins: Default::default(),
             lineage_changes: Default::default(),
             snapshot,
             expected_generation: Some(3),

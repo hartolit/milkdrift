@@ -73,7 +73,6 @@ fn commit(
         project_id: None,
         project_guard: None,
         method_activation: None,
-        released_pins: Default::default(),
         lineage_changes: Default::default(),
         input_bindings: Vec::new(),
         task_rows: Default::default(),
@@ -458,7 +457,7 @@ fn old_schema_refusal_preserves_database_bytes_and_modification_time()
         Err(PersistenceError::UnsupportedVersion {
             document: "storage",
             found: 17,
-            supported: 48
+            supported: 49
         })
     ));
     assert_eq!(std::fs::read(&path)?, before);

@@ -236,6 +236,7 @@ impl TaskRuntime {
                 id.clone(),
                 TaskRecord {
                     directions: BTreeMap::new(),
+                    inherited_direction: None,
                     legacy_planner: false,
                     id,
                     version: 1,
@@ -270,6 +271,8 @@ impl TaskRuntime {
             admission_project_guard: None,
             steering: None,
             assessment: BTreeMap::new(),
+            operations: Default::default(),
+            detached_reviews: Default::default(),
             recent_acceptances: Default::default(),
             decision_generation: 1,
             feedback_basis: 0,
@@ -670,6 +673,7 @@ impl TaskRuntime {
                         id.clone(),
                         TaskRecord {
                             directions: record.steering.iter().map(|s| (1, s.version)).collect(),
+                            inherited_direction: None,
                             legacy_planner: false,
                             id,
                             version: 1,
@@ -704,7 +708,7 @@ impl TaskRuntime {
                     self.validate_future_definition(&record, &definition)?;
                     let definition = remap_definition(definition, &aliases, &record.tasks)?;
                     reviewed.push(task.clone());
-                    let version = record.steering.as_mut().map(|s| s.revise(&task));
+                    let version = record.steering.as_ref().map(|s| s.version);
                     let value = future_task(&mut record, &task, expected_version)?;
                     if value.previous_definitions.len() >= MAX_PREVIOUS_DEFINITIONS {
                         return Err(invalid(

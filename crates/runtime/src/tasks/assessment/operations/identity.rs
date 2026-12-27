@@ -6,9 +6,7 @@ use crate::tasks::{
     assessment::{digest, valid_digest},
     inputs::{Outcome, Selection, select_input},
 };
-use milkdrift_blueprint::{
-    TaskDefinition, TaskInputBinding as Binding, TaskInputValue as Value, TaskTool,
-};
+use milkdrift_blueprint::{TaskInputBinding as Binding, TaskInputValue as Value, TaskTool};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -97,6 +95,14 @@ impl Evidence {
                         .get(name)
                         .ok_or_else(|| invalid("missing frozen input"))?;
                     Selection::frozen(binding, value)
+                }
+                // A failed producer can have reported bytes but never
+                // satisfied its promised publication. Until a revision,
+                // no reader of that required output can use those bytes.
+                None if matches!(binding, Binding::TaskOutput { task, optional: false, .. }
+                    if tasks.get(task).is_some_and(|t| t.state != TaskState::Completed)) =>
+                {
+                    Ok(Selection::Pending)
                 }
                 None => select_input(tasks, supplied, binding),
             }
@@ -196,7 +202,10 @@ impl Operation {
         Ok(())
     }
 
-    fn distinguish(&self, other: &Self) -> Result<(), RuntimeError> {
+    pub(in crate::tasks::assessment) fn distinguish(
+        &self,
+        other: &Self,
+    ) -> Result<(), RuntimeError> {
         match (self, other) {
             (Self::Earlier(_), _) | (_, Self::Earlier(_)) => Err(invalid(
                 "earlier review history lacks comparable evidence. Inspect those decisions and submit any further work manually",
@@ -221,45 +230,6 @@ impl Operation {
 }
 
 impl WorkflowRecord {
-    pub(super) fn check_assessment_inputs(
-        &self,
-        source: &TaskId,
-        definition: &TaskDefinition,
-    ) -> Result<(), RuntimeError> {
-        let start = self
-            .tasks
-            .get(source)
-            .and_then(|task| task.frozen.as_ref())
-            .ok_or_else(|| invalid("missing reviewer start"))?;
-        for input in definition.inputs.values() {
-            match input {
-                Binding::Supplied { .. } => {
-                    return Err(invalid(
-                        "a review cannot select an unobserved workflow input",
-                    ));
-                }
-                Binding::Inline {
-                    value: Value::Artifact { reference },
-                } if !start
-                    .inputs
-                    .values()
-                    .any(|value| matches!(value,Value::Artifact{reference:r} if r==reference)) =>
-                {
-                    return Err(invalid("an artifact was not part of this assessment"));
-                }
-                Binding::Inline {
-                    value:
-                        Value::TextFile {
-                            source_artifact: Some(_),
-                            ..
-                        },
-                } => return Err(invalid("select a reviewed source for file content")),
-                _ => {}
-            }
-        }
-        Ok(())
-    }
-
     pub(in crate::tasks::assessment) fn operation_identity(
         &self,
         task: &TaskRecord,
@@ -324,34 +294,5 @@ impl WorkflowRecord {
             configuration: digest(&(capability, paths, tools, project))?,
             evidence: Evidence::select(task, &self.tasks, &self.inputs)?,
         })
-    }
-
-    pub(super) fn new_operations(
-        &self,
-        reviewed: &[TaskId],
-    ) -> Result<Vec<Operation>, RuntimeError> {
-        if !reviewed.is_empty() && self.assessment.values().any(|p| p.operations_truncated) {
-            return Err(invalid(
-                "review operation memory is full. Inspect the entered work and submit further tasks manually",
-            ));
-        }
-        let mut identities = Vec::new();
-        for id in reviewed {
-            let task = self
-                .tasks
-                .get(id)
-                .ok_or_else(|| invalid("missing proposed operation"))?;
-            let identity = self.operation_identity(task)?;
-            for prior in self
-                .assessment
-                .values()
-                .flat_map(|p| &p.operations)
-                .chain(&identities)
-            {
-                identity.distinguish(prior)?;
-            }
-            identities.push(identity);
-        }
-        Ok(identities)
     }
 }

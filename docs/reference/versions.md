@@ -14,7 +14,7 @@ version and redb format below.
 | Authority grant / authorization decision | 5 / 3 | Earlier operation selectors keep their exact claims and digest. New managed bootstrap grants use revision 3. |
 | Administrative integrity cursor | 11 | Checks ownership of task records, invocation proofs, workflow decisions, dependencies, timestamps, supplied artifact links, expiry queue entries and both storage and retention approvals. A position can occupy 1,062 bytes to accommodate the longest stored receipt key. Restart older scans from the beginning. |
 | Peer hot record / compact tombstone | 5 / 3 | Exact owning reader; incompatible input refused. |
-| Redb internal document format / physical schema | 48 / 48 | Records task direction membership, effective assessment evidence and protected withdrawal space. |
+| Redb internal document format / physical schema | 49 / 49 | Binds inherited permission to the accepted definition, compares operations across checks and keeps review spending with the requirement. |
 | Runtime task workflow document | 8 | Manual documents at 7 stay readable. Only offline conversion reads versions 3 through 6. |
 | Local-process profile / host materialization | 2 / 1 | Exact owning reader; incompatible input refused. |
 | Daemon configuration | 14 | Existing version-14 files remain valid; optional `name` seeds absent metadata and defaults to `Milkdrift`. |
@@ -24,7 +24,7 @@ version and redb format below.
 | Peer protocol and catalog messages | 1.6 | Exact owning reader; incompatible input refused. |
 
 The daemon refuses earlier formats, including project branch stores. The offline staging
-reader accepts physical 19 or 20 with internal format 22, physical 25 through 47 with
+reader accepts physical 19 or 20 with internal format 22, physical 25 through 48 with
 the matching internal format.
 It locks the stopped source,
 copies a bounded inventory to a new private destination and checks file digests. Only on
@@ -45,7 +45,8 @@ invocation proofs byte for byte. It separates the evidence in each task without 
 the task's last update generation. A start that already entered can lack a separate
 preparation decision. The check retains the entry decision without inventing the earlier one.
 Physical 27 already stores definitions, starts, decisions, reports and results separately.
-Apart from planner holds the check keeps these rows intact. Physical 28 also has a work index. It must
+The check preserves these facts, adding only planner holds and exact
+inherited permissions where applicable. Physical 28 also has a work index. It must
 agree with the copied tasks and current inputs. Runtime builds the index for
 earlier sources. It checks the projection again after reopening the copy.
 Through physical 28 the copy has to include every settled dispatch with a frozen
@@ -73,7 +74,7 @@ building the new correction counts from all tasks. Reopening the converted
 copy checks those counts against the same evidence.
 The check writes current rows and markers on a disposable copy under an execution guard.
 It compares the reopened copy against the staged generation for all shared tables
-except the converted workflows, their headers, the global balance,
+except the converted workflows, their projection digests, headers, the global balance,
 its active charge check and the two format keys.
 Across physical 26 through 33 only the document version changes in each header.
 These and earlier sources start account revision 1 with the saved task, batch and
@@ -144,30 +145,46 @@ charges. Paged integrity inspection also checks earlier transitions and
 index entries. Earlier physical 41 readers refuse a policy with approvals.
 Conversion from an earlier physical format cannot introduce an approval.
 
-Physical 48 keeps the direction at which a definition was accepted. Existing
-permission lists prove only the entries they actually name. An older operation
-digest that cannot be compared safely puts the check on hold for review.
+Physical 49 records review grants and spending against the requirement they
+cover. A changed name alone cannot restore spent rounds or authorize a different
+requirement. Entered operations and outstanding reservations share a workflow
+limit of 256 comparisons. If earlier evidence cannot rule out repetition,
+including an older opaque digest, automatic review pauses across all checks
+in that workflow. The criterion recorded at removal in physical 48 cannot
+prove which grant paid for the work before an exchange of names. Preserve
+that record separately from the grant's current requirement. Scoped manual
+decisions remain available.
+
+On a stopped copy with steering, conversion checks the original work index
+and rebuilds comparisons from retained evidence. Earlier decisions and exact
+receipts keep their bytes. Each retained task named by an older permission
+list gets proof for its current definition only. The live queue records the
+same permission. The workflow retains a digest of the original list, so
+ordinary edits need no copy of that list. A later revision needs its own
+permission. Existing manual documents stay manual.
+
+Physical 48 keeps the direction at which a definition was accepted.
 Each waiting method use from physical 46 or 47 has room for one withdrawal
 even if the original receipt account is full. Existing receipts keep their
 original keys, bytes and charges. On copies from physical 42 through 47 the
 expiry cursor records a one-time pass over parked tasks. Each step commits
 at most 32 rechecks from one workflow and keeps the previous rotation position.
+Copies from physical 48 keep their exact position, including any unfinished pass.
 
 Physical 47 permits a Podman selection in a project binding, a managed
 use for a specific task tool call and a native claim tied to the entered
-task. The stopped-copy step from physical 46 checks the existing rows
+task. The stopped-copy step from physical 46 checks the existing managed rows
 byte for byte. It adds no selection or worker use.
 
 Physical 46 adds the method library, outstanding uses, receipts and accepted
 source snapshots. The offline step from physical 45 adds empty tables and
-compares existing rows byte for byte. Existing tasks have no method origin.
+compares existing project rows byte for byte. Existing tasks have no method origin.
 
 Physical 45 stores each registration, its guarded commands and the workflow association
 in separate tables. A task may carry a pinned project selection. An absent selection
 means the task uses its own paths and tools. The stopped-copy step from physical 44 adds
-empty project tables and checks the retained rows byte for byte. It leaves assessment
-permissions, planner replies, task documents and receipt identity unchanged. The earlier
-projection and planner holds described here apply only through physical 43.
+empty project tables. It leaves assessment grants, planner replies and receipt
+identity unchanged. The planner holds described here apply only through physical 43.
 
 Physical 44 adds optional assessment state to task document 8 and a due flag
 to the work index. A new review start has an immutable assessment marker.
@@ -182,7 +199,8 @@ receipt bytes survive. A held planner never inherits ongoing permission.
 Physical 43 accepts a peer binding only after the current owner records a
 new entry. It can index the next observation of an uncertain peer task and
 retain a resolution beside its earlier reports. A stopped physical 42 copy
-retains its control history, receipts and original reservations. No earlier
+retains its control history and receipts. Space used by new live direction
+proofs comes from the existing scheduling reserve. No earlier
 format recorded the exact outbound digest with its deadline. Conversion
 leaves that evidence absent and schedules no lookup for such a start.
 
@@ -203,7 +221,7 @@ covers the work index, pending releases and observed decisions. Restart checks
 the records against the staged task rows and restores closed proposals for the
 comparison with the earlier projection. It also checks the task and input
 indexes and each workflow's proof digest before reusing a completed step.
-Publishing physical 48 removes both tables. An external seal retains the expected digest of the converted records
+Publishing physical 49 removes both tables. An external seal retains the expected digest of the converted records
 and their balance for reopen and activation. These files belong only to the
 named conversion. They cannot authorize a different generation or a backup.
 

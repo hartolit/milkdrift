@@ -154,7 +154,6 @@ impl WorkflowRecord {
             .ok_or_else(|| invalid("workflow generation exhausted"))?;
         let mut superseded = BTreeMap::new();
         let mut next;
-        let action;
         match decision {
             WorkflowDecision::Enroll {
                 objective,
@@ -166,7 +165,6 @@ impl WorkflowRecord {
                 if self.steering.is_some() {
                     return Err(invalid("this workflow already has a direction"));
                 }
-                action = "enroll";
                 next = Steering {
                     version: generation,
                     objective: objective.clone(),
@@ -178,6 +176,7 @@ impl WorkflowRecord {
                     changes: VecDeque::new(),
                     approvals: BTreeMap::new(),
                     previous_permissions: None,
+                    inherited: None,
                     survivors: Some(self.reviewed_versions(carry)?),
                     carried: BTreeSet::new(),
                     protected: BTreeSet::new(),
@@ -212,11 +211,6 @@ impl WorkflowRecord {
                     WorkflowDecision::Assess { .. }
                     | WorkflowDecision::DisableAssessment { .. } => {
                         self.check_assessment_command(actor, decision, &next)?;
-                        action = if matches!(decision, WorkflowDecision::Assess { .. }) {
-                            "assess"
-                        } else {
-                            "disable_assessment"
-                        };
                     }
                     WorkflowDecision::Redirect {
                         objective,
@@ -224,7 +218,6 @@ impl WorkflowRecord {
                         dissent,
                         carry,
                     } => {
-                        action = "redirect";
                         if dissent.as_ref().is_some_and(|id| {
                             self.tasks.get(id).is_none_or(|task| {
                                 task.effective_result().is_none()
@@ -237,7 +230,7 @@ impl WorkflowRecord {
                         next.objective = objective.clone();
                         next.reason = reason.clone();
                         next.version = generation;
-                        next.previous_permissions = None;
+                        next.inherited = None;
                         next.survivors = Some(self.reviewed_versions(carry)?);
                         next.carried = carry.iter().cloned().collect();
                         for id in carry {
@@ -264,7 +257,6 @@ impl WorkflowRecord {
                         next.pin_carried_inputs(self);
                     }
                     WorkflowDecision::Amend { checks, .. } => {
-                        action = "amend";
                         if *checks == next.checks {
                             return Err(invalid("the proposed requirements are unchanged"));
                         }
@@ -273,7 +265,6 @@ impl WorkflowRecord {
                         next.protect(self)?;
                     }
                     WorkflowDecision::Attest { check, reason } => {
-                        action = "attest";
                         let contract = next
                             .checks
                             .iter()
@@ -300,11 +291,9 @@ impl WorkflowRecord {
                         );
                     }
                     WorkflowDecision::Stop { .. } => {
-                        action = "stop";
                         next.stopped = true;
                     }
                     WorkflowDecision::Finish { .. } => {
-                        action = "finish";
                         if self
                             .assessment
                             .values()
@@ -346,7 +335,9 @@ impl WorkflowRecord {
         next.changes.push_back(ReviewedChange {
             generation,
             actor: actor.to_owned(),
-            action: action.into(),
+            action: milkdrift_persistence::review::Action::from(decision)
+                .as_str()
+                .into(),
             reason: decision.reason().to_owned(),
             superseded,
         });
@@ -422,6 +413,9 @@ impl WorkflowRecord {
         }
         self.finish_when_settled = matches!(decision, WorkflowDecision::Finish { .. });
         self.steering = Some(next);
+        if matches!(decision, WorkflowDecision::Enroll { .. }) {
+            self.remember_at_enrollment()?;
+        }
         Ok(())
     }
 }

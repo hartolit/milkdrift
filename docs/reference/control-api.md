@@ -498,15 +498,40 @@ with no protected checks, replace the example capability and task ID.
 
 With protected checks, use an open check name. The reviewer must be a
 reviewed `model.generate` capability. Select up to eight distinct evidence
-tasks. Each workflow keeps at most eight check accounts. A check can use
-1–32 reviews in total, with a consecutive limit of 1–8 within that ceiling.
-Changing the permission preserves rounds spent. For withdrawal send
+tasks. A check can use 1–32 reviews in total, with a consecutive limit of
+1–8 without progress. The limit includes reviews already admitted, even
+when their replies arrive too late to use. For withdrawal send
 `disable_assessment` with `check` and `reason`.
+
+The verifier, output name and exact positive value identify the result
+being sought. Exchanging two check names disables both affected grants.
+Authorize each reviewer again using the new name and a ceiling above the
+rounds already spent on that result. A change to who may approve it
+preserves the spending and the count of rounds without progress. Replacing
+the criterion can clear that count while keeping the rounds spent.
+The objective without checks has its own account, even if a protected
+check is also called `objective`.
+
+Two labels for the same result cannot authorize concurrent reviews.
+Wait for an outstanding reply to close before reassigning its name or
+requirement. Earlier decisions stay under the names used at the time.
+A workflow keeps up to eight review names, including disabled ones.
+Amending checks or reusing names can also retain up to eight displaced
+balances across the workflow. Spending follows each amendment even if
+the owner makes several edits before granting permission again. If an
+amendment exceeds that space, only known balances can support further
+grants. A grant that would erase a balance fails. The owner can still
+direct work manually.
 
 A review freezes up to 32 observations and a bounded manifest with named
 inputs, relevant dissent, constraints, permissions and an omission count.
-Missing required evidence or excess context parks that check. The model
-returns `disposition`, `reason`, observed task IDs in `evidence` and a
+Missing required evidence or excess context parks that check. A running
+task can still be preparing. The observation's `entered` flag becomes true
+when the daemon commits intent to invoke the external capability. This
+change supersedes a reply based on the earlier observation. It establishes
+neither progress nor success. Uncertainty keeps the review waiting.
+
+The model returns `disposition`, `reason`, observed task IDs in `evidence` and a
 `batch` at its frozen `expected_generation`. Use `investigate` for additions
 or future revisions and `repair` for a correction linked to a settled failure.
 Use an empty change list for `keep`, `ask`, `stop` and `propose_finish`.
@@ -514,11 +539,23 @@ These recommendations cannot issue owner commands. A new task may use
 observed dependencies or new aliases in the same batch. A workflow input
 outside the snapshot requires a separate authorized edit.
 
-Different published measurements can justify distinct investigations even
-when both producers succeeded. Selecting the same evidence by another name,
-reordering claims or renaming a gap cannot authorize the same work again.
-If an older decision lacks comparable evidence, read the reason for the
-hold and review the earlier work before directing another measurement.
+A reviewer can revise a queued, unfrozen reader to use a distinct
+observation if a required publication never arrived. Only an accepted
+replacement or withdrawal releases the old plan while it is still pending.
+Changing an alias or reordering claims cannot authorize the same operation
+again. Enrollment counts attempts still running or uncertain at that point.
+Already settled results can supply initial evidence without counting as
+attempts. The daemon remembers every later measurement, including carried
+tasks and manual work while review is disabled. Settlement, redirect and
+expiry do not erase those attempts.
+All checks on the workflow share this history.
+
+Pending plans and entered operations share 256 comparison slots per workflow.
+At capacity new reviews wait. A stopped copy can also retain earlier entries
+whose origin cannot be distinguished. If the saved evidence cannot rule
+out a repeat or identify which requirement received an earlier grant, the
+hold applies across checks. Inspect the old decisions and use an authorized
+manual edit for further measurements.
 
 Read `review.assessments` to see each state, direction version, source, gap,
 reason, spending and up to eight decisions in newest-first order. Look up

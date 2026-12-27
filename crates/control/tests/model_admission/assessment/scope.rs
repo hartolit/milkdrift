@@ -9,7 +9,7 @@ use milkdrift_blueprint::{ProtectedCheck, TaskPathAccess};
 use milkdrift_persistence::{PersistenceError, TimestampMillis};
 use milkdrift_runtime::{BoundaryClock, ManualClock};
 
-fn add(
+pub(super) fn add(
     fixture: &Fixture,
     check: &Review,
     alias: &str,
@@ -38,7 +38,7 @@ fn add(
     )?)
 }
 
-fn assess(name: &str, evidence: &TaskId) -> WorkflowDecision {
+pub(super) fn assess(name: &str, evidence: &TaskId) -> WorkflowDecision {
     WorkflowDecision::Assess {
         check: name.into(),
         reviewer: MODEL.into(),
@@ -49,7 +49,10 @@ fn assess(name: &str, evidence: &TaskId) -> WorkflowDecision {
     }
 }
 
-fn protect(fixture: &Fixture, check: &Review) -> TestResult<[ProtectedCheck; 2]> {
+pub(super) fn freeze_verifier(
+    fixture: &Fixture,
+    check: &Review,
+) -> TestResult<(TaskId, super::ExecutionDispatch)> {
     let mut verifier = summary(&check.evidence)?;
     verifier.outputs.insert(
         "verdict".into(),
@@ -59,6 +62,11 @@ fn protect(fixture: &Fixture, check: &Review) -> TestResult<[ProtectedCheck; 2]>
     );
     let verifier = add(fixture, check, "verify", verifier)?;
     let dispatch = fixture.runtime.tick(1)?.pop().ok_or("missing verifier")?;
+    Ok((verifier, dispatch))
+}
+
+pub(super) fn protect(fixture: &Fixture, check: &Review) -> TestResult<[ProtectedCheck; 2]> {
+    let (verifier, dispatch) = freeze_verifier(fixture, check)?;
     fixture.respond(dispatch, "No verdict yet", None)?;
     let checks = ["server", "client"].map(|name| ProtectedCheck {
         name: name.into(),
@@ -272,48 +280,6 @@ fn redirect_compares_the_original_frozen_input_after_the_workflow_value_changes(
 }
 
 #[test]
-fn withdrawing_review_before_redirect_cannot_erase_an_entered_manual_probe() -> TestResult {
-    let root = tempfile::tempdir()?;
-    let fixture = Fixture::open(root.path())?;
-    let check = Review::prepare(&fixture, 5, 4)?;
-    guide(
-        &fixture.control,
-        &check.id,
-        "withdraw",
-        WorkflowDecision::DisableAssessment {
-            check: "objective".into(),
-            reason: "I will measure this myself".into(),
-        },
-    )?;
-    check.edit(&fixture, "direct", trace("manual")?)?;
-    let dispatch = fixture
-        .runtime
-        .tick(1)?
-        .pop()
-        .ok_or("missing measurement")?;
-    redirect_after_entry(&check, &fixture)?;
-    fixture.respond(dispatch, "Late result", None)?;
-    drop(fixture);
-    let fixture = reopen(root.path())?;
-    guide(
-        &fixture.control,
-        &check.id,
-        "reauthorize",
-        assess("objective", &check.evidence),
-    )?;
-    let dispatch = check.launch(&fixture)?;
-    let proposal = check.proposal(&fixture, &dispatch, "investigate", vec![trace("repeat")?])?;
-    fixture.respond(dispatch, "Measure again", Some(proposal))?;
-    fixture.process()?;
-    let policy = check.policy(&fixture)?;
-    let decision = policy.decisions.front().ok_or("missing decision")?;
-    assert_eq!(decision.disposition, "refused");
-    assert!(decision.reason.contains("already tried"), "{decision:?}");
-    assert!(decision.tasks.is_empty());
-    Ok(())
-}
-
-#[test]
 fn reordering_claims_cannot_distinguish_two_readers() -> TestResult {
     let root = tempfile::tempdir()?;
     let mut scopes = Vec::new();
@@ -332,12 +298,15 @@ fn reordering_claims_cannot_distinguish_two_readers() -> TestResult {
             write: false,
         });
     }
-    let fixture = Fixture::with_paths(
+    let fixture = Fixture::with_grant(
         root.path(),
         Arc::new(super::SystemBoundaryClock),
         RedbStoreConfig::new(root.path()),
         "read-only",
-        super::super::FixturePaths(scopes),
+        super::super::FixtureGrant {
+            paths: scopes,
+            ..Default::default()
+        },
     )?;
     let check = Review::prepare(&fixture, 5, 4)?;
     let dispatch = check.launch(&fixture)?;
@@ -361,7 +330,7 @@ fn reordering_claims_cannot_distinguish_two_readers() -> TestResult {
     Ok(())
 }
 
-struct StoreTime(Arc<ManualClock>);
+pub(super) struct StoreTime(pub(super) Arc<ManualClock>);
 impl milkdrift_redb_store::StoreClock for StoreTime {
     fn now(&self) -> Result<TimestampMillis, PersistenceError> {
         self.0
@@ -480,5 +449,89 @@ fn an_absent_optional_output_cannot_justify_a_second_measurement() -> TestResult
     let decision = policy.decisions.front().ok_or("missing disposition")?;
     assert_eq!(decision.disposition, "refused");
     assert!(decision.reason.contains("already tried"), "{decision:?}");
+    Ok(())
+}
+
+#[test]
+fn an_expired_manual_failure_fences_another_check_but_not_an_owner_edit() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let clock = Arc::new(ManualClock::new(1_000));
+    let config = RedbStoreConfig::new(root.path()).with_clock(Arc::new(StoreTime(clock.clone())));
+    let fixture = Fixture::with_time(root.path(), clock.clone(), config)?;
+    let check = Review::prepare(&fixture, 5, 4)?;
+    guide(
+        &fixture.control,
+        &check.id,
+        "withdraw",
+        WorkflowDecision::DisableAssessment {
+            check: "objective".into(),
+            reason: "I will measure this myself.".into(),
+        },
+    )?;
+    let mut definition = measurement()?;
+    definition.required = false;
+    let probe = add(&fixture, &check, "manual", definition)?;
+    let dispatch = fixture
+        .runtime
+        .tick(1)?
+        .pop()
+        .ok_or("missing manual probe")?;
+    *fixture
+        .executor
+        .failure
+        .lock()
+        .map_err(|_| "fixture failure lock")? = Some(milkdrift_capability::InvocationFailure::new(
+        milkdrift_capability::ErrorClass::Provider,
+        false,
+        "expired",
+        "No reading",
+        None,
+    )?);
+    fixture.respond(dispatch, "No reading", None)?;
+    let saved = check.row(&fixture)?;
+    let failed = saved.tasks.get(&probe).ok_or("missing probe")?;
+    assert_eq!(failed.state, super::TaskState::Failed);
+    assert!(failed.frozen.as_ref().is_some_and(|s| s.entered));
+    clock.advance(31 * 24 * 60 * 60 * 1000)?;
+    assert!(
+        fixture
+            .runtime
+            .collect_workflow_task(&check.id, saved.generation, &probe)?
+    );
+    drop(fixture);
+    let fixture = reopen(root.path())?;
+    assert!(!check.row(&fixture)?.tasks.contains_key(&probe));
+    protect(&fixture, &check)?;
+    guide(
+        &fixture.control,
+        &check.id,
+        "server",
+        assess("server", &check.evidence),
+    )?;
+    fixture.process()?;
+    let dispatch = fixture
+        .runtime
+        .tick(1)?
+        .pop()
+        .ok_or("missing server review")?;
+    let proposal = check.proposal(&fixture, &dispatch, "investigate", vec![trace("repeat")?])?;
+    fixture.respond(dispatch, "Try the old measurement", Some(proposal))?;
+    fixture.process()?;
+    let after = check.row(&fixture)?;
+    let decision = after
+        .assessment
+        .get("server")
+        .and_then(|p| p.decisions.front())
+        .ok_or("missing decision")?;
+    assert_eq!(decision.disposition, "refused");
+    assert!(decision.reason.contains("already tried"), "{decision:?}");
+    assert!(fixture.runtime.tick(1)?.is_empty());
+    check.edit(&fixture, "direct", trace("requested")?)?;
+    let dispatch = fixture.runtime.tick(1)?.pop().ok_or("owner blocked")?;
+    fixture.respond(dispatch, "Directly requested", None)?;
+    assert_eq!(
+        check.row(&fixture)?.committed_allowance.invocations,
+        Some(5)
+    );
     Ok(())
 }

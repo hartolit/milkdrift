@@ -53,7 +53,6 @@ fn seed_maximum_receipts(root: &Path) -> TestResult<(String, [String; 2])> {
             project_guard: None,
             project_id: None,
             expected_generation: (generation == 2).then_some(1),
-            released_pins: Default::default(),
             lineage_changes: Default::default(),
             input_bindings: Vec::new(),
             task_rows: Default::default(),

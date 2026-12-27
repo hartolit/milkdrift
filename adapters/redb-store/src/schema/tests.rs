@@ -154,7 +154,7 @@ fn stopped_table_sets_require_each_addition_and_refuse_it_before_introduction()
     let directory = TempDir::new()?;
     let db = initialize(directory.path())?;
     // Walk the supported sources backwards. Check each partial family too.
-    let mut latest = 47;
+    let mut latest = 48;
     for (first, previous, tables) in [
         (46, 45, &super::METHOD_TABLES[..]),
         (45, 44, &super::PROJECT_TABLES[..]),

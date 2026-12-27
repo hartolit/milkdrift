@@ -27,7 +27,6 @@ fn task_commit() -> Result<WorkflowCommit, Box<dyn std::error::Error>> {
         project_id: None,
         project_guard: None,
         method_activation: None,
-        released_pins: Default::default(),
         lineage_changes: Default::default(),
         input_bindings: Vec::new(),
         task_rows: Default::default(),
@@ -247,7 +246,9 @@ fn unknown_and_mismatched_store_markers_never_authorize_adoption()
         (47, 46),
         (47, 48),
         (48, 47),
-        (49, 49),
+        (48, 49),
+        (49, 48),
+        (50, 50),
     ] {
         let parent = private_offline_directory()?;
         let root = parent.path().join("source");
@@ -271,7 +272,7 @@ fn unknown_and_mismatched_store_markers_never_authorize_adoption()
             .ok_or("unexpectedly accepted unsupported source")?;
         let expected = match physical {
             19 | 20 => Some(22),
-            25..=47 => Some(physical),
+            25..=48 => Some(physical),
             _ => None,
         };
         match (&refusal, expected) {

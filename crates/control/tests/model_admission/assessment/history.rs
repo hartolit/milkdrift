@@ -2,6 +2,7 @@
 //! round, undo the original command, or prevent an owner from acting.
 use super::{
     Fixture, Review, TestResult, WorkflowDecision, WorkflowReader, actor, guide, json, reopen,
+    scope::{assess, protect},
     trace,
 };
 use milkdrift_persistence::{PersistenceError, WorkflowCommit, WorkflowStore};
@@ -99,8 +100,8 @@ fn earlier_opaque_operations_hold_the_pending_decision_and_preserve_manual_contr
     let path = "/assessment/objective/operations/0";
     *snapshot
         .document
-        .pointer_mut(path)
-        .ok_or("missing operation")? = earlier.clone();
+        .pointer_mut("/assessment/objective/operations")
+        .ok_or("missing operation")? = json!([earlier]);
     fixture.store.commit_workflow(WorkflowCommit {
         project_id: None,
         project_guard: None,
@@ -110,7 +111,6 @@ fn earlier_opaque_operations_hold_the_pending_decision_and_preserve_manual_contr
         task_rows: Default::default(),
         input_bindings: vec![],
         command: None,
-        released_pins: Default::default(),
         lineage_changes: Default::default(),
     })?;
     fixture.verify_import(&check.id)?;
@@ -140,6 +140,25 @@ fn earlier_opaque_operations_hold_the_pending_decision_and_preserve_manual_contr
             reason: "I will inspect the old evidence and choose the next task".into(),
         },
     )?;
+    // Neither a new verifier nor a new name can establish what the
+    // earlier opaque operation measured. The owner can still run both.
+    protect(&fixture, &check)?;
+    for name in ["server", "client"] {
+        guide(
+            &fixture.control,
+            &check.id,
+            name,
+            assess(name, &check.evidence),
+        )?;
+        fixture.process()?;
+    }
+    let current = check.row(&fixture)?;
+    for name in ["server", "client"] {
+        let account = current.assessment.get(name).ok_or("missing account")?;
+        assert_eq!((account.status(), account.rounds), ("waiting", 0));
+        assert!(account.reason.contains("lacks comparable evidence"));
+    }
+    assert!(fixture.runtime.tick(2)?.is_empty());
     check.edit(&fixture, "manual", trace("requested")?)?;
     assert_eq!(fixture.runtime.tick(1)?.len(), 1);
     let saved = fixture

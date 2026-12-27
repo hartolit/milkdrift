@@ -416,6 +416,72 @@ fn success(
 }
 
 #[test]
+fn late_peer_proof_wakes_a_review_with_the_same_entry_and_no_extra_charge() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let clock = Arc::new(ManualClock::new(1000));
+    let (id, task_id, _) = start(root.path(), &clock)?;
+    let (runtime, peer, control) = open(root.path(), &clock)?;
+    runtime.recover()?;
+    let owner = context()?;
+    let expected_generation = row(&runtime, &id)?.generation;
+    let decision = WorkflowDecision::Assess {
+        check: "objective".into(),
+        reviewer: CAPABILITY.into(),
+        sources: vec![task_id.clone()],
+        round_limit: 1,
+        stall_limit: 1,
+        reason: "Review the peer measurement once its result is known".into(),
+    };
+    let review = control.preview_direction(&owner, &id, expected_generation, &decision)?;
+    control.edit(
+        &owner,
+        "review",
+        &id,
+        TaskBatch {
+            expected_generation,
+            changes: vec![TaskChange::Guide {
+                decision,
+                preview: review.proof,
+            }],
+        },
+    )?;
+    let before = row(&runtime, &id)?;
+    assert!(runtime.next_assessment(&id)?.is_none());
+    let target = runtime.next_peer_lookup()?.ok_or("missing lookup")?;
+    let binding = target.binding();
+    runtime.observe_peer(&target, success(binding, &binding.invocation, false)?)?;
+    let request = runtime.next_assessment(&id)?.ok_or("missing review")?;
+    let [TaskChange::Add { definition, .. }] = request.batch.changes.as_slice() else {
+        return Err("expected one review".into());
+    };
+    let (_, json) = definition
+        .instructions
+        .split_once("bytes): ")
+        .ok_or("missing manifest")?;
+    let manifest: serde_json::Value = serde_json::from_str(json)?;
+    assert_eq!(
+        manifest
+            .pointer("/observations/0/task")
+            .and_then(serde_json::Value::as_str),
+        Some(task_id.as_str())
+    );
+    assert_eq!(
+        manifest.pointer("/observations/0/entered"),
+        Some(&serde_json::Value::Bool(true))
+    );
+    assert_eq!(
+        manifest.pointer("/observations/0/state"),
+        Some(&serde_json::to_value(TaskState::Completed)?)
+    );
+    let after = row(&runtime, &id)?;
+    assert_eq!(after.committed_allowance, before.committed_allowance);
+    assert_eq!(after.assessment.get("objective").map(|p| p.rounds), Some(0));
+    assert_eq!(peer.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(peer.releases.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[test]
 fn late_planner_success_is_reviewable_but_never_admitted_automatically() -> TestResult {
     let root = tempfile::tempdir()?;
     let clock = Arc::new(ManualClock::new(1000));

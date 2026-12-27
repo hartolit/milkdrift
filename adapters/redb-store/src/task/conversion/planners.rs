@@ -1,12 +1,12 @@
-//! The old authorization cannot carry over to a future reply. At adoption
-//! runtime identifies those sources, then storage verifies that every change
-//! to an existing projection is explained by that hold.
+//! Check the two changes allowed on existing tasks at cutover. Older
+//! planners need individual review. A direction's old list can prove
+//! membership only for the definitions that exist on the stopped copy.
 use super::{
     Accounting, TASK_ACCOUNTING, TASK_ROWS, TASK_WORKFLOWS, error, json, replace, rows, schema,
 };
 use crate::{
     store::schema::ConversionSource,
-    task::{headers, wakes},
+    task::{decisions, headers, wakes},
 };
 use milkdrift_blueprint::TaskId;
 use milkdrift_persistence::{PersistenceError, WorkflowSnapshot};
@@ -18,20 +18,51 @@ fn invalid() -> PersistenceError {
     error::corruption("storage adoption changed the original workflow")
 }
 
-// From physical 38 the index already has its current shape. Emptying the
-// pending set can change the runtime checksum but no other indexed fact.
+pub(super) fn adopt_review(
+    snapshot: &mut WorkflowSnapshot,
+    operations: Option<&Value>,
+) -> Result<BTreeSet<TaskId>, PersistenceError> {
+    let Some(steering) = snapshot.document.get_mut("steering") else {
+        return if operations.is_some() {
+            Err(invalid())
+        } else {
+            Ok(BTreeSet::new())
+        };
+    };
+    let permissions = decisions::inherit(steering)?;
+    if let Some(memory) = operations
+        && snapshot
+            .document
+            .as_object_mut()
+            .ok_or_else(invalid)?
+            .insert("operations".into(), memory.clone())
+            .is_some()
+    {
+        return Err(invalid());
+    }
+    Ok(permissions)
+}
+
+// From physical 38 the old work index is comparable. Check its entire
+// content here. Runtime verifies the new checksum on the reopened copy.
 pub(super) fn check_snapshot(
     prior: &WorkflowSnapshot,
     current: &WorkflowSnapshot,
     held: &BTreeSet<TaskId>,
 ) -> Result<(), PersistenceError> {
-    if held.is_empty() || current.task_bytes <= prior.task_bytes {
+    let mut expected = prior.clone();
+    let permissions = adopt_review(&mut expected, current.document.get("operations"))?;
+    if held.is_empty() && expected.document == prior.document
+        || !held.is_empty() && current.task_bytes <= prior.task_bytes
+    {
         return Err(invalid());
     }
-    let mut expected = prior.clone();
     expected.task_bytes = current.task_bytes;
-    expected.activity.assess = false;
-    if prior.activity.assess
+    if !held.is_empty() {
+        expected.activity.assess = false;
+    }
+    if !held.is_empty()
+        && prior.activity.assess
         && prior
             .work_index
             .as_ref()
@@ -43,23 +74,57 @@ pub(super) fn check_snapshot(
         // true becomes false. Both draw on the live scheduling reserve.
         expected.reserved_bytes = expected.reserved_bytes.checked_sub(2).ok_or_else(invalid)?;
     }
-    if expected.work_index != current.work_index {
-        let next = current.work_index.as_ref().ok_or_else(invalid)?;
+    if !permissions.is_empty() {
+        let version = prior
+            .document
+            .pointer("/steering/version")
+            .ok_or_else(invalid)?;
+        let live = expected
+            .work_index
+            .as_mut()
+            .and_then(|v| v.pointer_mut("/0/live"))
+            .and_then(Value::as_object_mut)
+            .ok_or_else(invalid)?;
+        // The live scheduling reserve pays for the bytes occupied by
+        // each permission in the queue, as it does on a normal edit.
+        let prior_bytes = serde_json::to_vec(live)?.len() as u64;
+        for id in permissions {
+            if let Some(work) = live.get_mut(id.as_str())
+                && work
+                    .as_object_mut()
+                    .ok_or_else(invalid)?
+                    .insert("direction".into(), version.clone())
+                    .is_some()
+            {
+                return Err(invalid());
+            }
+        }
+        let growth = (serde_json::to_vec(live)?.len() as u64)
+            .checked_sub(prior_bytes)
+            .ok_or_else(invalid)?;
+        expected.reserved_bytes = expected
+            .reserved_bytes
+            .checked_sub(growth)
+            .ok_or_else(invalid)?;
+    }
+    if !held.is_empty() && expected.work_index != current.work_index {
         let index = expected.work_index.as_mut().ok_or_else(invalid)?;
         let pending = index
             .pointer_mut("/0/pending")
             .and_then(Value::as_array_mut)
             .ok_or_else(invalid)?;
-        if pending.is_empty()
-            || pending.iter().any(|id| {
-                id.as_str()
-                    .and_then(|name| TaskId::new(name).ok())
-                    .is_none_or(|task| !held.contains(&task))
-            })
-        {
+        if pending.iter().any(|id| {
+            id.as_str()
+                .and_then(|name| TaskId::new(name).ok())
+                .is_none_or(|task| !held.contains(&task))
+        }) {
             return Err(invalid());
         }
         pending.clear();
+    }
+    if expected.work_index != prior.work_index {
+        let next = current.work_index.as_ref().ok_or_else(invalid)?;
+        let index = expected.work_index.as_mut().ok_or_else(invalid)?;
         let digest = next
             .get(1)
             .and_then(Value::as_str)
@@ -104,7 +169,7 @@ pub(super) fn check_balances(
 }
 
 // This also runs when resuming after the last commit and on activation.
-// With no newly held planners the complete historical bytes must match.
+// Only planner holds and version-bound permissions may change task rows.
 pub(crate) fn verify_preserved(
     source: &ReadTransaction,
     converted: &ReadTransaction,
@@ -112,11 +177,7 @@ pub(crate) fn verify_preserved(
 ) -> Result<schema::Preserved, PersistenceError> {
     let before = schema::preserved_digest(source, format)?;
     let after = schema::preserved_digest(converted, format)?;
-    // From physical 44 the source already records assessment choices.
-    // No planner or wake adjustment is authorized on these stores.
-    if before.fixed != after.fixed
-        || (format >= ConversionSource::WithAssessments && before.planners != after.planners)
-    {
+    if before.fixed != after.fixed {
         return Err(error::corruption("conversion changed retained evidence"));
     }
     if before.planners == after.planners {
@@ -139,6 +200,7 @@ pub(crate) fn verify_preserved(
         let prefix = rows::prefix(&prior.workflow);
         let mut charge = prior.task_bytes;
         let mut held = BTreeSet::new();
+        let permissions = adopt_review(&mut prior.clone(), None)?;
         for item in old.range(prefix.as_str()..).map_err(error::redb)? {
             let (address, value) = item.map_err(error::redb)?;
             let Some(name) = address.value().strip_prefix(&prefix) else {
@@ -148,11 +210,24 @@ pub(crate) fn verify_preserved(
                 .get(address.value())
                 .map_err(error::redb)?
                 .ok_or_else(invalid)?;
-            if value.value() != current.value() {
-                if rows::held_row(&prior, name, value.value())? != current.value() {
+            let id = TaskId::new(name).map_err(|_| invalid())?;
+            let inherit = permissions.contains(&id);
+            if inherit || value.value() != current.value() {
+                if !inherit
+                    || rows::adopted_row(&prior, &id, value.value(), false, true)?
+                        != current.value()
+                {
+                    if format >= ConversionSource::WithAssessments
+                        || rows::adopted_row(&prior, &id, value.value(), true, inherit)?
+                            != current.value()
+                    {
+                        return Err(invalid());
+                    }
+                    held.insert(id);
+                }
+                if current.value().len() <= value.value().len() {
                     return Err(invalid());
                 }
-                held.insert(TaskId::new(name).map_err(|_| invalid())?);
                 charge = replace(
                     charge,
                     value.value().len() as u64,
@@ -161,7 +236,7 @@ pub(crate) fn verify_preserved(
             }
         }
         changed |= !held.is_empty();
-        if format >= ConversionSource::WithWakes {
+        if (ConversionSource::WithWakes..ConversionSource::WithAssessments).contains(&format) {
             wakes::compare_parked(source, converted, &prior.workflow)?;
         }
         if format >= ConversionSource::WithExpiryQueue {
@@ -169,11 +244,14 @@ pub(crate) fn verify_preserved(
                 .get(key.value())
                 .map_err(error::redb)?
                 .ok_or_else(invalid)?;
-            if held.is_empty() {
-                if bytes.value() != next.value() {
+            if bytes.value() == next.value() {
+                if charge != prior.task_bytes
+                    || prior.document.pointer("/steering/allowed").is_some()
+                {
                     return Err(invalid());
                 }
             } else {
+                changed = true;
                 let saved: WorkflowSnapshot = json::decode(next.value(), "task workflow")?;
                 if charge != saved.task_bytes {
                     return Err(invalid());

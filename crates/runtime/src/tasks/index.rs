@@ -39,8 +39,6 @@ pub use window::WorkflowCapacity;
 pub(super) struct Baseline {
     index: WorkIndex,
     // The metadata and selected rows came from this same generation.
-    // A task is released only after the last runtime pin disappears.
-    pins: BTreeSet<TaskId>,
     generation: u64,
     // Selected rows whose original lineage and settlement are still in the
     // index. An edit takes affected rows out before processing the batch.
@@ -317,7 +315,6 @@ impl WorkIndex {
         }
         record.tasks.baseline = Some(Box::new(Baseline {
             index: self,
-            pins: record.retention_pins().cloned().collect(),
             generation: snapshot.generation,
             covered: record.tasks.keys().cloned().collect(),
             settled_origins: BTreeMap::new(),
@@ -353,17 +350,6 @@ impl WorkIndex {
 }
 
 impl WorkflowRecord {
-    pub(super) fn released_pins(&self) -> BTreeSet<TaskId> {
-        let Some(prior) = self.tasks.baseline.as_deref() else {
-            return BTreeSet::new();
-        };
-        let mut released = prior.pins.clone();
-        for id in self.retention_pins() {
-            released.remove(id);
-        }
-        released
-    }
-
     pub(super) fn accept_fanout(&mut self, updated: WorkIndex) -> Result<(), RuntimeError> {
         self.tasks.baseline.as_mut().ok_or_else(inconsistent)?.index = updated;
         Ok(())

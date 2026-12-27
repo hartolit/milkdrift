@@ -68,6 +68,8 @@ impl WorkflowRecord {
     /// Physical 40 supplies just the open proofs in the workflow. Read
     /// compact settlements separately to recover their original spending
     /// and check their individual closed counts.
+    /// Directions from physical 42 through 48 also need their original
+    /// permissions and review evidence checked before they can be used again.
     ///
     /// # Errors
     /// Refuses inconsistent historical reservations, old evidence or queue metadata.
@@ -76,13 +78,16 @@ impl WorkflowRecord {
         mut snapshot: WorkflowSnapshot,
         physical: u32,
     ) -> Result<WorkflowIndexUpgrade, RuntimeError> {
-        if !matches!(physical, 19 | 20 | 25..=43)
-            || snapshot.document.get("assessment").is_some()
-            || snapshot.document.get("feedback_basis").is_some()
-            || snapshot
-                .work_index
-                .as_ref()
-                .is_some_and(|index| index.pointer("/0/assessment_due").is_some())
+        if !matches!(physical, 19 | 20 | 25..=48)
+            || snapshot.document.get("operations").is_some()
+            || snapshot.document.get("detached_reviews").is_some()
+            || physical < 44
+                && (snapshot.document.get("assessment").is_some()
+                    || snapshot.document.get("feedback_basis").is_some()
+                    || snapshot
+                        .work_index
+                        .as_ref()
+                        .is_some_and(|index| index.pointer("/0/assessment_due").is_some()))
             || physical < 42
                 && (snapshot.document.get("steering").is_some()
                     || snapshot.document.get("recent_acceptances").is_some())
@@ -94,17 +99,17 @@ impl WorkflowRecord {
             ));
         }
         let mut record = if physical >= 40 {
-            Self::read_graph(store, &mut snapshot)?
+            Self::read_graph(store, &mut snapshot, WorkflowLayout::Stopped)?
         } else {
             Self::projection_record(store, &mut snapshot)?
         };
-        if record
-            .tasks
-            .values()
-            .any(|t| t.frozen.as_ref().is_some_and(|s| s.assessment))
-        {
+        if record.tasks.values().any(|t| {
+            t.inherited_direction.is_some()
+                || physical < 48 && !t.directions.is_empty()
+                || physical < 44 && t.frozen.as_ref().is_some_and(|s| s.assessment)
+        }) {
             return Err(RuntimeError::InvalidHistory(
-                "legacy task contains an ongoing review start".into(),
+                "historical task contains a later direction or review".into(),
             ));
         }
         if physical < 43
@@ -158,8 +163,11 @@ impl WorkflowRecord {
         }
         // Validate the old selection before parking pending and future replies.
         // Never reinterpret an earlier planner grant as ongoing review authority.
-        let hold_planners: std::collections::BTreeSet<_> =
-            record.planners_to_hold().cloned().collect();
+        let hold_planners = if physical < 44 {
+            record.planners_to_hold().cloned().collect()
+        } else {
+            std::collections::BTreeSet::new()
+        };
         for id in &hold_planners {
             record
                 .tasks
@@ -167,15 +175,35 @@ impl WorkflowRecord {
                 .ok_or_else(|| RuntimeError::InvalidHistory("planner absent".into()))?
                 .legacy_planner = true;
         }
-        let rebuilt = if hold_planners.is_empty() {
+        let operations = if record.steering.is_some() {
+            // Older versions kept closed admissions in a separate index.
+            // They identify reviewer children, but must not be added back
+            // to the current proposal list or counted as open obligations.
+            let current = record.admissions.clone();
+            if physical >= 44 {
+                record.read_decisions(store)?;
+            }
+            record.adopt_operations(store)?;
+            record.admissions = current;
+            (!record.operations.is_empty())
+                .then(|| serde_json::to_value(&record.operations))
+                .transpose()?
+        } else {
+            None
+        };
+        let inherited = record.bind_inherited_direction()?;
+        let rebuilt = if hold_planners.is_empty() && !inherited {
             rebuilt
         } else {
             index::reconstruct(&record, &snapshot)?
         };
-        snapshot.activity.assess = false;
+        if physical < 44 {
+            snapshot.activity.assess = false;
+        }
         snapshot.work_index = Some(rebuilt.work_index);
         snapshot.load = Some(rebuilt.load);
         Ok(WorkflowIndexUpgrade {
+            operations,
             hold_planners,
             load: rebuilt.load,
             closed_lineages: rebuilt.closed_lineages,
@@ -216,7 +244,7 @@ impl WorkflowRecord {
         mut snapshot: WorkflowSnapshot,
     ) -> Result<(), RuntimeError> {
         let reservations = (snapshot.reserved_bytes, snapshot.reserved_receipts);
-        let mut record = Self::read_graph(store, &mut snapshot)?;
+        let mut record = Self::read_graph(store, &mut snapshot, WorkflowLayout::Current)?;
         record.read_decisions(store)?;
         record.check_cutover()?;
         record.check_inventory()?;

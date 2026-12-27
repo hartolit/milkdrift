@@ -64,7 +64,7 @@ fn physical_47_keeps_the_entered_editor_and_blocks_new_writers() -> TestResult {
         let metadata = TableDefinition::<&str, u64>::new("milkdrift.v1.metadata");
         for key in ["storage_schema_version", "internal_document_format_version"] {
             let mut table = write.open_table(metadata)?;
-            assert_eq!(table.insert(key, 47)?.ok_or("missing format")?.value(), 48);
+            assert_eq!(table.insert(key, 47)?.ok_or("missing format")?.value(), 49);
         }
         write.commit()?;
     }

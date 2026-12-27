@@ -304,17 +304,25 @@ choice. A receipt position includes the actor and command key. A truncated posit
 can lose the final distinguishing bytes. Use the same binary for the whole scan.
 
 For a stopped physical 19 or 20 task store with internal format 22, or physical
-25 through 47 with the matching internal format, use a private scratch directory outside the
+25 through 48 with the matching internal format, use a private scratch directory outside the
 data root with space for the complete store, the new task rows and an additional database
 copy for verification. Run
 `milkdrift-daemon storage-admin --root DATA --scratch PRIVATE check-legacy-tasks`.
-From physical 42 onward the copy schedules a bounded recheck of parked tasks.
-It preserves the expiry position and all earlier decisions. Physical 47 keeps
-existing worker selections. For physical 46 no existing task gains
+From physical 42 through 47 the copy schedules a bounded recheck of parked
+tasks. Physical 48 keeps any recheck already in progress.
+It preserves the expiry position and all earlier decisions. For steered
+workflows the copy binds any inherited permissions to the accepted task
+versions and checks past entries and outstanding plans. Physical 47 and 48
+keep existing worker selections. For physical 46 no existing task gains
 permission to mount a project in a worker. For physical 45 the copy also gains
 empty method tables. Tasks retain absent origin.
-For physical 44 the copy also gains empty project tables. The check compares existing
-records byte for byte without changing assessment state or planner permissions.
+For physical 44 the copy also gains empty project tables. From physical
+44 onward, the copy keeps the earlier review decisions and planner holds.
+If the earlier writer left an opaque comparison or an ambiguous grant,
+inspect the explanation on the review. Automatic assessments in that
+workflow can no longer rule out a repeat. Inspect the old results before
+using an authorized edit to choose individual tasks. Reauthorizing a check
+cannot recover the missing evidence.
 For earlier sources it verifies the historical task envelopes, frozen entries, reservations, receipt bytes
 and counts on a disposable copy. It converts one workflow at a time, reads each task back
 and compares every receipt byte. When the copy reopens, the checker compares the
@@ -334,7 +342,7 @@ this happens. The redacted report includes the source database digest.
 A successful check leaves the existing owner in place. It cannot authorize execution,
 prove host quiescence or turn the copy into a replacement store.
 
-For every supported older source the check identifies planners that already exist
+Through physical 43 the check identifies planners that already exist
 at cutover. Their saved replies require individual review. The same applies if a
 queued or frozen planner responds later. A reviewer can select changes and close
 that proposal in one authorized edit. Reviewing one proposal leaves the others held.

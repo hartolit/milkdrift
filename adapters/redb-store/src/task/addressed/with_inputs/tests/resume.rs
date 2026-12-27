@@ -103,7 +103,6 @@ pub(super) fn check_replay(store: &RedbStore) -> TestResult {
             project_id: None,
             project_guard: None,
             method_activation: None,
-            released_pins: Default::default(),
             lineage_changes: Default::default(),
             expected_generation: None,
             snapshot: snapshot.clone(),
@@ -166,7 +165,7 @@ fn edit_after_activation(destination: &Path, format: u64) -> TestResult {
             .project_for_workflow(&id)?
             .ok_or("lost project association")?;
         assert_eq!(project.id, "pinned");
-        if format == 47 {
+        if format >= 47 {
             assert_eq!(project.settings.environment, worker_environment());
         }
         let actor = ActorRef::new("actor")?;
@@ -206,7 +205,6 @@ fn edit_after_activation(destination: &Path, format: u64) -> TestResult {
         project_id: None,
         project_guard: None,
         method_activation: None,
-        released_pins: Default::default(),
         lineage_changes: Default::default(),
         expected_generation: Some(2),
         snapshot,
@@ -363,7 +361,7 @@ fn resume_after_each_commit(format: u64) -> TestResult {
             let store = RedbStore::open(root)?;
             let snapshot = create_with_document(&store, &task(), &current_document()?)?;
             if format >= 45 {
-                let environment = if format == 47 {
+                let environment = if format >= 47 {
                     worker_environment()
                 } else {
                     ProjectEnvironment::Host
@@ -570,6 +568,11 @@ fn physical_47_preserves_entered_work_and_replays_receipts_across_cutover() -> T
 }
 
 #[test]
+fn physical_48_preserves_entered_work_and_replays_receipts_across_cutover() -> TestResult {
+    resume_after_each_commit(48)
+}
+
+#[test]
 fn physical_46_refuses_worker_settings_in_an_earlier_task_definition() -> TestResult {
     let root = private_test_directory()?;
     let mut row = task();
@@ -634,7 +637,7 @@ fn refuse_worker_selection(root: &Path, expected: &str) -> TestResult {
         RedbStore::open(root),
         Err(PersistenceError::UnsupportedVersion {
             found: 46,
-            supported: 48,
+            supported: 49,
             ..
         })
     ));
@@ -815,7 +818,7 @@ fn physical_39_keeps_approved_limits_exact_receipts_and_the_successor_slot() -> 
         RedbStore::open(root.path()),
         Err(PersistenceError::UnsupportedVersion {
             found: 39,
-            supported: 48,
+            supported: 49,
             ..
         })
     ));

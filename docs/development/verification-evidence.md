@@ -41,6 +41,57 @@ These are local decisions and controlled entries. They establish neither a
 paid external effect nor a browser result. The [earlier integrated checks](#workflow-repair-on-linux)
 exercised different event orders.
 
+### Review history and permission costs
+
+The [Control cases](../../crates/control/tests/model_admission/assessment.rs)
+failed on all four expectations above against the original executable
+sources. Redirect before settlement passed there. After the repair the
+two orders both refused the repeated measurement. Independent review
+also changed the order of enrollment and entry, and removed a requirement
+immediately after exchanging names. The surviving requirement had never
+spent a round. A further rename and change of the original criterion kept
+its charge, with or without a grant between edits.
+
+Under `target/sprint4/`, disposable Rust probes used the writers at
+`008bc523` and `3b2f0612` to stop six workflows per format. The cases
+covered a manual attempt, a blocked reader, a pending reply, a refusal,
+an accepted proposal and a disabled grant. Each used a fresh copy for
+preparation and activation. Control checked the original receipt, rejected
+a changed request, processed the next decision and reopened the same
+workflow. Physical 47's opaque operations kept automation waiting.
+Physical 48's failed producer stayed unchanged while its revised reader
+ran on a distinct publication. Three further physical 48 sources covered
+entry and swaps. In one, removing both checks after the swap let an
+intermediate reader grant a spent round again. The old retirement digest
+identified the last occupant of the name. The repaired reader preserves
+it separately and refuses the unprovable grant.
+
+The same physical 47 writer accumulated 32 and 4,096 permitted IDs.
+Each stopped copy and a fresh direction had 31 queued tasks plus the
+workflow's active row. A Control probe recorded the [growth counters](../../tools/evidence/README.md)
+at each commit, including redb traffic since the preceding commit.
+On the earlier reader a supplied-value replacement in the large store
+copied a 96,037-byte workflow and wrote 246,080 bytes. The table shows
+the new reader. The decision column counts appended bytes. Reads and
+writes are traffic in bytes, excluding cache hits. Task reads and changed
+rows count task records. A zero-byte decision at expiry adds no decision.
+
+| Source and change | Document | Decision | Task reads | Changed rows | Read | Written |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fresh, replace | 2,763 | 827 | 0 | 0 | 0 | 90,432 |
+| 32, replace | 2,801 | 828 | 0 | 0 | 0 | 90,432 |
+| 4,096, replace | 3,003 | 1,026 | 0 | 0 | 8,192 | 131,392 |
+| 4,096, revise | 3,002 | 1,024 | 1 | 1 | 24,576 | 172,352 |
+| 4,096, expire | 3,002 | 0 | 0 | 1 | 0 | 168,256 |
+| 4,096, redirect | 3,129 | 1,370 | 90 | 0 | 57,344 | 135,488 |
+
+Redirect read 90 tasks in all three cases. After restart each kept 30
+queued tasks, collection had removed the stopped task's detail and only
+the carried revision had permission. These measurements justify moving
+the list to exact task versions during adoption. They measure neither
+equal physical I/O nor a full live queue. See `logs/basis-growth2`,
+`logs/growthaf` and `logs/adoptag` under the private evidence root.
+
 ## Architecture review checks
 
 On December 26, 2026, the review used `008bc523` on x86-64 Linux with Rust 1.95.0.

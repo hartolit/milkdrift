@@ -138,7 +138,7 @@ pub(super) fn adopt_correction(
             consumer.definition.dependencies.remove(original_id);
             consumer.definition.dependency_predicates.remove(original_id);
         }
-        consumer.advance_definition(record.steering.as_mut().map(|s| s.revise(&id)))?;
+        consumer.advance_definition(record.steering.as_ref().map(|s| s.version))?;
     }
     record
         .tasks

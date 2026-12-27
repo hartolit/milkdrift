@@ -1,6 +1,7 @@
 //! Atomic storage of workflow metadata, changed tasks and recoverable receipts.
 
 mod load;
+pub mod review;
 mod scheduling;
 pub use load::WorkflowLoad;
 pub use scheduling::{SchedulingBudget, SchedulingRead};
@@ -75,8 +76,11 @@ pub struct WorkflowImport {
 /// The converter compares the earlier index before replacing it and charges
 /// any additional reservations before publishing the new store.
 pub struct WorkflowIndexUpgrade {
+    /// Bounded comparison evidence reconstructed from a stopped direction.
+    /// A missing value adds no history or permission to the workflow.
+    pub operations: Option<serde_json::Value>,
     /// Pre-upgrade planners whose existing or future response requires individual review.
-    pub hold_planners: std::collections::BTreeSet<TaskId>,
+    pub hold_planners: BTreeSet<TaskId>,
     /// Failure counts for closed roots reconstructed from retained detail,
     /// including zero. Physical 40 also checks each compact root against
     /// the original count while reading expired tasks.
@@ -409,11 +413,6 @@ pub struct WorkflowCommandReceipt {
 /// All durable facts of a task transition, committed atomically.
 #[derive(Clone, Debug)]
 pub struct WorkflowCommit {
-    /// Tasks whose detail may no longer be needed by a runtime decision.
-    /// Requeue their settlements atomically with the decision. A candidate
-    /// still needs every ordinary collection check, including overlapping
-    /// references and the current generation. At most MAX_RETAINED_TASK_ROWS.
-    pub released_pins: BTreeSet<TaskId>,
     /// Present only on the ordinary edit that consumes one queued method use.
     pub method_activation: Option<crate::method::MethodActivation>,
     /// Reviewed project generation for newly resolved task bindings, checked in this transaction.

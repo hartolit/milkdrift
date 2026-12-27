@@ -282,6 +282,18 @@ impl TaskRuntime {
                 accounted_at: now,
                 maximum_ms,
             });
+            if let Err(reason) = workflow.enter_operation(&task_id) {
+                // Discard the whole proposed entry, including its charge.
+                // Release preparation before committing proof of non-entry.
+                drop(_guard);
+                drop(prepared);
+                return self.finish_without_entry(
+                    &workflow_id,
+                    &task_id,
+                    TaskState::Failed,
+                    &reason.to_string(),
+                );
+            }
             workflow.committed_allowance = allowance;
             workflow.spending_currency = spending_currency;
             let expected = self.advance(&mut workflow)?;
@@ -549,6 +561,7 @@ impl TaskRuntime {
             });
         }
         task.reason = Some(milkdrift_contracts::truncate_utf8(reason, 4096).to_owned());
+        workflow.uncertain_operation(task_id)?;
         super::duration::accrue(&mut workflow, self.clock.now()?)?;
         super::duration::request_limit_stop(&mut workflow);
         let expected = self.advance(&mut workflow)?;

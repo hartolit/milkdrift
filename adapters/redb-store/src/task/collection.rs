@@ -358,7 +358,6 @@ pub(super) fn collect(
     store.publish_workflow(
         write,
         WorkflowCommit {
-            released_pins: Default::default(),
             project_id: None,
             project_guard: None,
             method_activation: None,

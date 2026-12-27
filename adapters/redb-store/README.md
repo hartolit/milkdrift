@@ -79,7 +79,7 @@ Admission and publication check both the logical bytes and the number
 of output records still promised, including a pending upload. A partial
 upload uses one slot and reserves its entire declared size.
 
-Physical 32 through 47 already have the compact proof list. For historical work
+Physical 32 through 48 already have the compact proof list. For historical work
 indexes, the converter compares the earlier projection with the saved
 one before asking runtime to derive current failure and obligation counts.
 An interruption after this step must preserve the new index byte for byte.
@@ -156,7 +156,7 @@ reader check each new entry against the preceding list and the actor, key
 and generation of its receipt. Older entries leave the list but retain
 their decisions and exact receipts for replay and conflict detection.
 
-Conversion from physical 41 through 47 preserves any pause, the collection
+Conversion from physical 41 through 48 preserves any pause, the collection
 period, approvals, parked tasks and queue position. Earlier formats
 require approval before collection starts.
 Through physical 41 the writer refuses steering and recent acceptance
@@ -200,22 +200,37 @@ is released. The same transaction schedules released tasks for expiry review.
 Physical 45 added project registrations, command receipts and workflow associations.
 Physical 46 added the method catalog, operation receipts, activation snapshots
 and task origins. For a stopped physical 44 or 45 source the
-[copy procedure](src/offline/conversion.rs) adds only the missing tables,
-leaves them empty and changes both format markers in one transaction. It skips
-task reconstruction and compares all retained records with the source. Existing
+[copy procedure](src/offline/conversion.rs) adds the missing tables,
+leaves them empty and changes both format markers in one transaction. Existing
 project associations stay intact. Earlier tasks acquire no method origin.
 
 Physical 47 checks an attached managed use against the frozen task or
 model step and the installed generation. The offline check of physical 46
-preserves each row. No existing managed use gains access to a project.
+preserves each managed row. No existing managed use gains access to a project.
 The converter refuses earlier projects, methods or tasks that claim a Podman selection.
 
 Physical 48 appends [changes to steering](src/task/decisions/steering.rs)
 alongside the existing decisions. Each new definition records the direction
-that admitted it. On a stopped copy with steering support, the expiry cursor
+that admitted it. On a stopped copy from physical 42 through 47, the expiry cursor
 also records a [single pass over parked tasks](src/task/expiry_queue/revisit.rs)
 so an earlier release cannot strand expired work. The next restart continues
 from the last committed page. Every candidate still needs its usual checks.
+Physical 48 copies preserve the cursor even during that pass.
+
+Physical 49 keeps an older direction's permission list in its original
+decisions. [Conversion](src/task/conversion/planners.rs) checks the source
+and marks each retained member's accepted definition. A revision cannot
+reuse that permission. The workflow carries only the list digest and the
+live queue needs one direction number per permitted item. Stores from
+physical 44 through 48 without steering can skip index reconstruction.
+
+The [decision head](src/task/decisions.rs) binds the comparison history
+rebuilt at cutover. Further decisions record its digest when it changes.
+The [writer](src/task/decisions/operations.rs) checks that earlier entries
+remain and each reservation still names a live, unentered version. If an
+older operation cannot be compared, automatic review pauses for all checks
+in that workflow. Manual control remains available. Changes to requirements,
+grants and displaced spending still need an authorized command receipt.
 
 During [scheduling](src/task/scheduling.rs) the adapter charges encoded
 values before decoding them, including the header used to guard a task

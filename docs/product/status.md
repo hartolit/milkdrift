@@ -116,12 +116,8 @@ task with its reported evidence. Resume cannot automatically repeat those effect
 
 ## Limitations now
 
-The [assessment review](../development/verification-evidence.md#assessment-review-at-3b2f0612)
-found that a reviewer can repeat a manual measurement settled before a redirect.
-Exchanging check names can reset spending for the original requirement. A reviewer
-can also see a frozen task described as entered, or be unable to redirect a
-queued reader after its producer fails. Check the actual execution record and
-verdict before relying on review guidance. A suggestion to approve can appear
+Check the actual execution record and verdict before relying on review
+guidance. A suggestion to approve can appear
 before the evidence qualifies. The approval command still checks the evidence.
 
 A required flag alone still allows authorized removal of a queued task.
@@ -216,10 +212,14 @@ release still consumes a reservation.
 The same objective can continue across renewals. Definitions carry their
 accepted direction. Releasing a carry, protected check, dissent or assessment
 reference wakes collection after the last hold ends. A reviewer can compare
-distinct settled results. Earlier operations without comparable evidence can
-require manual review.
+distinct settled results and revise a never-started reader after a failed
+publication. The reviewer sees entry separately from a frozen selection.
+Workflow-wide comparisons remember attempted operations across redirects.
+Grants stay with the approved check, and exchanging names keeps each
+requirement's spending. Earlier operations without comparable evidence or
+ambiguous earlier grants can require manual work across every check.
 
-The daemon opens fresh or verified physical 48 stores. Earlier graph and
+The daemon opens fresh or verified physical 49 stores. Earlier graph and
 controller implementations are retired. For supported [task store versions](../reference/versions.md),
 the [offline check](../operations/daemon.md#convert-a-stopped-task-store)
 preserves the source, guards a private copy and compares accepted records.

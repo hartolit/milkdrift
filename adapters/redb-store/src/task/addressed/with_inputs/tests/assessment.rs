@@ -9,7 +9,10 @@ fn reviewed() -> TestResult<Value> {
     let mut document = current_document()?;
     let fields = document.as_object_mut().ok_or("missing workflow")?;
     fields.insert("schema_version".into(), json!(8));
-    fields.insert("steering".into(), json!({"direction":"redirect"}));
+    fields.insert(
+        "steering".into(),
+        json!({"direction":"redirect", "protected":[], "carried":[]}),
+    );
     fields.insert(
         "recent_acceptances".into(),
         json!([{"actor":"actor","key":"create","generation":1}]),
@@ -82,7 +85,6 @@ fn pending_source(root: &Path, physical: u64) -> TestResult<(WorkflowSnapshot, V
             task_rows,
             input_bindings: vec![],
             command: None,
-            released_pins: Default::default(),
             lineage_changes: Default::default(),
         })?;
     }
@@ -126,7 +128,7 @@ fn physical_43_parks_pending_and_future_plans_while_preserving_peer_lookup_and_d
         RedbStore::open(root.path()),
         Err(PersistenceError::UnsupportedVersion {
             found: 43,
-            supported: 48,
+            supported: 49,
             ..
         })
     ));
@@ -203,7 +205,6 @@ fn physical_43_parks_pending_and_future_plans_while_preserving_peer_lookup_and_d
         task_rows: BTreeMap::from([(TaskId::new("draft")?, remote)]),
         input_bindings: vec![],
         command: None,
-        released_pins: Default::default(),
         lineage_changes: Default::default(),
     });
     assert!(
@@ -214,7 +215,7 @@ fn physical_43_parks_pending_and_future_plans_while_preserving_peer_lookup_and_d
 }
 
 #[test]
-fn physical_44_preserves_pending_plans_without_projecting_any_task() -> TestResult {
+fn physical_44_checks_the_review_without_holding_its_pending_plans() -> TestResult {
     let root = private_test_directory()?;
     let scratch = private_test_directory()?;
     let (saved, remote) = pending_source(root.path(), 44)?;
@@ -226,7 +227,15 @@ fn physical_44_preserves_pending_plans_without_projecting_any_task() -> TestResu
         scratch.path(),
         |_| Err(error::corruption("unexpected inline projection")),
         |_, _| Err(error::corruption("unexpected input projection")),
-        |_, _, _| Err(error::corruption("unexpected work index projection")),
+        |_, snapshot, physical| {
+            assert_eq!(physical, 44);
+            assert_eq!(snapshot, saved);
+            let mut projection = projected(&snapshot, snapshot.work_index.clone());
+            projection.load = snapshot
+                .load
+                .ok_or_else(|| error::corruption("missing load"))?;
+            Ok(projection)
+        },
         |reader, snapshot| {
             assert_eq!(snapshot, saved);
             let rows = reader.workflow_tasks(&snapshot.workflow, 4, None, 2)?;
@@ -240,6 +249,90 @@ fn physical_44_preserves_pending_plans_without_projecting_any_task() -> TestResu
     )?;
     assert_eq!((count, receipts), (1, 2));
     assert_eq!(fs::read(path)?, source);
+    Ok(())
+}
+
+#[test]
+fn physical_48_resumes_the_record_of_entered_work_without_editing_the_pending_reply() -> TestResult
+{
+    let root = private_test_directory()?;
+    let scratch = private_test_directory()?;
+    let destination = &scratch.path().join("converted");
+    let (saved, _) = pending_source(root.path(), 48)?;
+    let path = root.path().join(DATABASE_FILENAME);
+    let source = fs::read(&path)?;
+    let mut config = RedbStoreConfig::new(root.path());
+    config.faults = Arc::new(Interrupt(FaultPoint::AfterWorkIndexCommit));
+    let prepare = ConversionOperation::Prepare { destination };
+    let operations = json!({
+        "entered":[{"configuration":"d".repeat(64),"evidence":"empty"}],
+        "reserved":{}, "truncated":false
+    });
+    let mut expected = saved.clone();
+    expected
+        .document
+        .as_object_mut()
+        .ok_or("workflow")?
+        .insert("operations".into(), operations.clone());
+    let convert = |operation| {
+        LegacyCopy::convert_tasks(
+            &config,
+            scratch.path(),
+            operation,
+            |_| Err(error::corruption("unexpected inline projection")),
+            |_, _| Err(error::corruption("unexpected input projection")),
+            |_, snapshot, physical| {
+                assert_eq!(physical, 48);
+                assert_eq!(snapshot, saved);
+                let mut projection = projected(&snapshot, snapshot.work_index.clone());
+                projection.load = snapshot
+                    .load
+                    .ok_or_else(|| error::corruption("missing load"))?;
+                projection.operations = Some(operations.clone());
+                Ok(projection)
+            },
+            |_, snapshot| {
+                assert_eq!(snapshot, expected);
+                Ok(())
+            },
+        )
+    };
+    assert!(
+        matches!(convert(prepare), Err(PersistenceError::Corruption(message)) if message=="injected conversion interruption")
+    );
+    let prepared = convert(prepare)?;
+    let active = convert(ConversionOperation::Activate {
+        destination,
+        source_digest: &prepared.source_database_blake3,
+        destination_digest: &prepared.destination_database_blake3,
+    })?;
+    assert!(active.activated);
+    assert_eq!(fs::read(path)?, source);
+    let store = RedbStore::open(destination)?;
+    assert_eq!(
+        store.next_workflow_wake(Wake::Assess)?,
+        Some(TimestampMillis::new(4))
+    );
+    let mut snapshot = saved.clone();
+    snapshot.generation = 5;
+    let usage = store.workflow_storage_usage()?;
+    assert!(
+        store
+            .commit_workflow(WorkflowCommit {
+                project_id: None,
+                project_guard: None,
+                method_activation: None,
+                expected_generation: Some(4),
+                snapshot,
+                task_rows: BTreeMap::new(),
+                input_bindings: vec![],
+                command: None,
+                lineage_changes: Default::default(),
+            })
+            .is_err()
+    );
+    assert_eq!(store.workflow_storage_usage()?, usage);
+    assert_eq!(store.workflow(&saved.workflow)?, Some(expected));
     Ok(())
 }
 
@@ -437,7 +530,6 @@ fn a_typed_review_is_frozen_only_for_its_assigned_source_and_cannot_predate_phys
         task_rows: BTreeMap::from([(task_id, ordinary)]),
         input_bindings: vec![],
         command: None,
-        released_pins: Default::default(),
         lineage_changes: Default::default(),
     });
     assert!(

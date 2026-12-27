@@ -255,10 +255,11 @@ releases in `WorkflowStorageUsage::active` until acknowledgment.
 Read them with `RedbStore::active_limits`. The zero default is an empty
 charge. Use `WorkflowLoad::DEFAULT_LIMITS` for host defaults.
 
-Publish `WorkflowCommit::released_pins` with the generation that released
-the references. The store requeues those settled tasks for an eligibility
-check. The set alone cannot authorize collection. Writers without releases
-submit an empty set.
+Use `milkdrift_persistence::review` for the durable direction actions,
+assessment limits and task protections. Compare `review::pins` on both
+documents inside the guarded commit. The store requeues newly unprotected
+settlements for an eligibility check. A release alone cannot authorize
+collection. Callers no longer supply a second list of released tasks.
 
 Publish `WorkflowCommit::lineage_changes` atomically with the work index.
 A present count records a closed corrective root. Removal restores the
@@ -328,15 +329,19 @@ starts a worker or grants a workflow permission.
 `WorkflowRecord::project_legacy` for inline tasks and `WorkflowRecord::project_addressed`
 for physical 25. Both receive the complete inventory of one workflow
 so they can identify planners whose replies require individual review, even before a
-reply exists. Physical 26 through 41 keep their previously recorded bindings and review
-flags without calling either historical projector. Supply
+reply exists. Physical 26 onward keeps its recorded bindings without either
+historical projector. Through physical 43, hold open planners for individual
+review. Supply
 `WorkflowRecord::upgrade_work_index` and then `WorkflowRecord::verify_import`
-for every source format. Pass the source physical version to the upgrade
+for every source format. For physical 44 through 48 the store can skip the
+upgrade when the entire source lacks steering. Always verify the reopened
+workflows. Pass the source physical version to the upgrade
 and supply the original index, if present, with the
 complete invocation inventory. The first call checks the outstanding
 reservations and returns a `WorkflowIndexUpgrade`. Compare its reconstructed
 prior projection with the stored one before applying the new index and
-balances. Preserve earlier ready positions and retry times.
+balances. Install `WorkflowIndexUpgrade::operations` with the task versions
+that prove inherited permissions. Preserve earlier ready positions and retry times.
 Storage reopens the temporary generation under the inspection guard. Runtime checks each
 reassembled workflow against its original starts, observations, charges and model decisions.
 A refusal on any page prevents returning a successful count.

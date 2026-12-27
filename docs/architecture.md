@@ -250,9 +250,9 @@ Storage indexes references in both directions. A producer can still be
 needed after satisfying a dependency. Lease times and settlement times
 have separate orders. An uncertain terminal can already own retained
 artifacts while its settlement time remains unknown.
-Runtime reports which tasks lost their last direction or assessment hold
-in the workflow commit. Storage schedules them for another check alongside
-releases from its own reference indexes. The writer still checks the current
+Runtime and storage use the same persistence reader for direction and
+assessment holds. Storage compares the previous and incoming records to
+schedule another check when the last hold disappears. The writer still checks the current
 generation, storage references and runtime eligibility before collecting detail.
 
 The storage owner reserves space for settlement and mandatory stop actions before ordinary
@@ -304,6 +304,10 @@ tracks the observations selected for each check. Control rechecks the grant
 and publications before a review starts and before its recommendation can
 change work. The workflow retains one outstanding review and any newer wake.
 Its decision and any approved edits share the ordinary receipt transaction.
+Spending follows the verifier, output and required result across changes of
+name. A separate workflow-wide comparison protects against repeated work.
+Runtime reserves proposed definitions and records attempts at durable entry,
+including directed work while the reviewer is disabled.
 An append can validate just the new tasks and their direct producers.
 Fresh identities cannot be predecessors of earlier tasks. Only new tasks
 can form a cycle in this batch. When an edit changes existing definitions,

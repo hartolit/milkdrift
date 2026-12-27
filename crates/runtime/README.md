@@ -44,6 +44,24 @@ the grant and sources before launch and before admission. A new observation
 invalidates a pending proposal for that check. An unrelated report can leave
 it valid. A declined review and its remaining allowance survive restart.
 
+An automatic investigation [reserves its task version](src/tasks/assessment/operations.rs)
+when the daemon accepts it. If a producer fails, a reviewer can still
+revise a queued reader to use another authorized publication. Only the
+accepted replacement releases the old version's claim. A frozen start
+keeps its claim through a pause. A proven stop or failure before entry
+releases it.
+
+At [external entry](src/tasks/effects.rs), the worker checks the actual
+frozen inputs again. A manual measurement could have entered while that
+worker was preparing. Enrollment records attempts still open or uncertain
+at that point. Results already settled can supply initial evidence without
+counting as attempts. Each later entry records the comparison in the same
+commit, including carried tasks and manual work while review is disabled.
+Older records may lack the timing to exclude an earlier result. All checks
+consult that record after settlement, redirection or expiry. The workflow
+holds up to 256 comparisons and reservations. If it fills, or earlier
+history cannot rule out a repeat, the owner can still direct work manually.
+
 Use `task_rows` for one task or page with its header. A supplied generation must match.
 Use `task_window` when the caller also needs workflow inputs, limits and model decisions.
 A page includes decisions for its sources. A single task can also show the

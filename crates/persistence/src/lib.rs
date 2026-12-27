@@ -25,6 +25,7 @@ pub use retention::{
 };
 pub use storage::{WorkflowStorageIncrease, WorkflowStorageManagement, WorkflowStorageReceipt};
 pub use task::WorkflowRetentionPreview;
+pub use task::review;
 
 pub use task::{
     LegacyWorkflowSnapshot, MAX_EXPIRED_TASK_BYTES, MAX_RECENT_WORKFLOW_ACCEPTANCES,

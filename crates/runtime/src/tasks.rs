@@ -175,6 +175,9 @@ pub struct TaskRecord {
     // admissions, even when it explicitly keeps the task in scope.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     directions: BTreeMap<u64, u64>,
+    // Stopped copies bind the old membership proof to exactly one definition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inherited_direction: Option<(u64, u64)>,
     /// Latest definition; a started task additionally retains the exact frozen copy.
     pub definition: TaskDefinition,
     /// Prior accepted future definitions, in increasing version order.
@@ -223,6 +226,11 @@ pub struct WorkflowRecord {
     /// Ongoing review is absent until the owner explicitly grants it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub assessment: BTreeMap<String, Assessment>,
+    #[serde(default, skip_serializing_if = "assessment::Operations::is_empty")]
+    operations: assessment::Operations,
+    // Spending displaced when a label is deliberately assigned to another check.
+    #[serde(default, skip_serializing_if = "assessment::Displaced::is_empty")]
+    detached_reviews: assessment::Displaced,
     /// Omitted until a directly authorized actor enrolls this workflow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steering: Option<Steering>,
@@ -297,6 +305,7 @@ enum WorkflowLayout {
     EmbeddedTasks,
     EmbeddedInputs,
     EmbeddedAdmissions(WorkflowTasks),
+    Stopped(WorkflowTasks),
     Current(WorkflowTasks),
 }
 
@@ -325,7 +334,7 @@ impl WorkflowRecord {
             WorkflowLayout::EmbeddedTasks => matches!(version, Some(3 | 4)),
             WorkflowLayout::EmbeddedInputs => version == Some(5),
             WorkflowLayout::EmbeddedAdmissions(_) => version == Some(6) || accounted,
-            WorkflowLayout::Current(_) => accounted,
+            WorkflowLayout::Stopped(_) | WorkflowLayout::Current(_) => accounted,
         };
         if !supported {
             return Err(RuntimeError::InvalidHistory(
@@ -362,19 +371,26 @@ impl WorkflowRecord {
         }
         let mut record: Self = serde_json::from_value(document)?;
         record.check_recent()?;
-        record.check_direction()?;
+        let stopped_copy = matches!(layout, WorkflowLayout::Stopped(_));
+        record.check_direction(stopped_copy)?;
         if record.feedback_basis > record.generation {
             return Err(RuntimeError::InvalidHistory(
                 "invalid feedback basis".into(),
             ));
         }
-        record.check_assessments()?;
+        record.check_assessments(stopped_copy)?;
         account::check(&record)?;
         dispatch::check_basis(&record)?;
-        if matches!(layout, WorkflowLayout::Current(_)) {
+        if matches!(
+            layout,
+            WorkflowLayout::Current(_) | WorkflowLayout::Stopped(_)
+        ) {
             record.check_active_admissions()?;
         }
-        if let WorkflowLayout::Current(rows) | WorkflowLayout::EmbeddedAdmissions(rows) = layout {
+        if let WorkflowLayout::Current(rows)
+        | WorkflowLayout::Stopped(rows)
+        | WorkflowLayout::EmbeddedAdmissions(rows) = layout
+        {
             record.tasks = rows;
         } else {
             record.check_cutover()?;
@@ -471,7 +487,7 @@ impl WorkflowRecord {
         store: &dyn WorkflowReader,
         mut snapshot: WorkflowSnapshot,
     ) -> Result<Self, RuntimeError> {
-        let record = Self::read_graph(store, &mut snapshot)?;
+        let record = Self::read_graph(store, &mut snapshot, WorkflowLayout::Current)?;
         record.check_work_index(store, &snapshot)?;
         Ok(record)
     }
@@ -510,9 +526,10 @@ impl WorkflowRecord {
     fn read_graph(
         store: &dyn WorkflowReader,
         snapshot: &mut WorkflowSnapshot,
+        layout: fn(WorkflowTasks) -> WorkflowLayout,
     ) -> Result<Self, RuntimeError> {
         let tasks = WorkflowTasks::read(store, snapshot)?;
-        let mut record = Self::read_envelope(store, snapshot, WorkflowLayout::Current(tasks))?;
+        let mut record = Self::read_envelope(store, snapshot, layout(tasks))?;
         record.read_expired(store, snapshot.activity.expired_tasks)?;
         record.check_graph(snapshot, ProofScope::Open)?;
         Ok(record)
@@ -725,7 +742,6 @@ impl TaskRuntime {
         };
         let (snapshot, closed) = project(record, ProofScope::Open)?;
         self.commit(WorkflowCommit {
-            released_pins: record.released_pins(),
             method_activation,
             project_id: if expected_generation.is_none() {
                 record

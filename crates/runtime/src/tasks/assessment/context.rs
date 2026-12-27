@@ -1,6 +1,6 @@
 //! Capture only the evidence the owner selected and the work that this
 //! assessment actually commissioned. Frozen task inputs carry the bytes.
-use super::{Assessment, TaskRecord, TaskState, WorkflowRecord, invalid};
+use super::{Assessment, Observation, TaskRecord, TaskState, WorkflowRecord, digest, invalid};
 use crate::RuntimeError;
 use milkdrift_blueprint::{
     DependencyPredicate, TaskActionPolicy, TaskDefinition, TaskInputBinding,
@@ -28,6 +28,11 @@ impl Assessment {
                 .tasks
                 .get(id)
                 .ok_or_else(|| invalid("a required observation is unavailable"))?;
+            if Observation::read(task)? != *observation {
+                return Err(invalid(
+                    "the stored observation changed. Review the current evidence before authorizing a new assessment",
+                ));
+            }
             let result = task.effective_result();
             let dissent = direction.dissent.as_ref() == Some(id);
             let permitted = direction.permits(task);
@@ -64,7 +69,7 @@ impl Assessment {
                 "selected":selected,"permitted":permitted,"entered":observation.entered,
                 "operation": task.definition.capability,"outputs": result.filter(|_| predicates.contains_key(id)).map(|r|&r.outputs),
                 "claims":task.definition.paths,"corrective_of":task.definition.corrective_of,
-                "adopted":task.adopted_correction,"observation":observation.stamp}));
+                "adopted":task.adopted_correction,"observation":digest(observation)?}));
         }
         let omitted = record
             .indexed_task_count()?

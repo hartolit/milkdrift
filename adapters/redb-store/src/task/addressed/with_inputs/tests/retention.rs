@@ -107,7 +107,6 @@ fn settle_and_compact(store: &RedbStore) -> TestResult<WorkflowSnapshot> {
         method_activation: None,
         expected_generation: Some(2),
         snapshot,
-        released_pins: Default::default(),
         lineage_changes: BTreeMap::from([(draft.clone(), Some(1)), (sibling.clone(), Some(0))]),
         task_rows: BTreeMap::from([
             (draft.clone(), row),
@@ -170,7 +169,7 @@ fn physical_40_keeps_compact_entries_and_only_queues_remaining_detail_on_resume(
         RedbStore::open(source.path()),
         Err(PersistenceError::UnsupportedVersion {
             found: 40,
-            supported: 48,
+            supported: 49,
             ..
         })
     ));

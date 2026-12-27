@@ -22,10 +22,13 @@ mod admissions;
 mod assessment;
 mod binding;
 mod integrity;
+mod operations;
 mod steering;
 pub(super) use admissions::read;
 pub(crate) use assessment::check_earlier_operations;
 pub(super) use integrity::{check, check_backfill, check_owner, check_owners};
+pub(super) use operations::transition as check_operations;
+pub(super) use steering::inherit;
 
 const CONTROL_FIELDS: [&str; 10] = [
     "authority_generation",
@@ -69,6 +72,7 @@ impl Projection {
             .collect::<Controls>();
         binding::project(document, &mut controls)?;
         assessment::project(snapshot, &mut controls)?;
+        operations::project(document, &mut controls)?;
         // Sparse storage fixtures can have no runtime decisions at all.
         if controls.is_empty() && document.get("admissions").is_none() {
             return Ok(None);
@@ -186,6 +190,51 @@ struct Head {
     owner: String,
     last: String,
     current: String,
+}
+
+// The chain and the pointer to its last record must remain byte-identical.
+// Only the projection digest changes when a copy separates direction proofs.
+pub(crate) fn preserve_decision(
+    hash: &mut blake3::Hasher,
+    key: &[u8],
+    bytes: &[u8],
+) -> Result<(), PersistenceError> {
+    let (length, rest) = std::str::from_utf8(key)
+        .map_err(|_| invalid())?
+        .split_once(':')
+        .ok_or_else(invalid)?;
+    if length.parse::<usize>().map_err(|_| invalid())? == rest.len() {
+        let saved: Head = json::decode(bytes, "workflow decision head")?;
+        crate::schema::frame(
+            hash,
+            &serde_json::to_vec(&(saved.workflow, saved.owner, saved.last))?,
+        );
+    } else {
+        crate::schema::frame(hash, bytes);
+    }
+    Ok(())
+}
+
+pub(super) fn adopt(
+    write: &WriteTransaction,
+    prior: &WorkflowSnapshot,
+    next: &WorkflowSnapshot,
+) -> Result<(), PersistenceError> {
+    let mut decisions = write.open_table(TASK_DECISIONS).map_err(error::redb)?;
+    let mut saved = head(&decisions, &prior.workflow, prior.generation)?.ok_or_else(invalid)?;
+    Projection::at_head(prior, Some(&saved))?.ok_or_else(invalid)?;
+    saved.current = Projection::from_snapshot(next)?
+        .ok_or_else(invalid)?
+        .digest()?;
+    let value = json::encode(&saved, "workflow decision head")?;
+    let previous = decisions
+        .insert(rows::prefix(&prior.workflow).as_str(), value.as_slice())
+        .map_err(error::redb)?
+        .ok_or_else(invalid)?;
+    if previous.value().len() != value.len() {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -340,7 +389,7 @@ fn save(
         || prior
             .controls
             .keys()
-            .any(|name| !current.controls.contains_key(name))
+            .any(|name| name != operations::KEY && !current.controls.contains_key(name))
         || prior
             .admissions
             .keys()
@@ -350,6 +399,9 @@ fn save(
     }
     let mut changes = Vec::new();
     let mut controls = current.controls.clone();
+    if prior.controls.contains_key(operations::KEY) && !controls.contains_key(operations::KEY) {
+        controls.insert(operations::KEY.to_owned(), Value::Null);
+    }
     controls.retain(|name, value| prior.controls.get(name) != Some(value));
     assessment::compact(&prior.controls, &mut controls)?;
     check_acceptance(
@@ -363,9 +415,9 @@ fn save(
         changes.push(Change::Controls(controls));
     }
     let tasks = write.open_table(TASK_ROWS).map_err(error::redb)?;
-    if old.and_then(|snapshot| snapshot.document.get("assessment"))
-        != next.document.get("assessment")
-    {
+    if ["assessment", "steering"].iter().any(|name| {
+        old.and_then(|snapshot| snapshot.document.get(*name)) != next.document.get(*name)
+    }) {
         assessment::check_pins(&tasks, next)?;
     }
     for (source, value) in &current.admissions {

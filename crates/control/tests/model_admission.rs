@@ -61,12 +61,25 @@ impl AuthorityEvaluator for Scoped {
         &self,
         request: &AuthorityRequest,
     ) -> Result<AuthorityDecisionSnapshot, AuthorityError> {
-        FixturePaths(Vec::new()).evaluate(request)
+        FixtureGrant::default().evaluate(request)
     }
 }
 
-struct FixturePaths(Vec<milkdrift_authority::FilesystemScope>);
-impl AuthorityEvaluator for FixturePaths {
+struct FixtureGrant {
+    paths: Vec<milkdrift_authority::FilesystemScope>,
+    invocations: u64,
+}
+
+impl Default for FixtureGrant {
+    fn default() -> Self {
+        Self {
+            paths: Vec::new(),
+            invocations: 128,
+        }
+    }
+}
+
+impl AuthorityEvaluator for FixtureGrant {
     fn evaluate(
         &self,
         request: &AuthorityRequest,
@@ -76,7 +89,7 @@ impl AuthorityEvaluator for FixturePaths {
                 .resources
                 .filesystem
                 .iter()
-                .any(|path| !self.0.contains(path));
+                .any(|path| !self.paths.contains(path));
         AuthorityDecisionSnapshot::from_evaluation(
             PolicyId::new("test.model-control")?,
             1,
@@ -87,7 +100,7 @@ impl AuthorityEvaluator for FixturePaths {
                 DecisionReasonCode::Allowed
             }],
             AuthorityBudget {
-                invocations: Some(128),
+                invocations: Some(self.invocations),
                 artifact_bytes: Some(16_777_216),
                 concurrency: Some(64),
                 ..AuthorityBudget::default()
@@ -285,15 +298,15 @@ impl Fixture {
         config: RedbStoreConfig,
         instance: &str,
     ) -> TestResult<Self> {
-        Self::with_paths(path, clock, config, instance, FixturePaths(Vec::new()))
+        Self::with_grant(path, clock, config, instance, FixtureGrant::default())
     }
 
-    fn with_paths(
+    fn with_grant(
         path: &Path,
         clock: Arc<dyn milkdrift_runtime::BoundaryClock>,
         config: RedbStoreConfig,
         instance: &str,
-        paths: FixturePaths,
+        grant: FixtureGrant,
     ) -> TestResult<Self> {
         let faults = Arc::new(Fault::default());
         let store = Arc::new(RedbStore::open_with_config(
@@ -328,7 +341,7 @@ impl Fixture {
             uncertain: AtomicBool::new(false),
             after_entry: Mutex::new(None),
         });
-        let authority = Arc::new(paths);
+        let authority = Arc::new(grant);
         let runtime = Arc::new(
             TaskRuntime::new(
                 store.clone(),
@@ -494,7 +507,6 @@ fn reject_with_unreadable_neighbor(open: bool) -> TestResult {
         .ok_or("missing metadata")?
         .insert("generation".into(), snapshot.generation.into());
     fixture.store.commit_workflow(WorkflowCommit {
-        released_pins: Default::default(),
         method_activation: None,
         project_guard: None,
         project_id: None,

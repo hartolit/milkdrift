@@ -213,6 +213,33 @@ fn assessment_refuses_an_unapproved_policy_invalid_source_and_an_edited_earlier_
             .ok_or("field")? = bad;
         assert!(store.commit_workflow(bad_review).is_err(), "{field}");
     }
+    for (path, field, value) in [
+        (
+            "",
+            "detached_reviews",
+            json!({"incomplete":false,"balances":{("a".repeat(64)):[1, 1]}}),
+        ),
+        (
+            "/assessment/objective",
+            "requirement",
+            json!("a".repeat(64)),
+        ),
+        (
+            "/assessment/objective",
+            "retired_requirement",
+            json!("a".repeat(64)),
+        ),
+    ] {
+        let mut bad_review = assessment(5)?;
+        bad_review
+            .snapshot
+            .document
+            .pointer_mut(path)
+            .and_then(Value::as_object_mut)
+            .ok_or("policy")?
+            .insert(field.into(), value);
+        assert!(store.commit_workflow(bad_review).is_err(), "{field}");
+    }
     assert_eq!(store.workflow_storage_usage()?, usage);
     store.commit_workflow(assessment(5)?)?;
     let mut launch = assessment(6)?;
@@ -226,6 +253,99 @@ fn assessment_refuses_an_unapproved_policy_invalid_source_and_an_edited_earlier_
     launch.command = None;
     assert!(store.commit_workflow(launch).is_err());
     assert!(failures(&store)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn releasing_a_review_reservation_requires_the_corresponding_task_change() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let open = || RedbStore::open_with_config(config(root.path()));
+    let store = open()?;
+    store.commit_workflow(direction_change(1)?)?;
+    let id = TaskId::new("probe")?;
+    let mut reserve = direction_change(2)?;
+    let row = json!({
+        "id":"probe","version":1,"directions":{"1":2},"state":"queued",
+        "definition":{"title":"probe"},"previous_definitions":[],
+        "frozen":null,"result":null,"removed":false
+    });
+    reserve.snapshot.activity.task_count = 1;
+    reserve.task_rows.insert(id.clone(), row.clone());
+    let operation = json!({"configuration":"a".repeat(64),"evidence":"empty"});
+    reserve
+        .snapshot
+        .document
+        .as_object_mut()
+        .ok_or("workflow")?
+        .insert(
+            "operations".into(),
+            json!({"truncated":false, "entered":[],
+            "reserved":{"probe":{"version":1, "operation":operation}}}),
+        );
+    let usage = store.workflow_storage_usage()?;
+    let mut forged = reserve.clone();
+    forged
+        .task_rows
+        .get_mut(&id)
+        .and_then(Value::as_object_mut)
+        .ok_or("probe")?
+        .insert("inherited_direction".into(), json!([1, 2]));
+    assert!(store.commit_workflow(forged).is_err());
+    for (path, value) in [
+        ("/operations/reserved/probe/version", json!(2)),
+        (
+            "/operations/reserved",
+            json!({"missing":{"version":1,"operation":operation}}),
+        ),
+        (
+            "/operations/entered",
+            json!(vec![
+                &operation;
+                milkdrift_persistence::review::MAX_WORKFLOW_OPERATIONS
+            ]),
+        ),
+    ] {
+        let mut invalid = reserve.clone();
+        *invalid.snapshot.document.pointer_mut(path).ok_or("field")? = value;
+        assert!(store.commit_workflow(invalid).is_err(), "{path}");
+    }
+    assert_eq!(store.workflow_storage_usage()?, usage);
+    store.commit_workflow(reserve)?;
+    let usage = store.workflow_storage_usage()?;
+    let mut release = direction_change(3)?;
+    release.snapshot.activity.task_count = 1;
+    assert!(store.commit_workflow(release.clone()).is_err());
+    release.task_rows.insert(id.clone(), row);
+    assert!(store.commit_workflow(release.clone()).is_err());
+    let revised = json!({
+        "id":"probe","version":2,"directions":{"1":2},"state":"queued",
+        "definition":{"title":"different"},"previous_definitions":[{"title":"probe"}],
+        "frozen":null,"result":null,"removed":false
+    });
+    release.task_rows.insert(id.clone(), revised);
+    assert!(store.commit_workflow(release.clone()).is_err());
+    assert_eq!(store.workflow_storage_usage()?, usage);
+    release
+        .task_rows
+        .get_mut(&id)
+        .and_then(|task| task.get_mut("directions"))
+        .and_then(Value::as_object_mut)
+        .ok_or("proofs")?
+        .insert("2".into(), json!(3));
+    store.commit_workflow(release)?;
+    let usage = store.workflow_storage_usage()?;
+    drop(store);
+    check_charges(root.path(), usage)?;
+    let store = open()?;
+    assert!(failures(&store)?.is_empty());
+    assert!(
+        store
+            .workflow(&WorkflowId::new("brief")?)?
+            .ok_or("workflow")?
+            .document
+            .get("operations")
+            .is_none()
+    );
     Ok(())
 }
 

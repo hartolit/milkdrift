@@ -1,0 +1,778 @@
+//! An attempt follows its external entry through review and redirection.
+//! Only the unstarted definition that a revision replaces gives up its place.
+use super::{
+    FaultPoint, Fixture, Review, TaskBatch, TaskChange, TaskId, TaskInputValue, TaskState,
+    TestResult, WorkflowDecision, WorkflowReader, actor, guide, json, measurement,
+    redirect_after_entry, reopen, scope::assess, summary, trace,
+};
+use milkdrift_runtime::{ModelAdmissionStatus, TaskSelection};
+
+#[test]
+fn a_probe_already_running_at_enrollment_is_also_an_attempt() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::open(root.path())?;
+    let probe = measurement()?;
+    let request = serde_json::from_value(json!({
+        "title":"Measure latency", "finish_when_settled":false,
+        "tasks":[{"alias":"active", "definition":probe}]
+    }))?;
+    let id = fixture
+        .control
+        .create(&actor()?, "review", request)?
+        .workflow;
+    let dispatch = fixture.runtime.tick(1)?.pop().ok_or("missing trace")?;
+    let evidence = TaskId::new(dispatch.node().as_str())?;
+    let control = fixture.control.clone();
+    let workflow = id.clone();
+    let enrollment = Review::enroll(vec![evidence.clone()]);
+    *fixture
+        .executor
+        .after_entry
+        .lock()
+        .map_err(|_| "fixture callback")? = Some(Box::new(move || {
+        guide(&control, &workflow, "enroll", enrollment)
+            .map_err(|e| super::ExecutorError::BoundaryAfterEntry(e.to_string()))
+    }));
+    fixture.respond(dispatch, "Timing", None)?;
+    guide(
+        &fixture.control,
+        &id,
+        "delegate",
+        assess("objective", &evidence),
+    )?;
+    let check = Review { id, evidence };
+    refuse_after_redirect(&check, fixture, root.path(), probe, 2)
+}
+
+#[test]
+fn a_carried_probe_that_enters_after_enrollment_cannot_repeat_after_redirect() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::open(root.path())?;
+    let mut probe = measurement()?;
+    probe.inputs.insert(
+        "sample".into(),
+        super::TaskInputBinding::Inline {
+            value: TaskInputValue::Text {
+                text: "Measure request 17".into(),
+            },
+        },
+    );
+    let check = Review::prepare_with(&fixture, 5, 4, Default::default(), Some(probe.clone()))?;
+    let dispatch = fixture
+        .runtime
+        .tick(1)?
+        .pop()
+        .ok_or("missing carried probe")?;
+    let id = TaskId::new(dispatch.node().as_str())?;
+    fixture.respond(dispatch, "Timing", None)?;
+    let before = check.row(&fixture)?;
+    let measured = before.tasks.get(&id).ok_or("missing measurement")?;
+    assert_eq!(measured.definition, probe);
+    assert!(measured.frozen.as_ref().is_some_and(|s| s.entered));
+    refuse_after_redirect(&check, fixture, root.path(), probe, 3)
+}
+
+fn refuse_after_redirect(
+    check: &Review,
+    fixture: Fixture,
+    root: &std::path::Path,
+    probe: super::TaskDefinition,
+    invocations: u64,
+) -> TestResult {
+    guide(
+        &fixture.control,
+        &check.id,
+        "redirect",
+        WorkflowDecision::Redirect {
+            objective: "Investigate the client".into(),
+            reason: "Separate setup time".into(),
+            dissent: Some(check.evidence.clone()),
+            carry: vec![],
+        },
+    )?;
+    drop(fixture);
+    let fixture = reopen(root)?;
+    let dispatch = check.launch(&fixture)?;
+    let proposal = check.proposal(
+        &fixture,
+        &dispatch,
+        "investigate",
+        vec![TaskChange::Add {
+            alias: TaskId::new("renamed")?,
+            definition: probe,
+        }],
+    )?;
+    fixture.respond(dispatch, "Measure again", Some(proposal))?;
+    fixture.process()?;
+    let policy = check.policy(&fixture)?;
+    let refused = policy.decisions.front().ok_or("missing decision")?;
+    assert_eq!(refused.disposition, "refused", "{refused:?}");
+    assert!(refused.tasks.is_empty() && refused.reason.contains("already tried"));
+    assert!(fixture.runtime.tick(1)?.is_empty());
+    assert_eq!(
+        check.row(&fixture)?.committed_allowance.invocations,
+        Some(invocations)
+    );
+    Ok(())
+}
+
+#[test]
+fn settlement_before_redirect_cannot_erase_an_entered_manual_probe() -> TestResult {
+    manual_probe(true)
+}
+
+#[test]
+fn withdrawing_review_before_redirect_cannot_erase_an_entered_manual_probe() -> TestResult {
+    manual_probe(false)
+}
+
+fn manual_probe(settle_first: bool) -> TestResult {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::open(root.path())?;
+    let check = Review::prepare(&fixture, 5, 4)?;
+    guide(
+        &fixture.control,
+        &check.id,
+        "withdraw",
+        WorkflowDecision::DisableAssessment {
+            check: "objective".into(),
+            reason: "I will measure this myself".into(),
+        },
+    )?;
+    let batch = TaskBatch {
+        expected_generation: check.row(&fixture)?.generation,
+        changes: vec![trace("manual")?],
+    };
+    let receipt = fixture
+        .control
+        .edit(&actor()?, "direct", &check.id, batch.clone())?;
+    let dispatch = fixture
+        .runtime
+        .tick(1)?
+        .pop()
+        .ok_or("missing measurement")?;
+    let measured = TaskId::new(dispatch.node().as_str())?;
+    if !settle_first {
+        redirect_after_entry(&check, &fixture)?;
+    }
+    fixture.respond(dispatch, "Timing includes setup", None)?;
+    if settle_first {
+        guide(
+            &fixture.control,
+            &check.id,
+            "redirect",
+            WorkflowDecision::Redirect {
+                objective: "Measure browser refresh time independently".into(),
+                reason: "The comparison included first-use latency".into(),
+                dissent: Some(check.evidence.clone()),
+                carry: vec![],
+            },
+        )?;
+    }
+    drop(fixture);
+    let fixture = reopen(root.path())?;
+    assert_eq!(
+        fixture
+            .control
+            .edit(&actor()?, "direct", &check.id, batch)?,
+        receipt
+    );
+    guide(
+        &fixture.control,
+        &check.id,
+        "reauthorize",
+        assess("objective", &check.evidence),
+    )?;
+    let dispatch = check.launch(&fixture)?;
+    let source = TaskId::new(dispatch.node().as_str())?;
+    let proposal = check.proposal(&fixture, &dispatch, "investigate", vec![trace("repeat")?])?;
+    fixture.respond(dispatch, "Measure again", Some(proposal))?;
+    let before = check.row(&fixture)?;
+    fixture.process()?;
+    let policy = check.policy(&fixture)?;
+    let decision = policy.decisions.front().ok_or("missing decision")?;
+    assert_eq!(decision.disposition, "refused", "{decision:?}");
+    assert!(decision.reason.contains("already tried"), "{decision:?}");
+    assert!(decision.tasks.is_empty());
+    assert_eq!((policy.rounds, policy.streak), (1, 1));
+    let after = check.row(&fixture)?;
+    let admission = after.admissions.get(&source).ok_or("missing refusal")?;
+    assert!(admission.aliases.is_empty());
+    assert_eq!(admission.status, ModelAdmissionStatus::Dismissed);
+    assert_eq!(after.admitted_tasks, 3);
+    assert_eq!(after.admitted_model_batches, 0);
+    assert_eq!(after.committed_allowance, before.committed_allowance);
+    let original = after.tasks.get(&measured).ok_or("lost measurement")?;
+    assert!(original.frozen.as_ref().is_some_and(|s| s.entered));
+    assert_eq!(original.state, TaskState::Completed);
+    let page = fixture
+        .runtime
+        .task_window(
+            &check.id,
+            TaskSelection::Page {
+                after: None,
+                limit: 1,
+            },
+        )?
+        .ok_or("missing page")?;
+    assert!(page.next.is_some() && !page.tasks.contains_key(&measured));
+    assert_eq!(page.assessment.get("objective"), Some(&policy));
+    assert!(fixture.runtime.tick(4)?.is_empty());
+    let owner = actor()?;
+    let key = format!("decline:{}:{}", check.id, source);
+    let refusal = fixture
+        .store
+        .workflow_receipt(owner.actor().as_str(), &key)?
+        .ok_or("missing refusal receipt")?;
+    drop(fixture);
+    let fixture = reopen(root.path())?;
+    fixture.process()?;
+    assert_eq!(
+        fixture
+            .store
+            .workflow_receipt(owner.actor().as_str(), &key)?,
+        Some(refusal)
+    );
+    assert_eq!(check.row(&fixture)?, after);
+    Ok(())
+}
+
+fn block_reader(check: &Review, fixture: &Fixture) -> TestResult<(TaskId, TaskId, TaskId)> {
+    let dispatch = check.launch(fixture)?;
+    let reviewer = TaskId::new(dispatch.node().as_str())?;
+    let probe = TaskId::new("probe")?;
+    let reader = TaskId::new("reader")?;
+    let proposal = check.proposal(
+        fixture,
+        &dispatch,
+        "investigate",
+        vec![
+            TaskChange::Add {
+                alias: probe.clone(),
+                definition: measurement()?,
+            },
+            TaskChange::Add {
+                alias: reader.clone(),
+                definition: summary(&probe)?,
+            },
+        ],
+    )?;
+    fixture.respond(dispatch, "Measure and summarize", Some(proposal))?;
+    fixture.process()?;
+    let measurement = fixture
+        .runtime
+        .tick(1)?
+        .pop()
+        .ok_or("missing measurement")?;
+    let original = TaskId::new(measurement.node().as_str())?;
+    fixture.respond(measurement, &"x".repeat(2048), None)?;
+    assert!(fixture.runtime.tick(2)?.is_empty());
+    let before = check.row(fixture)?;
+    let failed = before.tasks.get(&original).ok_or("missing failed probe")?;
+    assert_eq!(failed.state, TaskState::Failed);
+    assert!(failed.frozen.as_ref().is_some_and(|s| s.entered));
+    let queued = before
+        .admissions
+        .get(&reviewer)
+        .and_then(|admission| admission.aliases.get(&reader))
+        .ok_or("missing reader")?;
+    let previous = before
+        .tasks
+        .get(queued)
+        .ok_or("missing future definition")?;
+    assert_eq!(previous.state, TaskState::Queued);
+    assert!(previous.frozen.is_none());
+    Ok((reviewer, original, queued.clone()))
+}
+
+#[test]
+fn a_blocked_reader_can_select_an_existing_publication_after_a_failure() -> TestResult {
+    for point in [
+        FaultPoint::BeforeCommandCommit,
+        FaultPoint::AfterCommandCommit,
+    ] {
+        let root = tempfile::tempdir()?;
+        let fixture = Fixture::open(root.path())?;
+        let check = Review::prepare(&fixture, 5, 4)?;
+        let (reviewer, original, queued) = block_reader(&check, &fixture)?;
+        let before = check.row(&fixture)?;
+        let previous = before.tasks.get(&queued).ok_or("missing reader")?;
+        let dispatch = check.launch(&fixture)?;
+        let mut proposal = check.proposal(
+            &fixture,
+            &dispatch,
+            "investigate",
+            vec![TaskChange::Revise {
+                task: queued.clone(),
+                expected_version: previous.version,
+                definition: summary(&check.evidence)?,
+            }],
+        )?;
+        *proposal.get_mut("evidence").ok_or("missing citations")? =
+            json!([check.evidence, original]);
+        fixture.respond(
+            dispatch,
+            "Use the earlier successful source",
+            Some(proposal),
+        )?;
+        let pending = check.row(&fixture)?;
+        *fixture.faults.0.lock().map_err(|_| "fault lock")? = Some((point, false));
+        assert!(fixture.process().is_err());
+        if point == FaultPoint::BeforeCommandCommit {
+            assert_eq!(check.row(&fixture)?, pending);
+        }
+        drop(fixture);
+        let fixture = reopen(root.path())?;
+        fixture.process()?;
+        let policy = check.policy(&fixture)?;
+        let decision = policy.decisions.front().ok_or("missing decision")?;
+        assert_eq!(decision.disposition, "investigate", "{decision:?}");
+        assert_eq!(decision.tasks.as_slice(), std::slice::from_ref(&queued));
+        assert_eq!(
+            (policy.rounds, policy.streak, policy.decisions.len()),
+            (2, 2, 2)
+        );
+        let dispatch = fixture
+            .runtime
+            .tick(1)?
+            .pop()
+            .ok_or("missing revised reader")?;
+        assert_eq!(dispatch.node().as_str(), queued.as_str());
+        fixture.respond(dispatch, "Read the original challenge", None)?;
+        let after = check.row(&fixture)?;
+        let revised = after.tasks.get(&queued).ok_or("lost reader")?;
+        assert_eq!(revised.version, 2);
+        assert_eq!(
+            revised.previous_definitions.as_slice(),
+            std::slice::from_ref(&previous.definition)
+        );
+        assert_eq!(revised.state, TaskState::Completed);
+        let start = revised.frozen.as_ref().ok_or("reader not frozen")?;
+        let publication = before
+            .tasks
+            .get(&check.evidence)
+            .and_then(|t| t.effective_result())
+            .and_then(|r| r.outputs.get("model_response"))
+            .ok_or("missing publication")?;
+        assert!(start.entered);
+        assert_eq!(
+            start.inputs.get("report"),
+            Some(&TaskInputValue::Artifact {
+                reference: publication.clone()
+            })
+        );
+        assert_eq!(after.tasks.get(&original), before.tasks.get(&original));
+        assert_eq!(
+            after.admissions.get(&reviewer),
+            before.admissions.get(&reviewer)
+        );
+        assert_eq!((after.admitted_tasks, after.admitted_model_batches), (5, 2));
+    }
+    Ok(())
+}
+
+#[test]
+fn an_entry_after_the_recommendation_is_checked_at_admission_and_at_final_entry() -> TestResult {
+    for enter_before_acceptance in [true, false] {
+        let root = tempfile::tempdir()?;
+        // The unresolved attempt keeps an open clock. Hold time fixed so
+        // we can compare the entire task, including its accounting watermark.
+        let clock = super::Arc::new(milkdrift_runtime::ManualClock::new(1_000));
+        let open = |instance| {
+            Fixture::with_instance(
+                root.path(),
+                clock.clone(),
+                super::RedbStoreConfig::new(root.path())
+                    .with_clock(super::Arc::new(super::scope::StoreTime(clock.clone()))),
+                instance,
+            )
+        };
+        let fixture = open("manual")?;
+        let check = Review::prepare(&fixture, 5, 4)?;
+        check.edit(&fixture, "direct", trace("manual")?)?;
+        let manual = fixture
+            .runtime
+            .tick(1)?
+            .pop()
+            .ok_or("missing owner measurement")?;
+        let owner_task = TaskId::new(manual.node().as_str())?;
+        let dispatch = check.launch(&fixture)?;
+        let proposal = check.proposal(&fixture, &dispatch, "investigate", vec![trace("probe")?])?;
+        fixture.respond(dispatch, "Measure", Some(proposal))?;
+        let frozen = if enter_before_acceptance {
+            None
+        } else {
+            fixture.process()?;
+            Some(
+                fixture
+                    .runtime
+                    .tick(1)?
+                    .pop()
+                    .ok_or("missing automatic measurement")?,
+            )
+        };
+        // Lose all observations after durable intent. Recovery still has
+        // to prevent another automatic attempt on this same evidence.
+        *fixture
+            .executor
+            .after_entry
+            .lock()
+            .map_err(|_| "fixture callback")? = Some(Box::new(|| {
+            Err(super::ExecutorError::BoundaryAfterEntry(
+                "connection lost".into(),
+            ))
+        }));
+        fixture.respond(manual, "Unobserved", None)?;
+        let before = check.row(&fixture)?;
+        let measured = before.tasks.get(&owner_task).ok_or("missing measurement")?;
+        assert_eq!(measured.state, TaskState::Uncertain);
+        assert!(
+            measured
+                .frozen
+                .as_ref()
+                .is_some_and(|s| s.entered && s.reports.is_empty())
+        );
+        drop(fixture);
+        let fixture = open("recovered")?;
+        fixture.runtime.recover()?;
+        fixture.process()?;
+        let policy = check.policy(&fixture)?;
+        let outcome = policy.decisions.front().ok_or("missing decision")?;
+        if let Some(frozen) = frozen {
+            assert_eq!(outcome.disposition, "investigate");
+            let resumed = fixture
+                .runtime
+                .tick(1)?
+                .pop()
+                .ok_or("missing recovered worker")?;
+            assert_eq!(resumed, frozen);
+            fixture.respond(resumed, "Should not enter", None)?;
+            let row = check.row(&fixture)?;
+            let task = row
+                .tasks
+                .get(outcome.tasks.first().ok_or("missing accepted task")?)
+                .ok_or("missing recovered measurement")?;
+            assert_eq!(task.state, TaskState::Failed);
+            assert!(
+                task.frozen
+                    .as_ref()
+                    .is_some_and(|s| !s.entered && s.reports.is_empty())
+            );
+            assert!(
+                task.reason
+                    .as_deref()
+                    .is_some_and(|s| s.contains("already tried"))
+            );
+        } else {
+            assert_eq!(outcome.disposition, "refused");
+            assert!(outcome.tasks.is_empty() && outcome.reason.contains("already tried"));
+        }
+        let after = check.row(&fixture)?;
+        assert_eq!(after.committed_allowance, before.committed_allowance);
+        assert_eq!(after.committed_allowance.invocations, Some(3));
+        assert_eq!(after.tasks.get(&owner_task), Some(measured));
+    }
+    Ok(())
+}
+
+#[test]
+fn replacing_or_withdrawing_an_unentered_version_frees_only_its_claim() -> TestResult {
+    for remove in [true, false] {
+        let root = tempfile::tempdir()?;
+        let fixture = Fixture::open(root.path())?;
+        let check = Review::prepare(&fixture, 5, 4)?;
+        let dispatch = check.launch(&fixture)?;
+        let proposal =
+            check.proposal(&fixture, &dispatch, "investigate", vec![trace("planned")?])?;
+        fixture.respond(dispatch, "Plan a measurement", Some(proposal))?;
+        fixture.process()?;
+        let id = check
+            .policy(&fixture)?
+            .decisions
+            .front()
+            .and_then(|d| d.tasks.first())
+            .cloned()
+            .ok_or("missing plan")?;
+        let revise = |version| -> TestResult<TaskChange> {
+            Ok(TaskChange::Revise {
+                task: id.clone(),
+                expected_version: version,
+                definition: summary(&check.evidence)?,
+            })
+        };
+        let pause_generation = check.edit(
+            &fixture,
+            "pause",
+            TaskChange::Wait {
+                question: "Confirm the new source".into(),
+            },
+        )?;
+        let paused = check.row(&fixture)?;
+        assert!(check.edit(&fixture, "stale", revise(2)?).is_err());
+        assert_eq!(check.row(&fixture)?, paused);
+        let change = if remove {
+            TaskChange::Remove {
+                task: id.clone(),
+                expected_version: 1,
+            }
+        } else {
+            revise(1)?
+        };
+        check.edit(&fixture, "replace", change)?;
+        assert!(fixture.runtime.tick(1)?.is_empty());
+        check.edit(&fixture, "resume", TaskChange::Resume { pause_generation })?;
+        if !remove {
+            let selected = fixture
+                .runtime
+                .tick(1)?
+                .pop()
+                .ok_or("missing replacement")?;
+            assert_eq!(selected.node().as_str(), id.as_str());
+            assert!(check.edit(&fixture, "frozen", revise(2)?).is_err());
+            fixture.respond(selected, "Read the selected report", None)?;
+        }
+        drop(fixture);
+        let fixture = reopen(root.path())?;
+        let dispatch = check.launch(&fixture)?;
+        let proposal =
+            check.proposal(&fixture, &dispatch, "investigate", vec![trace("restored")?])?;
+        fixture.respond(dispatch, "Run the untried measurement", Some(proposal))?;
+        fixture.process()?;
+        let policy = check.policy(&fixture)?;
+        let admitted = policy.decisions.front().ok_or("missing decision")?;
+        assert_eq!(admitted.disposition, "investigate", "{admitted:?}");
+        let allowed = fixture
+            .runtime
+            .tick(1)?
+            .pop()
+            .ok_or("missing measurement")?;
+        assert_ne!(allowed.node().as_str(), id.as_str());
+        fixture.respond(allowed, "Entered once", None)?;
+        let after = check.row(&fixture)?;
+        assert_eq!(
+            after.committed_allowance.invocations,
+            Some(if remove { 4 } else { 5 })
+        );
+        assert_eq!(after.admitted_model_batches, 2);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_preparation_refusal_or_pre_entry_stop_returns_the_unspent_operation() -> TestResult {
+    for stop in [true, false] {
+        let root = tempfile::tempdir()?;
+        let fixture = Fixture::open(root.path())?;
+        let check = Review::prepare(&fixture, 5, 4)?;
+        let dispatch = check.launch(&fixture)?;
+        let proposal =
+            check.proposal(&fixture, &dispatch, "investigate", vec![trace("planned")?])?;
+        fixture.respond(dispatch, "Measure", Some(proposal))?;
+        fixture.process()?;
+        let planned = fixture
+            .runtime
+            .tick(1)?
+            .pop()
+            .ok_or("missing measurement")?;
+        let task = TaskId::new(planned.node().as_str())?;
+        if stop {
+            check.edit(&fixture, "cancel", TaskChange::Stop { task: task.clone() })?;
+        } else {
+            *fixture
+                .executor
+                .response
+                .lock()
+                .map_err(|_| "fixture response")? = None;
+        }
+        fixture.runtime.execute(planned)?;
+        let before = check.row(&fixture)?;
+        let refused = before.tasks.get(&task).ok_or("lost measurement")?;
+        assert!(refused.frozen.as_ref().is_some_and(|s| !s.entered));
+        assert_eq!(
+            refused.state,
+            if stop {
+                TaskState::Stopped
+            } else {
+                TaskState::Failed
+            }
+        );
+        let dispatch = check.launch(&fixture)?;
+        let proposal =
+            check.proposal(&fixture, &dispatch, "investigate", vec![trace("allowed")?])?;
+        fixture.respond(dispatch, "Run the untried measurement", Some(proposal))?;
+        fixture.process()?;
+        let admitted = fixture
+            .runtime
+            .tick(1)?
+            .pop()
+            .ok_or("missing replacement")?;
+        fixture.respond(admitted, "Entered once", None)?;
+        assert_eq!(
+            check.row(&fixture)?.committed_allowance.invocations,
+            Some(4)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn revising_to_an_entered_operation_preserves_the_unresolved_reader_across_batches() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::open(root.path())?;
+    let check = Review::prepare(&fixture, 6, 5)?;
+    let (_, failed, reader) = block_reader(&check, &fixture)?;
+    let before = check.row(&fixture)?;
+    let dispatch = check.launch(&fixture)?;
+    let mut proposal = check.proposal(
+        &fixture,
+        &dispatch,
+        "investigate",
+        vec![TaskChange::Revise {
+            task: reader.clone(),
+            expected_version: 1,
+            definition: measurement()?,
+        }],
+    )?;
+    *proposal.get_mut("evidence").ok_or("missing citations")? = json!([check.evidence, failed]);
+    fixture.respond(dispatch, "Repeat the probe instead", Some(proposal))?;
+    fixture.process()?;
+    let policy = check.policy(&fixture)?;
+    let refusal = policy.decisions.front().ok_or("missing refusal")?;
+    assert_eq!(refusal.disposition, "refused");
+    assert!(refusal.reason.contains("already tried"), "{refusal:?}");
+    assert_eq!(
+        check.row(&fixture)?.tasks.get(&reader),
+        before.tasks.get(&reader)
+    );
+    drop(fixture);
+    let fixture = reopen(root.path())?;
+    check.edit(&fixture, "resume", TaskChange::Continue)?;
+    let dispatch = check.launch(&fixture)?;
+    let mut proposal = check.proposal(
+        &fixture,
+        &dispatch,
+        "investigate",
+        vec![TaskChange::Add {
+            alias: TaskId::new("other")?,
+            definition: summary(&check.evidence)?,
+        }],
+    )?;
+    *proposal.get_mut("evidence").ok_or("missing citations")? = json!([check.evidence, failed]);
+    fixture.respond(
+        dispatch,
+        "Add a different reader without replacing the first",
+        Some(proposal),
+    )?;
+    fixture.process()?;
+    let policy = check.policy(&fixture)?;
+    let refusal = policy.decisions.front().ok_or("missing refusal")?;
+    assert_eq!(refusal.disposition, "refused");
+    assert!(
+        refusal.reason.contains("until their inputs settle"),
+        "{refusal:?}"
+    );
+    assert_eq!(
+        check.row(&fixture)?.tasks.get(&reader),
+        before.tasks.get(&reader)
+    );
+    assert!(fixture.runtime.tick(2)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn filling_operation_memory_stops_automatic_reviews_but_keeps_manual_entry() -> TestResult {
+    use milkdrift_persistence::{WorkflowStore, review::MAX_WORKFLOW_OPERATIONS};
+    let root = tempfile::tempdir()?;
+    let open = |instance| {
+        Fixture::with_grant(
+            root.path(),
+            super::Arc::new(super::SystemBoundaryClock),
+            super::RedbStoreConfig::new(root.path()),
+            instance,
+            super::super::FixtureGrant {
+                invocations: 300,
+                ..Default::default()
+            },
+        )
+    };
+    let fixture = open("manual")?;
+    let check = Review::prepare_with(
+        &fixture,
+        5,
+        4,
+        milkdrift_blueprint::WorkflowLimits {
+            tasks: 300,
+            ..Default::default()
+        },
+        None,
+    )?;
+    let owner = actor()?;
+    let width = milkdrift_blueprint::MAX_TASK_BATCH_ACTIONS;
+    for offset in (0..MAX_WORKFLOW_OPERATIONS).step_by(width) {
+        let mut changes = Vec::new();
+        for index in offset..(offset + width).min(MAX_WORKFLOW_OPERATIONS) {
+            let mut probe = measurement()?;
+            probe.inputs.insert(
+                "sample".into(),
+                super::TaskInputBinding::Inline {
+                    value: TaskInputValue::Text {
+                        text: format!("sample {index}"),
+                    },
+                },
+            );
+            changes.push(TaskChange::Add {
+                alias: TaskId::new(format!("sample{index}"))?,
+                definition: probe,
+            });
+        }
+        let count = changes.len();
+        let header = fixture
+            .store
+            .workflow_header(&check.id)?
+            .ok_or("missing workflow")?;
+        fixture.control.edit(
+            &owner,
+            &format!("direct-{offset}"),
+            &check.id,
+            TaskBatch {
+                expected_generation: header.generation,
+                changes,
+            },
+        )?;
+        for _ in 0..count {
+            let dispatch = fixture
+                .runtime
+                .tick(1)?
+                .pop()
+                .ok_or("lost a manual probe")?;
+            fixture.respond(dispatch, "Measured", None)?;
+        }
+    }
+    drop(fixture);
+    let fixture = open("after-restart")?;
+    fixture.runtime.recover()?;
+    fixture.process()?;
+    let policy = check.policy(&fixture)?;
+    assert_eq!(policy.status(), "waiting");
+    assert_eq!(policy.rounds, 0);
+    assert!(
+        policy.reason.contains("operation memory is full"),
+        "{}",
+        policy.reason
+    );
+    check.edit(&fixture, "one-more", trace("last")?)?;
+    let dispatch = fixture
+        .runtime
+        .tick(1)?
+        .pop()
+        .ok_or("manual work blocked")?;
+    fixture.respond(dispatch, "Owner measurement", None)?;
+    let after = check.row(&fixture)?;
+    assert_eq!(
+        after.committed_allowance.invocations,
+        Some(u64::try_from(MAX_WORKFLOW_OPERATIONS)? + 2)
+    );
+    assert_eq!(check.policy(&fixture)?, policy);
+    assert!(fixture.runtime.tick(1)?.is_empty());
+    Ok(())
+}

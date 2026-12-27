@@ -161,6 +161,7 @@ impl WorkflowRecord {
             return Err(invalid());
         }
         let index = WorkIndex::read(&snapshot)?;
+        let pinned = milkdrift_persistence::review::pins(&snapshot.document)?.contains(&id);
         let mut digest = blake3::Hasher::new();
         serde_json::to_writer(&mut digest, &document)?;
         let task: TaskRecord = serde_json::from_value(document)?;
@@ -175,7 +176,7 @@ impl WorkflowRecord {
             return Ok(None);
         };
         if ended_at > cutoff
-            || record.retention_pins().any(|pin| pin == &id)
+            || pinned
             || expired_at < snapshot.updated_at
             || task.adopted_correction.is_some()
             || policy::unmet(&record, task)

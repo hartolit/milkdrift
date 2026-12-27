@@ -2,7 +2,11 @@
 //! evidence. Both travel with the workflow through the same guarded writes.
 mod admission;
 pub(super) mod context;
+mod operations;
+pub(super) use operations::Operations;
 mod policy;
+mod requirements;
+pub(super) use requirements::Displaced;
 mod response;
 
 use super::{TaskId, TaskRecord, TaskRuntime, TaskState, WorkflowId, WorkflowRecord};
@@ -12,11 +16,9 @@ use milkdrift_blueprint::{TaskBatch, WorkflowDecision, WorkflowGrant};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 
-const MAX_OBSERVED: usize = 32;
-const MAX_OPERATIONS: usize = 32;
-const MAX_CHECKS: usize = 8;
-const HISTORY: usize = 8;
-const MAX_REASON: usize = 1024;
+use milkdrift_persistence::review::{
+    HISTORY, MAX_CHECKS, MAX_OBSERVED, MAX_OPERATIONS, MAX_REASON, MAX_SOURCES,
+};
 
 /// What a reviewer recommends. Only investigation and repair can add work.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -112,15 +114,17 @@ pub struct Assessment {
     epoch: u64,
     launched: u64,
     observed: BTreeMap<TaskId, Observation>,
-    operations: Vec<response::Operation>,
-    // Redirect must remain available when there are more entered operations
-    // than can be remembered. Future automation then needs a manual decision.
+    // Keep comparisons made by previous writers in their original review.
+    // All subsequent claims and attempts share one workflow budget.
+    operations: Vec<operations::Operation>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     operations_truncated: bool,
-    // A replacement name can preserve the same missing verifier result.
-    // Carry its spending forward only when the owner grants a new review.
+    // Physical 48 recorded the criterion at removal. A prior exchange
+    // of labels could already have separated that criterion from its grant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     retired_requirement: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    requirement: Option<String>,
 }
 
 /// Prepared ordinary task. Control checks the execution grant and source access
@@ -269,9 +273,12 @@ impl WorkflowRecord {
             .chain(self.assessment.values().flat_map(|p| &p.sources))
     }
 
-    pub(super) fn check_assessments(&self) -> Result<(), RuntimeError> {
+    pub(super) fn check_assessments(&self, stopped_copy: bool) -> Result<(), RuntimeError> {
         let mut outstanding = std::collections::BTreeSet::new();
-        if self.assessment.len() > MAX_CHECKS
+        self.check_requirements()?;
+        if !self.operations.valid()
+            || (!self.operations.is_empty() && self.steering.is_none())
+            || self.assessment.len() > MAX_CHECKS
             || self.assessment.iter().any(|(check, p)| {
                 self.steering
                     .as_ref()
@@ -280,14 +287,15 @@ impl WorkflowRecord {
                     || check.len() > 128
                     || p.reviewer.is_empty()
                     || p.reviewer.len() > 256
-                    || p.sources.len() > 8
+                    || p.sources.len() > MAX_SOURCES
                     || p.observed.len() > MAX_OBSERVED
                     || p.operations.len() > MAX_OPERATIONS
                     || p.operations_truncated && p.operations.len() != MAX_OPERATIONS
                     || p.operations.iter().any(|op| !op.valid())
-                    || p.retired_requirement
-                        .as_ref()
-                        .is_some_and(|key| p.enabled || !valid_digest(key))
+                    || stopped_copy && p.requirement.is_some()
+                    || p.retired_requirement.as_ref().is_some_and(|key| {
+                        !valid_digest(key) || p.enabled || p.requirement.is_some()
+                    })
                     || p.rounds > p.round_limit
                     || !(1..=32).contains(&p.round_limit)
                     || !(1..=8).contains(&p.stall_limit)
@@ -303,7 +311,7 @@ impl WorkflowRecord {
                     || p.decisions.iter().any(|d| {
                         d.reason.len() > MAX_REASON
                             || d.generation > self.generation
-                            || d.tasks.len() > 32
+                            || d.tasks.len() > milkdrift_blueprint::MAX_TASK_BATCH_ACTIONS
                     })
             })
         {

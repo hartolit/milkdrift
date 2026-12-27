@@ -52,6 +52,7 @@ mod wakes;
 mod workspace;
 pub(crate) use capacity::validate_output_usage;
 pub(crate) use capacity::{begin_artifact, commit_artifact, release_artifact};
+pub(crate) use decisions::preserve_decision;
 pub(crate) use inputs::{import_inputs, read_inputs, validate_input_row};
 pub(crate) use proofs::managed_in_read;
 pub(crate) use rows::managed_project_task;
@@ -496,6 +497,7 @@ impl RedbStore {
             &commit,
             receipt_key.as_deref(),
         )?;
+        decisions::check_operations(old.as_ref(), &commit.snapshot, &commit.task_rows)?;
         let input_count = commit.input_bindings.len() as u64;
         let (input_bytes, non_text) = inputs::apply(
             &write,
@@ -526,7 +528,6 @@ impl RedbStore {
             )
         };
         let mut rearm = references.released();
-        rearm.extend(commit.released_pins);
         rearm.extend(
             commit
                 .lineage_changes
@@ -534,6 +535,9 @@ impl RedbStore {
                 .filter_map(|(id, count)| count.map(|_| id.clone())),
         );
         if let Some(prior) = &old {
+            let before = milkdrift_persistence::review::pins(&prior.document)?;
+            let after = milkdrift_persistence::review::pins(&commit.snapshot.document)?;
+            rearm.extend(before.difference(&after).cloned());
             collection::released_pages(prior, &commit.snapshot, &mut rearm)?;
         }
         let removed = expiry
@@ -759,12 +763,6 @@ fn current_snapshot(bytes: &[u8]) -> Result<WorkflowSnapshot, PersistenceError> 
 }
 
 fn validate(commit: &WorkflowCommit) -> Result<(), PersistenceError> {
-    if u32::try_from(commit.released_pins.len())
-        .map_or(true, |count| count > rows::MAX_RETAINED_TASK_ROWS)
-        || commit.expected_generation.is_none() && !commit.released_pins.is_empty()
-    {
-        return Err(bounds("invalid set of released task references"));
-    }
     let invocations = &commit.snapshot.entered_invocations;
     let proof_limit = u64::from(rows::MAX_RETAINED_TASK_ROWS)
         .checked_add(commit.snapshot.activity.expired_tasks)
@@ -914,7 +912,6 @@ fn validate_snapshot(
         project_id: None,
         project_guard: None,
         method_activation: None,
-        released_pins: Default::default(),
         lineage_changes: Default::default(),
         input_bindings: Vec::new(),
         task_rows: Default::default(),

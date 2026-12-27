@@ -49,6 +49,11 @@ fn check_directions(
 ) -> Result<(), PersistenceError> {
     use serde_json::Value;
     let invalid = || bounds("definition does not match the accepting direction");
+    if previous.and_then(|row| row.document.get("inherited_direction"))
+        != next.document.get("inherited_direction")
+    {
+        return Err(invalid());
+    }
     let directions = next.document.get("directions");
     let (Some(steering), Some(version)) = (
         snapshot.document.get("steering"),
@@ -68,12 +73,7 @@ fn check_directions(
         .and_then(|row| row.document.get("version"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
-    if version > prior
-        && steering
-            .get("allowed")
-            .and_then(Value::as_array)
-            .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(next.task.as_str())))
-    {
+    if steering.get("allowed").is_some() {
         return Err(invalid());
     }
     for index in prior.checked_add(1).ok_or_else(invalid)?..=version {
@@ -225,6 +225,20 @@ fn row(
         ));
     }
     Ok(saved)
+}
+
+pub(super) fn checked_document(
+    bytes: &[u8],
+    snapshot: &WorkflowSnapshot,
+    task: &TaskId,
+) -> Result<serde_json::Value, PersistenceError> {
+    Ok(row(
+        bytes,
+        &snapshot.workflow,
+        snapshot.generation,
+        task.as_str(),
+    )?
+    .document)
 }
 
 // The immutable start and dispatch are compared by history::append in
@@ -457,23 +471,35 @@ pub(super) fn convert(
     write_rows(write, Some(old), snapshot, changes, WriteKind::Convert).map(drop)
 }
 
-// Runtime selects the planners. Never pass a historical row through the
-// ordinary writer here. Its generation, peer handoff and every immutable
-// fact must still describe the original invocation.
-pub(super) fn hold_planners(
+// Add only the planner hold and the direction membership proved at
+// cutover. Neither one changes the accepted definition or its generation.
+pub(super) fn adopt(
+    read: &redb::ReadTransaction,
     write: &redb::WriteTransaction,
     snapshot: &mut WorkflowSnapshot,
     planners: &std::collections::BTreeSet<TaskId>,
+    permissions: &std::collections::BTreeSet<TaskId>,
 ) -> Result<(), PersistenceError> {
     let mut table = write.open_table(TASK_ROWS).map_err(error::redb)?;
     let base = prefix(&snapshot.workflow);
-    for task in planners {
+    for task in planners.union(permissions) {
         let address = format!("{base}{task}");
-        let raw = table
-            .get(address.as_str())
-            .map_err(error::redb)?
-            .ok_or_else(|| error::corruption("missing historical planner"))?;
-        let bytes = held_row(snapshot, task.as_str(), raw.value())?;
+        let Some(raw) = table.get(address.as_str()).map_err(error::redb)? else {
+            if !planners.contains(task)
+                && super::retention::get(read, &snapshot.workflow, snapshot.generation, task)?
+                    .is_some()
+            {
+                continue;
+            }
+            return Err(error::corruption("missing historical task"));
+        };
+        let bytes = adopted_row(
+            snapshot,
+            task,
+            raw.value(),
+            planners.contains(task),
+            permissions.contains(task),
+        )?;
         snapshot.task_bytes = replace(
             snapshot.task_bytes,
             raw.value().len() as u64,
@@ -487,23 +513,54 @@ pub(super) fn hold_planners(
     Ok(())
 }
 
-pub(super) fn held_row(
+pub(super) fn adopted_row(
     snapshot: &WorkflowSnapshot,
-    task: &str,
+    task: &TaskId,
     bytes: &[u8],
+    hold: bool,
+    inherit: bool,
 ) -> Result<Vec<u8>, PersistenceError> {
-    let mut saved = row(bytes, &snapshot.workflow, snapshot.generation, task)?;
+    let mut saved = row(
+        bytes,
+        &snapshot.workflow,
+        snapshot.generation,
+        task.as_str(),
+    )?;
     let fields = saved
         .document
         .as_object_mut()
         .ok_or_else(|| error::corruption("missing planner document"))?;
-    if fields
-        .insert("legacy_planner".into(), true.into())
-        .is_some()
+    if hold
+        && fields
+            .insert("legacy_planner".into(), true.into())
+            .is_some()
     {
         return Err(error::corruption(
             "historical planner already has a review flag",
         ));
+    }
+    if inherit {
+        let invalid = || error::corruption("invalid inherited task permission");
+        let version = fields
+            .get("version")
+            .and_then(serde_json::Value::as_u64)
+            .filter(|v| *v > 0)
+            .ok_or_else(invalid)?;
+        let direction = snapshot
+            .document
+            .pointer("/steering/version")
+            .and_then(serde_json::Value::as_u64)
+            .filter(|v| (2..=snapshot.generation).contains(v))
+            .ok_or_else(invalid)?;
+        if fields
+            .insert(
+                "inherited_direction".into(),
+                serde_json::json!([version, direction]),
+            )
+            .is_some()
+        {
+            return Err(invalid());
+        }
     }
     json::encode(&saved, "workflow task row")
 }
@@ -810,6 +867,9 @@ fn check_inventory(
             return Err(error::corruption("unexpected task row"));
         }
         complete(saved.restore(read, &mut mode, None)?)?;
+        if physical < 49 && saved.document.get("inherited_direction").is_some() {
+            return Err(error::corruption("unexpected historical direction proof"));
+        }
         if physical < 48 && saved.document.get("directions").is_some() {
             return Err(error::corruption(
                 "unexpected historical definition direction",

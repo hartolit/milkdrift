@@ -562,7 +562,6 @@ fn source_preflight_checks_only_the_requested_producer_at_the_observed_generatio
         expected_generation: Some(created.generation),
         snapshot,
         task_rows: BTreeMap::from([(neighbor.id.clone(), unreadable)]),
-        released_pins: Default::default(),
         lineage_changes: Default::default(),
         input_bindings: Vec::new(),
         command: None,

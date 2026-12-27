@@ -40,7 +40,6 @@ fn seed_uploads(root: &Path) -> TestResult<WorkflowSnapshot> {
         project_id: None,
         project_guard: None,
         method_activation: None,
-        released_pins: Default::default(),
         lineage_changes: Default::default(),
         snapshot: snapshot.clone(),
         expected_generation: Some(2),

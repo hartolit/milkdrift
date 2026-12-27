@@ -40,6 +40,10 @@ and releases its remaining output credit.
 When checking an older work index, `WorkflowIndexUpgrade` identifies the
 planners that must wait for individual review. Apply those holds with the
 replacement index so a restart cannot admit a suggestion using an old grant.
+Install any reconstructed operation comparisons in the same transaction.
+The [review reader](src/task/review.rs) identifies which tasks a current
+decision still protects. Compare both generations to recheck settlements
+when their last protection disappears.
 
 `WorkflowReader` supplies task pages, input values, closed proposals and exact receipts to a verifier
 of a reopened copy. It has no operation to change that copy or schedule work.

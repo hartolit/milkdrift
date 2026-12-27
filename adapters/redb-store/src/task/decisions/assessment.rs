@@ -5,10 +5,11 @@
 use super::{Controls, PersistenceError, TaskId, Value, WorkflowSnapshot, digest, invalid, rows};
 use milkdrift_capability::MAX_DURABLE_REFERENCE_BYTES;
 use redb::ReadableTable;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-const HISTORY: usize = 8;
-const CHECKS: usize = 8;
+use milkdrift_persistence::review::{
+    self, HISTORY, MAX_CHECKS, MAX_OPERATIONS, MAX_REASON, UNAVAILABLE,
+};
 const REVIEW: &str = "review:";
 
 fn checks(
@@ -31,7 +32,7 @@ fn checks(
     }
     value
         .as_object()
-        .filter(|entries| (1..=CHECKS).contains(&entries.len()))
+        .filter(|entries| (1..=MAX_CHECKS).contains(&entries.len()))
         .map(Some)
         .ok_or_else(invalid)
 }
@@ -57,7 +58,7 @@ pub(crate) fn check_earlier_operations(
         let operations = policy
             .get("operations")
             .and_then(Value::as_array)
-            .filter(|items| items.len() <= 32)
+            .filter(|items| items.len() <= MAX_OPERATIONS)
             .ok_or_else(invalid)?;
         for operation in operations {
             let key = operation.as_str().ok_or_else(invalid)?;
@@ -69,42 +70,12 @@ pub(crate) fn check_earlier_operations(
     Ok(())
 }
 
-fn pins(snapshot: &WorkflowSnapshot) -> Result<BTreeSet<TaskId>, PersistenceError> {
-    let mut tasks = BTreeSet::new();
-    let Some(entries) = checks(snapshot)? else {
-        return Ok(tasks);
-    };
-    for policy in entries.values() {
-        let source = policy.get("source").ok_or_else(invalid)?;
-        if !source.is_null() {
-            tasks.insert(id(source)?);
-        }
-        let sources = policy
-            .get("sources")
-            .and_then(Value::as_array)
-            .filter(|sources| sources.len() <= 8)
-            .ok_or_else(invalid)?;
-        for task in sources {
-            tasks.insert(id(task)?);
-        }
-        let observed = policy
-            .get("observed")
-            .and_then(Value::as_object)
-            .filter(|map| map.len() <= 32)
-            .ok_or_else(invalid)?;
-        for name in observed.keys() {
-            tasks.insert(TaskId::new(name).map_err(|_| invalid())?);
-        }
-    }
-    Ok(tasks)
-}
-
 pub(super) fn check_pins(
     tasks: &impl ReadableTable<&'static str, &'static [u8]>,
     snapshot: &WorkflowSnapshot,
 ) -> Result<(), PersistenceError> {
     let base = rows::prefix(&snapshot.workflow);
-    for task in pins(snapshot)? {
+    for task in review::pins(&snapshot.document)? {
         if tasks
             .get(format!("{base}{task}").as_str())
             .map_err(crate::error::redb)?
@@ -136,6 +107,13 @@ pub(super) fn check_sources(
     };
     for (name, policy) in entries {
         let prior = before.and_then(|map| map.get(name));
+        if !receipt
+            && ["retired_requirement", "requirement"]
+                .iter()
+                .any(|key| prior.and_then(|p| p.get(key)) != policy.get(key))
+        {
+            return Err(invalid());
+        }
         let previous = prior.and_then(|p| p.get("source")).filter(|v| !v.is_null());
         let current = policy.get("source").filter(|v| !v.is_null());
         let latest = policy.pointer("/decisions/0");
@@ -182,7 +160,11 @@ pub(super) fn project(
     {
         return Err(invalid());
     }
+    let detached = snapshot.document.get("detached_reviews");
     let Some(entries) = checks(snapshot)? else {
+        if detached.is_some() {
+            return Err(invalid());
+        }
         return Ok(());
     };
     let mut policies = BTreeMap::new();
@@ -213,14 +195,27 @@ pub(super) fn project(
             controls.insert(format!("{REVIEW}{name}"), Value::Array(decisions.clone()));
         }
     }
-    controls.insert(
-        "assessment".into(),
-        digest(&serde_json::to_vec(entries)?).into(),
-    );
-    controls.insert(
-        "assessment_policy".into(),
-        digest(&serde_json::to_vec(&policies)?).into(),
-    );
+    // Keep the original digests until a balance moves. Displaced spending
+    // can then change only in a command that changes the policy.
+    let (state, policy) = if let Some(spent) = detached {
+        if spent.as_object().is_none_or(|map| map.len() != 2)
+            || spent.get("incomplete").and_then(Value::as_bool).is_none()
+            || spent
+                .get("balances")
+                .and_then(Value::as_object)
+                .is_none_or(|map| map.len() > MAX_CHECKS)
+        {
+            return Err(invalid());
+        }
+        (
+            serde_json::to_vec(&(entries, spent))?,
+            serde_json::to_vec(&(policies, spent))?,
+        )
+    } else {
+        (serde_json::to_vec(entries)?, serde_json::to_vec(&policies)?)
+    };
+    controls.insert("assessment".into(), digest(&state).into());
+    controls.insert("assessment_policy".into(), digest(&policy).into());
     Ok(())
 }
 
@@ -273,11 +268,11 @@ pub(super) fn check_change(
                 || decision
                     .get("reason")
                     .and_then(Value::as_str)
-                    .is_none_or(|reason| reason.len() > 1024)
+                    .is_none_or(|reason| reason.len() > MAX_REASON)
                 || disposition.is_empty()
                 || disposition.len() > 128
                 || tasks.len() > milkdrift_blueprint::MAX_TASK_BATCH_ACTIONS
-                || receipt.is_none() && (disposition != "unavailable" || !tasks.is_empty())
+                || receipt.is_none() && (disposition != UNAVAILABLE || !tasks.is_empty())
             {
                 return Err(invalid());
             }
@@ -330,7 +325,7 @@ pub(super) fn restore(
             .keys()
             .filter(|name| name.starts_with(REVIEW))
             .count()
-            >= CHECKS
+            >= MAX_CHECKS
     {
         return Err(invalid());
     }

@@ -137,7 +137,8 @@ pub(super) fn protected(
     if !matches!(
         document.get("state").and_then(Value::as_str),
         Some("completed" | "stopped" | "failed")
-    ) || document.get("legacy_planner") == Some(&Value::Bool(true))
+    ) || milkdrift_persistence::review::pins(&old.document)?.contains(task)
+        || document.get("legacy_planner") == Some(&Value::Bool(true))
         || crate::task::method::pinned(read, workflow, task)?
         || [
             "/definition/corrective_of",

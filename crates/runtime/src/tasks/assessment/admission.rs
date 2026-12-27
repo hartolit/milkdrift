@@ -19,6 +19,9 @@ impl WorkflowRecord {
         if self.held() || policy.grant != grant::reference(&self.execution_authority) {
             return Err(invalid("review permission or workflow hold changed"));
         }
+        if let Some(reason) = self.review_hold() {
+            return Err(invalid(reason));
+        }
         if let Some(reason) = policy.exhausted() {
             return Err(invalid(reason));
         }
@@ -96,6 +99,7 @@ impl WorkflowRecord {
             .next()
             .filter(|_| aliases.len() == 1)
             .ok_or_else(|| invalid("missing review identity"))?;
+        self.bind_earlier_grants()?;
         let p = self
             .assessment
             .get_mut(&request.check)

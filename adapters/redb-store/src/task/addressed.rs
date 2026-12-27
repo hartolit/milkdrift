@@ -61,16 +61,19 @@ pub(crate) fn with_facts(
     format: ConversionSource,
 ) -> Result<conversion::Projected, PersistenceError> {
     let totals = check_accounts(&source, format, false)?;
+    let mut steered = false;
     let records = source.open_table(TASK_WORKFLOWS).map_err(error::redb)?;
     for row in records.iter().map_err(error::redb)? {
         let (key, value) = row.map_err(error::redb)?;
-        let mut snapshot = json::decode(value.value(), "task workflow")?;
+        let mut snapshot: WorkflowSnapshot = json::decode(value.value(), "task workflow")?;
+        steered |= snapshot.document.get("steering").is_some();
         if format >= ConversionSource::WithOpenProofs {
             snapshot = super::proofs::expand(&source, &snapshot)?;
         }
         super::validate_snapshot(&source, key.value(), snapshot)?;
     }
     Ok(conversion::Projected {
+        steered,
         source,
         workflows: records.len().map_err(error::redb)?,
         receipts: totals.receipt_entries,
@@ -182,6 +185,7 @@ fn convert_rows(
     }
     progress.finish()?;
     Ok(conversion::Projected {
+        steered: false,
         source,
         workflows: records.len().map_err(error::redb)?,
         receipts: totals.receipt_entries,
@@ -276,7 +280,7 @@ pub(crate) fn check_current(
     let read = db.begin_read().map_err(error::redb)?;
     if format < ConversionSource::WithExpiryQueue {
         super::collection::check_adopted(&read)?;
-    } else {
+    } else if format < ConversionSource::WithDefinitionDirections {
         super::expiry_queue::check_adoption(&read, format >= ConversionSource::WithSteering)?;
     }
     for table in crate::schema::offline_additions(format as u64) {
@@ -397,7 +401,16 @@ fn check_accounts(
     for row in workflows.iter().map_err(error::redb)? {
         let (key, value) = row.map_err(error::redb)?;
         let saved: WorkflowSnapshot = json::decode(value.value(), "task workflow")?;
-        if format >= ConversionSource::WithAssessments {
+        if !converted
+            && (saved.document.get("operations").is_some()
+                || saved.document.get("detached_reviews").is_some()
+                || saved.document.pointer("/steering/inherited").is_some())
+        {
+            return Err(error::corruption("unexpected historical review projection"));
+        }
+        if (ConversionSource::WithAssessments..ConversionSource::WithDefinitionDirections)
+            .contains(&format)
+        {
             super::decisions::check_earlier_operations(&saved)?;
         }
         if format < ConversionSource::WithAssessments {

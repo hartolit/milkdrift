@@ -1,7 +1,11 @@
 //! Control selects the immutable review response and admits its disposition.
 //! The fixture controls provider replies, authorization and storage faults.
+#[path = "assessment/grants.rs"]
+mod grants;
 #[path = "assessment/history.rs"]
 mod history;
+#[path = "assessment/operations.rs"]
+mod operations;
 #[path = "assessment/outcomes.rs"]
 mod outcomes;
 #[path = "assessment/scope.rs"]
@@ -66,20 +70,58 @@ struct Review {
 }
 
 impl Review {
+    fn enroll(carry: Vec<TaskId>) -> WorkflowDecision {
+        WorkflowDecision::Enroll {
+            objective: "Explain the delay".into(),
+            reason: "Investigate the cause without writing files".into(),
+            operations: vec![WorkflowOperation {
+                capability: MODEL.into(),
+                operation: "model.generate".into(),
+                generation: 3,
+                allow_tools: false,
+                allow_writes: false,
+            }],
+            checks: vec![],
+            carry,
+        }
+    }
+
     fn prepare(fixture: &Fixture, rounds: u16, stalls: u8) -> TestResult<Self> {
+        Self::prepare_with(fixture, rounds, stalls, Default::default(), None)
+    }
+
+    fn prepare_with(
+        fixture: &Fixture,
+        rounds: u16,
+        stalls: u8,
+        limits: milkdrift_blueprint::WorkflowLimits,
+        carried: Option<TaskDefinition>,
+    ) -> TestResult<Self> {
         let mut initial = task(
             "Challenge the explanation",
             "Check whether the trace identifies a slow server.",
         )?;
+        initial.inputs.insert(
+            "trace".into(),
+            TaskInputBinding::Inline {
+                value: TaskInputValue::Text {
+                    text: "Initialization and request took 600 ms".into(),
+                },
+            },
+        );
         initial.outputs.insert(
             "model_response".into(),
             serde_json::from_value(json!({
                 "required": true, "max_bytes":262_144
             }))?,
         );
+        let mut tasks = vec![json!({"alias":"challenge","definition":initial})];
+        if let Some(definition) = &carried {
+            tasks.push(json!({"alias":"manual", "definition":definition}));
+        }
         let request = serde_json::from_value(json!({
-            "title":"Find the cause of the delay", "finish_when_settled":false,
-            "tasks":[{"alias":"challenge","definition":initial}]
+            "title":"Find the cause of the delay", "finish_when_settled":false, "limits":limits,
+            "tasks":tasks
         }))?;
         let receipt = fixture.control.create(&actor()?, "review", request)?;
         let id = receipt.workflow;
@@ -91,24 +133,28 @@ impl Review {
                 .and_then(Value::as_str)
                 .ok_or("missing source")?,
         )?;
-        guide(
-            &fixture.control,
-            &id,
-            "enroll",
-            WorkflowDecision::Enroll {
-                objective: "Explain the delay".into(),
-                reason: "Investigate the cause without writing files".into(),
-                operations: vec![WorkflowOperation {
-                    capability: MODEL.into(),
-                    operation: "model.generate".into(),
-                    generation: 3,
-                    allow_tools: false,
-                    allow_writes: false,
-                }],
-                checks: vec![],
-                carry: vec![evidence.clone()],
-            },
-        )?;
+        let mut carry = vec![evidence.clone()];
+        let settle = || -> TestResult {
+            let dispatch = fixture.runtime.tick(1)?.pop().ok_or("missing challenge")?;
+            assert_eq!(dispatch.node().as_str(), evidence.as_str());
+            fixture.respond(dispatch, "The slow path includes client setup", None)
+        };
+        if carried.is_some() {
+            carry.push(TaskId::new(
+                receipt
+                    .acceptance
+                    .result
+                    .pointer("/aliases/manual")
+                    .and_then(Value::as_str)
+                    .ok_or("missing manual probe")?,
+            )?);
+        } else {
+            // Start the investigation with an existing report. A carried
+            // entry with selected inputs would itself compete with a future
+            // reader whose publication remains unknown.
+            settle()?;
+        }
+        guide(&fixture.control, &id, "enroll", Self::enroll(carry))?;
         guide(
             &fixture.control,
             &id,
@@ -122,13 +168,13 @@ impl Review {
                 reason: "Check alternative explanations while I am away".into(),
             },
         )?;
-        // A selected source has not settled. No maintenance turn may
-        // substitute a partial manifest or launch a speculative review.
-        fixture.process()?;
-        assert!(fixture.runtime.next_assessment(&id)?.is_none());
-        let dispatch = fixture.runtime.tick(1)?.pop().ok_or("missing challenge")?;
-        assert_eq!(dispatch.node().as_str(), evidence.as_str());
-        fixture.respond(dispatch, "The slow path includes client setup", None)?;
+        if carried.is_some() {
+            // A selected source has not settled. No maintenance turn may
+            // substitute a partial manifest or launch a speculative review.
+            fixture.process()?;
+            assert!(fixture.runtime.next_assessment(&id)?.is_none());
+            settle()?;
+        }
         Ok(Self { id, evidence })
     }
 

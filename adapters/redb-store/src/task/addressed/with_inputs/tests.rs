@@ -108,7 +108,6 @@ fn create_with_document(
             project_id: None,
             project_guard: None,
             method_activation: None,
-            released_pins: Default::default(),
             lineage_changes: Default::default(),
             expected_generation: (generation == 2).then_some(1),
             snapshot: WorkflowSnapshot {
@@ -256,7 +255,7 @@ fn index(
     snapshot: WorkflowSnapshot,
     physical: u32,
 ) -> Result<milkdrift_persistence::WorkflowIndexUpgrade, PersistenceError> {
-    assert!((26..=43).contains(&physical));
+    assert!((26..=48).contains(&physical));
     assert_eq!(snapshot.load, (physical >= 37).then_some(ENTERED));
     if let Some(index) = &snapshot.work_index {
         assert_eq!(index, &json!({"open":["draft"]}));
@@ -377,7 +376,7 @@ fn physical_27_indexes_only_the_workflow_and_preserves_every_original_fact() -> 
         RedbStore::open(root.path()),
         Err(PersistenceError::UnsupportedVersion {
             found: 27,
-            supported: 48,
+            supported: 49,
             ..
         })
     ));
@@ -419,7 +418,7 @@ fn physical_27_indexes_only_the_workflow_and_preserves_every_original_fact() -> 
                     .get(key)?
                     .ok_or("missing marker")?
                     .value(),
-                48
+                49
             );
         }
         let encoded = json::encode(&expected, "task workflow")?;
