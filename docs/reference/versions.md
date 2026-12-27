@@ -158,6 +158,12 @@ either grant leaves the charges in place. If the daemon cannot account
 for them unambiguously, all automatic checks in that workflow wait.
 The owner can still direct individual tasks.
 
+Physical 49 already distinguishes a pending comparison from a resolved
+one. Rewriting a task row cannot substitute a different operation.
+Freezing the version must resolve the inputs, and entry must preserve that
+comparison in history. The writer checks those transitions using the
+existing records. No older receipt acquires new evidence.
+
 On a stopped copy with steering, conversion checks the original work index
 and rebuilds comparisons from retained evidence. Earlier decisions and exact
 receipts keep their bytes. Each retained task named by an older permission
@@ -236,6 +242,9 @@ before changing configured grant revisions or continuing work with an older froz
 
 Control 3.21 adds the [Podman project choice](control-api.md#project-folders)
 and optional worker selection on readable results.
+The [assessment preview](control-api.md#ongoing-assessment) can report
+`assessment_rounds_spent` in the existing conflict details. Clients
+cannot assume a zero balance when the detail is absent.
 
 Control 3.20 adds [shared methods](control-api.md#shared-methods), independent
 library permissions and the optional method origin on a task read.

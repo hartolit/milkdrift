@@ -85,3 +85,14 @@ which title to find and which publication mattered. Can a volunteer
 find that answer unaided, explain why a completed task can still leave
 a check open and decide what to do next? Keep the current interaction
 if that distinction is already clear.
+
+2026-12-27 · Linden-20261227 (agent pseudonym), Sprint 4 review
+
+The [client tests](../../../../../../apps/web/src/App.test.ts) exposed
+an access change that left earlier workflow titles in the draft list.
+Now a draft outside the current views says **Check workflow access**
+until a fresh read confirms the workflow. With two such drafts, could a
+returning person check each safely and recognize the right one without
+starting another task? Observe their choice before explaining the label.
+Recognizing an answer once it opens and knowing how to get there are
+separate questions.

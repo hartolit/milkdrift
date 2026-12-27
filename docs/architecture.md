@@ -229,6 +229,12 @@ disconnect clears active state. Names stored in browser profiles are explicitly 
 Legacy profiles preserve their endpoint, identity pin and selection ID, replacing local labels with
 the returned name after authentication. Cache failures do not replace current in-memory metadata.
 
+The browser cannot infer continued workflow access from a first stream hint
+without a previous cursor. It invalidates cached titles and task details,
+checks the session and reloads the selection. Earlier responses cannot fill
+those views. A saved drawing can outlast its place in discovery. Its label
+stays hidden until a current read shows the workflow again.
+
 ## History, capacity and recovery
 
 Atomic workflow commits retain the runtime's append-only facts and exact command receipt together.
@@ -308,6 +314,13 @@ Spending follows the verifier, output and required result across changes of
 name. A separate workflow-wide comparison protects against repeated work.
 Runtime reserves proposed definitions and records attempts at durable entry,
 including directed work while the reviewer is disabled.
+An active review can keep an unchanged queued reader in view when the
+owner extends its allowance. A failed producer can leave that reader
+waiting for a revision. Runtime refuses a new request for an output
+already known to be absent. At freeze, redb checks that each reservation
+for the frozen version has resolved its inputs. At entry it checks that
+the appended comparison matches the resolved reservation.
+
 An append can validate just the new tasks and their direct producers.
 Fresh identities cannot be predecessors of earlier tasks. Only new tasks
 can form a cycle in this batch. When an edit changes existing definitions,

@@ -519,8 +519,9 @@ Authorize each reviewer again using the new name and a ceiling above the
 rounds already spent on that result. A change to who may approve it
 preserves the spending and the count of rounds without progress. Amending
 other checks or the approver also keeps the unchanged reviewer's queued work
-in view. A reply based on the earlier checks still needs a fresh review. Replacing
-the criterion can clear that count while keeping the rounds spent.
+in view. A reply based on the earlier checks still needs a fresh review.
+Replacing the criterion can clear the count of rounds without progress
+while keeping the rounds spent.
 The objective without checks has its own account, even if a protected
 check is also called `objective`.
 
@@ -566,8 +567,8 @@ can keep its unchanged, unstarted plans in view. Keep the prior sources
 and select the plans' dependencies, correction targets and referenced
 publications. The check verifier is already selected. These plans count
 against the observation bound. Withdrawal ends this continuity.
-Only an accepted
-replacement or withdrawal releases the old plan while it is still pending.
+Only an accepted replacement or withdrawal releases the old plan while
+it is still pending.
 Changing an alias or reordering claims cannot authorize the same operation
 again. Enrollment counts attempts still running or uncertain at that point.
 Already settled results can supply initial evidence without counting as
