@@ -445,6 +445,12 @@ confirmed state. If interrupted or cleanup is unconfirmed, inspect the
 installation through its owner before any further action. The measurements and
 approvals are disposable and have no authority over a real investigation.
 
+The automatic two-daemon test uses the system temporary directory for
+its disposable stores. It checks recovery after stopping the process.
+To compare storage latency, point `TMPDIR` at a private directory on the
+volume being measured. Both managed investigations always use the selected
+Linux evidence parent. Neither test simulates a power failure.
+
 ## Compare delivery traces
 
 Build with `cargo build -p milkdrift-evidence --bin compare-delivery`. Pin a copy of the binary

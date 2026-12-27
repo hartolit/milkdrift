@@ -75,7 +75,9 @@ async fn run(physical: bool, traces: Option<&Traces>) -> TestResult {
     let parent = if physical {
         PathBuf::from(std::env::var("MILKDRIFT_LINUX_EVIDENCE_PARENT")?)
     } else {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target")
+        // Keep the process restart check independent of build volume
+        // flushes. Use the same disposable storage as the placement tests.
+        std::env::temp_dir()
     }
     .canonicalize()?;
     let mut origin = tempfile::Builder::new()
