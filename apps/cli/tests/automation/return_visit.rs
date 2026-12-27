@@ -148,7 +148,7 @@ fn settlement_and_verifier_success_are_distinct_from_approval() -> TestResult {
         let fields = page.as_object_mut().ok_or("page")?;
         fields.insert("active_execution_ms".into(), json!(3_600_001));
         fields.insert("review".into(), json!({
-            "can_steer":true,"can_amend":true,"can_attest":false,"is_owner":false,
+            "can_assess":false,"can_withdraw_assessment":false,"can_steer":true,"can_amend":true,"can_attest":false,"is_owner":false,
             "direction":{"version":8,"objective":"Review traces","reason":"Inspect timing",
                 "operations":[],"checks":[{"name":"paired","verifier":verifier,"output":"verdict",
                     "positive":"pass","owner_approval":true}],

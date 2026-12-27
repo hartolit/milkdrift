@@ -20,9 +20,9 @@ fn check() -> Value {
 fn preview() -> Value {
     json!({"proof":PROOF,"generation":7,"tasks":[
         {"task":"M","version":2,"title":"Measure\nserver","state":"running","frozen":true,"entered":true,
-            "currently_permitted":true,"permitted":false,"paths":[{"path":"workspace","write":true}]},
+            "requests_stop":true,"currently_permitted":true,"permitted":false,"paths":[{"path":"workspace","write":true}]},
         {"task":"K","version":1,"title":"Calibrate","state":"queued","frozen":false,"entered":false,
-            "currently_permitted":true,"permitted":true,"paths":[]}
+            "requests_stop":true,"currently_permitted":true,"permitted":true,"paths":[]}
     ], "evidence":[{"task":"R","output":"report","artifact_id":"artifact-r","digest":"digest-r"}],
     "checks":[check()]})
 }
@@ -356,6 +356,8 @@ fn direction_preview_shows_consequences_and_saves_exact_proof_only_in_new_file()
         "workflow result review R",
         "Measure\\nserver",
         "permission allowed to held",
+        "stop requested, effects may still occur",
+        "permission allowed to allowed  stops before entry",
         "entry recorded",
         "Write  workspace",
         "artifact-r",
@@ -534,7 +536,7 @@ fn return_view_distinguishes_earlier_approvals_and_lists_only_projected_acceptan
 {
     let mut page = start::workflow_page(3, false)?;
     let view = json!({
-        "can_steer":true,"can_amend":false,"can_attest":false,"is_owner":false,
+        "can_assess":false,"can_withdraw_assessment":false,"can_steer":true,"can_amend":false,"can_attest":false,"is_owner":false,
         "direction":{
             "version":8,"objective":"Review traces","reason":"Inspect timing","dissent":"R",
             "operations":[{"capability":"report","operation":"process.run","generation":3,

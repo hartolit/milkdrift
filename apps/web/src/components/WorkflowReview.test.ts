@@ -14,7 +14,7 @@ const direction: DirectionDto = {
   checks: [], approvals: {}, dissent: null, stopped: false, changes: [],
 };
 const review: WorkflowReviewDto = {
-  can_steer: true, can_attest: true, can_amend: true, is_owner: true, direction,
+  can_assess: false, can_withdraw_assessment: false, can_steer: true, can_attest: true, can_amend: true, is_owner: true, direction,
   recent: [], held: [], protected: [], carried: [], outstanding: [], next_decision: 'Review the next step',
 };
 const assessment: AssessmentDto = {
@@ -29,7 +29,7 @@ const assessment: AssessmentDto = {
 const preview: DirectionPreviewDto = {
   proof: 'exact-proof', generation: 5, evidence: [], checks: [],
   tasks: [{ task: 'k', title: 'Calibration', state: 'queued', version: 2, entered: false, frozen: false,
-    currently_permitted: false, permitted: true, paths: [] }],
+    requests_stop: false, currently_permitted: false, permitted: true, paths: [] }],
 };
 const base = '/v1/workflows/workflow-a';
 const previewPath = base + '/direction-preview';
@@ -213,11 +213,16 @@ it('reconstructs the stalled review and decisions from a fresh read without laun
 });
 
 it('invalidates an assessment preview after revocation and preserves a lost withdrawal for receipt lookup', async () => {
-  const { snapshot, request, rerender, canvas, submissions } = setup({ can_assess: true, assessments: [assessment] });
-  const revoked = { ...snapshot, review: { ...snapshot.review, can_assess: false } };
+  const { snapshot, request, rerender, canvas, submissions } = setup({ can_withdraw_assessment: true, assessments: [assessment] });
+  const revoked = { ...snapshot, review: { ...snapshot.review, can_withdraw_assessment: false } };
   await click('Workflow');
+  expect(screen.queryByRole("button", { name: "Allow ongoing assessment" })).toBeNull();
+  request.mockResolvedValueOnce({ ...preview, tasks: preview.tasks.map((task) => ({ ...task, currently_permitted: true, requests_stop: true })),
+    additional: { withdrawn: 0, released: 0, retained: 2, held: 0, outstanding: 0, stop_requests: 1 } });
   await click('Disable assessment for objective');
   await reasonAndPreview('Pause future reviews');
+  expect(await screen.findByText("Stops before entry")).toBeTruthy();
+  expect(screen.getByText(/Stop requests for 1 more/)).toBeTruthy();
   await rerender({ workflow: revoked });
   expect(screen.queryByText('Confirm disable')).toBeNull();
   expect(canvas.guide?.decision.reason).toBe('Pause future reviews');
@@ -256,7 +261,7 @@ it.each(['disabled', 'waiting'])('keeps a %s grant’s spending historical when 
   const second = { ...check, name: 'Timing', positive: 'paired' };
   const grant = { ...assessment, check: check.name, rounds: 1, streak: 1 };
   const { snapshot, rerender, submissions, request } = setup({
-    can_assess: true, assessments: [grant], direction: { ...direction, checks: [check, second] },
+    can_assess: true, can_withdraw_assessment: true, assessments: [grant], direction: { ...direction, checks: [check, second] },
   });
   await click('Workflow');
   await click('Allow ongoing assessment');

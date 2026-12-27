@@ -53,6 +53,7 @@ fn preview(
         id,
         expected_generation,
         &decision,
+        None,
     )?;
     Ok(TaskBatch {
         expected_generation,

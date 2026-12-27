@@ -379,7 +379,7 @@
       <h3>Permission before and after</h3>
       {#if result.additional}
         {@const other = result.additional}
-        <p class="notice warning">Beyond this preview, {other.withdrawn} tasks lose permission, {other.released} gain it, {other.retained} stay permitted and {other.held} stay held. Of these, {other.outstanding} have outstanding effects. Review the workflow pages before accepting.</p>
+        <p class="notice warning">Beyond this preview, {other.withdrawn} tasks lose permission, {other.released} gain it, {other.retained} stay permitted and {other.held} stay held. Of these, {other.outstanding} have outstanding effects. Stop requests for {other.stop_requests} more. Review the workflow pages before accepting.</p>
       {/if}
       <p>Entered work can still settle and incur charges.</p>
       <ul>
@@ -387,6 +387,7 @@
           <li><strong>{task.title} · {task.state}</strong>
             <small>{task.task} · version {task.version} · {task.entered ? 'Entered' : task.frozen ? 'Frozen before entry' : 'Unstarted'}</small>
             {task.currently_permitted ? 'Permitted' : 'Held'} → {task.permitted ? 'Permitted' : 'Held'}
+            {#if task.requests_stop}<strong>{task.entered ? "Stop requested. Effects may still occur." : "Stops before entry"}</strong>{/if}
             {#each task.paths as path (path.path)}<small>{path.write ? 'Write' : 'Read'} · {path.path}</small>{/each}
           </li>
         {/each}

@@ -162,8 +162,13 @@ pub(super) fn proposal(review: &Review) -> Result<(), CliError> {
     }
     if let Some(other) = &preview.additional {
         line(format_args!(
-            "Beyond this preview  {} lose permission, {} gain it, {} stay permitted, {} stay held. {} have outstanding effects. Inspect the workflow pages before accepting.",
-            other.withdrawn, other.released, other.retained, other.held, other.outstanding
+            "Beyond this preview  {} lose permission, {} gain it, {} stay permitted, {} stay held. {} have outstanding effects. Stop requests for {} tasks. Inspect the workflow pages before accepting.",
+            other.withdrawn,
+            other.released,
+            other.retained,
+            other.held,
+            other.outstanding,
+            other.stop_requests
         ))?;
     }
     for effect in &preview.tasks {
@@ -174,8 +179,13 @@ pub(super) fn proposal(review: &Review) -> Result<(), CliError> {
         } else {
             "no recorded start"
         };
+        let stop = match (effect.requests_stop, effect.entered) {
+            (true, false) => "  stops before entry",
+            (true, true) => "  stop requested, effects may still occur",
+            (false, _) => "",
+        };
         line(format_args!(
-            "  {}  {}  version {}  {:?}  {}  permission {} to {}",
+            "  {}  {}  version {}  {:?}  {}  direction permission {} to {}{stop}",
             effect.task.escape_debug(),
             effect.title.escape_debug(),
             effect.version,
@@ -329,12 +339,13 @@ pub(in crate::command::workflow) fn review(
     }
     if view.direction.is_some() || view.can_steer {
         line(format_args!(
-            "Your scope  steer {}  amend checks {}  approve evidence {}  original owner {}  ongoing assessment {}",
+            "Your scope  steer {}  amend checks {}  approve evidence {}  original owner {}  ongoing assessment {}  withdraw assessment {}",
             view.can_steer,
             view.can_amend,
             view.can_attest,
             view.is_owner,
-            view.can_assess.unwrap_or(false)
+            view.can_assess,
+            view.can_withdraw_assessment
         ))?;
     }
     if !view.recent.is_empty() {

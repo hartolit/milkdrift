@@ -162,6 +162,8 @@ pub struct DirectionImpactDto {
     pub currently_permitted: bool,
     /// Included in the proposed direction.
     pub permitted: bool,
+    /// Acceptance will request a stop. Already entered work can still have effects.
+    pub requests_stop: bool,
     /// Declared resource claims.
     pub paths: Vec<PathAccess>,
 }
@@ -196,6 +198,8 @@ pub struct AdditionalImpactsDto {
     pub held: u32,
     /// Of these tasks, how many have an outstanding entry.
     pub outstanding: u32,
+    /// Stop requests among these tasks, including superseded review work.
+    pub stop_requests: u32,
 }
 
 /// Server review to display before committing the same choice.
@@ -350,9 +354,9 @@ pub struct AssessmentDto {
 #[serde(deny_unknown_fields)]
 pub struct WorkflowReviewDto {
     /// Owner can grant ongoing assessments within the current execution authority.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "web-codegen", ts(optional))]
-    pub can_assess: Option<bool>,
+    pub can_assess: bool,
+    /// Withdrawal stays available to an authorized owner after execution authority changes.
+    pub can_withdraw_assessment: bool,
     /// Present after the first explicit grant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "web-codegen", ts(optional))]

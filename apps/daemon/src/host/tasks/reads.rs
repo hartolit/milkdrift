@@ -179,7 +179,7 @@ impl Owner {
             project_id: self.visible_project(session, &record.header.workflow)?,
             review: Some(super::direction::review(
                 &record,
-                session.context.actor().as_str(),
+                session,
                 &page,
                 can_edit,
                 permitted,

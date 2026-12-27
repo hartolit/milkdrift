@@ -89,7 +89,7 @@ async fn failed_refresh_requires_remaining_authority_and_a_separate_spending_app
         blocked
             .review
             .as_ref()
-            .is_some_and(|r| r.can_assess == Some(false))
+            .is_some_and(|r| !r.can_assess && !r.can_withdraw_assessment)
     );
     let denied = owner
         .preview_direction(

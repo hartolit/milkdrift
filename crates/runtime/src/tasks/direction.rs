@@ -100,6 +100,8 @@ pub struct DirectionImpact {
     pub entered: bool,
     /// Would this task have permission in the reviewed direction?
     pub permitted: bool,
+    /// Acceptance will request a stop, even if the task still belongs to the direction.
+    pub requests_stop: bool,
     /// Permission before the proposed decision.
     pub currently_permitted: bool,
     /// Existing path claims selected by this definition.

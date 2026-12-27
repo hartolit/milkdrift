@@ -138,6 +138,7 @@ impl Owner {
                 state: reads::public_state(impact.state),
                 currently_permitted: impact.currently_permitted,
                 permitted: impact.permitted,
+                requests_stop: impact.requests_stop,
                 frozen: impact.frozen,
                 entered: impact.entered,
                 paths: impact
@@ -194,6 +195,7 @@ fn impact_window(
             continue;
         }
         let counts = others.get_or_insert_with(AdditionalImpactsDto::default);
+        counts.stop_requests += u32::from(impact.requests_stop);
         match (impact.currently_permitted, impact.permitted) {
             (true, false) => counts.withdrawn += 1,
             (false, true) => counts.released += 1,
@@ -258,7 +260,7 @@ fn direction(s: &Steering) -> Result<DirectionDto, PublicFailure> {
 
 pub(super) fn review(
     record: &TaskWindow,
-    actor: &str,
+    session: &ActorSession,
     page: &[TaskSummaryDto],
     can_edit: bool,
     permitted: impl Fn(AuthorityOperation) -> bool,
@@ -288,6 +290,7 @@ pub(super) fn review(
             outstanding.push(id.to_string());
         }
     }
+    let actor = session.context.actor().as_str();
     let is_owner = actor == record.owner_actor;
     let can_steer = permitted(AuthorityOperation::SteerWorkflow);
     let can_attest = permitted(AuthorityOperation::ApproveWorkflowEvidence);
@@ -397,10 +400,15 @@ pub(super) fn review(
             decisions,
         });
     }
+    let can_withdraw_assessment =
+        is_owner && can_edit && can_steer && permitted(AuthorityOperation::AssessWorkflow);
     Ok(WorkflowReviewDto {
-        can_assess: Some(
-            is_owner && can_edit && can_steer && permitted(AuthorityOperation::AssessWorkflow),
-        ),
+        can_assess: can_withdraw_assessment
+            && session
+                .context
+                .authority()
+                .matches_execution(&record.execution_authority),
+        can_withdraw_assessment,
         assessments: (!assessments.is_empty()).then_some(assessments),
         can_steer,
         can_amend: permitted(AuthorityOperation::AmendWorkflowCriteria),
@@ -441,6 +449,7 @@ mod tests {
             },
             currently_permitted: id % 2 == 0,
             permitted: id % 4 >= 2,
+            requests_stop: id == 64,
             entered: true,
             frozen: true,
             paths: Vec::new(),
@@ -454,7 +463,8 @@ mod tests {
                 released: 1,
                 held: 1,
                 retained: 1,
-                outstanding: 1
+                outstanding: 1,
+                stop_requests: 1,
             })
         );
         Ok(())

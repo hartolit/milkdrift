@@ -789,6 +789,19 @@ fn changing_the_execution_grant_before_launch_needs_the_new_authority() -> TestR
     assert_eq!(held.status(), milkdrift_runtime::AssessmentStatus::Waiting);
     assert_eq!(held.rounds, 0);
     assert!(held.reason.contains("grant changed"), "{held:?}");
+    let decision = assess("objective", &check.evidence);
+    let expected_generation = check.row(&fixture)?.generation;
+    let error = fixture
+        .control
+        .preview_direction(&actor()?, &check.id, expected_generation, &decision)
+        .err()
+        .ok_or("an obsolete grant must fail before confirmation")?;
+    assert!(
+        error
+            .to_string()
+            .contains("current workflow execution grant"),
+        "{error}"
+    );
     assert!(
         guide(
             &fixture.control,
@@ -799,8 +812,6 @@ fn changing_the_execution_grant_before_launch_needs_the_new_authority() -> TestR
         .is_err()
     );
     let owner = new_owner_claim()?;
-    let decision = assess("objective", &check.evidence);
-    let expected_generation = check.row(&fixture)?.generation;
     let preview =
         fixture
             .control

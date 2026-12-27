@@ -69,6 +69,82 @@ struct Review {
     evidence: TaskId,
 }
 
+#[test]
+fn withdrawing_a_grant_distinguishes_permission_from_stopping_the_reviewer() -> TestResult {
+    for (frozen, entered) in [(false, false), (true, false), (true, true)] {
+        let root = tempfile::tempdir()?;
+        let fixture = Fixture::open(root.path())?;
+        let check = Review::prepare(&fixture, 5, 4)?;
+        fixture.process()?;
+        let dispatch = frozen.then(|| check.launch(&fixture)).transpose()?;
+        let id = check
+            .policy(&fixture)?
+            .source
+            .ok_or("no outstanding review")?;
+        let control = fixture.control.clone();
+        let workflow = check.id.clone();
+        let withdraw = move || -> TestResult {
+            let owner = actor()?;
+            let read = || control.workflow(&owner, &workflow);
+            let generation = read()?.ok_or("missing workflow")?.generation;
+            let decision = WorkflowDecision::DisableAssessment {
+                check: "objective".into(),
+                reason: "Wait for the owner".into(),
+            };
+            let preview = control.preview_direction(&owner, &workflow, generation, &decision)?;
+            let effect = preview
+                .tasks
+                .iter()
+                .find(|t| t.task == id)
+                .ok_or("missing effect")?;
+            assert!(effect.currently_permitted && effect.permitted);
+            assert_eq!((effect.frozen, effect.entered), (frozen, entered));
+            assert_eq!(effect.requests_stop, !entered);
+            control.edit(
+                &owner,
+                "withdraw",
+                &workflow,
+                TaskBatch {
+                    expected_generation: generation,
+                    changes: vec![TaskChange::Guide {
+                        decision,
+                        preview: preview.proof,
+                    }],
+                },
+            )?;
+            let after = read()?.ok_or("missing workflow")?;
+            let task = after.tasks.get(&id).ok_or("no source")?;
+            assert_eq!(task.stop_requested, effect.requests_stop);
+            if !frozen {
+                assert_eq!(task.state, TaskState::Stopped);
+            }
+            Ok(())
+        };
+        if entered {
+            *fixture
+                .executor
+                .after_entry
+                .lock()
+                .map_err(|_| "fixture callback")? = Some(Box::new(move || {
+                withdraw().map_err(|e| ExecutorError::BoundaryAfterEntry(e.to_string()))
+            }));
+        } else {
+            withdraw()?;
+        }
+        if let Some(dispatch) = dispatch {
+            let proposal = check.proposal(&fixture, &dispatch, "ask", vec![])?;
+            fixture.respond(dispatch, "Question", Some(proposal))?;
+            fixture.process()?;
+        }
+        assert_eq!(
+            check.policy(&fixture)?.status(),
+            milkdrift_runtime::AssessmentStatus::Disabled
+        );
+        assert!(fixture.runtime.tick(1)?.is_empty());
+    }
+    Ok(())
+}
+
 impl Review {
     fn enroll(carry: Vec<TaskId>) -> WorkflowDecision {
         WorkflowDecision::Enroll {

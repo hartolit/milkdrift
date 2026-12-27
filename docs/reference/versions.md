@@ -20,7 +20,7 @@ version and redb format below.
 | Daemon configuration | 14 | Existing version-14 files remain valid; optional `name` seeds absent metadata and defaults to `Milkdrift`. |
 | CLI JSON output | 2 | Exact owning reader; incompatible input refused. |
 | Managed resource request / inventory | 3 | Editing transfers have no reader. A held editor keeps the full mutation set and the literal null parent. |
-| External control / authenticated cursor | 3.21 / 2 | Exact negotiation. Earlier workflow request formats are available only for receipt comparison. |
+| External control / authenticated cursor | 3.22 / 2 | Exact negotiation. Earlier workflow request formats are available only for receipt comparison. |
 | Peer protocol and catalog messages | 1.6 | Exact owning reader; incompatible input refused. |
 
 The daemon refuses earlier formats, including project branch stores. The offline staging
@@ -163,6 +163,15 @@ one. Rewriting a task row cannot substitute a different operation.
 Freezing the version must resolve the inputs, and entry must preserve that
 comparison in history. The writer checks those transitions using the
 existing records. No older receipt acquires new evidence.
+Both readers validate the same operation records. A pending comparison
+must identify its reservation's task and version. An appended comparison
+requires evidence of entry, including already open work at enrollment.
+
+For an implicitly observed revision after version one, current writers
+mark the observation stamp with `commissioned:`. An older unmarked stamp
+does not establish who selected the revision. The check waits for a new
+authorization when that distinction matters. Earlier explicit selections,
+frozen reviews and receipts keep their original bytes.
 
 On a stopped copy with steering, conversion checks the original work index
 and rebuilds comparisons from retained evidence. Earlier decisions and exact
@@ -239,6 +248,10 @@ mismatch code; daemon and clients upgrade together. Grant schema 5 is unchanged,
 `RenameDaemon` changes the Controller preset's grant content. Existing immutable grant claims are
 not rewritten by store adoption. Follow the [authority upgrade guidance](../operations/daemon.md#configuration-and-startup)
 before changing configured grant revisions or continuing work with an older frozen claim.
+
+Control 3.22 distinguishes authority to fund a review from authority to withdraw it.
+The [direction preview](control-api.md#manual-steering) shows stop requests separately
+from direction membership, including a count beyond the visible tasks.
 
 Control 3.21 adds the [Podman project choice](control-api.md#project-folders)
 and optional worker selection on readable results.

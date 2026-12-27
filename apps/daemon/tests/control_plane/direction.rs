@@ -286,16 +286,38 @@ async fn the_owner_can_withdraw_assessment_after_an_unused_executor_disappears()
     decide(owner, id, "authorize", assess.clone()).await?;
     let before = owner.workflow(id).await?;
     assert!(before.pause.is_some());
+    let view = review(owner, id).await?;
+    assert!(view.can_assess && view.can_withdraw_assessment);
     daemon.stop().await?;
 
     config.adapters.process_profiles.clear();
+    let daemon = start(config.clone().validate(directory.path())?, CONTROLLER_TOKEN).await?;
+    let owner = &daemon.client;
+    let view = review(owner, id).await?;
+    assert!(view.can_assess && view.can_withdraw_assessment);
+    refuse(owner, id, assess.clone(), ErrorCode::Conflict, "executor").await?;
+    daemon.stop().await?;
+
+    // The owner retains permission to withdraw under a new actor grant.
+    // Funding another review would require changing the workflow grant too.
+    let binding = config.actors.first_mut().ok_or("owner")?;
+    binding.grant_revision += 1;
+    binding.revocation_generation += 1;
     let daemon = start(config.validate(directory.path())?, CONTROLLER_TOKEN).await?;
     let owner = &daemon.client;
     let view = review(owner, id).await?;
-    assert_eq!(view.can_assess, Some(true));
+    assert!(!view.can_assess && view.can_withdraw_assessment);
+    refuse(
+        owner,
+        id,
+        assess.clone(),
+        ErrorCode::Conflict,
+        "execution grant",
+    )
+    .await?;
+
     let active = view.assessments.ok_or("grant")?;
     assert_eq!(active.first().ok_or("review")?.status, "waiting");
-    refuse(owner, id, assess, ErrorCode::Conflict, "executor").await?;
     let withdraw = WorkflowDecisionDto::DisableAssessment {
         check: "objective".into(),
         reason: "Continue the investigation manually.".into(),

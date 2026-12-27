@@ -6,18 +6,6 @@ use super::{
 use crate::RuntimeError;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-impl DirectionPreview {
-    /// Tie a preview to the authenticated grant so reauthentication under a
-    /// replacement grant requires a new review, even for the same actor.
-    ///
-    /// # Errors
-    /// Returns an encoding error for an invalid claim.
-    pub fn bind_grant(&mut self, claim: &crate::CommandAuthorityClaim) -> Result<(), RuntimeError> {
-        self.proof = bind(&self.proof, claim)?;
-        Ok(())
-    }
-}
-
 fn bind(proof: &str, claim: &crate::CommandAuthorityClaim) -> Result<String, RuntimeError> {
     Ok(blake3::hash(&serde_json::to_vec(&(proof, claim))?).to_string())
 }
@@ -35,15 +23,16 @@ impl TaskRuntime {
         workflow: &WorkflowId,
         expected_generation: u64,
         decision: &WorkflowDecision,
+        claim: Option<&crate::CommandAuthorityClaim>,
     ) -> Result<DirectionPreview, RuntimeError> {
-        let record = self.direction_workflow(workflow, decision)?;
+        let mut record = self.direction_workflow(workflow, decision)?;
         if record.generation != expected_generation {
             return Err(invalid("workflow changed; review the new generation"));
         }
-        let next = record.review(actor, decision)?;
+        let mut roots = record.review_roots(decision);
+        let (next, proof) = record.prepare_direction(actor, decision, claim)?;
         let mut tasks = Vec::new();
         let mut evidence = Vec::new();
-        let mut roots = record.review_roots(decision);
         roots.extend(next.pins().cloned());
         for (id, task) in &record.tasks {
             tasks.push(DirectionImpact {
@@ -55,6 +44,7 @@ impl TaskRuntime {
                 entered: task.frozen.as_ref().is_some_and(|s| s.entered),
                 currently_permitted: record.permits_task(id),
                 permitted: next.permits(task),
+                requests_stop: record.requests_stop(task, &next),
                 paths: task.definition.paths.clone(),
             });
             if roots.contains(id)
@@ -72,7 +62,7 @@ impl TaskRuntime {
             } else {
                 Vec::new()
             },
-            proof: record.review_proof(actor, decision)?,
+            proof,
             generation: record.generation,
             tasks,
             evidence,
@@ -345,14 +335,14 @@ impl WorkflowRecord {
         Ok(next)
     }
 
-    pub(in crate::tasks) fn apply_direction(
+    // Both paths start with a private working record. Bind the proof to
+    // the original observations before projecting the new review grants.
+    fn prepare_direction(
         &mut self,
         actor: &str,
         decision: &WorkflowDecision,
-        preview: &str,
-        now: TimestampMillis,
         claim: Option<&crate::CommandAuthorityClaim>,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<(Steering, String), RuntimeError> {
         let mut next = self.review(actor, decision)?;
         let mut proof = self.review_proof(actor, decision)?;
         if let Some(claim) = claim {
@@ -368,12 +358,33 @@ impl WorkflowRecord {
                     .clone(),
             );
         }
+        self.direct_assessment(&next, decision, claim)?;
+        Ok((next, proof))
+    }
+
+    fn requests_stop(&self, task: &super::TaskRecord, next: &Steering) -> bool {
+        let superseded = self.assessment_for(&task.id).is_some_and(|p| !p.current())
+            && task.frozen.as_ref().is_none_or(|start| !start.entered);
+        !task.state.is_settled()
+            && (superseded
+                || !next.permits(task)
+                    && (next.stopped || task.frozen.as_ref().is_some_and(|start| !start.entered)))
+    }
+
+    pub(in crate::tasks) fn apply_direction(
+        &mut self,
+        actor: &str,
+        decision: &WorkflowDecision,
+        preview: &str,
+        now: TimestampMillis,
+        claim: Option<&crate::CommandAuthorityClaim>,
+    ) -> Result<(), RuntimeError> {
+        let (next, proof) = self.prepare_direction(actor, decision, claim)?;
         if preview != proof {
             return Err(invalid(
                 "the direction preview no longer matches this decision; review it again",
             ));
         }
-        self.direct_assessment(&next, decision, claim)?;
         let mut changed = Vec::new();
         for (id, task) in &self.tasks {
             let planner = !task.removed
@@ -381,13 +392,7 @@ impl WorkflowRecord {
                 && !task.legacy_planner
                 && (self.admissions.contains_key(id)
                     || !task.state.is_settled() && task.definition.actions.is_some());
-            let superseded = self.assessment_for(id).is_some_and(|p| !p.current())
-                && task.frozen.as_ref().is_none_or(|start| !start.entered);
-            let stop = !task.state.is_settled()
-                && (superseded
-                    || !next.permits(task)
-                        && (next.stopped
-                            || task.frozen.as_ref().is_some_and(|start| !start.entered)));
+            let stop = self.requests_stop(task, &next);
             if planner || stop {
                 changed.push((id.clone(), planner, stop));
             }

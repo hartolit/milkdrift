@@ -294,7 +294,7 @@ fn guide(
 ) -> TestResult {
     let expected_generation = row(runtime, id)?.generation;
     let preview = runtime
-        .preview_direction(ACTOR, id, expected_generation, &decision)?
+        .preview_direction(ACTOR, id, expected_generation, &decision, None)?
         .proof;
     runtime.edit(
         ACTOR,

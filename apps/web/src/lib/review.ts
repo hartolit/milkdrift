@@ -37,8 +37,8 @@ export function canGuide(workflow: WorkflowReadDto | null, decision: WorkflowDec
       const check = review.direction?.checks.find((entry) => entry.name === decision.check);
       return review.can_attest && !!check && (!check.owner_approval || review.is_owner);
     }
-    case 'assess':
-    case 'disable_assessment': return !!review.direction && review.is_owner && review.can_assess === true;
+    case 'assess': return !!review.direction && review.is_owner && review.can_assess;
+    case 'disable_assessment': return !!review.direction && review.is_owner && review.can_withdraw_assessment;
     case 'stop': return review.can_steer && workflow.can_stop;
     case 'finish':
     case 'redirect': return review.can_steer;

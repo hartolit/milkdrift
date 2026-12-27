@@ -50,8 +50,8 @@ impl TaskControlService {
             workflow,
             expected_generation,
             decision,
+            Some(context.authority()),
         )?;
-        review.bind_grant(context.authority())?;
         for approval in &review.approvals {
             let claim = approval
                 .authority

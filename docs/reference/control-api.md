@@ -1,4 +1,4 @@
-# Local control API 3.21
+# Local control API 3.22
 
 Use this API to submit ordinary tasks, discover permitted workflows and inspect retained results.
 All clients use the daemon's owner queue. The standalone [Svelte client](../../apps/web/README.md),
@@ -13,7 +13,7 @@ maps that credential to an immutable actor/grant revision. JSON cannot choose an
 Negotiate the exact version before use. The daemon refuses earlier versions, including 3.18.
 
 ```json
-{"protocol":{"major":3,"minor":21}}
+{"protocol":{"major":3,"minor":22}}
 ```
 
 Send this to `POST /v1/version`. `GET /v1/session` returns `daemon_id`, `daemon_name`,
@@ -47,13 +47,13 @@ collection sizes before dispatch.
 Success bodies use the common envelope:
 
 ```json
-{"protocol":{"major":3,"minor":21},"request_id":"req-1","value":{}}
+{"protocol":{"major":3,"minor":22},"request_id":"req-1","value":{}}
 ```
 
 Errors use a stable code and redacted explanation. They never include credentials or task content:
 
 ```json
-{"protocol":{"major":3,"minor":21},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
+{"protocol":{"major":3,"minor":22},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
 ```
 
 `unauthenticated` means the credential failed, `unauthorized` means the current grant does not
@@ -275,7 +275,7 @@ For example, send the original JSON body to
 `POST /v1/workflow-requests/supply-manifest-1/verify?major=3&minor=3&workflow=WORKFLOW_ID`.
 Supply the original destination for edits and omit `workflow` for creates. Use the current
 daemon protocol for transport. The query selects a supported public request format
-(3.1–3.3 or 3.7–3.21). Earlier receipts did not record the sender's version, so a match
+(3.1–3.3 or 3.7–3.22). Earlier receipts did not record the sender's version, so a match
 establishes the destination and canonical request only.
 
 The daemon checks the actor's current inspection permission on the recorded workflow before
@@ -464,6 +464,11 @@ generation with one `guide` change. Include the same `decision` and set `preview
 to the returned `proof`. A changed decision, grant, generation or evidence needs
 a new preview. Use an unchanged request ID and body to recover an accepted reply.
 
+Read `requests_stop` separately from `permitted`. Withdrawing a review
+can stop an unstarted reviewer even though its task still belongs to the
+direction. Count further requests in `additional.stop_requests` when the
+preview is truncated. An entered effect still needs settlement evidence.
+
 | Decision | Consequence |
 | --- | --- |
 | `enroll` | Choose an objective, reason, exact operations with generations and tool and write permissions, initial checks and task IDs to carry. Older planner responses require individual review. |
@@ -509,9 +514,11 @@ reviewed `model.generate` capability. Select up to eight distinct evidence
 tasks. A check can use 1–32 reviews in total, with a consecutive limit of
 1–8 without progress. The limit includes reviews already admitted, even
 when their replies arrive too late to use. For withdrawal send
-`disable_assessment` with `check` and `reason`. An authorized owner can
-withdraw permission even if an executor in the direction is no longer
-available. Authorizing further rounds still requires current executors.
+`disable_assessment` with `check` and `reason`. Check
+`review.can_withdraw_assessment` for the owner's current permissions.
+The owner can still withdraw after a grant change or loss of an executor.
+Both preview and submission require the exact workflow execution grant
+and current executors to authorize further rounds.
 
 The verifier, output name and exact positive value identify the result
 being sought. Exchanging two check names disables both affected grants.
@@ -521,7 +528,11 @@ preserves the spending and the count of rounds without progress. Amending
 other checks or the approver also keeps the unchanged reviewer's queued work
 in view. A reply based on the earlier checks still needs a fresh review.
 Replacing the criterion can clear the count of rounds without progress
-while keeping the rounds spent.
+while keeping the rounds spent. When several results disappear together,
+each result introduced in that amendment inherits at least the largest
+of those round counts, even when restoring an earlier verdict or changing
+the name. Exact survivors keep their own accounts. Add an independent check
+in a separate amendment before retiring another one.
 The objective without checks has its own account, even if a protected
 check is also called `objective`.
 
@@ -550,6 +561,12 @@ task can still be preparing. The observation's `entered` flag becomes true
 when the daemon commits intent to invoke the external capability. This
 change supersedes a reply based on the earlier observation. It establishes
 neither progress nor success. Uncertainty keeps the review waiting.
+
+The reviewer may follow work it commissioned only at that definition
+version. An owner's revision ends that implicit observation and prevents
+a reply about the old version from editing its replacement. Select the
+replacement explicitly to share its publication. The check's verifier and
+the current dissent remain in scope when extending the grant.
 
 The model returns `disposition`, `reason`, observed task IDs in `evidence` and a
 `batch` at its frozen `expected_generation`. Use `investigate` for additions

@@ -49,8 +49,11 @@ and authorized daemon projections. Construction and transition ownership remain 
 clients never write those records directly.
 
 The daemon maps the public decision into blueprint's `WorkflowDecision`.
-Control uses runtime's `DirectionPreview` and `TaskRuntime::guide` to bind
-a direct grant to the selected evidence. The daemon projects the relevant
+Control passes the direct grant into runtime's `preview_direction` and
+`guide`. Both prepare the same decision against the selected evidence.
+The daemon uses `CommandAuthorityClaim::matches_execution` to show when
+the caller could authorize another round. `DirectionImpact::requests_stop`
+separates a stop request from direction membership. The daemon projects the relevant
 part of `Steering` on a task window. Grant credentials stay internal.
 Pass the actual record to `Steering::permits` so projections check the
 accepted definition under the same direction as runtime.
@@ -63,7 +66,9 @@ to check sources and execution authority. It can launch the exact request
 or park the check. `ModelResponseSource` identifies the response contract.
 Control deserializes `AssessmentProposal` and passes it to `admit_assessment`
 or records a refusal with `reject_assessment`. Only runtime mutates
-`Assessment` and its recent `AssessmentDecision` entries. The daemon
+`Assessment` and its recent `AssessmentDecision` entries. Runtime exposes
+`AssessmentStatus` for exhaustive handling. Only the daemon translates
+that state to client labels. The daemon
 projects them to [both clients](control-api.md#ongoing-assessment), checking
 access to the published response before showing its explanation.
 `RuntimeError::AssessmentLimit` lets the daemon report the cumulative
@@ -71,6 +76,11 @@ charge of the selected requirement even when its old grant is no longer
 listed. The CLI uses this count without interpreting diagnostic text. Offline
 conversion uses `WorkflowIndexUpgrade::hold_planners` to keep pending or
 future replies under individual review.
+
+Persistence owns the shared review `Operations`, `Reservation`, `Operation`
+and `Evidence` records. Both readers validate their shape and digest encoding.
+Runtime determines which effective inputs match. Storage checks the frozen
+claim, new entries and releases against the transaction's task and proof records.
 
 Cumulative task and model-batch counts use `u64` in the blueprint, runtime
 and client contracts. The retained row count stays `u32`. Read a guarded

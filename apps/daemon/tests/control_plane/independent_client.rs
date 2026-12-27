@@ -3,7 +3,7 @@ use super::support::*;
 use serde_json::{Value, json};
 
 fn protocol() -> Value {
-    json!({"major":3,"minor":21})
+    json!({"major":3,"minor":22})
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

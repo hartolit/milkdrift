@@ -289,7 +289,7 @@ export function matchesSummary(detail: TaskReadDto, task: TaskSummaryDto): boole
 export function detailScope(workflow: WorkflowReadDto) {
   const review = workflow.review;
   return JSON.stringify([workflow.id, workflow.project_id, workflow.can_edit, workflow.can_renew, workflow.can_stop, workflow.execution_grant, workflow.offered_grant,
-    review?.can_steer, review?.can_amend, review?.can_attest, review?.can_assess, review?.is_owner, review?.direction?.version, review?.direction?.stopped]);
+    review?.can_steer, review?.can_amend, review?.can_attest, review?.can_assess, review?.can_withdraw_assessment, review?.is_owner, review?.direction?.version, review?.direction?.stopped]);
 }
 
 export function sourceId(task: string, name: string, binding: InputBinding): string {
