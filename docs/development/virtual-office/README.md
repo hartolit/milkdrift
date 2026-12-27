@@ -11,13 +11,19 @@ The [first-workflow handoff](handoff.md) preserves earlier observations.
 
 ## Current sprints
 
-[Sprint 4 corrections](review-continuity/README.md) are in progress. [Roadmap](../../product/roadmap.md) owns scope.
+None. [Roadmap](../../product/roadmap.md) owns scope.
 
 ## Prepared assignments
 
 None.
 
 ## Preserved history
+
+Git checkpoint `d0a823b0` preserves the reopened Sprint 4 packet and
+its checked handoffs. The [repeated qualification](../verification-evidence.md#reopened-review-on-linux)
+covers review recovery, client access, reservations and timing. The
+[frontend discussion](whiteboard/discussions/implementation/production-frontend.md)
+keeps unassisted use open.
 
 Git checkpoint `a6becdd2` retains the completed Sprint 4 packet and
 the six checked handoffs. The [Linux review checks](../verification-evidence.md#review-continuity-on-linux)
