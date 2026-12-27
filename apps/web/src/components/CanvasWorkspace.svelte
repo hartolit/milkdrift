@@ -102,6 +102,7 @@
   let view: HTMLDivElement;
   let mounted = true;
   let detailReads = new AbortController();
+  let pageReads: string[] = [];
   let pendingPage = false;
   let peerGeneration: number | undefined;
   const downloadKey = $derived(reading && selectedTask?.result && workflow
@@ -131,6 +132,9 @@
     if (!key) return;
     const controller = new AbortController();
     untrack(() => {
+      // The point read supersedes this page's request even if a later
+      // failure leaves no cached detail when the user returns.
+      pageReads = pageReads.filter(id => id !== canvas.selected);
       canvas.details = canvas.details.filter(task => task.id !== canvas.selected);
       point = { key, controller, checking: false };
     });
@@ -231,6 +235,7 @@
     });
     if (!queue.length) return;
     if (loading) { pendingPage = true; return; }
+    pageReads = queue.map(task => task.id);
     peerGeneration = snapshot.generation;
     const { signal } = detailReads;
     loading = true;
@@ -239,12 +244,9 @@
         while (queue.length && !signal.aborted && !canvas.disposed) {
           const index = queue.findIndex(task => task.id === canvas.selected);
           const [task] = queue.splice(Math.max(0, index), 1);
-          if (!workflow?.tasks.some(current => current.id === task.id)) continue;
-          // Paging away can start a newer point read, even if the user
-          // returns to this page before the original request settles.
-          const previous = canvas.details.find(detail => detail.id === task.id);
-          const currentSummary = () => canvas.details.find(detail => detail.id === task.id) === previous
+          const currentSummary = () => pageReads.includes(task.id)
             ? workflow?.tasks.find(item => item.id === task.id) : undefined;
+          if (!currentSummary()) continue;
           let detail: TaskReadDto;
           try { detail = await readTask(snapshot.id, task.id, signal); }
           catch (failure) {

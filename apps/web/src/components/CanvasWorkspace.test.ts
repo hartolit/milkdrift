@@ -751,6 +751,40 @@ it.each(['late answer', 'late failure'])('keeps a newer restriction after paging
   expect(request).toHaveBeenCalledTimes(2);
 });
 
+it.each([503, 404])('requires a fresh page read after a point recheck returns %i and an older answer arrives', async status => {
+  const { here, source, snapshot, initial } = offPageResult();
+  const first = { ...workflow([source]), task_count: 2, next_task_cursor: 'more' };
+  const restricted = { ...source, result: null, result_restricted: true };
+  const { connection, request } = client();
+  const old = delayedRead<TaskReadDto>(), fresh = delayedRead<TaskReadDto>();
+  let reads = 0;
+  request.mockImplementation(async <T>(path: string) => {
+    if (path.endsWith('/here')) return here as T;
+    expect(path).toBe('/v1/workflows/workflow-a/tasks/' + source.id);
+    reads++;
+    if (reads === 1) return await old.promise as T;
+    if (reads === 2) return restricted as T;
+    if (reads === 3) throw new DaemonError(status === 404 ? 'not_found' : 'unavailable', 'Recheck failed', status);
+    return await fresh.promise as T;
+  });
+  const { rerender } = render(CanvasWorkspaceTestHarness, { initial, workflow: first, session: session(), client: connection });
+  await rerender({ workflow: snapshot });
+  await screen.findByText('This connection cannot read the retained result.');
+  await rerender({ workflow: { ...snapshot, updated_at: 20 } });
+  await screen.findByRole('button', { name: 'Retry task' });
+
+  // Both the original page and the failed recheck now have an empty cache.
+  // The earlier reply still cannot establish current read permission.
+  await rerender({ workflow: { ...first, updated_at: 20 } });
+  old.resolve(source);
+  await waitFor(() => expect(reads).toBe(4));
+  expect(screen.queryByText('Retained answer')).toBeNull();
+  fresh.resolve(restricted);
+  await screen.findByText('This connection cannot read the retained result.');
+  expect(screen.getByTestId('task-id').textContent).toBe(source.id);
+  expect(screen.queryByRole('button', { name: 'Read result' })).toBeNull();
+});
+
 it('finishes a slow off-page read under continuous changes and rechecks once without losing answer focus', async () => {
   const { here, source, snapshot, initial } = offPageResult();
   const { connection, request } = client();
