@@ -44,9 +44,23 @@
   }
   let graph = $derived(projectGraph(canvas, workflow));
   let draftTask = $derived(canvas.tasks.find((task) => task.id === canvas.selected));
-  let selectedTask = $derived(workflow ? canvas.details.find((task) => task.id === canvas.selected) : undefined);
   let selectedSource = $derived(canvas.sources.find((source) => source.id === canvas.selected));
   let selectedNode = $derived(graph.nodes.find((node) => node.id === canvas.selected));
+  const summary = $derived(workflow?.tasks.find(task => task.id === canvas.selected));
+  let retryPoint = $state(false);
+  const outside = $derived(workflow && workflow.tasks.length < workflow.task_count && !summary
+    && canvas.selected && !draftTask && !selectedSource && selectedNode?.kind !== 'source'
+    && !['workflow', 'methods'].includes(canvas.selected)
+    && !canvas.selected.startsWith('supplied:') && !canvas.selected.startsWith('inline:'));
+  // A receipt can name a task outside the current page. Without a summary
+  // to compare, recheck its detail when the workflow or read scope changes.
+  const pointKey = $derived(outside && canvas.inspector && workflow && canvas.target.kind === 'existing'
+    && workflow.generation >= canvas.target.generation
+    ? JSON.stringify([retryPoint, canvas.selected, session.daemon_id, session.actor_id, detailScope(workflow),
+      workflow.generation, workflow.updated_at, workflow.expired_tasks]) : undefined);
+  let point = $state<{ key: string; error?: string }>();
+  const selectedTask = $derived(canvas.details.find(task => task.id === canvas.selected
+    && (summary ? matchesSummary(task, summary) : pointKey && point?.key === pointKey && !point.error)));
   let selectedEdges = $derived(graph.edges.filter((edge) => edge.target === canvas.selected));
   let sourceEdges = $derived(graph.edges.filter((edge) => edge.source === canvas.selected));
   let contract = $derived(draftTask ? authoring(session, draftTask.definition.capability) : selectedTask ? authoring(session, selectedTask.definition.capability) : undefined);
@@ -108,6 +122,13 @@
     });
   });
   $effect(() => {
+    const key = pointKey;
+    if (!key) return;
+    const controller = new AbortController();
+    untrack(() => void loadSelection(key, controller.signal));
+    return () => { controller.abort(); point = undefined; };
+  });
+  $effect(() => {
     const initial = graph.nodes.filter((node) => !canvas.positions[node.id]).map((node) => ({ id: node.id, position: node.position }));
     untrack(() => { for (const node of initial) if (Object.keys(canvas.positions).length < 600) canvas.positions[node.id] = node.position; });
   });
@@ -124,8 +145,33 @@
     if (accessDenied) {
       cancelDetails();
       canvas.details = [];
+      if (pointKey) point = { key: pointKey, error: 'Task access changed. Check your permissions before retrying.' };
     }
     await onrefresh();
+  }
+
+  function readTask(workflowId: string, id: string, signal: AbortSignal) {
+    return client.request<TaskReadDto>(`/v1/workflows/${encodeURIComponent(workflowId)}/tasks/${encodeURIComponent(id)}`, undefined, signal);
+  }
+
+  async function loadSelection(key: string, signal: AbortSignal) {
+    if (!workflow || canvas.disposed) return;
+    const id = canvas.selected;
+    canvas.details = canvas.details.filter(task => task.id !== id);
+    try {
+      const task = await readTask(workflow.id, id, signal);
+      if (signal.aborted || canvas.disposed || pointKey !== key || point?.error) return;
+      if (task.id !== id) throw new Error('The reply did not identify this task.');
+      cacheTask(canvas, task);
+      point = { key };
+    } catch (failure) {
+      if (signal.aborted || canvas.disposed || pointKey !== key) return;
+      point = { key, error: failure instanceof DaemonError && failure.status === 404
+        ? 'The task is unavailable. Its details may have expired.'
+        : failure instanceof Error ? failure.message : 'Could not load this task.' };
+      if (failure instanceof DaemonError && failure.status === 403) await refreshReview(true);
+      else onerror(failure);
+    }
   }
 
   async function loadPage(snapshot: WorkflowReadDto) {
@@ -160,7 +206,7 @@
           const index = queue.findIndex(task => task.id === canvas.selected);
           const [task] = queue.splice(Math.max(0, index), 1);
           if (!workflow?.tasks.some(current => current.id === task.id)) continue;
-          const detail = await client.request<TaskReadDto>(`/v1/workflows/${encodeURIComponent(snapshot.id)}/tasks/${encodeURIComponent(task.id)}`, undefined, signal);
+          const detail = await readTask(snapshot.id, task.id, signal);
           if (signal.aborted || canvas.disposed) return;
           const current = workflow?.tasks.find(item => item.id === task.id);
           if (!current || !matchesSummary(detail, current)) continue;
@@ -226,7 +272,7 @@
     instructionsElement?.focus();
   }
 
-  async function openOnlyTask(id: string, ready: boolean) {
+  async function openTask(id: string, ready = false) {
     select(id);
     resultOpen = ready;
     await tick();
@@ -246,7 +292,11 @@
     await tick();
     if (!mounted || canvas.inspector) return;
     const node = Array.from(view.querySelectorAll<HTMLElement>('[data-node]')).find((item) => item.dataset.node === canvas.selected);
-    const button = node?.querySelector<HTMLButtonElement>('.node-content') ?? view.querySelector<HTMLButtonElement>('button[aria-pressed=true]');
+    // Prefer the named way back over a generic off-page prerequisite.
+    const button = view.querySelector<HTMLButtonElement>('[data-return-task]')
+      ?? node?.querySelector<HTMLButtonElement>('.node-content')
+      ?? view.querySelector<HTMLButtonElement>('.list-node[aria-pressed=true]')
+      ?? view.querySelector<HTMLButtonElement>('button[aria-pressed=true]');
     button?.focus();
   }
 
@@ -426,7 +476,6 @@
           if (!freshSession.can_inspect_projects || approval.projectId !== project?.id
             || JSON.stringify(drawing) !== JSON.stringify(approval.drawing))
             throw new Error('The drawing or project changed. Review access again before submitting.');
-          current.selected = approval.selected;
           review = null;
         }
         current.pending = drawing;
@@ -441,6 +490,11 @@
       }
       const receipt = await connectionClient.request<WorkflowReceipt>(path, pending.request);
       if (current.disposed) return;
+      if (!control && 'changes' in pending.request
+        && (receipt.request_id !== pending.request.request_id || current.target.kind !== 'existing'
+          || receipt.workflow_id !== current.target.workflowId || receipt.generation <= pending.request.expected_generation)) {
+        throw new Error('The reply did not confirm these changes. Find the submission receipt before trying again.');
+      }
       if (control?.kind === 'guide' || control?.kind === 'reconcile') {
         if (receipt.request_id !== pending.request.request_id || current.target.kind !== 'existing'
           || receipt.workflow_id !== current.target.workflowId || !('changes' in pending.request)
@@ -589,14 +643,32 @@
     void tick().then(() => instructionsElement?.focus());
   }
 
-  const redirectCandidates = $derived(selectedTask ? canvas.details.flatMap((task) => task.state === 'queued' && task.started_at === null ? Object.entries(task.definition.inputs).flatMap(([name, input]) => input.kind === 'task_output' && input.task === selectedTask.id ? [{ consumer: task.id, expected_version: task.version, input: name, label: task.definition.title }] : []) : []) : []);
+  const redirectCandidates = $derived(selectedTask ? canvas.details.flatMap(task => {
+    if (task.state !== 'queued' || task.started_at !== null) return [];
+    return Object.entries(task.definition.inputs).flatMap(([name, input]) =>
+      input.kind === 'task_output' && input.task === selectedTask.id ? [{
+        key: JSON.stringify([task.id, task.version, name]), label: task.definition.title,
+        redirect: { consumer: task.id, expected_version: task.version, input: name },
+      }] : []);
+  }) : []);
+  const corrections = $derived(selectedTask ? canvas.details.filter(task => task.state === 'completed' && corrects(task, selectedTask.id)) : []);
   function corrects(task: TaskReadDto, original: string): boolean {
     const seen: string[] = [];
     let target = task.definition.corrective_of;
     while (target && !seen.includes(target)) { if (target === original) return true; seen.push(target); target = canvas.details.find((item) => item.id === target)?.definition.corrective_of ?? null; }
     return false;
   }
-  function adoptCorrection() { if (!selectedTask || !correction) return; stage({ kind: 'adopt_correction', task: selectedTask.id, correction, redirects: redirectCandidates.filter((item) => redirectChoices.includes(`${item.consumer}:${item.input}`)).map(({ consumer, expected_version, input }) => ({ consumer, expected_version, input })) }); correctionOpen = false; }
+  function adoptCorrection() {
+    if (!selectedTask || !correction) return;
+    const redirects = redirectCandidates.filter(item => redirectChoices.includes(item.key)).map(item => item.redirect);
+    if (redirects.length !== redirectChoices.length || !corrections.some(task => task.id === correction)) {
+      canvas.error = 'A selection changed or is no longer loaded. Review the correction and choose the future tasks again.';
+      correctionOpen = false;
+      return;
+    }
+    stage({ kind: 'adopt_correction', task: selectedTask.id, correction, redirects });
+    correctionOpen = false;
+  }
 
   const supplyWait = $derived.by(() => {
     if (!workflow) return '';
@@ -639,7 +711,7 @@
         : `${task.definition.title}-result.txt`;
       saveBlob(filename, data);
     } catch (failure) {
-      if (signal.aborted || canvas.disposed) return;
+      if (signal.aborted || canvas.disposed || task !== selectedTask) return;
       if (failure instanceof DaemonError && (failure.status === 403 || failure.status === 404)) {
         canvas.error = failure.message;
         await refreshReview(true);
@@ -725,7 +797,7 @@
     {#if canvas.inspector}
       <aside class="canvas-inspector" class:composing aria-label="Selected item" tabindex="-1" bind:this={inspector}>
         <div class="inspector-top">
-          <span class="eyebrow">{connection ? 'Connect' : edge ? 'Connection' : composing ? 'First task' : draftTask ? 'Unsaved task' : reading ? 'Result' : selectedTask ? 'Task' : selectedSource || selectedNode?.kind === 'source' ? 'Input' : 'Workflow'}</span>
+          <span class="eyebrow">{connection ? 'Connect' : edge ? 'Connection' : composing ? 'First task' : draftTask ? 'Unsaved task' : reading ? 'Result' : selectedTask || outside ? 'Task' : selectedSource || selectedNode?.kind === 'source' ? 'Input' : 'Workflow'}</span>
           <button class="quiet sheet-toggle" aria-pressed={sheetOpen} onclick={() => sheetOpen = !sheetOpen}>{sheetOpen ? 'Show canvas' : 'Expand details'}</button>
           <button class="quiet" aria-label="Close details" onclick={closeInspector}>×</button>
         </div>
@@ -815,6 +887,7 @@
           </form>
         {:else if selectedTask}
           {#if !reading || workflow?.title !== selectedTask.definition.title}<h2>{selectedTask.definition.title}</h2>{/if}
+          {#if outside}<p class="field-hint">This task is outside the current page. Open its page for task controls.</p>{/if}
           {@const executor = authoring(session, selectedTask.definition.capability)}
           <div class="task-summary"><span class="badge {selectedTask.state}">{stateLabel(selectedTask)}</span>
             <span class="assigned-model">{selectedTask.state === 'completed' && selectedTask.frozen?.entered ? 'Run by ' : ''}{executor && (!selectedTask.frozen || selectedTask.frozen.capability_generation === executor.generation) ? executor.label : selectedTask.definition.capability.id}</span>
@@ -856,7 +929,7 @@
             <div class="input-actions">
               <button onclick={() => { resultOpen = !resultOpen; if (inspector) inspector.scrollTop = 0; }}>{resultOpen ? 'Hide result' : 'Read result'}</button>
               {#if reading && hasText}<button disabled={downloading} onclick={() => downloadResult()}>Download result</button>{/if}
-              {#if canAuthor && hasDestination}<button onclick={() => beginConnection(selectedTask!.id)}>Use result</button>{/if}
+              {#if !outside && canAuthor && hasDestination}<button onclick={() => beginConnection(selectedTask!.id)}>Use result</button>{/if}
             </div>
             {#if selectedTask.result.text_unavailable}
               <p class="notice warning">This result contains bytes that cannot be displayed as text.</p>
@@ -905,7 +978,7 @@
           {#if fixedByReview(selectedTask.id)}
             <p class="field-hint">This task is protected or was carried forward. Review the direction before changing it.</p>
           {/if}
-          {#if canAuthor || workflow?.can_stop}
+          {#if !outside && (canAuthor || workflow?.can_stop)}
             <div class="inspector-actions">
               {#if canAuthor && !fixedByReview(selectedTask.id) && selectedTask.state === 'queued' && selectedTask.started_at === null}
                 <button onclick={() => attempt(() => editable(selectedTask!.id))}>Edit task</button>
@@ -922,7 +995,25 @@
               {/if}
             </div>
           {/if}
-          {#if canAuthor && correctionOpen}<label>Successful correction<select bind:value={correction}><option value="">Choose completed corrective work</option>{#each canvas.details.filter((task) => task.state === 'completed' && corrects(task, selectedTask!.id)) as task (task.id)}<option value={task.id}>{taskLabel(task.id)}</option>{/each}</select></label><p class="field-hint">Select future tasks to receive the correction’s result. Started inputs remain unchanged.</p>{#each redirectCandidates as candidate (`${candidate.consumer}:${candidate.input}`)}<label class="checkbox-label"><input type="checkbox" value={`${candidate.consumer}:${candidate.input}`} bind:group={redirectChoices} /> {candidate.label}</label>{/each}{#if workflow && canvas.details.length < workflow.task_count}<p class="notice warning">Only loaded future consumers are listed. Load other pages to select additional consumers.</p>{/if}<button disabled={!correction} onclick={adoptCorrection}>Use selected correction</button>{/if}
+          {#if canAuthor && correctionOpen}
+            <label>Successful correction<select bind:value={correction}>
+              <option value="">Choose completed corrective work</option>
+              {#each corrections as task (task.id)}<option value={task.id}>{taskLabel(task.id)}</option>{/each}
+            </select></label>
+            <p class="field-hint">Select future tasks to receive the correction’s result. Started inputs remain unchanged.</p>
+            {#each redirectCandidates as candidate (candidate.key)}
+              <label class="checkbox-label">
+                <input type="checkbox" checked={redirectChoices.includes(candidate.key)}
+                  onchange={event => redirectChoices = event.currentTarget.checked
+                    ? [...redirectChoices, candidate.key] : redirectChoices.filter(key => key !== candidate.key)} />
+                {candidate.label}
+              </label>
+            {/each}
+            {#if workflow && canvas.details.length < workflow.task_count}
+              <p class="notice warning">Only loaded future consumers are listed. Load other pages to select additional consumers.</p>
+            {/if}
+            <button disabled={!correction} onclick={adoptCorrection}>Use selected correction</button>
+          {/if}
           {#each workflow?.admissions.filter((admission) => admission.task_id === selectedTask!.id && (admission.review_required || admission.status === 'rejected')) ?? [] as admission (admission.task_id)}
             <div class="notice warning">
               <h3>Follow-up proposal needs review</h3>
@@ -960,6 +1051,11 @@
             <label>Replacement text<textarea disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} bind:value={supplyText} maxlength={session.input_limit_bytes} rows="4"></textarea></label>
             <button disabled={!!supplyWait || canvas.busy || !!canvas.pending || !!canvas.pendingUpload} onclick={supplyShared}>Supply input</button>
           {/if}
+        {:else if outside}
+          {#if point?.error && point.key === pointKey}
+            <p class="notice warning" role="alert">{point.error}</p>
+            <button onclick={() => retryPoint = !retryPoint}>Retry task</button>
+          {:else}<p role="status">Loading the selected task…</p>{/if}
         {:else if selectedNode?.kind === 'boundary'}<h2>Task outside this page</h2><p class="field-hint">Check other task pages for this connection. The source may be outside retained history.</p>
         {:else if canvas.selected === 'methods' && workflow && session.can_use_methods}
           <MethodUses {client} {session} {workflow} details={canvas.details} {onerror} {onrefresh} onlibrary={onmethods} onselect={select}
@@ -1030,7 +1126,14 @@
         </div>
       {/if}
       {#if graph.truncated}<p class="graph-boundary">This drawing exceeds the 600-card or 1,024-connection display bound. Refine the loaded page before editing; undisplayed connections are retained.</p>{/if}
-      {#if workflow && workflow.task_count > workflow.tasks.length}<div class="graph-boundary"><span>Showing {workflow.tasks.length} of {workflow.task_count} {workflow.expired_tasks ? 'retained tasks' : 'tasks'}. Off-page connections stay intact.</span><button onclick={() => onpage()}>First task page</button>{#if workflow.next_task_cursor}<button onclick={() => onpage(workflow!.next_task_cursor!)}>Next task page</button>{/if}</div>{/if}
+      {#if workflow && workflow.task_count > workflow.tasks.length}
+        <div class="graph-boundary">
+          <span>Showing {workflow.tasks.length} of {workflow.task_count} {workflow.expired_tasks ? 'retained tasks' : 'tasks'}. Off-page connections stay intact.</span>
+          {#if outside && !canvas.inspector}<button data-return-task onclick={() => openTask(canvas.selected)}>View selected task</button>{/if}
+          <button onclick={() => onpage()}>First task page</button>
+          {#if workflow.next_task_cursor}<button onclick={() => onpage(workflow!.next_task_cursor!)}>Next task page</button>{/if}
+        </div>
+      {/if}
     </div>
   </div>
   <footer class="canvas-status">
@@ -1042,7 +1145,7 @@
       {:else}<span>Unsaved · Nothing runs until you start the workflow</span>{/if}
     </div>
     {#if onlyTask && !canvas.inspector && !hasChanges(canvas)}
-      <button class:primary={canReadOnlyResult} onclick={() => openOnlyTask(onlyTask!.id, canReadOnlyResult)}>{canReadOnlyResult ? 'Read result' : 'View task'}</button>
+      <button class:primary={canReadOnlyResult} onclick={() => openTask(onlyTask!.id, canReadOnlyResult)}>{canReadOnlyResult ? 'Read result' : 'View task'}</button>
     {/if}
     {#if hasChanges(canvas) && !canvas.pending && !reviewing}
       <div class="drawing-actions">

@@ -102,6 +102,15 @@ set `MILKDRIFT_BROWSER_PORT=6173` when ports 4173 and 5173 are already in use.
 Ordinary CLI and user-review fixtures keep the process and two model choices. After checking empty
 discovery, `connected-tasks seed --root DIRECTORY` creates bounded canvas
 review cases through that daemon's public API and writes private identities to `canvas-seeds.json`.
+Two workflows place a real answer at the start of page one or page two.
+The first has exactly 50 tasks. In the second, only the last of 151 tasks
+matches **Deep return match**. Earlier tasks stopped before execution
+still appear in the history. Check the accepted alias against the page
+the browser actually refreshed and read its result. Set `MILKDRIFT_CLI`
+to the absolute path of the matching `milkdrift` executable. After a lost
+reply the CLI recovers the receipt and revises a queued task to require
+the new answer. The browser then has to open the accepted task even
+though a link to it is already visible.
 The cases cover a paged graph, a rejected follow-up proposal with a separate human wait, and a failed
 historical producer whose undeclared report can be redirected to a compatible correction. Real Rust
 processes publish the correction files. The oversized case exceeds the original evidence declaration;

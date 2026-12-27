@@ -58,6 +58,13 @@ enum Action {
         #[arg(long)]
         root: PathBuf,
     },
+    /// Recover the canvas follow-up in the CLI and attach it to a pending task.
+    ConnectAnswer {
+        #[arg(long)]
+        root: PathBuf,
+        #[arg(long)]
+        cli: PathBuf,
+    },
     /// Produce bounded configured outputs for correction review fixtures.
     CanvasReport {
         #[arg(long)]
@@ -180,6 +187,13 @@ async fn main() -> EvidenceResult {
             .await?
         }
         Action::Seed { root } => canvas_seeds::seed(&root).await,
+        Action::ConnectAnswer { root, cli } => {
+            tokio::time::timeout(
+                Duration::from_secs(30),
+                canvas_seeds::connect_answer(&root, &cli),
+            )
+            .await?
+        }
         Action::CanvasReport { kind } => canvas_seeds::report(&kind),
         Action::DeliveryReport { kind } => comparison::publish(kind),
         Action::Trace { root } => {

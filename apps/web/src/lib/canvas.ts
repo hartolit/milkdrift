@@ -265,9 +265,17 @@ export function freezeCanvas(canvas: CanvasState, session: TaskSessionDto): NonN
 }
 
 export function cacheTask(canvas: CanvasState, task: TaskReadDto): void {
-  const details = [...canvas.details.filter((entry) => entry.id !== task.id), task];
-  if (details.length > canvasBounds.tasks || byteLength(JSON.stringify(details)) > canvasBounds.cacheBytes) throw new Error('This canvas has reached its bounded detail cache. Switch task pages or discard cached detail before loading more.');
-  canvas.details = details;
+  const details = canvas.details.filter(entry => entry.id !== task.id);
+  let bytes = byteLength(JSON.stringify([...details, task]));
+  // Keep the selection readable while other pages fill the cache. Dropping
+  // an old observation never drops its drawing, binding or saved position.
+  while (details.length >= canvasBounds.tasks || bytes > canvasBounds.cacheBytes) {
+    const index = details.findIndex(entry => entry.id !== canvas.selected);
+    if (index < 0) throw new Error('This task does not fit in the detail cache. Clear cached details from Workflow and select the task again.');
+    const [old] = details.splice(index, 1);
+    bytes -= byteLength(JSON.stringify(old)) + 1;
+  }
+  canvas.details = [...details, task];
 }
 
 // A task version guards its definition. Execution and disclosure can change independently.
@@ -336,7 +344,7 @@ export function projectGraph(canvas: CanvasState, workflow: WorkflowReadDto | nu
         const missing = task.detail?.method_origin && binding.kind === 'supplied' && !captured
           ? `Required input · ${methodInputLabel(binding.name)}` : 'Required input';
         const label = sourceTask ? `Task outside this page` : captured?.name || (binding.kind === 'inline' && binding.value.kind === 'uploaded' ? 'Captured file' : text ? deriveTaskTitle(text).slice(0, 48) : missing);
-        nodes.push({ id, kind: sourceTask ? 'boundary' : 'source', label, detail: sourceTask ? 'Load its task page to inspect' : unavailable || text?.slice(0, 100) || 'Text input', state: unavailable ? 'waiting' : 'source', draft: task.draft, position: position(id, 0) });
+        nodes.push({ id, kind: sourceTask ? 'boundary' : 'source', label, detail: sourceTask ? 'Select to inspect' : unavailable || text?.slice(0, 100) || 'Text input', state: unavailable ? 'waiting' : 'source', draft: task.draft, position: position(id, 0) });
       }
       if (sourceTask) bound.add(binding.task);
       edges.push({ id: `edge:${task.id}:${name}`, source: id, target: task.id, input: name, binding, label: binding.kind === 'task_output' ? binding.optional ? 'Result, if available' : 'Successful result' : binding.kind === 'settled_outcome' ? 'Outcome, including failure' : 'Input', draft: task.draft });

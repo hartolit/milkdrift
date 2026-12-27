@@ -1,12 +1,14 @@
 //! Bounded browser review cases admitted through the same public API as ordinary work.
 
-use milkdrift_control_client::{BearerCredential, ClientConfig, ControlClient};
+use milkdrift_control_client::ControlClient;
+use milkdrift_control_protocol::ProtocolVersion;
 use milkdrift_control_protocol::tasks::{
-    TaskReadDto, TaskStateDto, TaskSummaryDto, WorkflowReadDto, WorkflowReceipt,
+    DependencyPredicateDto, InputBinding, TaskDefinitionDto, TaskReadDto, TaskStateDto,
+    TaskSummaryDto, WorkflowReadDto, WorkflowReceipt,
 };
 use milkdrift_evidence::{
     EvidenceResult,
-    application::{ensure, required_text, write_private},
+    application::{CliRunner, ensure, path_text, required_text, write_private},
 };
 use serde_json::{Value, json};
 use std::{
@@ -39,32 +41,33 @@ pub(super) fn report(kind: &str) -> EvidenceResult {
     Ok(())
 }
 
-pub(super) async fn seed(root: &Path) -> EvidenceResult {
-    ensure(
-        !root.join("canvas-seeds.json").exists(),
-        "canvas review cases already exist",
-    )?;
+fn fixture(root: &Path) -> EvidenceResult<Value> {
     let browser: Value = serde_json::from_slice(&fs::read(root.join("browser.json"))?)?;
     ensure(
         browser.get("canvas_cases").and_then(Value::as_bool) == Some(true),
         "start a fresh fixture with serve --canvas-cases before seeding review cases",
     )?;
-    let mut config = ClientConfig::new(required_text(&browser, &["a", "url"])?.parse()?);
-    config.request_timeout = Duration::from_secs(10);
-    config.safe_query_retries = 0;
-    let client = ControlClient::new(
-        config,
-        BearerCredential::new(required_text(&browser, &["a", "token"])?)?,
+    Ok(browser)
+}
+
+pub(super) async fn seed(root: &Path) -> EvidenceResult {
+    ensure(
+        !root.join("canvas-seeds.json").exists(),
+        "canvas review cases already exist",
     )?;
+    let client = super::comparison::client(&fixture(root)?, "a")?;
     let offpage = offpage(&client).await?;
     let historical = historical(&client).await?;
     let proposal = proposal(&client).await?;
     let denied = denied_source(&client).await?;
+    let return_page = return_case(&client, "Canvas review: full page", 50, 0).await?;
+    let deep_return = return_case(&client, "Canvas review: later pages", 151, 50).await?;
     write_private(
         &root.join("canvas-seeds.json"),
-        &serde_json::to_vec_pretty(
-            &json!({"offpage":offpage,"historical":historical,"proposal":proposal,"denied":denied}),
-        )?,
+        &serde_json::to_vec_pretty(&json!({
+            "offpage":offpage, "historical":historical, "proposal":proposal,
+            "denied":denied, "return_page":return_page, "deep_return":deep_return
+        }))?,
     )?;
     Ok(())
 }
@@ -211,11 +214,15 @@ fn held_page(
     )?;
     for task in tasks {
         ensure(
-            expected.next() == Some(&task.id)
-                && task.state == TaskStateDto::Queued
-                && task.started_at.is_none()
-                && !task.stop_requested,
+            expected.next() == Some(&task.id) && task.started_at.is_none() && !task.entered,
             "unexpected task or start in the held canvas workflow",
+        )?;
+        if task.state == TaskStateDto::Stopped {
+            continue;
+        }
+        ensure(
+            task.state == TaskStateDto::Queued && !task.stop_requested,
+            "unexpected task state in the held canvas workflow",
         )?;
         let Some(reason) = &task.reason else {
             return Ok(false);
@@ -228,8 +235,12 @@ fn held_page(
     Ok(true)
 }
 
-async fn offpage(client: &ControlClient) -> EvidenceResult<Value> {
-    let title = "Canvas review: paged tasks";
+async fn held_tasks(
+    client: &ControlClient,
+    title: &str,
+    count: usize,
+    keep: Option<usize>,
+) -> EvidenceResult<(String, Vec<String>, u64)> {
     let task = |index: usize| -> EvidenceResult<Value> {
         let mut task = definition(&format!("Paged task {index:02}"), "controlled-model");
         field(
@@ -240,13 +251,13 @@ async fn offpage(client: &ControlClient) -> EvidenceResult<Value> {
         field(
             &mut task,
             "outputs",
-            json!({"model_response":{"required":true,"media_type":"application/vnd.milkdrift.model-response.v1+json","max_bytes":2097152}}),
+            json!({"final_text":{"required":true,"media_type":"text/plain","max_bytes":16384}}),
         )?;
         Ok(task)
     };
     let initial = create(
         client,
-        "canvas-page-first",
+        &format!("canvas-page-{count}-first"),
         title,
         (0..32)
             .map(|index| Ok(json!({"alias":format!("page{index}"),"definition":task(index)?})))
@@ -256,49 +267,207 @@ async fn offpage(client: &ControlClient) -> EvidenceResult<Value> {
     let mut ids: Vec<_> = initial.aliases.values().cloned().collect();
     ensure(ids.len() == 32, "incomplete first canvas task batch")?;
     ids.sort();
-    let added = change(
-        client,
-        &initial.workflow_id,
-        held_generation(client, &initial.workflow_id, &ids).await?,
-        "canvas-page-second",
-        (32..60)
+    let workflow = initial.workflow_id;
+    let mut generation = held_generation(client, &workflow, &ids).await?;
+    for start in (32..count).step_by(32) {
+        // Retain earlier pages without reserving execution slots and future
+        // settlement space for the entire history. Keep the answer editable.
+        if let Some(source) = keep {
+            let stops = ids
+                .iter()
+                .enumerate()
+                .skip(start - 32)
+                .filter(|(index, _)| *index != source)
+                .map(|(_, id)| json!({"kind":"stop","task":id}))
+                .collect();
+            generation = change(
+                client,
+                &workflow,
+                generation,
+                &format!("canvas-stop-{count}-{start}"),
+                stops,
+            )
+            .await?
+            .generation;
+        }
+        let end = (start + 32).min(count);
+        let more = (start..end)
             .map(|index| {
                 Ok(json!({"kind":"add","alias":format!("page{index}"),"definition":task(index)?}))
             })
-            .collect::<EvidenceResult<Vec<_>>>()?,
-    )
-    .await?;
-    ids.extend(added.aliases.values().cloned());
-    ensure(ids.len() == 60, "incomplete second canvas task batch")?;
-    ids.sort();
-    let generation = held_generation(client, &initial.workflow_id, &ids).await?;
-    let producer = ids.first().ok_or("paged producer absent")?;
-    let consumer = ids.last().ok_or("paged consumer absent")?;
-    let current = client.task(&initial.workflow_id, consumer).await?;
-    let mut revised = serde_json::to_value(&current.definition)?;
-    field(&mut revised, "title", json!("Paged consumer"))?;
-    let inputs = revised.get_mut("inputs").ok_or("paged inputs missing")?;
-    field(
-        inputs,
-        "result",
-        json!({"kind":"task_output","task":producer,"output":"model_response","optional":false}),
-    )?;
-    field(&mut revised, "dependencies", json!([producer]))?;
-    field(
-        &mut revised,
-        "dependency_predicates",
-        json!({(producer):"success"}),
-    )?;
+            .collect::<EvidenceResult<Vec<_>>>()?;
+        let added = change(
+            client,
+            &workflow,
+            generation,
+            &format!("canvas-page-{count}-{start}"),
+            more,
+        )
+        .await?;
+        ids.extend(added.aliases.values().cloned());
+        ensure(ids.len() == end, "incomplete canvas task batch")?;
+        ids.sort();
+        generation = held_generation(client, &workflow, &ids).await?;
+    }
+    Ok((workflow, ids, generation))
+}
+
+// Place a real answer at the start of the chosen page. Discovery of the
+// last task in the wider case must pass earlier windows without a match.
+async fn return_case(
+    client: &ControlClient,
+    title: &str,
+    count: usize,
+    index: usize,
+) -> EvidenceResult<Value> {
+    let (workflow, ids, generation) = held_tasks(client, title, count, Some(index)).await?;
+    let source = ids.get(index).ok_or("missing answer source")?;
+    let task = client.task(&workflow, source).await?;
+    let mut answer = task.definition;
+    answer.title = "Original answer".into();
+    answer.inputs.clear();
+    let mut changes = vec![json!({"kind":"revise","task":source,
+        "expected_version":task.version,"definition":answer})];
+    if index > 0 {
+        let last = ids.last().ok_or("missing deep task")?;
+        let current = client.task(&workflow, last).await?;
+        let mut target = current.definition;
+        target.title = "Deep return match".into();
+        changes.push(json!({"kind":"revise","task":last,"expected_version":current.version,"definition":target}));
+    }
     change(
         client,
-        &initial.workflow_id,
+        &workflow,
+        generation,
+        &format!("canvas-answer-{count}"),
+        changes,
+    )
+    .await?;
+    ensure(
+        settled(client, &workflow, source).await?.state == TaskStateDto::Completed
+            && client
+                .task_result(&workflow, source)
+                .await?
+                .follow_up_output
+                .as_deref()
+                == Some("final_text"),
+        "canvas source did not publish its named answer",
+    )?;
+    Ok(json!({"workflow":workflow,"title":title,"source":source}))
+}
+
+fn bind_answer(definition: &mut TaskDefinitionDto, producer: &str) {
+    definition.inputs.insert(
+        "result".into(),
+        InputBinding::TaskOutput {
+            task: producer.into(),
+            output: "final_text".into(),
+            optional: false,
+        },
+    );
+    definition.dependencies.push(producer.into());
+    definition
+        .dependency_predicates
+        .insert(producer.into(), DependencyPredicateDto::Success);
+}
+
+// Keep the receipt lookup separate from the new edit. The browser has
+// lost the reply and cannot supply an accepted task ID to this client.
+pub(super) async fn connect_answer(root: &Path, cli: &Path) -> EvidenceResult {
+    let browser = fixture(root)?;
+    let client = super::comparison::client(&browser, "a")?;
+    let seeds: Value = serde_json::from_slice(&fs::read(root.join("canvas-seeds.json"))?)?;
+    let workflow = required_text(&seeds, &["return_page", "workflow"])?;
+    let runner = CliRunner {
+        executable: cli.canonicalize()?,
+        endpoint: required_text(&browser, &["a", "url"])?,
+        token_file: root.join("credentials-a/operator.token"),
+        forbidden_storage_path: root.join("daemon-a/data"),
+    };
+    let receipt = |mut output: Value| -> EvidenceResult<WorkflowReceipt> {
+        let value = output.get_mut("value").ok_or("missing CLI receipt")?;
+        Ok(serde_json::from_value(value.take())?)
+    };
+    let version = ProtocolVersion::CURRENT;
+    let recovered = receipt(runner.success(&[
+        "workflow",
+        "verify-receipt",
+        path_text(&root.join("follow-up.json"))?,
+        "--protocol",
+        &format!("{}.{}", version.major, version.minor),
+        "--workflow",
+        &workflow,
+    ])?)?;
+    ensure(
+        recovered.workflow_id == workflow && recovered.aliases.len() == 1,
+        "the browser edit must identify exactly one follow-up",
+    )?;
+    let answer = recovered
+        .aliases
+        .values()
+        .next()
+        .ok_or("missing follow-up")?;
+    ensure(
+        settled(&client, &workflow, answer).await?.state == TaskStateDto::Completed,
+        "the accepted follow-up did not complete",
+    )?;
+    let page = client.workflow(&workflow).await?;
+    ensure(
+        page.task_count == 51
+            && page.tasks.len() == 50
+            && !page.tasks.iter().any(|t| t.id == *answer),
+        "expected the accepted answer outside the first page",
+    )?;
+    let queued = page
+        .tasks
+        .iter()
+        .find(|t| t.state == TaskStateDto::Queued && t.started_at.is_none())
+        .ok_or("missing queued reader on the first page")?;
+    let mut reader = client.task(&workflow, &queued.id).await?;
+    bind_answer(&mut reader.definition, answer);
+    let edit = json!({
+        "request_id":"connect-accepted-answer","expected_generation":page.generation,
+        "changes":[{"kind":"revise","task":reader.id,"expected_version":reader.version,
+            "definition":reader.definition}]
+    });
+    let revised = receipt(runner.success_with_input(
+        &["workflow", "edit", &workflow, "-"],
+        &serde_json::to_vec(&edit)?,
+    )?)?;
+    ensure(
+        revised.workflow_id == workflow
+            && revised.generation > recovered.generation
+            && revised.request_id == "connect-accepted-answer"
+            && revised.aliases.is_empty(),
+        "the CLI did not confirm the revised reader",
+    )?;
+    write_private(
+        &root.join("connected-answer.json"),
+        &serde_json::to_vec(&json!({"receipt":recovered, "reader":reader.id,
+            "version":reader.version, "generation":revised.generation}))?,
+    )?;
+    Ok(())
+}
+
+async fn offpage(client: &ControlClient) -> EvidenceResult<Value> {
+    let title = "Canvas review: paged tasks";
+    let (workflow, ids, generation) = held_tasks(client, title, 60, None).await?;
+    let producer = ids.first().ok_or("paged producer absent")?;
+    let consumer = ids.last().ok_or("paged consumer absent")?;
+    let current = client.task(&workflow, consumer).await?;
+    let mut revised = current.definition;
+    revised.title = "Paged consumer".into();
+    bind_answer(&mut revised, producer);
+    change(
+        client,
+        &workflow,
         generation,
         "canvas-page-wire",
         vec![json!({"kind":"revise","task":consumer,"expected_version":current.version,"definition":revised})],
     )
     .await?;
     Ok(
-        json!({"workflow":initial.workflow_id,"title":title,"producer":producer,"consumer":consumer,"task_count":60}),
+        json!({"workflow":workflow,"title":title,"producer":producer,"consumer":consumer,"task_count":60}),
     )
 }
 
@@ -483,6 +652,11 @@ mod tests {
         assert!(held_page(62, 62, &mut expected, first)?);
         assert!(held_page(62, 62, &mut expected, last)?);
         assert_eq!(expected.len(), 0);
+
+        first.first_mut().ok_or("missing first task")?.state = TaskStateDto::Stopped;
+        assert!(held_page(63, 63, &mut ids.iter(), first)?);
+        first.first_mut().ok_or("missing first task")?.entered = true;
+        assert!(held_page(63, 63, &mut ids.iter(), first).is_err());
         Ok(())
     }
 }

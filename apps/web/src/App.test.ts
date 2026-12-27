@@ -52,7 +52,7 @@ it('keeps the selected discovery page during observations and resets its cursor 
   await waitFor(() => expect(request.mock.calls.some(([path]) => path === '/v1/workflows?limit=50&search=new+search')).toBe(true));
   await screen.findByRole('heading', { name: 'No matches on this page' });
   expect(screen.getByText(/Expired task details are outside the search/)).toBeTruthy();
-  expect(screen.getByText('There’s more to check. Choose Next page to continue.')).toBeTruthy();
+  expect(screen.getByText('Find next match checks up to 8 more pages. Next page checks just one.')).toBeTruthy();
   expect(request.mock.calls.some(([path]) => path.endsWith('search=new+search&cursor=page-two'))).toBe(false);
   expect(screen.queryByRole('button', { name: 'First page' })).toBeNull();
   await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
@@ -90,6 +90,82 @@ it('keeps keyboard focus on Next page over empty search pages and moves to the f
   await fireEvent.click(next());
   await waitFor(() => expect(document.activeElement).toBe(discoveryButton(found.title)));
   expect(cursors).toEqual([null, 'second', 'third']);
+});
+
+it('stops a search after eight empty continuations and resumes from the last checked cursor', async () => {
+  idleStream();
+  const found = workflow('found', 'Matched after a change');
+  const delayed = delayedRead<unknown>();
+  const seen: string[] = [];
+  let pending: AbortSignal | undefined;
+  vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string, _body?: unknown, signal?: AbortSignal) => {
+    if (path === '/v1/session') return fixture.value as T;
+    const query = new URL(path, 'http://127.0.0.1').searchParams;
+    if (!query.get('search')) return { items: [], next_cursor: null, truncated: false } as T;
+    const cursor = query.get('cursor') ?? '0';
+    seen.push(cursor);
+    if (cursor === '10') {
+      if (!pending) {
+        pending = signal;
+        return await delayed.promise as T;
+      }
+      return { items: [workflowSummary({ ...found, generation: 2 })], next_cursor: null, truncated: false } as T;
+    }
+    return { items: [], next_cursor: String(Number(cursor) + 1), truncated: true } as T;
+  });
+  await connectApp();
+  const search = screen.getByRole('searchbox');
+  await fireEvent.input(search, { target: { value: 'needle' } });
+  await fireEvent.submit(search.closest('form')!);
+  const seek = await screen.findByRole('button', { name: 'Find next match' });
+  seek.focus();
+  await fireEvent.click(seek);
+  await settleReplies();
+  expect(seen).toEqual(['0', '1', '2', '3', '4', '5', '6', '7', '8']);
+  expect(document.activeElement).toBe(seek);
+  await fireEvent.click(seek);
+  await waitFor(() => expect(pending).toBeDefined());
+  await fireEvent.click(screen.getByRole('button', { name: 'Cancel search' }));
+  expect(pending?.aborted).toBe(true);
+  expect(search).toHaveProperty('value', 'needle');
+  expect(document.activeElement).toBe(seek);
+  await fireEvent.click(seek);
+  await waitFor(() => expect(document.activeElement).toBe(discoveryButton(found.title)));
+  delayed.resolve({ items: [workflowSummary({ ...found, title: 'Stale match' })], next_cursor: null, truncated: false });
+  await settleReplies();
+  expect(screen.queryByText('Stale match')).toBeNull();
+  expect(seen.slice(9)).toEqual(['9', '10', '10']);
+});
+
+it.each(['end', 'expired_cursor', 'forbidden'])('ends a continued search on %s and lets the user restart', async stop => {
+  idleStream();
+  const seen: (string | null)[] = [];
+  vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string) => {
+    if (path === '/v1/session') return fixture.value as T;
+    const query = new URL(path, 'http://127.0.0.1').searchParams;
+    if (!query.get('search')) return { items: [], next_cursor: null, truncated: false } as T;
+    const cursor = query.get('cursor');
+    seen.push(cursor);
+    if (cursor && stop !== 'end') throw new DaemonError(stop, 'The search grant changed', stop === 'expired_cursor' ? 410 : 403);
+    return { items: [], next_cursor: cursor ? null : 'more', truncated: !cursor } as T;
+  });
+  await connectApp();
+  const search = screen.getByRole('searchbox');
+  await fireEvent.input(search, { target: { value: 'old phrase' } });
+  await fireEvent.submit(search.closest('form')!);
+  await fireEvent.click(await screen.findByRole('button', { name: 'Find next match' }));
+  await settleReplies();
+  if (stop === 'end') expect(screen.getByText(/reached the last page/)).toBeTruthy();
+  if (stop === 'forbidden') {
+    expect(screen.getByRole('alert').textContent).toContain('The search grant changed');
+    expect(search).toHaveProperty('value', '');
+  }
+  expect(seen).toEqual(stop === 'expired_cursor' ? [null, 'more', null] : [null, 'more']);
+  expect(screen.queryByRole('button', { name: 'Cancel search' })).toBeNull();
+  await fireEvent.input(search, { target: { value: 'new phrase' } });
+  await fireEvent.submit(search.closest('form')!);
+  await screen.findByRole('button', { name: 'Find next match' });
+  expect(seen.at(-1)).toBeNull();
 });
 
 it('refreshes an open task without rerunning its hidden result search until return', async () => {
@@ -1302,7 +1378,8 @@ it('does not navigate away from B when an in-flight addition to A is accepted', 
   await submitCanvas();
   await fireEvent.click(recentButton(b.title));
   await screen.findByRole('heading', { name: b.title, level: 1 });
-  accept({ request_id: 'accepted-a', workflow_id: a.id, generation: 2, aliases: { task: 'task-a' } });
+  const drawing = request.mock.calls.find(([path]) => path === '/v1/workflows/a/changes')![1] as { request_id: string };
+  accept({ request_id: drawing.request_id, workflow_id: a.id, generation: 2, aliases: { task: 'task-a' } });
   await settleReplies();
   await waitFor(() => expect(screen.queryByText('Pending A addition', { selector: 'button' })).toBeNull());
   expect(screen.getByRole('heading', { name: b.title, level: 1 })).toBeTruthy();

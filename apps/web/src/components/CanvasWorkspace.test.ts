@@ -616,6 +616,103 @@ it('reuses the in-flight task read on selection and ignores its late result afte
   expect(state.tasks[0].definition.instructions).toBe('Unsubmitted instructions');
 });
 
+it('rechecks a selected task before the current page on progress, expiry and changed access', async () => {
+  const inPage = acceptedTask('later'), selected = acceptedTask('earlier');
+  const snapshot = { ...workflow([inPage]), task_count: 2 };
+  const initial = createCanvas(session(), { kind: 'existing', workflowId: snapshot.id, title: snapshot.title, generation: 5 });
+  initial.camera = { x: 23, y: 37, zoom: .75 };
+  const draft = addCanvasTask(initial, session());
+  updateInstructions(initial, draft, 'Preserve this draft');
+  initial.selected = selected.id;
+  initial.inspector = true;
+  const previous: TaskReadDto = { ...selected, state: 'completed', result: {
+    text: 'Outdated report', text_unavailable: false, text_truncated: false, digest: 'digest',
+    follow_up_output: 'final_text', outputs: {}, artifacts: [], input_digests: {},
+  } };
+  cacheTask(initial, previous);
+  const { connection, request } = client();
+  const late = delayedRead<TaskReadDto>();
+  const signals: AbortSignal[] = [];
+  request.mockImplementation(async <T>(path: string, _body?: unknown, signal?: AbortSignal) => {
+    if (path.endsWith('/later')) return inPage as T;
+    expect(path).toBe('/v1/workflows/workflow-a/tasks/earlier');
+    signals.push(signal!);
+    if (signals.length === 1) return await late.promise as T;
+    if (signals.length === 2) return { ...previous, result: { ...previous.result, text: 'Current report' } } as T;
+    if (signals.length === 3) return { ...selected, state: 'completed', result_restricted: true } as T;
+    if (signals.length === 4) throw new DaemonError('not_found', 'No retained task', 404);
+    return selected as T;
+  });
+  let state!: CanvasState;
+  const { rerender } = render(CanvasWorkspaceTestHarness, { initial, workflow: snapshot, session: session(), client: connection, onstate: value => state = value });
+  await screen.findByText('Loading the selected task…');
+  expect(screen.queryByText('Outdated report')).toBeNull();
+  await rerender({ workflow: { ...snapshot } });
+  expect(signals).toHaveLength(1);
+  const changed = { ...snapshot, generation: 6 };
+  await rerender({ workflow: changed });
+  await screen.findByText('Current report');
+  expect(signals[0].aborted).toBe(true);
+  late.resolve(previous);
+  await late.promise;
+  await fireEvent.click(screen.getByRole('button', { name: 'Read result' }));
+  expect(screen.getByTestId('result-output').textContent).toBe('Current report');
+  const restricted = { ...changed, can_edit: false };
+  await rerender({ workflow: restricted });
+  await screen.findByText('This connection cannot read the retained result.');
+  expect(screen.queryByText(/Current report|Outdated report/)).toBeNull();
+  await rerender({ workflow: { ...restricted, expired_tasks: 1, generation: 7 } });
+  expect((await screen.findByRole('alert')).textContent).toContain('details may have expired');
+  expect(screen.queryByTestId('result-output')).toBeNull();
+  await fireEvent.click(screen.getByRole('button', { name: 'Retry task' }));
+  expect((await screen.findByTestId('task-id')).textContent).toBe(selected.id);
+  expect(state.tasks[0].definition.instructions).toBe('Preserve this draft');
+  expect(state.camera).toEqual(initial.camera);
+  expect(signals).toHaveLength(5);
+});
+
+it('drops an off-page dependency after a refused download, even before a new workflow snapshot', async () => {
+  const here = acceptedTask('later'), source = measurement();
+  here.definition.dependencies = [source.id];
+  const snapshot = { ...workflow([here]), task_count: 2 };
+  const initial = createCanvas(session(), { kind: 'existing', workflowId: snapshot.id, title: snapshot.title, generation: 5 });
+  initial.inspector = true;
+  initial.selected = source.id;
+  source.result!.text = 'Private report';
+  const { connection } = client(session(), [here, source]);
+  vi.spyOn(connection, 'download').mockRejectedValue(new DaemonError('forbidden', 'No download', 403));
+  render(CanvasWorkspaceTestHarness, { initial, workflow: snapshot, session: session(), client: connection });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Read result' }));
+  expect(screen.getByTestId('result-output').textContent).toBe('Private report');
+  await fireEvent.click(screen.getByRole('button', { name: 'Download result' }));
+  await screen.findByRole('button', { name: 'Retry task' });
+  expect(screen.queryByText('Private report')).toBeNull();
+});
+
+it('cancels the point read on another selection and ignores a late refusal', async () => {
+  const here = acceptedTask('here'), other = acceptedTask('other');
+  const snapshot = { ...workflow([here]), task_count: 2 };
+  const initial = createCanvas(session(), { kind: 'existing', workflowId: snapshot.id, title: snapshot.title, generation: 5 });
+  initial.inspector = true;
+  initial.selected = other.id;
+  const { connection, request } = client();
+  const late = delayedRead<TaskReadDto>(), onerror = vi.fn();
+  request.mockImplementation(async <T>(path: string) => (path.endsWith('/other') ? await late.promise : here) as T);
+  let state!: CanvasState;
+  render(CanvasWorkspaceTestHarness, { initial, workflow: snapshot, session: session(), client: connection, onerror, onstate: value => state = value });
+  await screen.findByText('Loading the selected task…');
+  const card = screen.getByRole('button', { name: 'Accepted task · queued' });
+  card.focus();
+  await fireEvent.click(card);
+  expect(request.mock.calls.find(([path]) => path.endsWith('/other'))?.[2]?.aborted).toBe(true);
+  late.reject(new DaemonError('forbidden', 'Obsolete denial', 403));
+  await Promise.allSettled(request.mock.results.map(result => result.value));
+  expect(onerror).not.toHaveBeenCalled();
+  expect(screen.getByTestId('task-id').textContent).toBe(here.id);
+  expect(document.activeElement).toBe(card);
+  expect(state.details.map(task => task.id)).toEqual([here.id]);
+});
+
 it('keeps unchanged reads in flight and fetches only the changed task when another detail arrives late', async () => {
   const first = acceptedTask('first'), next = acceptedTask('second');
   next.definition.title = 'Later review';
@@ -691,6 +788,28 @@ it('labels frozen inputs from their captured value after a shared source is repl
   const frozen = within(inspector()).getByText('Inputs used at start').closest('details')!;
   expect(frozen.textContent).toContain('Original shared context');
   expect(frozen.textContent).not.toContain('Replacement shared context');
+});
+
+it('keeps the submitted alias until the receipt confirms this request and workflow', async () => {
+  const snapshot = workflow();
+  const initial = createCanvas(session(), { kind: 'existing', workflowId: snapshot.id, title: snapshot.title, generation: 5 });
+  const draft = addCanvasTask(initial, session());
+  updateInstructions(initial, draft, 'Return to this answer');
+  initial.pending = freezeCanvas(initial, session());
+  const receipt = { request_id: initial.pending.request.request_id, workflow_id: snapshot.id, generation: 6, aliases: { [draft.id]: 'answer' } };
+  const { connection, request } = client(), accepted = vi.fn();
+  request.mockResolvedValueOnce({ ...receipt, request_id: 'another' }).mockResolvedValueOnce({ ...receipt, workflow_id: 'other' }).mockResolvedValueOnce(receipt);
+  let state!: CanvasState;
+  render(CanvasWorkspaceTestHarness, { initial, workflow: snapshot, session: session(), client: connection, onstate: value => state = value, onaccepted: accepted });
+  const lookup = () => fireEvent.click(screen.getByRole('button', { name: 'Find submission receipt' }));
+  for (let reply = 0; reply < 2; reply++) {
+    await lookup();
+    await screen.findByText(/did not confirm these changes/);
+    expect(accepted).not.toHaveBeenCalled();
+    expect(state.selected).toBe(draft.id);
+  }
+  await lookup();
+  await waitFor(() => expect(accepted).toHaveBeenCalledExactlyOnceWith(receipt));
 });
 
 it('retains an exact pending drawing and recovers its receipt without resubmission', async () => {
@@ -840,6 +959,37 @@ it('shares the finite output allowance visibly before connecting a second genuin
   expect(screen.getByText(/shares its 2 MiB result allowance/)).toBeTruthy();
   await fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
   expect(Object.values(state.tasks.find((task) => task.id === producer.id)!.definition.outputs).map((port) => port.max_bytes)).toEqual([1048576, 1048576]);
+});
+
+it('does not silently drop a selected correction consumer after its details leave the cache', async () => {
+  const failed = acceptedTask('failed'); failed.state = 'failed'; failed.started_at = 1; failed.ended_at = 2;
+  const replacement = acceptedTask('replacement'); replacement.state = 'completed'; replacement.definition.corrective_of = failed.id;
+  const consumers = ['First consumer', 'Second consumer'].map((title, i) => {
+    const task = acceptedTask('consumer-' + i);
+    task.definition.title = title;
+    task.definition.inputs.source = { kind: 'task_output', task: failed.id, output: 'model_response', optional: false };
+    task.definition.dependencies = [failed.id];
+    return task;
+  });
+  const page = [failed, replacement, consumers[1]];
+  const tasks = [...page, consumers[0]], snapshot = workflow(tasks);
+  const { connection, request } = client(session(), tasks);
+  let state!: CanvasState;
+  const { rerender } = render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: snapshot, onstate: canvas => state = canvas });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Accepted task · failed' }));
+  await fireEvent.click(await screen.findByRole('button', { name: 'Use correction for future work' }));
+  await fireEvent.change(screen.getByLabelText('Successful correction'), { target: { value: replacement.id } });
+  for (const consumer of consumers) await fireEvent.click(screen.getByLabelText(consumer.definition.title));
+  await rerender({ workflow: { ...workflow(page), generation: 6, admitted_tasks: 4, expired_tasks: 1 } });
+  await waitFor(() => expect(screen.queryByLabelText('First consumer')).toBeNull());
+  const second = screen.getByLabelText('Second consumer') as HTMLInputElement;
+  expect(second.checked).toBe(true);
+  await fireEvent.click(second);
+  await fireEvent.click(second);
+  await fireEvent.click(screen.getByRole('button', { name: 'Use selected correction' }));
+  expect(state.changes).toEqual([]);
+  expect(screen.getByRole('alert').textContent).toContain('Review the correction');
+  expect(request.mock.calls.some(([, body]) => body)).toBe(false);
 });
 
 it('selects a correction and named future consumers without typing task or input identities', async () => {

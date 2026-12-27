@@ -2,13 +2,16 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { expect, test } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import type { Page, Request } from '@playwright/test';
+import { button, read as readObservation, record } from './return-visits';
 import { findWorkflow } from './discovery';
-import type { TaskReadDto, WorkflowReadDto } from '../../src/lib/protocol.generated';
+import { decodeResponse, type TaskReadDto, type WorkflowReadDto, type WorkflowReceipt } from '../../src/lib/protocol.generated';
 
 interface Daemon { url: string; identity: string; token: string }
 interface Fixture { a: Daemon; a_limited?: Daemon; canvas_cases?: boolean }
 interface Seeds {
+  return_page: { workflow: string; title: string; source: string };
+  deep_return: { workflow: string; title: string; source: string };
   offpage: { workflow: string; title: string; producer: string; consumer: string };
   historical: { workflow: string; title: string; original: string; consumer: string; compatible: string; wrong_media: string; oversized: string };
   proposal: { workflow: string; title: string; task: string; wait_question: string };
@@ -57,7 +60,7 @@ test.describe('public API canvas review cases', () => {
     await page.getByRole('button', { name: 'Search', exact: true }).click();
     const empty = page.getByRole('heading', { name: 'No matches on this page' });
     await expect(empty).toBeVisible();
-    await expect(page.getByText('There’s more to check. Choose Next page to continue.')).toBeVisible();
+    await expect(page.getByText('Find next match checks up to 8 more pages. Next page checks just one.')).toBeVisible();
     const next = page.getByRole('button', { name: 'Next page', exact: true });
     await next.press('Enter');
     const first = page.getByRole('button', { name: 'First page', exact: true });
@@ -85,6 +88,180 @@ test.describe('public API canvas review cases', () => {
     await page.locator('.list-node').filter({ has: page.getByText(title, { exact: true }) }).click();
     await expect(panel(page)).toBeVisible();
   }
+
+  async function connectInTerminal(page: Page, original: Request, accepted: WorkflowReceipt) {
+    const cli = process.env.MILKDRIFT_CLI;
+    if (!cli) throw new Error('Supply the absolute MILKDRIFT_CLI binary path.');
+    record(root, 'follow-up.json', original.postDataJSON());
+    execFileSync(resolve(root, 'tools/cargo-report'), ['connect-answer', '--root', root, '--cli', cli], { timeout: 30_000, stdio: 'pipe' });
+    const result = readObservation<{ receipt: WorkflowReceipt; reader: string; version: number; generation: number }>(root, 'connected-answer.json');
+    expect(result.receipt).toEqual(accepted);
+    expect(result.generation).toBeGreaterThan(accepted.generation);
+    const [answer] = Object.values(result.receipt.aliases);
+    expect(await task(page, accepted.workflow_id, result.reader)).toMatchObject({
+      version: result.version + 1, state: 'queued', definition: { dependencies: [answer], inputs: { result: { task: answer } } },
+    });
+    // Let the browser render the off-page prerequisite before it learns
+    // that the receipt points to that very task.
+    await expect(page.locator('.list-node').filter({ hasText: 'Task outside this page' })).toContainText('Select to inspect');
+    return { reader: result.reader, generation: result.generation, answer };
+  }
+
+  async function submitFollowUp(page: Page, id: string, source: string, count: number,
+    { cursor, onPage, lost = false }: { cursor: boolean; onPage: boolean; lost?: boolean | 'terminal' }) {
+    const path = '/v1/workflows/' + id;
+    const posts: Request[] = [];
+    let accepted: WorkflowReceipt | undefined;
+    if (lost) {
+      await page.route('**' + path + '/changes', async route => {
+        if (route.request().method() !== 'POST') return route.continue();
+        const response = await route.fetch();
+        expect(response.ok()).toBe(true);
+        accepted = decodeResponse<WorkflowReceipt>(await response.json());
+        await route.abort('failed');
+      }, { times: 1 });
+    }
+    const submission = (r: Request) => r.url().endsWith(path + '/changes') && r.method() === 'POST';
+    const collect = (r: Request) => { if (submission(r)) posts.push(r); };
+    page.on('request', collect);
+    const started = performance.now();
+    if (lost) {
+      const failed = page.waitForEvent('requestfailed', submission);
+      await button(page, 'Add task').press('Enter');
+      expect((await failed).failure()).toBeTruthy();
+      expect(accepted).toBeDefined();
+    }
+    const terminal = lost === 'terminal' ? await connectInTerminal(page, posts[0], accepted!) : undefined;
+    const point = terminal && page.waitForResponse(r => r.request().method() === 'GET'
+      && r.url().endsWith(path + '/tasks/' + terminal.answer));
+    const recorded = page.waitForResponse(r => r.request().method() === 'POST' &&
+      (lost ? r.url().includes('/verify?') : submission(r.request())));
+    const next = page.waitForResponse(async r => {
+      const url = new URL(r.url());
+      return r.request().method() === 'GET' && url.pathname === path && url.searchParams.has('cursor') === cursor
+        && decodeResponse<WorkflowReadDto>(await r.json()).task_count === count;
+    });
+    await button(page, lost ? 'Find submission receipt' : 'Add task').press('Enter');
+    const reply = await recorded;
+    expect(reply.ok()).toBe(true);
+    const receipt = decodeResponse<WorkflowReceipt>(await reply.json());
+    const request = reply.request().postDataJSON();
+    expect(receipt.workflow_id).toBe(id);
+    expect(receipt.request_id).toBe(request.request_id);
+    expect(request.changes).toHaveLength(1);
+    expect(request.changes[0]).toMatchObject({ kind: 'add', definition: { inputs: { context: { task: source, output: 'final_text' } } } });
+    if (lost) expect(receipt).toEqual(accepted);
+    const taskId = receipt.aliases[request.changes[0].alias];
+    const after = decodeResponse<WorkflowReadDto>(await (await next).json());
+    expect(after.tasks.some(t => t.id === taskId)).toBe(onPage);
+    expect(after.tasks).toHaveLength(onPage ? 2 : 50);
+    if (terminal && point) {
+      expect(after.generation).toBeGreaterThanOrEqual(terminal.generation);
+      expect(after.tasks.find(t => t.id === terminal.reader)?.dependencies).toEqual([taskId]);
+      expect(decodeResponse<TaskReadDto>(await (await point).json()).id).toBe(taskId);
+      await expect(page.locator('.list-node[aria-pressed=true]')).toContainText('Task outside this page');
+    }
+    await expect(panel(page)).toBeFocused();
+    await expect(panel(page)).toContainText('Completed');
+    await expect(page.getByTestId('task-id')).toHaveText(taskId);
+    await button(page, 'Read result').press('Enter');
+    await expect(page.getByTestId('result-output')).toContainText('Controlled analysis');
+    page.off('request', collect);
+    expect(posts).toHaveLength(1);
+    expect(posts[0].postDataJSON()).toEqual(request);
+    record(root, 'return-' + count + '.json', {
+      count, cursor, onPage, lost, receipt: taskId, selected: await page.getByTestId('task-id').textContent(),
+      terminal, posts: posts.length, until_result_ms: performance.now() - started,
+    });
+    return taskId;
+  }
+
+  test('tracks each follow-up receipt through CLI recovery, an off-page dependency and the next page', async ({ page }) => {
+    const seed = seeds.return_page;
+    await connect(page);
+    const initial = await workflow(page, seed.workflow);
+    expect(initial.tasks).toHaveLength(50);
+    expect(initial.task_count).toBe(50);
+    const phrase = 'Canvas review';
+    const { match: wrong } = await findWorkflow(page, seeds.offpage.title, phrase);
+    await wrong.press('Enter');
+    await expect(page.getByRole('heading', { name: seeds.offpage.title, level: 1 })).toBeVisible();
+    await button(page, 'All workflows').press('Enter');
+    await expect(page.getByRole('searchbox')).toHaveValue(phrase);
+    await expect(wrong).toBeFocused();
+    // The full fixture may place the two titles on separate search pages.
+    const { match } = await findWorkflow(page, seed.title, phrase);
+    await match.press('Enter');
+    await button(page, 'List').press('Enter');
+    await page.locator('.list-node').filter({ hasText: 'Original answer' }).press('Enter');
+    await button(page, 'Read result').press('Enter');
+    await button(page, 'Follow up').press('Enter');
+    const prompt = page.getByLabel('What should this task do?');
+    await expect(prompt).toBeFocused();
+    await prompt.fill('Follow the first answer');
+    await button(page, 'All workflows').press('Enter');
+    await expect(match).toBeFocused();
+    await match.press('Enter');
+    await expect(prompt).toHaveValue('Follow the first answer');
+    const next = await submitFollowUp(page, seed.workflow, seed.source, 51, { cursor: false, onPage: false, lost: 'terminal' });
+    await page.keyboard.press('Escape');
+    await expect(button(page, 'View selected task')).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(panel(page)).toBeFocused();
+    await expect(page.getByTestId('task-id')).toHaveText(next);
+    await button(page, 'Next task page').press('Enter');
+    await expect(page.locator('.list-node[aria-pressed=true]')).toContainText('Follow the first answer');
+    await button(page, 'Read result').press('Enter');
+    await button(page, 'Follow up').press('Enter');
+    await expect(prompt).toBeFocused();
+    await prompt.fill('Follow the second answer');
+    await submitFollowUp(page, seed.workflow, next, 52, { cursor: true, onPage: true });
+  });
+
+  test('continues past empty searches and recovers a lost follow-up outside a noninitial task page', async ({ page }) => {
+    const seed = seeds.deep_return;
+    await connect(page);
+    const phrase = 'Deep return match';
+    const search = page.getByRole('searchbox');
+    const cards = page.locator('.workflow-list');
+    const match = cards.getByRole('button').filter({ hasText: seed.title });
+    const pages = new Set<string | null>();
+    page.on('request', request => {
+      const url = new URL(request.url());
+      if (request.method() === 'GET' && url.pathname === '/v1/workflows' && url.searchParams.get('search') === phrase) {
+        pages.add(url.searchParams.get('cursor'));
+      }
+    });
+    const started = performance.now();
+    await search.fill(phrase);
+    await search.press('Enter');
+    const seek = button(page, 'Find next match');
+    await expect(seek).toBeVisible();
+    let choices = 0;
+    while (choices < 4 && !await match.isVisible()) {
+      await seek.press('Enter');
+      await expect(seek.or(match)).toBeVisible();
+      choices++;
+    }
+    await expect(match).toBeFocused();
+    expect(pages.size).toBeGreaterThanOrEqual(4);
+    expect(choices).toBe(Math.ceil((pages.size - 1) / 8));
+    record(root, 'return-search.json', { choices, pages: pages.size, until_match_ms: performance.now() - started });
+    await match.press('Enter');
+    await button(page, 'List').press('Enter');
+    await button(page, 'Next task page').press('Enter');
+    await page.locator('.list-node').filter({ hasText: 'Original answer' }).press('Enter');
+    await expect(page.getByTestId('task-id')).toHaveText(seed.source);
+    await button(page, 'Read result').press('Enter');
+    await button(page, 'Follow up').press('Enter');
+    const prompt = page.getByLabel('What should this task do?');
+    await expect(prompt).toBeFocused();
+    await prompt.fill('Compare the later answer');
+    await submitFollowUp(page, seed.workflow, seed.source, 152, { cursor: true, onPage: false, lost: true });
+    await button(page, 'All workflows').press('Enter');
+    await expect(search).toHaveValue(phrase);
+    await expect(match).toBeFocused();
+  });
 
   async function stageCorrection(page: Page, correction: string) {
     await select(page, 'Historical failed report');

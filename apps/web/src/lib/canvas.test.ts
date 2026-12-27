@@ -168,6 +168,23 @@ describe('bounded canvas authoring', () => {
 });
 
 describe('authoritative canvas projections', () => {
+  it('evicts old observations without dropping the selected answer or its layout', () => {
+    const canvas = createCanvas(session(), { kind: 'existing', workflowId: 'w', title: 'Reports', generation: 1 });
+    const sample = acceptedTask();
+    canvas.details = Array.from({ length: 200 }, (_, id) => ({ ...sample, id: String(id) }));
+    canvas.selected = '0';
+    canvas.positions['1'] = { x: 120, y: 80 };
+    cacheTask(canvas, acceptedTask('201'));
+    expect(canvas.details).toHaveLength(200);
+    expect(canvas.details[0].id).toBe('0');
+    expect(canvas.details.some(task => task.id === '1')).toBe(false);
+    expect(canvas.positions['1']).toEqual({ x: 120, y: 80 });
+    const oversized = acceptedTask('huge');
+    oversized.definition.instructions = 'x'.repeat(8 * 1024 * 1024);
+    expect(() => cacheTask(canvas, oversized)).toThrow('does not fit');
+    expect(canvas.details).toHaveLength(200);
+  });
+
   it('keeps a late input clear of an earlier card even when its task comes first', () => {
     const first = acceptedTask('a'), second = acceptedTask('b');
     first.definition.inputs.fixture = { kind: 'supplied', name: 'fixture', optional: false };

@@ -294,6 +294,39 @@ it('preserves the guarded association for exact replay across navigation and sen
   await screen.findByText('Project · Research');
 });
 
+it('keeps the task selected during the session check for a confirmed project addition', async () => {
+  const original = acceptedTask(), added = acceptedTask('added');
+  original.definition = resolved(original.definition);
+  let existing = { ...workflow([original]), project_id: project.id };
+  const { configured, request } = await connect((path, body) => {
+    if (path.startsWith('/v1/workflows?')) return { items: [existing], next_cursor: null, truncated: false };
+    if (path === '/v1/workflows/workflow-a') return existing;
+    if (path.endsWith('/tasks/accepted-task')) return original;
+    if (path.endsWith('/tasks/added')) return added;
+    if (path === '/v1/project-preview') return resolved((body as ProjectPreviewRequest).definition);
+    if (path.endsWith('/changes')) {
+      const { request_id, changes: [{ alias, definition }] } = body as { request_id: string; changes: [{ alias: string; definition: TaskDefinitionDto }] };
+      added.definition = resolved(definition);
+      existing = { ...workflow([original, added]), project_id: project.id, generation: 6 };
+      return { request_id, workflow_id: existing.id, generation: 6, aliases: { [alias]: added.id } };
+    }
+  });
+  await fireEvent.click(screen.getByRole('heading', { name: existing.title }).closest('button')!);
+  await click('+ Add task');
+  await input('What should this task do?', title);
+  await click('Review project access');
+  const confirm = await screen.findByRole('button', { name: 'Add task' });
+  const check = delayedRead<TaskSessionDto>();
+  request.mockReturnValueOnce(check.promise);
+  await fireEvent.click(confirm);
+  expect(request.mock.calls.at(-1)?.[0]).toBe('/v1/session');
+  await click('Accepted task · queued');
+  check.resolve(configured);
+  await screen.findByRole('button', { name: title + ' · queued' });
+  expect(screen.getByRole('button', { name: 'Accepted task · queued' }).getAttribute('aria-pressed')).toBe('true');
+  expect(request.mock.calls.filter(([path]) => path.endsWith('/changes'))).toHaveLength(1);
+});
+
 it('preserves a queued project binding on a text edit even after defaults changed', async () => {
   const queued = acceptedTask();
   queued.definition = resolved(queued.definition);

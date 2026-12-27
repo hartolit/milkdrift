@@ -28,8 +28,8 @@ result the full space. **Show canvas** brings the drawing back without losing yo
 **Start workflow** accepts the first task or connected group together. An empty canvas creates no
 durable work. Within an existing workflow, **Add task** or **Apply changes** accepts the drawing
 through one guarded request. Cards and wires remain drafts until that explicit action.
-If you are still viewing the new card when the reply arrives, the client uses the
-receipt to select the accepted task on the current page.
+If you are still viewing a new card in an existing workflow when the reply arrives,
+the client uses the receipt to open the accepted task without changing pages.
 
 A proposal from a planner carried over during an upgrade stays on hold. Select its task
 and review the response beside the canvas. Add the tasks and connections you want, choose
@@ -207,8 +207,10 @@ submission** use the original request, including the grant you selected.
 ## Read and continue
 
 Open a workflow from **Current & recent** or search **All workflows**. If the search shows
-**No matches on this page**, choose **Next page** when available. The next page may
-include more tasks from the same workflow. Submitting a new search starts at the beginning.
+**No matches on this page**, the next page may include more tasks from the same workflow.
+Choose **Next page** to check one more page or **Find next match** to check up to eight
+more pages, stopping at the first page with results. **Cancel search** stops at the last
+page received. You can continue there or submit a new search to start at the beginning.
 While a workflow is open, live updates refresh its tasks and the recent list. Returning
 to **All workflows** keeps the query and returns keyboard focus to the
 card you opened when it is still on the page. A phrase in a retained answer
@@ -228,6 +230,11 @@ context. It uses the same model if its configuration is still current. Otherwise
 asks you to choose a model. The link gives the model the whole named output, even when you see
 only a preview. Tools, project folders and automatic proposals start
 off. Review the instructions and model, then choose **Add task** to send the draft.
+If the draft is still selected, its receipt opens the accepted task in the inspector.
+The canvas and list stay on the same task page, even when the new task is on another
+page. **View selected task** reopens that inspector after you close it.
+If the detail is unavailable, choose **Retry task**. A receipt can outlast the result
+or your permission to read it.
 After completion, **Read result** identifies the executor. It names the source task and output
 when the captured context is visible and the source is on this page.
 
@@ -257,7 +264,8 @@ The rail keeps the daemon switcher, workflow creation, recent workflows and **Al
 discovery. Browser Back/Forward restores location without submitting work. Each authenticated
 connection retains up to eight canvas drafts in memory. A canvas bounds its staged changes to 32,
 loaded tasks to 200, sources to 400, edges to 1,024, draft data to 2 MiB and selected-task cache to
-8 MiB. Capacity refusal preserves existing work and offers explicit discard. No automatic splitting
+8 MiB. Older unselected details can leave the cache to make room for the current task.
+Capacity refusal preserves existing work and offers explicit discard. No automatic splitting
 of a large batch occurs.
 At the eight-draft limit, other workflows remain available as a clean view. **Clear cached details**
 releases loaded detail without discarding drafts or accepted connections; select a task to load it
@@ -295,6 +303,8 @@ new explicit decision after refresh. A lost response instead preserves the exact
 and request identity for receipt lookup or exact replay across navigation. Neither recovery path
 silently expands permissions, resumes waiting work or increases limits. Started definitions,
 failed history and frozen inputs remain unchanged when a successful correction redirects future work.
+If a selected task changes or leaves the detail cache, reopen **Use correction for future work**
+and check every destination again. The browser will not stage a partial selection.
 
 ## Guide an investigation
 
@@ -451,7 +461,10 @@ npm run test:browser
 The browser suite uses a production static build and two real daemons started by the repository's
 Rust evidence harness. Supply its private configuration file through `MILKDRIFT_BROWSER_CONFIG`.
 For the complete canvas suite, start a fresh fixture with **serve --canvas-cases**, as documented
-in the [Rust harness guide](../../tools/evidence/README.md). That fixture
+in the [Rust harness guide](../../tools/evidence/README.md). Set `MILKDRIFT_CLI` to the absolute
+path of the matching `milkdrift` executable. The fixture uses it to check a lost follow-up
+reply and connect a queued task to the accepted answer before the browser recovers.
+That fixture
 also supplies independent renewal credentials to test a second actor's
 approval without giving the author additional permissions.
 The method owner case uses the fixture’s separate method credential. It

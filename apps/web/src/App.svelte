@@ -34,6 +34,7 @@
     workflows: WorkflowSummaryDto[];
     nextCursor: string | null;
     pageCursor: string | undefined;
+    seeking: boolean;
     truncated: boolean;
     search: string;
     appliedSearch: string;
@@ -73,6 +74,7 @@
   const visibleDraftIndex = $derived(active?.drafts.findIndex((draft) => draft.id === active.visibleDraftId) ?? -1);
   const visibleDraft = $derived(active?.drafts[visibleDraftIndex]);
   const maxDrafts = 8;
+  const searchBatch = 8;
   let workflowView: { canNavigate: () => boolean; addTask: () => Promise<void> } | undefined = $state();
 
   $effect(() => {
@@ -334,6 +336,7 @@
     connection.reading = false;
     connection.pending = null;
     connection.loading = false;
+    connection.seeking = false;
   }
 
   function resync(connection: Connection, mode: 'observed' | 'page' = 'observed') {
@@ -471,36 +474,49 @@
       await Promise.all([readSelection(connection, signal), refreshRecent(connection, signal)]);
       return;
     }
-    const pageCursor = connection.pageCursor;
+    let pageCursor = connection.seeking ? connection.nextCursor : connection.pageCursor;
     const query = new SvelteURLSearchParams({ limit: '50', search: connection.appliedSearch });
     if (connection.projectFilter === 'unassociated') query.set('earlier', 'true');
     else if (connection.projectFilter) query.set('project_id', connection.projectFilter);
     if (pageCursor) query.set('cursor', pageCursor);
-    const discoveryKey = query.toString();
     // Stream replay refreshes the same snapshot repeatedly. Keep an already loaded empty result
     // visible; only a different search/page or the initial read needs the loading placeholder.
-    connection.loading = connection.discoveryKey !== discoveryKey;
-    if (connection.loading) {
+    connection.loading = connection.discoveryKey !== query.toString();
+    if (connection.loading && !connection.seeking) {
       connection.nextCursor = null;
       connection.workflows = [];
       connection.truncated = false;
     }
     try {
-      const page = await connection.client.request<WorkflowPageDto>(`/v1/workflows?${query}`, undefined, signal);
-      if (signal.aborted) return;
-      connection.workflows = page.items;
-      connection.nextCursor = page.next_cursor;
-      connection.truncated = page.truncated;
-      connection.discoveryKey = discoveryKey;
+      // Only a deliberate search continuation may cross empty windows.
+      // Publish each checked cursor so cancellation leaves a way to resume.
+      for (let turn = 0; turn < searchBatch; turn++) {
+        const page = await connection.client.request<WorkflowPageDto>(`/v1/workflows?${query}`, undefined, signal);
+        if (signal.aborted) return;
+        connection.workflows = page.items;
+        connection.pageCursor = pageCursor ?? undefined;
+        connection.nextCursor = page.next_cursor;
+        connection.truncated = page.truncated;
+        connection.discoveryKey = query.toString();
+        if (!connection.seeking || page.items.length || !page.next_cursor || connection !== active || connection.view !== 'work' || connectionForm) break;
+        pageCursor = page.next_cursor;
+        query.set('cursor', pageCursor);
+      }
+      connection.seeking = false;
       connection.loading = false;
       connection.error = '';
-      if (!pageCursor && !connection.appliedSearch) updateRecent(connection, page.items);
+      if (!pageCursor && !connection.appliedSearch) updateRecent(connection, connection.workflows);
       else await refreshRecent(connection, signal);
     } catch (failure) {
       if (signal.aborted) return;
       if (pageCursor && expiredCursor(failure)) resync(connection);
       else discoveryFailure(connection, failure);
-    } finally { if (!signal.aborted) connection.loading = false; }
+    } finally {
+      if (!signal.aborted) {
+        connection.seeking = false;
+        connection.loading = false;
+      }
+    }
   }
 
   async function refreshRecent(connection: Connection, signal: AbortSignal) {
@@ -586,7 +602,7 @@
         profile, client, session, rename: { name: session.daemon_name, dirty: false, pending: null }, storage: null, retention: null,
         projects: emptyCatalog(), projectFilter: '', projectEdit: projectDraft(),
         library: { id: '', pending: null },
-        workflows: [], nextCursor: null, pageCursor: undefined, truncated: false, search: '', appliedSearch: '', selected: null, taskCursor: undefined,
+        workflows: [], nextCursor: null, pageCursor: undefined, seeking: false, truncated: false, search: '', appliedSearch: '', selected: null, taskCursor: undefined,
         selectedId: '', sessionGeneration: 0, recent: [], drafts: [], visibleDraftId: '', view: session.can_inspect_workflows ? 'work' : 'settings', loading: session.can_inspect_workflows, discoveryKey: undefined,
         error: '', observation: 'Connecting live updates', stream: new AbortController(), cursor: undefined,
         snapshot: new AbortController(), reading: false, pending: null,
@@ -700,10 +716,11 @@
     await reading;
   }
 
-  async function discover(connection: Connection, search: string, cursor?: string) {
+  async function discover(connection: Connection, search: string, cursor?: string, seek = false) {
     const paging = document.activeElement?.hasAttribute('data-workflow-page');
-    if (connection.pageCursor !== cursor || connection.appliedSearch !== search) cancelSnapshot(connection);
-    connection.pageCursor = cursor;
+    if (seek || connection.seeking || connection.pageCursor !== cursor || connection.appliedSearch !== search) cancelSnapshot(connection);
+    connection.seeking = seek;
+    if (!seek) connection.pageCursor = cursor;
     connection.appliedSearch = search;
     const { signal } = connection.snapshot;
     await refresh(connection);
@@ -714,8 +731,16 @@
     if (signal.aborted || active !== connection || connection.error || connection.view !== 'work'
       || connectionForm || document.activeElement !== document.body) return;
     const target = connection.workflows.length ? '.workflow-card'
+      : seek && connection.nextCursor ? '[data-workflow-page="seek"]'
       : connection.nextCursor ? '[data-workflow-page="next"]' : '[data-workflow-page="first"]';
     document.querySelector<HTMLButtonElement>(target)?.focus();
+  }
+
+  function continueSearch(connection: Connection) {
+    if (!connection.seeking) return discover(connection, connection.appliedSearch, undefined, true);
+    const observed = connection.pending === 'observed';
+    cancelSnapshot(connection);
+    if (observed) void refresh(connection, 'observed');
   }
 
   function ensureCanvas(connection: Connection, target: TaskDraftTarget) {
@@ -914,11 +939,14 @@
                 <small>{workflow.project_id ? active.projects.items.find(item => item.id === workflow.project_id)?.name ?? 'Project outside this page' : 'No visible project'} · </small>
               {/if}
               <small>{taskCountLabel(workflow)} · Updated {timeLabel(workflow.updated_at)}</small></span><span><span class="badge {workflow.state}">{workflow.state}</span></span></button></li>{/each}</ul>
+          {:else if active.seeking}
+            <p role="status">Checking up to {searchBatch} more pages for a match…</p>
           {:else if active.loading}<p role="status">Loading workflows…</p>
           {:else if !active.error && (active.nextCursor || active.pageCursor || active.truncated)}
             <div class="panel empty" role="status">
               <h2>{active.appliedSearch ? 'No matches on this page' : 'No workflows on this page'}</h2>
-              {#if active.nextCursor}<p>There’s more to check. Choose Next page to continue.</p>
+              {#if active.nextCursor && active.appliedSearch}<p>Find next match checks up to {searchBatch} more pages. Next page checks just one.</p>
+              {:else if active.nextCursor}<p>There’s more to check. Choose Next page to continue.</p>
               {:else if !active.truncated}<p>You’ve reached the last page. Go back to the first page or try another search.</p>{/if}
             </div>
           {:else if !active.error}
@@ -939,6 +967,9 @@
           {#if active.truncated && !active.nextCursor}<p class="notice warning">The search stopped early. Try a more specific title or result phrase.</p>{/if}
           {#if active.pageCursor || active.nextCursor}
             <div class="form-actions">
+              {#if active.appliedSearch && !active.workflows.length && active.nextCursor}
+                <button data-workflow-page="seek" onclick={() => continueSearch(active!)}>{active.seeking ? 'Cancel search' : 'Find next match'}</button>
+              {/if}
               {#if active.pageCursor}<button data-workflow-page="first" disabled={active.loading} onclick={() => discover(active!, active!.appliedSearch)}>First page</button>{/if}
               {#if active.nextCursor}<button data-workflow-page="next" disabled={active.loading} onclick={() => discover(active!, active!.appliedSearch, active!.nextCursor!)}>Next page</button>{/if}
             </div>
