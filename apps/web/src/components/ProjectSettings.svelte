@@ -151,6 +151,8 @@
     {/if}
   {:else if draft.id}
     <p class="notice warning">{catalog.loading ? 'Reading the selected project…' : 'This project is unavailable. Refresh the list or choose another registration.'}</p>
+  {:else if draft.choice && !draft.choice.checked}
+    <p role="status">{catalog.error ? 'Refresh project choices to check your folder again.' : 'Checking the selected folder…'}</p>
   {:else if session.can_manage_projects}
     <h2>Attach a folder</h2>
     <button disabled={locked || loading} onclick={() => { trail = []; void browse(); }}>Browse permitted folders</button>
@@ -169,7 +171,9 @@
         <ul>{#each directories.items as folder (folder.path)}
           <li><button type="button" class="quiet" disabled={locked || loading} onclick={() => browse(folder.path)}>{folder.name} →<small>{folder.path}</small></button>
             <button type="button" disabled={locked || loading} onclick={() => {
-              if (!draft.name || draft.name === directories?.items.find(item => item.path === draft.folder)?.name) draft.name = folder.name;
+              const fillName = !draft.name || draft.name === draft.choice?.name;
+              draft.choice = { path: folder.path, name: fillName ? folder.name : undefined, checked: true };
+              if (fillName) draft.name = folder.name;
               draft.folder = folder.path;
               draft.dirty = true;
             }} aria-label={`Use ${folder.name}`}>Use</button></li>
@@ -183,7 +187,7 @@
     <p>No projects available on this page.</p>
   {/if}
 
-  {#if session.can_manage_projects && (!draft.id || project?.can_manage)}
+  {#if session.can_manage_projects && (!draft.id || project?.can_manage) && (!draft.choice || draft.choice.checked)}
     <label>Execution environment<select disabled={locked || !catalog.environments.length} value={environmentKey(selected)} onchange={(event) => {
       const choice = catalog.environments.find(item => environmentKey(item.environment) === event.currentTarget.value);
       if (choice?.available) { draft.settings.environment = copy(choice.environment); draft.dirty = true; }

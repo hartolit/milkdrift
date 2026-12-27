@@ -463,6 +463,55 @@ it('keeps the active download on a matched cursor and drops private answers when
   } finally { vi.useRealTimers(); }
 });
 
+it.each(['workflow_changed', 'resync_required'])('clears folder choices and ignores earlier project reads after %s without capability discovery', async event => {
+  const stream = idleStream(), check = delayedRead<unknown>(), catalog = delayedRead<unknown>(), child = delayedRead<unknown>();
+  const session = { ...fixture.value, can_inspect_projects: true, can_manage_projects: true, capabilities: [], authoring: [], filesystem_roots: [] };
+  const prior = { name: 'Earlier directory', path: '/prior' }, fresh = { name: 'Shared directory', path: '/shared' };
+  let restricted = false, hold = false;
+  const requests = vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string) => {
+    if (path === '/v1/session') return (restricted ? await check.promise : session) as T;
+    if (path.startsWith('/v1/project-directories?')) {
+      if (path.includes('parent=')) return await child.promise as T;
+      return { parent: null, items: [restricted ? fresh : prior], next_cursor: null } as T;
+    }
+    if (path.startsWith('/v1/projects?') && !restricted) {
+      if (hold) return await catalog.promise as T;
+      return { items: [{ id: 'hidden', name: 'Earlier project' }], next_cursor: null } as T;
+    }
+    return { items: [], next_cursor: null, truncated: false } as T;
+  });
+  await connectApp();
+  await fireEvent.click(screen.getByRole('button', { name: 'Projects' }));
+  await fireEvent.input(await screen.findByLabelText('Project name'), { target: { value: 'Keep my draft' } });
+  await fireEvent.click(screen.getByRole('button', { name: 'Browse permitted folders' }));
+  await screen.findByText('/prior');
+  await screen.findByText('Earlier project');
+  hold = true;
+  await fireEvent.click(screen.getByRole('button', { name: 'Refresh project choices' }));
+  const oldCatalog = requests.mock.calls.at(-1)![2];
+  await fireEvent.click(screen.getByRole('button', { name: /^Earlier directory/ }));
+  const oldChild = requests.mock.calls.at(-1)![2];
+  restricted = true;
+  stream.mock.calls[0][1]({ event, data: '{}', id: 'new-grant' });
+  await settleReplies();
+  expect(screen.queryAllByText(/Earlier project|\/prior/)).toHaveLength(0);
+  expect(oldCatalog?.aborted).toBe(true);
+  expect(oldChild?.aborted).toBe(true);
+  expect(requests.mock.calls.at(-1)![0]).toBe('/v1/session');
+  check.resolve(session);
+  await settleReplies();
+  expect(screen.getByLabelText('Project name')).toHaveProperty('value', 'Keep my draft');
+  await fireEvent.click(screen.getByRole('button', { name: 'Browse permitted folders' }));
+  await screen.findByText('/shared');
+  child.resolve({ parent: '/prior', items: [prior], next_cursor: null });
+  catalog.resolve({ items: [{ id: 'hidden', name: 'Earlier project' }], next_cursor: null });
+  await settleReplies();
+  expect(screen.queryAllByText(/Earlier project|\/prior/)).toHaveLength(0);
+  expect(screen.getByText('/shared')).toBeTruthy();
+  expect(requests.mock.calls.filter(([path]) => path === '/v1/session')).toHaveLength(2);
+  expect(requests.mock.calls.every(([, body]) => !body)).toBe(true);
+});
+
 it.each(['Next projects', 'Next folders'])('discards the previous stream and project observations when %s rejects its cursor', async next => {
   const stream = idleStream();
   let revised = false;
@@ -476,12 +525,15 @@ it.each(['Next projects', 'Next folders'])('discards the previous stream and pro
     return { items: [], next_cursor: path.startsWith('/v1/projects?') && !revised ? 'more' : null, truncated: false } as T;
   });
   await connectApp();
-  await fireEvent.click(screen.getByRole('button', { name: 'Projects' }));
-  await fireEvent.click(await screen.findByRole('button', { name: 'Browse permitted folders' }));
-  await screen.findByText('/prior');
   const [, event, signal] = stream.mock.calls[0];
   event({ event: 'workflow_changed', data: '{}', id: 'old-grant' });
   await settleReplies();
+  await fireEvent.click(screen.getByRole('button', { name: 'Projects' }));
+  await fireEvent.click(await screen.findByRole('button', { name: 'Browse permitted folders' }));
+  await screen.findByText('/prior');
+  event({ event: 'workflow_changed', data: '{}', id: 'old-grant' });
+  await settleReplies();
+  expect(screen.getByText('/prior')).toBeTruthy();
   vi.useFakeTimers();
   try {
     await fireEvent.click(screen.getByRole('button', { name: next }));
@@ -493,7 +545,7 @@ it.each(['Next projects', 'Next folders'])('discards the previous stream and pro
     expect(screen.queryByText('/prior')).toBeNull();
     expect(screen.queryByText('Previous project cursor')).toBeNull();
     expect(requests.mock.calls.filter(([path]) => path.includes('cursor=more'))).toHaveLength(1);
-    expect(requests.mock.calls.filter(([path]) => path === '/v1/session')).toHaveLength(3);
+    expect(requests.mock.calls.filter(([path]) => path === '/v1/session')).toHaveLength(4);
     expect(requests.mock.calls.at(-1)?.[0]).toBe('/v1/project-environments');
   } finally { vi.useRealTimers(); }
 });

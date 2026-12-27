@@ -14,7 +14,7 @@
   import { emptyCatalog, projectDraft, type ProjectCatalog, type ProjectDraft } from './lib/projects';
   import { endpointUrl, loadProfiles, maxConnections, saveProfiles } from './lib/connections';
   import type { ConnectionProfile } from './lib/connections';
-  import type { ProjectDto, ProjectEnvironmentPageDto, ProjectPageDto, RenameDaemonReceipt, TaskCapability, TaskSessionDto, WorkflowPageDto, WorkflowReadDto, WorkflowReceipt, WorkflowSummaryDto } from './lib/protocol.generated';
+  import type { ProjectDirectoryPageDto, ProjectDto, ProjectEnvironmentPageDto, ProjectPageDto, RenameDaemonReceipt, TaskCapability, TaskSessionDto, WorkflowPageDto, WorkflowReadDto, WorkflowReceipt, WorkflowSummaryDto } from './lib/protocol.generated';
   import { createCanvas, hasDraft, type CanvasState as TaskDraft, type CanvasTarget as TaskDraftTarget } from './lib/canvas';
   import { DaemonClient, DaemonError } from './lib/transport';
   import { taskCountLabel, timeLabel } from './lib/presentation';
@@ -290,19 +290,20 @@
       if (!session.host_capacity?.can_increase) connection.storage = null;
       if (!session.host_capacity?.can_manage_retention) connection.retention = null;
       if (!session.can_rename_daemon) connection.rename = { name: session.daemon_name, pending: null, dirty: false };
-      const scopeChanged = session.can_inspect_workflows && sessionScope(session) !== sessionScope(connection.session);
-      if (session.can_edit_methods !== connection.session.can_edit_methods || session.can_use_methods !== connection.session.can_use_methods) {
+      const scopeChanged = sessionScope(session) !== sessionScope(connection.session);
+      if (!session.can_edit_methods && connection.session.can_edit_methods) {
         connection.library = { id: '', pending: null };
-        if (!session.can_use_methods) for (const draft of connection.drafts) {
+      }
+      if (!session.can_use_methods && connection.session.can_use_methods) {
+        for (const draft of connection.drafts) {
           draft.methodDraft = undefined;
           draft.pendingMethod = null;
         }
-        if (connection.view === 'methods' && !session.can_edit_methods && !session.can_use_methods) {
-          connection.view = session.can_inspect_workflows ? 'work' : 'settings';
-        }
       }
-      if (!session.can_inspect_projects || session.can_manage_projects !== connection.session.can_manage_projects ||
-          JSON.stringify(session.filesystem_roots) !== JSON.stringify(connection.session.filesystem_roots)) {
+      if (connection.view === 'methods' && !session.can_edit_methods && !session.can_use_methods) {
+        connection.view = session.can_inspect_workflows ? 'work' : 'settings';
+      }
+      if (!session.can_inspect_projects || !session.can_manage_projects && connection.session.can_manage_projects) {
         connection.projectRead?.abort();
         connection.projects = emptyCatalog();
         connection.projectFilter = '';
@@ -320,7 +321,10 @@
       connection.session = { ...session, daemon_name: name.daemon_name, daemon_name_generation: name.daemon_name_generation };
       if (signal) connection.sessionRequired = false;
       cacheName(connection, connection.session.daemon_name);
-      if (scopeChanged) resync(connection, 'page');
+      if (scopeChanged) {
+        if (session.can_inspect_workflows) resync(connection, 'page');
+        else invalidateReads(connection, 'page');
+      }
       return true;
     } catch (failure) {
       if (!signal?.aborted && generation === connection.sessionGeneration) fail(connection, failure);
@@ -342,7 +346,14 @@
     connection.seeking = false;
   }
 
-  function clearWorkflowReads(connection: Connection) {
+  function invalidateReads(connection: Connection, mode: 'observed' | 'page' = 'observed') {
+    // A changed grant can leave the visible session fields unchanged. Hide
+    // scoped views until a new identity check succeeds, including on retry.
+    connection.sessionRequired = mode === 'observed';
+    connection.sessionGeneration++;
+    connection.projectRead?.abort();
+    connection.projects = emptyCatalog();
+    if (connection.projectEdit.choice) connection.projectEdit.choice.checked = false;
     connection.recent = [];
     if (connection.workflows.length) {
       connection.discoveryKey = undefined;
@@ -354,20 +365,15 @@
 
   function resync(connection: Connection, mode: 'observed' | 'page' = 'observed') {
     cancelSnapshot(connection);
-    // A grant can change without altering any of the visible session fields.
-    // Keep retries behind the identity check even if the first check fails.
-    connection.sessionRequired = mode === 'observed';
     connection.observations.abort();
     connection.observations = new AbortController();
-    connection.projectRead?.abort();
-    connection.projects = emptyCatalog();
     connection.cursor = undefined;
     connection.pageCursor = undefined;
     connection.taskCursor = undefined;
     connection.nextCursor = null;
     connection.truncated = false;
     connection.discoveryKey = undefined;
-    clearWorkflowReads(connection);
+    invalidateReads(connection, mode);
     void refresh(connection, mode);
   }
 
@@ -430,6 +436,28 @@
       // Share one scoped offer list across the project editor, task drafts and method tasks.
       // Revoking these choices must leave the visible project registrations readable.
       const catalog = { ...emptyCatalog(), ...page, items, cursor };
+      const draft = connection.projectEdit;
+      const choice = draft.choice;
+      // Session roots can be empty even when folder browsing is permitted.
+      // Confirm the exact selection before restoring the copied name and path.
+      if (choice && !choice.checked) {
+        const query = new SvelteURLSearchParams({ parent: choice.path, limit: '1' });
+        try {
+          const result = await connection.client.request<ProjectDirectoryPageDto>(`/v1/project-directories?${query}`, undefined, signal);
+          if (signal.aborted) return;
+          if (result.parent !== choice.path) throw new Error('The daemon did not confirm the selected folder.');
+          choice.checked = true;
+        } catch (failure) {
+          if (signal.aborted) return;
+          if (failure instanceof DaemonError && (failure.status === 401 || failure.code === 'daemon_identity_mismatch')) throw failure;
+          if (failure instanceof DaemonError && [400, 403, 404].includes(failure.status)) {
+            if (draft.folder === choice.path) draft.folder = '';
+            if (draft.name === choice.name) draft.name = '';
+            draft.choice = undefined;
+            catalog.error = 'The selected folder could not be verified. Choose a permitted folder again.';
+          } else catalog.error = 'The daemon could not confirm the selected folder.';
+        }
+      }
       if (items.length || connection.view === 'projects' && connection.session.can_manage_projects) {
         try {
           const choices = await connection.client.request<ProjectEnvironmentPageDto>('/v1/project-environments', undefined, signal);
@@ -441,8 +469,9 @@
         if (signal.aborted) return;
       }
       connection.projects = catalog;
-      if (connection.projectEdit.id && !items.some(item => item.id === connection.projectEdit.id) && !connection.projectEdit.pending) {
-        connection.projectEdit = projectDraft();
+      if (draft === connection.projectEdit && draft.id && !draft.pending) {
+        const current = items.find(item => item.id === draft.id);
+        if (!current || draft.dirty && !current.can_manage) connection.projectEdit = projectDraft(current);
       }
     } catch (failure) {
       if (signal.aborted) return;
@@ -463,9 +492,10 @@
   }
 
   async function refreshProjects(connection: Connection) {
-    const { signal } = connection.observations;
-    await readProjects(connection, connection.projects.cursor);
-    if (signal.aborted) return;
+    const reading = readProjects(connection, connection.projects.cursor);
+    const signal = connection.projectRead?.signal;
+    await reading;
+    if (signal?.aborted) return;
     if (connection.projectFilter && connection.projectFilter !== 'unassociated'
       && !connection.projects.items.some(item => item.id === connection.projectFilter)) {
       connection.projectFilter = '';
@@ -572,8 +602,7 @@
             if (firstWithoutCursor) {
               firstWithoutCursor = false;
               if (connection.selectedId) cancelSnapshot(connection);
-              connection.sessionRequired = true;
-              clearWorkflowReads(connection);
+              invalidateReads(connection);
             }
             if (event.id) connection.cursor = event.id;
             void refresh(connection, 'observed');
@@ -953,22 +982,30 @@
       {#key active.profile.id}
         {#if active.view === 'settings'}
           <DaemonSettings client={active.client} session={active.session} bind:draft={active.rename} bind:storage={active.storage} bind:retention={active.retention} onrenamed={renamed.bind(null, active)} onrefresh={refreshSession.bind(null, active)} onerror={fail.bind(null, active)} onback={() => { active!.view = 'work'; rememberLocation(); }} />
-        {:else if active.view === 'projects' && active.session.can_inspect_projects}
+        {:else if active.view === 'projects' || active.view === 'methods'}
           {@const connection = active}
-          {#key connection.observations}
-            <ProjectSettings client={connection.client} session={connection.session} catalog={connection.projects} workflow={connection.selected}
-              bind:draft={connection.projectEdit} onpage={readProjects.bind(null, connection)} onrefresh={refreshProjects.bind(null, connection)}
-              onresync={resync.bind(null, connection)} onerror={fail.bind(null, connection)} onback={() => { connection.view = 'work'; rememberLocation(); }} />
-          {/key}
+          {#if connection.sessionRequired}
+            <div class="panel" role="status">
+              {#if connection.reading}Checking access…
+              {:else}<button onclick={() => refresh(connection)}>Retry access check</button>{/if}
+            </div>
+          {:else}
+            {#key connection.observations}
+              {#if connection.view === 'projects' && connection.session.can_inspect_projects}
+                <ProjectSettings client={connection.client} session={connection.session} catalog={connection.projects} workflow={connection.selected}
+                  bind:draft={connection.projectEdit} onpage={readProjects.bind(null, connection)} onrefresh={refreshProjects.bind(null, connection)}
+                  onresync={resync.bind(null, connection)} onerror={fail.bind(null, connection)} onback={() => { connection.view = 'work'; rememberLocation(); }} />
+              {:else if connection.view === 'methods' && (connection.session.can_use_methods || connection.session.can_edit_methods)}
+                <MethodLibrary client={connection.client} session={connection.session} bind:library={connection.library}
+                  projects={connection.projects}
+                  project={connection.projects.items.find(item => item.id === connection.selected?.project_id)}
+                  onerror={fail.bind(null, connection)} onworkflow={selectWorkflow.bind(null, connection)}
+                  onback={() => { connection.view = 'work'; rememberLocation(); }} />
+              {/if}
+            {/key}
+          {/if}
         {:else if active.view === 'models'}
           <ModelsAgents client={active.client} session={active.session} onrefresh={refreshSession.bind(null, active)} onerror={fail.bind(null, active)} onback={() => { active!.view = 'work'; rememberLocation(); }} />
-        {:else if active.view === 'methods' && (active.session.can_use_methods || active.session.can_edit_methods)}
-          {@const connection = active}
-          <MethodLibrary client={connection.client} session={connection.session} bind:library={connection.library}
-            projects={connection.projects}
-            project={connection.projects.items.find(item => item.id === connection.selected?.project_id)}
-            onerror={fail.bind(null, connection)} onworkflow={selectWorkflow.bind(null, connection)}
-            onback={() => { connection.view = 'work'; rememberLocation(); }} />
         {:else}
           {#if visibleDraft && (visibleDraft.target.kind === 'new' || active.selected?.id === visibleDraft.target.workflowId)}
             {@const connection = active}{@const draft = visibleDraft}

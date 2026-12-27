@@ -36,7 +36,7 @@ async function connect(handle: (path: string, body?: unknown) => unknown, choice
   const stream = vi.spyOn(DaemonClient.prototype, 'stream').mockImplementation(async (_path, _event, signal) =>
     new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true })));
   const request = vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string, body?: unknown) => {
-    if (path === '/v1/session') return configured as T;
+    if (path === '/v1/session') return { ...configured } as T;
     if (path === '/v1/project-environments') return (handle(path) ?? { items: [host] }) as T;
     return (handle(path, body) ?? { items: path.startsWith('/v1/projects?') ? [project] : [], next_cursor: null, truncated: false }) as T;
   });
@@ -225,6 +225,7 @@ it('refuses mismatched previews, invalidates a reviewed generation and retains e
   generation = 2;
   await refresh();
   await screen.findByText(/Project settings changed/);
+  expect(request.mock.calls.filter(([path]) => path === '/v1/project-preview')).toHaveLength(2);
   expect(screen.queryByRole('button', { name: 'Start workflow' })).toBeNull();
   await click('Back to draft');
   expect(screen.getByLabelText('What should this task do?')).toHaveProperty('value', title);
@@ -292,6 +293,66 @@ it('preserves the guarded association for exact replay across navigation and sen
   expect(writes[1][1]).toEqual(writes[0][1]);
   await click('Back to work');
   await screen.findByText('Project · Research');
+});
+
+it('keeps the original rename request when the current manager gains another folder', async () => {
+  const late = delayedRead<unknown>(), current = delayedRead<unknown>();
+  const saved = { ...project, generation: 2, name: 'Updated selection' };
+  let widened = false;
+  const { configured, request, refresh } = await connect(path => {
+    if (path === '/v1/project-commands') return late.promise;
+    if (path.startsWith('/v1/projects?') && widened) return current.promise;
+    if (path.startsWith('/v1/project-receipts/')) return { request_id: path.split('/').at(-1), project: saved, workflow_id: null };
+  }, { filesystem_roots: [{ path: '/work', label: 'Work', read: true, write: true }] });
+  await click('Projects');
+  await change('Project', project.id);
+  await input('Project name', saved.name);
+  await click('Rename project');
+  const [, command, signal] = request.mock.calls.at(-1)!;
+  const { request_id } = command as ProjectCommandRequest;
+  widened = true;
+  configured.filesystem_roots = [...configured.filesystem_roots, { path: '/extra', label: 'Extra', read: true, write: false }];
+  await refresh();
+  expect(signal?.aborted).toBe(true);
+  expect(screen.queryByDisplayValue(saved.name)).toBeNull();
+  late.resolve({ request_id, project: saved, workflow_id: null });
+  current.resolve({ items: [saved], next_cursor: null });
+  expect(await screen.findByLabelText('Project name')).toHaveProperty('value', saved.name);
+  await screen.findByText(request_id);
+  await click('Find project receipt');
+  await screen.findByText('Saved Updated selection at generation 2.');
+  expect(request.mock.calls.some(([path]) => path === `/v1/project-receipts/${request_id}`)).toBe(true);
+  expect(request.mock.calls.filter(([, body]) => body)).toHaveLength(1);
+});
+
+it.each(['permitted', 'withdrawn', 'renamed', 'typed'])('checks a folder chosen in the browser after the first hint with no capability list (%s)', async mode => {
+  const chosen = { path: '/earlier', name: 'Earlier directory' };
+  const confirmation = delayedRead<unknown>();
+  const { request, refresh } = await connect(path => {
+    if (path.startsWith('/v1/project-directories?')) {
+      if (path.includes('parent=')) return confirmation.promise;
+      return { parent: null, items: [chosen], next_cursor: null };
+    }
+  }, { capabilities: [], authoring: [], filesystem_roots: [] });
+  await click('Projects');
+  if (mode === 'typed') await input('Existing daemon folder', '/my-draft');
+  else {
+    await click('Browse permitted folders');
+    await click('Use Earlier directory');
+    expect(screen.getByLabelText('Existing daemon folder')).toHaveProperty('value', chosen.path);
+  }
+  if (mode === 'renamed' || mode === 'typed') await input('Project name', 'My name');
+  await refresh();
+  expect(screen.queryByDisplayValue(chosen.path)).toBeNull();
+  expect(screen.queryByDisplayValue(chosen.name)).toBeNull();
+  if (mode === 'permitted') confirmation.resolve({ parent: chosen.path, items: [], next_cursor: null });
+  else if (mode !== 'typed') confirmation.reject(new DaemonError('forbidden', 'Folder permission withdrawn.', 403));
+  const folder = mode === 'permitted' ? chosen.path : mode === 'typed' ? '/my-draft' : '';
+  const name = mode === 'permitted' ? chosen.name : mode === 'withdrawn' ? '' : 'My name';
+  expect(await screen.findByLabelText('Existing daemon folder')).toHaveProperty('value', folder);
+  expect(screen.getByLabelText('Project name')).toHaveProperty('value', name);
+  expect(request.mock.calls.filter(([path]) => path.startsWith('/v1/project-directories?') && path.includes('parent='))).toHaveLength(mode === 'typed' ? 0 : 1);
+  expect(request.mock.calls.every(([, body]) => !body)).toBe(true);
 });
 
 it('keeps the task selected during the session check for a confirmed project addition', async () => {

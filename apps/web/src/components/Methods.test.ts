@@ -48,11 +48,11 @@ async function connect(handle: (path: string, request: MethodCommandRequest) => 
     if (path === '/v1/session') return grant as T;
     if (path.startsWith('/v1/projects?')) return { items: [project], next_cursor: null } as T;
     if (path === '/v1/project-environments') return { items: [workerOffer] } as T;
+    const value = handle(path, body as MethodCommandRequest);
+    if (value !== undefined) return value as T;
     if (path.startsWith('/v1/workflows?')) return { items: [existing], next_cursor: null, truncated: false } as T;
     if (path === '/v1/workflows/workflow-a') return existing as T;
     if (path.includes('/tasks/')) return tasks.find(task => path.endsWith(task.id)) as T;
-    const value = handle(path, body as MethodCommandRequest);
-    if (value !== undefined) return value as T;
     if (path === '/v1/methods') return { items: [compare, calibration].map(method => ({ ...summary, id: method.id, name: method.template.name, can_edit: canEdit })) } as T;
     if (path === '/v1/methods/m-calibrate') return { ...copy(calibration), can_edit: canEdit } as T;
     if (path === '/v1/methods/m-compare') return { ...copy(compare), can_edit: canEdit } as T;
@@ -65,7 +65,7 @@ async function connect(handle: (path: string, request: MethodCommandRequest) => 
   await input('Bearer credential', 'local-test');
   await click('Connect');
   await screen.findByRole('heading', { name: 'Your workflows' });
-  return { grant, request, refresh: async () => {
+  return { grant, request, stream, refresh: async () => {
     stream.mock.calls[0][1]({ event: 'workflow_changed', data: '{}' });
     await new Promise(resolve => setTimeout(resolve, 0));
   } };
@@ -407,6 +407,105 @@ it('opens an accepted producer by export and submits local work only through the
   expect(writes[0][0]).toBe('/v1/workflows/workflow-a/changes');
   expect(writes[0][1]).toMatchObject({ expected_generation: 5, changes: [{ kind: 'revise', task: 'review', expected_version: 1,
     definition: { instructions: 'Only this workflow' } }] });
+});
+
+it.each(['workflow_changed', 'resync_required'])('rechecks the selected method and its workflow links after %s', async event => {
+  const check = delayedRead<unknown>(), late = delayedRead<unknown>();
+  const shared = { ...queued, id: 'use-2', selection: { ...queued.selection, purpose: 'Shared comparison', workflow_id: 'shared' } };
+  const visible = { ...workflow(), id: shared.selection.workflow_id, title: 'Shared workflow' };
+  let restricted = false, reads = 0;
+  const { grant, request, stream } = await connect(path => {
+    if (path.startsWith('/v1/workflows?')) return { items: restricted ? [visible] : [workflow(), visible], next_cursor: null, truncated: false };
+    if (path.startsWith('/v1/method-uses?method_id=')) {
+      if (++reads === 2) return late.promise;
+      return { items: restricted ? [shared] : [queued, shared] };
+    }
+  });
+  await click('Methods');
+  await change('Saved method', compare.id);
+  await fireEvent.click(await screen.findByText('Queued uses you can inspect (2)'));
+  expect(screen.getByText(/Recheck delivery/)).toBeTruthy();
+  await click('Edit method');
+  await input('clock', 'Keep my wording');
+  await click('Refresh library');
+  await waitFor(() => expect(reads).toBe(2));
+  const prior = request.mock.calls.at(-1)![2];
+  restricted = true;
+  request.mockReturnValueOnce(check.promise);
+  stream.mock.calls[0][1]({ event, data: '{}', id: 'new-grant' });
+  await waitFor(() => expect(screen.queryByText(/Recheck delivery/)).toBeNull());
+  expect(prior?.aborted).toBe(true);
+  expect(request.mock.calls.at(-1)![0]).toBe('/v1/session');
+  check.resolve(grant);
+  await fireEvent.click(await screen.findByText('Queued uses you can inspect (1)'));
+  expect(screen.getByLabelText('clock')).toHaveProperty('value', 'Keep my wording');
+  late.resolve({ items: [queued] });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(screen.queryAllByText(/Recheck delivery|Open workflow · workflow-a|Research workflow/)).toHaveLength(0);
+  expect(screen.getByRole('button', { name: visible.title })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Open workflow · shared' })).toBeTruthy();
+  expect(reads).toBe(3);
+  expect(request.mock.calls.every(([, body]) => !body)).toBe(true);
+});
+
+it('keeps an unconfirmed save through a cursorless check and leaves the editor mounted during ordinary updates', async () => {
+  const late = delayedRead<unknown>();
+  let saved!: MethodCommandRequest;
+  const { request, refresh, stream } = await connect((path, body) => {
+    if (path === '/v1/method-commands') { saved = body; return late.promise; }
+    if (path.startsWith('/v1/method-receipts/')) return receipt(saved, compare.id, 2);
+  });
+  await click('Methods');
+  await change('Saved method', compare.id);
+  await click('Edit method');
+  await input('clock', 'Confirm this change');
+  await click('Save method');
+  await refresh();
+  const recovery = await screen.findByRole('button', { name: 'Find method receipt' });
+  late.resolve(receipt(saved, compare.id, 2));
+  await refresh();
+  expect(stream.mock.calls[0][2].aborted).toBe(false);
+  expect(recovery.isConnected).toBe(true);
+  expect(screen.getByLabelText('clock')).toHaveProperty('value', 'Confirm this change');
+  await fireEvent.click(recovery);
+  await screen.findByText('Method saved at generation 2.');
+  expect(request.mock.calls.filter(([path]) => path === '/v1/method-commands')).toHaveLength(1);
+  expect(request.mock.calls.some(([path]) => path === '/v1/method-receipts/' + saved.request_id)).toBe(true);
+});
+
+it('waits for a successful session retry before reopening the library', async () => {
+  const { request, refresh } = await connect(path => {
+    if (path.startsWith('/v1/method-uses?method_id=')) return { items: [queued] };
+  });
+  await click('Methods');
+  await change('Saved method', compare.id);
+  await screen.findByText(/Recheck delivery/);
+  request.mockClear();
+  request.mockRejectedValueOnce(new DaemonError('unavailable', 'Session unavailable', 503));
+  await refresh();
+  await screen.findByText('Session unavailable');
+  expect(screen.queryByText(/Recheck delivery/)).toBeNull();
+  expect(request.mock.calls.map(([path]) => path)).toEqual(['/v1/session']);
+  await click('Retry access check');
+  await screen.findByText(/Recheck delivery/);
+  expect(request.mock.calls[1][0]).toBe('/v1/session');
+  expect(screen.queryByText('Session unavailable')).toBeNull();
+});
+
+it('keeps an authorized library edit when access to workflow uses is withdrawn', async () => {
+  const { grant, request, refresh } = await connect(path => {
+    if (path.startsWith('/v1/method-uses?method_id=')) return { items: [queued] };
+  });
+  await click('Methods');
+  await change('Saved method', compare.id);
+  await screen.findByText(/Recheck delivery/);
+  await click('Edit method');
+  await input('clock', 'Owner revision');
+  request.mockResolvedValueOnce({ ...grant, can_use_methods: false });
+  await refresh();
+  expect(screen.queryByText(/Recheck delivery/)).toBeNull();
+  expect(screen.getByLabelText('clock')).toHaveProperty('value', 'Owner revision');
+  expect(request.mock.calls.filter(([path]) => path.startsWith('/v1/method-uses?'))).toHaveLength(1);
 });
 
 it('drops method drafts on loss of authority and ignores a late reply', async () => {

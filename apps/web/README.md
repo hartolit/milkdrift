@@ -465,8 +465,15 @@ discovery page is loading, further invalidations request one more refresh. Chang
 cancels the earlier read. With no previous stream cursor, the first hint cannot
 confirm that the viewer still has the same access. The client clears recent
 titles, search results and task details, then rechecks the selected page.
-A stream gap or rejected cursor restarts discovery at the first page with
-current permissions. Permitted drafts and the search query survive either check.
+A stream gap or rejected cursor restarts discovery at the first page.
+Both checks clear the folder browser, project choices and method queue.
+After the session check, the client reloads the selected method and its
+visible uses. Choose **Browse permitted folders** again for current folders.
+If you chose **Use**, the client checks that folder before restoring the
+copied path and name. It keeps any name you typed. The client never sends a
+manually typed path for this check. A change to other folders leaves edits
+and unconfirmed requests for projects you can still manage intact.
+Permitted drafts and the search query survive these checks.
 
 Run the frontend checks from this directory:
 

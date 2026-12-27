@@ -15,8 +15,12 @@
   let results = $state<TaskDefinitionDto[]>([]);
   let error = $state('');
   let loading = $state(true);
-  const stale = $derived(results.some(definition => definition.execution?.kind === 'bound'
-    && (definition.execution.binding.generation !== project.generation || definition.execution.binding.project_id !== project.id)));
+  const request = $derived(drawing.request);
+  const tasks = $derived('tasks' in request ? request.tasks : request.changes.filter(change => change.kind === 'add' || change.kind === 'revise'));
+  // Rechecking access can discard a preview. The drawing still names the
+  // generation the user chose, even before a fresh preview arrives.
+  const stale = $derived(tasks.some(({ definition: { execution } }) =>
+    (execution?.kind === 'project' || execution?.kind === 'explicit') && execution.expected_generation !== project.generation));
   const unavailable = $derived.by(() => {
     for (const { execution } of results) {
       if (execution?.kind !== 'bound') continue;
@@ -34,11 +38,10 @@
   });
 
   async function preview(signal: AbortSignal) {
-    const { request } = drawing;
     const project_id = project.id;
-    const tasks = 'tasks' in request ? request.tasks : request.changes.filter(change => change.kind === 'add' || change.kind === 'revise');
     try {
       for (const { definition } of tasks) {
+        if (stale) return;
         const selection = definition.execution;
         if (selection?.kind !== 'project' && selection?.kind !== 'explicit') continue;
         const settings = selection.kind === 'project' ? project.settings : selection.settings;
@@ -71,8 +74,8 @@
 
 <h2>Review project access</h2>
 <p class="field-hint">{project.name} · project generation {project.generation}</p>
-{#if error}<p class="notice error" role="alert">{error} Return to the draft to change the selection.</p>
-{:else if stale}<p class="notice warning">Project settings changed. Return to your draft to review the current generation.</p>
+{#if stale}<p class="notice warning">Project settings changed. Return to your draft to review the current generation.</p>
+{:else if error}<p class="notice error" role="alert">{error} Return to the draft to change the selection.</p>
 {:else if unavailable}<p class="notice warning" role="alert">{unavailable} Return to the draft to choose another environment.</p>
 {:else if loading}<p role="status">Checking each new selection on {session.daemon_name}…</p>
 {:else}

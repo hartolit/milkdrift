@@ -19,6 +19,8 @@ export interface ProjectDraft {
   generation: number | null;
   name: string;
   folder: string;
+  // Only folders returned by the daemon may be sent back for a read check.
+  choice?: { path: string; name?: string; checked: boolean };
   settings: ProjectSettingsDto;
   dirty: boolean;
   pending: ProjectCommandRequest | null;
