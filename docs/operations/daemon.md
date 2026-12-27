@@ -174,6 +174,13 @@ can request a fresh review under the original limits. It cannot restore spent
 rounds. For a failed task, inspect any linked correction and adopt it explicitly
 for the future consumers that should use it.
 
+If a reader is waiting for an output its producer omitted, extend the
+same active review with the settled producer and the alternative evidence.
+Keep the earlier sources. Leave the blocked reader out of the source list,
+since a source must finish before review starts. An unchanged, unstarted
+reader commissioned by that review can then be revised within the grant.
+After withdrawing the grant, use a separate authorized edit instead.
+
 Withdraw assessment for that check to end automatic reviews. This leaves
 already admitted work in place. Use pause or stop for broader control.
 Check other obligations before approving evidence or finishing.

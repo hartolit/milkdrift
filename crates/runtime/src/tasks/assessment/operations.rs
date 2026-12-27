@@ -3,7 +3,7 @@
 //! on one check can see attempts outside its task selection and after expiry.
 use super::{TaskId, TaskRecord, TaskState, WorkflowRecord, invalid};
 mod identity;
-use crate::RuntimeError;
+use crate::{RuntimeError, tasks::inputs::Readiness};
 use identity::Evidence;
 pub(super) use identity::Operation;
 use milkdrift_persistence::{WorkflowReader, review::MAX_WORKFLOW_OPERATIONS};
@@ -46,6 +46,15 @@ impl Operation {
 }
 
 impl Operations {
+    pub(super) fn reserves_unstarted(&self, task: &TaskRecord) -> bool {
+        task.state == TaskState::Queued
+            && task.frozen.is_none()
+            && self
+                .reserved
+                .get(&task.id)
+                .is_some_and(|claim| claim.version == task.version)
+    }
+
     pub(in crate::tasks) fn is_empty(&self) -> bool {
         !self.truncated && self.entered.is_empty() && self.reserved.is_empty()
     }
@@ -197,6 +206,16 @@ impl WorkflowRecord {
                 .tasks
                 .get(id)
                 .ok_or_else(|| invalid("missing proposed operation"))?;
+            // A new plan can wait for a live producer, but a settled one
+            // cannot publish another output. Only inspect settled edges
+            // here. Adoption must preserve plans accepted before settlement.
+            let readiness =
+                Readiness::indexed(&self.tasks, &self.inputs, task, |_| false).map_err(invalid)?;
+            if let Some(reason) = readiness.reason(|_| None) {
+                return Err(invalid(format!(
+                    "{reason}. Choose available evidence for the proposed task"
+                )));
+            }
             let operation = self.operation_identity(task)?;
             self.operations.check(&operation)?;
             let claim = Reservation {

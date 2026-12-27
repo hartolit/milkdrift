@@ -335,22 +335,258 @@ fn block_reader(
 
 #[test]
 fn a_blocked_reader_can_select_an_existing_publication_after_a_failure() -> TestResult {
-    replace_blocked_reader(Blocker::Failed)
+    replace_blocked_reader(Blocker::Failed, false)
 }
 
 #[test]
 fn adoption_keeps_a_reader_blocked_on_an_omitted_publication_until_revision() -> TestResult {
-    replace_blocked_reader(Blocker::Omitted)
+    replace_blocked_reader(Blocker::Omitted, false)
 }
 
-fn replace_blocked_reader(blocker: Blocker) -> TestResult {
+#[test]
+fn raising_the_review_limit_preserves_the_unstarted_reader_after_restart() -> TestResult {
+    replace_blocked_reader(Blocker::Omitted, true)
+}
+
+fn extend_review(check: &Review, fixture: &Fixture, sources: Vec<TaskId>) -> TestResult {
+    guide(
+        &fixture.control,
+        &check.id,
+        "extend",
+        WorkflowDecision::Assess {
+            check: "objective".into(),
+            reviewer: super::MODEL.into(),
+            sources,
+            round_limit: 5,
+            stall_limit: 4,
+            reason: "Review the omitted report and revise the reader".into(),
+        },
+    )
+}
+
+fn propose_revision(
+    check: &Review,
+    fixture: &Fixture,
+    reader: &TaskId,
+    expected_version: u64,
+    evidence: &[TaskId],
+) -> TestResult<TaskId> {
+    let dispatch = check.launch(fixture)?;
+    let reviewer = TaskId::new(dispatch.node().as_str())?;
+    let mut proposal = check.proposal(
+        fixture,
+        &dispatch,
+        "investigate",
+        vec![TaskChange::Revise {
+            task: reader.clone(),
+            expected_version,
+            definition: summary(evidence.first().ok_or("missing source")?)?,
+        }],
+    )?;
+    *proposal.get_mut("evidence").ok_or("missing citations")? = json!(evidence);
+    fixture.respond(
+        dispatch,
+        "Use the earlier successful source",
+        Some(proposal),
+    )?;
+    Ok(reviewer)
+}
+
+#[test]
+fn extending_a_review_replaces_the_pending_reply_but_keeps_the_reader_version_guard() -> TestResult
+{
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::open(root.path())?;
+    let check = Review::prepare(&fixture, 2, 2)?;
+    let (_, producer, reader) = block_reader(&check, &fixture, Blocker::Omitted)?;
+    let sources = vec![check.evidence.clone(), producer];
+    let old = propose_revision(&check, &fixture, &reader, 1, &sources)?;
+    let before = check.row(&fixture)?;
+    extend_review(&check, &fixture, sources.clone())?;
+    drop(fixture);
+    let fixture = reopen(root.path())?;
+    let current = propose_revision(&check, &fixture, &reader, 2, &sources)?;
+    fixture.process()?;
+    let policy = check.policy(&fixture)?;
+    let mut decisions = policy.decisions.iter();
+    let stale = decisions.next().ok_or("lost version refusal")?;
+    assert_eq!(stale.source, current);
+    assert_eq!(stale.disposition, "refused");
+    assert!(stale.reason.contains("version changed"), "{stale:?}");
+    let conflict = decisions.next().ok_or("lost superseded reply")?;
+    assert_eq!(conflict.source, old);
+    assert_eq!(conflict.disposition, "conflict");
+    assert_eq!((policy.rounds, policy.streak), (3, 2));
+    let after = check.row(&fixture)?;
+    assert_eq!(after.tasks.get(&reader), before.tasks.get(&reader));
+    assert_eq!(after.admitted_model_batches, 1);
+    assert!(fixture.runtime.tick(2)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_new_grant_cannot_recover_withdrawn_or_superseded_work() -> TestResult {
+    enum Change {
+        Disable,
+        ReplaceRequirement,
+        Replace,
+        DropEvidence,
+        OmitProducer,
+        SelectReader,
+    }
+    for change in [
+        Change::Disable,
+        Change::ReplaceRequirement,
+        Change::Replace,
+        Change::DropEvidence,
+        Change::OmitProducer,
+        Change::SelectReader,
+    ] {
+        let root = tempfile::tempdir()?;
+        let fixture = Fixture::open(root.path())?;
+        let check = Review::prepare(&fixture, 1, 1)?;
+        let (_, producer, reader) = block_reader(&check, &fixture, Blocker::Omitted)?;
+        let mut sources = vec![check.evidence.clone(), producer.clone()];
+        match change {
+            Change::Disable => guide(
+                &fixture.control,
+                &check.id,
+                "withdraw",
+                WorkflowDecision::DisableAssessment {
+                    check: "objective".into(),
+                    reason: "Withdraw permission for the earlier reader".into(),
+                },
+            )?,
+            Change::ReplaceRequirement => {
+                let (verifier, dispatch) = super::scope::freeze_verifier(&fixture, &check)?;
+                fixture.respond(dispatch, "No verdict yet", None)?;
+                guide(
+                    &fixture.control,
+                    &check.id,
+                    "change",
+                    WorkflowDecision::Amend {
+                        reason: "Reuse the label for a verifier".into(),
+                        checks: vec![milkdrift_blueprint::ProtectedCheck {
+                            name: "objective".into(),
+                            verifier,
+                            output: "verdict".into(),
+                            positive: "pass".into(),
+                            owner_approval: true,
+                        }],
+                    },
+                )?;
+            }
+            Change::Replace => {
+                let mut definition = check
+                    .row(&fixture)?
+                    .tasks
+                    .get(&reader)
+                    .ok_or("lost reader")?
+                    .definition
+                    .clone();
+                definition.title = "Owner's replacement".into();
+                check.edit(
+                    &fixture,
+                    "replace",
+                    TaskChange::Revise {
+                        task: reader.clone(),
+                        expected_version: 1,
+                        definition,
+                    },
+                )?;
+            }
+            Change::DropEvidence => sources = vec![producer],
+            Change::OmitProducer => sources = vec![check.evidence.clone()],
+            Change::SelectReader => sources.push(reader.clone()),
+        }
+        let before = check.row(&fixture)?;
+        let previous = before.tasks.get(&reader).ok_or("missing reader")?;
+        extend_review(&check, &fixture, sources.clone())?;
+        if matches!(change, Change::SelectReader) {
+            fixture.process()?;
+            let policy = check.policy(&fixture)?;
+            assert_eq!(policy.status(), "waiting");
+            assert!(policy.reason.contains("settle"), "{policy:?}");
+            assert_eq!(policy.rounds, 1);
+        } else {
+            propose_revision(&check, &fixture, &reader, previous.version, &sources)?;
+            fixture.process()?;
+            let policy = check.policy(&fixture)?;
+            let decision = policy.decisions.front().ok_or("missing decision")?;
+            assert_eq!(decision.disposition, "refused", "{decision:?}");
+            assert!(decision.reason.contains("observed future"), "{decision:?}");
+        }
+        let after = check.row(&fixture)?;
+        assert_eq!(after.tasks.get(&reader), Some(previous));
+        assert_eq!(after.admitted_model_batches, 1);
+        assert!(fixture.runtime.tick(2)?.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn extending_a_full_review_refuses_an_extra_source_without_dropping_plans() -> TestResult {
+    use milkdrift_persistence::review::MAX_OBSERVED;
+
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::open(root.path())?;
+    let check = Review::prepare(&fixture, 1, 1)?;
+    let dispatch = check.launch(&fixture)?;
+    let mut changes = Vec::new();
+    for index in 1..MAX_OBSERVED {
+        let mut definition = measurement()?;
+        definition.inputs.insert(
+            "sample".into(),
+            super::TaskInputBinding::Inline {
+                value: TaskInputValue::Text {
+                    text: format!("sample {index}"),
+                },
+            },
+        );
+        changes.push(TaskChange::Add {
+            alias: TaskId::new(format!("sample{index}"))?,
+            definition,
+        });
+    }
+    let proposal = check.proposal(&fixture, &dispatch, "investigate", changes)?;
+    fixture.respond(dispatch, "Measure each sample", Some(proposal))?;
+    fixture.process()?;
+    let policy = check.policy(&fixture)?;
+    let admitted = policy.decisions.front().ok_or("lost plans")?;
+    assert_eq!(admitted.tasks.len() + 1, MAX_OBSERVED, "{admitted:?}");
+    let extra = super::scope::add(&fixture, &check, "extra", measurement()?)?;
+    let before = check.row(&fixture)?;
+    let mut grant = assess("objective", &check.evidence);
+    if let WorkflowDecision::Assess { sources, .. } = &mut grant {
+        sources.push(extra);
+    }
+    let refusal = fixture
+        .control
+        .preview_direction(&actor()?, &check.id, before.generation, &grant)
+        .err()
+        .ok_or("oversized scope was allowed")?;
+    assert!(
+        refusal.to_string().contains("narrow the assessment"),
+        "{refusal}"
+    );
+    assert_eq!(check.row(&fixture)?, before);
+    extend_review(&check, &fixture, vec![check.evidence.clone()])?;
+    assert_eq!(check.policy(&fixture)?.decisions, policy.decisions);
+    fixture.verify_import(&check.id)
+}
+
+fn replace_blocked_reader(blocker: Blocker, extend: bool) -> TestResult {
     for point in [
         FaultPoint::BeforeCommandCommit,
         FaultPoint::AfterCommandCommit,
     ] {
         let root = tempfile::tempdir()?;
         let fixture = Fixture::open(root.path())?;
-        let check = Review::prepare(&fixture, 5, 4)?;
+        let check = if extend {
+            Review::prepare(&fixture, 1, 1)?
+        } else {
+            Review::prepare(&fixture, 5, 4)?
+        };
         let (reviewer, original, queued) = block_reader(&check, &fixture, blocker)?;
         let before = check.row(&fixture)?;
         // Physical 48 recorded the accepted edits and starts without
@@ -382,24 +618,21 @@ fn replace_blocked_reader(blocker: Blocker) -> TestResult {
             Some(expected.get("reserved").ok_or("lost reader reservation")?)
         );
         let previous = before.tasks.get(&queued).ok_or("missing reader")?;
-        let dispatch = check.launch(&fixture)?;
-        let mut proposal = check.proposal(
-            &fixture,
-            &dispatch,
-            "investigate",
-            vec![TaskChange::Revise {
-                task: queued.clone(),
-                expected_version: previous.version,
-                definition: summary(&check.evidence)?,
-            }],
-        )?;
-        *proposal.get_mut("evidence").ok_or("missing citations")? =
-            json!([check.evidence, original]);
-        fixture.respond(
-            dispatch,
-            "Use the earlier successful source",
-            Some(proposal),
-        )?;
+        let sources = vec![check.evidence.clone(), original.clone()];
+        let fixture = if extend {
+            let policy = check.policy(&fixture)?;
+            assert_eq!(policy.status(), "waiting");
+            drop(fixture);
+            let fixture = reopen(root.path())?;
+            extend_review(&check, &fixture, sources.clone())?;
+            let renewed = check.policy(&fixture)?;
+            assert_eq!(renewed.decisions, policy.decisions);
+            assert_eq!((renewed.rounds, renewed.streak), (1, 1));
+            fixture
+        } else {
+            fixture
+        };
+        propose_revision(&check, &fixture, &queued, previous.version, &sources)?;
         let pending = check.row(&fixture)?;
         *fixture.faults.0.lock().map_err(|_| "fault lock")? = Some((point, false));
         assert!(fixture.process().is_err());

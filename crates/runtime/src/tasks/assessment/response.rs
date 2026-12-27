@@ -14,6 +14,7 @@ use crate::{
 use milkdrift_blueprint::{
     TaskChange, TaskDefinition, TaskInputBinding as Binding, TaskInputValue as Value,
 };
+use milkdrift_capability::ArtifactReference;
 use milkdrift_persistence::WorkflowCommandReceipt;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -131,16 +132,12 @@ impl TaskRuntime {
 }
 
 impl WorkflowRecord {
-    fn check_assessment_inputs(
-        &self,
-        source: &TaskId,
+    // Output and outcome bindings require explicit dependencies. Inline
+    // references need a separate comparison against actual review inputs.
+    pub(super) fn check_assessment_inputs(
         definition: &TaskDefinition,
+        selected: impl Fn(&ArtifactReference) -> bool,
     ) -> Result<(), RuntimeError> {
-        let start = self
-            .tasks
-            .get(source)
-            .and_then(|task| task.frozen.as_ref())
-            .ok_or_else(|| invalid("missing reviewer start"))?;
         for input in definition.inputs.values() {
             match input {
                 Binding::Supplied { .. } => {
@@ -150,11 +147,7 @@ impl WorkflowRecord {
                 }
                 Binding::Inline {
                     value: Value::Artifact { reference },
-                } if !start
-                    .inputs
-                    .values()
-                    .any(|value| matches!(value,Value::Artifact{reference:r} if r==reference)) =>
-                {
+                } if !selected(reference) => {
                     return Err(invalid("an artifact was not part of this assessment"));
                 }
                 Binding::Inline {
@@ -169,6 +162,7 @@ impl WorkflowRecord {
         }
         Ok(())
     }
+
     pub(in crate::tasks) fn check_proposal(
         &self,
         source: &TaskId,
@@ -279,7 +273,16 @@ impl WorkflowRecord {
                 (None, Choice::Investigate) => {}
                 _ => return Err(invalid("repair must link an observed failed task")),
             }
-            self.check_assessment_inputs(source, definition)?;
+            let start = self
+                .tasks
+                .get(source)
+                .and_then(|task| task.frozen.as_ref())
+                .ok_or_else(|| invalid("missing reviewer start"))?;
+            Self::check_assessment_inputs(definition, |reference| {
+                start.inputs.values().any(
+                    |value| matches!(value, Value::Artifact { reference: r } if r == reference),
+                )
+            })?;
         }
         Ok(())
     }

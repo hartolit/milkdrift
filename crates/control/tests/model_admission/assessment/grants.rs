@@ -344,21 +344,23 @@ fn review_verifier(fixture: &Fixture, check: &Review) -> TestResult<(TaskId, Exe
     Ok((id, dispatch))
 }
 
-fn fact(instructions: &str, id: &TaskId) -> TestResult<Value> {
+pub(super) fn observation(instructions: &str, id: &TaskId) -> TestResult<Option<Value>> {
     let (_, json) = instructions
         .split_once("bytes): ")
         .ok_or("missing review manifest")?;
     let value: Value = serde_json::from_str(json)?;
-    value
+    let observations = value
         .get("observations")
         .and_then(Value::as_array)
-        .and_then(|facts| {
-            facts
-                .iter()
-                .find(|f| f.get("task").and_then(Value::as_str) == Some(id.as_str()))
-        })
-        .cloned()
-        .ok_or_else(|| "verifier missing from manifest".into())
+        .ok_or("missing observations")?;
+    Ok(observations
+        .iter()
+        .find(|f| f.get("task").and_then(Value::as_str) == Some(id.as_str()))
+        .cloned())
+}
+
+fn fact(instructions: &str, id: &TaskId) -> TestResult<Value> {
+    observation(instructions, id)?.ok_or_else(|| "verifier missing from manifest".into())
 }
 
 fn assert_manifest(

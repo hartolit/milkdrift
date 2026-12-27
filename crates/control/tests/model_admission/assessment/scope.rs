@@ -394,10 +394,16 @@ fn disabling_review_releases_a_stopped_source_and_expired_detail_cannot_be_selec
 
 #[test]
 fn an_absent_optional_output_cannot_justify_a_second_measurement() -> TestResult {
-    let root = tempfile::tempdir()?;
-    let fixture = Fixture::open(root.path())?;
-    let check = Review::prepare(&fixture, 5, 4)?;
-    let dispatch = check.launch(&fixture)?;
+    propose_reader_after_omission(true)
+}
+
+#[test]
+fn a_new_reader_cannot_require_a_publication_already_omitted() -> TestResult {
+    propose_reader_after_omission(false)
+}
+
+fn omit_publication(check: &Review, fixture: &Fixture) -> TestResult<TaskId> {
+    let dispatch = check.launch(fixture)?;
     let mut definition = measurement()?;
     definition.outputs.insert(
         "extra".into(),
@@ -406,7 +412,7 @@ fn an_absent_optional_output_cannot_justify_a_second_measurement() -> TestResult
         }))?,
     );
     let proposal = check.proposal(
-        &fixture,
+        fixture,
         &dispatch,
         "investigate",
         vec![TaskChange::Add {
@@ -423,14 +429,23 @@ fn an_absent_optional_output_cannot_justify_a_second_measurement() -> TestResult
         .ok_or("missing measurement")?;
     let id = TaskId::new(probe.node().as_str())?;
     fixture.respond(probe, "No optional report", None)?;
+    Ok(id)
+}
+
+fn propose_reader_after_omission(optional: bool) -> TestResult {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::open(root.path())?;
+    let check = Review::prepare(&fixture, 5, 4)?;
+    let id = omit_publication(&check, &fixture)?;
     let dispatch = check.launch(&fixture)?;
+    let reviewer = TaskId::new(dispatch.node().as_str())?;
     let mut retry = summary(&id)?;
     retry.inputs.insert(
         "report".into(),
         TaskInputBinding::TaskOutput {
             task: id.clone(),
             output: "extra".into(),
-            optional: true,
+            optional,
         },
     );
     let mut proposal = check.proposal(
@@ -444,11 +459,92 @@ fn an_absent_optional_output_cannot_justify_a_second_measurement() -> TestResult
     )?;
     *proposal.get_mut("evidence").ok_or("missing citations")? = json!([check.evidence, id]);
     fixture.respond(dispatch, "Measure again", Some(proposal))?;
+    let before = check.row(&fixture)?;
     fixture.process()?;
     let policy = check.policy(&fixture)?;
     let decision = policy.decisions.front().ok_or("missing disposition")?;
-    assert_eq!(decision.disposition, "refused");
-    assert!(decision.reason.contains("already tried"), "{decision:?}");
+    assert_eq!(decision.disposition, "refused", "{decision:?}");
+    let reason = if optional {
+        "already tried"
+    } else {
+        "missing output"
+    };
+    assert!(decision.reason.contains(reason), "{decision:?}");
+    assert!(decision.tasks.is_empty());
+    let after = check.row(&fixture)?;
+    let entry = after.admissions.get(&reviewer).ok_or("lost review")?;
+    assert!(entry.aliases.is_empty());
+    assert_eq!(after.admitted_tasks, before.admitted_tasks);
+    assert_eq!(after.admitted_model_batches, before.admitted_model_batches);
+    assert_eq!(after.tasks.get(&id), before.tasks.get(&id));
+    assert!(fixture.runtime.tick(2)?.is_empty());
+    drop(fixture);
+    let fixture = reopen(root.path())?;
+    fixture.process()?;
+    assert_eq!(check.row(&fixture)?, after);
+    Ok(())
+}
+
+#[test]
+fn extending_a_review_keeps_an_inline_reader_only_with_its_publication() -> TestResult {
+    for selected in [true, false] {
+        let root = tempfile::tempdir()?;
+        let fixture = Fixture::open(root.path())?;
+        let check = Review::prepare(&fixture, 5, 4)?;
+        let producer = omit_publication(&check, &fixture)?;
+        let dispatch = check.launch(&fixture)?;
+        let reference = check
+            .row(&fixture)?
+            .tasks
+            .get(&producer)
+            .and_then(|t| t.effective_result())
+            .and_then(|r| r.outputs.get("model_response"))
+            .ok_or("missing report")?
+            .clone();
+        let mut reader = task("Summarize", "Read the report.")?;
+        reader.inputs.insert(
+            "report".into(),
+            TaskInputBinding::Inline {
+                value: TaskInputValue::Artifact { reference },
+            },
+        );
+        let mut proposal = check.proposal(
+            &fixture,
+            &dispatch,
+            "investigate",
+            vec![TaskChange::Add {
+                alias: TaskId::new("reader")?,
+                definition: reader,
+            }],
+        )?;
+        *proposal.get_mut("evidence").ok_or("missing citations")? =
+            json!([check.evidence, producer]);
+        fixture.respond(dispatch, "Read", Some(proposal))?;
+        fixture.process()?;
+        let prior = check.policy(&fixture)?;
+        let decision = prior.decisions.front().ok_or("missing disposition")?;
+        assert_eq!(decision.disposition, "investigate", "{decision:?}");
+        let id = decision.tasks.first().ok_or("missing reader")?;
+        let mut grant = assess("objective", &check.evidence);
+        if selected && let WorkflowDecision::Assess { sources, .. } = &mut grant {
+            sources.push(producer);
+        }
+        guide(&fixture.control, &check.id, "renew", grant)?;
+        let request = fixture
+            .runtime
+            .next_assessment(&check.id)?
+            .ok_or("no review")?;
+        let [TaskChange::Add { definition, .. }] = request.batch.changes.as_slice() else {
+            return Err("expected one assessment".into());
+        };
+        let shown = super::grants::observation(&definition.instructions, id)?;
+        assert_eq!(shown.is_some(), selected);
+        if let Some(shown) = shown {
+            assert_eq!(shown.get("version"), Some(&json!(1)));
+            assert_eq!(shown.get("selected"), Some(&json!(false)));
+            assert_eq!(shown.get("entered"), Some(&json!(false)));
+        }
+    }
     Ok(())
 }
 

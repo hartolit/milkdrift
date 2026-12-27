@@ -1,12 +1,12 @@
 //! Only facts explicitly named by this check or admitted for it can wake it.
 //! Progress text and changes to other branches leave the evidence epoch alone.
 use super::{
-    Assessment, Observation, TaskRecord, TaskState, WorkflowDecision, WorkflowRecord, bounded,
-    digest, invalid, requirements::requirement,
+    Assessment, MAX_OBSERVED, Observation, TaskId, TaskRecord, TaskState, WorkflowDecision,
+    WorkflowRecord, bounded, digest, invalid, requirements::requirement,
 };
 use crate::{CommandAuthorityClaim, RuntimeError, Steering, tasks::grant};
 use milkdrift_persistence::review::UNAVAILABLE;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 
 impl Observation {
     pub(super) fn read(task: &TaskRecord) -> Result<Self, RuntimeError> {
@@ -55,6 +55,61 @@ fn changed_objective(previous: &Steering, next: &Steering) -> bool {
 }
 
 impl WorkflowRecord {
+    fn assessment_scope(
+        &self,
+        direction: &Steering,
+        check: &str,
+        reviewer: &str,
+        sources: &[TaskId],
+    ) -> Result<BTreeSet<TaskId>, RuntimeError> {
+        let mut selected: BTreeSet<_> = sources.iter().cloned().collect();
+        if let Some(c) = direction.checks.iter().find(|c| c.name == check) {
+            selected.insert(c.verifier.clone());
+        }
+        // A change of requirement disables its old grant. Extending a
+        // live grant can keep that check's own unstarted work in view.
+        // Making the reader a source would instead wait for it to finish.
+        // Never recover plans from a decision log or another check's claims.
+        let mut scope = selected.clone();
+        if let Some(prior) = self.assessment.get(check)
+            && prior.enabled
+            && prior.version == direction.version
+            && prior.reviewer == reviewer
+            && prior.grant == grant::reference(&self.execution_authority)
+            && prior.sources.iter().all(|id| sources.contains(id))
+        {
+            let published = |reference: &milkdrift_capability::ArtifactReference| {
+                selected.iter().any(|id| {
+                    self.tasks
+                        .get(id)
+                        .filter(|t| t.state == TaskState::Completed)
+                        .and_then(TaskRecord::effective_result)
+                        .is_some_and(|result| result.outputs.values().any(|r| r == reference))
+                })
+            };
+            for (id, observation) in &prior.observed {
+                if let Some(task) = self.tasks.get(id)
+                    && task.version == observation.version
+                    && self.operations.reserves_unstarted(task)
+                    && direction.permits(task)
+                    && task
+                        .definition
+                        .dependencies
+                        .iter()
+                        .chain(&task.definition.corrective_of)
+                        .all(|source| selected.contains(source))
+                    && Self::check_assessment_inputs(&task.definition, published).is_ok()
+                {
+                    scope.insert(id.clone());
+                }
+            }
+        }
+        if scope.len() > MAX_OBSERVED {
+            return Err(invalid("narrow the assessment before adding more sources"));
+        }
+        Ok(scope)
+    }
+
     pub(in crate::tasks) fn check_assessment_command(
         &self,
         actor: &str,
@@ -96,6 +151,7 @@ impl WorkflowRecord {
                         ));
                     }
                 }
+                self.assessment_scope(direction, check, reviewer, sources)?;
             }
             WorkflowDecision::DisableAssessment { check, .. }
                 if !self.assessment.get(check).is_some_and(|p| p.enabled) =>
@@ -141,23 +197,17 @@ impl WorkflowRecord {
                     "use the current workflow execution grant for ongoing review",
                 ));
             }
-            let mut observed = BTreeMap::new();
-            for id in sources {
-                observed.insert(
-                    id.clone(),
-                    Observation::read(self.tasks.get(id).ok_or_else(|| invalid("source absent"))?)?,
-                );
-            }
-            if let Some(c) = next.checks.iter().find(|c| &c.name == check) {
-                observed.insert(
-                    c.verifier.clone(),
-                    Observation::read(
-                        self.tasks
-                            .get(&c.verifier)
-                            .ok_or_else(|| invalid("verifier absent"))?,
-                    )?,
-                );
-            }
+            let observed = self
+                .assessment_scope(next, check, reviewer, sources)?
+                .into_iter()
+                .map(|id| {
+                    let task = self
+                        .tasks
+                        .get(&id)
+                        .ok_or_else(|| invalid("source absent"))?;
+                    Ok((id, Observation::read(task)?))
+                })
+                .collect::<Result<_, RuntimeError>>()?;
             let account = self.allocation(next, check)?;
             self.detached_reviews = account.detached;
             let prior = self.assessment.remove(check);

@@ -549,7 +549,14 @@ observed dependencies or new aliases in the same batch. A workflow input
 outside the snapshot requires a separate authorized edit.
 
 A reviewer can revise a queued, unfrozen reader to use a distinct
-observation if a required publication never arrived. Only an accepted
+observation if a required publication never arrived. A newly proposed
+reader cannot require an output the producer already omitted. Extending
+an active review under the same direction, reviewer and execution grant
+can keep its unchanged, unstarted plans in view. Keep the prior sources
+and select the plans' dependencies, correction targets and referenced
+publications. The check verifier is already selected. These plans count
+against the observation bound. Withdrawal ends this continuity.
+Only an accepted
 replacement or withdrawal releases the old plan while it is still pending.
 Changing an alias or reordering claims cannot authorize the same operation
 again. Enrollment counts attempts still running or uncertain at that point.
