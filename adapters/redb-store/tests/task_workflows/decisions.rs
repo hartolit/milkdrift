@@ -312,7 +312,18 @@ fn releasing_a_review_reservation_requires_the_corresponding_task_change() -> Te
     assert_eq!(store.workflow_storage_usage()?, usage);
     let mut rewritten = direction_change(3)?;
     rewritten.snapshot.activity.task_count = 1;
-    rewritten.snapshot.document["operations"] = reserve.snapshot.document["operations"].clone();
+    let reservations = reserve
+        .snapshot
+        .document
+        .get("operations")
+        .ok_or("operations")?
+        .clone();
+    rewritten
+        .snapshot
+        .document
+        .as_object_mut()
+        .ok_or("workflow")?
+        .insert("operations".into(), reservations.clone());
     store.commit_workflow(reserve)?;
     let usage = store.workflow_storage_usage()?;
     for (field, replacement) in [
@@ -320,7 +331,11 @@ fn releasing_a_review_reservation_requires_the_corresponding_task_change() -> Te
         ("evidence", json!({"selected": "c".repeat(64)})),
     ] {
         let mut edit = rewritten.clone();
-        edit.snapshot.document["operations"]["reserved"]["probe"]["operation"][field] = replacement;
+        *edit
+            .snapshot
+            .document
+            .pointer_mut(&format!("/operations/reserved/probe/operation/{field}"))
+            .ok_or("reservation field")? = replacement;
         assert!(store.commit_workflow(edit.clone()).is_err());
         edit.task_rows.insert(id.clone(), row.clone());
         assert!(store.commit_workflow(edit).is_err(), "{field}");
@@ -333,8 +348,9 @@ fn releasing_a_review_reservation_requires_the_corresponding_task_change() -> Te
         store
             .workflow(&WorkflowId::new("brief")?)?
             .ok_or("lost workflow")?
-            .document["operations"],
-        rewritten.snapshot.document["operations"]
+            .document
+            .get("operations"),
+        Some(&reservations)
     );
     let mut release = direction_change(3)?;
     release.snapshot.activity.task_count = 1;
