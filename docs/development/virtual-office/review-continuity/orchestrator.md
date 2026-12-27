@@ -91,8 +91,15 @@ review exposure and distinguish fresh evidence from a repeated reading.
 ## Integrate and report
 
 Review combined behavior and the staged diff. Follow the [local checkpoint procedure](../../workflow.md#commit-working-changes-regularly).
-Keep coupled contract changes with callers. Update the [handoffs](README.md#assignments-and-handoffs)
-after each checked outcome. Record actual start and finish times, waiting for
+Keep coupled contract changes with callers. Replace the relevant [handoff](README.md#assignments-and-handoffs)
+as each worker returns, before a long verification run, after each suite and
+whenever a failure changes the next action. Identify the tested commit or
+uncommitted paths, result, evidence location, remaining work and exact next
+check. Save a local office checkpoint at integration boundaries. Keep the
+tested candidate fixed during qualification, isolating it from office edits
+when necessary. Keep one current entry per assignment.
+
+Record actual start and finish times, waiting for
 files, Cargo and exclusive fixtures, repeated builds, invalidated runs, reasons
 for failures and the longest dependency chain under ignored `target/sprint4/`.
 Use the measurements to adjust the next phase. Report overlap separately from
