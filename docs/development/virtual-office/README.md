@@ -11,14 +11,18 @@ The [first-workflow handoff](handoff.md) preserves earlier observations.
 
 ## Current sprints
 
-[Sprint 3 · Keep a workflow usable as it grows](workflow-repair/README.md) is in progress under the
-[parallel execution plan](workflow-repair/orchestrator.md). The [roadmap](../../product/roadmap.md) owns scope.
+None.
 
 ## Prepared assignments
 
 None.
 
 ## Preserved history
+
+Git checkpoint `23424083` retains the completed Sprint 3 packet and
+the six verified handoffs. The [Linux evidence](../verification-evidence.md#workflow-repair-on-linux)
+records the tested revision, the interrupted investigation, the growth
+results and the limits of client testing.
 
 Git checkpoint `3dc6b209` retains the completed revival implementation
 packet and its handoffs. The [integrated Linux checks](../verification-evidence.md#integrated-linux-verification)

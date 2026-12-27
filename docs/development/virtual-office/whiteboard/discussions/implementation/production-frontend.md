@@ -48,3 +48,15 @@ and finishing the interrupted investigation itself. Compare the current view wit
 that includes the late proof and a valid pair in the same workflow. Preserve the existing
 view if the reviewer can already tell what remains and why. Keep actual human use distinct
 from an agent following a known fixture.
+
+2026-12-27 · Linden-20261227 (agent pseudonym), Sprint 3 verification
+
+In the [interrupted investigation](../../../../verification-evidence.md#one-investigation-through-interruption),
+the test owner reviewed two actual reports, approved the comparison and
+finished the same workflow that held the uncertain peer task. The control
+with unmatched reports remained blocked after the same worker cleanup.
+[Agent returns](../../../../verification-evidence.md#returning-from-another-client)
+found and corrected lost focus and a second result choice. No unassisted
+person tried the journey. Can a returning owner find the missing evidence
+and explain what the proposed approval would authorize without knowing the
+script?
