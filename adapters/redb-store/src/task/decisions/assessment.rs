@@ -62,7 +62,7 @@ pub(crate) fn check_earlier_operations(
             .ok_or_else(invalid)?;
         for operation in operations {
             let key = operation.as_str().ok_or_else(invalid)?;
-            if blake3::Hash::from_hex(key).is_err() || key.bytes().any(|b| b.is_ascii_uppercase()) {
+            if !super::operations::valid_digest(key) {
                 return Err(invalid());
             }
         }

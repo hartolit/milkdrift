@@ -228,9 +228,11 @@ The [decision head](src/task/decisions.rs) binds the comparison history
 rebuilt at cutover. Further decisions record its digest when it changes.
 The [writer](src/task/decisions/operations.rs) checks that earlier entries
 remain and each reservation still names a live, unentered version. Resubmitting
-that task row cannot replace its reserved operation. When the task first
-freezes, runtime can fill in the pending input comparison without changing
-the operation's configuration. If an
+that task row cannot replace its reserved operation. At the first freeze
+runtime must resolve pending inputs without changing the configuration.
+Required evidence cannot become empty. A settlement must have been allowed
+by the reservation. Entry must append that same resolved comparison before
+the writer can release the reservation. If an
 older operation cannot be compared, automatic review pauses for all checks
 in that workflow. Manual control remains available. Changes to requirements,
 grants and displaced spending still need an authorized command receipt.

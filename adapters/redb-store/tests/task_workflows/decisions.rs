@@ -257,6 +257,96 @@ fn assessment_refuses_an_unapproved_policy_invalid_source_and_an_edited_earlier_
 }
 
 #[test]
+fn a_review_reservation_must_resolve_at_freeze_and_follow_its_entry() -> TestResult {
+    let task = TaskId::new("probe")?;
+    let invocation = milkdrift_capability::InvocationId::new("measurement")?;
+    let selected = json!({"selected": "c".repeat(64)});
+    let settlement = json!({"settlement": "d".repeat(64)});
+    let operation = |evidence: &Value| json!({"configuration":"a".repeat(64),"evidence":evidence});
+    for (required, outcome, resolved) in [
+        (true, false, selected),
+        (false, false, json!("empty")),
+        (true, true, settlement.clone()),
+    ] {
+        let root = tempfile::tempdir()?;
+        let open = || RedbStore::open_with_config(config(root.path()));
+        let store = open()?;
+        store.commit_workflow(direction_change(1)?)?;
+        let pending = json!({"pending":{"task":task,"version":1,"required":required,
+                                       "may_include_settlement":outcome}});
+        let change = |generation, evidence: &Value| -> TestResult<WorkflowCommit> {
+            let mut change = direction_change(generation)?;
+            let snapshot = &mut change.snapshot;
+            snapshot.activity.task_count = 1;
+            let mut row = super::dispatch::row(
+                &snapshot.workflow,
+                &task,
+                &invocation,
+                3,
+                generation == 4,
+                None,
+            );
+            let fields = row.as_object_mut().ok_or("row")?;
+            fields.insert("directions".into(), json!({"1":2}));
+            if generation == 2 {
+                fields.insert("state".into(), json!("queued"));
+                fields.insert("frozen".into(), Value::Null);
+            }
+            change.task_rows.insert(task.clone(), row);
+            let memory = if generation == 4 {
+                snapshot.load = Some(super::active::occupied(1));
+                snapshot.entered_invocations.push(invocation.clone());
+                snapshot.open_outputs.insert(invocation.clone(), 64);
+                json!({"truncated":false,"entered":[operation(evidence)],"reserved":{}})
+            } else {
+                json!({"truncated":false,"entered":[],
+                    "reserved":{"probe":{"version":1,"operation":operation(evidence)}}})
+            };
+            snapshot
+                .document
+                .as_object_mut()
+                .ok_or("workflow")?
+                .insert("operations".into(), memory);
+            Ok(change)
+        };
+        store.commit_workflow(change(2, &pending)?)?;
+        let usage = store.workflow_storage_usage()?;
+        let mut invalid = vec![pending.clone(), json!({"selected": "incomplete"})];
+        if required {
+            invalid.push(json!("empty"));
+        }
+        if !outcome {
+            invalid.push(settlement.clone());
+        }
+        for wrong in invalid {
+            assert!(
+                store.commit_workflow(change(3, &wrong)?).is_err(),
+                "{wrong}"
+            );
+        }
+        assert_eq!(store.workflow_storage_usage()?, usage);
+        store.commit_workflow(change(3, &resolved)?)?;
+        drop(store);
+        let store = open()?;
+        let usage = store.workflow_storage_usage()?;
+        let mut missing = change(4, &resolved)?;
+        *missing
+            .snapshot
+            .document
+            .pointer_mut("/operations/entered")
+            .ok_or("entries")? = json!([]);
+        assert!(store.commit_workflow(missing).is_err());
+        let other = json!({"selected":"e".repeat(64)});
+        assert!(store.commit_workflow(change(4, &other)?).is_err());
+        assert_eq!(store.workflow_storage_usage()?, usage);
+        store.commit_workflow(change(4, &resolved)?)?;
+        drop(store);
+        assert!(failures(&open()?)?.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
 fn releasing_a_review_reservation_requires_the_corresponding_task_change() -> TestResult {
     let root = tempfile::tempdir()?;
     let open = || RedbStore::open_with_config(config(root.path()));

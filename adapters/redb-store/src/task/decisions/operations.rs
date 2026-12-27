@@ -7,6 +7,10 @@ use std::collections::BTreeMap;
 
 pub(super) const KEY: &str = "operations";
 
+pub(super) fn valid_digest(key: &str) -> bool {
+    blake3::Hash::from_hex(key).is_ok() && !key.bytes().any(|b| b.is_ascii_uppercase())
+}
+
 #[derive(Default)]
 struct Memory<'a> {
     entered: &'a [Value],
@@ -76,8 +80,14 @@ fn live_version(document: &Value) -> Option<u64> {
     .flatten()
 }
 
-// Runtime selects the evidence. Within one version the only refinement
-// is when that task first captures inputs which were pending at admission.
+fn live_claim(row: &Value, version: u64, operation: &Value) -> bool {
+    live_version(row) == Some(version)
+        && !(row.get("frozen").is_some_and(Value::is_object)
+            && operation.pointer("/evidence/pending").is_some())
+}
+
+// Runtime selects and hashes the actual inputs. The first freeze can
+// narrow a pending claim only to a kind of evidence it allowed.
 fn freezes_claim(
     task: &TaskId,
     version: u64,
@@ -90,11 +100,16 @@ fn freezes_claim(
         return false;
     };
     let resolved = match after.get("evidence") {
-        Some(Value::String(kind)) => kind == "empty",
-        Some(Value::Object(fields)) if fields.len() == 1 => fields
-            .get("selected")
-            .or_else(|| fields.get("settlement"))
-            .is_some_and(Value::is_string),
+        Some(Value::String(kind)) => {
+            kind == "empty" && pending.get("required") == Some(&Value::Bool(false))
+        }
+        Some(Value::Object(fields)) if fields.len() == 1 => {
+            let settlement = pending.get("may_include_settlement") == Some(&Value::Bool(true));
+            fields.iter().any(|(kind, key)| {
+                (kind == "selected" || (kind == "settlement" && settlement))
+                    && key.as_str().is_some_and(valid_digest)
+            })
+        }
         _ => false,
     };
     resolved
@@ -102,7 +117,10 @@ fn freezes_claim(
             .pointer("/frozen/accepted_generation")
             .and_then(Value::as_u64)
             == Some(generation)
-        && before.get("configuration").is_some_and(Value::is_string)
+        && before
+            .get("configuration")
+            .and_then(Value::as_str)
+            .is_some_and(valid_digest)
         && before.get("configuration") == after.get("configuration")
         && pending.get("task").and_then(Value::as_str) == Some(task.as_str())
         && pending.get("version").and_then(Value::as_u64) == Some(version)
@@ -118,23 +136,35 @@ pub(in crate::task) fn transition(
         .transpose()?
         .unwrap_or_default();
     let after = Memory::read(&next.document)?;
-    if before.truncated && !after.truncated || !after.entered.starts_with(before.entered) {
+    if before.truncated && !after.truncated {
         return Err(invalid());
     }
     // A replacement or release must include the same task's new evidence
     // under this writer. An unrelated edit cannot spend the reservation.
-    for (task, (version, _)) in &before.reserved {
-        if after.reserved.get(task).map(|(v, _)| v) != Some(version)
-            && changes
-                .get(task)
-                .is_none_or(|row| live_version(row) == Some(*version))
+    let appended = after
+        .entered
+        .strip_prefix(before.entered)
+        .ok_or_else(invalid)?;
+    for (task, (version, operation)) in &before.reserved {
+        if after.reserved.get(task).map(|(v, _)| v) == Some(version) {
+            continue;
+        }
+        let row = changes.get(task).ok_or_else(invalid)?;
+        if live_version(row) == Some(*version) {
+            return Err(invalid());
+        }
+        // A stopped or superseded plan can release its place. An entry
+        // must spend that place on the comparison fixed at freeze.
+        if row.get("version").and_then(Value::as_u64) == Some(*version)
+            && row.pointer("/frozen/entered") == Some(&Value::Bool(true))
+            && (operation.pointer("/evidence/pending").is_some() || !appended.contains(operation))
         {
             return Err(invalid());
         }
     }
     for (task, claim) in &after.reserved {
         if let Some(row) = changes.get(task) {
-            if live_version(row) != Some(claim.0) {
+            if !live_claim(row, claim.0, claim.1) {
                 return Err(invalid());
             }
             if let Some((version, operation)) = before.reserved.get(task)
@@ -157,13 +187,13 @@ pub(super) fn check(
 ) -> Result<(), PersistenceError> {
     let memory = Memory::read(&snapshot.document)?;
     let base = rows::prefix(&snapshot.workflow);
-    for (task, (version, _)) in memory.reserved {
+    for (task, (version, operation)) in memory.reserved {
         let bytes = table
             .get(format!("{base}{task}").as_str())
             .map_err(crate::error::redb)?
             .ok_or_else(invalid)?;
         let document = rows::checked_document(bytes.value(), snapshot, &task)?;
-        if live_version(&document) != Some(version) {
+        if !live_claim(&document, version, operation) {
             return Err(invalid());
         }
     }
