@@ -12,6 +12,8 @@ mod legacy;
 mod projects;
 #[path = "model_admission/steering.rs"]
 mod steering;
+#[path = "model_admission/uncertain.rs"]
+mod uncertain;
 use milkdrift_authority::{
     ActorRef, AuthorityBudget, AuthorityDecisionSnapshot, AuthorityError, AuthorityEvaluator,
     AuthorityOperation, AuthorityRequest, DecisionReasonCode, GrantDigest, GrantId, PolicyId,
@@ -138,6 +140,7 @@ struct ResponseExecutor {
     data: Arc<StoreInvocationDataAccess>,
     response: Mutex<Option<ModelResponse>>,
     failure: Mutex<Option<InvocationFailure>>,
+    preparation_contested: AtomicBool,
     uncertain: AtomicBool,
     after_entry: Mutex<Option<AfterEntry>>,
 }
@@ -160,6 +163,11 @@ impl TaskExecutor for ResponseExecutor {
         &'a self,
         dispatch: &ExecutionDispatch,
     ) -> Result<PreparedExecution<'a>, ExecutorError> {
+        if self.preparation_contested.swap(false, Ordering::SeqCst) {
+            return Err(ExecutorError::Overloaded(
+                "another worker may own this invocation".into(),
+            ));
+        }
         let response = self
             .response
             .lock()
@@ -338,6 +346,7 @@ impl Fixture {
             )?),
             response: Mutex::new(None),
             failure: Mutex::new(None),
+            preparation_contested: AtomicBool::new(false),
             uncertain: AtomicBool::new(false),
             after_entry: Mutex::new(None),
         });

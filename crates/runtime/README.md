@@ -45,8 +45,10 @@ invalidates a pending proposal for that check. An unrelated report can leave
 it valid. A declined review and its remaining allowance survive restart.
 
 An automatic investigation [reserves its task version](src/tasks/assessment/operations.rs)
-when the daemon accepts it. If a producer fails, a reviewer can still
-revise a queued reader to use another authorized publication. Only the
+when the daemon accepts it. A reader can require an output the producer
+was allowed to omit. Even if that producer succeeded, the reader stays
+queued across conversion and restart. As with a failed producer, the
+reviewer can revise the reader to use another authorized publication. Only the
 accepted replacement releases the old version's claim. A frozen start
 keeps its claim through a pause. A proven stop or failure before entry
 releases it.
@@ -54,7 +56,8 @@ releases it.
 At [external entry](src/tasks/effects.rs), the worker checks the actual
 frozen inputs again. A manual measurement could have entered while that
 worker was preparing. Enrollment records attempts still open or uncertain
-at that point. Results already settled can supply initial evidence without
+at that point. Carrying an uncertain preparation preserves the reservation
+without claiming the worker entered. Results already settled can supply initial evidence without
 counting as attempts. Each later entry records the comparison in the same
 commit, including carried tasks and manual work while review is disabled.
 Older records may lack the timing to exclude an earlier result. All checks

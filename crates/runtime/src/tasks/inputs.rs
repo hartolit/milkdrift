@@ -285,12 +285,18 @@ pub(super) fn select_input<'a>(
         output, optional, ..
     } = binding
     {
+        // A stopped copy may still have a queued reader. Failure, or
+        // success without an optional publication, cannot supply a
+        // required slot. Keep it unresolved until the reader is revised.
+        if !optional && producer.state != TaskState::Completed {
+            return Ok(Selection::Pending);
+        }
         return match result.and_then(|result| result.outputs.get(output)) {
             Some(reference) => Ok(Selection::Value(Cow::Owned(TaskInputValue::Artifact {
                 reference: reference.clone(),
             }))),
             None if *optional => Ok(Selection::Value(Cow::Owned(TaskInputValue::Absent))),
-            None => Err(format!("missing output {task}/{output}")),
+            None => Ok(Selection::Pending),
         };
     }
     Ok(Selection::Outcome(Box::new(Outcome {

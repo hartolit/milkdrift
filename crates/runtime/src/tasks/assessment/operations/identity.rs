@@ -96,14 +96,6 @@ impl Evidence {
                         .ok_or_else(|| invalid("missing frozen input"))?;
                     Selection::frozen(binding, value)
                 }
-                // A failed producer can have reported bytes but never
-                // satisfied its promised publication. Until a revision,
-                // no reader of that required output can use those bytes.
-                None if matches!(binding, Binding::TaskOutput { task, optional: false, .. }
-                    if tasks.get(task).is_some_and(|t| t.state != TaskState::Completed)) =>
-                {
-                    Ok(Selection::Pending)
-                }
                 None => select_input(tasks, supplied, binding),
             }
             .map_err(invalid)?;

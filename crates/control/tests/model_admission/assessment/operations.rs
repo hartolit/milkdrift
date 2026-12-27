@@ -5,6 +5,7 @@ use super::{
     TestResult, WorkflowDecision, WorkflowReader, actor, guide, json, measurement,
     redirect_after_entry, reopen, scope::assess, summary, trace,
 };
+use milkdrift_persistence::WorkflowStore;
 use milkdrift_runtime::{ModelAdmissionStatus, TaskSelection};
 
 #[test]
@@ -237,11 +238,39 @@ fn manual_probe(settle_first: bool) -> TestResult {
     Ok(())
 }
 
-fn block_reader(check: &Review, fixture: &Fixture) -> TestResult<(TaskId, TaskId, TaskId)> {
+#[derive(Clone, Copy)]
+enum Blocker {
+    Failed,
+    Omitted,
+}
+
+fn block_reader(
+    check: &Review,
+    fixture: &Fixture,
+    blocker: Blocker,
+) -> TestResult<(TaskId, TaskId, TaskId)> {
     let dispatch = check.launch(fixture)?;
     let reviewer = TaskId::new(dispatch.node().as_str())?;
     let probe = TaskId::new("probe")?;
     let reader = TaskId::new("reader")?;
+    let mut definition = measurement()?;
+    let mut consumer = summary(&probe)?;
+    if matches!(blocker, Blocker::Omitted) {
+        definition.outputs.insert(
+            "trace".into(),
+            serde_json::from_value(json!({
+                "required":false, "max_bytes":1024
+            }))?,
+        );
+        consumer.inputs.insert(
+            "report".into(),
+            super::TaskInputBinding::TaskOutput {
+                task: probe.clone(),
+                output: "trace".into(),
+                optional: false,
+            },
+        );
+    }
     let proposal = check.proposal(
         fixture,
         &dispatch,
@@ -249,11 +278,11 @@ fn block_reader(check: &Review, fixture: &Fixture) -> TestResult<(TaskId, TaskId
         vec![
             TaskChange::Add {
                 alias: probe.clone(),
-                definition: measurement()?,
+                definition,
             },
             TaskChange::Add {
                 alias: reader.clone(),
-                definition: summary(&probe)?,
+                definition: consumer,
             },
         ],
     )?;
@@ -265,12 +294,27 @@ fn block_reader(check: &Review, fixture: &Fixture) -> TestResult<(TaskId, TaskId
         .pop()
         .ok_or("missing measurement")?;
     let original = TaskId::new(measurement.node().as_str())?;
-    fixture.respond(measurement, &"x".repeat(2048), None)?;
+    match blocker {
+        Blocker::Failed => fixture.respond(measurement, &"x".repeat(2048), None)?,
+        Blocker::Omitted => fixture.respond(measurement, "No trace available", None)?,
+    }
     assert!(fixture.runtime.tick(2)?.is_empty());
     let before = check.row(fixture)?;
-    let failed = before.tasks.get(&original).ok_or("missing failed probe")?;
-    assert_eq!(failed.state, TaskState::Failed);
-    assert!(failed.frozen.as_ref().is_some_and(|s| s.entered));
+    let producer = before.tasks.get(&original).ok_or("missing probe")?;
+    match blocker {
+        Blocker::Failed => assert_eq!(producer.state, TaskState::Failed),
+        Blocker::Omitted => {
+            assert_eq!(producer.state, TaskState::Completed);
+            assert!(
+                !producer
+                    .effective_result()
+                    .ok_or("missing result")?
+                    .outputs
+                    .contains_key("trace")
+            );
+        }
+    }
+    assert!(producer.frozen.as_ref().is_some_and(|s| s.entered));
     let queued = before
         .admissions
         .get(&reviewer)
@@ -287,6 +331,15 @@ fn block_reader(check: &Review, fixture: &Fixture) -> TestResult<(TaskId, TaskId
 
 #[test]
 fn a_blocked_reader_can_select_an_existing_publication_after_a_failure() -> TestResult {
+    replace_blocked_reader(Blocker::Failed)
+}
+
+#[test]
+fn adoption_keeps_a_reader_blocked_on_an_omitted_publication_until_revision() -> TestResult {
+    replace_blocked_reader(Blocker::Omitted)
+}
+
+fn replace_blocked_reader(blocker: Blocker) -> TestResult {
     for point in [
         FaultPoint::BeforeCommandCommit,
         FaultPoint::AfterCommandCommit,
@@ -294,8 +347,33 @@ fn a_blocked_reader_can_select_an_existing_publication_after_a_failure() -> Test
         let root = tempfile::tempdir()?;
         let fixture = Fixture::open(root.path())?;
         let check = Review::prepare(&fixture, 5, 4)?;
-        let (reviewer, original, queued) = block_reader(&check, &fixture)?;
+        let (reviewer, original, queued) = block_reader(&check, &fixture, blocker)?;
         let before = check.row(&fixture)?;
+        // Physical 48 recorded the accepted edits and starts without
+        // the workflow-wide comparison. Rebuild it on the stopped view.
+        let mut snapshot = fixture
+            .store
+            .workflow(&check.id)?
+            .ok_or("missing snapshot")?;
+        snapshot
+            .document
+            .pointer_mut("/assessment/objective")
+            .and_then(serde_json::Value::as_object_mut)
+            .ok_or("missing grant")?
+            .remove("requirement")
+            .ok_or("missing criterion")?;
+        let expected = snapshot
+            .document
+            .as_object_mut()
+            .ok_or("workflow")?
+            .remove("operations")
+            .ok_or("operations")?;
+        let rebuilt =
+            super::WorkflowRecord::upgrade_work_index(fixture.store.as_ref(), snapshot, 48)?;
+        assert_eq!(
+            rebuilt.operations.as_ref().and_then(|op| op.get("reserved")),
+            Some(expected.get("reserved").ok_or("lost reader reservation")?)
+        );
         let previous = before.tasks.get(&queued).ok_or("missing reader")?;
         let dispatch = check.launch(&fixture)?;
         let mut proposal = check.proposal(
@@ -620,7 +698,7 @@ fn revising_to_an_entered_operation_preserves_the_unresolved_reader_across_batch
     let root = tempfile::tempdir()?;
     let fixture = Fixture::open(root.path())?;
     let check = Review::prepare(&fixture, 6, 5)?;
-    let (_, failed, reader) = block_reader(&check, &fixture)?;
+    let (_, failed, reader) = block_reader(&check, &fixture, Blocker::Failed)?;
     let before = check.row(&fixture)?;
     let dispatch = check.launch(&fixture)?;
     let mut proposal = check.proposal(

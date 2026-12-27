@@ -113,6 +113,13 @@ impl WorkflowRecord {
         for task in self.tasks.values().filter(|task| !task.state.is_settled()) {
             self.remember_attempt(&mut operations, task)?;
         }
+        // Carrying an uncertain preparation leaves its task unchanged. Select
+        // the row for this commit so the store can verify the new reservation.
+        for id in operations.reserved.keys() {
+            self.tasks
+                .get_mut(id)
+                .ok_or_else(|| invalid("missing uncertain preparation at enrollment"))?;
+        }
         self.operations = operations;
         Ok(())
     }
