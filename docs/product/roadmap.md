@@ -6,7 +6,8 @@ records the corrections and repeated Sprint 4 qualification.
 
 ## Current sprint
 
-Sprint 4 is closed. No successor sprint is authorized.
+Sprint 4 is reopened for the [eight review findings](../development/virtual-office/review-continuity/README.md)
+and repeated full qualification. No successor sprint is authorized.
 
 ## Scope
 

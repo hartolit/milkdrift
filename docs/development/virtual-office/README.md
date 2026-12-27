@@ -11,7 +11,7 @@ The [first-workflow handoff](handoff.md) preserves earlier observations.
 
 ## Current sprints
 
-None. [Roadmap](../../product/roadmap.md) owns scope.
+[Sprint 4 · Review continuity](review-continuity/README.md). [Roadmap](../../product/roadmap.md) owns scope.
 
 ## Prepared assignments
 
