@@ -430,6 +430,35 @@ it.each(['permitted', 'withdrawn', 'renamed', 'typed'])('checks a folder chosen 
   expect(request.mock.calls.every(([, body]) => !body)).toBe(true);
 });
 
+it('asks for a workflow refresh before an outdated project preview or approval', async () => {
+  const original = acceptedTask();
+  let existing = { ...workflow([original]), project_id: project.id };
+  const { request, refresh } = await connect((path, body) => {
+    if (path.startsWith('/v1/workflows?')) return { items: [existing], next_cursor: null, truncated: false };
+    if (path === '/v1/workflows/workflow-a') return existing;
+    if (path.endsWith('/tasks/accepted-task')) return original;
+    if (path === '/v1/project-preview') return resolved((body as ProjectPreviewRequest).definition);
+  });
+  await fireEvent.click(screen.getByRole('heading', { name: existing.title }).closest('button')!);
+  await click('+ Add task');
+  await input('What should this task do?', title);
+  existing = { ...existing, generation: 6 };
+  await refresh();
+  await screen.findByRole('button', { name: 'Refresh workflow for review' });
+  expect(screen.getByRole('button', { name: 'Review project access' })).toHaveProperty('disabled', true);
+  expect(request.mock.calls.some(([, body]) => body)).toBe(false);
+  await click('Refresh workflow for review');
+  await click('Review project access');
+  await screen.findByRole('button', { name: 'Add task' });
+  existing = { ...existing, generation: 7 };
+  await refresh();
+  await screen.findByText(/workflow changed during review/);
+  expect(screen.queryByRole('button', { name: 'Add task' })).toBeNull();
+  await click('Refresh workflow for review');
+  expect(await screen.findByLabelText('What should this task do?')).toHaveProperty('value', title);
+  expect(request.mock.calls.filter(([, body]) => body).map(([path]) => path)).toEqual(['/v1/project-preview']);
+});
+
 it('keeps the task selected during the session check for a confirmed project addition', async () => {
   const original = acceptedTask(), added = acceptedTask('added');
   original.definition = resolved(original.definition);

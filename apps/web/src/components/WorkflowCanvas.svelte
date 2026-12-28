@@ -71,6 +71,16 @@
     canvas.camera = { x: x - (x - canvas.camera.x) * next / previous, y: y - (y - canvas.camera.y) * next / previous, zoom: next };
   }
 
+  function actualSize() {
+    const selected = nodes.find(node => node.id === canvas.selected);
+    if (!selected) return zoom(1 - canvas.camera.zoom);
+    canvas.camera = {
+      x: (surface.clientWidth - nodeWidth) / 2 - selected.position.x,
+      y: (surface.clientHeight - 150) / 2 - selected.position.y,
+      zoom: 1,
+    };
+  }
+
   function begin(event: PointerEvent, kind: 'pan' | 'move' | 'wire', id = '') {
     if (event.button !== 0) return;
     if (kind === 'pan' && event.target !== surface && !(event.target instanceof SVGElement)) return;
@@ -121,6 +131,7 @@
     if (event.target !== surface) return;
     if (event.key === '+' || event.key === '=') zoom(.1);
     else if (event.key === '-') zoom(-.1);
+    else if (event.key === '0') actualSize();
     else if (event.key === 'Home') fit();
     else if (event.key.startsWith('Arrow')) canvas.camera = { ...canvas.camera, automatic: false, x: canvas.camera.x + (event.key === 'ArrowLeft' ? 80 : event.key === 'ArrowRight' ? -80 : 0), y: canvas.camera.y + (event.key === 'ArrowUp' ? 80 : event.key === 'ArrowDown' ? -80 : 0) };
     else return;
@@ -146,8 +157,15 @@
       {/each}
     </div>
   </div>
-  <div class="camera-controls" aria-label="Canvas controls"><button aria-label="Zoom out" onclick={() => zoom(-.1)}>−</button><span>{(canvas.camera.zoom * 100).toLocaleString(undefined, { maximumFractionDigits: 1 })}%</span><button aria-label="Zoom in" onclick={() => zoom(.1)}>+</button><button onclick={fit}>Fit</button></div>
-  {#if canvas.camera.automatic && canvas.camera.zoom === 1}
+  <div class="camera-controls" aria-label="Canvas controls">
+    <button aria-label="Zoom out" onclick={() => zoom(-.1)}>−</button>
+    <button class="zoom-level" title="Zoom to 100% and center the selected card (0)" onclick={actualSize}>
+      {(canvas.camera.zoom * 100).toLocaleString(undefined, { maximumFractionDigits: 1 })}%
+    </button>
+    <button aria-label="Zoom in" onclick={() => zoom(.1)}>+</button>
+    <button onclick={fit}>Fit</button>
+  </div>
+  {#if canvas.camera.automatic && canvas.camera.zoom === 1 && !canvas.inspector && nodeCount <= 2}
     <p class="canvas-hint">Drag the background to pan · {#if canAuthor}Connect from a card’s ○ · {/if}Layout does not set execution order</p>
   {/if}
   <details class="canvas-connections"><summary>Connections ({edges.length})</summary>{#each edges as edge (edge.id)}<button onclick={() => onedge(edge)}>{nodes.find((node) => node.id === edge.source)?.label} → {nodes.find((node) => node.id === edge.target)?.label}<small>{edge.label}{edge.draft ? ' · Unsaved' : ''}</small></button>{:else}<p class="field-hint">No connections. A task can work from instructions alone.</p>{/each}</details>

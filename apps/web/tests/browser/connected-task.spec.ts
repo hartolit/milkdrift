@@ -1159,6 +1159,15 @@ test('keyboard canvas movement and camera navigation remain local to each workfl
   expect(await node.getAttribute('style')).not.toBe(before);
   await selectWorkflow(page, b); expect(await plane.getAttribute('style')).not.toBe(camera);
   await selectWorkflow(page, a); expect(await plane.getAttribute('style')).toBe(camera); expect(mutations).toBe(0);
+  await node.locator('.node-content').click();
+  await page.getByRole('button', { name: 'Zoom out', exact: true }).click();
+  const reset = page.getByTitle('Zoom to 100% and center the selected card (0)');
+  await reset.click();
+  await expect(reset).toHaveText('100%');
+  await expect(node).toBeInViewport({ ratio: 1 });
+  await surface.focus(); await page.keyboard.press('-'); await page.keyboard.press('0');
+  await expect(reset).toHaveText('100%');
+  expect(mutations).toBe(0);
 });
 
 test('the branded workspace keeps empty discovery, connection and settings usable at narrow widths', async ({ page }, testInfo) => {
@@ -1454,7 +1463,7 @@ test('a failed producer blocks its result consumer until the user deliberately c
   await apply(page).click(); await waitState(page, title, 'failed');
   await expect(taskNode(page, consumer).locator('.node-state')).toContainText('queued');
   // The blocked reason is a later durable transition than the producer failure.
-  await expect(taskNode(page, consumer).locator('.node-description')).toContainText('Failed');
+  await expect(taskNode(page, consumer).locator('.node-description')).toHaveText(`Failed prerequisite · ${title}`);
   await selectTask(page, consumer); await page.getByRole('button', { name: 'Edit task', exact: true }).click();
   await inspector(page).locator('.inspector-connections').getByRole('button').filter({ hasText: title }).click();
   await page.getByRole('button', { name: 'Use the outcome even if it fails', exact: true }).click();

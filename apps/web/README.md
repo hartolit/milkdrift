@@ -89,6 +89,10 @@ Check the preview before submitting. If another client changed the project, retu
 the draft, review the new defaults and either change the choice or use the current
 generation. The daemon checks access again when the task runs.
 
+If the workflow changes while you work on a project task, choose **Refresh
+workflow for review**. Check the current tasks and review project access
+again before submitting. Refreshing alone sends no changes.
+
 Use **Filter by project** in **All workflows** to find grouped work or choose
 **No visible project**. To organize an existing workflow, open **Workflow**, choose
 **Group with a project**, select the registration and choose **Add workflow to project**.
@@ -311,7 +315,9 @@ warning before you close or reload a tab with drafts. Browsers can suppress that
 Reloading loses unsent work. Identity replacement and loss of access clear inaccessible state
 immediately. Draft content and credentials never enter browser storage or URLs.
 
-Pan, zoom, fit and the accessible list operate on the same graph. A closable left inspector stays
+Pan, zoom, fit and the accessible list operate on the same graph. Use **Fit**
+to see all the branches. Click the zoom percentage or press **0** with the
+canvas focused to center the selected card at 100%. A closable left inspector stays
 compact at narrow widths. The timeline shows the interval from freezing inputs to settlement.
 It includes preparation and any wait before entry. Results have bounded previews
 and explicit complete-content downloads; technical facts remain separate from ordinary authoring.

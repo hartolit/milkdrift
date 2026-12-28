@@ -39,7 +39,12 @@ export function contextSource(task: TaskReadDto, tasks: TaskSummaryDto[]) {
 }
 
 /** Generated input identities belong in diagnostics, not the ordinary waiting message. */
-export function readableReason(reason: string | null): string | null {
+export function readableReason(reason: string | null, dependency?: (id: string) => string | undefined): string | null {
+  const wait = dependency && reason?.match(/^dependency (\S+) is (Queued|Running|Completed|Failed|Stopped|Uncertain)$/);
+  if (wait && dependency) {
+    const title = dependency(wait[1]);
+    if (title) return `${wait[2]} prerequisite · ${title}`;
+  }
   if (reason === "deterministic scheduling failed: workflow cumulative execution allowance cannot reserve this adapter's enforced duration alongside live work") {
     return 'The task’s maximum duration exceeds the available workflow time. Open Workflow → Review limits. For a model with tools, fewer tool calls per task can reduce the time required for a correction.';
   }

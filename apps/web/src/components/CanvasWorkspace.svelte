@@ -5,7 +5,7 @@
   import type { InputBinding, TaskCapability, TaskChangeDto, TaskReadDto, TaskSessionDto, TaskUploadReceipt, WorkflowLimitsDto, WorkflowReadDto, WorkflowReceipt } from '../lib/protocol.generated';
   import { addCanvasTask, addSource, assertCapacity, assertEditable, authoring, cacheTask, capabilityKey, changeCount, chooseCapability, connectBinding, copy, detailScope, freezeCanvas, hasChanges, inputSlots, matchesSummary, projectGraph, removeConnection, reviseTask, sourceBinding, stageChange, synchronizeDependencies, updateDefinition, updateInstructions, updateSource, type CanvasState, type CanvasTask, type GraphEdge } from '../lib/canvas';
   import { DaemonClient, DaemonError } from '../lib/transport';
-  import { canvasBounds, outputPlan as planOutputs } from '../lib/canvas';
+  import { canvasBounds, outputPlan as planOutputs, releaseDraftPosition } from '../lib/canvas';
   import { captureTextRequest, hasWorkerCommand } from '../lib/task-input';
   import { contextSource, executionLanes, hasOutput, readableReason, resultPreview, saveBlob, stateLabel, taskCountLabel, timeLabel } from '../lib/presentation';
   import WorkflowCanvas from './WorkflowCanvas.svelte';
@@ -38,6 +38,11 @@
   const projectId = $derived(canvas.target.kind === 'new' ? canvas.target.projectId : workflow?.project_id);
   const project = $derived(session.can_inspect_projects ? catalog.items.find(item => item.id === projectId) : undefined);
   const needsPreview = $derived(canvas.tasks.some(task => task.definition.execution?.kind === 'project' || task.definition.execution?.kind === 'explicit'));
+  // A project preview checks access but cannot approve an older workflow
+  // generation. Keep the existing explicit refresh and task version checks.
+  const staleProjectDrawing = $derived(canAuthor && needsPreview && !canvas.pending && !canvas.pendingUpload
+    && canvas.target.kind === 'existing' && workflow?.id === canvas.target.workflowId
+    && workflow.generation > canvas.target.generation);
   let review = $state<{ drawing: NonNullable<CanvasState['pending']>; projectId: string; selected: string } | null>(null);
   function fixedByReview(id: string) {
     return workflow?.review?.protected.includes(id) || workflow?.review?.carried.includes(id);
@@ -580,7 +585,10 @@
         current.renewalReceipt = receipt.renewal;
         current.renewal = null;
       }
-      for (const [alias, id] of Object.entries(receipt.aliases)) if (current.positions[alias] && alias !== id) { current.positions[id] = current.positions[alias]; delete current.positions[alias]; }
+      for (const task of current.tasks) {
+        const id = receipt.aliases[task.id];
+        if (id) releaseDraftPosition(current, task, id);
+      }
       current.pending = null;
       if (control && 'changes' in pending.request) {
         // A staged drawing may depend on the old policy or direction.
@@ -635,6 +643,7 @@
   async function refreshConflict() {
     const current = canvas;
     if (current.target.kind !== 'existing' || current.busy) return;
+    review = null;
     const { signal } = detailReads;
     current.busy = true;
     try {
@@ -661,7 +670,7 @@
       assertEditable(canvas);
       if (task.version === null && canvas.tasks.some((item) => item.id !== task.id && item.definition.dependencies.includes(task.id))) throw new Error('Disconnect this draft’s consumers before discarding it.');
       canvas.tasks = canvas.tasks.filter((item) => item.id !== task.id);
-      if (task.version === null) delete canvas.positions[task.id];
+      releaseDraftPosition(canvas, task);
       for (const key of Object.keys(canvas.bindings)) if (key.startsWith(`${task.id}:`)) delete canvas.bindings[key];
       canvas.inspector = false; canvas.selected = ''; canvas.conflict = false;
     });
@@ -672,7 +681,11 @@
     attempt(() => {
       if (!edge) return;
       const task = editable(edge.target), binding = edge.binding;
-      if (edge.input) { removeConnection(task, edge.input); delete canvas.bindings[`${task.id}:${edge.input}`]; }
+      if (edge.input) {
+        removeConnection(task, edge.input);
+        delete canvas.bindings[`${task.id}:${edge.input}`];
+        if (task.version === null && binding?.kind === 'inline' && edge.source.startsWith('inline:')) delete canvas.positions[edge.source];
+      }
       else { task.explicitDependencies = task.explicitDependencies.filter((id) => id !== edge!.source); synchronizeDependencies(task); }
       if (binding?.kind === 'task_output') {
         const producer = canvas.tasks.find((item) => item.id === binding.task && item.version === null);
@@ -877,7 +890,10 @@
           <button class="quiet" aria-label="Close details" onclick={closeInspector}>×</button>
         </div>
         {#if canAuthor && reviewing && review}
-          {#if project && project.id === review.projectId}
+          {#if staleProjectDrawing}
+            <p class="notice warning">The workflow changed during review. Refresh it before checking access again.</p>
+            <button onclick={backToDraft}>Back to draft</button>
+          {:else if project && project.id === review.projectId}
             <ProjectReview {client} {session} {project} projects={catalog} drawing={review.drawing} {submitLabel}
               disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} {onerror} {onrefresh}
               onback={backToDraft} onconfirm={() => submit('send', review!)} />
@@ -984,7 +1000,11 @@
           {#if canAuthor && selectedTask.state === 'failed' && selectedTask.definition.actions && !selectedTask.frozen?.entered && contract && !contract.supports_actions}
             <p class="notice warning">This model cannot propose tasks. Choose Create correction, then turn off proposals in Tools & autonomy or choose another model. The failed task stays in the history.</p>
           {/if}
-          {#if selectedTask.reason}<p class="notice {selectedTask.state === 'failed' ? 'error' : 'warning'}">{readableReason(selectedTask.reason)}</p>{/if}
+          {#if selectedTask.reason}
+            <p class="notice {selectedTask.state === 'failed' ? 'error' : 'warning'}">
+              {readableReason(selectedTask.reason, id => summary?.dependencies.includes(id) && workflow?.tasks.some(task => task.id === id) ? taskLabel(id) : undefined)}
+            </p>
+          {/if}
           {#if selectedTask.peer_recovery}
             <PeerRecovery evidence={selectedTask.peer_recovery} busy={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} onobserve={() => control({ kind: 'reconcile', task: selectedTask!.id })} />
           {/if}
@@ -1235,13 +1255,13 @@
       <div class="drawing-actions">
         {#if !composing}<span>{changeCount(canvas)} unsaved {changeCount(canvas) === 1 ? 'change' : 'changes'}</span>{/if}
         <button class="quiet" disabled={canvas.busy || !!canvas.pendingUpload} onclick={ondiscard}>{composing ? 'Discard draft' : 'Discard drawing'}</button>
-        {#if canAuthor}<button class="primary" disabled={canvas.busy || canvas.conflict || !!canvas.pendingUpload || !changeCount(canvas)} onclick={() => submit()}>{canvas.busy ? 'Submitting…' : needsPreview ? 'Review project access' : submitLabel}</button>{/if}
+        {#if canAuthor}<button class="primary" disabled={canvas.busy || canvas.conflict || staleProjectDrawing || !!canvas.pendingUpload || !changeCount(canvas)} onclick={() => submit()}>{canvas.busy ? 'Submitting…' : needsPreview ? 'Review project access' : submitLabel}</button>{/if}
       </div>
     {/if}
   </footer>
   {#if canvas.changes.length}<details class="drawing-review"><summary>Changes to apply ({changeCount(canvas)})</summary><ul>{#each canvas.tasks as task (task.id)}<li>{task.version === null ? 'Add' : 'Edit'} {task.definition.title || 'New task'} · {Object.keys(task.definition.inputs).length} inputs</li>{/each}{#each canvas.changes as change, index (index)}<li>{change.kind === 'bind_input' ? 'Supply input for future tasks' : change.kind === 'adopt_correction' ? `Use ${taskLabel(change.correction)} for ${taskLabel(change.task)}` : change.kind.replaceAll('_', ' ')}{'task' in change && change.kind !== 'adopt_correction' ? `: ${taskLabel(change.task)}` : ''}<button class="quiet" disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} onclick={() => canvas.changes = canvas.changes.filter((_, at) => at !== index)}>Undo</button></li>{/each}</ul></details>{/if}
   {#if canvas.error}<p class="notice error canvas-message" role="alert">{canvas.error}</p>{/if}
-  {#if canvas.conflict}<div class="notice warning canvas-message">The workflow changed. Your drawing is intact. Review the current tasks before another submission. <button disabled={canvas.busy} onclick={refreshConflict}>Refresh workflow for review</button></div>{/if}
+  {#if canvas.conflict || staleProjectDrawing}<div class="notice warning canvas-message">The workflow changed. Your drawing is intact. Review the current tasks before submitting. <button disabled={canvas.busy} onclick={refreshConflict}>Refresh workflow for review</button></div>{/if}
   {#if canvas.pending && canvas.busy}
     <p class="notice canvas-message" role="status">Waiting for the daemon’s reply…</p>
   {:else if canvas.pending}

@@ -117,7 +117,7 @@ main.canvas-main { padding: 0; min-height: 0; height: 100dvh; overflow: hidden; 
 .node-port:hover:not(:disabled) { background: #bc9de91a; border: 0; }.node-port:hover > span { border-color: #e6c6ff; background: #70558a; }
 .camera-controls { position: absolute; left: 20px; bottom: 21px; z-index: 2; display: flex; align-items: center; gap: 2px; background: #141928ef; border: 1px solid #3c4256; border-radius: 8px; padding: 3px; box-shadow: 0 4px 16px #0003; }
 .camera-controls button { font-size: .78rem; padding: 7px 11px; min-height: 34px; border-color: transparent; background: transparent; }
-.camera-controls span { font-size: .7rem; min-width: 38px; text-align: center; color: #b7c0d2; }
+.camera-controls .zoom-level { font-size: .7rem; min-width: 38px; padding-inline: 3px; text-align: center; color: #b7c0d2; }
 .canvas-hint { position: absolute; left: 20px; bottom: 73px; max-width: 380px; font-size: .65rem; color: #818ea7; pointer-events: none; margin: 0; }
 .canvas-connections { position: absolute; bottom: 19px; right: 20px; z-index: 2; margin: 0; max-width: min(320px, 45%); max-height: 50%; overflow: auto; border: 1px solid #32384e; border-radius: 8px; background: #121827f5; padding: 10px 13px; }
 .canvas-connections summary { font-size: .7rem; margin: 0; }.canvas-connections[open] summary { margin-bottom: 10px; }

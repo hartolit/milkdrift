@@ -1,9 +1,28 @@
 import { describe, expect, it } from 'vitest';
-import { addCanvasTask, addSource, cacheTask, capabilityKey, chooseCapability, connectBinding, createCanvas, freezeCanvas, projectGraph, removeConnection, reviseTask, sourceBinding, stageChange, synchronizeDependencies, updateDefinition, updateInstructions, updateSource } from './canvas';
+import { addCanvasTask, addSource, cacheTask, capabilityKey, chooseCapability, connectBinding, createCanvas, freezeCanvas, projectGraph, releaseDraftPosition, removeConnection, reviseTask, sourceBinding, stageChange, synchronizeDependencies, updateDefinition, updateInstructions, updateSource } from './canvas';
 
 import { acceptedTask, session, workflow } from './canvas.test-fixtures';
 
 describe('bounded canvas authoring', () => {
+  it('names the specific method copy a task is waiting for and preserves unknown reasons', () => {
+    const canvas = createCanvas(session(), { kind: 'existing', workflowId: 'workflow-a', title: 'Workflow', generation: 1 });
+    const copies = ['Parsing', 'Balances'].map(purpose => {
+      const task = acceptedTask('source-' + purpose);
+      task.method_origin = { alias: 'writer', use_id: purpose, purpose, sources: [], aliases: { writer: task.id },
+        exports: {}, local_changes: false };
+      cacheTask(canvas, task);
+      return task;
+    });
+    const review = acceptedTask('review');
+    review.definition.title = 'Review';
+    review.definition.dependencies = [copies[1].id];
+    review.reason = 'dependency source-Balances is Running';
+    const detail = () => projectGraph(canvas, workflow([...copies, review])).nodes.find(node => node.id === review.id)?.detail;
+    expect(detail()).toBe('Running prerequisite · Balances · Accepted task');
+    review.reason = 'dependency source-Parsing is Running';
+    expect(detail()).toBe(review.reason);
+  });
+
   it('suggests a complete sentence for a long prompt without shortening the instructions', () => {
     const canvas = createCanvas(session(), { kind: 'new' });
     const task = addCanvasTask(canvas, session());
@@ -215,6 +234,23 @@ describe('authoritative canvas projections', () => {
     oversized.definition.instructions = 'x'.repeat(8 * 1024 * 1024);
     expect(() => cacheTask(canvas, oversized)).toThrow('does not fit');
     expect(canvas.details).toHaveLength(200);
+  });
+
+  it('moves inline cards with the confirmed task and releases discarded copies without moving shared inputs', () => {
+    const canvas = createCanvas(session(), { kind: 'new' });
+    const first = addCanvasTask(canvas, session()), second = addCanvasTask(canvas, session());
+    for (const task of [first, second]) {
+      task.definition.inputs.fixture = { kind: 'supplied', name: 'fixture', optional: false };
+      task.definition.inputs.report = { kind: 'inline', value: { kind: 'text', text: 'Measurements' } };
+    }
+    for (const node of projectGraph(canvas, null).nodes) canvas.positions[node.id] = node.position;
+    const task = canvas.positions[first.id], report = canvas.positions[`inline:${first.id}:report`];
+    const shared = canvas.positions['supplied:fixture'];
+    expect(report).toBeDefined();
+    expect(shared).toBeDefined();
+    releaseDraftPosition(canvas, first, 'confirmed');
+    releaseDraftPosition(canvas, second);
+    expect(canvas.positions).toEqual({ confirmed: task, 'inline:confirmed:report': report, 'supplied:fixture': shared });
   });
 
   it('keeps a late input clear of an earlier card even when its task comes first', () => {
