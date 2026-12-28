@@ -38,7 +38,17 @@ impl TaskControlService {
         &self,
         context: &ActorAuthorityContext,
         catalog: &MethodCatalog,
+        selection: MethodUse,
+    ) -> Result<MethodPreview, ControlError> {
+        self.resolve_method(context, catalog, selection, true)
+    }
+
+    fn resolve_method(
+        &self,
+        context: &ActorAuthorityContext,
+        catalog: &MethodCatalog,
         mut selection: MethodUse,
+        allow_waiting: bool,
     ) -> Result<MethodPreview, ControlError> {
         let id = &selection.workflow;
         for operation in [
@@ -82,7 +92,7 @@ impl TaskControlService {
             &selection.bindings,
         )
         .map_err(invalid)?;
-        let blocked = self.waiting(&window, catalog, &selection)?;
+        let mut blocked = self.waiting(&window, catalog, &selection)?;
         let mut batch = TaskBatch {
             expected_generation: generation,
             changes: expanded
@@ -112,8 +122,25 @@ impl TaskControlService {
             let TaskChange::Add { alias, definition } = change else {
                 return Err(invalid("Expected a method member"));
             };
-            self.runtime.preview_selection(&consumer, id, definition)?;
-            let (current, digests) = self.runtime.method_effects(&window, definition)?;
+            // A queued reference can wait for a busy executor. Recheck both
+            // grants and every tool before showing any effects. The normal
+            // activation path keeps its typed capacity refusal.
+            let check_effects = |preview| {
+                self.runtime
+                    .method_effects(&window, &consumer, definition, preview)
+            };
+            let (current, digests) = match check_effects(false) {
+                Err(milkdrift_runtime::RuntimeError::Executor(
+                    milkdrift_runtime::ExecutorError::CapacityUnavailable(_),
+                )) if allow_waiting => {
+                    blocked.get_or_insert_with(|| {
+                        "The executor is busy. You can queue this method while you wait for capacity."
+                            .to_owned()
+                    });
+                    check_effects(true)?
+                }
+                result => result?,
+            };
             if generation_for(catalog, &selection.method_id, alias) != Some(current) {
                 return Err(invalid(format!(
                     "Review the executor generation of {alias} in the shared method."
@@ -224,7 +251,7 @@ impl TaskControlService {
         catalog: &MethodCatalog,
         selection: &MethodUse,
     ) -> Result<MethodPreview, ControlError> {
-        let preview = self.preview_method(context, catalog, selection.clone())?;
+        let preview = self.resolve_method(context, catalog, selection.clone(), false)?;
         let current = &preview.activation.selection;
         if current.interface != selection.interface
             || current.direction != selection.direction

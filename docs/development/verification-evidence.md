@@ -1636,8 +1636,10 @@ workflow and project receipts without adding origins.
 The [daemon cases](../../apps/daemon/tests/control_plane/methods.rs) used
 a controlled loopback endpoint. They covered two actors, a changed grant
 after restart, direction and account changes, a failed child and a lost
-reply. Another workflow held the last permit. After release the waiting use
-advanced without a client editing the target. An unauthorized consumer
+reply. While another workflow held the last permit, preview reported a busy
+executor and the daemon accepted a queued reference. The use waited even
+after its missing input arrived. After release it advanced without a client
+editing the target. An unauthorized consumer
 could not borrow the execution owner's capability grant.
 
 In Chromium, **Compare delivery** selected calibration generation 2 before
@@ -3381,6 +3383,28 @@ and the verified boundary. Its three examples matched the executable, including 
 adding one minute to `307445734561825860:15`. This was a nonstreaming, unbilled run. Stream
 handling and omission of private reasoning from later tool requests have controlled test
 coverage. This exercise cannot establish model accuracy or qualify other endpoint settings.
+
+In a separate Linux browser run with the same model, a single Pocket Ledger
+workflow used generation 1 of a two-task test and review method twice.
+Row parsing required the corrected build. Report totals required a later
+overflow repair. Each review received its own test writer's answer. With
+the updated daemon, another preview showed the busy executor and allowed
+queuing while the only model slot was occupied. That preview was discarded.
+
+The workflow reached completion after explicit adoption of corrections.
+The original duration refusal and failed file lookup remained in the history.
+Model output needed independent checks. The first calculator panicked on
+overflow, generated assertions were wrong, and a later write temporarily
+replaced a test with a shell script. The model restored the Rust file before
+settlement. With Rust 1.95.0 and warnings denied, the final two suites passed
+three tests each. The executable printed sorted totals and returned status 2
+with the correct line number on malformed input and both kinds of overflow.
+These checks ran outside the model's file-only access.
+
+For the busy preview change, default and all-feature `cargo public-api`
+inventories covered runtime, control and the capability host. The runtime
+method signature and context query changed together with their callers.
+The wire selection, activation receipt and stored method format stayed unchanged.
 
 Earlier real endpoint records retain important negative evidence: an LM Studio Gemma stream
 encountered unmapped `reasoning_content` deltas and left one entered attempt uncertain.

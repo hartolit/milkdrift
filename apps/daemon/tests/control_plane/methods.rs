@@ -849,7 +849,6 @@ async fn another_workflow_releasing_the_last_executor_permit_unblocks_the_automa
     case.selection
         .bindings
         .insert("fixture".into(), text("fixture-17"));
-    let queued = case.queue(&user, "automatic").await?;
     let workflow = &case.selection.workflow_id;
 
     let mut other = create_request("other-workflow", false);
@@ -860,6 +859,19 @@ async fn another_workflow_releasing_the_last_executor_permit_unblocks_the_automa
     )];
     let holder = daemon.client.create_workflow(&other).await?;
     fixture.wait_for_entry().await?;
+    // Reviewing and queuing a reference must not compete with the model's
+    // only running request. Activation still has to wait for its permit.
+    let mut ready = case.selection.clone();
+    ready
+        .bindings
+        .insert("report".into(), text("Delayed refresh"));
+    let busy = user.preview_method(&ready).await?;
+    assert!(
+        busy.blocked
+            .as_deref()
+            .is_some_and(|reason| reason.contains("busy"))
+    );
+    let queued = case.queue(&user, "automatic").await?;
     change(
         &user,
         workflow,

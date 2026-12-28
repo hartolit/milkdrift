@@ -144,6 +144,11 @@ input for each parameter. A missing `text` value blocks activation. A
 32 existing task IDs with `success` or `settled` conditions. Set `automatic`
 only when the daemon should activate the use without a connected client.
 
+If a named executor has no free permit, the preview can return the tasks
+and a `blocked` reason. You can queue that reference while the executor is
+busy. The preview reserves no capacity. The daemon still checks authority,
+health, project access and effects, and checks capacity again at activation.
+
 Submit `queue` with the selection, its reviewed `interface` and `envelope`,
 no use ID and expected version zero. Before activation, a new preview lets
 the consumer repair bindings or replace the source using the same use ID

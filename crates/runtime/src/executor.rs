@@ -200,6 +200,7 @@ impl ResolvedCapability {
 /// Frozen run authority plus exact scheduling coordinates supplied to candidate resolution.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CapabilityResolutionContext {
+    method_preview: bool,
     project_binding: Option<milkdrift_blueprint::TaskProjectBinding>,
     basis: ExecutionAuthorityBasis,
     revision: RevisionId,
@@ -220,6 +221,7 @@ impl CapabilityResolutionContext {
         attempt: AttemptId,
     ) -> Self {
         Self {
+            method_preview: false,
             project_binding: None,
             basis,
             revision,
@@ -228,6 +230,19 @@ impl CapabilityResolutionContext {
             attempt,
             filesystem: Vec::new(),
         }
+    }
+
+    pub(crate) fn for_method_preview(mut self) -> Self {
+        self.method_preview = true;
+        self
+    }
+
+    /// True only when checking the effects of a waiting method reference.
+    /// The host may inspect a busy, explicitly named generation for this
+    /// review. Activation, scheduling and entry still require capacity.
+    #[must_use]
+    pub const fn is_method_preview(&self) -> bool {
+        self.method_preview
     }
 
     pub(crate) fn with_filesystem(

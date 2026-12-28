@@ -181,6 +181,13 @@ The host's `ModelToolLoopAdapter` consumes provider-neutral model
 messages and the configured adapter's maximum envelope; its loop cannot create workflow tasks.
 Frozen dispatch tool fields carry explicit permissions into that host boundary, never UI state.
 
+`TaskRuntime::method_effects` checks the consumer decision and the workflow's
+execution grant together. When a named executor is busy, control can repeat
+these checks in preview mode to describe a waiting use. The capability host
+reads `CapabilityResolutionContext::is_method_preview` to distinguish that
+lookup from a request for immediate capacity. Only runtime sets the flag.
+The host issues no permit for a preview. Activation uses the ordinary checks.
+
 For remote task execution, the host and runtime reporting traits carry a
 `PeerBinding` before input transfer. Runtime issues a `PeerLookup` for one
 stored operation. The daemon checks access and calls `PeerRegistry::lookup_operation`

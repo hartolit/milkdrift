@@ -276,7 +276,8 @@ impl CapabilityHost {
     /// Selects a matching current generation under the supplied authority.
     ///
     /// Authority is evaluated before mutable availability so denial is not presented as absence.
-    /// Prospective revision checks defer health and capacity checks to ordinary scheduling.
+    /// A method preview can inspect a busy named generation after the normal
+    /// authority, project, compatibility and health checks.
     /// The returned selection holds no permit; exact entry can still fail after this call.
     ///
     /// # Errors
@@ -352,10 +353,11 @@ impl CapabilityHost {
                 continue;
             }
             availability_match = true;
-            if generation.active >= generation.permit_limit
+            let busy = generation.active >= generation.permit_limit
                 || generation.pending_limit.is_some_and(|limit| {
                     generation.active.saturating_add(generation.pending) >= limit
-                })
+                });
+            if busy && !(authority.is_method_preview() && requirement.exact_capability().is_some())
             {
                 continue;
             }

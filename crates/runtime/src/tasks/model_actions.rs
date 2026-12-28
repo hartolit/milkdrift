@@ -280,6 +280,7 @@ impl TaskRuntime {
             &record.execution_authority,
             record.steering.as_ref(),
             definition,
+            false,
         )
         .map(|_| ())
     }
@@ -294,28 +295,44 @@ impl TaskRuntime {
         workflow: &WorkflowId,
         definition: &milkdrift_blueprint::TaskDefinition,
     ) -> Result<(), RuntimeError> {
+        self.check_consumer(decision, workflow, definition, false)
+    }
+
+    fn check_consumer(
+        &self,
+        decision: &milkdrift_authority::AuthorityDecisionSnapshot,
+        workflow: &WorkflowId,
+        definition: &milkdrift_blueprint::TaskDefinition,
+        method_preview: bool,
+    ) -> Result<(), RuntimeError> {
         let basis = ExecutionAuthorityBasis::from_start_decision(
             decision,
             workflow.clone(),
             milkdrift_workspace::RunId::new(workflow.as_str()).map_err(invalid)?,
             super::admission::revision_identity(&serde_json::to_vec(definition)?)?,
         )?;
-        self.check_selection(&basis, None, definition).map(|_| ())
+        self.check_selection(&basis, None, definition, method_preview)
+            .map(|_| ())
     }
 
-    /// Return the current executor generation and all resolved operation digests for a queued use.
+    /// Check both grants and return the executor generation and operation digests.
+    /// A preview can describe a busy named executor without admitting any tasks.
     ///
     /// # Errors
     /// Refuses choices outside the workflow's current direction or grant.
     pub fn method_effects(
         &self,
         window: &super::TaskWindow,
+        consumer: &milkdrift_authority::AuthorityDecisionSnapshot,
         definition: &milkdrift_blueprint::TaskDefinition,
+        preview: bool,
     ) -> Result<(u64, Vec<String>), RuntimeError> {
+        self.check_consumer(consumer, &window.header.workflow, definition, preview)?;
         self.check_selection(
             &window.execution_authority,
             window.steering.as_ref(),
             definition,
+            preview,
         )
     }
 
@@ -324,6 +341,7 @@ impl TaskRuntime {
         basis: &ExecutionAuthorityBasis,
         steering: Option<&super::Steering>,
         definition: &milkdrift_blueprint::TaskDefinition,
+        method_preview: bool,
     ) -> Result<(u64, Vec<String>), RuntimeError> {
         definition.validate().map_err(invalid)?;
         if matches!(
@@ -344,6 +362,11 @@ impl TaskRuntime {
         )
         .with_project_binding(definition.execution.binding().cloned())
         .with_filesystem(super::scheduling::filesystem(definition)?);
+        let context = if method_preview {
+            context.for_method_preview()
+        } else {
+            context
+        };
         let resolved = self.executor.resolve_authorized(
             &definition.capability,
             &context,
