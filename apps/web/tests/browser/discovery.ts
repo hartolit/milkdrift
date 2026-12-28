@@ -1,15 +1,19 @@
 import { expect, type Page } from '@playwright/test';
 import { decodeResponse, type WorkflowPageDto } from '../../src/lib/protocol.generated';
 
-// A page can end after just a few publications. Exercise the visible
-// continuation, including empty pages, within the populated fixture's bound.
+// The canvas fixtures add 50- and 151-task workflows to an already populated
+// daemon. A page may end after eight result reads, so a valid search can
+// exceed 32 pages depending on workflow order. Still bound the walk and
+// reject any repeated cursor immediately.
+const searchPageLimit = 64;
+
 async function* searchPages(page: Page, query: string) {
   const search = page.getByRole('searchbox');
   const cards = page.locator('.workflow-list').getByRole('button');
   const seen = new Set<string>();
   let cursor: string | null = null;
   await search.fill(query);
-  for (let index = 0; index < 32; index++) {
+  for (let index = 0; index < searchPageLimit; index++) {
     const [response] = await Promise.all([
       page.waitForResponse(response => {
         const url = new URL(response.url());
@@ -30,7 +34,7 @@ async function* searchPages(page: Page, query: string) {
     if (seen.has(cursor)) throw new Error('Workflow search repeated a continuation');
     seen.add(cursor);
   }
-  throw new Error('Workflow search exceeded the populated fixture bound');
+  throw new Error(`Workflow search still has a continuation after ${searchPageLimit} pages`);
 }
 
 export async function findWorkflow(page: Page, title: string, query = title) {
