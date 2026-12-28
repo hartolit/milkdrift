@@ -15,7 +15,7 @@ fn endpoint(address: &str) -> TestResult<EndpointProfile> {
     Ok(serde_json::from_value(profile)?)
 }
 fn tool(name: &str, arguments: Value) -> String {
-    json!({"choices":[{"message":{"content":"","tool_calls":[{"id":"call_1","type":"function","function":{"name":name,"arguments":arguments.to_string()}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":2,"completion_tokens":3}}).to_string()
+    json!({"choices":[{"message":{"content":"","reasoning_content":"private fragment","tool_calls":[{"id":"call_1","type":"function","function":{"name":name,"arguments":arguments.to_string()}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":2,"completion_tokens":3}}).to_string()
 }
 fn sequence(
     responses: Vec<String>,
@@ -185,6 +185,11 @@ fn ordinary_task_model_loop_writes_reads_and_retains_exact_feedback_and_usage() 
     assert_eq!(std::fs::read_to_string(&path)?, text);
     let requests = server.join().map_err(|_| "fixture server panicked")??;
     assert_eq!(requests.len(), 3);
+    assert!(
+        requests
+            .iter()
+            .all(|body| !body.contains("private fragment") && !body.contains("reasoning_content"))
+    );
     let last: Value = serde_json::from_str(
         requests
             .last()

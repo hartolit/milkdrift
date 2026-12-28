@@ -490,7 +490,11 @@ impl ModelEndpointAdapter {
                         class: error.class(),
                         retryable: false,
                         code: error.code(),
-                        message: "model response ended without trustworthy terminal evidence",
+                        message: if error == HttpError::MalformedResponse {
+                            "Milkdrift could not read the model response. Check the endpoint format before starting new work."
+                        } else {
+                            "The model response ended before Milkdrift could confirm the outcome."
+                        },
                     },
                     started,
                 );

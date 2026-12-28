@@ -4,6 +4,38 @@ import { addCanvasTask, addSource, cacheTask, capabilityKey, chooseCapability, c
 import { acceptedTask, session, workflow } from './canvas.test-fixtures';
 
 describe('bounded canvas authoring', () => {
+  it('suggests a complete sentence for a long prompt without shortening the instructions', () => {
+    const canvas = createCanvas(session(), { kind: 'new' });
+    const task = addCanvasTask(canvas, session());
+    const text = 'Build timesum.rs for Rust 1.95. Use the project folder and check ' + 'the result '.repeat(8);
+    updateInstructions(canvas, task, text);
+    expect(task.definition).toMatchObject({ title: 'Build timesum.rs for Rust 1.95.', instructions: text });
+    updateInstructions(canvas, task, 'Measure ' + 'hours '.repeat(20));
+    expect(task.definition.title).toBe('Measure ' + 'hours '.repeat(14).trim());
+    updateInstructions(canvas, task, '⏰'.repeat(50));
+    expect(task.definition.title).toBe('⏰'.repeat(32));
+  });
+
+  it('shows the recorded start during normal work and keeps the warning for unresolved effects', () => {
+    const task = acceptedTask();
+    task.state = 'running';
+    task.started_at = 100;
+    const snapshot = workflow([task]);
+    snapshot.tasks[0].entered = true;
+    snapshot.review = { can_steer: false, can_assess: false, can_withdraw_assessment: false, can_amend: false,
+      can_attest: false, is_owner: true, direction: null, recent: [], held: [], protected: [], carried: [],
+      outstanding: [task.id], next_decision: '' };
+    const canvas = createCanvas(session(), { kind: 'existing', workflowId: snapshot.id, title: snapshot.title, generation: 5 });
+    const card = () => projectGraph(canvas, snapshot).nodes[0];
+    expect(card().detail).toMatch(/^Started /);
+    snapshot.tasks[0].stop_requested = true;
+    expect(card().detail).toContain('Unsettled effects');
+    snapshot.tasks[0].stop_requested = false;
+    snapshot.tasks[0].state = 'uncertain';
+    snapshot.tasks[0].reason = 'Could not confirm completion';
+    expect(card().detail).toBe('Unsettled effects · Could not confirm completion');
+  });
+
   it('shows the current human pause for queued work without rewriting its retained daemon reason', () => {
     const task = acceptedTask(); task.reason = 'missing supplied input source';
     const snapshot = workflow([task]); snapshot.pause = { generation: 4, question: 'Wait for my decision.' };

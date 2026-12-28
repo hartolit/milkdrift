@@ -1,14 +1,15 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import { SvelteURLSearchParams } from 'svelte/reactivity';
-  import type { ProjectCommandDto, ProjectDirectoryPageDto, ProjectReceiptDto, TaskSessionDto, WorkflowReadDto } from '../lib/protocol.generated';
-  import { copy } from '../lib/canvas';
+  import type { ProjectCommandDto, ProjectDirectoryPageDto, ProjectDto, ProjectReceiptDto, TaskSessionDto, WorkflowReadDto } from '../lib/protocol.generated';
+  import { copy, type CanvasState } from '../lib/canvas';
   import { environmentKey, environmentLabel, projectDraft, type ProjectCatalog, type ProjectDraft } from '../lib/projects';
   import { DaemonClient, DaemonError } from '../lib/transport';
   import ProjectChooser from './ProjectChooser.svelte';
 
-  let { client, session, catalog, draft = $bindable(), workflow, onpage, onrefresh, onresync, onerror, onback }: {
+  let { client, session, catalog, draft = $bindable(), workflow, workflowDraft, onworkflow, onpage, onrefresh, onresync, onerror, onback }: {
     client: DaemonClient; session: TaskSessionDto; catalog: ProjectCatalog; draft: ProjectDraft;
+    workflowDraft?: CanvasState; onworkflow: (project?: ProjectDto) => void;
     workflow: WorkflowReadDto | null; onpage: (cursor?: string) => void; onrefresh: () => Promise<void>;
     onresync: () => void; onerror: (failure: unknown) => void; onback: () => void;
   } = $props();
@@ -22,6 +23,7 @@
   const lifetime = new AbortController();
   onDestroy(() => lifetime.abort());
   const project = $derived(catalog.items.find(item => item.id === draft.id));
+  const draftProject = $derived(workflowDraft?.target.kind === 'new' ? workflowDraft.target.projectId : undefined);
   const locked = $derived(busy || !!draft.pending || !session.can_manage_projects || !!draft.id && !project?.can_manage);
   const stale = $derived(!!project && draft.generation !== project.generation);
   const selected = $derived(draft.settings.environment);
@@ -127,6 +129,7 @@
   <p>Group workflows around an existing folder on {session.daemon_name}. You can still use your editor and Git there.</p>
   <ProjectChooser label="Project" empty={session.can_manage_projects ? 'Attach an existing folder' : 'Choose a project'}
     value={draft.id} {catalog} {onpage} disabled={busy || loading || draft.dirty || !!draft.pending} onchange={select} />
+  {#if notice}<p class="notice" role="status">{notice}</p>{/if}
   {#if project}
     <dl class="facts">
       <dt>Folder</dt><dd>{project.folder}</dd>
@@ -134,6 +137,21 @@
       <dt>Defaults</dt><dd>{environmentLabel(project.settings.environment)} · {project.settings.allow_changes ? 'Read & write' : 'Read only'} · project generation {project.generation}</dd>
       {#if project.settings.environment.kind === 'podman'}<dt>Worker folder</dt><dd><code>/project</code> on {session.daemon_name}</dd>{/if}
     </dl>
+    {#if session.can_create && session.can_inspect_workflows}
+      {#if draftProject || workflowDraft?.busy || workflowDraft?.pending || workflowDraft?.pendingUpload}
+        {#if draftProject && draftProject !== project.id}
+          <p class="field-hint">Your draft uses another project. Open the draft to change it.</p>
+        {/if}
+        <button onclick={() => onworkflow()}>Resume workflow draft</button>
+      {:else if project.availability === 'available'}
+        <button class="primary" disabled={busy || !!draft.pending || draft.dirty || stale} onclick={() => onworkflow(project)}>
+          {workflowDraft ? 'Use this project in draft' : 'New workflow in this project'}
+        </button>
+        {#if draft.dirty && !draft.pending}
+          <p class="field-hint">Save or discard your project edits before using this folder.</p>
+        {/if}
+      {/if}
+    {/if}
     {#if stale && draft.dirty}
       <p class="notice warning">This project changed while you were editing. Check the current defaults above before using your choices.</p>
       <button disabled={locked} onclick={() => draft.generation = project!.generation}>Keep my choices for the current generation</button>
@@ -231,6 +249,5 @@
     <p class="notice warning">The reply is unconfirmed. Recover request <code>{draft.pending.request_id}</code> before submitting another change.</p>
     <div class="form-actions"><button onclick={() => send('lookup')}>Find project receipt</button><button onclick={() => send('replay')}>Replay exact project request</button></div>
   {/if}
-  {#if notice}<p class="notice" role="status">{notice}</p>{/if}
   <button class="quiet" disabled={loading || busy} onclick={onrefresh}>Refresh project choices</button>
 </section>

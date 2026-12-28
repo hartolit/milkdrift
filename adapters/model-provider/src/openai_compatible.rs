@@ -159,7 +159,7 @@ pub(crate) fn response(
         .get("message")
         .and_then(Value::as_object)
         .ok_or(HttpError::MalformedResponse)?;
-    validate_message_fields(message)?;
+    let reasoning_omitted = validate_message_fields(message)?;
     let text = message
         .get("content")
         .and_then(Value::as_str)
@@ -178,33 +178,52 @@ pub(crate) fn response(
     } else {
         None
     };
-    let metadata = BTreeMap::from([(
-        ExtensionKey::new("org.milkdrift.openai/response")
-            .map_err(|_| HttpError::MalformedResponse)?,
-        BoundedJson::new(
-            json!({"id":value.get("id"),"model":value.get("model"),"usage":value.get("usage")}),
-        )
-        .map_err(|_| HttpError::MalformedResponse)?,
-    )]);
+    let metadata = response_metadata(
+        value.get("id"),
+        value.get("model"),
+        value.get("usage"),
+        reasoning_omitted,
+    )?;
     ModelResponse::new(text, structured, tool_calls, finish, usage, metadata)
         .map_err(|_| HttpError::MalformedResponse)
 }
 
-// Unknown message semantics cannot be silently discarded and later replayed as a
-// complete conversation. Null optional fields carry no content and remain harmless.
-fn validate_message_fields(message: &Map<String, Value>) -> Result<(), HttpError> {
-    if message.iter().any(|(key, value)| {
-        !value.is_null() && !matches!(key.as_str(), "role" | "content" | "tool_calls")
-    }) || message
-        .get("role")
-        .is_some_and(|role| !role.is_null() && role.as_str() != Some("assistant"))
-        || message
-            .get("content")
-            .is_some_and(|content| !content.is_null() && !content.is_string())
-    {
-        return Err(HttpError::MalformedResponse);
+fn response_metadata(
+    id: Option<&Value>,
+    model: Option<&Value>,
+    usage: Option<&Value>,
+    reasoning_omitted: bool,
+) -> Result<BTreeMap<ExtensionKey, BoundedJson>, HttpError> {
+    let mut facts = json!({"id":id,"model":model,"usage":usage});
+    if reasoning_omitted {
+        facts
+            .as_object_mut()
+            .ok_or(HttpError::MalformedResponse)?
+            .insert("reasoning_omitted".to_owned(), Value::Bool(true));
     }
-    Ok(())
+    Ok(BTreeMap::from([(
+        ExtensionKey::new("org.milkdrift.openai/response")
+            .map_err(|_| HttpError::MalformedResponse)?,
+        BoundedJson::new(facts).map_err(|_| HttpError::MalformedResponse)?,
+    )]))
+}
+
+// Record the omission without forwarding private reasoning as answer text,
+// progress or assistant history on the next tool turn.
+fn validate_message_fields(message: &Map<String, Value>) -> Result<bool, HttpError> {
+    let mut reasoning_omitted = false;
+    for (key, value) in message {
+        if value.is_null() {
+            continue;
+        }
+        match (key.as_str(), value) {
+            ("role", Value::String(role)) if role == "assistant" => {}
+            ("content", Value::String(_)) | ("tool_calls", Value::Array(_)) => {}
+            ("reasoning_content", Value::String(text)) => reasoning_omitted = !text.is_empty(),
+            _ => return Err(HttpError::MalformedResponse),
+        }
+    }
+    Ok(reasoning_omitted)
 }
 
 pub(crate) struct StreamState {
@@ -215,6 +234,7 @@ pub(crate) struct StreamState {
     raw_usage: Option<Value>,
     response_id: Option<Value>,
     response_model: Option<Value>,
+    reasoning_omitted: bool,
     done: bool,
     saw_payload: bool,
 }
@@ -241,6 +261,7 @@ impl StreamState {
             raw_usage: None,
             response_id: None,
             response_model: None,
+            reasoning_omitted: false,
             done: false,
             saw_payload: false,
         }
@@ -294,7 +315,7 @@ impl StreamState {
         let Some(delta) = choice.get("delta").and_then(Value::as_object) else {
             return Ok(());
         };
-        validate_message_fields(delta)?;
+        self.reasoning_omitted |= validate_message_fields(delta)?;
         if let Some(content) = delta.get("content").and_then(Value::as_str) {
             self.text.push_str(content);
             fragment(content)?;
@@ -372,17 +393,14 @@ impl StreamState {
         let metadata = if self.response_id.is_some()
             || self.response_model.is_some()
             || self.raw_usage.is_some()
+            || self.reasoning_omitted
         {
-            BTreeMap::from([(
-                ExtensionKey::new("org.milkdrift.openai/response")
-                    .map_err(|_| HttpError::MalformedResponse)?,
-                BoundedJson::new(json!({
-                    "id": self.response_id,
-                    "model": self.response_model,
-                    "usage": self.raw_usage,
-                }))
-                .map_err(|_| HttpError::MalformedResponse)?,
-            )])
+            response_metadata(
+                self.response_id.as_ref(),
+                self.response_model.as_ref(),
+                self.raw_usage.as_ref(),
+                self.reasoning_omitted,
+            )?
         } else {
             BTreeMap::new()
         };
@@ -585,6 +603,8 @@ mod tests {
         for message in [
             serde_json::json!({"role":"system","content":"instructions"}),
             serde_json::json!({"role":"assistant","content":"answer","future_memory":"opaque"}),
+            serde_json::json!({"role":"assistant","content":"answer","reasoning_content":{"text":"opaque"}}),
+            serde_json::json!({"role":"assistant","reasoning_content":"separate","tool_calls":"bad"}),
             serde_json::json!({"role":"assistant","content":[{"type":"audio","data":"unknown"}]}),
         ] {
             assert!(
@@ -606,6 +626,54 @@ mod tests {
         }
     }
     use super::*;
+
+    #[test]
+    fn separate_reasoning_never_supplies_an_answer_or_a_tool() -> Result<(), HttpError> {
+        let response = response(
+            &json!({"choices":[{"message":{"role":"assistant","content":"",
+                "reasoning_content":"private fragment"},"finish_reason":"length"}],
+                "usage":{"completion_tokens":12}}),
+            true,
+        )?;
+        assert_eq!(response.finish_reason(), FinishReason::Length);
+        assert_eq!(response.usage().output_units, Some(12));
+        assert!(response.text().is_empty());
+        assert!(response.tool_calls().is_empty());
+        assert!(response.structured().is_none());
+        let metadata = json!(response.provider_metadata());
+        assert_eq!(
+            metadata
+                .get("org.milkdrift.openai/response")
+                .and_then(|facts| facts.get("reasoning_omitted")),
+            Some(&Value::Bool(true))
+        );
+        assert!(!metadata.to_string().contains("private fragment"));
+        Ok(())
+    }
+
+    #[test]
+    fn stream_only_publishes_answer_fragments() -> Result<(), HttpError> {
+        let mut state = StreamState::new();
+        let mut text = String::new();
+        for data in [
+            r#"{"choices":[{"delta":{"reasoning_content":"private fragment"}}]}"#,
+            r#"{"choices":[{"delta":{"reasoning_content":null,"content":"answer"},"finish_reason":"stop"}]}"#,
+            "[DONE]",
+        ] {
+            state.event(data, |part| {
+                text.push_str(part);
+                Ok(())
+            })?;
+        }
+        let response = state.complete(false)?;
+        assert_eq!(text, "answer");
+        assert_eq!(response.text(), "answer");
+        assert_eq!(
+            json!(response.provider_metadata()),
+            json!({"org.milkdrift.openai/response":{"id":null,"model":null,"usage":null,"reasoning_omitted":true}})
+        );
+        Ok(())
+    }
 
     #[test]
     fn stream_rejects_out_of_order_tools_and_events_after_done() {

@@ -60,6 +60,8 @@ it('plots recorded overlapping intervals on the same axis and excludes queued wo
 });
 
 it('presents required-input waiting without generated identities and preserves unknown diagnostics', () => {
+  expect(readableReason('deterministic scheduling failed: execution duration cumulative allowance exhausted or absent'))
+    .toContain('Earlier reservations still count');
   expect(readableReason('missing supplied input source_generated_identity')).toBe('Waiting for a required input');
   expect(readableReason('process exited with code 3')).toBe('process exited with code 3');
   expect(readableReason(null)).toBeNull();

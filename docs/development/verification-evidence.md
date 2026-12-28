@@ -3366,6 +3366,22 @@ Current task fixtures establish transport, accounting, tool entry, input selecti
 results within their configured bounds. They do not qualify an installed coding agent or paid
 endpoint. Use the [external guide](../guides/external-evidence.md) for a new finite real run.
 
+On Linux with local changes over `aadb2b5b`, a browser connected to a private daemon using
+the OpenAI-compatible chat endpoint of `llama-server` through a same-host loopback relay.
+The model was `AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF:AD-Q5_K_M`, served as
+`qwen4-uncensored` on Vulkan with one slot. The original task remained uncertain after
+the adapter rejected a separate reasoning field. In a different folder the updated adapter
+completed a file-tool task that wrote a Rust duration calculator. With Rust 1.95.0,
+`rustc --edition 2024 --test timesum.rs` produced two passing tests. The compiled command
+summed three durations to `26:20` and reported invalid input and overflow on the correct lines.
+
+The grant refused a second tool loop before entry. In a fresh workflow a read-only review
+misstated the overflow boundary. A linked task with no file access received the earlier answer
+and the verified boundary. Its three examples matched the executable, including overflow after
+adding one minute to `307445734561825860:15`. This was a nonstreaming, unbilled run. Stream
+handling and omission of private reasoning from later tool requests have controlled test
+coverage. This exercise cannot establish model accuracy or qualify other endpoint settings.
+
 Earlier real endpoint records retain important negative evidence: an LM Studio Gemma stream
 encountered unmapped `reasoning_content` deltas and left one entered attempt uncertain.
 Ornith smoke passes used explicit `reasoning_effort: "none"` and do not qualify default reasoning.

@@ -94,7 +94,7 @@
   {/each}
   <dt>Currency</dt><dd>{workflow.spending_currency ?? 'None recorded'}</dd>
 </dl>
-<p class="field-hint">Failed and removed tasks still count. Parallel tasks share execution time. Open reservations can limit new starts.</p>
+<p class="field-hint">Failed and removed tasks still count. Parallel tasks share execution time. The execution grant separately reserves the maximum duration of each start, even if it finishes early.</p>
 <WorkflowCapacity {workflow} />
 <details>
   <summary>Other workflow limits{workflow.execution_grant ? ' & execution grant' : ''}</summary>

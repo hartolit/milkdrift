@@ -5,6 +5,12 @@ export function taskCountLabel({ task_count, expired_tasks }: Pick<WorkflowSumma
   return expired_tasks ? `${task_count} retained ${noun} · ${expired_tasks} expired` : `${task_count} ${noun}`;
 }
 
+/** A terminal record can describe a failure without publishing anything. */
+export function hasOutput(task?: TaskReadDto) {
+  return !!task?.result && !task.result_restricted
+    && (!!task.result.text || Object.keys(task.result.outputs).length > 0);
+}
+
 /** The daemon puts final_text first. Its size is in UTF-8 bytes, not JS characters. */
 export function resultPreview(result: TaskResultDto) {
   const answer = result.outputs.final_text;
@@ -34,6 +40,9 @@ export function contextSource(task: TaskReadDto, tasks: TaskSummaryDto[]) {
 
 /** Generated input identities belong in diagnostics, not the ordinary waiting message. */
 export function readableReason(reason: string | null): string | null {
+  if (reason === 'deterministic scheduling failed: execution duration cumulative allowance exhausted or absent') {
+    return 'The execution grant cannot cover this task’s maximum duration. Earlier reservations still count even when tasks finish early.';
+  }
   return reason?.startsWith('missing supplied input ') ? 'Waiting for a required input' : reason;
 }
 

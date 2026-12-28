@@ -40,6 +40,8 @@ main.canvas-main { padding: 0; min-height: 0; height: 100dvh; overflow: hidden; 
 .inspector-footer button { flex: 1; }
 .inspector-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 20px; }
 .inspector-actions button { font-size: .75rem; padding: 7px 10px; }
+.canvas-inspector:has(.project-review-actions) { padding-bottom: 0; }
+.project-review-actions { position: sticky; bottom: 0; background: #111725; border-top: 1px solid #35354b; padding: 12px 0; }
 .task-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-block: 10px 18px; }
 .assigned-model { color: #c0ace4; font-size: .82rem; }
 .assigned-model, .task-summary + .field-hint { overflow-wrap: anywhere; }
@@ -144,6 +146,7 @@ main.canvas-main { padding: 0; min-height: 0; height: 100dvh; overflow: hidden; 
   .inspector-top .sheet-toggle { display: block; width: auto; margin-left: auto; padding: 6px 9px; font-size: .75rem; }
   .sheet .canvas-inspector { grid-row: 1 / -1; grid-column: 1; }
   .sheet .canvas-view { display: none; }
+  .canvas-workspace > .canvas-message { position: static; box-shadow: none; }
   .canvas-view-tabs { left: 12px; top: 12px; }.canvas-view-tabs button { min-height: 40px; padding-inline: 9px; font-size: .69rem; }
   .canvas-status { min-height: 54px; padding: 7px 10px; flex-wrap: wrap; gap: 6px; }.canvas-status > div:first-child { max-width: 100%; font-size: .63rem; }.drawing-actions { width: 100%; justify-content: flex-end; }.drawing-actions button { min-height: 40px; }.canvas-inspector button { min-height: 40px; }.canvas-inspector .text-action { min-height: 35px; }.inspector-top button { min-height: 36px; }.canvas-hint { display: none; }.camera-controls, .inspector-visible .camera-controls { left: 12px; bottom: 14px; }.camera-controls button { min-height: 40px; padding-inline: 7px; }.canvas-connections { bottom: 14px; right: 10px; max-width: 42%; padding: 10px; }.canvas-connections summary { font-size: .65rem; }.canvas-empty { top: 44%; }.canvas-message { left: 10px; right: 10px; bottom: 94px; max-height: 25dvh; }.canvas-message:has(+ .canvas-message) { bottom: 210px; }.drawing-review { bottom: 98px; right: 10px; }.execution-row { grid-template-columns: 120px minmax(0, 1fr); }.graph-boundary { top: 70px; right: 10px; }.canvas-inspector .inspector-footer { flex-wrap: wrap; }
 }

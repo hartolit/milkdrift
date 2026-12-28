@@ -407,7 +407,7 @@ impl Owner {
                 TaskState::Stopped => TaskStateDto::Stopped,
                 TaskState::Uncertain => TaskStateDto::Uncertain,
             },
-            reason: task.reason.clone(),
+            reason: task_reason(task),
             started_at: task.started_at.map(|time| time.get()),
             ended_at: task.ended_at.map(|time| time.get()),
             stop_requested: task.stop_requested,
@@ -669,6 +669,24 @@ pub(super) fn public_state(state: TaskState) -> TaskStateDto {
         TaskState::Uncertain => TaskStateDto::Uncertain,
     }
 }
+// A later stop or recovery observation can supersede the failure summary.
+// Only replace the debug rendering of this exact terminal in the public view.
+fn task_reason(task: &TaskRecord) -> Option<String> {
+    let reason = task.reason.as_ref()?;
+    if let Some(failure) = task
+        .effective_result()
+        .and_then(|result| result.terminal.failure())
+        && *reason == format!("{failure:?}")
+    {
+        return Some(if failure.message().is_empty() {
+            failure.code().to_owned()
+        } else {
+            format!("{} ({})", failure.message(), failure.code())
+        });
+    }
+    Some(reason.clone())
+}
+
 fn task_summary(workflow: &str, task: &TaskRecord) -> TaskSummaryDto {
     TaskSummaryDto {
         id: task.id.to_string(),
@@ -683,7 +701,7 @@ fn task_summary(workflow: &str, task: &TaskRecord) -> TaskSummaryDto {
             .collect(),
         state: state(task),
         entered: task.frozen.as_ref().is_some_and(|start| start.entered),
-        reason: task.reason.clone(),
+        reason: task_reason(task),
         started_at: task.started_at.map(|t| t.get()),
         ended_at: task.ended_at.map(|t| t.get()),
         stop_requested: task.stop_requested,

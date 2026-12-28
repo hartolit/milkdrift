@@ -29,6 +29,13 @@ output cap, including any hidden reasoning that the provider counts. A client or
 cannot establish that remote generation stopped. Profile accounting and external provider facts
 remain separate responsibilities.
 
+When planning multiple tasks, allow for the maximum time of every model call. A file-tool
+loop with 16 possible calls reserves up to 17 model requests, including the final response.
+At 180 seconds per request that uses 3,060 seconds of the execution grant. A second such task
+would exceed a one-hour grant even if the first finished in a minute. Check the grant and
+tool limits before starting another task. Elapsed workflow time alone cannot tell you whether
+the next task will fit.
+
 Named text and captured UTF-8 files become bounded selected evidence. Individual text inputs are
 limited to 16 KiB; the daemon also checks the combined instructions and selected inputs. Producer outputs must be
 explicitly bound to future tasks; previous conversations are not discovered automatically. The
@@ -97,8 +104,9 @@ the runtime checks authority again and durably records entry intent before sendi
 intent, interrupted request or incomplete response remains uncertain when no terminal evidence
 establishes its outcome. No automatic retry follows possible provider entry.
 
-The raw canonical response and final-text artifacts preserve provider output. Completion alone does
-not prove a useful answer: inspect finish reason, content and independent verification for the task.
+The canonical response preserves the mapped output and usage. Separate OpenAI-compatible
+`reasoning_content` stays out of the answer and follow-up requests. Check the finish reason
+and content, then verify the answer independently before relying on it.
 The [result guide](result-acceptance.md) explains required outputs and corrective tasks. Cancellation
 is best effort and does not claim provider-side termination.
 

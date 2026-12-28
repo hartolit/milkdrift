@@ -20,6 +20,9 @@ impl ModelFixture {
         let app=axum::Router::new().route("/v1/chat/completions",axum::routing::post(
             |axum::extract::State(requests):axum::extract::State<Arc<std::sync::Mutex<Vec<Value>>>>,axum::Json(body):axum::Json<Value>| async move {
                 let text=body.to_string();
+                if text.contains("Unsupported response fixture") {
+                    return Ok(axum::Json(json!({"choices":[{"message":{"content":"unusable","reasoning_content":42},"finish_reason":"stop"}]})));
+                }
                 let project=if text.contains("Harbor Host 1.4") {"Harbor"} else {"Lantern"};
                 let report=json!({"project":project,"summary":format!("{project} release notes from the supplied brief and captured project file"),"captured_file":text.contains("captured Cargo evidence"),"request_bytes":text.len()}).to_string();
                 requests.lock().map_err(|_|axum::http::StatusCode::INTERNAL_SERVER_ERROR)?.push(body);
@@ -40,6 +43,35 @@ impl Drop for ModelFixture {
     fn drop(&mut self) {
         self.task.abort();
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn malformed_model_response_explains_uncertainty_on_the_card_and_in_detail() -> TestResult {
+    let directory = TempDir::new()?;
+    let model = ModelFixture::start().await?;
+    let config = configuration_with_model(&directory, model.address, 2)?;
+    let daemon = start(config.validate(directory.path())?, CONTROLLER_TOKEN).await?;
+    let mut request = create_request("unsupported-model", true);
+    let task = request.tasks.first_mut().ok_or("missing model task")?;
+    task.definition = task_definition("writing-model", "model.generate");
+    task.definition.instructions = "Unsupported response fixture".into();
+    let receipt = daemon.client.create_workflow(&request).await?;
+    let task = wait_task(
+        &daemon.client,
+        &receipt.workflow_id,
+        receipt.aliases.get("inspect").ok_or("alias absent")?,
+        TaskStateDto::Uncertain,
+    )
+    .await?;
+    let page = daemon.client.workflow(&receipt.workflow_id).await?;
+    let summary = page.tasks.first().ok_or("missing summary")?;
+    assert_eq!(summary.reason, task.reason);
+    let reason = task.reason.ok_or("missing failure explanation")?;
+    assert!(reason.contains("could not read the model response"));
+    assert!(reason.ends_with("(malformed_response)"));
+    assert!(!reason.contains("InvocationFailure"));
+    assert!(task.result.ok_or("missing terminal")?.outputs.is_empty());
+    daemon.stop().await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

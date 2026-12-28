@@ -351,6 +351,45 @@ function measurement() {
   return task;
 }
 
+it('distinguishes an uncertain terminal with no outputs from a readable answer', async () => {
+  const task = measurement();
+  task.state = 'uncertain';
+  task.peer_recovery = null;
+  task.reason = 'Could not confirm the provider response';
+  task.result!.outputs = {};
+  task.result!.artifacts = [];
+  const { connection } = client(session(), [task]);
+  render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: workflow([task]) });
+  await fireEvent.click(await screen.findByRole('button', { name: 'View task' }));
+  await screen.findByText('No output is available to read or download.');
+  expect(inspector().textContent).toContain(task.reason);
+  expect(screen.queryByRole('button', { name: /^(Read result|Download|Follow up)/ })).toBeNull();
+});
+
+it('keeps response details off the card and the full prompt accessible below the answer', async () => {
+  const task = acceptedTask();
+  task.state = 'completed';
+  task.started_at = 10;
+  task.definition.instructions = 'Use the submitted durations. '.repeat(40);
+  task.result = {
+    text: '1:35\nResponse evidence', text_unavailable: false, text_truncated: false, digest: 'digest',
+    follow_up_output: 'final_text', artifacts: ['answer'], input_digests: {},
+    outputs: { final_text: { available: true, artifact_id: 'answer', bytes: 4, media_type: 'text/plain' } },
+  };
+  const { connection } = client(session(), [task]);
+  render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: workflow([task]) });
+  const card = screen.getByRole('button', { name: 'Accepted task · completed' });
+  await waitFor(() => expect(card.textContent).toContain('1:35'));
+  expect(card.textContent).not.toContain('Response evidence');
+  await fireEvent.click(card);
+  const instructions = screen.getByText('Instructions').closest('details')!;
+  expect(instructions.open).toBe(false);
+  expect(instructions.textContent).toContain(task.definition.instructions);
+  await fireEvent.click(screen.getByRole('button', { name: 'Read result' }));
+  expect(screen.getByTestId('result-output').textContent).toBe('1:35');
+  expect(screen.getByText('Response details').closest('details')!.textContent).toContain('Response evidence');
+});
+
 it('shows the confirmed outcome without offering expired bytes as a result', async () => {
   const task = measurement();
   task.result = null;
@@ -373,7 +412,7 @@ it('offers the exact binary publication to a reader instead of an empty text exp
   const combined = vi.spyOn(connection, 'download');
   const save = vi.spyOn(presentation, 'saveBlob').mockImplementation(() => {});
   render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: { ...workflow([task]), can_edit: false } });
-  await fireEvent.click(screen.getByRole('button', { name: 'Read result' }));
+  await fireEvent.click(await screen.findByRole('button', { name: 'Read result' }));
   const button = await screen.findByRole('button', { name: 'Download host_result · 3 bytes' });
   expect(screen.getByText('application/octet-stream')).toBeTruthy();
   expect(screen.queryByTestId('result-output')).toBeNull();
@@ -393,7 +432,7 @@ it('withholds unavailable publications and offers raw bytes when declared text c
   task.result!.outputs.restricted = { available: true, artifact_id: null, bytes: 1, media_type: null };
   const { connection } = client(session(), [task]);
   render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: workflow([task]) });
-  await fireEvent.click(screen.getByRole('button', { name: 'Read result' }));
+  await fireEvent.click(await screen.findByRole('button', { name: 'Read result' }));
   await screen.findByText(/cannot be displayed as text/);
   expect(screen.getByText('expired is unavailable.')).toBeTruthy();
   expect(screen.getByText('restricted is unavailable.')).toBeTruthy();
@@ -410,7 +449,7 @@ it('keeps the text preview and combined download ahead of individual outputs', a
   const combined = vi.spyOn(connection, 'download').mockResolvedValue(text);
   const save = vi.spyOn(presentation, 'saveBlob').mockImplementation(() => {});
   render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: workflow([task]) });
-  await fireEvent.click(screen.getByRole('button', { name: 'Read result' }));
+  await fireEvent.click(await screen.findByRole('button', { name: 'Read result' }));
   expect((await screen.findByTestId('result-output')).textContent).toBe('Report');
   await fireEvent.click(screen.getByRole('button', { name: 'Download result' }));
   expect(combined).toHaveBeenCalledExactlyOnceWith('/v1/workflows/workflow-a/tasks/accepted-task/result/content', expect.any(AbortSignal));
@@ -429,7 +468,7 @@ it('aborts a publication read and ignores its late bytes when workflow access ch
   const download = vi.spyOn(connection, 'downloadPublication').mockReturnValue(late.promise);
   const save = vi.spyOn(presentation, 'saveBlob').mockImplementation(() => {});
   const { rerender } = render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: snapshot });
-  await fireEvent.click(screen.getByRole('button', { name: 'Read result' }));
+  await fireEvent.click(await screen.findByRole('button', { name: 'Read result' }));
   await fireEvent.click(await screen.findByRole('button', { name: /^Download host_result/ }));
   request.mockResolvedValueOnce({ ...task, result: null, result_restricted: true });
   await rerender({ workflow: { ...snapshot, can_edit: false } });
@@ -447,7 +486,7 @@ it.each([403, 404])('withdraws cached outputs on a %i during a named download', 
   vi.spyOn(connection, 'downloadPublication').mockRejectedValue(new DaemonError('unavailable', 'Output unavailable.', status));
   const save = vi.spyOn(presentation, 'saveBlob').mockImplementation(() => {});
   render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: workflow([task]) });
-  await fireEvent.click(screen.getByRole('button', { name: 'Read result' }));
+  await fireEvent.click(await screen.findByRole('button', { name: 'Read result' }));
   await fireEvent.click(await screen.findByRole('button', { name: /^Download host_result/ }));
   await screen.findByText('Output unavailable.');
   expect(screen.queryByText(/host_result/)).toBeNull();
@@ -464,7 +503,7 @@ it.each(['failed', 'unavailable', 'ambiguous', 'readable'] as const)('offers no 
     artifacts: ['report'], input_digests: {} };
   const { connection, request } = client(session(), [task]);
   render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: workflow([task]) });
-  await fireEvent.click(screen.getByRole('button', { name: 'Read result' }));
+  await fireEvent.click(await screen.findByRole('button', { name: 'Read result' }));
   expect((await screen.findByTestId('result-output')).textContent).toBe('report');
   expect(screen.queryByText(/Follow up/)).toBeNull();
   expect(screen.queryByRole('button', { name: 'Use result' })).toBeNull();
@@ -485,7 +524,7 @@ it('binds the exact output named by the daemon only when the workflow is editabl
   };
   const snapshot = workflow([task]), { connection, request } = client(session(), [task]);
   const { rerender } = render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: { ...snapshot, can_edit: false } });
-  await fireEvent.click(screen.getByRole('button', { name: 'Read result' }));
+  await fireEvent.click(await screen.findByRole('button', { name: 'Read result' }));
   await screen.findByTestId('result-output');
   expect(screen.queryByText(/Follow up/)).toBeNull();
   const incompatible = session();
@@ -581,7 +620,7 @@ it('drops cached results when the last detail expires and keeps the spending and
     outputs: {}, artifacts: [], input_digests: {} };
   const { connection } = client(session(), [task]);
   const { rerender } = render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: workflow([task]) });
-  await fireEvent.click(screen.getByRole('button', { name: 'Read result' }));
+  await fireEvent.click(await screen.findByRole('button', { name: 'Read result' }));
   expect((await screen.findByTestId('result-output')).textContent).toBe('Earlier answer');
   await rerender({ workflow: { ...workflow(), generation: 6, admitted_tasks: 1, expired_tasks: 1 } });
   expect(screen.queryByTestId('result-output')).toBeNull();
@@ -655,7 +694,7 @@ it('rechecks a selected task before the current page on expiry and changed acces
   expect(signals[0].aborted).toBe(true);
   late.resolve(previous);
   await late.promise;
-  await fireEvent.click(screen.getByRole('button', { name: 'Read result' }));
+  await fireEvent.click(await screen.findByRole('button', { name: 'Read result' }));
   expect(screen.getByTestId('result-output').textContent).toBe('Current report');
   const restricted = { ...changed, can_edit: false };
   await rerender({ workflow: restricted });
@@ -894,7 +933,7 @@ it.each(['access', 'restriction', 'expiry', 'different output', 'new selection',
   if (change === 'new selection') await fireEvent.click(screen.getByRole('button', { name: 'Accepted task · queued' }));
   else if (change === 'closed reader') {
     await fireEvent.click(screen.getByRole('button', { name: 'Hide result' }));
-    await fireEvent.click(screen.getByRole('button', { name: 'Read result' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Read result' }));
   } else {
     const replacement = copy(source);
     replacement.result!.outputs.host_result.artifact_id = 'different';
@@ -993,7 +1032,7 @@ it('invalidates cached and outstanding detail when workflow access changes at th
     follow_up_output: 'answer', outputs: {}, artifacts: [], input_digests: {} };
   const snapshot = workflow([task]), { connection, request } = client(session(), [task]);
   const { rerender } = render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: snapshot });
-  await fireEvent.click(screen.getByRole('button', { name: 'Read result' }));
+  await fireEvent.click(await screen.findByRole('button', { name: 'Read result' }));
   await screen.findByText('Original answer', { selector: 'pre' });
   const late = delayedRead<TaskReadDto>();
   request.mockImplementationOnce(async () => late.promise)

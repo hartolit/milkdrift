@@ -1,4 +1,4 @@
-import { heldLabel, readableReason, stateLabel } from './presentation';
+import { heldLabel, readableReason, resultPreview, stateLabel, timeLabel } from './presentation';
 import type { DecisionDraft } from './review';
 import { methodInputLabel, type MethodUseDraft } from './methods';
 import type { ChangeWorkflowRequest, CreateWorkflowRequest, InputBinding, InputValue, MethodCommandRequest, TaskCapability, TaskChangeDto, TaskDefinitionDto, TaskReadDto, TaskSessionDto, TaskSummaryDto, TaskUploadRequest, WorkflowLimitsDto, WorkflowReadDto, WorkflowRenewalDto, WorkflowRenewalReceiptDto } from './protocol.generated';
@@ -55,9 +55,13 @@ export function changeCount(canvas: CanvasState): number { return canvas.tasks.l
 
 export function deriveTaskTitle(instructions: string): string {
   const first = instructions.trim().split(/\r?\n/, 1)[0]?.replace(/\s+/g, ' ') ?? '';
+  if (byteLength(first) <= 96) return first;
   let title = '';
   for (const character of first) { if (byteLength(title + character) > 96) break; title += character; }
-  return title.trim();
+  const sentence = title.match(/^.*?[.!?](?=\s)/u)?.[0];
+  if (sentence) return sentence;
+  const space = title.lastIndexOf(' ');
+  return space > 0 && first[title.length] !== ' ' ? title.slice(0, space) : title.trim();
 }
 
 export function assertEditable(canvas: CanvasState): void {
@@ -322,9 +326,12 @@ export function projectGraph(canvas: CanvasState, workflow: WorkflowReadDto | nu
     const held = review?.held.includes(summary.id);
     const flags = [origin && `${origin.local_changes ? 'Edited locally' : 'Method'} · ${origin.sources.map(source => source.name).join(' / ')}`,
       held && `${heldLabel(summary)} · Outside the current direction`, review?.carried.includes(summary.id) && 'Carried forward',
-      review?.protected.includes(summary.id) && 'Protected', review?.outstanding.includes(summary.id) && 'Unsettled effects'];
+      review?.protected.includes(summary.id) && 'Protected',
+      review?.outstanding.includes(summary.id) && (summary.state !== 'running' || held || summary.stop_requested) && 'Unsettled effects'];
     const description = workflow?.pause && summary.state === 'queued' ? 'Workflow paused' : readableReason(summary.reason)
-      || (summary.started_at === null && !held ? 'Ready when inputs arrive' : detail?.result?.text?.slice(0, 100) || summary.description || 'Inspect task');
+      || (summary.state === 'running' && summary.started_at !== null && `Started ${timeLabel(summary.started_at)}`)
+      || (summary.started_at === null && !held ? 'Ready when inputs arrive'
+        : (detail?.result && !detail.result_restricted && resultPreview(detail.result).text.slice(0, 100)) || summary.description || 'Inspect task');
     nodes.push({ id: summary.id, kind: 'task', label: draft?.definition.title || summary.title, detail: [...flags, description].filter(Boolean).join(' · '), state: summary.state, status: stateLabel(summary).toLowerCase(), draft: !!draft, position: position(summary.id, column) });
   }
   for (const task of canvas.tasks.filter((item) => item.version === null)) nodes.push({ id: task.id, kind: 'task', label: task.definition.title || 'New task', detail: task.definition.instructions.slice(0, 100) || 'Describe the work', state: 'draft', draft: true, position: position(task.id, 1) });

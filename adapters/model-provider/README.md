@@ -3,7 +3,7 @@
 Provider completion does not establish a usable workflow result. A length-limited response and a
 tool-only response remain valid generation observations. Workflows requiring a complete review
 must use [result acceptance](../../docs/guides/result-acceptance.md) before continuing. It preserves
-the raw response, finish reason, usage, and selected context while evaluating the declared output
+the mapped response, finish reason, usage, and selected context while evaluating the declared output
 shape separately. Generic model tasks acquire no review-specific policy.
 
 This adapter sends a provider-neutral model task to an explicitly configured endpoint and publishes
@@ -69,6 +69,14 @@ Anthropic and unqualified OpenAI-compatible profiles send `max_tokens`. A qualif
 explicitly selects `max_tokens` or `max_completion_tokens`; its server contract must cover all
 generated tokens, including reasoning. Provider options use the mapping's explicit
 extension namespace and cannot overwrite already emitted request fields.
+
+Some OpenAI-compatible servers send private reasoning in a separate `reasoning_content` string
+on the assistant message or a streamed delta. The adapter discards that string and records
+`reasoning_omitted: true` under `org.milkdrift.openai/response` when it had content. Only the
+answer and tool calls can enter assistant history for another tool turn. The omission leaves
+reported token usage intact. A length limit can therefore leave a response with billed tokens
+and no answer. Servers that require clients to replay private reasoning are outside this mapping.
+Non-string reasoning and unknown message fields with non-null values still fail validation.
 
 ## Reserve and settle supported model usage
 

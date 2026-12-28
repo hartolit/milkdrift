@@ -20,11 +20,13 @@ address, deliberately forget the saved connection, then connect afresh. **Connec
 explains the stable identity; it identifies the daemon, not a device, and is not a setup field.
 
 Choose **New workflow** to write the first task immediately. The cursor starts in **What should
-this task do?** The client suggests a title from your instructions. Edit it under **More actions**
-if needed. The canvas stays interactive while you type or read a result. Select another card
-to change the details alongside the drawing, or below it on narrow screens. Close details
+this task do?** When the first line exceeds 96 UTF-8 bytes, the suggested title prefers a
+complete sentence or a word boundary. Edit it under **More actions** without shortening your
+instructions. Select another card to change the details alongside the drawing, or below it
+on narrow screens. Close details
 to give the drawing more room. On small screens **Expand details** gives the editor or
-result the full space. **Show canvas** brings the drawing back without losing your edits.
+result the full space. Access review and **Read result** open at full height on small screens.
+**Show canvas** brings the drawing back without losing your edits.
 **Start workflow** accepts the first task or connected group together. An empty canvas creates no
 durable work. Within an existing workflow, **Add task** or **Apply changes** accepts the drawing
 through one guarded request. Cards and wires remain drafts until that explicit action.
@@ -70,6 +72,11 @@ and environment, then choose **Attach project**. Host file tools start read-only
 **Allow project changes** permits real edits for tasks using those defaults. A trusted host
 process needs that permission and a compatible configured working directory. Claims coordinate
 Milkdrift access. Your editor and Git can still change files independently.
+
+Choose **New workflow in this project** to open the first task with that folder selected.
+If you already have an unassigned draft, **Use this project in draft** keeps its instructions.
+For a draft that already names a project, **Resume workflow draft** keeps its original selection.
+You can change it in the draft before reviewing access.
 
 On a new drawing, choose **Workflow project** to group the work and **Task access** to
 review how each task will use it. Project defaults can include a configured host process
@@ -223,8 +230,10 @@ If the daemon rejects a saved page or stream position after a restart or
 access change, the client clears the old results, checks the session and
 starts again from fresh pages. A failed fresh request stays visible.
 For one task, choose
-**View task** to inspect progress or **Read result** when a result arrives. With several tasks,
-open the one you want. The reader shows the answer once. For a model answer, expand **Response
+**View task** to inspect progress or **Read result** once the client confirms there is text
+or a named output. If a failure was recorded without any output, **View task** shows the
+reason. With several tasks, open the one you want. The result appears above a collapsible
+**Instructions** section. For a model answer, expand **Response
 details** for other retained text. **Download result** includes all retained text, even when the
 reader can show only a preview. To save one output as its original bytes,
 expand **Individual outputs** and choose its name. For a binary result the

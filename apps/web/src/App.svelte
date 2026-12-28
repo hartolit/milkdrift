@@ -11,7 +11,7 @@
   import type { LibraryState } from './lib/methods';
   import ProjectSettings from './components/ProjectSettings.svelte';
   import ProjectChooser from './components/ProjectChooser.svelte';
-  import { emptyCatalog, projectDraft, type ProjectCatalog, type ProjectDraft } from './lib/projects';
+  import { emptyCatalog, projectDraft, selectProject, type ProjectCatalog, type ProjectDraft } from './lib/projects';
   import { endpointUrl, loadProfiles, maxConnections, saveProfiles } from './lib/connections';
   import type { ConnectionProfile } from './lib/connections';
   import type { ProjectDirectoryPageDto, ProjectDto, ProjectEnvironmentPageDto, ProjectPageDto, RenameDaemonReceipt, TaskCapability, TaskSessionDto, WorkflowPageDto, WorkflowReadDto, WorkflowReceipt, WorkflowSummaryDto } from './lib/protocol.generated';
@@ -823,10 +823,19 @@
     return connection.drafts.find((item) => item.id === draft.id)!;
   }
 
-  async function openNewWorkflow(connection: Connection) {
-    if (!connection.session.can_create) return;
+  async function openNewWorkflow(connection: Connection, project?: ProjectDto) {
+    if (!connection.session.can_create || !connection.session.can_inspect_workflows) return;
     const draft = ensureCanvas(connection, { kind: 'new' });
     if (!draft) return;
+    if (project) {
+      if (!connection.session.can_inspect_projects || draft.target.kind !== 'new' || draft.target.projectId) return;
+      try {
+        selectProject(draft, connection.projects, project.id);
+      } catch (failure) {
+        connection.error = failure instanceof Error ? failure.message : 'Check project access in your draft.';
+        return;
+      }
+    }
     connection.selectedId = '';
     connection.selected = null;
     cancelSnapshot(connection);
@@ -993,6 +1002,7 @@
             {#key connection.observations}
               {#if connection.view === 'projects' && connection.session.can_inspect_projects}
                 <ProjectSettings client={connection.client} session={connection.session} catalog={connection.projects} workflow={connection.selected}
+                  workflowDraft={connection.drafts.find(item => item.target.kind === 'new')} onworkflow={openNewWorkflow.bind(null, connection)}
                   bind:draft={connection.projectEdit} onpage={readProjects.bind(null, connection)} onrefresh={refreshProjects.bind(null, connection)}
                   onresync={resync.bind(null, connection)} onerror={fail.bind(null, connection)} onback={() => { connection.view = 'work'; rememberLocation(); }} />
               {:else if connection.view === 'methods' && (connection.session.can_use_methods || connection.session.can_edit_methods)}

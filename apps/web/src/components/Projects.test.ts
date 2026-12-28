@@ -58,6 +58,60 @@ async function newProjectTask() {
   await change('Workflow project', project.id);
 }
 
+it('starts a draft from a saved project and still requires a review before sending it', async () => {
+  const { request } = await connect((path, body) => {
+    if (path === '/v1/project-preview') return resolved((body as ProjectPreviewRequest).definition);
+  });
+  await click('Projects');
+  await change('Project', project.id);
+  await click('New workflow in this project');
+  expect(await screen.findByLabelText('Workflow project')).toHaveProperty('value', project.id);
+  expect(screen.getByLabelText('Task access')).toHaveProperty('value', 'project');
+  expect(document.activeElement).toBe(screen.getByLabelText('What should this task do?'));
+  await input('What should this task do?', title);
+  await click('Review project access');
+  await screen.findByText('Effective access · Read & write');
+  expect(request.mock.calls.find(([path]) => path === '/v1/project-preview')?.[1]).toMatchObject({
+    project_id: project.id, definition: { execution: selection, instructions: title },
+  });
+  expect(request.mock.calls.some(([path]) => path === '/v1/workflows')).toBe(false);
+  await click('Back to draft');
+  await change('Task access', 'none');
+  await click('Projects');
+  await click('Resume workflow draft');
+  expect(await screen.findByLabelText('Task access')).toHaveProperty('value', 'none');
+  expect(screen.getByLabelText('What should this task do?')).toHaveProperty('value', title);
+});
+
+it('adds a project to an unassigned draft only by request and never redirects it to another folder', async () => {
+  const second = { ...project, id: 'two', name: 'Another project', folder: '/work/other' };
+  await connect(path => {
+    if (path.startsWith('/v1/projects?')) return { items: [project, second], next_cursor: null };
+  });
+  await click('New workflow');
+  await input('What should this task do?', title);
+  await click('Projects');
+  await change('Project', project.id);
+  await click('Back to work');
+  expect(screen.getByLabelText('Workflow project')).toHaveProperty('value', '');
+  await click('Projects');
+  await click('Use this project in draft');
+  expect(screen.getByLabelText('Workflow project')).toHaveProperty('value', project.id);
+  await click('Projects');
+  await change('Project', second.id);
+  expect(screen.queryByRole('button', { name: 'Use this project in draft' })).toBeNull();
+  await click('Resume workflow draft');
+  expect(screen.getByLabelText('Workflow project')).toHaveProperty('value', project.id);
+  expect(screen.getByLabelText('What should this task do?')).toHaveProperty('value', title);
+});
+
+it('does not offer project authoring without permission to create workflows', async () => {
+  await connect(() => undefined, { can_create: false });
+  await click('Projects');
+  await change('Project', project.id);
+  expect(screen.queryByRole('button', { name: 'New workflow in this project' })).toBeNull();
+});
+
 it('distinguishes a read-only Podman attachment from a trusted process and explains unavailable generations', async () => {
   let offered = true;
   const { request } = await connect(path => {
@@ -452,6 +506,7 @@ it('retains the unsaved defaults through a rename and rechecks them against the 
   await click('Rename project');
   await screen.findByText('Saved Updated selection at generation 2.');
   expect(screen.getByLabelText('Allow project changes')).toHaveProperty('checked', false);
+  expect(screen.getByRole('button', { name: 'New workflow in this project' })).toHaveProperty('disabled', true);
   current = { ...current, generation: 3, name: 'Another client' };
   await refresh();
   await screen.findByText(/This project changed while you were editing/);
@@ -459,6 +514,13 @@ it('retains the unsaved defaults through a rename and rechecks them against the 
   await click('Keep my choices for the current generation');
   await click('Save project settings');
   await screen.findByText('Saved Another client at generation 4.');
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Discard project draft' })).toHaveProperty('disabled', false));
+  expect(screen.getByLabelText('Project name')).toHaveProperty('value', 'Updated selection');
+  expect(screen.getByRole('button', { name: 'New workflow in this project' })).toHaveProperty('disabled', true);
+  expect(screen.getByText('Save or discard your project edits before using this folder.')).toBeTruthy();
+  await click('Discard project draft');
+  expect(screen.getByLabelText('Project name')).toHaveProperty('value', 'Another client');
+  expect(screen.getByRole('button', { name: 'New workflow in this project' })).toHaveProperty('disabled', false);
   const commands = request.mock.calls.filter(([path]) => path === '/v1/project-commands').map(([, body]) => (body as ProjectCommandRequest).command);
   expect(commands).toEqual([
     { kind: 'rename', expected_generation: 1, project_id: project.id, name: 'Updated selection' },

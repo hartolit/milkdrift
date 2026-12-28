@@ -85,7 +85,7 @@
   {/each}
   <p class="field-hint">The daemon rechecks access when you submit.</p>
 {/if}
-<div class="inspector-actions">
+<div class="inspector-actions project-review-actions">
   <button type="button" class="quiet" {disabled} onclick={onback}>Back to draft</button>
   {#if !loading && !error && !stale && !unavailable && results.length}
     <button type="button" class="primary" {disabled} onclick={onconfirm}>{submitLabel}</button>

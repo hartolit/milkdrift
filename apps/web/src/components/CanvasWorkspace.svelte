@@ -7,7 +7,7 @@
   import { DaemonClient, DaemonError } from '../lib/transport';
   import { canvasBounds, outputPlan as planOutputs } from '../lib/canvas';
   import { captureTextRequest, hasWorkerCommand } from '../lib/task-input';
-  import { contextSource, executionLanes, readableReason, resultPreview, saveBlob, stateLabel, taskCountLabel, timeLabel } from '../lib/presentation';
+  import { contextSource, executionLanes, hasOutput, readableReason, resultPreview, saveBlob, stateLabel, taskCountLabel, timeLabel } from '../lib/presentation';
   import WorkflowCanvas from './WorkflowCanvas.svelte';
   import WorkflowReview from './WorkflowReview.svelte';
   import MethodUses from './MethodUses.svelte';
@@ -78,9 +78,11 @@
   let correctionOpen = $state(false);
   let resultOpen = $state(false);
   const onlyTask = $derived(workflow?.task_count === 1 && workflow.tasks.length === 1 && !workflow.next_task_cursor ? workflow.tasks[0] : undefined);
-  const canReadOnlyResult = $derived(!!onlyTask?.has_result && !canvas.details.find((task) => task.id === onlyTask?.id)?.result_restricted);
+  const canReadOnlyResult = $derived(!!onlyTask?.has_result && canvas.details.some(task =>
+    task.id === onlyTask?.id && matchesSummary(task, onlyTask) && hasOutput(task)));
+  const canReadSelected = $derived(hasOutput(selectedTask));
   const result = $derived(selectedTask?.result && !selectedTask.result_restricted ? resultPreview(selectedTask.result) : null);
-  const reading = $derived(resultOpen && !!result && !draftTask && !connection && !edge);
+  const reading = $derived(resultOpen && canReadSelected && !draftTask && !connection && !edge);
   const composing = $derived(canvas.target.kind === 'new' && canvas.tasks.length === 1 && !!draftTask && !connection && !edge);
   const followUpOutput = $derived(selectedTask?.result?.follow_up_output);
   const models = $derived(session.capabilities.filter((capability) => {
@@ -324,8 +326,15 @@
   async function openTask(id: string, ready = false) {
     select(id);
     resultOpen = ready;
+    if (ready) sheetOpen = true;
     await tick();
     inspector?.focus();
+  }
+
+  async function backToDraft() {
+    review = null;
+    await tick();
+    (instructionsElement ?? inspector)?.focus();
   }
 
   function select(id: string) {
@@ -499,15 +508,25 @@
         return;
       }
     }
+    if (!current.pending && !approval && draftTask && !draftTask.definition.instructions.trim()) {
+      current.error = 'Describe what this task should do.';
+      sheetOpen = true;
+      await tick();
+      instructionsElement?.focus();
+      return;
+    }
     if (!current.pending && !approval && needsPreview) {
       attempt(() => {
         if (!project) throw new Error('This project is unavailable. Refresh or choose another registration.');
         review = { drawing: freezeCanvas(current, session), selected: current.selected, projectId: project.id };
         canvas.inspector = true;
+        sheetOpen = true;
         connection = null;
         edge = null;
         if (inspector) inspector.scrollTop = 0;
       });
+      await tick();
+      if (reviewing) inspector?.focus();
       return;
     }
     current.error = ''; current.busy = true;
@@ -835,7 +854,7 @@
     </div>
   {:else if workflow?.wait_question}
     <div class="workflow-pause" role="region" aria-label="Workflow hold">
-      <div><strong>Waiting for a decision</strong><p>{workflow.wait_question}</p></div>
+      <div><strong>Waiting for a decision</strong><p>{readableReason(workflow.wait_question)}</p></div>
       {#if workflow.can_edit}<button disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} onclick={() => control({ kind: 'continue' })}>Continue after review</button>{/if}
     </div>
   {/if}
@@ -846,7 +865,7 @@
     {#if canvas.inspector}
       <aside class="canvas-inspector" class:composing aria-label="Selected item" tabindex="-1" bind:this={inspector}>
         <div class="inspector-top">
-          <span class="eyebrow">{connection ? 'Connect' : edge ? 'Connection' : composing ? 'First task' : draftTask ? 'Unsaved task' : reading ? 'Result' : selectedTask || outside ? 'Task' : selectedSource || selectedNode?.kind === 'source' ? 'Input' : 'Workflow'}</span>
+          <span class="eyebrow">{reviewing ? 'Review' : connection ? 'Connect' : edge ? 'Connection' : composing ? 'First task' : draftTask ? 'Unsaved task' : reading ? 'Result' : selectedTask || outside ? 'Task' : selectedSource || selectedNode?.kind === 'source' ? 'Input' : 'Workflow'}</span>
           <button class="quiet sheet-toggle" aria-pressed={sheetOpen} onclick={() => sheetOpen = !sheetOpen}>{sheetOpen ? 'Show canvas' : 'Expand details'}</button>
           <button class="quiet" aria-label="Close details" onclick={closeInspector}>×</button>
         </div>
@@ -854,10 +873,10 @@
           {#if project && project.id === review.projectId}
             <ProjectReview {client} {session} {project} projects={catalog} drawing={review.drawing} {submitLabel}
               disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} {onerror} {onrefresh}
-              onback={() => review = null} onconfirm={() => submit('send', review!)} />
+              onback={backToDraft} onconfirm={() => submit('send', review!)} />
           {:else}
             <p class="notice warning">Project unavailable. Check your access and review again.</p>
-            <button onclick={() => review = null}>Back to draft</button>
+            <button onclick={backToDraft}>Back to draft</button>
           {/if}
         {:else if canAuthor && connection}
           <h2>{connection.order ? 'Run after…' : 'Connect to…'}</h2><p class="field-hint">From {taskLabel(connection.source)}</p>
@@ -963,7 +982,7 @@
             <PeerRecovery evidence={selectedTask.peer_recovery} busy={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} onobserve={() => control({ kind: 'reconcile', task: selectedTask!.id })} />
           {/if}
           {#if selectedTask.stop_requested && selectedTask.state !== 'stopped'}<p class="field-hint">Stop requested. The daemon has not reported that this task stopped.</p>{/if}
-          {#if !reading}
+          {#if !canReadSelected}
             <p class="task-instructions">{selectedTask.definition.instructions.slice(0, 700)}</p>
             {#if selectedTask.definition.instructions.length > 700}<details><summary>All instructions</summary><pre>{selectedTask.definition.instructions}</pre></details>{/if}
           {/if}
@@ -975,11 +994,13 @@
               <p class="field-hint">Selected Podman worker · {worker.capability} · generation {worker.generation} · {accessLabel(worker.access)} at <code>{worker.directory}</code> on {session.daemon_name}.
                 {#if selectedTask.definition.execution.binding.tools.length}The model could call this tool. Selection alone does not confirm a call.{/if}</p>
             {/if}
-            <div class="input-actions">
-              <button onclick={() => { resultOpen = !resultOpen; if (inspector) inspector.scrollTop = 0; }}>{resultOpen ? 'Hide result' : 'Read result'}</button>
-              {#if reading && hasText}<button disabled={downloading} onclick={() => downloadResult()}>Download result</button>{/if}
-              {#if !outside && canAuthor && hasDestination}<button onclick={() => beginConnection(selectedTask!.id)}>Use result</button>{/if}
-            </div>
+            {#if canReadSelected}
+              <div class="input-actions">
+                <button onclick={() => { resultOpen = !resultOpen; if (resultOpen) sheetOpen = true; if (inspector) inspector.scrollTop = 0; }}>{reading ? 'Hide result' : 'Read result'}</button>
+                {#if reading && hasText}<button disabled={downloading} onclick={() => downloadResult()}>Download result</button>{/if}
+                {#if !outside && canAuthor && hasDestination}<button onclick={() => beginConnection(selectedTask!.id)}>Use result</button>{/if}
+              </div>
+            {/if}
             {#if selectedTask.result.text_unavailable}
               <p class="notice warning">This result contains bytes that cannot be displayed as text.</p>
             {:else if !result.text}
@@ -1014,7 +1035,11 @@
                   <OutputDownloads {outputs} disabled={downloading} ondownload={downloadOutput} />
                 {/if}
               {/if}
+            {/if}
+            {#if canReadSelected}
               <details><summary>Instructions</summary><p class="task-instructions">{selectedTask.definition.instructions}</p></details>
+            {/if}
+            {#if reading}
               {#if result.evidence || selectedTask.result.text_truncated && !result.truncated}
                 <details><summary>Response details</summary>
                   {#if result.evidence}<pre>{result.evidence}</pre>{/if}
@@ -1022,7 +1047,10 @@
                 </details>
               {/if}
             {/if}
-          {:else if selectedTask.result_restricted}<p class="notice warning">This connection cannot read the retained result.</p>{:else if !selectedTask.peer_recovery?.missing_content}<p class="field-hint">No result has been retained yet.</p>{/if}
+          {:else if selectedTask.result_restricted}<p class="notice warning">This connection cannot read the retained result.</p>
+          {:else if selectedTask.state === 'running' && selectedTask.frozen?.entered && !selectedTask.stop_requested}
+            <p class="field-hint">Waiting for the task to finish. You can leave this view and return for the result.</p>
+          {:else if !selectedTask.peer_recovery?.missing_content}<p class="field-hint">No result has been retained yet.</p>{/if}
           {#if selectedEdges.length}<h3>Inputs & prerequisites</h3><ul class="inspector-connections">{#each selectedEdges as input (input.id)}<li><button onclick={() => inspectEdge(input)}>{graph.nodes.find((node) => node.id === input.source)?.label}<small>{input.label}</small></button></li>{/each}</ul>{/if}
           {#if fixedByReview(selectedTask.id)}
             <p class="field-hint">This task is protected or was carried forward. Review the direction before changing it.</p>
@@ -1190,7 +1218,7 @@
       {#if canvas.notice}<span>{canvas.notice}</span>
       {:else if workflow}
         <span class="status-dot" aria-hidden="true"></span>
-        <span>{workflow.state} · {taskCountLabel(workflow)}{#if workflow.pause} · Paused{:else if workflow.wait_question} · {workflow.wait_question}{:else if onlyTask?.reason} · {readableReason(onlyTask.reason)}{/if}</span>
+        <span>{workflow.state} · {taskCountLabel(workflow)}{#if workflow.pause} · Paused{:else if !workflow.wait_question && onlyTask?.reason} · {readableReason(onlyTask.reason)}{/if}</span>
       {:else}<span>Unsaved · Nothing runs until you start the workflow</span>{/if}
     </div>
     {#if onlyTask && !canvas.inspector && !hasChanges(canvas)}

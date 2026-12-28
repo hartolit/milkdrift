@@ -233,11 +233,22 @@ test('a project owner recovers registration and reviews current access with a se
   await button(page, 'Rename project').click();
   await expect(page.getByText('Saved Browser measurements at generation 2.')).toBeVisible();
   const title = 'Read the project brief';
-  await newTask(page, title, config.planning_capability);
-  await page.getByLabel('Workflow project').selectOption({ label: 'Browser measurements' });
+  await button(page, 'New workflow in this project').click();
+  await expect(instructions(page)).toBeFocused();
+  await expect(page.getByLabel('Workflow project').locator('option:checked')).toHaveText('Browser measurements');
+  await page.setViewportSize({ width: 390, height: 730 });
+  await button(page, 'Review project access').click();
+  await expect(instructions(page)).toBeFocused();
+  await expect(page.getByRole('alert')).toContainText('Describe what this task should do.');
+  await instructions(page).click({ trial: true });
+  await describeTask(page, title, config.planning_capability, 'model.generate');
   await expect(page.getByLabel('Task access').locator('option', { hasText: 'Podman worker' })).toHaveCount(0);
   await button(page, 'Review project access').click();
   await expect(inspector(page)).toContainText('Effective access · Read only');
+  await expect(inspector(page)).toBeFocused();
+  await expect(button(page, 'Start workflow')).toBeInViewport({ ratio: 1 });
+  await expect(page.locator('.graph-surface')).toBeHidden();
+  await page.setViewportSize({ width: 1280, height: 720 });
   const other = await browser.newPage();
   try {
     await other.goto('/');
@@ -249,6 +260,7 @@ test('a project owner recovers registration and reviews current access with a se
     await expect(other.getByText('Saved Browser measurements at generation 3.')).toBeVisible();
     await expect(inspector(page)).toContainText('Project settings changed');
     await button(page, 'Back to draft').click();
+    await expect(instructions(page)).toBeFocused();
     await expect(instructions(page)).toHaveValue(title);
     await page.getByRole('combobox', { name: 'Task access', exact: true }).selectOption('read');
     await button(page, 'Review project access').click();
