@@ -15,6 +15,8 @@
   let results = $state<TaskDefinitionDto[]>([]);
   let error = $state('');
   let loading = $state(true);
+  let busy = $state(false);
+  const controller = new AbortController();
   const request = $derived(drawing.request);
   const tasks = $derived('tasks' in request ? request.tasks : request.changes.filter(change => change.kind === 'add' || change.kind === 'revise'));
   // Rechecking access can discard a preview. The drawing still names the
@@ -32,12 +34,16 @@
   });
 
   onMount(() => {
-    const controller = new AbortController();
-    void preview(controller.signal);
+    void preview();
     return () => controller.abort();
   });
 
-  async function preview(signal: AbortSignal) {
+  async function preview() {
+    const { signal } = controller;
+    loading = true;
+    busy = false;
+    error = '';
+    results = [];
     const project_id = project.id;
     try {
       for (const { definition } of tasks) {
@@ -64,8 +70,13 @@
       }
     } catch (failure) {
       if (signal.aborted) return;
-      error = failure instanceof Error ? failure.message : 'Project access could not be checked.';
       results = [];
+      if (failure instanceof DaemonError && failure.message.startsWith('capability capacity unavailable before entry:')) {
+        busy = true;
+        error = 'The executor is busy. Retry this preview when the current work finishes. Your draft is unchanged.';
+        return;
+      }
+      error = failure instanceof Error ? failure.message : 'Project access could not be checked.';
       if (failure instanceof DaemonError && (failure.status === 401 || failure.code === 'daemon_identity_mismatch')) onerror(failure);
       else await onrefresh();
     } finally { loading = false; }
@@ -75,7 +86,7 @@
 <h2>Review project access</h2>
 <p class="field-hint">{project.name} · project generation {project.generation}</p>
 {#if stale}<p class="notice warning">Project settings changed. Return to your draft to review the current generation.</p>
-{:else if error}<p class="notice error" role="alert">{error} Return to the draft to change the selection.</p>
+{:else if error}<p class="notice error" role="alert">{error}{#if !busy} Return to the draft to change the selection.{/if}</p>
 {:else if unavailable}<p class="notice warning" role="alert">{unavailable} Return to the draft to choose another environment.</p>
 {:else if loading}<p role="status">Checking each new selection on {session.daemon_name}…</p>
 {:else}
@@ -85,9 +96,11 @@
   {/each}
   <p class="field-hint">The daemon rechecks access when you submit.</p>
 {/if}
-<div class="inspector-actions project-review-actions">
+<div class="inspector-actions review-actions">
   <button type="button" class="quiet" {disabled} onclick={onback}>Back to draft</button>
-  {#if !loading && !error && !stale && !unavailable && results.length}
+  {#if busy && !stale}
+    <button type="button" class="primary" disabled={disabled || loading} onclick={preview}>Retry preview</button>
+  {:else if !loading && !error && !stale && !unavailable && results.length}
     <button type="button" class="primary" {disabled} onclick={onconfirm}>{submitLabel}</button>
   {/if}
 </div>

@@ -63,6 +63,10 @@ it('presents required-input waiting without generated identities and preserves u
   expect(readableReason('deterministic scheduling failed: execution duration cumulative allowance exhausted or absent'))
     .toContain('Earlier reservations still count');
   expect(readableReason('missing supplied input source_generated_identity')).toBe('Waiting for a required input');
+  expect(readableReason("deterministic scheduling failed: workflow cumulative execution allowance cannot reserve this adapter's enforced duration alongside live work"))
+    .toContain('Workflow → Review limits');
+  expect(readableReason('{"call":{"name":"read_file"},"result":"file contents"}')).toContain('Technical diagnostics');
+  expect(readableReason('{"model_loop_observation":{"id":"partial')).toContain('Technical diagnostics');
   expect(readableReason('process exited with code 3')).toBe('process exited with code 3');
   expect(readableReason(null)).toBeNull();
 });

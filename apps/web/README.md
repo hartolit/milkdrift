@@ -158,6 +158,20 @@ from the queue when a preview fails or method history fills up. It releases
 the prerequisites without starting a copy. A queued use or saved parent can
 prevent deletion.
 
+If the selected executor is busy, the preview can still show the tasks
+and let you queue the use. For manual activation, open the queued preview
+and choose **Check again** after capacity becomes available. A project
+access review for an ordinary task offers **Retry preview** on the same
+draft.
+
+To run the same method in two parts of one workflow, choose **Use again**
+after activation or select the same saved method from **Use method**.
+Give the next use a distinct purpose and choose its inputs and prerequisites
+afresh. For example, a test method could check row parsing after a build
+and report totals after a calculation change. When local tasks have the
+same title, the canvas and prerequisite choices use the purpose to tell
+them apart once the task details load.
+
 After activation, open a task on the canvas or list to see the purpose,
 source generations and actual producers of named results. Supply missing
 late inputs on the canvas. **Edit task** changes an unstarted local task.

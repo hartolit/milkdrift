@@ -40,6 +40,13 @@ export function contextSource(task: TaskReadDto, tasks: TaskSummaryDto[]) {
 
 /** Generated input identities belong in diagnostics, not the ordinary waiting message. */
 export function readableReason(reason: string | null): string | null {
+  if (reason === "deterministic scheduling failed: workflow cumulative execution allowance cannot reserve this adapter's enforced duration alongside live work") {
+    return 'The task’s maximum duration exceeds the available workflow time. Open Workflow → Review limits. For a model with tools, fewer tool calls per task can reduce the time required for a correction.';
+  }
+  // Large model-loop receipts can be truncated. Keep the original in diagnostics.
+  if (reason?.startsWith('{"call":{') || reason?.startsWith('{"model_loop_observation":')) {
+    return 'Model activity recorded. See Technical diagnostics for details.';
+  }
   if (reason === 'deterministic scheduling failed: execution duration cumulative allowance exhausted or absent') {
     return 'The execution grant cannot cover this task’s maximum duration. Earlier reservations still count even when tasks finish early.';
   }

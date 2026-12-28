@@ -262,6 +262,8 @@ it('keeps queue permissions separate and submits only the reviewed intent and da
   await openUses();
   await change('Choose method', compare.id);
   await input('Purpose', 'Review both clocks');
+  expect(screen.getByText(/Choose how to supply report, fixture before previewing/)).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Preview method' })).toHaveProperty('disabled', true);
   await change(/report · Needed/, 'text');
   await input('Text for report', 'a measured gap');
   await change(/fixture · Can arrive/, 'later');
@@ -377,9 +379,68 @@ it('prevents use of changed permissions until repair and retries activation with
   await screen.findByText('Activation reply missing');
   await click('Replay exact method request');
   await screen.findByText(/Activation accepted/);
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Use again · Compare delivery' })).toHaveProperty('disabled', false));
+  await click('Use again · Compare delivery');
+  const purpose = await screen.findByLabelText('Purpose');
+  await waitFor(() => expect(document.activeElement).toBe(purpose));
+  expect(purpose).toHaveProperty('value', '');
+  expect(screen.getByLabelText(/report · Needed/)).toHaveProperty('value', '');
+  expect(screen.getByLabelText(/Activate automatically/)).toHaveProperty('checked', false);
+  expect(screen.getByText('Activation prerequisites (0)')).toBeTruthy();
   const writes = request.mock.calls.filter(([path]) => path === '/v1/method-commands').map(([, body]) => body);
   const expected = { request_id: queued.id, command: { kind: 'activate', use_id: queued.id, expected_version: 3 } };
   expect(writes).toEqual([expected, expected]);
+});
+
+it('brings a refused preview into view without losing the purpose or inputs', async () => {
+  await connect(path => {
+    if (path === '/v1/method-preview') throw new DaemonError('invalid_input', 'Review the current executor generation.', 400);
+  });
+  await openUses();
+  await change('Choose method', calibration.id);
+  await input('Purpose', 'Review this clock');
+  await change(/fixture · Can arrive/, 'text');
+  await input('Text for fixture', 'fixture 7');
+  await click('Preview method');
+  const alert = await screen.findByText('Review the current executor generation.');
+  await waitFor(() => expect(document.activeElement).toBe(alert));
+  expect(screen.getByLabelText('Purpose')).toHaveProperty('value', 'Review this clock');
+  expect(screen.getByLabelText('Text for fixture')).toHaveProperty('value', 'fixture 7');
+});
+
+it('distinguishes copies by purpose in task cards, prerequisites and preview while keeping the selected ID', async () => {
+  const tasks = ['Parsing', 'Totals'].map((purpose, index) => {
+    const task = acceptedTask(`clock-${index}`);
+    task.method_origin = { alias: 'clock', use_id: `use-${index}`, purpose, sources: [summary],
+      aliases: { clock: task.id }, exports: {}, local_changes: false };
+    return task;
+  });
+  let busy = true;
+  const { request } = await connect(path => {
+    if (path === '/v1/method-preview') return { ...preview, blocked: busy ? 'The executor is busy.' : null };
+    if (path.startsWith('/v1/method-uses?workflow_id=')) return { items: [queued] };
+  }, false, tasks);
+  await openUses();
+  for (const purpose of ['Parsing', 'Totals']) {
+    const label = `${purpose} · Accepted task · queued`;
+    await screen.findByRole('button', { name: label });
+    expect(screen.getByRole('button', { name: `Open ${label}` })).toBeTruthy();
+  }
+  await click('Preview queued use');
+  expect(await screen.findByRole('button', { name: 'Activate method' })).toHaveProperty('disabled', true);
+  busy = false;
+  await click('Check again');
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Activate method' })).toHaveProperty('disabled', false));
+  await click('Back to queue');
+  await change('Choose method', calibration.id);
+  await input('Purpose', 'Verify totals');
+  await change(/fixture · Can arrive/, 'later');
+  await change('Prerequisite · Totals · Accepted task · queued', 'success');
+  await click('Preview method');
+  await screen.findByText('After Totals · Accepted task · success');
+  expect(request.mock.calls.filter(([path]) => path === '/v1/method-preview').at(-1)?.[1])
+    .toMatchObject({ prerequisites: { 'clock-1': 'success' } });
+  expect(request.mock.calls.some(([path]) => path === '/v1/method-commands')).toBe(false);
 });
 
 it('opens an accepted producer by export and submits local work only through the ordinary version guard', async () => {

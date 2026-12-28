@@ -1539,6 +1539,7 @@ test('a method owner queues Compare delivery, changes calibration and returns to
   const task = async (index: number, title: string, inputs: string[]) => {
     await click('Add method task');
     const card = page.getByRole('article', { name: `Method task ${index}` });
+    await expect(card.getByLabel('Task title')).toBeFocused();
     await card.getByLabel('Task title').fill(title);
     await card.getByLabel('Instructions', { exact: true }).fill(title);
     await card.getByRole('combobox', { name: 'Model or agent' }).selectOption(JSON.stringify([config.model_capability, 'model.generate']));
@@ -1639,6 +1640,7 @@ test('a method owner queues Compare delivery, changes calibration and returns to
   };
   await editCalibration(changed, 2);
   await click('Preview queued use');
+  await expect(inspector(page).getByRole('heading', { name: /Current preview/ })).toBeFocused();
   await expect(inspector(page)).toContainText(changed);
   const sent = page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/method-commands'));
   await click('Activate method');

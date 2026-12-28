@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, untrack } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import { copy } from '../lib/canvas';
   import { newMethodInput, readMethod, readUses, type MethodUseDraft } from '../lib/methods';
   import type { InputBinding, MethodCommandDto, MethodCommandRequest, MethodDto, MethodPageDto, MethodPreviewDto,
@@ -8,9 +8,10 @@
   import MethodCommand from './MethodCommand.svelte';
   import MethodTasks from './MethodTasks.svelte';
 
-  let { client, session, workflow, details, disabled, draft = $bindable(), pending = $bindable(),
+  let { client, session, workflow, details, taskLabel, disabled, draft = $bindable(), pending = $bindable(),
     onrefresh, onerror, onlibrary, onselect }: {
     client: DaemonClient; session: TaskSessionDto; workflow: WorkflowReadDto; details: TaskReadDto[];
+    taskLabel: (id: string) => string;
     disabled: boolean; draft?: MethodUseDraft; pending: MethodCommandRequest | null;
     onrefresh: () => Promise<void>; onerror: (failure: unknown) => void; onlibrary: () => void; onselect: (id: string) => void;
   } = $props();
@@ -23,9 +24,16 @@
   let loading = $state(false);
   let error = $state('');
   let notice = $state('');
+  let lastActivated = $state<string>();
+  let message = $state<HTMLParagraphElement>();
+  let heading = $state<HTMLHeadingElement>();
+  let purpose = $state<HTMLTextAreaElement>();
   const lifetime = new AbortController();
   const locked = $derived(disabled || loading || !!pending || !workflow.can_edit);
-  const local = $derived(details.filter(task => task.method_origin && workflow.tasks.some(item => item.id === task.id)));
+  const local = $derived(workflow.tasks.flatMap(item => {
+    const task = details.find(detail => detail.id === item.id);
+    return task?.method_origin ? [task] : [];
+  }));
   const stale = $derived(draft?.id && !uses.some(use => use.id === draft?.id && use.version === draft.version));
   let observed: number | undefined;
 
@@ -44,7 +52,14 @@
     return catalog.find(item => item.id === id)?.name ?? id;
   }
 
-  async function read(load: (signal: AbortSignal) => Promise<void>) {
+  async function revealResult() {
+    await tick();
+    const target = message ?? heading ?? purpose;
+    target?.focus();
+    target?.scrollIntoView?.({ block: 'nearest' });
+  }
+
+  async function read(load: (signal: AbortSignal) => Promise<void>, focus = false) {
     if (loading) return;
     loading = true;
     const { signal } = lifetime;
@@ -61,7 +76,10 @@
         current = undefined;
         await onrefresh();
       }
-    } finally { loading = false; }
+    } finally {
+      loading = false;
+      if ((focus || error) && !signal.aborted) void revealResult();
+    }
   }
 
   async function refresh() {
@@ -94,7 +112,7 @@
     if (!id || locked) return;
     notice = '';
     const previous = use ? { id: use.id, version: use.version, selection: use.selection } : draft;
-    void read(signal => select(id, previous, signal));
+    void read(signal => select(id, previous, signal), true);
   }
 
   function setBinding(selection: MethodSelectionDto, name: string, value: string) {
@@ -111,16 +129,18 @@
     void read(async signal => {
       const result = await client.request<MethodPreviewDto>('/v1/method-preview', reviewed, signal);
       if (!signal.aborted) preview = { result, selection: reviewed, queued };
-    });
+    }, true);
   }
 
   function accepted(reply: MethodReceiptDto, action: MethodCommandDto) {
+    lastActivated = action.kind === 'activate' && preview?.queued?.id === action.use_id
+      ? preview.selection.method_id : undefined;
     notice = action.kind === 'activate' ? `Activation accepted. The daemon added ${Object.keys(reply.aliases).length} local tasks.`
       : action.kind === 'withdraw' ? 'Withdrew the queued use.'
       : action.kind === 'queue' && action.use_id ? 'Updated the queued use.' : 'Method queued.';
     draft = undefined;
     current = undefined;
-    void refresh();
+    void refresh().then(revealResult);
     void onrefresh();
   }
 </script>
@@ -141,7 +161,7 @@
       : input.kind === 'supplied' && workflow.supplied_inputs[input.name] ? `Workflow input · ${input.name}` : 'Supply later'}</p>
   {/each}
   {#each Object.entries(selection.prerequisites) as [id, predicate] (id)}
-    <p>After {workflow.tasks.find(task => task.id === id)?.title ?? id} · {predicate === 'success' ? 'success' : 'settlement, including failure'}</p>
+    <p>After {workflow.tasks.some(task => task.id === id) ? taskLabel(id) : id} · {predicate === 'success' ? 'success' : 'settlement, including failure'}</p>
   {/each}
 {/snippet}
 
@@ -149,15 +169,21 @@
   <h2>Use method</h2>
   <p>New tasks use this workflow’s permissions and budget. A saved method can change before activation.</p>
   {#if loading}<p role="status">Reading method choices…</p>{/if}
-  {#if notice}<p class="notice" role="status">{notice}</p>{/if}
+  {#if error}
+    <p class="notice error" role="alert" tabindex="-1" bind:this={message}>{error}</p>
+  {:else if notice}
+    <p class="notice" role="status" tabindex="-1" bind:this={message}>{notice}</p>
+    {#if workflow.can_edit && lastActivated && !draft && catalog.some(item => item.id === lastActivated)}
+      <button disabled={locked} onclick={() => edit(lastActivated!)}>Use again · {methodName(lastActivated)}</button>
+    {/if}
+  {/if}
   {#if !preview}
     <button class="text-action" disabled={loading || !!pending} onclick={refresh}>Refresh methods</button>
     <button class="text-action" onclick={onlibrary}>Open method library</button>
   {/if}
-  {#if error}<p class="notice error" role="alert">{error}</p>{/if}
   {#if preview}
     {@const { selection, result, queued } = preview}
-    <h3>Current preview · {methodName(selection.method_id)}</h3>
+    <h3 tabindex="-1" bind:this={heading}>Current preview · {methodName(selection.method_id)}</h3>
     {@render summary(selection)}
     {#each result.sources as source (source.id)}
       <p>{source.name} · generation {source.generation}</p>
@@ -165,22 +191,27 @@
     {#if result.blocked}<p class="notice warning">{result.blocked}</p>{/if}
     <MethodTasks tasks={result.tasks} exports={result.exports} {session} />
     <p class="field-hint">The daemon checks the latest saved instructions and approved access again at activation.</p>
-    {#if queued}
-      {#if queued.interface !== result.interface || queued.envelope !== result.envelope}
-        <p class="notice warning">Parameters, results or permissions changed. Repair this use and review the new choices.</p>
-      {:else if workflow.can_edit}
+    {@const changed = queued && (queued.interface !== result.interface || queued.envelope !== result.envelope)}
+    {#if changed}
+      <p class="notice warning">Parameters, results or permissions changed. Repair this use and review the new choices.</p>
+    {/if}
+    {#if queued}{@render withdrawal(queued)}{/if}
+    <div class="inspector-actions review-actions">
+      <button class="quiet" disabled={loading || !!pending} onclick={() => { preview = undefined; void revealResult(); }}>{queued ? 'Back to queue' : 'Edit choices'}</button>
+      {#if queued && result.blocked}
+        <button disabled={loading || !!pending} onclick={() => inspect(selection, queued)}>Check again</button>
+      {/if}
+      {#if queued && !changed && workflow.can_edit}
         <button class="primary" disabled={locked || !!result.blocked} onclick={() => command?.submit({
           kind: 'activate', use_id: queued.id, expected_version: queued.version,
         })}>Activate method</button>
+      {:else if !queued && draft}
+        <button class="primary" disabled={locked} onclick={() => command?.submit({
+          kind: 'queue', use_id: draft!.id, expected_version: draft!.version, selection,
+          interface: result.interface, envelope: result.envelope,
+        })}>{draft.id ? 'Update queued use' : 'Queue method'}</button>
       {/if}
-      {@render withdrawal(queued)}
-    {:else if draft}
-      <button class="primary" disabled={locked} onclick={() => command?.submit({
-        kind: 'queue', use_id: draft!.id, expected_version: draft!.version, selection,
-        interface: result.interface, envelope: result.envelope,
-      })}>{draft.id ? 'Update queued use' : 'Queue method'}</button>
-    {/if}
-    <button class="quiet" disabled={loading || !!pending} onclick={() => preview = undefined}>{queued ? 'Back to queue' : 'Edit choices'}</button>
+    </div>
   {:else}
     {#if workflow.can_edit}
       <fieldset disabled={locked}>
@@ -194,7 +225,8 @@
         </label>
         {#if draft && current}
           {@const choice = draft.selection}
-          <label>Purpose<textarea bind:value={choice.purpose} rows="2" maxlength="512" placeholder="Why does this workflow need the method?"></textarea></label>
+          {@const missing = Object.keys(current.template.parameters).filter(name => !Object.hasOwn(choice.bindings, name))}
+          <label>Purpose<textarea bind:this={purpose} bind:value={choice.purpose} rows="2" maxlength="512" placeholder="Why does this workflow need the method?"></textarea></label>
           {#each Object.entries(current.template.parameters) as [name, kind] (name)}
             {@const input = Object.hasOwn(choice.bindings, name) ? choice.bindings[name] : undefined}
             {@const supplied = input?.kind === 'supplied' && Object.hasOwn(workflow.supplied_inputs, input.name)}
@@ -223,7 +255,7 @@
           <details>
             <summary>Activation prerequisites ({Object.keys(choice.prerequisites).length})</summary>
             {#each workflow.tasks as task (task.id)}
-              <label>Prerequisite · {task.title} · {task.state}
+              <label>Prerequisite · {taskLabel(task.id)} · {task.state}
                 <select value={choice.prerequisites[task.id] ?? ''} onchange={event => {
                   const value = event.currentTarget.value;
                   if (value === 'success' || value === 'settled') choice.prerequisites[task.id] = value;
@@ -244,7 +276,10 @@
           {#if stale && !loading}
             <p class="notice warning">This use changed or left the queue. Discard this draft to review the latest state.</p>
           {/if}
-          <button disabled={!choice.purpose.trim() || !!stale} onclick={() => inspect(choice)}>Preview method</button>
+          {#if missing.length}
+            <p class="field-hint">Choose how to supply {missing.join(', ')} before previewing. You can select Supply later.</p>
+          {/if}
+          <button disabled={!choice.purpose.trim() || !!missing.length || !!stale} onclick={() => inspect(choice)}>Preview method</button>
         {/if}
       </fieldset>
     {/if}
@@ -269,7 +304,7 @@
       {#if local.length}
         <h3>Method tasks on this page</h3>
         {#each local as task (task.id)}
-          <button class="connection-row" onclick={() => onselect(task.id)}>Open {task.definition.title} · {task.state}{task.method_origin?.local_changes ? ' · Edited locally' : ''}</button>
+          <button class="connection-row" onclick={() => onselect(task.id)}>Open {taskLabel(task.id)} · {task.state}{task.method_origin?.local_changes ? ' · Edited locally' : ''}</button>
         {/each}
       {/if}
     {/if}

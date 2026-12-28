@@ -791,7 +791,14 @@
   }
   const submitLabel = $derived(canvas.target.kind === 'new' ? 'Start workflow' : canvas.tasks.length === 1 && canvas.tasks[0].version === null && !canvas.changes.length ? 'Add task' : 'Apply changes');
   const lanes = $derived(executionLanes(workflow?.tasks ?? [], workflow?.updated_at ?? Date.now()));
-  function taskLabel(id: string) { const index = graph.nodes.filter((node) => node.kind === 'task').findIndex((node) => node.id === id); const title = graph.nodes.find((node) => node.id === id)?.label ?? canvas.details.find((task) => task.id === id)?.definition.title ?? 'Task outside this page'; return `${title}${graph.nodes.filter((node) => node.label === title).length > 1 ? ` · Task ${index + 1}` : ''}`; }
+  function taskLabel(id: string) {
+    const node = graph.nodes.find(item => item.id === id);
+    if (!node) return canvas.details.find(task => task.id === id)?.definition.title ?? 'Task outside this page';
+    const peers = graph.nodes.filter(item => item.kind === node.kind);
+    if (!peers.some(item => item.id !== id && item.label === node.label)) return node.label;
+    const kind = node.kind === 'source' ? 'Input' : 'Task';
+    return `${node.label} · ${kind} ${peers.indexOf(node) + 1}`;
+  }
   function capabilityLabel(capability: TaskCapability) {
     const metadata = authoring(session, capability);
     const label = metadata?.label ?? capability.id;
@@ -829,7 +836,7 @@
     <div class="canvas-toolbar-actions">
       <button class="quiet" onclick={() => select('workflow')}>Workflow</button>
       {#if workflow && session.can_use_methods}
-        <button onclick={() => select('methods')}>Use method{canvas.pendingMethod ? ' · Reply unconfirmed' : canvas.methodDraft ? ' · Draft' : ''}</button>
+        <button onclick={() => { select('methods'); sheetOpen = true; if (inspector) inspector.scrollTop = 0; }}>Use method{canvas.pendingMethod ? ' · Reply unconfirmed' : canvas.methodDraft ? ' · Draft' : ''}</button>
       {/if}
       {#if workflow?.can_edit && !workflow.pause}
         <button onclick={() => control({ kind: 'wait', question: 'Paused by you.' })} disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} aria-label="Pause workflow">Pause<span class="pause-suffix"> workflow</span></button>
@@ -865,7 +872,7 @@
     {#if canvas.inspector}
       <aside class="canvas-inspector" class:composing aria-label="Selected item" tabindex="-1" bind:this={inspector}>
         <div class="inspector-top">
-          <span class="eyebrow">{reviewing ? 'Review' : connection ? 'Connect' : edge ? 'Connection' : composing ? 'First task' : draftTask ? 'Unsaved task' : reading ? 'Result' : selectedTask || outside ? 'Task' : selectedSource || selectedNode?.kind === 'source' ? 'Input' : 'Workflow'}</span>
+          <span class="eyebrow">{reviewing ? 'Review' : connection ? 'Connect' : edge ? 'Connection' : composing ? 'First task' : draftTask ? 'Unsaved task' : reading ? 'Result' : selectedTask || outside ? 'Task' : selectedSource || selectedNode?.kind === 'source' ? 'Input' : canvas.selected === 'methods' ? 'Methods' : 'Workflow'}</span>
           <button class="quiet sheet-toggle" aria-pressed={sheetOpen} onclick={() => sheetOpen = !sheetOpen}>{sheetOpen ? 'Show canvas' : 'Expand details'}</button>
           <button class="quiet" aria-label="Close details" onclick={closeInspector}>×</button>
         </div>
@@ -1077,7 +1084,7 @@
               <option value="">Choose completed corrective work</option>
               {#each corrections as task (task.id)}<option value={task.id}>{taskLabel(task.id)}</option>{/each}
             </select></label>
-            <p class="field-hint">Select future tasks to receive the correction’s result. Started inputs remain unchanged.</p>
+            <p class="field-hint">The correction can satisfy the original task’s requirement. Its recorded outcome and started inputs stay unchanged.{redirectCandidates.length ? ' Select future tasks to receive the correction’s result.' : ''}</p>
             {#each redirectCandidates as candidate (candidate.key)}
               <label class="checkbox-label">
                 <input type="checkbox" checked={redirectChoices.includes(candidate.key)}
@@ -1135,7 +1142,7 @@
           {:else}<p role="status">Loading the selected task…</p>{/if}
         {:else if selectedNode?.kind === 'boundary'}<h2>Task outside this page</h2><p class="field-hint">Check other task pages for this connection. The source may be outside retained history.</p>
         {:else if canvas.selected === 'methods' && workflow && session.can_use_methods}
-          <MethodUses {client} {session} {workflow} details={canvas.details} {onerror} {onrefresh} onlibrary={onmethods} onselect={select}
+          <MethodUses {client} {session} {workflow} details={canvas.details} {taskLabel} {onerror} {onrefresh} onlibrary={onmethods} onselect={select}
             disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload || canvas.capacityBlocked}
             bind:draft={canvas.methodDraft} bind:pending={canvas.pendingMethod} />
         {:else if canvas.selected === 'workflow'}
@@ -1190,7 +1197,7 @@
       <div class="canvas-view-tabs" aria-label="Task presentation"><button aria-pressed={canvas.presentation === 'canvas'} onclick={() => canvas.presentation = 'canvas'}>Canvas</button><button aria-pressed={canvas.presentation === 'list'} onclick={() => canvas.presentation = 'list'}>List</button><button aria-pressed={canvas.presentation === 'timeline'} onclick={() => canvas.presentation = 'timeline'}>Timeline</button></div>
       {#if canvas.presentation === 'canvas'}<WorkflowCanvas {canvas} {canAuthor} nodes={graph.nodes} edges={graph.edges} onselect={select} onconnect={beginConnection} ondropfile={(file, target) => captureFile(file, target)} onedge={inspectEdge} />
       {:else if canvas.presentation === 'list'}<div class="canvas-list" role="region" aria-label="Tasks and inputs">{#each graph.nodes as node (node.id)}<article><button class="list-node" aria-pressed={canvas.selected === node.id} onclick={() => select(node.id)}><strong>{node.label}</strong><span class="badge {node.state}">{node.draft ? 'Unsaved' : node.status ?? node.state}</span><p>{node.detail}</p></button>{#if canAuthor && node.kind !== 'boundary'}<button class="quiet" onclick={() => beginConnection(node.id)}>Connect to…</button>{/if}</article>{/each}<h2>Connections</h2>{#each graph.edges as item (item.id)}<button onclick={() => inspectEdge(item)}>{taskLabel(item.source)} → {taskLabel(item.target)} · {item.label}</button>{/each}</div>
-      {:else}<div class="canvas-timeline" role="region" aria-label="Recorded task lifetimes"><p class="field-hint">Recorded starts to settlements, including preparation and waiting before entry. A start fixes inputs. Check entry separately.</p>{#each lanes as lane (lane.task.id)}<div class="execution-row"><button class="quiet execution-label" onclick={() => select(lane.task.id)}>{lane.task.title}</button><div class="execution-track"><button class="execution-bar" class:open={lane.task.ended_at === null} style={`left:${lane.left}%;width:${Math.max(.5, lane.width)}%`} aria-label={`${lane.task.title}: start recorded ${timeLabel(lane.task.started_at)}, ${lane.task.entered ? 'external entry recorded' : 'no external entry recorded'}, ${lane.task.ended_at === null ? 'no end recorded' : `ended ${timeLabel(lane.task.ended_at)}`}`} onclick={() => select(lane.task.id)}></button></div></div>{:else}<p>No recorded starts on this page.</p>{/each}</div>{/if}
+      {:else}<div class="canvas-timeline" role="region" aria-label="Recorded task lifetimes"><p class="field-hint">Recorded starts to settlements, including preparation and waiting before entry. A start fixes inputs. Check entry separately.</p>{#each lanes as lane (lane.task.id)}<div class="execution-row"><button class="quiet execution-label" onclick={() => select(lane.task.id)}>{taskLabel(lane.task.id)}</button><div class="execution-track"><button class="execution-bar" class:open={lane.task.ended_at === null} style={`left:${lane.left}%;width:${Math.max(.5, lane.width)}%`} aria-label={`${taskLabel(lane.task.id)}: start recorded ${timeLabel(lane.task.started_at)}, ${lane.task.entered ? 'external entry recorded' : 'no external entry recorded'}, ${lane.task.ended_at === null ? 'no end recorded' : `ended ${timeLabel(lane.task.ended_at)}`}`} onclick={() => select(lane.task.id)}></button></div></div>{:else}<p>No recorded starts on this page.</p>{/each}</div>{/if}
       {#if !graph.nodes.length}
         <div class="canvas-empty">
           <span aria-hidden="true">✦</span>

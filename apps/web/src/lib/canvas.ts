@@ -323,6 +323,12 @@ export function projectGraph(canvas: CanvasState, workflow: WorkflowReadDto | nu
     const column = columns.get(summary.id) ?? 1;
     const review = workflow?.review;
     const origin = detail?.method_origin;
+    const title = draft?.definition.title || summary.title;
+    // Copies keep their shared titles. Qualify collisions only for display,
+    // leaving edits, connections and activation bound to their original IDs.
+    const repeated = origin && definitions.some(other => other.summary.id !== summary.id
+      && (other.draft?.definition.title || other.summary.title) === title);
+    const label = repeated ? `${origin.purpose} · ${title}` : title;
     const held = review?.held.includes(summary.id);
     const flags = [origin && `${origin.local_changes ? 'Edited locally' : 'Method'} · ${origin.sources.map(source => source.name).join(' / ')}`,
       held && `${heldLabel(summary)} · Outside the current direction`, review?.carried.includes(summary.id) && 'Carried forward',
@@ -332,7 +338,7 @@ export function projectGraph(canvas: CanvasState, workflow: WorkflowReadDto | nu
       || (summary.state === 'running' && summary.started_at !== null && `Started ${timeLabel(summary.started_at)}`)
       || (summary.started_at === null && !held ? 'Ready when inputs arrive'
         : (detail?.result && !detail.result_restricted && resultPreview(detail.result).text.slice(0, 100)) || summary.description || 'Inspect task');
-    nodes.push({ id: summary.id, kind: 'task', label: draft?.definition.title || summary.title, detail: [...flags, description].filter(Boolean).join(' · '), state: summary.state, status: stateLabel(summary).toLowerCase(), draft: !!draft, position: position(summary.id, column) });
+    nodes.push({ id: summary.id, kind: 'task', label, detail: [...flags, description].filter(Boolean).join(' · '), state: summary.state, status: stateLabel(summary).toLowerCase(), draft: !!draft, position: position(summary.id, column) });
   }
   for (const task of canvas.tasks.filter((item) => item.version === null)) nodes.push({ id: task.id, kind: 'task', label: task.definition.title || 'New task', detail: task.definition.instructions.slice(0, 100) || 'Describe the work', state: 'draft', draft: true, position: position(task.id, 1) });
   for (const source of canvas.sources) nodes.push({ id: source.id, kind: 'source', label: source.label, detail: source.deferred ? 'Waiting for input' : source.value?.kind === 'uploaded' ? 'Captured file' : source.text.slice(0, 100) || 'Add text', state: source.deferred ? 'waiting' : 'source', draft: true, position: position(source.id, 0) });

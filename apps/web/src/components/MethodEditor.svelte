@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, tick } from 'svelte';
   import { authoring, capabilityKey, copy, emptyDefinition, outputPlan } from '../lib/canvas';
   import { nameAvailable, nextName, readMethod } from '../lib/methods';
   import { hasWorkerCommand } from '../lib/task-input';
@@ -74,10 +74,13 @@
       definition.outputs = outputPlan(session, definition, choice.default_output) ?? {};
   }
 
-  function addTask() {
+  const titles: Record<string, HTMLInputElement> = {};
+  async function addTask() {
     const task = { alias: nextName('task_', names), definition: emptyDefinition() };
     if (session.authoring.length === 1) choose(task, session.authoring[0]);
     template.tasks.push(task);
+    await tick();
+    titles[task.alias]?.focus();
   }
 
   function inUse(alias: string, output?: string) {
@@ -217,7 +220,7 @@
   {@const applied = Object.hasOwn(template.apply_instructions, task.alias) ? template.apply_instructions[task.alias] : []}
   <article class="method-step" aria-label={`Method task ${index + 1}`}>
     <h3>{task.alias}</h3>
-    <label>Task title<input bind:value={definition.title} maxlength="256" /></label>
+    <label>Task title<input bind:this={titles[task.alias]} bind:value={definition.title} maxlength="256" /></label>
     <label>Instructions<textarea bind:value={definition.instructions} rows="3" maxlength={session.input_limit_bytes}></textarea></label>
     {#each Object.keys(template.instructions) as name (name)}
       <label class="checkbox-label"><input type="checkbox" checked={applied.includes(name)}

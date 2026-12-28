@@ -229,6 +229,27 @@ it('sends an explicit worker command as an ordinary task with no model tools and
   });
 });
 
+it('retries a busy project preview without changing the drawing or submitting a task', async () => {
+  let attempts = 0;
+  const { request } = await connect((path, body) => {
+    if (path !== '/v1/project-preview') return;
+    if (!attempts++) throw new DaemonError('invalid_input', 'capability capacity unavailable before entry: no immediate permit', 400);
+    return resolved((body as ProjectPreviewRequest).definition);
+  });
+  await click('New workflow');
+  await input('What should this task do?', title);
+  await change('Workflow project', project.id);
+  await click('Review project access');
+  await screen.findByText(/The executor is busy/);
+  expect(screen.queryByRole('button', { name: 'Start workflow' })).toBeNull();
+  await click('Retry preview');
+  await screen.findByRole('button', { name: 'Start workflow' });
+  const reads = request.mock.calls.filter(([path]) => path === '/v1/project-preview');
+  expect(reads).toHaveLength(2);
+  expect(reads[0][1]).toEqual(reads[1][1]);
+  expect(request.mock.calls.some(([path]) => path === '/v1/workflows')).toBe(false);
+});
+
 it('keeps new work optional, checks every project selection with the daemon and submits only the original intent', async () => {
   const { request } = await connect((path, body) => {
     if (path === '/v1/project-preview') return resolved((body as ProjectPreviewRequest).definition);

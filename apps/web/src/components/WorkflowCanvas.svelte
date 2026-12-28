@@ -147,6 +147,8 @@
     </div>
   </div>
   <div class="camera-controls" aria-label="Canvas controls"><button aria-label="Zoom out" onclick={() => zoom(-.1)}>−</button><span>{(canvas.camera.zoom * 100).toLocaleString(undefined, { maximumFractionDigits: 1 })}%</span><button aria-label="Zoom in" onclick={() => zoom(.1)}>+</button><button onclick={fit}>Fit</button></div>
-  <p class="canvas-hint">Drag the background to pan · {#if canAuthor}Connect from a card’s ○ · {/if}Layout does not set execution order</p>
+  {#if canvas.camera.automatic && canvas.camera.zoom === 1}
+    <p class="canvas-hint">Drag the background to pan · {#if canAuthor}Connect from a card’s ○ · {/if}Layout does not set execution order</p>
+  {/if}
   <details class="canvas-connections"><summary>Connections ({edges.length})</summary>{#each edges as edge (edge.id)}<button onclick={() => onedge(edge)}>{nodes.find((node) => node.id === edge.source)?.label} → {nodes.find((node) => node.id === edge.target)?.label}<small>{edge.label}{edge.draft ? ' · Unsaved' : ''}</small></button>{:else}<p class="field-hint">No connections. A task can work from instructions alone.</p>{/each}</details>
 </div>
