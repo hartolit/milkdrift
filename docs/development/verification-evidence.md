@@ -3406,6 +3406,24 @@ inventories covered runtime, control and the capability host. The runtime
 method signature and context query changed together with their callers.
 The wire selection, activation receipt and stored method format stayed unchanged.
 
+In the Stockroom browser exercise with the same model, **Build a tested
+module** called **Design boundary cases**. The parent forwarded a specification
+and connected the child's exported cases to a writer, followed by a read-only
+review. One workflow used the same saved parent three times. Parsing followed
+the acceptance example. The balance and reorder uses activated automatically
+after the parser writer and parser review respectively. Three activation
+receipts identified distinct child tasks, writers and reviewers. The final
+CLI task received all three review answers and required three successful
+module corrections.
+
+The original module tasks completed despite a type error, incorrect test
+code and an omitted report column. The assembly also needed corrections to
+use the existing modules and read standard input. Independent compilation
+with Rust 1.95.0, edition 2024 and warnings denied produced eleven passing
+tests. Nineteen command checks covered the acceptance example, sorted output,
+zero stock, target and integer boundaries, bad arguments and invalid rows.
+File access alone did not let the model compile or run the program.
+
 Earlier real endpoint records retain important negative evidence: an LM Studio Gemma stream
 encountered unmapped `reasoning_content` deltas and left one entered attempt uncertain.
 Ornith smoke passes used explicit `reasoning_effort: "none"` and do not qualify default reasoning.

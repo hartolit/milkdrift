@@ -24,7 +24,7 @@
   let loading = $state(false);
   let error = $state('');
   let notice = $state('');
-  let lastActivated = $state<string>();
+  let reuseMethod = $state<string>();
   let message = $state<HTMLParagraphElement>();
   let heading = $state<HTMLHeadingElement>();
   let purpose = $state<HTMLTextAreaElement>();
@@ -50,6 +50,20 @@
 
   function methodName(id: string) {
     return catalog.find(item => item.id === id)?.name ?? id;
+  }
+
+  function waitingReason(reason: string, selection: MethodSelectionDto) {
+    if (reason.startsWith('capability capacity unavailable before entry:')) {
+      return 'The executor is busy. This use can stay queued.';
+    }
+    for (const [id, predicate] of Object.entries(selection.prerequisites)) {
+      const condition = predicate === 'success' ? 'Success' : 'Settled';
+      if (reason === `Waiting for ${condition} of ${id}. Review the prerequisite or replace this use.`
+        && workflow.tasks.some(task => task.id === id)) {
+        return `Waiting for ${taskLabel(id)} to ${predicate === 'success' ? 'succeed' : 'settle'}.`;
+      }
+    }
+    return reason;
   }
 
   async function revealResult() {
@@ -133,8 +147,8 @@
   }
 
   function accepted(reply: MethodReceiptDto, action: MethodCommandDto) {
-    lastActivated = action.kind === 'activate' && preview?.queued?.id === action.use_id
-      ? preview.selection.method_id : undefined;
+    reuseMethod = action.kind === 'queue' ? action.selection.method_id
+      : action.kind === 'activate' && preview?.queued?.id === action.use_id ? preview.selection.method_id : undefined;
     notice = action.kind === 'activate' ? `Activation accepted. The daemon added ${Object.keys(reply.aliases).length} local tasks.`
       : action.kind === 'withdraw' ? 'Withdrew the queued use.'
       : action.kind === 'queue' && action.use_id ? 'Updated the queued use.' : 'Method queued.';
@@ -145,24 +159,32 @@
   }
 </script>
 
-{#snippet withdrawal(use: MethodQueuedDto)}
+{#snippet withdrawal(use: MethodQueuedDto, label?: string)}
   {#if workflow.can_edit}
-    <button class="danger" disabled={locked} onclick={() => command?.submit({
+    <button class="danger" aria-label={label && `Withdraw use · ${label}`} disabled={locked} onclick={() => command?.submit({
       kind: 'withdraw', use_id: use.id, expected_version: use.version,
     })}>Withdraw use</button>
   {/if}
 {/snippet}
 
-{#snippet summary(selection: MethodSelectionDto)}
-  <p>{selection.purpose}</p>
-  <p class="field-hint">{selection.automatic ? 'Activate automatically when ready' : 'Activate manually'}</p>
+{#snippet inputs(selection: MethodSelectionDto)}
   {#each Object.entries(selection.bindings) as [name, input] (name)}
     <p>{name} · {input.kind === 'inline' && input.value.kind === 'text' ? input.value.text || 'Empty text'
       : input.kind === 'supplied' && workflow.supplied_inputs[input.name] ? `Workflow input · ${input.name}` : 'Supply later'}</p>
   {/each}
+{/snippet}
+
+{#snippet summary(selection: MethodSelectionDto, compact = false)}
+  {#if !compact}<p>{selection.purpose}</p>{/if}
+  <p class="field-hint">{selection.automatic ? 'Activate automatically when ready' : 'Activate manually'}</p>
   {#each Object.entries(selection.prerequisites) as [id, predicate] (id)}
     <p>After {workflow.tasks.some(task => task.id === id) ? taskLabel(id) : id} · {predicate === 'success' ? 'success' : 'settlement, including failure'}</p>
   {/each}
+  {#if compact && Object.keys(selection.bindings).length}
+    <details><summary>Inputs ({Object.keys(selection.bindings).length})</summary>{@render inputs(selection)}</details>
+  {:else}
+    {@render inputs(selection)}
+  {/if}
 {/snippet}
 
 <section aria-label="Methods in this workflow" class="method-uses">
@@ -173,8 +195,8 @@
     <p class="notice error" role="alert" tabindex="-1" bind:this={message}>{error}</p>
   {:else if notice}
     <p class="notice" role="status" tabindex="-1" bind:this={message}>{notice}</p>
-    {#if workflow.can_edit && lastActivated && !draft && catalog.some(item => item.id === lastActivated)}
-      <button disabled={locked} onclick={() => edit(lastActivated!)}>Use again · {methodName(lastActivated)}</button>
+    {#if workflow.can_edit && reuseMethod && !draft && catalog.some(item => item.id === reuseMethod)}
+      <button disabled={locked} onclick={() => edit(reuseMethod!)}>Use again · {methodName(reuseMethod)}</button>
     {/if}
   {/if}
   {#if !preview}
@@ -188,7 +210,7 @@
     {#each result.sources as source (source.id)}
       <p>{source.name} · generation {source.generation}</p>
     {/each}
-    {#if result.blocked}<p class="notice warning">{result.blocked}</p>{/if}
+    {#if result.blocked}<p class="notice warning">{waitingReason(result.blocked, selection)}</p>{/if}
     <MethodTasks tasks={result.tasks} exports={result.exports} {session} />
     <p class="field-hint">The daemon checks the latest saved instructions and approved access again at activation.</p>
     {@const changed = queued && (queued.interface !== result.interface || queued.envelope !== result.envelope)}
@@ -289,16 +311,20 @@
       {#if workflow.can_edit && uses.length}
         <p class="field-hint">You can withdraw a waiting use even when method history is full. This releases its prerequisites without starting any tasks.</p>
       {/if}
-      {#each uses as use (use.id)}
-        <article class="method-step">
-          <h3>{methodName(use.selection.method_id)} · version {use.version}</h3>
-          {@render summary(use.selection)}
-          {#if use.blocked}<p class="notice warning">{use.blocked}</p>{/if}
-          <button disabled={loading || !!pending} onclick={() => inspect(use.selection, use)}>Preview queued use</button>
+      {#each uses as use, index (use.id)}
+        {@const repeated = uses.some(other => other.id !== use.id && other.selection.purpose === use.selection.purpose)}
+        {@const title = repeated ? `${use.selection.purpose} · Use ${index + 1}` : use.selection.purpose}
+        {@const label = uses.length > 1 ? title : undefined}
+        <article class="method-step" aria-label={title}>
+          <h3>{title}</h3>
+          <p>{methodName(use.selection.method_id)} · version {use.version}</p>
+          {@render summary(use.selection, true)}
+          {#if use.blocked}<p class="notice warning">{waitingReason(use.blocked, use.selection)}</p>{/if}
+          <button aria-label={label && `Preview queued use · ${label}`} disabled={loading || !!pending} onclick={() => inspect(use.selection, use)}>Preview queued use</button>
           {#if workflow.can_edit}
-            <button disabled={locked} onclick={() => edit(use.selection.method_id, use)}>Repair or replace</button>
+            <button aria-label={label && `Repair or replace · ${label}`} disabled={locked} onclick={() => edit(use.selection.method_id, use)}>Repair or replace</button>
           {/if}
-          {@render withdrawal(use)}
+          {@render withdrawal(use, label)}
         </article>
       {/each}
       {#if local.length}

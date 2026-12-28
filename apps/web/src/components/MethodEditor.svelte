@@ -1,10 +1,11 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from 'svelte';
+  import { SvelteMap } from 'svelte/reactivity';
   import { authoring, capabilityKey, copy, emptyDefinition, outputPlan } from '../lib/canvas';
   import { nameAvailable, nextName, readMethod } from '../lib/methods';
   import { hasWorkerCommand } from '../lib/task-input';
   import type { ProjectCatalog } from '../lib/projects';
-  import type { InputBinding, MethodSummaryDto, MethodTemplateDto, NewTaskDto, ProjectDto, TaskCapabilityAuthoringDto, TaskSessionDto } from '../lib/protocol.generated';
+  import type { InputBinding, MethodCallDto, MethodSummaryDto, MethodTemplateDto, NewTaskDto, ProjectDto, TaskCapabilityAuthoringDto, TaskSessionDto } from '../lib/protocol.generated';
   import { DaemonError, type DaemonClient } from '../lib/transport';
   import TaskPermissions from './TaskPermissions.svelte';
   import TaskProject from './TaskProject.svelte';
@@ -27,6 +28,7 @@
   let loading = $state(false);
   let children = $state<Record<string, Pick<MethodTemplateDto, 'parameters' | 'exports' | 'name'>>>({});
   const lifetime = new AbortController();
+  const callCards = new SvelteMap<string, HTMLElement>();
   const names = $derived([...template.tasks, ...template.calls].map(item => item.alias));
   const outputs = $derived([
     ...template.tasks.flatMap(({ alias, definition }) => Object.keys(definition.outputs).map(output => ({
@@ -46,6 +48,7 @@
   async function readChildren() {
     loading = true;
     error = '';
+    children = {};
     try {
       for (const childId of new Set(template.calls.map(call => call.method_id))) {
         const { template: current } = await readMethod(client, childId, lifetime.signal);
@@ -59,10 +62,40 @@
     } finally { loading = false; }
   }
 
-  function addCall() {
-    template.calls.push({ alias: nextName('nested_', names), method_id: child, bindings: {} });
+  function forwarded(call: MethodCallDto, name: string) {
+    const source = call.bindings[name];
+    return Object.hasOwn(call.bindings, name) && Object.hasOwn(template.parameters, source)
+      && template.parameters[source] === children[call.method_id]?.parameters[name] ? source : '';
+  }
+
+  // Only check the choices shown by this editor. The daemon still validates
+  // the complete graph against the current library when the owner saves it.
+  const incomplete = $derived(template.calls.find(call => {
+    const current = children[call.method_id];
+    return !current || Object.keys(current.parameters).some(name => !forwarded(call, name))
+      || Object.keys(call.bindings).some(name => !Object.hasOwn(current.parameters, name));
+  }));
+  export function checkingCalls() {
+    return loading || !!incomplete;
+  }
+
+  function rememberCall(node: HTMLElement, alias: string) {
+    callCards.set(alias, node);
+    return { destroy: () => { callCards.delete(alias); } };
+  }
+
+  function focusCall(alias: string) {
+    const card = callCards.get(alias);
+    (card?.querySelector<HTMLElement>('[aria-invalid="true"], .obsolete') ?? card)?.focus();
+  }
+
+  async function addCall() {
+    const alias = nextName('nested_', names);
+    template.calls.push({ alias, method_id: child, bindings: {} });
     child = '';
-    void readChildren();
+    await readChildren();
+    await tick();
+    focusCall(alias);
   }
 
   function choose(task: NewTaskDto, choice: TaskCapabilityAuthoringDto) {
@@ -178,21 +211,34 @@
 <h2>Nested methods</h2>
 {#each template.calls as call (call.alias)}
   {@const current = children[call.method_id]}
-  <article class="method-step">
+  <article class="method-step" tabindex="-1" use:rememberCall={call.alias}>
     <h3>{current?.name ?? call.method_id} · {call.alias}</h3>
     {#if current}
       {#each Object.entries(current.parameters) as [name, kind] (name)}
-        <label>Forward to {name}
-          <select value={call.bindings[name] ?? ''} onchange={event => call.bindings = { ...call.bindings, [name]: event.currentTarget.value }}>
-            <option value="">Choose a matching parameter</option>
-            {#each Object.keys(template.parameters).filter(key => template.parameters[key] === kind) as key (key)}
-              <option value={key}>{key}</option>
-            {/each}
-          </select>
-        </label>
+        {@const matches = Object.keys(template.parameters).filter(key => template.parameters[key] === kind)}
+        {@const selected = forwarded(call, name)}
+        <div class="method-tools">
+          <label>Forward to {name}
+            <select value={selected} aria-invalid={!selected} onchange={event => call.bindings = { ...call.bindings, [name]: event.currentTarget.value }}>
+              <option value="" disabled>Choose a matching parameter</option>
+              {#each matches as key (key)}
+                <option value={key}>{key}</option>
+              {/each}
+            </select>
+          </label>
+          {#if !selected && !Object.hasOwn(template.parameters, name) && Object.keys(template.parameters).length < 256}
+            <button onclick={() => {
+              template.parameters = { ...template.parameters, [name]: kind };
+              call.bindings = { ...call.bindings, [name]: name };
+            }}>Add and forward {name}</button>
+          {/if}
+        </div>
+        {#if !selected}
+          <p class="field-hint">{matches.length ? 'Select' : 'Add'} a parent parameter with the same timing · {kind === 'text' ? 'Needed to activate' : 'Can arrive after activation'}.</p>
+        {/if}
       {/each}
       {#each Object.keys(call.bindings).filter(key => !Object.hasOwn(current.parameters, key)) as key (key)}
-        <button onclick={() => delete call.bindings[key]}>Remove obsolete binding · {key}</button>
+        <button class="obsolete" onclick={() => delete call.bindings[key]}>Remove obsolete binding · {key}</button>
       {/each}
     {/if}
     <button disabled={inUse(call.alias)} onclick={() => template.calls = template.calls.filter(item => item.alias !== call.alias)}>Remove nested method</button>
@@ -333,3 +379,11 @@
   }}>Export result</button>
 </div>
 {#if error}<p class="notice error" role="alert">{error}</p>{/if}
+{#if loading && template.calls.length}
+  <p role="status">Reading nested methods…</p>
+{:else if incomplete}
+  {@const target = incomplete.alias}
+  <p class="notice warning">Check the nested inputs before saving.
+    <button class="text-action" onclick={() => focusCall(target)}>Review {children[incomplete.method_id]?.name ?? 'nested method'} · {target}</button>
+  </p>
+{/if}

@@ -134,8 +134,11 @@ such as “Report clock error.” Choose **Export result** to give a declared
 output a name the parent can use. Instructions guide the task. Protected
 verification still needs a workflow check.
 
-In the parent, add a **report** parameter and a **fixture** parameter with the
-same timing as calibration. Add the nested method and forward the fixture.
+In the parent, add a **report** parameter and the nested calibration method.
+Choose **Add and forward fixture** to create the matching parent parameter
+and connect it. If you already have a parameter with the same timing, select
+it under **Forward to fixture**. If saving is disabled, use the review link
+beside **Save method** to reach the first unresolved nested input.
 Connect its exported result and the report to two measurement tasks. Connect
 both named measurements to a review task and export its result. For tasks
 that need project settings, open the editor from a workflow with a project
@@ -165,12 +168,13 @@ access review for an ordinary task offers **Retry preview** on the same
 draft.
 
 To run the same method in two parts of one workflow, choose **Use again**
-after activation or select the same saved method from **Use method**.
+after queuing or activation, or select the same saved method from **Use method**.
 Give the next use a distinct purpose and choose its inputs and prerequisites
 afresh. For example, a test method could check row parsing after a build
-and report totals after a calculation change. When local tasks have the
-same title, the canvas and prerequisite choices use the purpose to tell
-them apart once the task details load.
+and report totals after a calculation change. Each queued use lists its
+purpose and prerequisites. Expand **Inputs** to check its bindings. When
+local tasks have the same title, the canvas and prerequisite choices use
+the purpose to tell them apart once the task details load.
 
 After activation, open a task on the canvas or list to see the purpose,
 source generations and actual producers of named results. Supply missing

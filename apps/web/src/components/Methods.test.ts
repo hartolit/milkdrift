@@ -212,6 +212,36 @@ it('uses real executor generations and connects a nested export without copying 
   });
 });
 
+it('guides missing nested inputs and rechecks timing when the parent parameter changes', async () => {
+  const { request } = await connect(path => {
+    if (path === '/v1/method-commands') throw new Error('Review request');
+  });
+  await click('Methods');
+  await click('New method');
+  await input('Method name', 'Commission lab');
+  await change('Nested method', calibration.id);
+  await click('Add nested method');
+  const select = await screen.findByLabelText('Forward to fixture');
+  const save = screen.getByRole('button', { name: 'Save method' });
+  expect(save).toHaveProperty('disabled', true);
+  await click('Review Calibration · nested_1');
+  expect(document.activeElement).toBe(select);
+  await click('Add and forward fixture');
+  expect(select).toHaveProperty('value', 'fixture');
+  expect(screen.getByLabelText('fixture')).toHaveProperty('value', 'late_text');
+  await change('fixture', 'text');
+  expect(select.getAttribute('aria-invalid')).toBe('true');
+  expect(save).toHaveProperty('disabled', true);
+  await change('fixture', 'late_text');
+  expect(save).toHaveProperty('disabled', false);
+  await click('Save method');
+  await screen.findByText('Review request');
+  expect(request.mock.calls.find(([path]) => path === '/v1/method-commands')?.[1]).toMatchObject({
+    command: { kind: 'save', template: { parameters: { fixture: 'late_text' },
+      calls: [{ method_id: calibration.id, alias: 'nested_1', bindings: { fixture: 'fixture' } }] } },
+  });
+});
+
 it('guards a shared edit against concurrent changes and retains both versions for review', async () => {
   const saved = copy(calibration);
   const { request } = await connect((path, body) => {
@@ -278,6 +308,10 @@ it('keeps queue permissions separate and submits only the reviewed intent and da
   await click('Use method · Reply unconfirmed');
   await click('Find method receipt');
   await screen.findByText('Method queued.');
+  await click('Use again · Compare delivery');
+  expect(await screen.findByLabelText('Purpose')).toHaveProperty('value', '');
+  expect(screen.getByLabelText(/Activate automatically/)).toHaveProperty('checked', false);
+  expect(screen.queryByLabelText('Text for report')).toBeNull();
   const expected = { method_id: compare.id, workflow_id: 'workflow-a', automatic: true, purpose: 'Review both clocks',
     bindings: { report: { kind: 'inline', value: { kind: 'text', text: 'a measured gap' } },
       fixture: { kind: 'supplied', name: expect.stringMatching(/^input_/), optional: false } },
@@ -289,6 +323,27 @@ it('keeps queue permissions separate and submits only the reviewed intent and da
     kind: 'queue', expected_version: 0, use_id: null, selection: expected,
     interface: preview.interface, envelope: preview.envelope,
   } });
+});
+
+it('distinguishes queued copies by purpose and only labels known prerequisites', async () => {
+  const first = copy(queued);
+  first.selection.prerequisites = { source: 'success' };
+  first.blocked = 'Waiting for Success of source. Review the prerequisite or replace this use.';
+  const second = { ...copy(first), id: 'use-2', blocked: 'capability capacity unavailable before entry: model' };
+  second.selection.purpose = 'Review returns';
+  const third = { ...copy(first), id: 'use-3' };
+  third.selection.prerequisites = {};
+  await connect(path => {
+    if (path.startsWith('/v1/method-uses?workflow_id=')) return { items: [first, second, third] };
+  }, true, [acceptedTask('source')]);
+  await openUses();
+  const card = await screen.findByRole('article', { name: 'Recheck delivery · Use 1' });
+  expect(within(card).getByText('Waiting for Accepted task to succeed.')).toBeTruthy();
+  expect(screen.getByText('The executor is busy. This use can stay queued.')).toBeTruthy();
+  expect(screen.getByText(first.blocked)).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Withdraw use · Recheck delivery · Use 3' })).toBeTruthy();
+  await click('Repair or replace · Review returns');
+  expect(await screen.findByLabelText('Purpose')).toHaveProperty('value', 'Review returns');
 });
 
 it('repairs a blocked parameter and withdraws the correct queued version', async () => {

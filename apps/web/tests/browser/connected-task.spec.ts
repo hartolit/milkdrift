@@ -1588,6 +1588,8 @@ test('a method owner queues Compare delivery, changes calibration and returns to
   await addParameter('fixture', true);
   await page.getByRole('combobox', { name: 'Nested method', exact: true }).selectOption({ label: 'Calibration · generation 1' });
   await click('Add nested method');
+  await expect(page.getByRole('combobox', { name: 'Forward to fixture' })).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Save method', exact: true })).toBeDisabled();
   await page.getByRole('combobox', { name: 'Forward to fixture' }).selectOption('fixture');
   const sources = ['Parameter · report', 'Calibration · nested_1 · clock'];
   await task(1, 'Measure A', sources);

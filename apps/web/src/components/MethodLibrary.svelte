@@ -22,6 +22,7 @@
   let error = $state('');
   let notice = $state('');
   let command = $state<MethodCommand>();
+  let editor = $state<MethodEditor>();
   let operation = new AbortController();
   const locked = $derived(loading || !!library.pending);
   const stale = $derived(!!library.draft && !!library.id && method?.generation !== library.draft.generation);
@@ -159,10 +160,10 @@
   {#if library.draft && editable}
     <p class="notice warning">Saving changes future activations, including queued uses. Existing copies stay as they are.</p>
     <fieldset disabled={locked}>
-      <MethodEditor {client} {session} {catalog} {project} {projects} id={library.id} bind:template={library.draft.template} {onerror} />
+      <MethodEditor bind:this={editor} {client} {session} {catalog} {project} {projects} id={library.id} bind:template={library.draft.template} {onerror} />
     </fieldset>
     <div class="form-actions">
-      <button class="primary" disabled={locked || stale || !library.draft.template.name.trim()} onclick={() => command?.submit({
+      <button class="primary" disabled={locked || stale || !library.draft.template.name.trim() || editor?.checkingCalls()} onclick={() => command?.submit({
         kind: 'save', method_id: library.id || null, expected_generation: library.draft!.generation, template: library.draft!.template,
       })}>Save method</button>
       <button class="quiet" disabled={locked} onclick={() => { library.draft = undefined; void load(); }}>Discard method draft</button>
