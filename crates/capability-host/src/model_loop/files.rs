@@ -20,7 +20,24 @@ pub(super) fn definition(tool: &TaskTool) -> Result<ToolDefinition, AdapterError
     } else {
         serde_json::json!({"path":{"type":"string"}})
     };
-    ToolDefinition::new(if write { "write_file" } else { "read_file" }, if write { "Atomically write bounded UTF-8 text to an existing declared writable project folder. Parent directories must exist." } else { "Read a bounded regular UTF-8 file under a declared project folder. Oversized files are refused without truncation." }, BoundedJson::new(serde_json::json!({"type":"object","properties":properties,"required":if write {vec!["path","text"]} else {vec!["path"]},"additionalProperties":false})).map_err(adapter_error)?).map_err(adapter_error)
+    let (name, description) = if write {
+        (
+            "write_file",
+            "Atomically write bounded UTF-8 text. Use the absolute file path inside a declared writable project folder. Parent directories must exist.",
+        )
+    } else {
+        (
+            "read_file",
+            "Read an existing regular UTF-8 file. Use the absolute file path inside a declared project folder. Oversized files are refused without truncation.",
+        )
+    };
+    let parameters = BoundedJson::new(serde_json::json!({
+        "type": "object", "properties": properties,
+        "required": if write { vec!["path", "text"] } else { vec!["path"] },
+        "additionalProperties": false
+    }))
+    .map_err(adapter_error)?;
+    ToolDefinition::new(name, description, parameters).map_err(adapter_error)
 }
 
 #[cfg(target_os = "linux")]
@@ -100,7 +117,15 @@ fn open_claimed(
             ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV,
         )
         .map(File::from)
-        .map_err(adapter_error);
+        .map_err(|error| match error {
+            rustix::io::Errno::NOENT if directory => rejected(
+                "write_file could not find the parent folder. Choose an existing folder in the project.",
+            ),
+            rustix::io::Errno::NOENT => rejected(
+                "read_file could not find the file. Check its name and absolute path in the project.",
+            ),
+            other => adapter_error(other),
+        });
     }
     Err(rejected(
         "file tool path is outside its declared task claims",
@@ -214,6 +239,41 @@ mod tests {
             write,
         }])
     }
+    #[test]
+    fn missing_file_and_parent_give_distinct_guidance_without_disclosing_paths()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let roots = context(root.path(), true)?;
+        let missing = root.path().join("private-subfolder/report.txt");
+        let read_error = read(&roots, &serde_json::json!({"path":missing}))
+            .err()
+            .ok_or("read accepted a missing file")?;
+        let write_error = write(&roots, &serde_json::json!({"path":missing,"text":"data"}))
+            .err()
+            .ok_or("write accepted a missing parent")?;
+        assert!(
+            read_error
+                .summary()
+                .contains("read_file could not find the file")
+        );
+        assert!(
+            write_error
+                .summary()
+                .contains("write_file could not find the parent")
+        );
+        for error in [read_error, write_error] {
+            assert!(!error.summary().contains("private-subfolder"));
+        }
+        for tool in [TaskTool::ReadFile, TaskTool::WriteFile] {
+            assert!(
+                definition(&tool)?
+                    .description()
+                    .contains("absolute file path")
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn native_tools_preserve_exact_bytes_and_refuse_escape_and_oversize()
     -> Result<(), Box<dyn std::error::Error>> {
