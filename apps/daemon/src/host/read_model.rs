@@ -216,9 +216,9 @@ pub(super) fn public_persistence(error: PersistenceError) -> PublicFailure {
             }
             failure
         }
-        PersistenceError::MethodConflict => {
-            conflict("Method selection changed. Review the current use and template.")
-        }
+        PersistenceError::MethodConflict => conflict(
+            "The workflow, saved methods or queue may have changed. Review the current selection before trying again.",
+        ),
         PersistenceError::DaemonGenerationConflict { .. }
         | PersistenceError::ProjectGenerationConflict { .. }
         | PersistenceError::ProjectIdempotencyConflict { .. }
@@ -265,6 +265,14 @@ pub(super) fn public_persistence(error: PersistenceError) -> PublicFailure {
 #[cfg(test)]
 mod tests {
     use super::{ErrorCode, PersistenceError, public_persistence};
+
+    #[test]
+    fn a_method_conflict_can_also_mean_the_workflow_advanced() {
+        let failure = public_persistence(PersistenceError::MethodConflict);
+        assert_eq!(failure.code, ErrorCode::Conflict);
+        assert!(failure.message.contains("workflow"));
+        assert!(!failure.retryable);
+    }
 
     #[test]
     fn assessment_conflict_returns_the_requirement_charge() {

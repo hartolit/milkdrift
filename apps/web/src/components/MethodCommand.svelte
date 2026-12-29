@@ -4,11 +4,11 @@
   import type { MethodCommandDto, MethodCommandRequest, MethodReceiptDto } from '../lib/protocol.generated';
   import { DaemonError, type DaemonClient } from '../lib/transport';
 
-  let { client, pending = $bindable(), workflowId = null, onaccepted, onrefused, onerror }: {
+  let { client, pending = $bindable(), workflowId = null, onaccepted, onrefused, onqueueconflict, onerror }: {
     client: DaemonClient; pending: MethodCommandRequest | null;
     workflowId?: string | null;
     onaccepted: (receipt: MethodReceiptDto, command: MethodCommandDto) => void;
-    onrefused: () => void; onerror: (failure: unknown) => void;
+    onrefused: () => void; onqueueconflict?: (message: string) => void; onerror: (failure: unknown) => void;
   } = $props();
 
   let busy = $state(false);
@@ -51,7 +51,10 @@
       if (failure instanceof DaemonError) {
         if (mode === 'submit' && failure.code !== 'uncertain' && failure.status < 500) pending = null;
         if (failure.status === 401 || failure.code === 'daemon_identity_mismatch') onerror(failure);
-        else if (failure.status === 403 || failure.status === 409) onrefused();
+        else if (failure.status === 409 && !pending && command.kind === 'queue' && onqueueconflict) {
+          error = '';
+          onqueueconflict(failure.message);
+        } else if (failure.status === 403 || failure.status === 409) onrefused();
       }
     } finally { busy = false; }
   }

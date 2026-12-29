@@ -125,6 +125,15 @@
     });
   }
 
+  async function queueConflict(reason: string) {
+    await refresh();
+    if (lifetime.signal.aborted || error) return;
+    error = draft && !stale
+      ? `${reason} Your draft is still here. Choose Preview method to review it again.`
+      : reason;
+    await revealResult();
+  }
+
   async function select(methodId: string, previous: MethodUseDraft | undefined, signal: AbortSignal) {
     const method = await readMethod(client, methodId, signal);
     if (signal.aborted) return;
@@ -359,5 +368,6 @@
       {/if}
     {/if}
   {/if}
-  <MethodCommand bind:this={command} {client} workflowId={workflow.id} bind:pending {onerror} onaccepted={accepted} onrefused={refresh} />
+  <MethodCommand bind:this={command} {client} workflowId={workflow.id} bind:pending {onerror}
+    onaccepted={accepted} onrefused={refresh} onqueueconflict={queueConflict} />
 </section>

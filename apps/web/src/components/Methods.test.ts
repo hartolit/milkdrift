@@ -710,6 +710,29 @@ it('replaces a queued method deliberately and never treats a different workflow 
   });
 });
 
+it('returns a queue conflict to the draft and clears it on a fresh preview without resubmitting', async () => {
+  const { request } = await connect(path => {
+    if (path === '/v1/method-commands') throw new DaemonError('conflict', 'Workflow advanced.', 409);
+  }, false, [acceptedTask()]);
+  await openUses();
+  await change('Choose method', calibration.id);
+  await input('Purpose', 'Test both modules');
+  await change(/fixture · Can arrive/, 'text');
+  await input('Text for fixture', 'expiry case');
+  await change('Prerequisite · Accepted task · queued', 'success');
+  await click('Preview method');
+  await click('Queue method');
+  const conflict = await screen.findByText(/Workflow advanced.*Choose Preview method/);
+  await waitFor(() => expect(document.activeElement).toBe(conflict));
+  expect(screen.getByLabelText('Purpose')).toHaveProperty('value', 'Test both modules');
+  expect(screen.getByLabelText('Text for fixture')).toHaveProperty('value', 'expiry case');
+  expect(screen.getByLabelText(/Prerequisite · Accepted task/)).toHaveProperty('value', 'success');
+  await click('Preview method');
+  await screen.findByRole('button', { name: 'Queue method' });
+  expect(screen.queryByText(/Workflow advanced/)).toBeNull();
+  expect(request.mock.calls.filter(([path]) => path === '/v1/method-commands')).toHaveLength(1);
+});
+
 it('preserves a draft across a refusal and refuses to overwrite a newer queued use', async () => {
   let version = queued.version;
   await connect((path) => {

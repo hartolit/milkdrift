@@ -157,7 +157,9 @@ or settle first. **Preview method** shows the daemon’s current instructions,
 connections, permissions and blocking conditions. **Queue method** keeps a
 reference. Choose automatic activation only if the daemon should add the
 tasks while you are away. Otherwise choose **Preview queued use** and
-**Activate method** when ready. The daemon resolves the latest saved content,
+**Activate method** when ready. If work advances during submission, the
+daemon can refuse the queue change. Review the saved draft and choose
+**Preview method** again. The daemon resolves the latest saved content,
 including edits to nested methods. A changed interface or effect can require
 another review. Use **Repair or replace** to update the choices or
 **Withdraw use** to remove a waiting reference. This action stays available
