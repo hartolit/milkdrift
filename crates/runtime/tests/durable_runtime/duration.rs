@@ -499,11 +499,11 @@ fn serial_near_exhaustion_reserves_only_the_shared_remainder() -> TestResult {
     assert_eq!(fixture.executor.entries.load(Ordering::SeqCst), 1);
     let record = fixture.record(&id)?;
     assert_eq!(record.active_execution_ms, 9_000);
-    assert!(
-        record
-            .wait_question
-            .as_deref()
-            .is_some_and(|reason| reason.contains("cannot reserve"))
+    assert_eq!(
+        record.wait_question.as_deref(),
+        Some(
+            "deterministic scheduling failed: workflow cumulative execution allowance cannot reserve 10000 ms (1000 ms available, 0 ms reserved for live work)"
+        )
     );
     assert!(
         record
@@ -691,6 +691,9 @@ fn stopping_work_retains_its_maximum_until_terminal_proof() -> TestResult {
         let record = fixture.record(&id)?;
         assert_eq!(fixture.executor.entries.load(Ordering::SeqCst), 1);
         assert_eq!(record.active_execution_ms, elapsed);
+        let available = 6_000 - elapsed;
+        assert!(record.wait_question.as_deref().is_some_and(|reason| reason
+            .contains(&format!("cannot reserve 6000 ms ({available} ms available, 4000 ms reserved for live work)"))));
         let pending = record.tasks.get(&first_id).ok_or("first task absent")?;
         assert_eq!(pending.state, TaskState::Running);
         assert!(pending.stop_requested);

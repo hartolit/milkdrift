@@ -21,6 +21,7 @@
   import { byteLength, copy, type RenewalDraft } from '../lib/canvas';
   import type { WorkflowLimitsDto, WorkflowReadDto } from '../lib/protocol.generated';
   import WorkflowCapacity from './WorkflowCapacity.svelte';
+  import WorkflowTaskLimits from './WorkflowTaskLimits.svelte';
 
   let { workflow, disabled, capacityBlocked, limits = $bindable(), renewal = $bindable(), receipt, onlimits, onrenew }: {
     workflow: WorkflowReadDto;
@@ -38,10 +39,13 @@
     { key: 'model_batches', label: 'Model batches', spent: 'admitted_model_batches', code: 'model_batches', max: 4096 },
     { key: 'active_execution_ms', label: 'Execution time (ms)', spent: 'active_execution_ms', code: 'execution_time', max: 604800000 },
   ] as const;
-  const otherLimits = [
-    { key: 'concurrent_tasks', label: 'Tasks at once' },
+  const failureLimits = [
     { key: 'rejected_responses', label: 'Consecutive refused proposals' },
     { key: 'corrective_failures', label: 'Failures per correction chain' },
+  ] as const;
+  const otherLimits = [
+    { key: 'concurrent_tasks', label: 'Tasks at once' },
+    ...failureLimits,
     { key: 'tool_calls_per_task', label: 'Tool calls per task' },
   ] as const;
   const stale = $derived(renewal && (renewal.reviewRequired || renewal.generation !== workflow.generation
@@ -173,7 +177,8 @@
       {#each cumulative as { key, label, spent } (key)}
         <label>{label}<input type="number" required min={Math.max(1, workflow[spent])} max={workflow.account[key]} step="1" bind:value={limits[key]} /></label>
       {/each}
-      {#each otherLimits as { key, label } (key)}
+      <WorkflowTaskLimits bind:limits />
+      {#each failureLimits as { key, label } (key)}
         <label>{label}<input type="number" required min="1" step="1" bind:value={limits[key]} /></label>
       {/each}
       <div class="input-actions">

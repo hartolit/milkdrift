@@ -25,6 +25,37 @@ async function addTask(text: string) {
 }
 function inspector() { return screen.getByRole('complementary', { name: 'Selected item' }); }
 
+it('lets the first model task use a smaller tool budget without changing the offered defaults', async () => {
+  const configured = session(), { connection, request } = client(configured);
+  const offered = copy(configured.limits);
+  const initial = createCanvas(configured, { kind: 'new' });
+  updateInstructions(initial, addCanvasTask(initial, configured), 'Compile and test');
+  let state!: CanvasState;
+  render(CanvasWorkspaceTestHarness, { session: configured, client: connection, initial, onstate: canvas => state = canvas });
+  expect(freezeCanvas(state, configured).request).toMatchObject({ limits: null });
+  await fireEvent.click(screen.getByRole('button', { name: /Task limits ·/ }));
+  const customize = () => fireEvent.click(screen.getByRole('button', { name: 'Customize task limits' }));
+  await customize();
+  const set = (name: string, value: string) => fireEvent.input(screen.getByLabelText(name), { target: { value } });
+  await set('Tool calls per task', '');
+  expect(() => freezeCanvas(state, configured)).toThrow('Review Task limits');
+  await set('Tool calls per task', '2');
+  await set('Tasks at once', '1.5');
+  expect(() => freezeCanvas(state, configured)).toThrow('Review Task limits');
+  await fireEvent.click(screen.getByRole('button', { name: 'Use daemon defaults' }));
+  expect(freezeCanvas(state, configured).request).toMatchObject({ limits: null });
+  await customize();
+  await set('Tasks at once', '1');
+  await set('Tool calls per task', '2');
+  await fireEvent.click(screen.getByRole('button', { name: 'Back to task' }));
+  expect(screen.getByRole('button', { name: 'Task limits · 1 at once · 2 tool calls per task' })).toBeTruthy();
+  expect(request.mock.calls.some(([, body]) => body)).toBe(false);
+  await fireEvent.click(screen.getByRole('button', { name: 'Start workflow' }));
+  await waitFor(() => expect(request.mock.calls.find(([path]) => path === '/v1/workflows')?.[1])
+    .toMatchObject({ limits: { ...offered, concurrent_tasks: 1, tool_calls_per_task: 2 } }));
+  expect(configured.limits).toEqual(offered);
+});
+
 function uncertainPeer() {
   const task = acceptedTask();
   task.state = 'uncertain';

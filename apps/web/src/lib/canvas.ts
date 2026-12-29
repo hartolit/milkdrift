@@ -238,6 +238,12 @@ export function freezeCanvas(canvas: CanvasState, session: TaskSessionDto): NonN
   if (canvas.disposed || canvas.daemonId !== session.daemon_id || canvas.actorId !== session.actor_id) throw new Error('This drawing belongs to another authenticated connection.');
   assertCapacity(canvas);
   if (!changeCount(canvas)) throw new Error('Add a task or make a change before submitting.');
+  if (canvas.target.kind === 'new' && canvas.limits) {
+    const { concurrent_tasks, tool_calls_per_task, tasks } = canvas.limits;
+    if (![concurrent_tasks, tool_calls_per_task].every(value => Number.isSafeInteger(value) && value >= 1) || concurrent_tasks > tasks) {
+      throw new Error('Review Task limits in Workflow. Enter positive whole numbers and keep Tasks at once within the workflow task count.');
+    }
+  }
   const unused = canvas.sources.find((source) => !canvas.tasks.some((task) => Object.keys(task.definition.inputs).some((name) => canvas.bindings[`${task.id}:${name}`] === source.id)));
   if (unused) throw new Error(`Connect or discard “${unused.label}” before applying this drawing. Unconnected input cards cannot be saved on their own.`);
   const tasks = canvas.tasks.map((task) => {

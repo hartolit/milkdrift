@@ -121,9 +121,10 @@ pub(super) fn reserve(
         .and_then(|total| total.checked_add(requested))
         .ok_or_else(|| history("cumulative duration admission overflow"))?;
     if admitted > workflow.limits.active_execution_ms || remaining(workflow) == 0 {
-        return Err(RuntimeError::Scheduling(
-            "workflow cumulative execution allowance cannot reserve this adapter's enforced duration alongside live work".into(),
-        ));
+        let available = remaining(workflow).saturating_sub(outstanding);
+        return Err(RuntimeError::Scheduling(format!(
+            "workflow cumulative execution allowance cannot reserve {requested} ms ({available} ms available, {outstanding} ms reserved for live work)"
+        )));
     }
     Ok(requested)
 }

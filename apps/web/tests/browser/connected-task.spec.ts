@@ -591,6 +591,13 @@ test('a fresh browser follows up on the retained delay answer without inheriting
 test('the configured controlled model receives separate context and a captured file', async ({ page }) => {
   const title = `Controlled model ${Date.now()}`;
   await page.goto('/'); await connect(page, config.a); await newTask(page, title);
+  await page.getByRole('button', { name: 'Workflow', exact: true }).click();
+  await inspector(page).getByRole('button', { name: 'Customize task limits' }).click();
+  await inspector(page).getByLabel('Tasks at once', { exact: true }).fill('1');
+  await inspector(page).getByLabel('Tool calls per task', { exact: true }).fill('2');
+  await inspector(page).getByRole('button', { name: 'Back to task' }).click();
+  await expect(instructions(page)).toBeFocused();
+  await expect(instructions(page)).toHaveValue(title);
   await addText(page, 'Develop a Rust-based approach to learned animation.');
   await selectTask(page, title); await attach(page, config.input_b);
   await apply(page).click(); const output = await result(page, title);
@@ -598,6 +605,10 @@ test('the configured controlled model receives separate context and a captured f
   await page.getByText('Inputs used at start', { exact: true }).click();
   await expect(inspector(page)).toContainText('Develop a Rust-based approach to learned animation.');
   await expect(inspector(page)).toContainText('Cargo.toml');
+  await page.getByRole('button', { name: 'Workflow', exact: true }).click();
+  await inspector(page).getByRole('button', { name: 'Review limits', exact: true }).click();
+  await expect(inspector(page).getByLabel('Tasks at once', { exact: true })).toHaveValue('1');
+  await expect(inspector(page).getByLabel('Tool calls per task', { exact: true })).toHaveValue('2');
 });
 
 test('the daemon admits model-authored parallel research and correction without browser continuation', async ({ page }, testInfo) => {

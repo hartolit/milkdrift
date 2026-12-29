@@ -38,6 +38,22 @@ export function contextSource(task: TaskReadDto, tasks: TaskSummaryDto[]) {
   return { title: duplicate ? `${source.title} · ${source.id}` : source.title, output: binding.output };
 }
 
+const reservationPrefix = 'deterministic scheduling failed: workflow cumulative execution allowance cannot reserve ';
+
+function reservationMessage(reason: string): string | null {
+  if (!reason.startsWith(reservationPrefix)) return null;
+  const amounts = reason.slice(reservationPrefix.length).match(/^(\d{1,20}) ms \((\d{1,20}) ms available, (\d{1,20}) ms reserved for live work\)$/);
+  const guidance = 'Open Workflow → Review limits. For a model with tools, fewer tool calls per task can reduce the time required for a correction.';
+  if (!amounts) {
+    // Earlier daemons recorded the refusal without the amounts.
+    return reason === reservationPrefix + "this adapter's enforced duration alongside live work"
+      ? `The task’s maximum duration exceeds the available workflow time. ${guidance}` : null;
+  }
+  const [, requested, available, reserved] = amounts;
+  const live = reserved === '0' ? '' : ` Other tasks had reserved ${BigInt(reserved).toLocaleString()} ms.`;
+  return `The task needed a reservation of ${BigInt(requested).toLocaleString()} ms. The workflow had ${BigInt(available).toLocaleString()} ms available.${live} ${guidance}`;
+}
+
 /** Generated input identities belong in diagnostics, not the ordinary waiting message. */
 export function readableReason(reason: string | null, dependency?: (id: string) => string | undefined): string | null {
   const wait = dependency && reason?.match(/^dependency (\S+) is (Queued|Running|Completed|Failed|Stopped|Uncertain)$/);
@@ -45,8 +61,10 @@ export function readableReason(reason: string | null, dependency?: (id: string) 
     const title = dependency(wait[1]);
     if (title) return `${wait[2]} prerequisite · ${title}`;
   }
-  if (reason === "deterministic scheduling failed: workflow cumulative execution allowance cannot reserve this adapter's enforced duration alongside live work") {
-    return 'The task’s maximum duration exceeds the available workflow time. Open Workflow → Review limits. For a model with tools, fewer tool calls per task can reduce the time required for a correction.';
+  const reservation = reason && reservationMessage(reason);
+  if (reservation) return reservation;
+  if (reason === 'model requested more tool calls than the frozen task allowance (model_tool_loop_refused)') {
+    return 'The model requested more calls than this task allowed. Earlier calls may have changed files. Check the work before creating a correction. For future tasks, review Tool calls per task in Workflow → Review limits.';
   }
   // Large model-loop receipts can be truncated. Keep the original in diagnostics.
   if (reason?.startsWith('{"call":{') || reason?.startsWith('{"model_loop_observation":')) {

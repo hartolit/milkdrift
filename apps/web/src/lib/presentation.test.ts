@@ -3,6 +3,20 @@ import { acceptedTask, workflow } from './canvas.test-fixtures';
 import { contextSource, executionLanes, heldLabel, readableReason, resultPreview, stateLabel } from './presentation';
 import type { TaskSummaryDto } from './protocol.generated';
 
+it('explains duration refusals using the amounts at admission, including other live reservations', () => {
+  const prefix = 'deterministic scheduling failed: workflow cumulative execution allowance cannot reserve ';
+  const live = readableReason(prefix + '6000 ms (2000 ms available, 4000 ms reserved for live work)');
+  expect(live).toContain(`reservation of ${(6000).toLocaleString()} ms`);
+  expect(live).toContain(`${(2000).toLocaleString()} ms available`);
+  expect(live).toContain(`Other tasks had reserved ${(4000).toLocaleString()} ms`);
+  expect(live).toContain('fewer tool calls');
+  const solo = readableReason(prefix + '9007199254740993 ms (0 ms available, 0 ms reserved for live work)');
+  expect(solo).toContain(BigInt('9007199254740993').toLocaleString());
+  expect(solo).not.toContain('Other tasks');
+  const incomplete = prefix + '8 ms (missing detail)';
+  expect(readableReason(incomplete)).toBe(incomplete);
+});
+
 it('shows only connected context supplied at entry and visible to this reader', () => {
   const source = acceptedTask('first'), task = acceptedTask('second');
   source.definition.title = 'Initial review';
@@ -62,6 +76,8 @@ it('plots recorded overlapping intervals on the same axis and excludes queued wo
 it('presents required-input waiting without generated identities and preserves unknown diagnostics', () => {
   expect(readableReason('deterministic scheduling failed: execution duration cumulative allowance exhausted or absent'))
     .toContain('Earlier reservations still count');
+  expect(readableReason('model requested more tool calls than the frozen task allowance (model_tool_loop_refused)'))
+    .toContain('Earlier calls may have changed files');
   expect(readableReason('missing supplied input source_generated_identity')).toBe('Waiting for a required input');
   expect(readableReason("deterministic scheduling failed: workflow cumulative execution allowance cannot reserve this adapter's enforced duration alongside live work"))
     .toContain('Workflow → Review limits');

@@ -219,6 +219,19 @@ Changing the period cannot bring back expired results.
 
 ## Review the allowance
 
+Before starting a workflow, open **Workflow** and choose **Customize task limits**.
+You can also reach this panel from **Task limits** on a model task that supports
+tools. Set **Tasks at once** to one for a single execution slot. Use **Back to task**
+to continue editing. **Use daemon defaults** removes both overrides.
+
+The daemon checks whether the maximum time for the task fits alongside running work.
+For a model with tools, it allows time for each permitted tool call and another
+model reply. A worker call includes setup and cleanup. Even a short command can
+exceed the available time if **Tool calls per task** is high. A refusal shows
+the requested and available milliseconds at that decision, including any time
+reserved by other tasks. Lower the call limit only if the task can still finish
+within that many calls.
+
 In an existing workflow choose **Workflow** and read **Current limits & spending**.
 The approved amounts bound changes made with **Review limits**. If the
 workflow needs more, a different actor with a renewal grant can choose

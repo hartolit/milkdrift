@@ -16,6 +16,7 @@
   import PeerRecovery from './PeerRecovery.svelte';
   import { canGuide, decisionLabels } from '../lib/review';
   import WorkflowSpending, { confirmsRenewal } from './WorkflowSpending.svelte';
+  import WorkflowTaskLimits from './WorkflowTaskLimits.svelte';
   import TaskPermissions from './TaskPermissions.svelte';
   import ProjectChooser from './ProjectChooser.svelte';
   import TaskProject from './TaskProject.svelte';
@@ -78,6 +79,7 @@
   let waitQuestion = $state('');
   let pauseOpen = $state(false);
   let limits = $state<WorkflowLimitsDto | null>(null);
+  let returnTask = $state('');
   let correction = $state('');
   let redirectChoices = $state<string[]>([]);
   let correctionOpen = $state(false);
@@ -343,6 +345,7 @@
   }
 
   function select(id: string) {
+    if (id === 'workflow' && canvas.selected !== 'workflow') returnTask = draftTask?.id ?? '';
     review = null;
     canvas.selected = id; canvas.inspector = true; connection = null; edge = null; correctionOpen = false; resultOpen = false; supplyText = '';
     if (workflow?.tasks.some((task) => task.id === id) && !canvas.details.some((task) => task.id === id) && !loading) {
@@ -894,6 +897,10 @@
             <p class="notice warning">The workflow changed during review. Refresh it before checking access again.</p>
             <button onclick={backToDraft}>Back to draft</button>
           {:else if project && project.id === review.projectId}
+            {#if 'limits' in review.drawing.request && review.drawing.request.limits}
+              {@const policy = review.drawing.request.limits}
+              <p class="field-hint">Task limits · {policy.concurrent_tasks} at once · {policy.tool_calls_per_task} tool calls per task</p>
+            {/if}
             <ProjectReview {client} {session} {project} projects={catalog} drawing={review.drawing} {submitLabel}
               disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} {onerror} {onrefresh}
               onback={backToDraft} onconfirm={() => submit('send', review!)} />
@@ -941,6 +948,10 @@
                 <TaskProject {project} projects={catalog} {session} definition={draftTask.definition} onchange={(definition) => attempt(() => updateDefinition(canvas, draftTask!, definition))} />
               {:else if projectId}
                 <p class="notice warning">Project unavailable. <button type="button" onclick={() => onprojectpage()}>Refresh project choices</button></p>
+              {/if}
+              {#if canvas.target.kind === 'new' && contract?.category === 'model' && contract.supports_tools}
+                {@const policy = canvas.limits ?? session.limits}
+                <button type="button" class="text-action" onclick={() => select('workflow')}>Task limits · {policy.concurrent_tasks ?? '—'} at once · {policy.tool_calls_per_task ?? '—'} tool calls per task</button>
               {/if}
               {#if !session.capabilities.length}<p class="notice warning">This account has no available model or agent. Open the daemon setup instructions in Models & agents.</p>{:else if !contract && draftTask.definition.capability.id}<p class="notice warning">This selection’s input contract is unavailable. Refresh Models & agents; the draft is retained.</p>{/if}
               {#if contract}
@@ -1171,6 +1182,20 @@
             <label>Workflow name<input disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} bind:value={canvas.title} placeholder="Suggested from the first task" maxlength="256" /></label>
             {@render projectChooser()}
             <label class="checkbox-label"><input type="checkbox" disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} bind:checked={canvas.finishWhenSettled} /> Finish when required work settles</label>
+            <fieldset disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload}>
+              <legend>Task limits</legend>
+              <p class="field-hint">Workflow execution time · {session.limits.active_execution_ms.toLocaleString()} ms</p>
+              {#if canvas.limits}
+                <WorkflowTaskLimits bind:limits={canvas.limits} />
+                <button class="quiet" onclick={() => canvas.limits = null}>Use daemon defaults</button>
+              {:else}
+                <p>{session.limits.concurrent_tasks} at once · {session.limits.tool_calls_per_task} tool calls per task</p>
+                <button onclick={() => canvas.limits = copy(session.limits)}>Customize task limits</button>
+              {/if}
+              {#if canvas.tasks.some(task => task.id === returnTask)}
+                <button class="primary" onclick={() => { select(returnTask); void tick().then(() => instructionsElement?.focus()); }}>Back to task</button>
+              {/if}
+            </fieldset>
           {:else if canvas.target.kind === 'new'}
             <p class="field-hint">Workflow creation is unavailable. Your draft is retained.</p>
           {:else if workflow}
