@@ -80,7 +80,7 @@ fn reviewer_over_byte_limit_gets_a_reason_error_even_with_an_exact_citation() ->
     let check = Review::prepare(&fixture, 2, 2)?;
     let dispatch = check.launch(&fixture)?;
     let mut proposal = check.proposal(&fixture, &dispatch, "investigate", vec![trace("probe")?])?;
-    proposal["reason"] = json!(format!("{}…", "x".repeat(1023)));
+    *proposal.get_mut("reason").ok_or("missing reason")? = json!(format!("{}…", "x".repeat(1023)));
     fixture.respond(dispatch, "Check the measurement", Some(proposal))?;
     fixture.process()?;
     let policy = check.policy(&fixture)?;
