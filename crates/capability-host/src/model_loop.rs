@@ -71,6 +71,7 @@ struct PreparedLoop {
     request: InvocationRequest,
     prepared: PreparedAdapterExecution,
     processes: Vec<ProcessTool>,
+    definitions: Vec<ToolDefinition>,
     maximum_calls: u32,
 }
 
@@ -175,7 +176,12 @@ impl ModelToolLoopAdapter {
                 }
             }
         }
-        task = task_with(&task, task.messages().to_vec(), definitions)?;
+        task = task_with(
+            &task,
+            task.messages().to_vec(),
+            &definitions,
+            context.maximum_tool_calls,
+        )?;
         let request = model_request(invocation.request(), task)?;
         let selected_context = context.for_model_request(&request).map_err(adapter_error)?;
         let prepared = self
@@ -201,6 +207,7 @@ impl ModelToolLoopAdapter {
                 request,
                 prepared,
                 processes,
+                definitions,
                 maximum_calls: context.maximum_tool_calls,
             },
         ))
@@ -419,7 +426,8 @@ impl ModelToolLoopAdapter {
                     .map_err(adapter_error)?,
                 );
             }
-            let next_task = task_with(&task, messages, task.tools().to_vec())?;
+            let remaining = prepared_loop.maximum_calls.saturating_sub(calls);
+            let next_task = task_with(&task, messages, &prepared_loop.definitions, remaining)?;
             request = model_request(invocation.request(), next_task)?;
             let selected_context = context.for_model_request(&request).map_err(adapter_error)?;
             prepared = match self.model.clone().prepare(&AdapterInvocation::with_context(
@@ -770,8 +778,24 @@ fn resolution_context(
 fn task_with(
     task: &ModelTaskRequest,
     messages: Vec<Message>,
-    tools: Vec<ToolDefinition>,
+    definitions: &[ToolDefinition],
+    remaining: u32,
 ) -> Result<ModelTaskRequest, AdapterError> {
+    // Always start with the original descriptions. Tool results remain exact,
+    // and after the last allowed call the model can still report what happened.
+    let mut tools = Vec::new();
+    if remaining > 0 {
+        for tool in definitions {
+            let description = format!(
+                "{} Remaining calls across all tools in this task: {remaining}.",
+                tool.description()
+            );
+            tools.push(
+                ToolDefinition::new(tool.name(), description, tool.input_schema().clone())
+                    .map_err(adapter_error)?,
+            );
+        }
+    }
     ModelTaskRequest::new(
         messages,
         tools,
@@ -846,7 +870,7 @@ fn process_definition(
     snapshot: &milkdrift_capability::ResolvedCapabilitySnapshot,
 ) -> Result<ToolDefinition, AdapterError> {
     let capability = snapshot.capability();
-    let description = if let Some(binding) = context.project_binding().filter(|binding| {
+    let (description, inputs) = if let Some(binding) = context.project_binding().filter(|binding| {
         matches!(
             binding.settings.environment,
             milkdrift_blueprint::ProjectEnvironment::Podman { .. }
@@ -857,24 +881,70 @@ fn process_definition(
         } else {
             "read-only"
         };
-        format!(
-            "Run a command in Podman worker {capability} with the {access} project at /project as the working directory. Supply inputs.command.argv as an array of strings starting with the absolute path of the executable in the container."
+        (
+            format!(
+                "Run a command in Podman worker {capability} with the {access} project. The working directory is fixed at /project. Omit cwd. Supply inputs.command.argv starting with the absolute path of the executable in the container."
+            ),
+            worker_inputs(),
         )
     } else {
-        format!(
-            "Run configured process {capability} using named JSON inputs. Its operator profile controls executable and arguments."
+        (
+            format!(
+                "Run configured process {capability} using named JSON inputs. Its operator profile controls executable and arguments."
+            ),
+            serde_json::json!({"type":"object"}),
         )
     };
     ToolDefinition::new(
         name,
         description,
         BoundedJson::new(serde_json::json!({
-            "type":"object", "properties":{"inputs":{"type":"object"}},
+            "type":"object", "properties":{"inputs": inputs},
             "required":["inputs"], "additionalProperties":false
         }))
         .map_err(adapter_error)?,
     )
     .map_err(adapter_error)
+}
+
+// Describe the worker's typed command. The registered worker still parses the
+// actual request and enforces the project binding before process entry.
+fn worker_inputs() -> serde_json::Value {
+    serde_json::json!({
+        "type":"object", "required":["command"], "additionalProperties": false,
+        "properties":{"command":{
+            "type":"object", "required":["argv"], "additionalProperties": false,
+            "properties":{
+                "argv":{"type":"array","minItems":1,"items":{"type":"string"}},
+                "stdout_artifact":{"type":"boolean"}
+            }
+        }}
+    })
+}
+
+#[test]
+fn worker_tool_describes_the_closed_command_without_a_working_directory() {
+    let inputs = worker_inputs();
+    assert_eq!(
+        inputs.get("additionalProperties"),
+        Some(&serde_json::json!(false))
+    );
+    let command = inputs.pointer("/properties/command");
+    assert_eq!(
+        command.and_then(|c| c.get("additionalProperties")),
+        Some(&serde_json::json!(false))
+    );
+    assert_eq!(
+        command.and_then(|c| c.get("required")),
+        Some(&serde_json::json!(["argv"]))
+    );
+    assert_eq!(
+        command
+            .and_then(|c| c.get("properties"))
+            .and_then(serde_json::Value::as_object)
+            .map(|fields| fields.keys().map(String::as_str).collect::<Vec<_>>()),
+        Some(vec!["argv", "stdout_artifact"])
+    );
 }
 
 fn process_request(

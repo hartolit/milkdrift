@@ -20,6 +20,7 @@ use std::sync::Arc;
 /// All ordinary edits enter through the same evaluator and runtime transaction owner.
 pub struct TaskControlService {
     projects: Option<Arc<dyn milkdrift_persistence::ProjectStore>>,
+    methods: Option<Arc<dyn milkdrift_persistence::method::MethodStore>>,
     runtime: Arc<TaskRuntime>,
     authority: Arc<dyn AuthorityEvaluator>,
     clock: Arc<dyn BoundaryClock>,
@@ -108,6 +109,7 @@ impl TaskControlService {
     ) -> Self {
         Self {
             projects: None,
+            methods: None,
             runtime,
             authority,
             clock,
@@ -120,6 +122,16 @@ impl TaskControlService {
     #[must_use]
     pub fn with_projects(mut self, projects: Arc<dyn milkdrift_persistence::ProjectStore>) -> Self {
         self.projects = Some(projects);
+        self
+    }
+
+    /// Resolve method uses explicitly offered to a workflow's objective reviewer.
+    #[must_use]
+    pub fn with_methods(
+        mut self,
+        methods: Arc<dyn milkdrift_persistence::method::MethodStore>,
+    ) -> Self {
+        self.methods = Some(methods);
         self
     }
 

@@ -23,6 +23,33 @@ describe('bounded canvas authoring', () => {
     expect(detail()).toBe(review.reason);
   });
 
+  it('shows the specific review and method job instead of serialized choices and repeated input text', () => {
+    const canvas = createCanvas(session(), { kind: 'existing', workflowId: 'workflow-a', title: 'Workflow', generation: 1 });
+    const review = acceptedTask('r'), job = acceptedTask('j');
+    review.definition.inputs.method_choices = { kind: 'inline', value: { kind: 'text', text: '{"choices":[]}' } };
+    review.definition.title = 'Round 1';
+    review.state = 'completed';
+    job.definition.inputs.job = { kind: 'inline', value: { kind: 'text', text: 'Be concise.' } };
+    job.method_origin = { alias: 'builder', use_id: 'u', purpose: 'Write the parser', sources: [],
+      aliases: { builder: job.id }, exports: {}, local_changes: false };
+    cacheTask(canvas, review);
+    cacheTask(canvas, job);
+    const snapshot = workflow([review, job]);
+    snapshot.review = { can_steer: false, can_assess: false, can_withdraw_assessment: false, can_amend: false,
+      can_attest: false, is_owner: true, direction: null, recent: [], held: [], protected: [], carried: [],
+      outstanding: [], next_decision: '', assessments: [{
+        check: 'objective', version: 1, reviewer: 'model', source: null, sources: [], rounds: 1, round_limit: 2,
+        status: 'watching', streak: 1, stall_limit: 2, reason: 'Need a parser', gap: '',
+        decisions: [{ source: review.id, disposition: 'investigate', reason: 'Need a parser', generation: 3, tasks: [job.id] }],
+      }] };
+    const { nodes } = projectGraph(canvas, snapshot);
+    expect(nodes).toContainEqual(expect.objectContaining({ label: 'Offered methods', detail: 'Round 1' }));
+    expect(nodes).toContainEqual(expect.objectContaining({ label: 'Round 1', detail: 'Decision · investigate · Need a parser' }));
+    expect(nodes).toContainEqual(expect.objectContaining({ label: 'job · Write the parser' }));
+    snapshot.review.assessments = [];
+    expect(projectGraph(canvas, snapshot).nodes.some(node => node.label === 'Offered methods')).toBe(false);
+  });
+
   it('suggests a complete sentence for a long prompt without shortening the instructions', () => {
     const canvas = createCanvas(session(), { kind: 'new' });
     const task = addCanvasTask(canvas, session());

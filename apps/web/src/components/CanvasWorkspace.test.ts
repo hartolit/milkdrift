@@ -72,12 +72,19 @@ it('lets the first model task use a smaller tool budget without changing the off
   await customize();
   await set('Tasks at once', '1');
   await set('Tool calls per task', '2');
+  for (const field of ['Tasks', 'Model batches', 'Execution time (ms)']) {
+    await set(field, '');
+    expect(() => freezeCanvas(state, configured)).toThrow('Review Task limits');
+    await set(field, '12');
+  }
+  await set('Model batches', '6');
+  await set('Execution time (ms)', '7200000');
   await fireEvent.click(screen.getByRole('button', { name: 'Back to task' }));
   expect(screen.getByRole('button', { name: 'Task limits · 1 at once · 2 tool calls per task' })).toBeTruthy();
   expect(request.mock.calls.some(([, body]) => body)).toBe(false);
   await fireEvent.click(screen.getByRole('button', { name: 'Start workflow' }));
   await waitFor(() => expect(request.mock.calls.find(([path]) => path === '/v1/workflows')?.[1])
-    .toMatchObject({ limits: { ...offered, concurrent_tasks: 1, tool_calls_per_task: 2 } }));
+    .toMatchObject({ limits: { ...offered, tasks: 12, model_batches: 6, active_execution_ms: 7200000, concurrent_tasks: 1, tool_calls_per_task: 2 } }));
   expect(configured.limits).toEqual(offered);
 });
 

@@ -811,6 +811,23 @@ async function settleReplies() {
   await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
 }
 
+it('offers a saved address on the landing page and reuses the idle pin when retyped', async () => {
+  const profile = { id: 'known', cachedName: 'Lab', endpoint: 'http://127.0.0.1:10001', daemonId: fixture.value.daemon_id };
+  window.localStorage.setItem('milkdrift.connections.v1', JSON.stringify([profile]));
+  idleStream();
+  vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string) =>
+    (path === '/v1/session' ? fixture.value : { items: [], next_cursor: null, truncated: false }) as T);
+  render(App);
+  await fireEvent.change(screen.getByLabelText('Return to a saved daemon'), { target: { value: 'known' } });
+  expect(screen.getByLabelText('Daemon URL')).toHaveProperty('readOnly', true);
+  await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Connect a daemon' }));
+  await authenticate(profile.endpoint + '/');
+  await screen.findByRole('heading', { name: 'Your workflows' });
+  expect(JSON.parse(window.localStorage.getItem('milkdrift.connections.v1')!))
+    .toEqual([{ ...profile, cachedName: fixture.value.daemon_name }]);
+});
+
 it('adopts a legacy pinned profile, learns the daemon name, and reports a separate cache-write failure', async () => {
   window.localStorage.setItem('milkdrift.connections.v1', JSON.stringify([{ id: 'old-selection', label: 'Old nickname', endpoint: 'http://127.0.0.1:10001', daemonId: fixture.value.daemon_id }]));
   idleStream();

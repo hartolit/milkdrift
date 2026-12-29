@@ -113,9 +113,16 @@ selection. It owns conversation turns, tool execution and final reporting inside
 runtime alone creates or schedules tasks. A task without tools keeps the ordinary single-request
 path. A task with tools reserves the complete maximum conversation before its first request, using
 the provider's profile-wide token/charge ceilings and the configured process tools' enforceable
-duration/output bounds. The maximum is 16 tool calls; one final model request may follow the last
-call. Larger task policy values refuse preparation because the complete conversation must fit the
+duration/output bounds. Tool descriptions show how many calls remain across all tools.
+After the last call, the model gets the results and can answer without any tools on offer.
+The host still refuses calls beyond the limit. The maximum is 16 calls.
+Larger task policy values refuse preparation because the complete conversation must fit the
 task owner's finite durable observation allowance.
+
+For a Podman project, the model sees the worker's closed command schema.
+The working directory is fixed at `/project`. Pass `inputs.command.argv` and
+optionally `inputs.command.stdout_artifact`. An extra field such as `cwd`
+causes the worker to reject the request before execution.
 
 For project tasks, both selection and preparation check the registered operation's tool support.
 A text-only model can run with an explicit empty tool list. Selecting process calls requires

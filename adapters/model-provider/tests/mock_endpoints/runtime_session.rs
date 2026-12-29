@@ -103,6 +103,25 @@ impl ModelFixture {
         tools: Vec<milkdrift_blueprint::TaskTool>,
         paths: Vec<milkdrift_blueprint::TaskPathAccess>,
     ) -> TestResult<Self> {
+        Self::with_limits(
+            profile,
+            instructions,
+            authority,
+            faults,
+            tools,
+            paths,
+            WorkflowLimits::default(),
+        )
+    }
+    pub(super) fn with_limits(
+        profile: EndpointProfile,
+        instructions: &str,
+        authority: Arc<dyn AuthorityEvaluator>,
+        faults: Arc<dyn milkdrift_redb_store::FaultInjector>,
+        tools: Vec<milkdrift_blueprint::TaskTool>,
+        paths: Vec<milkdrift_blueprint::TaskPathAccess>,
+        limits: WorkflowLimits,
+    ) -> TestResult<Self> {
         let directory = tempfile::tempdir()?;
         let clock = Arc::new(ManualClock::new(1000));
         let store = Arc::new(RedbStore::open_with_config(
@@ -169,7 +188,7 @@ impl ModelFixture {
                     "captured project evidence".into(),
                 )?,
             )]),
-            limits: WorkflowLimits::default(),
+            limits,
             finish_when_settled: true,
         };
         let receipt = control.create(&actor, "session-task", request)?;

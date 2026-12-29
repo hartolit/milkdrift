@@ -113,6 +113,10 @@ pub struct MethodSelectionDto {
     pub purpose: String,
     /// Permission for unattended activation when ready.
     pub automatic: bool,
+    /// Also let this objective reviewer choose this use in an authorized round.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "web-codegen", ts(optional))]
+    pub reviewer: Option<String>,
 }
 /// An outstanding use can be repaired or withdrawn by its consumer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

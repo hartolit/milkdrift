@@ -363,7 +363,8 @@ impl Fixture {
         );
         let control = Arc::new(
             TaskControlService::new(runtime.clone(), authority, clock, store.clone())
-                .with_projects(store.clone()),
+                .with_projects(store.clone())
+                .with_methods(store.clone()),
         );
         Ok(Self {
             store,

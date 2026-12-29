@@ -23,10 +23,11 @@
   import WorkflowCapacity from './WorkflowCapacity.svelte';
   import WorkflowTaskLimits from './WorkflowTaskLimits.svelte';
 
-  let { workflow, disabled, capacityBlocked, limits = $bindable(), renewal = $bindable(), receipt, onlimits, onrenew }: {
+  let { workflow, disabled, capacityBlocked, staged, limits = $bindable(), renewal = $bindable(), receipt, onlimits, onrenew }: {
     workflow: WorkflowReadDto;
     disabled: boolean;
     capacityBlocked: boolean;
+    staged?: WorkflowLimitsDto;
     limits: WorkflowLimitsDto | null;
     renewal: RenewalDraft | null;
     receipt: WorkflowRenewalReceiptDto | null;
@@ -87,6 +88,16 @@
 {/snippet}
 
 <h3>Current limits & spending</h3>
+{#if staged}
+  <section aria-label="Limits to apply">
+    <strong>Proposed limits · Not yet applied</strong>
+    {#each [...cumulative, ...otherLimits] as { key, label } (key)}
+      {#if staged[key] !== workflow.limits[key]}
+        <p>{label} · {workflow.limits[key].toLocaleString()} → {staged[key].toLocaleString()}</p>
+      {/if}
+    {/each}
+  </section>
+{/if}
 <dl class="facts spending">
   {#each cumulative as { key, label, spent, code } (key)}
     {@const left = workflow.limits[key] - workflow[spent]}
@@ -190,7 +201,7 @@
 {:else}
   <div class="input-actions">
     {#if workflow.can_edit}
-      <button disabled={disabled || capacityBlocked} onclick={() => limits = copy(workflow.limits)}>Review limits</button>
+      <button disabled={disabled || capacityBlocked} onclick={() => limits = copy(staged ?? workflow.limits)}>Review limits</button>
     {/if}
     {#if workflow.can_renew}
       <button disabled={disabled || capacityBlocked} onclick={useCurrentLimits}>Renew allowance</button>

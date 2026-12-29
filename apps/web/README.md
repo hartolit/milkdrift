@@ -175,6 +175,24 @@ from the queue when a preview fails or method history fills up. It releases
 the prerequisites without starting a copy. A queued use or saved parent can
 prevent deletion.
 
+To let the model choose the next job, start manual steering without protected
+checks. Include the model, tools and worker the jobs need. Under **Use method**,
+describe the job and its prerequisites in **Purpose**, enter each input as text
+and select **Offer to an objective reviewer**. Review and queue each offer
+before allowing ongoing assessment. Use **Use again** to offer the same nested
+procedure for another job. Each copy starts with manual activation selected.
+The reviewer gets up to eight numbered purposes. It can start one copy per
+review. For an objective, every review counts against both limits. Passing
+tests in a job does not reset the count of rounds without progress. For
+three jobs and a final review, allow at least four rounds under both
+limits. Check **Queued uses** before confirming, since editing a shared
+method can change the instructions it runs.
+
+On the canvas, **Offered methods** shows which review received the choices.
+Open that input to inspect the numbered list from that round. Each review
+card shows the recorded decision. A proposal to finish leaves the workflow
+open. Review the admitted results before choosing **Finish workflow**.
+
 A success requirement names one task. Adopting a correction for the workflow
 leaves this requirement in place. If that task failed or stopped, choose
 **Repair or replace**. When its completed correction is loaded on this page,
@@ -237,8 +255,10 @@ Changing the period cannot bring back expired results.
 
 Before starting a workflow, open **Workflow** and choose **Customize task limits**.
 You can also reach this panel from **Task limits** on a model task that supports
-tools. Set **Tasks at once** to one for a single execution slot. Use **Back to task**
-to continue editing. **Use daemon defaults** removes both overrides.
+tools. Set the total tasks, model batches and shared execution time before
+starting. Count the initial task, each review and every expanded task.
+Set **Tasks at once** to one for a single execution slot. Use **Back to task**
+to continue editing. **Use daemon defaults** removes all overrides.
 
 The daemon checks whether the maximum time for the task fits alongside running work.
 For a model with tools, it allows time for each permitted tool call and another
@@ -249,7 +269,9 @@ reserved by other tasks. Lower the call limit only if the task can still finish
 within that many calls.
 
 In an existing workflow choose **Workflow** and read **Current limits & spending**.
-The approved amounts bound changes made with **Review limits**. If the
+The approved amounts bound changes made with **Review limits**. The panel
+shows proposed changes alongside the current spending until you apply them.
+If a refresh is needed, check the values again before submitting. If the
 workflow needs more, a different actor with a renewal grant can choose
 **Renew allowance**, enter additional amounts, explain why and choose
 **Approve renewal**. This leaves pauses, policy holds and prior spending in place.
@@ -496,7 +518,9 @@ origin list disables browser access. The daemon's [README](../daemon/README.md) 
 account setup. Use a new explicitly selected development store when trying the client, preserving old
 stores and running services.
 
-Choose **Connect a daemon** and enter the daemon origin. Paste your bearer credential or choose
+Choose a saved daemon from the landing page or choose **Connect a daemon** and
+enter the daemon origin. Retyping a disconnected address uses its saved pin
+and checks the authenticated daemon identity again. Paste your bearer credential or choose
 **Use a local token file** to select the same token you use with the CLI. Select only your
 credential file. It can contain one token of up to 4,096 printable ASCII characters without
 spaces and an optional final line ending, with a total limit of 4,097 bytes. Check the URL

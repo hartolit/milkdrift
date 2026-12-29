@@ -31,6 +31,13 @@ port keeps library changes separate from workflow acceptance. Runtime's
 selection and activation entry points let Control validate both grants and
 admit the resolved tasks once. The public clients exchange selections and
 receipts through [Control](control-api.md#shared-methods).
+Control uses `AssessmentRequest::offer_methods` and
+`ModelResponseSource::method_choice` to restrict the menu to the reviewer’s
+frozen selection. `TaskRuntime::admit_assessment_method` commits the review
+and activation together. The optional reviewer on a use crosses persistence
+and Control so the browser can show who may choose it after reconnect.
+`MAX_REVIEW_METHODS` bounds both queue admission and the reviewer input.
+
 The command reader and store use `MAX_METHOD_WITHDRAWAL_REQUEST_BYTES`
 and `METHOD_WITHDRAWAL_BYTES` to check the largest withdrawal and the space
 that each pending use must keep available for its result.

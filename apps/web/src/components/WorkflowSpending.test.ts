@@ -76,6 +76,12 @@ it('shows cumulative usage, active limits and higher approved totals without off
   await enter('Tasks', '4199');
   await fireEvent.click(button('Use these limits'));
   expect(state.changes).toEqual([{ kind: 'set_limits', limits: { ...snapshot.limits, tasks: 4199 } }]);
+  expect(screen.getByText('Tasks · ' + (4100).toLocaleString() + ' → ' + (4199).toLocaleString())).toBeTruthy();
+  await fireEvent.click(button('Review limits'));
+  expect(screen.getByLabelText('Tasks')).toHaveProperty('value', '4199');
+  await enter('Tasks', '4180');
+  await fireEvent.click(button('Use these limits'));
+  expect(state.changes).toEqual([{ kind: 'set_limits', limits: { ...snapshot.limits, tasks: 4180 } }]);
   expect(request).not.toHaveBeenCalled();
 });
 

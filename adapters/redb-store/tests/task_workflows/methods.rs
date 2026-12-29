@@ -131,6 +131,7 @@ fn selection(store: &RedbStore, id: &str) -> TestResult<MethodUse> {
         envelope: "reviewed".into(),
         direction: 0,
         automatic: false,
+        reviewer: None,
     })
 }
 

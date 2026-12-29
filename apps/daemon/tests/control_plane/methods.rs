@@ -272,6 +272,7 @@ impl Comparison {
             prerequisites: BTreeMap::new(),
             purpose: "Distinguish refresh lag from clock skew".into(),
             automatic: false,
+            reviewer: None,
         };
         Ok(Self {
             calibration,

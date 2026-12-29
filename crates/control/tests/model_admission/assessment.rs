@@ -4,6 +4,8 @@
 mod grants;
 #[path = "assessment/history.rs"]
 mod history;
+#[path = "assessment/methods.rs"]
+mod methods;
 #[path = "assessment/operations.rs"]
 mod operations;
 #[path = "assessment/outcomes.rs"]

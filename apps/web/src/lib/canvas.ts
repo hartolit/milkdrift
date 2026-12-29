@@ -229,8 +229,11 @@ export function removeConnection(task: CanvasTask, input: string): void {
 }
 
 export function stageChange(canvas: CanvasState, change: DrawingChange): void {
-  assertEditable(canvas); assertCapacity(canvas, 1);
-  const before = canvas.changes; canvas.changes = [...canvas.changes, copy(change)];
+  assertEditable(canvas);
+  const before = canvas.changes;
+  const replace = change.kind === 'set_limits' ? before.findIndex(item => item.kind === 'set_limits') : -1;
+  if (replace < 0) assertCapacity(canvas, 1);
+  canvas.changes = replace < 0 ? [...before, copy(change)] : before.map((item, index) => index === replace ? copy(change) : item);
   try { assertCapacity(canvas); } catch (failure) { canvas.changes = before; throw failure; }
 }
 
@@ -239,8 +242,8 @@ export function freezeCanvas(canvas: CanvasState, session: TaskSessionDto): NonN
   assertCapacity(canvas);
   if (!changeCount(canvas)) throw new Error('Add a task or make a change before submitting.');
   if (canvas.target.kind === 'new' && canvas.limits) {
-    const { concurrent_tasks, tool_calls_per_task, tasks } = canvas.limits;
-    if (![concurrent_tasks, tool_calls_per_task].every(value => Number.isSafeInteger(value) && value >= 1) || concurrent_tasks > tasks) {
+    const { concurrent_tasks, tool_calls_per_task, tasks, model_batches, active_execution_ms } = canvas.limits;
+    if (![concurrent_tasks, tool_calls_per_task, tasks, model_batches, active_execution_ms].every(value => Number.isSafeInteger(value) && value >= 1) || concurrent_tasks > tasks) {
       throw new Error('Review Task limits in Workflow. Enter positive whole numbers and keep Tasks at once within the workflow task count.');
     }
   }
@@ -323,6 +326,8 @@ export function releaseDraftPosition(canvas: CanvasState, task: CanvasTask, acce
 export function projectGraph(canvas: CanvasState, workflow: WorkflowReadDto | null): { nodes: GraphNode[]; edges: GraphEdge[]; truncated: boolean } {
   const nodes: GraphNode[] = [], edges: GraphEdge[] = [];
   const accepted = workflow?.tasks ?? [];
+  const assessments = workflow?.review?.assessments ?? [];
+  const decisions = new Map(assessments.flatMap(item => item.decisions.map(decision => [decision.source, decision] as const)));
   const allIds = new Set([...accepted.map((item) => item.id), ...canvas.tasks.map((item) => item.id)]);
   // Details can arrive in a different order from their task summaries.
   // Reserve saved positions first, including cards the user has moved.
@@ -358,9 +363,11 @@ export function projectGraph(canvas: CanvasState, workflow: WorkflowReadDto | nu
       held && `${heldLabel(summary)} · Outside the current direction`, review?.carried.includes(summary.id) && 'Carried forward',
       review?.protected.includes(summary.id) && 'Protected',
       review?.outstanding.includes(summary.id) && (summary.state !== 'running' || held || summary.stop_requested) && 'Unsettled effects'];
+    const decision = decisions.get(summary.id);
     const description = workflow?.pause && summary.state === 'queued' ? 'Workflow paused'
       : readableReason(summary.reason, id => summary.dependencies.includes(id) ? labels.get(id) : undefined)
       || (summary.state === 'running' && summary.started_at !== null && `Started ${timeLabel(summary.started_at)}`)
+      || (decision && `Decision · ${decision.disposition.replaceAll('_', ' ')} · ${decision.reason.slice(0, 100)}`)
       || (summary.started_at === null && !held ? 'Ready when inputs arrive'
         : (detail?.result && !detail.result_restricted && resultPreview(detail.result).text.slice(0, 100)) || summary.description || 'Inspect task');
     const parts = origin ? [description, ...flags] : [...flags, description];
@@ -382,8 +389,14 @@ export function projectGraph(canvas: CanvasState, workflow: WorkflowReadDto | nu
         const unavailable = captured?.restricted || supplied?.availability === 'restricted' ? 'Access restricted' : supplied?.availability === 'expired' ? 'Input expired' : binding.kind === 'supplied' && !captured ? 'Missing required input' : captured?.kind === 'absent' ? 'Explicitly absent' : captured?.text_truncated ? 'Bounded preview' : '';
         const missing = task.detail?.method_origin && binding.kind === 'supplied' && !captured
           ? `Required input · ${methodInputLabel(binding.name)}` : 'Required input';
-        const label = sourceTask ? `Task outside this page` : captured?.name || (binding.kind === 'inline' && binding.value.kind === 'uploaded' ? 'Captured file' : text ? deriveTaskTitle(text).slice(0, 48) : missing);
-        nodes.push({ id, kind: sourceTask ? 'boundary' : 'source', label, detail: sourceTask ? 'Select to inspect' : unavailable || text?.slice(0, 100) || 'Text input', state: unavailable ? 'waiting' : 'source', draft: task.draft, position: position(id, 0) });
+        const menu = binding.kind === 'inline' && name === 'method_choices'
+          && (decisions.has(task.id) || assessments.some(item => item.source === task.id));
+        const method = binding.kind === 'inline' && task.detail?.method_origin;
+        const label = sourceTask ? 'Task outside this page' : menu ? 'Offered methods'
+          : method ? `${methodInputLabel(name)} · ${method.purpose}`
+          : captured?.name || (binding.kind === 'inline' && binding.value.kind === 'uploaded' ? 'Captured file' : text ? deriveTaskTitle(text).slice(0, 48) : missing);
+        const description = menu ? labels.get(task.id) : text?.slice(0, 100);
+        nodes.push({ id, kind: sourceTask ? 'boundary' : 'source', label, detail: sourceTask ? 'Select to inspect' : unavailable || description || 'Text input', state: unavailable ? 'waiting' : 'source', draft: task.draft, position: position(id, 0) });
       }
       if (sourceTask) bound.add(binding.task);
       edges.push({ id: `edge:${task.id}:${name}`, source: id, target: task.id, input: name, binding, label: binding.kind === 'task_output' ? binding.optional ? 'Result, if available' : 'Required result' : binding.kind === 'settled_outcome' ? 'Outcome, including failure' : 'Input', draft: task.draft });

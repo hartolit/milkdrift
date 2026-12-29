@@ -51,7 +51,7 @@ impl WorkflowRecord {
         if rows.len() > 2 || rows.len() == 2 && !rows.contains_key(task) {
             return Err(invalid());
         }
-        self.include_decisions(rows, task_count, Some(task))
+        self.include_decisions(store, rows, task_count, Some(task))
     }
 
     // The byte cap can cut a page short. Fill the requested window or
@@ -82,7 +82,7 @@ impl WorkflowRecord {
             }
             after = rows.keys().next_back().cloned();
             let count = u16::try_from(rows.len()).map_err(|_| invalid())?;
-            self.include_decisions(rows, task_count, None)?;
+            self.include_decisions(store, rows, task_count, None)?;
             if let Some(left) = &mut remaining {
                 *left = left.checked_sub(count).ok_or_else(invalid)?;
                 if *left == 0 {
@@ -94,6 +94,7 @@ impl WorkflowRecord {
 
     fn include_decisions(
         &mut self,
+        store: &dyn WorkflowReader,
         rows: BTreeMap<TaskId, serde_json::Value>,
         task_count: u32,
         selected: Option<&TaskId>,
@@ -121,6 +122,31 @@ impl WorkflowRecord {
             }
             if entry.status == ModelAdmissionStatus::Dismissed {
                 if entry.receipt_key.is_some() || !entry.aliases.is_empty() {
+                    return Err(invalid());
+                }
+            } else if let Some(key) = entry
+                .receipt_key
+                .as_deref()
+                .filter(|key| key.starts_with("use:"))
+            {
+                // A delegated activation has one receipt for both the method and
+                // the review. Check its actual source before following the link.
+                let receipt = store
+                    .workflow_receipt(&self.owner_actor, key)?
+                    .ok_or_else(invalid)?;
+                let result = &receipt.acceptance.result;
+                if receipt.workflow != self.id
+                    || entry.status != ModelAdmissionStatus::Accepted
+                    || result
+                        .get("review_source")
+                        .and_then(serde_json::Value::as_str)
+                        != Some(source.as_str())
+                    || result
+                        .pointer("/method/use_id")
+                        .and_then(serde_json::Value::as_str)
+                        != Some(key)
+                    || result.get("aliases") != Some(&serde_json::to_value(&entry.aliases)?)
+                {
                     return Err(invalid());
                 }
             } else {

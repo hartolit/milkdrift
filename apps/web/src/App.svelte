@@ -635,11 +635,14 @@
   function closeConnectionForm() { cancelBootstrap(); connectionForm = false; }
 
   async function connect(details: { endpoint: string; token: string }) {
-    const previous = reconnectProfile;
+    const endpoint = endpointUrl(details.endpoint);
+    // Reuse a disconnected pin even when someone types its address again.
+    // Live sessions at the same endpoint keep their own credentials and drafts.
+    const previous = reconnectProfile ?? profiles.find(profile => profile.endpoint === endpoint
+      && !connections.some(item => item.profile.id === profile.id));
     if (!previous && profiles.length >= maxConnections) throw new Error(`At most ${maxConnections} connections can be saved. Forget a connection before adding another.`);
     cancelBootstrap();
     const generation = bootstrapGeneration;
-    const endpoint = endpointUrl(details.endpoint);
     const client = new DaemonClient(endpoint, details.token);
     bootstrap = client;
     if (previous) {
@@ -1086,7 +1089,23 @@
       {/key}
     {:else}
       <div class="page-heading"><div><p class="eyebrow">Your workspace</p><h1>Work continues here.</h1></div></div>
-      <div class="panel empty"><div class="empty-symbol" aria-hidden="true">↗</div><h2>Connect to your work</h2><p>Choose a saved daemon or add a connection. Sign in with its scoped credential to discover your tasks and retained results.</p><button class="primary" onclick={addConnection}>Connect a daemon</button></div>
+      <div class="panel empty">
+        <div class="empty-symbol" aria-hidden="true">↗</div>
+        <h2>Connect to your work</h2>
+        <p>Sign in with your daemon credential to see your tasks and retained results.</p>
+        {#if profiles.length}
+          <select class="reconnect-choice" aria-label="Return to a saved daemon" value="" onchange={(event) => {
+            const profile = profiles.find(item => item.id === event.currentTarget.value);
+            if (profile) choose(profile);
+          }}>
+            <option value="" disabled>Choose a saved daemon</option>
+            {#each profiles as profile (profile.id)}
+              <option value={profile.id}>{profile.cachedName} · {profile.endpoint}</option>
+            {/each}
+          </select>
+        {/if}
+        <button class="primary" onclick={addConnection}>Connect a daemon</button>
+      </div>
     {/if}
   </main>
 </div>

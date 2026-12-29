@@ -20,7 +20,7 @@ version and redb format below.
 | Daemon configuration | 14 | Existing version-14 files remain valid; optional `name` seeds absent metadata and defaults to `Milkdrift`. |
 | CLI JSON output | 2 | Exact owning reader; incompatible input refused. |
 | Managed resource request / inventory | 3 | Editing transfers have no reader. A held editor keeps the full mutation set and the literal null parent. |
-| External control / authenticated cursor | 3.22 / 2 | Exact negotiation. Earlier workflow request formats are available only for receipt comparison. |
+| External control / authenticated cursor | 3.23 / 2 | Exact negotiation. Earlier workflow request formats are available only for receipt comparison. |
 | Peer protocol and catalog messages | 1.6 | Exact owning reader; incompatible input refused. |
 
 The daemon refuses earlier formats, including project branch stores. The offline staging
@@ -248,6 +248,12 @@ mismatch code; daemon and clients upgrade together. Grant schema 5 is unchanged,
 `RenameDaemon` changes the Controller preset's grant content. Existing immutable grant claims are
 not rewritten by store adoption. Follow the [authority upgrade guidance](../operations/daemon.md#configuration-and-startup)
 before changing configured grant revisions or continuing work with an older frozen claim.
+
+Control 3.23 lets the workflow owner offer specific queued uses to the
+[objective reviewer](control-api.md#ongoing-assessment). The optional
+`reviewer` field is absent on older uses. They retain their existing
+activation policy. The delegated activation receipt identifies its review
+source. Clients must upgrade together with the daemon.
 
 Control 3.22 distinguishes authority to fund a review from authority to withdraw it.
 The [direction preview](control-api.md#manual-steering) shows stop requests separately

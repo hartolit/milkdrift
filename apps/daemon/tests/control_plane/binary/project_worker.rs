@@ -267,6 +267,7 @@ async fn exercise(user: &ControlClient, endpoint: &Url, directory: &Path) -> Tes
         prerequisites: BTreeMap::new(),
         purpose: "Read the paired fixture".into(),
         automatic: false,
+        reviewer: None,
     };
     let preview = user.preview_method(&selection).await?;
     let queued = user

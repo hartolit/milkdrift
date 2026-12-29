@@ -104,6 +104,7 @@ pub(super) fn selection(
         method_id: dto.method_id,
         purpose: dto.purpose,
         automatic: dto.automatic,
+        reviewer: dto.reviewer,
         bindings: convert(dto.bindings)?,
         prerequisites: convert(dto.prerequisites)?,
         direction: 0,

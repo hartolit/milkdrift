@@ -68,6 +68,7 @@ impl Owner {
                 prerequisites: mapping::convert(&entry.prerequisites)?,
                 purpose: entry.purpose.clone(),
                 automatic: entry.automatic,
+                reviewer: entry.reviewer.clone(),
             };
             items.push(MethodQueuedDto {
                 id: entry.id.clone(),

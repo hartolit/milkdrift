@@ -18,6 +18,13 @@ use milkdrift_runtime::{
 enum Proposal {
     Actions(TaskBatch),
     Assessment(AssessmentProposal),
+    Method(AssessmentProposal, usize, serde_json::Value),
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum MethodChange {
+    ActivateMethod { choice: usize },
 }
 
 impl Proposal {
@@ -32,8 +39,23 @@ impl Proposal {
                 "model response has no structured proposal. Result text cannot authorize actions",
             )
         })?;
-        let value = structured.value().clone();
+        let mut value = structured.value().clone();
         Ok(if record.assessment {
+            if let Some(changes) = value
+                .pointer_mut("/batch/changes")
+                .and_then(serde_json::Value::as_array_mut)
+                && let [change] = changes.as_slice()
+                && change.get("kind").and_then(serde_json::Value::as_str) == Some("activate_method")
+            {
+                let MethodChange::ActivateMethod { choice } =
+                    serde_json::from_value(change.clone())?;
+                changes.clear();
+                return Ok(Self::Method(
+                    serde_json::from_value(value)?,
+                    choice,
+                    structured.value().clone(),
+                ));
+            }
             Self::Assessment(serde_json::from_value(value)?)
         } else {
             Self::Actions(serde_json::from_value(value)?)
@@ -124,6 +146,20 @@ impl TaskControlService {
         let result = self
             .model_context(&request.id, &request.authority, true)
             .and_then(|context| {
+                if let Some(store) = &self.methods {
+                    match self.authorize(
+                        &context,
+                        &request.id,
+                        AuthorityOperation::UseMethod,
+                        "assess",
+                    ) {
+                        Ok(_) => request.offer_methods(store.as_ref())?,
+                        // A review without method permission can still assess ordinary
+                        // evidence. Never disclose even the purpose of an offered use.
+                        Err(ControlError::AuthorizationDenied { .. }) => {}
+                        Err(other) => return Err(other),
+                    }
+                }
                 self.authorize_sources(
                     &context,
                     &request.id,
@@ -181,6 +217,30 @@ impl TaskControlService {
             let proposal = Proposal::parse(record, &response).inspect_err(|_| malformed = true)?;
             match proposal {
                 Proposal::Actions(batch) => self.admit_actions(&context, record, batch, false),
+                Proposal::Method(mut proposal, choice, original) => {
+                    let catalog = self
+                        .methods
+                        .as_ref()
+                        .ok_or_else(|| invalid("No method library is available."))?
+                        .method_catalog()?;
+                    let selection = record.method_choice(&catalog, choice)?;
+                    let preview = self.review_method(&context, &catalog, selection)?;
+                    if let Some(reason) = preview.blocked {
+                        return Err(invalid(reason));
+                    }
+                    // Keep the generation the model actually cited. Method resolution
+                    // checked the current library and both execution grants separately.
+                    proposal.batch.changes = preview.batch.changes;
+                    self.authorize_batch(&context, record, &proposal.batch)?;
+                    self.runtime.admit_assessment_method(
+                        record,
+                        proposal,
+                        original,
+                        &preview.activation,
+                        choice,
+                    )?;
+                    Ok(())
+                }
                 Proposal::Assessment(mut proposal) => {
                     self.authorize_batch(&context, record, &proposal.batch)?;
                     let original = serde_json::to_value(&proposal)?;

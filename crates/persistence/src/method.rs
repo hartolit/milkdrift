@@ -12,6 +12,8 @@ use std::collections::BTreeMap;
 pub const MAX_METHODS: usize = 128;
 /// Maximum uses still awaiting a decision.
 pub const MAX_METHOD_USES: usize = 128;
+/// A reviewer needs a complete, stable menu. Reject excess offers before queuing them.
+pub const MAX_REVIEW_METHODS: usize = 8;
 /// Pending row keys and encoded values must fit one bounded queue inspection response.
 pub const MAX_METHOD_QUEUE_BYTES: usize = 524_288;
 /// Encoded bound on one consistent library and waiting-use snapshot.
@@ -77,6 +79,10 @@ pub struct MethodUse {
     pub direction: u64,
     /// Authorizes the daemon to try activation when prerequisites settle.
     pub automatic: bool,
+    /// Explicit alternative to automatic activation. Only this model reviewing
+    /// the current workflow objective can commission the waiting use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<String>,
 }
 
 /// One consistent read guards every nested lookup.

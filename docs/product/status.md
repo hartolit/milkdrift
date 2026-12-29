@@ -203,6 +203,10 @@ on one daemon. A queued use can pick up new wording until activation. A changed
 interface or broader effects require review. The CLI and browser expose source
 generations, pending uses and local edits. Activated tasks share the workflow's
 existing account and pass their actual outputs to later tasks.
+With ongoing assessment of the objective, an owner can offer up to eight
+uses to a reviewer. Each review can select one offered use, including a
+nested method. The owner still creates the workflow, chooses the offers
+and decides whether to finish.
 Each waiting use keeps room for withdrawal, including at the receipt and
 byte ceilings. Receipt history still limits new saves and activations.
 

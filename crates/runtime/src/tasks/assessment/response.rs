@@ -36,7 +36,35 @@ impl TaskRuntime {
             &source.id,
             proposal.batch.clone(),
             Some(original),
-            EditOrigin::Assessment(id, &proposal),
+            EditOrigin::Assessment(id, &proposal, None),
+        )
+    }
+
+    /// Consume an offered use and the review in the same workflow transaction.
+    /// The use ID remains the single activation receipt, including after restart.
+    ///
+    /// # Errors
+    /// Refuses a different selection, changed review, stale use or invalid expansion.
+    pub fn admit_assessment_method(
+        &self,
+        source: &ModelResponseSource,
+        proposal: AssessmentProposal,
+        original: serde_json::Value,
+        activation: &milkdrift_persistence::method::MethodActivation,
+        choice: usize,
+    ) -> Result<WorkflowCommandReceipt, RuntimeError> {
+        let id = &source.task.id;
+        source.verify_choice(activation.revision, choice, &activation.selection)?;
+        if proposal.disposition != Choice::Investigate || proposal.batch.changes.is_empty() {
+            return Err(invalid("Only an investigation can commission a method."));
+        }
+        self.edit_request(
+            source.execution_authority()?.actor().as_str(),
+            &activation.selection.id,
+            &source.id,
+            proposal.batch.clone(),
+            Some(serde_json::json!({"review_source":id,"proposal":original})),
+            EditOrigin::Assessment(id, &proposal, Some(activation)),
         )
     }
 

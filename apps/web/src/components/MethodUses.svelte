@@ -30,6 +30,9 @@
   let purpose = $state<HTMLTextAreaElement>();
   const lifetime = new AbortController();
   const locked = $derived(disabled || loading || !!pending || !workflow.can_edit);
+  const reviewers = $derived(workflow.review?.is_owner && workflow.review.can_assess
+    && workflow.review.direction && !workflow.review.direction.stopped && !workflow.review.direction.checks.length
+    ? workflow.review.direction.operations.filter(op => op.operation === 'model.generate') : []);
   const local = $derived(workflow.tasks.flatMap(item => {
     const task = details.find(detail => detail.id === item.id);
     return task?.method_origin ? [task] : [];
@@ -200,7 +203,11 @@
 
 {#snippet summary(selection: MethodSelectionDto, compact = false)}
   {#if !compact}<p>{selection.purpose}</p>{/if}
-  <p class="field-hint">{selection.automatic ? 'Activate automatically when ready' : 'Activate manually'}</p>
+  {#if selection.reviewer}
+    <p class="notice warning">Offered to {selection.reviewer} for ongoing assessment. The reviewer can start this use once while you’re away.</p>
+  {:else}
+    <p class="field-hint">{selection.automatic ? 'Activate automatically when ready' : 'Activate manually'}</p>
+  {/if}
   {#each Object.entries(selection.prerequisites) as [id, predicate] (id)}
     <p>After {workflow.tasks.some(task => task.id === id) ? taskLabel(id) : id} · {predicate === 'success' ? 'success' : 'settlement, including failure'}</p>
   {/each}
@@ -235,6 +242,9 @@
       <p>{source.name} · generation {source.generation}</p>
     {/each}
     {#if result.blocked}<p class="notice warning">{waitingReason(result.blocked, selection)}</p>{/if}
+    {#if result.tasks.some(task => task.definition.tools.length)}
+      <p class="notice warning">This workflow allows {workflow.limits.tool_calls_per_task} tool calls per task and has used {workflow.active_execution_ms.toLocaleString()} of {workflow.limits.active_execution_ms.toLocaleString()} ms. Before starting, the daemon must reserve time for all allowed calls and replies. If that exceeds the remaining time, the task will fail before it runs. Adjust the call limit in Workflow → Review limits.</p>
+    {/if}
     <MethodTasks tasks={result.tasks} exports={result.exports} {session} />
     <p class="field-hint">The daemon checks the latest saved instructions and approved access again at activation.</p>
     {@const changed = queued && (queued.interface !== result.interface || queued.envelope !== result.envelope)}
@@ -272,6 +282,7 @@
         {#if draft && current}
           {@const choice = draft.selection}
           {@const missing = Object.keys(current.template.parameters).filter(name => !Object.hasOwn(choice.bindings, name))}
+          {@const needsText = !!choice.reviewer && Object.values(choice.bindings).some(input => input.kind !== 'inline')}
           <label>Purpose<textarea bind:this={purpose} bind:value={choice.purpose} rows="2" maxlength="512" placeholder="Why does this workflow need the method?"></textarea></label>
           {#each Object.entries(current.template.parameters) as [name, kind] (name)}
             {@const input = Object.hasOwn(choice.bindings, name) ? choice.bindings[name] : undefined}
@@ -281,9 +292,9 @@
                 onchange={event => setBinding(choice, name, event.currentTarget.value)}>
                 <option value="" disabled>Choose how to supply this input</option>
                 <option value="text">Enter text</option>
-                <option value="later">Supply later</option>
+                <option value="later" disabled={!!choice.reviewer}>Supply later</option>
                 {#each Object.entries(workflow.supplied_inputs) as [source, value] (source)}
-                  <option value={`source:${source}`} disabled={value.availability !== 'available'}>
+                  <option value={`source:${source}`} disabled={!!choice.reviewer || value.availability !== 'available'}>
                     {value.value?.name ?? value.value?.text?.slice(0, 60) ?? value.availability} · {source}
                   </option>
                 {/each}
@@ -291,6 +302,8 @@
             </label>
             {#if input?.kind === 'inline' && input.value.kind === 'text'}
               <label>Text for {name}<textarea bind:value={input.value.text} rows="2" maxlength={session.input_limit_bytes}></textarea></label>
+            {:else if choice.reviewer && input}
+              <p class="notice warning">Choose Enter text for {name} or keep this use manual.</p>
             {:else if input && !supplied}
               <p class="field-hint">{kind === 'late_text' ? 'Supply the missing input on the canvas after activation.' : 'Use Repair or replace to enter text before activation.'}</p>
             {/if}
@@ -327,14 +340,35 @@
               <button onclick={() => delete choice.prerequisites[id]}>Remove prerequisite · {id}</button>
             {/each}
           </details>
-          <label class="checkbox-label"><input type="checkbox" bind:checked={choice.automatic} /> Activate automatically when ready, even if this client closes</label>
+          {#if !choice.reviewer}
+            <label class="checkbox-label"><input type="checkbox" bind:checked={choice.automatic} /> Activate automatically when ready, even if this client closes</label>
+          {/if}
+          {#if !choice.automatic && (reviewers.length || choice.reviewer)}
+            <label>Offer to an objective reviewer
+              <select value={choice.reviewer ?? ''} onchange={(event) => {
+                if (event.currentTarget.value) choice.reviewer = event.currentTarget.value;
+                else delete choice.reviewer;
+              }}>
+                <option value="">Keep manual</option>
+                {#if choice.reviewer && !reviewers.some(op => op.capability === choice.reviewer)}
+                  <option value={choice.reviewer} disabled>Unavailable · {choice.reviewer}</option>
+                {/if}
+                {#each reviewers as op (op.capability)}
+                  <option value={op.capability}>{session.authoring.find(item => item.capability.id === op.capability && item.generation === op.generation)?.label ?? op.capability} · generation {op.generation}</option>
+                {/each}
+              </select>
+            </label>
+            {#if choice.reviewer}
+              <p class="field-hint">The reviewer sees your purpose and can choose this use once. Enter inputs as text. Queue up to eight offers before allowing ongoing assessment in Workflow.</p>
+            {/if}
+          {/if}
           {#if stale && !loading}
             <p class="notice warning">This use changed or left the queue. Discard this draft to review the latest state.</p>
           {/if}
           {#if missing.length}
-            <p class="field-hint">Choose how to supply {missing.join(', ')} before previewing. You can select Supply later.</p>
+            <p class="field-hint">Choose how to supply {missing.join(', ')} before previewing. {choice.reviewer ? 'Choose Enter text for each input.' : 'You can select Supply later.'}</p>
           {/if}
-          <button disabled={!choice.purpose.trim() || !!missing.length || !!stale} onclick={() => inspect(choice)}>Preview method</button>
+          <button disabled={!choice.purpose.trim() || !!missing.length || needsText || !!stale} onclick={() => inspect(choice)}>Preview method</button>
         {/if}
       </fieldset>
     {/if}

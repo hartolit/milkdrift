@@ -55,6 +55,12 @@ impl WorkflowRecord {
             },
             check: check.into(),
             key,
+            objective: self
+                .steering
+                .as_ref()
+                .filter(|s| s.checks.is_empty())
+                .map(|s| (s.version, policy.reviewer.clone())),
+            choices: None,
         })
     }
 
@@ -63,6 +69,9 @@ impl WorkflowRecord {
         request: &AssessmentRequest,
     ) -> Result<(), RuntimeError> {
         let mut expected = self.prepare_assessment(&request.check)?;
+        if let Some(offers) = &request.choices {
+            expected.attach(offers.clone())?;
+        }
         // Control may bind the reviewer to a project, but never give it filesystem rights.
         if let [TaskChange::Add { definition, .. }] = request.batch.changes.as_slice()
             && let Some(binding) = definition.execution.binding()

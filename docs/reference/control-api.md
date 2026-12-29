@@ -1,4 +1,4 @@
-# Local control API 3.22
+# Local control API 3.23
 
 Use this API to submit ordinary tasks, discover permitted workflows and inspect retained results.
 All clients use the daemon's owner queue. The standalone [Svelte client](../../apps/web/README.md),
@@ -13,7 +13,7 @@ maps that credential to an immutable actor/grant revision. JSON cannot choose an
 Negotiate the exact version before use. The daemon refuses earlier versions, including 3.18.
 
 ```json
-{"protocol":{"major":3,"minor":22}}
+{"protocol":{"major":3,"minor":23}}
 ```
 
 Send this to `POST /v1/version`. `GET /v1/session` returns `daemon_id`, `daemon_name`,
@@ -47,13 +47,13 @@ collection sizes before dispatch.
 Success bodies use the common envelope:
 
 ```json
-{"protocol":{"major":3,"minor":22},"request_id":"req-1","value":{}}
+{"protocol":{"major":3,"minor":23},"request_id":"req-1","value":{}}
 ```
 
 Errors use a stable code and redacted explanation. They never include credentials or task content:
 
 ```json
-{"protocol":{"major":3,"minor":22},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
+{"protocol":{"major":3,"minor":23},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
 ```
 
 `unauthenticated` means the credential failed, `unauthorized` means the current grant does not
@@ -143,6 +143,15 @@ input for each parameter. A missing `text` value blocks activation. A
 `late_text` input can keep only its consuming tasks waiting. Choose up to
 32 existing task IDs with `success` or `settled` conditions. Set `automatic`
 only when the daemon should activate the use without a connected client.
+
+To let an objective reviewer choose this use, set `automatic` to false
+and `reviewer` to the permitted model capability ID. Omit `reviewer`
+for ordinary manual or automatic activation. Only the current workflow
+owner with method and assessment permissions can offer uses. Enter
+each input as inline text. Members must have no proposal permission or
+correction target. The owner can offer up to eight uses per reviewer and
+direction. A protected check has its own evidence rules and cannot use
+these offers.
 
 If a named executor has no free permit, the preview can return the tasks
 and a `blocked` reason. You can queue that reference while the executor is
@@ -280,7 +289,7 @@ For example, send the original JSON body to
 `POST /v1/workflow-requests/supply-manifest-1/verify?major=3&minor=3&workflow=WORKFLOW_ID`.
 Supply the original destination for edits and omit `workflow` for creates. Use the current
 daemon protocol for transport. The query selects a supported public request format
-(3.1–3.3 or 3.7–3.22). Earlier receipts did not record the sender's version, so a match
+(3.1–3.3 or 3.7–3.23). Earlier receipts did not record the sender's version, so a match
 establishes the destination and canonical request only.
 
 The daemon checks the actor's current inspection permission on the recorded workflow before
@@ -528,6 +537,17 @@ when their replies arrive too late to use. For withdrawal send
 The owner can still withdraw after a grant change or loss of an executor.
 Both preview and submission require the exact workflow execution grant
 and current executors to authorize further rounds.
+
+An objective review can receive a frozen `method_choices` input listing
+numbered uses and their purposes. The menu takes one of the 32 input slots
+and at most 8,192 bytes. To commission one method, return `investigate`
+with `{"kind":"activate_method","choice":1}` as the only change, replacing
+1 with a number from this review. A library or queue change invalidates
+the selection. Check the current numbers on each round. The daemon checks
+the active grant, prerequisites, project access and reviewed effects again.
+The decision, use consumption, alias map and new tasks share one commit.
+Read the activation receipt with the use ID. A refused choice leaves the
+use queued and the review spent. A proposal to finish still needs an owner.
 
 The verifier, output name and exact positive value identify the result
 being sought. Exchanging two check names disables both affected grants.

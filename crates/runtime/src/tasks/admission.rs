@@ -25,7 +25,11 @@ mod rebind;
 pub(super) enum EditOrigin<'a> {
     Method(&'a milkdrift_persistence::method::MethodActivation),
     Launch(&'a super::AssessmentRequest),
-    Assessment(&'a TaskId, &'a super::AssessmentProposal),
+    Assessment(
+        &'a TaskId,
+        &'a super::AssessmentProposal,
+        Option<&'a milkdrift_persistence::method::MethodActivation>,
+    ),
     Direct,
     Reviewed(&'a crate::CommandAuthorityClaim),
     Model(&'a TaskId, bool),
@@ -421,7 +425,7 @@ impl TaskRuntime {
     ) -> Result<WorkflowCommandReceipt, RuntimeError> {
         let (model_source, claim) = match origin {
             EditOrigin::Model(id, repair) => (Some((id, repair)), None),
-            EditOrigin::Assessment(id, _) => (Some((id, false)), None),
+            EditOrigin::Assessment(id, ..) => (Some((id, false)), None),
             EditOrigin::Launch(_) | EditOrigin::Direct | EditOrigin::Method(_) => (None, None),
             EditOrigin::Reviewed(claim) => (None, Some(claim)),
         };
@@ -520,10 +524,10 @@ impl TaskRuntime {
                 }
             },
         };
-        if let EditOrigin::Method(use_record) = origin {
-            method::check(&record, use_record, &batch)?;
+        if let Some(activation) = origin.method() {
+            method::check(&record, activation, &batch)?;
         }
-        if let EditOrigin::Assessment(source, proposal) = origin {
+        if let EditOrigin::Assessment(source, proposal, _) = origin {
             record.check_proposal(source, proposal)?;
         } else if let Some((source, repair)) = model_source {
             if record.steering.is_some() {
@@ -824,7 +828,7 @@ impl TaskRuntime {
         }
         match origin {
             EditOrigin::Launch(request) => record.launched(request, &aliases)?,
-            EditOrigin::Assessment(source, proposal) => {
+            EditOrigin::Assessment(source, proposal, _) => {
                 record.accept_assessment(source, key, proposal, &aliases, &reviewed)?
             }
             EditOrigin::Model(source, repair) => {
@@ -854,16 +858,7 @@ impl TaskRuntime {
                 .ok_or_else(|| invalid("workflow command result must be an object"))?
                 .insert("renewal".into(), renewal);
         }
-        let activation = if let EditOrigin::Method(selection) = origin {
-            Some(method::bind(
-                selection,
-                &aliases,
-                record.generation,
-                &mut acceptance,
-            )?)
-        } else {
-            None
-        };
+        let activation = origin.bind_method(&aliases, record.generation, &mut acceptance)?;
         receipt(self.save_transition(
             &record,
             Some(expected),

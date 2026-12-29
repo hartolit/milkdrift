@@ -124,7 +124,7 @@
         <summary>Queued uses you can inspect ({uses.length})</summary>
         {#each uses as use (use.id)}
           <div class="method-step">
-            <p>{use.selection.purpose} · {use.selection.automatic ? 'Automatic' : 'Manual'}</p>
+            <p>{use.selection.purpose} · {use.selection.reviewer ? `Offered to ${use.selection.reviewer}` : use.selection.automatic ? 'Automatic' : 'Manual'}</p>
             {#if use.blocked}<p class="notice warning">{use.blocked}</p>{/if}
             <button onclick={() => onworkflow(use.selection.workflow_id)}>Open workflow · {use.selection.workflow_id}</button>
           </div>

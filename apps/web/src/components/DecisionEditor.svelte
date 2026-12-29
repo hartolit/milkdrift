@@ -91,6 +91,9 @@
 {:else if decision.kind === 'assess' && workflow.review?.direction}
   {@const selection = decision}
   <p>While you’re away, the daemon can run this reviewer and accept new work within the existing permissions and budget. Protected approvals stay separate.</p>
+  {#if !workflow.review.direction.checks.length && session.can_use_methods}
+    <p class="field-hint">The reviewer can also start methods you offered to it in this direction. Check queued uses in Methods before confirming.</p>
+  {/if}
   <label>Assess which requirement?
     <select required bind:value={selection.check}>
       <option value="">Choose what to assess</option>
@@ -109,6 +112,9 @@
     </select>
   </label>
   <p>Set a total limit of 1–32 rounds. Ask for help after 1–8 rounds without progress, up to that total.</p>
+  {#if !workflow.review.direction.checks.length}
+    <p class="field-hint">For an objective, every review counts toward both limits, even when a job passes its tests. Allow one round per method and one more to review the last result.</p>
+  {/if}
   <label>Maximum rounds
     <input type="number" min="1" max="32" step="1" required value={selection.round_limit || ''}
       oninput={(event) => selection.round_limit = event.currentTarget.valueAsNumber || 0} />

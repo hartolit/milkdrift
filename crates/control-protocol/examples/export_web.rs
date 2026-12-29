@@ -154,7 +154,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         output.push_str(&declaration);
         output.push('\n');
     }
-    output.push_str("\nexport function decodeResponse<T>(body: unknown): T {\n  if (typeof body !== 'object' || body === null) throw new Error('Invalid daemon response');\n  const envelope = body as { protocol?: { major?: number; minor?: number }; value?: unknown };\n  if (envelope.protocol?.major !== PROTOCOL.major || envelope.protocol?.minor !== PROTOCOL.minor || !('value' in envelope)) throw new Error('Incompatible daemon protocol');\n  return envelope.value as T;\n}\n");
+    output.push_str("\nexport function decodeResponse<T>(body: unknown): T {\n  if (typeof body !== 'object' || body === null) throw new Error('Invalid daemon response');\n  const envelope = body as { protocol?: { major?: number; minor?: number }; value?: unknown };\n  if (envelope.protocol?.major !== PROTOCOL.major || envelope.protocol?.minor !== PROTOCOL.minor) {\n    const received = envelope.protocol;\n    const version = Number.isSafeInteger(received?.major) && Number.isSafeInteger(received?.minor) ? `Daemon ${received?.major}.${received?.minor}.` : 'Unknown daemon version.';\n    throw new Error(`Incompatible daemon protocol. ${version} This tab requires ${PROTOCOL.major}.${PROTOCOL.minor}. Reload the app before reconnecting. If this persists, check that the app and daemon versions match.`);\n  }\n  if (!('value' in envelope)) throw new Error('Invalid daemon response. Missing value.');\n  return envelope.value as T;\n}\n");
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../apps/web/src/lib/protocol.generated.ts");
     std::fs::create_dir_all(path.parent().ok_or("generated output has no parent")?)?;

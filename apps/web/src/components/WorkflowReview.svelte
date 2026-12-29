@@ -204,10 +204,14 @@
       {#each assessments as item (item.check)}
         {@const disable = { kind: 'disable_assessment' as const, check: item.check, reason: '' }}
         {@const disabledGrant = item.status === 'disabled'}
+        {@const proposedFinish = !completed && !direction.stopped && item.status === 'waiting' && item.version === direction.version && item.decisions[0]?.disposition === 'propose_finish'}
         <article class="obligation" aria-label={`Assessment recorded under ${item.check}`}>
           <strong>{disabledGrant ? 'Earlier grant · ' : ''}{item.check} · {item.status}</strong>
           <p class:notice={item.status === 'waiting'} class:warning={item.status === 'waiting'}>{item.reason}</p>
-          {#if item.gap}<p>Evidence gap · {item.gap}</p>{/if}
+          {#if proposedFinish}
+            <p>The reviewer proposed finishing. The workflow is still open.{review.can_steer ? ' Review the results before choosing Finish workflow.' : ''}</p>
+          {/if}
+          {#if item.gap && (!proposedFinish || item.gap !== direction.objective)}<p>Evidence gap · {item.gap}</p>{/if}
           <p>Reviewer · {item.reviewer} · direction {item.version}
             <small>Grant history · {item.rounds} of {item.round_limit} rounds used · {item.streak} of {item.stall_limit} consecutive rounds without progress</small>
           </p>

@@ -84,6 +84,10 @@ admits the resulting tasks in an ordinary edit. The store consumes the use only
 if its revision still matches and the whole edit, receipt and source snapshot
 commit together. Each task then follows the ordinary scheduler and retains its
 original source even when someone revises the local instructions.
+For objective assessment, runtime freezes the owner’s offers in the review
+task. Control resolves a choice against that menu and checks the current use.
+The activation receipt links the review to its tasks, so a restart cannot
+consume the use without also recording the decision.
 Accepting a waiting use also reserves one withdrawal. A failed activation
 leaves the use and that space intact. Only closing that use can spend or
 release its reservation.

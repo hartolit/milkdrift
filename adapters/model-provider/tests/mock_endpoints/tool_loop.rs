@@ -185,6 +185,27 @@ fn ordinary_task_model_loop_writes_reads_and_retains_exact_feedback_and_usage() 
     assert_eq!(std::fs::read_to_string(&path)?, text);
     let requests = server.join().map_err(|_| "fixture server panicked")??;
     assert_eq!(requests.len(), 3);
+    for (request, remaining) in requests.iter().zip([16, 15, 14]) {
+        let wire: Value = serde_json::from_str(
+            request
+                .split_once("\r\n\r\n")
+                .ok_or("missing request body")?
+                .1,
+        )?;
+        let tools = wire
+            .get("tools")
+            .and_then(Value::as_array)
+            .ok_or("missing tools")?;
+        assert_eq!(tools.len(), 2);
+        for tool in tools {
+            let description = tool
+                .pointer("/function/description")
+                .and_then(Value::as_str)
+                .ok_or("missing description")?;
+            assert_eq!(description.matches("Remaining calls").count(), 1);
+            assert!(description.ends_with(&format!("across all tools in this task: {remaining}.")));
+        }
+    }
     assert!(
         requests
             .iter()
@@ -299,13 +320,17 @@ fn ordinary_process_tool_uses_registered_profile_and_returns_exact_stdout() -> T
         ],
         None,
     )?;
-    let fixture = ModelFixture::with_tools(
+    let fixture = ModelFixture::with_limits(
         endpoint(&address)?,
         "Run the configured process.",
         Arc::new(Allow),
         Arc::new(NoFaults),
         vec![process_tool()?],
         vec![],
+        milkdrift_blueprint::WorkflowLimits {
+            tool_calls_per_task: 1,
+            ..Default::default()
+        },
     )?;
     let dispatch = fixture
         .runtime
@@ -328,6 +353,7 @@ fn ordinary_process_tool_uses_registered_profile_and_returns_exact_stdout() -> T
             .ok_or("body absent")?
             .1,
     )?;
+    assert!(wire.get("tools").is_none_or(|value| value == &json!([])));
     let feedback = wire
         .get("messages")
         .and_then(Value::as_array)

@@ -621,6 +621,7 @@
         current.pending = null;
         if (!control) {
           current.conflict = current.target.kind === 'existing' && failure.status === 409;
+          if (current.conflict) current.notice = '';
           if (projectId && failure.status === 409 && mounted) await refresh();
         }
         else if (failure.status === 409) {
@@ -663,7 +664,9 @@
         if (actual.started_at !== null || actual.state !== 'queued') throw new Error(`${actual.definition.title} has started. Discard its proposed edit or create a correction; the drawing is retained.`);
         if (actual.version !== draft.version) throw new Error(`${actual.definition.title} was edited elsewhere. Discard this task’s proposed edit and review its latest connections before editing again.`);
       }
-      current.target.generation = snapshot.generation; current.conflict = false; current.error = ''; onreviewed(snapshot);
+      current.target.generation = snapshot.generation; current.conflict = false; current.error = '';
+      current.notice = 'Workflow refreshed. Review your retained changes before applying them.';
+      onreviewed(snapshot);
     } catch (failure) { if (!signal.aborted && !current.disposed) report(failure); }
     finally { if (!current.disposed) current.busy = false; }
   }
@@ -901,6 +904,7 @@
           {:else if project && project.id === review.projectId}
             {#if 'limits' in review.drawing.request && review.drawing.request.limits}
               {@const policy = review.drawing.request.limits}
+              <p class="field-hint">{policy.tasks} tasks · {policy.model_batches} model batches · {policy.active_execution_ms.toLocaleString()} ms</p>
               <p class="field-hint">Task limits · {policy.concurrent_tasks} at once · {policy.tool_calls_per_task} tool calls per task</p>
             {/if}
             <ProjectReview {client} {session} {project} projects={catalog} drawing={review.drawing} {submitLabel}
@@ -1210,11 +1214,15 @@
             <label class="checkbox-label"><input type="checkbox" disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} bind:checked={canvas.finishWhenSettled} /> Finish when required work settles</label>
             <fieldset disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload}>
               <legend>Task limits</legend>
-              <p class="field-hint">Workflow execution time · {session.limits.active_execution_ms.toLocaleString()} ms</p>
               {#if canvas.limits}
+                <p class="field-hint">These totals cover the whole workflow, including reviews and failed tasks. Increasing them later requires renewal permission.</p>
+                <label>Tasks<input type="number" required min="1" step="1" bind:value={canvas.limits.tasks} /></label>
+                <label>Model batches<input type="number" required min="1" step="1" bind:value={canvas.limits.model_batches} /></label>
+                <label>Execution time (ms)<input type="number" required min="1" step="1" bind:value={canvas.limits.active_execution_ms} /></label>
                 <WorkflowTaskLimits bind:limits={canvas.limits} />
                 <button class="quiet" onclick={() => canvas.limits = null}>Use daemon defaults</button>
               {:else}
+                <p class="field-hint">{session.limits.tasks} tasks · {session.limits.model_batches} model batches · {session.limits.active_execution_ms.toLocaleString()} ms</p>
                 <p>{session.limits.concurrent_tasks} at once · {session.limits.tool_calls_per_task} tool calls per task</p>
                 <button onclick={() => canvas.limits = copy(session.limits)}>Customize task limits</button>
               {/if}
@@ -1251,6 +1259,7 @@
                 onguide={control} />
             {/if}
             <WorkflowSpending {workflow} {disabled} capacityBlocked={canvas.capacityBlocked}
+              staged={canvas.changes.find(change => change.kind === 'set_limits')?.limits}
               bind:limits bind:renewal={canvas.renewal} receipt={canvas.renewalReceipt}
               onlimits={(limits) => stage({ kind: 'set_limits', limits })}
               onrenew={(draft) => control({ kind: 'renew', renewal: copy(draft.request) }, draft.generation)} />
@@ -1310,7 +1319,7 @@
       </div>
     {/if}
   </footer>
-  {#if canvas.changes.length}<details class="drawing-review"><summary>Changes to apply ({changeCount(canvas)})</summary><ul>{#each canvas.tasks as task (task.id)}<li>{task.version === null ? 'Add' : 'Edit'} {task.definition.title || 'New task'} · {Object.keys(task.definition.inputs).length} inputs</li>{/each}{#each canvas.changes as change, index (index)}<li>{change.kind === 'bind_input' ? 'Supply input for future tasks' : change.kind === 'adopt_correction' ? `Use ${taskLabel(change.correction)} for ${taskLabel(change.task)}` : change.kind.replaceAll('_', ' ')}{'task' in change && change.kind !== 'adopt_correction' ? `: ${taskLabel(change.task)}` : ''}<button class="quiet" disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} onclick={() => canvas.changes = canvas.changes.filter((_, at) => at !== index)}>Undo</button></li>{/each}</ul></details>{/if}
+  {#if canvas.changes.length}<details class="drawing-review"><summary>Changes to apply ({changeCount(canvas)})</summary><ul>{#each canvas.tasks as task (task.id)}<li>{task.version === null ? 'Add' : 'Edit'} {task.definition.title || 'New task'} · {Object.keys(task.definition.inputs).length} inputs</li>{/each}{#each canvas.changes as change, index (index)}<li>{change.kind === 'set_limits' ? 'Update workflow limits' : change.kind === 'bind_input' ? 'Supply input for future tasks' : change.kind === 'adopt_correction' ? `Use ${taskLabel(change.correction)} for ${taskLabel(change.task)}` : change.kind.replaceAll('_', ' ')}{'task' in change && change.kind !== 'adopt_correction' ? `: ${taskLabel(change.task)}` : ''}<button class="quiet" disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} onclick={() => canvas.changes = canvas.changes.filter((_, at) => at !== index)}>Undo</button></li>{/each}</ul></details>{/if}
   {#if canvas.error}<p class="notice error canvas-message" role="alert">{canvas.error}</p>{/if}
   {#if canvas.conflict || staleProjectDrawing}<div class="notice warning canvas-message">The workflow changed. Your drawing is intact. Review the current tasks before submitting. <button disabled={canvas.busy} onclick={refreshConflict}>Refresh workflow for review</button></div>{/if}
   {#if canvas.pending && canvas.busy}

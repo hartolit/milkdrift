@@ -3539,6 +3539,33 @@ all-feature public API inventories for the runtime, control and daemon
 matched the corresponding earlier inventories. The runtime exposes
 additional test helpers with all features enabled.
 
+In Gridline, the operator created a workflow with a readiness task,
+supplied Rust types and tests for a solar battery scheduler and offered
+three jobs in the browser. Each use called the same parent and child
+methods. The engine brief included a dynamic programming hint. Qwen
+chose the reader, engine and CLI in that order. Each review commissioned
+one job through a separate activation receipt. No operator edited a
+file, selected the next job or retried a task after granting assessment.
+
+The reader started from Qwen's earlier attempt. Qwen reproduced E0507
+and fixed ownership and header parsing. It also corrected fresh E0308
+errors in the engine and CLI after seeing the compiler diagnostics from
+the Podman worker. The CLI used its fourth and last tool call to rebuild,
+run six tests and print a day costing 35. The reviewer proposed finishing
+on round four of five. The browser showed eight completed tasks and a
+workflow waiting for a decision. A separate build passed the same five
+reader, seven engine and six CLI tests. Exhaustive enumeration agreed
+with the generated solver on 4,480 small three-interval cases. The
+supplied tests, types and sample input retained their original digests.
+
+Earlier attempts exposed a time reservation larger than the starting
+allowance, an exhausted call budget and an unsupported working directory
+field. A model reply that reached its token limit left an uncertain task.
+That workflow stayed unresolved. The successful exercise used a separate
+project, four tool calls per task and two hours of active time. It
+demonstrates unattended selection and repair within owner-supplied jobs.
+It does not establish independent workflow creation or approval.
+
 Earlier real endpoint records retain important negative evidence: an LM Studio Gemma stream
 encountered unmapped `reasoning_content` deltas and left one entered attempt uncertain.
 Ornith smoke passes used explicit `reasoning_effort: "none"` and do not qualify default reasoning.

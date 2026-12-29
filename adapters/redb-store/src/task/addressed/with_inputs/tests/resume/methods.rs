@@ -52,6 +52,7 @@ fn queue(store: &RedbStore) -> TestResult<MethodUse> {
         prerequisites: BTreeMap::new(),
         purpose: "Read the measurement".into(),
         automatic: false,
+        reviewer: None,
     };
     store.mutate_method(
         1,

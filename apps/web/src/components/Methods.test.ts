@@ -34,9 +34,15 @@ function receipt(request: MethodCommandRequest, id: string, generation = 1): Met
   return { request_id: request.request_id, id, generation, workflow_id: request.command.kind === 'save' ? null : 'workflow-a', aliases: {}, exports: {} };
 }
 
-async function connect(handle: (path: string, request: MethodCommandRequest) => unknown, canEdit = true, tasks: TaskReadDto[] = [], project?: ProjectDto) {
+async function connect(handle: (path: string, request: MethodCommandRequest) => unknown, canEdit = true, tasks: TaskReadDto[] = [], project?: ProjectDto, withReview = false) {
   const grant = { ...session(), can_use_methods: true, can_edit_methods: canEdit, can_inspect_projects: !!project };
   const existing = workflow(tasks);
+  if (withReview) existing.review = {
+    can_assess: true, can_withdraw_assessment: false, can_steer: true, can_attest: true, can_amend: true, is_owner: true,
+    recent: [], held: [], protected: [], carried: [], outstanding: [], next_decision: 'Review the next step',
+    direction: { version: 3, objective: 'Measure', reason: 'Delay', checks: [], approvals: {}, dissent: null, stopped: false, changes: [],
+      operations: [{ capability: 'model-a', operation: 'model.generate', generation: 3, allow_tools: false, allow_writes: false }] },
+  };
   if (project) {
     existing.project_id = project.id;
     grant.authoring.push(worker);
@@ -150,6 +156,7 @@ it('shows the resolved worker in a method expansion and the accepted generation 
   await openUses();
   await click('Preview queued use');
   await screen.findByText('Effective access · Read only · Podman worker');
+  expect(screen.getByText(/16 tool calls per task.*reserve time/)).toBeTruthy();
   expect(screen.getByText('/work/research · project generation 4')).toBeTruthy();
   expect(screen.getByText(/generation 7 on Studio A/)).toBeTruthy();
   expect(screen.getByText('/project')).toBeTruthy();
@@ -323,6 +330,33 @@ it('keeps queue permissions separate and submits only the reviewed intent and da
     kind: 'queue', expected_version: 0, use_id: null, selection: expected,
     interface: preview.interface, envelope: preview.envelope,
   } });
+});
+
+it('offers a manual use only to the selected reviewer with all inputs entered', async () => {
+  let saved: MethodCommandRequest | undefined;
+  await connect((path, body) => {
+    if (path === '/v1/method-commands') { saved = body; return receipt(body, 'q'); }
+  }, false, [], undefined, true);
+  await openUses();
+  await change('Choose method', calibration.id);
+  await input('Purpose', 'Recheck the clock');
+  await change(/fixture · Can arrive/, 'later');
+  const label = 'Offer to an objective reviewer';
+  expect(screen.getByLabelText(label)).toHaveProperty('value', '');
+  await change(label, 'model-a');
+  expect(screen.queryByLabelText(/Activate automatically/)).toBeNull();
+  expect(screen.getByText(/Choose Enter text for fixture/)).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Preview method' })).toHaveProperty('disabled', true);
+  await change(/fixture · Can arrive/, 'text');
+  await input('Text for fixture', 'trace A');
+  await click('Preview method');
+  await screen.findByText(/Offered to model-a/);
+  await click('Queue method');
+  await screen.findByText('Method queued.');
+  expect(saved?.command).toMatchObject({ kind: 'queue', selection: { automatic: false, reviewer: 'model-a' } });
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Use again · Calibration' })).toHaveProperty('disabled', false));
+  await click('Use again · Calibration');
+  expect(await screen.findByLabelText(label)).toHaveProperty('value', '');
 });
 
 it('distinguishes queued copies by purpose and only labels known prerequisites', async () => {
@@ -575,7 +609,13 @@ it('opens an accepted producer by export and submits local work only through the
 
 it.each(['workflow_changed', 'resync_required'])('rechecks the selected method and its workflow links after %s', async event => {
   const check = delayedRead<unknown>(), late = delayedRead<unknown>();
-  const shared = { ...queued, id: 'use-2', selection: { ...queued.selection, purpose: 'Shared comparison', workflow_id: 'shared' } };
+  const shared: MethodQueuedDto = { ...queued, id: 'use-2', blocked: null, selection: {
+    ...queued.selection, purpose: 'Shared comparison', workflow_id: 'shared', reviewer: 'delivery-reviewer',
+    bindings: {
+      report: { kind: 'inline', value: { kind: 'text', text: 'Ready' } },
+      fixture: { kind: 'inline', value: { kind: 'text', text: 'clock' } },
+    },
+  } };
   const visible = { ...workflow(), id: shared.selection.workflow_id, title: 'Shared workflow' };
   let restricted = false, reads = 0;
   const { grant, request, stream } = await connect(path => {
@@ -588,7 +628,8 @@ it.each(['workflow_changed', 'resync_required'])('rechecks the selected method a
   await click('Methods');
   await change('Saved method', compare.id);
   await fireEvent.click(await screen.findByText('Queued uses you can inspect (2)'));
-  expect(screen.getByText(/Recheck delivery/)).toBeTruthy();
+  expect(screen.getByText('Recheck delivery · Manual')).toBeTruthy();
+  expect(screen.getByText('Shared comparison · Offered to delivery-reviewer')).toBeTruthy();
   await click('Edit method');
   await input('clock', 'Keep my wording');
   await click('Refresh library');

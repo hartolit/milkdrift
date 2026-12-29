@@ -446,7 +446,8 @@ impl Owner {
                         clock.runtime_adapter(),
                         store.clone(),
                     )
-                    .with_projects(store.clone()),
+                    .with_projects(store.clone())
+                    .with_methods(store.clone()),
                     tasks,
                 })
             } else {

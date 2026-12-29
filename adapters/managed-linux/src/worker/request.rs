@@ -107,6 +107,7 @@ fn command_text_and_tool_input_share_one_closed_request() -> Result<(), Box<dyn 
     for text in [
         r#"{"argv":["/bin/true"],"argv":["/bin/false"]}"#,
         r#"{"argv":["/bin/true"],"mount":"/"}"#,
+        r#"{"argv":["/bin/true"],"cwd":"/project"}"#,
         r#"{"argv":["cat"]}"#,
         r#"{"argv":["/bin/cat","\u0000"]}"#,
         r#"{"argv":[]}"#,

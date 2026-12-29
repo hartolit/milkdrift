@@ -96,7 +96,8 @@ fn older_clients_can_compare_receipts_but_cannot_negotiate_result_reads() {
         (20, true),
         (21, true),
         (22, true),
-        (23, false),
+        (23, true),
+        (24, false),
     ] {
         let query = WorkflowReceiptQuery {
             major: 3,

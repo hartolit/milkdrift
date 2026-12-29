@@ -9,7 +9,7 @@ use milkdrift_blueprint::{
 };
 use milkdrift_persistence::{
     WorkflowCommandReceipt,
-    method::{MethodActivation, MethodCatalog, MethodUse},
+    method::{MAX_REVIEW_METHODS, MethodActivation, MethodCatalog, MethodUse},
 };
 use milkdrift_runtime::{TaskSelection, TaskState, TaskWindow};
 use std::collections::BTreeMap;
@@ -84,6 +84,52 @@ impl TaskControlService {
             )?
             .ok_or_else(|| invalid("Workflow unavailable"))?;
         let generation = window.header.generation;
+        selection.direction = window.steering.as_ref().map_or(0, |s| s.version);
+        if let Some(reviewer) = &selection.reviewer {
+            self.authorize(context, id, AuthorityOperation::AssessWorkflow, "assess")?;
+            if selection.automatic
+                || window.owner_actor != context.actor().as_str()
+                || window.execution_authority.actor() != context.actor()
+                || window.execution_authority.grant_digest().as_str() != selection.grant_digest
+                || window.steering.as_ref().is_none_or(|s| {
+                    !s.checks.is_empty()
+                        || !s.operations.iter().any(|op| {
+                            op.capability == *reviewer && op.operation == "model.generate"
+                        })
+                })
+            {
+                return Err(invalid(
+                    "Only the workflow owner can offer a manual use to a permitted objective reviewer.",
+                ));
+            }
+            if catalog
+                .queued
+                .values()
+                .filter(|other| {
+                    other.id != selection.id
+                        && other.workflow == selection.workflow
+                        && other.direction == selection.direction
+                        && other.actor == selection.actor
+                        && other.grant_digest == selection.grant_digest
+                        && other.reviewer == selection.reviewer
+                })
+                .count()
+                >= MAX_REVIEW_METHODS
+            {
+                return Err(invalid(
+                    "Offer at most eight methods per reviewer. Withdraw an offer or keep this use manual.",
+                ));
+            }
+            if selection
+                .bindings
+                .values()
+                .any(|v| !matches!(v, TaskInputBinding::Inline { .. }))
+            {
+                return Err(invalid(
+                    "Enter the method inputs as text before offering this use to the reviewer.",
+                ));
+            }
+        }
         // A consumer cannot borrow a broader workflow owner's execution grant.
         let consumer = self.authorize(context, id, AuthorityOperation::StartRun, &selection.id)?;
         let expanded = expand(
@@ -108,7 +154,6 @@ impl TaskControlService {
         self.resolve_project_batch(context, id, generation, &mut batch, false)?;
         let mut generations = BTreeMap::new();
         let mut effects = blake3::Hasher::new_derive_key("milkdrift.method.effects.v1");
-        selection.direction = window.steering.as_ref().map_or(0, |s| s.version);
         effects.update(&serde_json::to_vec(&(
             window.execution_authority.digest(),
             selection.direction,
@@ -118,10 +163,20 @@ impl TaskControlService {
             selection.automatic,
             &expanded.exports,
         ))?);
+        if let Some(reviewer) = &selection.reviewer {
+            effects.update(&serde_json::to_vec(&("objective reviewer", reviewer))?);
+        }
         for change in &batch.changes {
             let TaskChange::Add { alias, definition } = change else {
                 return Err(invalid("Expected a method member"));
             };
+            if selection.reviewer.is_some()
+                && (definition.actions.is_some() || definition.corrective_of.is_some())
+            {
+                return Err(invalid(
+                    "Offer investigation tasks without automatic proposals or correction targets.",
+                ));
+            }
             // A queued reference can wait for a busy executor. Recheck both
             // grants and every tool before showing any effects. The normal
             // activation path keeps its typed capacity refusal.

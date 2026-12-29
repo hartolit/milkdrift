@@ -410,6 +410,7 @@ async fn compare(
         prerequisites: BTreeMap::new(),
         purpose: "Pair the direct control with a separate calibration.".into(),
         automatic: false,
+        reviewer: None,
     };
     let preview = owner.preview_method(&selection).await?;
     let queued = owner

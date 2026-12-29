@@ -115,6 +115,7 @@ it('reviews the exact check, model, queued and completed evidence and finite lim
   expect((screen.getByLabelText('Consecutive rounds without progress') as HTMLInputElement).value).toBe('');
   expect(screen.queryByRole('option', { name: /tool|Workflow objective/ })).toBeNull();
   expect(screen.queryByRole('checkbox', { name: /Trace verifier/ })).toBeNull();
+  expect(screen.queryByText(/every review counts toward both limits/)).toBeNull();
   await setReviewer(check.name, '4', '5');
   await fireEvent.click(screen.getByRole('checkbox', { name: /Challenge · completed/ }));
   await fireEvent.click(screen.getByRole('checkbox', { name: /Calibration · queued/ }));
@@ -184,6 +185,21 @@ it('keeps the named challenge available across a redirect and paging and only of
   expect(canvas.guide?.decision).toMatchObject({ sources: [] });
   await fireEvent.click(outside);
   expect(canvas.guide?.decision).toMatchObject({ sources: ['r'] });
+});
+
+it('describes a finish proposal without repeating the whole objective as missing evidence', async () => {
+  const proposal = { ...assessment, gap: direction.objective, reason: 'All checks passed',
+    decisions: [{ ...assessment.decisions[0], reason: 'All checks passed', disposition: 'propose_finish', tasks: [] }] };
+  const { snapshot, rerender, submissions } = setup({ assessments: [proposal] });
+  await click('Workflow');
+  expect(screen.getByText(/The reviewer proposed finishing.*Finish workflow/)).toBeTruthy();
+  expect(screen.queryByText(/^Evidence gap/)).toBeNull();
+  expect(screen.getByRole('button', { name: 'Finish workflow' })).toBeTruthy();
+  expect(submissions()).toEqual([]);
+  await rerender({ workflow: { ...snapshot, review: { ...snapshot.review, can_steer: false,
+    assessments: [{ ...proposal, gap: 'No independent verification' }] } } });
+  expect(screen.queryByText(/The reviewer proposed finishing.*Finish workflow/)).toBeNull();
+  expect(screen.getByText('Evidence gap · No independent verification')).toBeTruthy();
 });
 
 it('reconstructs the stalled review and decisions from a fresh read without launching another round', async () => {
@@ -274,6 +290,7 @@ it('reviews a new grant for an objective without assuming previous sources or re
   await click('Workflow');
   expect(screen.queryByText(/Disable assessment for/)).toBeNull();
   await click('Allow ongoing assessment');
+  expect(screen.getByText(/every review counts toward both limits/)).toBeTruthy();
   await setReviewer('objective', '6', '2');
   await reasonAndPreview('New evidence available');
   expect(screen.getByRole('article', { name: 'Assessment recorded under objective' }).textContent).toContain('3 of 6 rounds used');

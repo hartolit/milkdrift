@@ -1,6 +1,7 @@
 //! A check keeps one outstanding review and one coalesced request for fresher
 //! evidence. Both travel with the workflow through the same guarded writes.
 mod admission;
+mod choices;
 pub(super) mod context;
 mod operations;
 pub(super) use milkdrift_persistence::review::Operations;
@@ -138,6 +139,8 @@ pub struct AssessmentRequest {
     pub batch: TaskBatch,
     check: String,
     key: String,
+    objective: Option<(u64, String)>,
+    choices: Option<choices::Offers>,
 }
 
 /// What a viewer can expect from an assessment under the current grant.

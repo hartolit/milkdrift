@@ -55,22 +55,41 @@ pub(super) fn check(
     Ok(())
 }
 
-pub(super) fn bind(
-    source: &MethodActivation,
-    aliases: &BTreeMap<TaskId, TaskId>,
-    generation: u64,
-    acceptance: &mut WorkflowCommandAcceptance,
-) -> Result<MethodActivation, RuntimeError> {
-    let mut origin = source.clone();
-    origin.generation = generation;
-    origin.aliases.clone_from(aliases);
-    for export in origin.exports.values_mut() {
-        export.task = aliases
-            .get(&export.task)
-            .ok_or_else(|| invalid("method export has no accepted producer"))?
-            .clone();
+impl<'a> EditOrigin<'a> {
+    pub(super) fn method(self) -> Option<&'a MethodActivation> {
+        match self {
+            Self::Method(activation) | Self::Assessment(_, _, Some(activation)) => Some(activation),
+            _ => None,
+        }
     }
-    acceptance.result.as_object_mut().ok_or_else(||invalid("missing method receipt"))?.insert("method".into(),
+
+    pub(super) fn bind_method(
+        self,
+        aliases: &BTreeMap<TaskId, TaskId>,
+        generation: u64,
+        acceptance: &mut WorkflowCommandAcceptance,
+    ) -> Result<Option<MethodActivation>, RuntimeError> {
+        let Some(source) = self.method() else {
+            return Ok(None);
+        };
+        let mut origin = source.clone();
+        origin.generation = generation;
+        origin.aliases.clone_from(aliases);
+        for export in origin.exports.values_mut() {
+            export.task = aliases
+                .get(&export.task)
+                .ok_or_else(|| invalid("method export has no accepted producer"))?
+                .clone();
+        }
+        let result = acceptance
+            .result
+            .as_object_mut()
+            .ok_or_else(|| invalid("missing method receipt"))?;
+        if let Self::Assessment(review, ..) = self {
+            result.insert("review_source".into(), serde_json::to_value(review)?);
+        }
+        result.insert("method".into(),
         serde_json::json!({"use_id":origin.selection.id,"version":origin.selection.version,"exports":origin.exports}));
-    Ok(origin)
+        Ok(Some(origin))
+    }
 }
