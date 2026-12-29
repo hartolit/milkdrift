@@ -493,6 +493,23 @@ Each selected task shares all its published outputs. That can include the full m
 response, even if the answer pane shows only a summary. The reviewer also receives
 any challenge and the chosen check’s verifier. Review waits for its sources to settle.
 
+For a model with a command tool, a completed answer can still show **No commands ran**
+or **Command failed**. Open the task to check the latest outcome and any earlier
+failures. For a new task, open **More actions** and choose **Include last command
+output**. In a saved method, use **Declare result** and select **Command results
+(include last output excerpt)** after choosing command access. Only include output you are willing to share
+with result readers and reviewers. Open **Last command output** to compare the
+counts and diagnostics with the request. If the preview is too short to show
+the report, download the named result. A successful command alone cannot tell
+you which checks ran.
+
+**Answer only** means the model had no project access or tools for that
+task. A repair described in its reply still needs someone with access to
+apply and check it. If a review had no result, choose **Inspect review**.
+You can follow one link per source task even when it supplied several
+outputs. For a request that was too large to send, reduce the selected
+inputs or choose an authorized reviewer with a larger allowance.
+
 Set a total of 1–32 rounds and a limit of 1–8 consecutive rounds without progress.
 Choose **Preview decision** to review the sources, permissions and limits. **Start ongoing review**
 lets the daemon run reviews and accept permitted work even with the browser closed.
@@ -500,8 +517,9 @@ It preserves separate approval requirements and the workflow budget.
 
 On return, choose **Review direction** to see what the reviewer recommended, what the
 daemon accepted or declined and why. Open a reviewer response or an admitted task to
-inspect its instructions and result. If progress stalls, read the evidence gap and the
-next step. A redirect keeps the limits and asks for a fresh assessment. To change the
+inspect its instructions and result. A reviewer that chooses to wait starts
+no work. If it is waiting for a test that nobody started, check the queued
+method uses and choose **Redirect work** to clarify the next step. A redirect keeps the limits and asks for a fresh assessment. To change the
 reviewer, sources or limits, choose **Edit review** for the relevant check.
 Enter a new reason, preview the decision and choose **Update ongoing review**.
 An outstanding review keeps its place. Changing the limits cannot launch a

@@ -147,7 +147,7 @@
   <fieldset>
     <legend>{decision.kind === 'assess' ? 'Evidence sources' : 'Keep existing work'} ({selected.length}/{limit})</legend>
     {#if decision.kind === 'assess'}
-      <p>Each selected task shares all its published outputs, which can include the full model response. Reviews wait for these tasks to settle. Any challenge and the chosen check’s verifier are included automatically.</p>
+      <p>Each selected task shares all its published outputs, which can include the full model response and command results. Reviews wait for these tasks to settle. Any challenge and the chosen check’s verifier are included automatically.</p>
       {#if challenge}
         <label class="checkbox-label">
           <input type="checkbox" checked={selected.includes(challenge)} disabled={selected.length >= limit && !selected.includes(challenge)}

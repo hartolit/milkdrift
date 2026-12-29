@@ -3,10 +3,12 @@
   import { copy, detailScope, matchesSummary } from '../lib/canvas';
   import { heldLabel, readableReason, reviewDecisionLabel, modelLimitNotice, resultPreview, saveBlob, stateLabel } from '../lib/presentation';
   import type { AssessmentDto, AssessmentDecisionDto, CheckApprovalDto, DirectionPreviewDto, DirectionPreviewRequest, ProtectedCheckDto, RecentAcceptanceDto, TaskReadDto, TaskSessionDto, WorkflowDecisionDto, WorkflowOperationDto, WorkflowReadDto, WorkflowReceipt } from '../lib/protocol.generated';
-  import { availableReviewers, canStartReview, reviewTargets, operationDetails, effectLabel, canGuide, confirmationLabels, decisionLabels, type DecisionDraft, type Guide } from '../lib/review';
+  import { availableReviewers, canStartReview, evidenceSources, reviewTargets, operationDetails, effectLabel, canGuide, confirmationLabels, decisionLabels, type DecisionDraft, type Guide } from '../lib/review';
   import { DaemonError, type DaemonClient } from '../lib/transport';
   import DecisionEditor from './DecisionEditor.svelte';
   import OutputDownloads from './OutputDownloads.svelte';
+  import CommandResults from './CommandResults.svelte';
+  import { commandResults } from '../lib/command-results';
 
   let { workflow, session, client, details, fromAnswer, disabled, capacityBlocked, draft = $bindable(), onguide, onrefresh, onerror }: {
     workflow: WorkflowReadDto; session: TaskSessionDto; client: DaemonClient; details: TaskReadDto[];
@@ -89,15 +91,14 @@
     const task = workflow.tasks.find((item) => item.id === id);
     if (!task) return id;
     const title = reviewTitle(id, task.version, task.title);
-    return workflow.tasks.some(other => other.id !== id && other.title === task.title) ? `${title} · ${id}` : title;
+    return workflow.tasks.some(other => other.id !== id && reviewTitle(other.id, other.version, other.title) === title) ? `${title} · ${id}` : title;
   }
   // Only warn about results already visible to this viewer. A review
   // recommendation can refer to work that has since changed or left the page.
-  function limitedResults(item: AssessmentDto) {
+  function reviewResults(item: AssessmentDto) {
     const ids = new Set([...item.sources, ...item.decisions.flatMap(decision => decision.tasks)]);
     return details.filter(task => ids.has(task.id) && !task.result_restricted && task.result
-      && workflow.tasks.some(row => matchesSummary(task, row))
-      && modelLimitNotice(task.result, resultPreview(task.result)));
+      && workflow.tasks.some(row => matchesSummary(task, row)));
   }
 
   function reviewerLabel(id: string) {
@@ -219,7 +220,7 @@
 {#snippet assessmentDecision(item: AssessmentDecisionDto, displayedReason?: string)}
   <p><strong>Decision · {reviewDecisionLabel(item.disposition)}</strong> · generation {item.generation}</p>
   {#if item.reason !== displayedReason}<p>{readableReason(item.reason)}</p>{/if}
-  <button class="quiet" disabled={reading} onclick={(event) => showEvidence(item.source, event.currentTarget)}>View reviewer response · {taskLabel(item.source)}</button>
+  <button class="quiet" disabled={reading} onclick={(event) => showEvidence(item.source, event.currentTarget)}>{item.disposition === 'unavailable' ? 'Inspect review' : 'View reviewer response'} · {taskLabel(item.source)}</button>
   {#each item.tasks as id (id)}
     <button class="connection-row" disabled={reading} onclick={(event) => showEvidence(id, event.currentTarget)}>View added task · {taskLabel(id)}</button>
   {/each}
@@ -253,6 +254,9 @@
         <article class="obligation" aria-label={`Assessment recorded under ${item.check}`}>
           <strong>{disabledGrant ? 'Earlier grant · ' : ''}{item.check} · {item.status}</strong>
           <p class:notice={item.status === 'waiting'} class:warning={item.status === 'waiting'}>{readableReason(item.reason)}</p>
+          {#if item.status === 'watching' && item.version === direction.version && item.decisions[0]?.disposition === 'keep' && workflow.state === 'waiting'}
+            <p class="notice">The reviewer chose to wait. It started no work and will check again when relevant evidence changes.{review.can_steer ? ' Use Redirect work to change the plan.' : ''}</p>
+          {/if}
           {#if waitingOnDecision && item.decisions[0]?.disposition === 'malformed'}
             <p>No work was added from this reply. Open the reviewer response before trying again.
               {#if item.rounds >= item.round_limit}All authorized rounds have been used.
@@ -265,13 +269,22 @@
           {/if}
           {#if waitingOnDecision && item.decisions[0]?.disposition === 'propose_finish'}
             <p>The reviewer proposed finishing. The workflow is still open.{review.can_steer ? ' Review the results before choosing Finish workflow.' : ''}</p>
-            {@const limited = limitedResults(item)}
+            {@const related = reviewResults(item)}
+            {@const limited = related.filter(task => task.result && modelLimitNotice(task.result, resultPreview(task.result)))}
             {#if limited.length}
               <p class="notice warning">A model reached its output limit. Check what it finished before accepting this recommendation.</p>
               {#each limited as task (task.id)}
                 <button class="connection-row" disabled={reading} onclick={(event) => showEvidence(task.id, event.currentTarget)}>Check incomplete result · {taskLabel(task.id)}</button>
               {/each}
             {/if}
+          {/if}
+          {#if waitingOnDecision}
+            {#each reviewResults(item) as task (task.id)}
+              {@const report = commandResults(task)}
+              {#if report?.warning}
+                <button class="connection-row" disabled={reading} onclick={(event) => showEvidence(task.id, event.currentTarget)}>{report.label} · {taskLabel(task.id)}</button>
+              {/if}
+            {/each}
           {/if}
           <p>Reviewer · {item.version === direction.version ? reviewerLabel(item.reviewer) : item.reviewer}{item.version !== direction.version ? ' · direction ' + item.version : ''}
             <small>Review history · {item.rounds} of {item.round_limit} rounds used · {item.streak} of {item.stall_limit} consecutive rounds without progress</small>
@@ -397,17 +410,13 @@
         {/each}
       {/if}
     </details>
-    {#if evidence.frozen}
-      {#each Object.entries(evidence.frozen.inputs) as [name, input] (name)}
-        {@const source = evidence.definition.inputs[name]}
-        {#if !input.restricted && input.artifact_id && source?.kind === 'task_output'}
-          <button class="quiet" disabled={reading} onclick={() => showEvidence(source.task)}>View source · {source.output} · {taskLabel(source.task)}</button>
-        {/if}
-      {/each}
-    {/if}
+    {#each evidenceSources(evidence) as source (source.id)}
+      <button class="quiet" disabled={reading} onclick={() => showEvidence(source.id)}>View source · {source.label} · {taskLabel(source.id)}</button>
+    {/each}
     {#if evidence.result_restricted}
       <p>Access to this result is restricted.</p>
     {:else if evidence.result}
+      <CommandResults task={evidence} />
       {#if !evidence.result.text_unavailable && evidence.result.text}
         {@const preview = resultPreview(evidence.result)}
         {@const limitNotice = modelLimitNotice(evidence.result, preview)}
@@ -430,6 +439,8 @@
         <p class="notice">This result has multiple outputs. The preview may show a different one. Check the named output for each requirement before approving.</p>
       {/if}
       <OutputDownloads outputs={evidence.result.outputs} disabled={reading} showIdentity ondownload={download} />
+    {:else if evidence.state === 'failed' || evidence.state === 'stopped'}
+      <p>This task ended without a retained result.</p>
     {:else}<p>No retained result is available yet.</p>{/if}
     <button class="quiet" disabled={reading} onclick={closeEvidence}>Close evidence</button>
   {/if}

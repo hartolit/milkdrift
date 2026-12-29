@@ -311,6 +311,71 @@ fn authority_revoked_after_model_response_prevents_the_requested_file_effect() -
     Ok(())
 }
 
+fn command_results(fixture: &ModelFixture) -> TestResult<Value> {
+    use milkdrift_authority::ActorRef;
+    use milkdrift_persistence::{
+        ArtifactReadAuthority, ArtifactReadRequest, ArtifactStore, EvidenceId,
+    };
+    let result = fixture.state()?.result.ok_or("no result")?;
+    let output = result
+        .outputs
+        .get("command_results")
+        .ok_or("missing command outcomes")?;
+    assert!(result.terminal.outputs().contains(output));
+    let metadata = fixture
+        .store
+        .metadata(&milkdrift_workspace::ArtifactId::new(output.identity())?)?
+        .ok_or("missing publication")?;
+    let authority = ArtifactReadAuthority::Authorized {
+        actor: ActorRef::new("human:session")?,
+        evidence: EvidenceId::new("session-read")?,
+    };
+    let chunk = fixture.store.read_chunk(&ArtifactReadRequest::new(
+        metadata.reference().clone(),
+        0,
+        8192,
+        authority,
+    )?)?;
+    assert!(chunk.end_of_artifact);
+    Ok(serde_json::from_slice(&chunk.bytes)?)
+}
+
+#[test]
+fn command_receipts_distinguish_prose_from_process_calls_and_limit_disclosure() -> TestResult {
+    for ran in [false, true] {
+        let mut responses = Vec::new();
+        if ran {
+            responses.push(tool("process_0", json!({"inputs":{}})));
+        }
+        responses.push(
+            super::effect_stages::complete_response()
+                .replace("complete", "I ran process_0 and all tests passed"),
+        );
+        let (address, server) = sequence(responses, None)?;
+        let fixture = ModelFixture::with_tools(
+            endpoint(&address)?,
+            "Report status.",
+            Arc::new(Allow),
+            Arc::new(NoFaults),
+            vec![process_tool()?],
+            vec![],
+        )?;
+        let dispatch = fixture.runtime.tick(1)?.pop().ok_or("missing start")?;
+        assert!(dispatch.command_results().is_none());
+        fixture.runtime.execute(dispatch)?;
+        server.join().map_err(|_| "fixture server panicked")??;
+        let record = command_results(&fixture)?;
+        assert_eq!(record.get("last_output"), Some(&json!({})));
+        let expected = if ran {
+            json!([{"call":1,"tool":0,"status":"success"}])
+        } else {
+            json!([])
+        };
+        assert_eq!(record.get("commands"), Some(&expected));
+    }
+    Ok(())
+}
+
 #[test]
 fn ordinary_process_tool_uses_registered_profile_and_returns_exact_stdout() -> TestResult {
     let (address, server) = sequence(
@@ -320,16 +385,32 @@ fn ordinary_process_tool_uses_registered_profile_and_returns_exact_stdout() -> T
         ],
         None,
     )?;
-    let fixture = ModelFixture::with_limits(
+    let fixture = ModelFixture::with_task(
         endpoint(&address)?,
         "Run the configured process.",
         Arc::new(Allow),
         Arc::new(NoFaults),
         vec![process_tool()?],
         vec![],
-        milkdrift_blueprint::WorkflowLimits {
-            tool_calls_per_task: 1,
-            ..Default::default()
+        |request| {
+            request.limits.tool_calls_per_task = 1;
+            request
+                .tasks
+                .first_mut()
+                .ok_or("missing process task")?
+                .definition
+                .outputs
+                .insert(
+                    "command_results".into(),
+                    milkdrift_blueprint::TaskOutputDeclaration {
+                        max_bytes: 8192,
+                        required: true,
+                        media_type: Some(
+                            "application/vnd.milkdrift.command-results.v1+json".into(),
+                        ),
+                    },
+                );
+            Ok(())
         },
     )?;
     let dispatch = fixture
@@ -361,20 +442,30 @@ fn ordinary_process_tool_uses_registered_profile_and_returns_exact_stdout() -> T
             .ok_or("missing first request")?
             .contains("No tool calls remain")
     );
-    let notice = wire
+    let record = command_results(&fixture)?;
+    assert_eq!(
+        record.pointer("/commands/0/status"),
+        Some(&json!("success"))
+    );
+    assert_eq!(
+        record.pointer("/last_output/stdout/text"),
+        Some(&json!("real process tool result\n"))
+    );
+    let messages = wire
         .get("messages")
         .and_then(Value::as_array)
-        .and_then(|messages| messages.last())
-        .ok_or("missing last message")?;
-    assert_eq!(notice.get("role"), Some(&json!("user")));
-    assert!(
-        notice
-            .get("content")
-            .and_then(Value::as_str)
-            .is_some_and(
-                |text| text.contains("No tool calls remain") && text.contains("will not run")
-            )
-    );
+        .ok_or("missing messages")?;
+    let roles: Vec<_> = messages
+        .iter()
+        .filter_map(|m| m.get("role")?.as_str())
+        .collect();
+    assert_eq!(roles, ["system", "user", "assistant", "tool"]);
+    let instruction = wire
+        .pointer("/messages/1/content")
+        .ok_or("missing task")?
+        .to_string();
+    assert!(instruction.contains("Run the configured process."));
+    assert!(instruction.contains("No tool calls remain") && instruction.contains("will not run"));
     let feedback = wire
         .get("messages")
         .and_then(Value::as_array)

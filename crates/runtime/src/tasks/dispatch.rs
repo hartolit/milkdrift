@@ -11,7 +11,7 @@ use milkdrift_model::{
 };
 
 use super::{FrozenTaskStart, TaskRecord, WorkflowRecord, admission, scheduling};
-use crate::{ResolvedCapability, RuntimeError};
+use crate::{ExecutionDispatch, ResolvedCapability, RuntimeError};
 
 pub(super) fn check_basis(record: &WorkflowRecord) -> Result<(), RuntimeError> {
     let basis = &record.execution_authority;
@@ -85,6 +85,12 @@ pub(super) fn check(
         || dispatch.native_path_claims() != task.definition.paths
         || dispatch.project_binding() != task.definition.execution.binding()
         || dispatch.task_tools() != task.definition.tools
+        || dispatch.command_results().is_some_and(|output| {
+            task.definition
+                .outputs
+                .get(ExecutionDispatch::COMMAND_RESULTS)
+                != Some(output)
+        })
         || dispatch.revision()
             != &admission::revision_identity(&serde_json::to_vec(&task.definition)?)?
         || dispatch.execution().as_str() != format!("execution_{}", task.id)

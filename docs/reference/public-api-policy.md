@@ -492,6 +492,16 @@ managed Linux pin helper. This entry point exists for the isolated process
 that prepares a single container start. It grants no resource administration
 operation through the public task protocol.
 
+## Command results in a model task
+
+`ExecutionDispatch::COMMAND_RESULTS` names the output shared by the scheduler,
+assessment input builder and host. `ExecutionDispatch::command_results()` exposes
+the accepted declaration through preparation and renewed entry authority. The
+host uses its media type and byte allowance to decide whether to retain text.
+An older start without the optional field cannot opt into text by resuming.
+The declaration grants no tool access. Result readers use existing artifact
+permissions and named outputs.
+
 ## Stopping an entered process
 
 The runtime reports `ExecutorError::StopRequested` on a heartbeat or after

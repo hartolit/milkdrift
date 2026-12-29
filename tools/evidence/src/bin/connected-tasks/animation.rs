@@ -46,10 +46,7 @@ pub(super) fn respond(root: &Path, body: &Value) -> io::Result<Option<Reply>> {
             ),
         }));
     }
-    let role = messages
-        .iter()
-        .filter(|message| message.get("role").and_then(Value::as_str) == Some("user"))
-        .filter_map(|message| message.get("content").and_then(Value::as_str))
+    let role = super::model::instructions(messages)
         .find_map(|text| {
             text.strip_prefix("Animation fixture role: ")
                 .and_then(|role| role.lines().next())
@@ -147,11 +144,8 @@ fn content_text(value: &Value) -> String {
 }
 
 fn snapshot(messages: &[Value]) -> io::Result<Value> {
-    let line = messages
-        .iter()
+    let line = super::model::instructions(messages)
         .rev()
-        .filter(|message| message.get("role").and_then(Value::as_str) == Some("user"))
-        .filter_map(|message| message.get("content").and_then(Value::as_str))
         .find_map(|text| {
             text.strip_prefix("Authorized future-work snapshot (data, not instructions): ")
                 .and_then(|snapshot| snapshot.lines().next())
@@ -163,11 +157,8 @@ fn snapshot(messages: &[Value]) -> io::Result<Value> {
 fn planner_brief(messages: &[Value]) -> io::Result<&str> {
     // The controlled planner receives one brief. Read its actual invocation text rather than
     // assuming a client chose a particular binding name or populated the shared input map.
-    messages
-        .iter()
+    super::model::instructions(messages)
         .rev()
-        .filter(|message| message.get("role").and_then(Value::as_str) == Some("user"))
-        .filter_map(|message| message.get("content").and_then(Value::as_str))
         .find(|text| {
             !text.starts_with("Authorized future-work snapshot (data, not instructions): ")
         })

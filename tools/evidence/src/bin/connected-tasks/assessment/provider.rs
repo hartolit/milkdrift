@@ -81,24 +81,55 @@ fn reply(directory: &Path, race: bool, body: &Value, user: &str) -> EvidenceResu
     Ok(response)
 }
 
-fn evidence(body: &Value) -> EvidenceResult<Vec<&str>> {
+fn evidence(body: &Value) -> EvidenceResult<Vec<String>> {
     let messages = body
         .get("messages")
         .and_then(Value::as_array)
         .ok_or("missing messages")?;
-    Ok(messages
+    let mut inputs = std::collections::BTreeMap::new();
+    for (label, text) in messages
         .iter()
         .filter(|message| message.get("role").and_then(Value::as_str) == Some("user"))
         .filter_map(|message| message.get("content").and_then(Value::as_array))
         .flatten()
         .filter_map(|part| part.get("text").and_then(Value::as_str))
         .filter_map(|part| {
-            part.strip_prefix("BEGIN MILKDRIFT EVIDENCE ")?
-                .split_once('\n')?
-                .1
-                .strip_suffix("\nEND MILKDRIFT EVIDENCE")
+            let (label, text) = part
+                .strip_prefix("BEGIN MILKDRIFT EVIDENCE ")?
+                .split_once('\n')?;
+            Some((label, text.strip_suffix("\nEND MILKDRIFT EVIDENCE")?))
         })
-        .collect())
+    {
+        let label: Value = serde_json::from_str(label)?;
+        let name = required_text(&label, &["input"])?;
+        ensure(
+            inputs.insert(name, (label, text)).is_none(),
+            "duplicate evidence label",
+        )?;
+    }
+    // The prompt may refer to a sibling full response. Accept the answer
+    // only if the selected final_text digest verifies the resolved bytes.
+    let mut texts = Vec::new();
+    for (label, text) in inputs.values() {
+        let answer = if let Some(name) = text
+            .strip_prefix("Identical content in input ")
+            .and_then(|link| link.strip_suffix(" at response.text."))
+        {
+            let (_, full) = inputs.get(name).ok_or("missing referenced response")?;
+            let response = milkdrift_model::ModelResponseDocument::from_json(full.as_bytes())?;
+            let answer = response.body().text();
+            let digest = milkdrift_workspace::ContentDigest::for_bytes(answer.as_bytes());
+            ensure(
+                label.get("content_digest") == Some(&json!(digest)),
+                "wrong linked answer",
+            )?;
+            answer.to_owned()
+        } else {
+            (*text).to_owned()
+        };
+        texts.push(answer);
+    }
+    Ok(texts)
 }
 
 fn proposal(body: &Value, user: &str) -> EvidenceResult<(&'static str, Value)> {
@@ -141,7 +172,7 @@ fn proposal(body: &Value, user: &str) -> EvidenceResult<(&'static str, Value)> {
     if objective == super::CLOCK {
         let verifier = id(super::VERIFIER)?;
         ensure(
-            observations.len() == 1 && evidence(body)?.contains(&"local"),
+            observations.len() == 1 && evidence(body)?.iter().any(|text| text == "local"),
             "expected the clock verifier's local result",
         )?;
         let event = match (
@@ -179,7 +210,7 @@ fn proposal(body: &Value, user: &str) -> EvidenceResult<(&'static str, Value)> {
     if observations.len() == 2 {
         let result = trace(instructions, &timing)?;
         ensure(
-            publications.contains(&result.as_str()),
+            publications.contains(&result),
             "the next assessment lacks the actual trace output",
         )?;
         return Ok((

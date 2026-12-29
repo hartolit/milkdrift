@@ -103,24 +103,24 @@ impl ModelFixture {
         tools: Vec<milkdrift_blueprint::TaskTool>,
         paths: Vec<milkdrift_blueprint::TaskPathAccess>,
     ) -> TestResult<Self> {
-        Self::with_limits(
+        Self::with_task(
             profile,
             instructions,
             authority,
             faults,
             tools,
             paths,
-            WorkflowLimits::default(),
+            |_| Ok(()),
         )
     }
-    pub(super) fn with_limits(
+    pub(super) fn with_task(
         profile: EndpointProfile,
         instructions: &str,
         authority: Arc<dyn AuthorityEvaluator>,
         faults: Arc<dyn milkdrift_redb_store::FaultInjector>,
         tools: Vec<milkdrift_blueprint::TaskTool>,
         paths: Vec<milkdrift_blueprint::TaskPathAccess>,
-        limits: WorkflowLimits,
+        configure: impl FnOnce(&mut WorkflowCreate) -> TestResult,
     ) -> TestResult<Self> {
         let directory = tempfile::tempdir()?;
         let clock = Arc::new(ManualClock::new(1000));
@@ -152,7 +152,7 @@ impl ModelFixture {
                 0,
             )?,
         );
-        let request = WorkflowCreate {
+        let mut request = WorkflowCreate {
             project_id: None,
             title: "Model session task".into(),
             description: "Actual ordinary runtime to provider".into(),
@@ -188,9 +188,10 @@ impl ModelFixture {
                     "captured project evidence".into(),
                 )?,
             )]),
-            limits,
+            limits: WorkflowLimits::default(),
             finish_when_settled: true,
         };
+        configure(&mut request)?;
         let receipt = control.create(&actor, "session-task", request)?;
         let workflow = receipt.workflow;
         let task = runtime

@@ -70,6 +70,22 @@ explicitly selects `max_tokens` or `max_completion_tokens`; its server contract 
 generated tokens, including reasoning. Provider options use the mapping's explicit
 extension namespace and cannot overwrite already emitted request fields.
 
+Some chat templates require strictly alternating user and assistant turns.
+For OpenAI-compatible requests, the adapter groups consecutive opening user
+messages into one turn after the system selection. Evidence keeps its labels
+and precedes the task and any review instructions. The adapter leaves later
+assistant calls and tool replies in order. The runtime keeps the original
+messages for replay and accounting uses the actual encoded request.
+
+An ongoing review can select the same answer and provider metadata twice,
+once inside the complete model response and once as separate outputs.
+After reading and checking every input, the adapter can point a duplicate
+to the matching field in the same observation. This keeps both source
+labels and the full response. Different bytes, a different observation or
+an unreadable response document prevent the substitution. All original
+inputs count toward materialization limits. A review that still exceeds
+the request limit stops before contacting the model.
+
 Some OpenAI-compatible servers send private reasoning in a separate `reasoning_content` string
 on the assistant message or a streamed delta. The adapter discards that string and records
 `reasoning_omitted: true` under `org.milkdrift.openai/response` when it had content. Only the

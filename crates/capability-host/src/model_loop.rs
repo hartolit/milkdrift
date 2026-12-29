@@ -24,6 +24,7 @@ use std::{
     },
 };
 
+mod commands;
 mod files;
 mod reporting;
 use reporting::{LoopReports, RoundReports};
@@ -175,6 +176,9 @@ impl ModelToolLoopAdapter {
                     });
                 }
             }
+        }
+        if !processes.is_empty() {
+            commands::validate(context.command_results.as_ref())?;
         }
         task = task_with(
             &task,
@@ -606,10 +610,21 @@ impl ModelToolLoopAdapter {
                 None
             };
             outputs.insert(
-                name,
+                name.as_str(),
                 serde_json::json!({"reference": reference, "text": content}),
             );
         }
+        reports.commands.observe(
+            call,
+            tool.index,
+            observed.terminal.status(),
+            &outputs,
+            context
+                .command_results
+                .as_ref()
+                .and_then(|output| output.media_type.as_deref())
+                == Some(commands::MEDIA),
+        );
         serde_json::to_string(&serde_json::json!({"status": observed.terminal.status(), "failure": observed.terminal.failure(), "outputs": outputs})).map_err(adapter_error)
     }
 }
@@ -669,6 +684,9 @@ impl CapabilityAdapter for ModelToolLoopAdapter {
         let mut operations = self.model.task_authoring();
         for contract in operations.values_mut() {
             contract.supports_file_tools = cfg!(target_os = "linux") && contract.supports_tools;
+            if contract.supports_tools {
+                contract.outputs.push(commands::port());
+            }
         }
         operations
     }
@@ -785,9 +803,14 @@ fn task_with(
     // and after the last allowed call the model can still report what happened.
     let mut tools = Vec::new();
     if remaining == 0 {
-        // With the catalog withdrawn its descriptions are gone too. Keep
-        // this notice separate from the exact observation and call ID.
-        messages.push(Message::new(MessageRole::User,vec![ContentPart::Text {
+        // Put the request-scoped notice alongside the task, before tool
+        // history. A new user turn after a tool result breaks alternating
+        // chat templates. Leave the observed result and call ID intact.
+        let position = messages
+            .iter()
+            .take_while(|message| message.role() == MessageRole::User)
+            .count();
+        messages.insert(position, Message::new(MessageRole::User,vec![ContentPart::Text {
             text:"Milkdrift tool limit reached. No tool calls remain. Return your final answer using the observed results. State what is still unverified or blocked. Commands in your answer will not run.".into(),
         }],None).map_err(adapter_error)?);
     } else {

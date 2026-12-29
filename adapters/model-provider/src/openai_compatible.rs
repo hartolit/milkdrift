@@ -15,6 +15,33 @@ use serde_json::{Map, Value, json};
 use crate::adapter::MaterializedContextPart;
 use crate::http::HttpError;
 
+// The runtime freezes task text and the assessment snapshot separately.
+// Templates that alternate roles need those and any selected evidence in
+// one user turn. Preserve part order, labels and all later tool exchanges.
+fn join_initial_user_turn(messages: &mut Vec<Value>) -> Result<(), HttpError> {
+    let count = messages
+        .iter()
+        .skip(1) // the injected input selection
+        .take_while(|message| message.get("role").and_then(Value::as_str) == Some("user"))
+        .count();
+    if count < 2 {
+        return Ok(());
+    }
+    let mut parts = Vec::new();
+    for mut message in messages.drain(1..=count) {
+        if !parts.is_empty() {
+            parts.push(json!({"type":"text","text":"\n\n"}));
+        }
+        match message.get_mut("content").map(Value::take) {
+            Some(Value::Array(content)) => parts.extend(content),
+            Some(Value::String(text)) => parts.push(json!({"type":"text","text":text})),
+            _ => return Err(HttpError::Policy("user turn lacks text or content parts")),
+        }
+    }
+    messages.insert(1, json!({"role":"user","content":parts}));
+    Ok(())
+}
+
 pub(crate) fn request(
     task: &ModelTaskRequest,
     model: &str,
@@ -96,6 +123,7 @@ pub(crate) fn request(
         }
         messages.insert(1, json!({"role":"user","content":content}));
     }
+    join_initial_user_turn(&mut messages)?;
     let mut root = Map::from_iter([
         ("model".to_owned(), Value::String(model.to_owned())),
         ("messages".to_owned(), Value::Array(messages)),
@@ -617,6 +645,37 @@ fn merge_extensions(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_initial_user_messages_share_a_turn() {
+        use serde_json::json;
+        let mut messages = vec![
+            json!({"role":"system","content":"selection"}),
+            json!({"role":"user","content":[{"type":"text","text":"evidence"},{"type":"image_url","image_url":{"url":"data:image/png;base64,eA=="}}]}),
+            json!({"role":"user","content":"task"}),
+            json!({"role":"user","content":"assessment"}),
+            json!({"role":"assistant","content":"answer"}),
+            json!({"role":"user","content":"next question"}),
+        ];
+        let history = messages.split_off(4);
+        messages.extend(history.clone());
+        assert!(super::join_initial_user_turn(&mut messages).is_ok());
+        assert_eq!(messages.len(), 4);
+        assert_eq!(
+            messages.first(),
+            Some(&json!({"role":"system","content":"selection"}))
+        );
+        assert_eq!(
+            messages.get(1),
+            Some(&json!({"role":"user","content":[
+                {"type":"text","text":"evidence"},
+                {"type":"image_url","image_url":{"url":"data:image/png;base64,eA=="}},
+                {"type":"text","text":"\n\n"},{"type":"text","text":"task"},
+                {"type":"text","text":"\n\n"},{"type":"text","text":"assessment"}
+            ]}))
+        );
+        assert_eq!(messages.get(2..), Some(history.as_slice()));
+    }
+
     #[test]
     fn response_roles_and_unmapped_message_content_are_refused() {
         for message in [

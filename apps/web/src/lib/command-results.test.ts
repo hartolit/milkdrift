@@ -1,0 +1,72 @@
+import { describe, expect, it } from 'vitest';
+import { acceptedTask } from './canvas.test-fixtures';
+import { commandResults, hasCommandTool } from './command-results';
+
+function published(commands: unknown[], last_output = {}) {
+  const task = acceptedTask();
+  task.definition.tools = [{ kind: 'process', capability: { id: 'worker', operation: 'workspace.execute' } }];
+  const answer = '✓ All done';
+  const report = JSON.stringify({ schema_version: 1, commands, last_output });
+  function output(artifact_id: string, media_type: string, value: string) {
+    return { available: true, artifact_id, media_type, bytes: new TextEncoder().encode(value).length };
+  }
+  const outputs = {
+    final_text: output('answer', 'text/plain', answer),
+    model_response: output('response', 'application/json', '{}'),
+    command_results: output('commands', 'application/vnd.milkdrift.command-results.v1+json', report),
+  };
+  return { ...task, result: {
+    outputs, artifacts: ['response', 'answer', 'commands'], text: [answer, '{}', report].join('\n'),
+    text_unavailable: false, text_truncated: false, follow_up_output: null, digest: '', input_digests: {},
+  } };
+}
+
+describe('command outcomes', () => {
+  const failure = { call: 1, tool: 0, status: 'failure' };
+  const success = { call: 2, tool: 0, status: 'success' };
+  it('distinguishes an answer without tool access from a model choosing not to run a command', () => {
+    const task = published([]);
+    task.definition.tools = [];
+    task.definition.execution = { kind: 'bound', binding: {
+      project_id: 'p', generation: 1, folder: { requested: '/p', physical: '/p', identity: 'p' },
+      tools: [], access: 'none', paths: [], scopes: [], settings: { environment: { kind: 'host' }, allow_changes: false },
+    } };
+    expect(commandResults(task)).toMatchObject({ label: 'Answer only · No project access or tools', warning: false });
+    expect(commandResults({ ...task, result_restricted: true })).toBeUndefined();
+    task.definition.execution = { kind: 'restricted' };
+    expect(commandResults(task)).toBeUndefined();
+  });
+  it('distinguishes no command from failed or recovered work independently of the answer', () => {
+    expect(commandResults(published([failure, { ...failure, call: 2 }]))?.label).toBe('All 2 commands failed');
+    expect(commandResults(published([]))).toMatchObject({ label: 'No commands ran', warning: true });
+    expect(commandResults(published([failure], { stderr: { text: 'failed', omitted_bytes: 10 } })))
+      .toEqual({ label: 'Command failed', warning: true, output: 'Earlier output omitted (10 bytes)\nfailed' });
+    const text = JSON.stringify({ stdout: '12 passed', stderr: '' });
+    expect(commandResults(published([failure, success], { worker_result: { text, omitted_bytes: 0 } })))
+      .toEqual({ label: '2 commands · Last succeeded · 1 unsuccessful', warning: false, output: '12 passed' });
+  });
+  it('only offers evidence for the selected command access', () => {
+    const { definition } = published([]);
+    expect(hasCommandTool(definition)).toBe(true);
+    definition.execution = { kind: 'explicit', expected_generation: 1, tools: [], access: 'none',
+      settings: { environment: { kind: 'host' }, allow_changes: false } };
+    expect(hasCommandTool(definition)).toBe(false);
+    definition.execution.tools = definition.tools;
+    expect(hasCommandTool(definition)).toBe(true);
+    definition.execution = { kind: 'restricted' };
+    expect(hasCommandTool(definition)).toBe(false);
+  });
+  it('does not infer outcomes from partial, missing, unrelated or restricted results', () => {
+    const task = published([failure]);
+    expect(commandResults({ ...task, result_restricted: true })).toBeUndefined();
+    expect(commandResults(published([success, failure]))).toBeUndefined();
+    expect(commandResults(published([{ ...success, tool: 1 }]))).toBeUndefined();
+    task.result.outputs.command_results.available = false;
+    expect(commandResults(task)).toBeUndefined();
+    task.result.outputs.command_results.available = true;
+    task.result.text = task.result.text.slice(0, -1);
+    expect(commandResults(task)).toBeUndefined();
+    task.result.text = JSON.stringify({ schema_version: 1, commands: [success] });
+    expect(commandResults(task)).toBeUndefined();
+  });
+});

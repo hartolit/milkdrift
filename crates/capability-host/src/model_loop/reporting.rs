@@ -1,4 +1,4 @@
-use super::{adapter_error, limits, rejected};
+use super::{adapter_error, commands, limits, rejected};
 use crate::{AdapterError, AdapterExecutionContext, AdapterReporter, InvocationDataAccess};
 use milkdrift_capability::{
     AdmissionBound, AdmissionMonetaryBound, ArtifactReference, ErrorClass,
@@ -34,6 +34,7 @@ pub(super) struct LoopReports<'a> {
     cost: Option<u64>,
     currency: Option<String>,
     files: Vec<ArtifactReference>,
+    pub(super) commands: commands::Commands,
 }
 impl<'a> LoopReports<'a> {
     pub(super) fn new(
@@ -57,6 +58,7 @@ impl<'a> LoopReports<'a> {
             cost: Some(0),
             currency: None,
             files: Vec::new(),
+            commands: commands::Commands::default(),
         }
     }
     pub(super) fn enter(
@@ -223,6 +225,36 @@ impl<'a> LoopReports<'a> {
             })?;
         }
         let mut outputs = observed.terminal.outputs().to_vec();
+        if observed.terminal.status() == TerminalStatus::Success
+            && self
+                .context
+                .task_tools
+                .iter()
+                .any(|tool| matches!(tool, milkdrift_blueprint::TaskTool::Process { .. }))
+        {
+            let allowance = self
+                .context
+                .command_results
+                .as_ref()
+                .map(|output| output.max_bytes);
+            let bytes = self.commands.encode(allowance)?;
+            let reference = self
+                .data
+                .publish_bytes(
+                    self.context,
+                    self.request,
+                    commands::NAME,
+                    commands::MEDIA,
+                    &bytes,
+                    limits(),
+                )
+                .map_err(adapter_error)?;
+            self.emit(InvocationEventKind::Output {
+                name: commands::NAME.into(),
+                reference: reference.clone(),
+            })?;
+            outputs.push(reference);
+        }
         if matches!(
             observed.terminal.status(),
             TerminalStatus::Success | TerminalStatus::Uncertain

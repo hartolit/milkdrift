@@ -210,7 +210,23 @@ async fn reply(
             .ok_or(StatusCode::BAD_REQUEST)?
             .iter()
             .filter(|v| v.get("role").and_then(Value::as_str) == Some("user"))
-            .filter_map(|v| v.get("content")?.as_str())
+            .filter_map(|v| v.get("content"))
+            .flat_map(|content| {
+                // In the combined opening turn, labelled artifact blocks
+                // precede the task and snapshot. Only the latter select
+                // a fixture action.
+                let task_parts = content
+                    .as_array()
+                    .into_iter()
+                    .flat_map(|parts| {
+                        parts.split(|p| p.get("text").and_then(Value::as_str) == Some("\n\n"))
+                    })
+                    .filter_map(|part| {
+                        let [text] = part else { return None };
+                        text.get("text")?.as_str()
+                    });
+                content.as_str().into_iter().chain(task_parts)
+            })
             .collect::<Vec<_>>()
             .join("\n");
         if let Some(start) = state.resume.get() {
@@ -283,6 +299,7 @@ impl Responses {
                 .filter_map(|m| m.get("content")?.as_array())
                 .flatten()
                 .filter_map(|part| part.get("text")?.as_str())
+                .filter(|text| text.starts_with("BEGIN MILKDRIFT EVIDENCE "))
                 .flat_map(str::lines)
                 .find(|line| line.starts_with(pair::SAMPLE))
                 .ok_or("missing prior calibration artifact")?;

@@ -627,6 +627,9 @@ fn owner_replacement_publishes_to_the_reviewer_only_when_selected_as_evidence() 
             .ok_or("missing reviewer start")?;
         let observation = super::grants::observation(&review.definition.instructions, &reader)?;
         assert_eq!(observation.is_some(), selected);
+        if let Some(answer) = observation {
+            assert_eq!(answer.get("model_tools"), Some(&json!([])));
+        }
         let published = row
             .tasks
             .get(&reader)

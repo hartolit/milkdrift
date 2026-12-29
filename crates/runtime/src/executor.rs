@@ -378,6 +378,8 @@ pub struct ExecutionDispatch {
     native_path_claims: Vec<milkdrift_blueprint::TaskPathAccess>,
     #[serde(default)]
     task_tools: Vec<milkdrift_blueprint::TaskTool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    command_results: Option<milkdrift_blueprint::TaskOutputDeclaration>,
     #[serde(default)]
     maximum_tool_calls: u32,
     run: RunId,
@@ -423,6 +425,7 @@ impl ExecutionDispatch {
             task_artifact_budget: None,
             native_path_claims: Vec::new(),
             task_tools: Vec::new(),
+            command_results: None,
             maximum_tool_calls: 0,
             run,
             revision,
@@ -482,6 +485,7 @@ impl ExecutionDispatch {
             dispatch.task_artifact_budget = self.task_artifact_budget.clone();
             dispatch.native_path_claims = self.native_path_claims.clone();
             dispatch.task_tools = self.task_tools.clone();
+            dispatch.command_results.clone_from(&self.command_results);
             dispatch.maximum_tool_calls = self.maximum_tool_calls;
             dispatch.project_binding = self.project_binding.clone();
             dispatch
@@ -542,6 +546,25 @@ impl ExecutionDispatch {
         self.task_tools = tools;
         self.maximum_tool_calls = maximum_calls;
         self
+    }
+
+    /// Name of the optional result through which a process-enabled model
+    /// task can explicitly request command output alongside status.
+    pub const COMMAND_RESULTS: &str = "command_results";
+
+    pub(crate) fn with_command_results(
+        mut self,
+        definition: &milkdrift_blueprint::TaskDefinition,
+    ) -> Self {
+        self.command_results = definition.outputs.get(Self::COMMAND_RESULTS).cloned();
+        self
+    }
+
+    /// The original output declaration. Absence, including on an older
+    /// frozen start, gives the host no permission to include output text.
+    #[must_use]
+    pub const fn command_results(&self) -> Option<&milkdrift_blueprint::TaskOutputDeclaration> {
+        self.command_results.as_ref()
     }
 
     /// Retains the accepted native folder and environment through preparation and entry.

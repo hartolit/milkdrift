@@ -3624,7 +3624,52 @@ passed all 18 tests with the generated CLI. The demo returned score 25
 and IDs A D. An independent comparison enumerated every subset of each
 of 2,000 small schedules. The unattended workflow remained incomplete.
 Automated tests cover the project schema and final tool notice added
-after this run. Their effect on Qwen remains unmeasured.
+after this run.
+
+The next Nightwatch exercise gave each reviewer three offers using the
+same nested method. It could repair the planner and verify the reader,
+build the CLI or investigate a failed or unverified check. Each fresh
+workflow allowed five reviews and four commands per job. The host
+published command outcomes and the owner opted into the last output
+excerpt. No operator edited a project or redirected an active review.
+
+Qwen saw five failed planner tests in the output of a completed model
+task. The browser showed all four failed commands. The reviewer cited the
+failures and started recovery. The planner still passed only two of seven
+tests on an independent rebuild. Review stopped on a proposal that asked
+for write access while disallowing changes. No CLI was built.
+
+Mistral Small 4 (119B, UD-IQ3_S) ran on CPU. Its chat template initially
+refused consecutive user messages. With the evidence and instructions in
+one turn, it chose to wait for work it had not started. In another fresh
+workflow it proposed a permission record in place of a task capability.
+One automatic correction still lacked required fields. The browser showed
+that retries had stopped. All seven files matched the starter and no tests
+ran. The tighter capability schema has unit coverage but was not retested
+with Mistral.
+
+With the tighter schema, Qwen detected two planner failures and started
+recovery. Both jobs reached their four-command limit. It then proposed a
+valid task to sort observations by end time, but chose no project access
+or tools. The resulting answer could not change files. The fourth review
+exceeded the request allowance before inference. A clean rebuild passed
+five of seven planner tests and five of five reader tests. The independent
+comparison failed on its first schedule. The CLI was missing.
+
+On reconnect the updated browser grouped 14 outputs under four source
+links. The repair showed no project access and the recovery excerpt
+showed both failures. The later review manifest exposes the tools that
+were available to each model. In seven controlled review requests the
+adapter linked nine copies each of answer text and provider metadata
+to the full responses. The controlled reviewer checked the digest of
+each linked answer against the selected input. These changes have not
+been measured on another live Nightwatch run.
+
+All 33 strict checks passed. The workspace listed 1,642 tests. Of these,
+1,632 passed and ten were ignored. The web checks, lint and build passed,
+as did 362 web tests and seven targeted browser tests. In both feature
+sets the runtime added the command result name and declaration reader.
+The host and model provider inventories showed no new public items.
 
 The provider tests exercise a different boundary. Complete chat replies
 and streams with an explicit length stop retain the text and usage without

@@ -1,3 +1,4 @@
+import { commandResults } from './command-results';
 import { heldLabel, modelLimitNotice, readableReason, reviewDecisionLabel, resultPreview, stateLabel, timeLabel } from './presentation';
 import type { DecisionDraft } from './review';
 import { methodInputLabel, type MethodUseDraft } from './methods';
@@ -372,7 +373,7 @@ export function projectGraph(canvas: CanvasState, workflow: WorkflowReadDto | nu
       || (summary.state === 'running' && summary.started_at !== null && `Started ${timeLabel(summary.started_at)}`)
       || (decision && `Decision · ${reviewDecisionLabel(decision.disposition)} · ${readableReason(decision.reason)?.slice(0, 100)}`)
       || (summary.started_at === null && !held ? 'Ready when inputs arrive'
-        : limit || preview?.text.slice(0, 100) || summary.description || 'Inspect task');
+        : limit || (detail && commandResults(detail)?.label) || preview?.text.slice(0, 100) || summary.description || 'Inspect task');
     const parts = origin ? [description, ...flags] : [...flags, description];
     nodes.push({ id: summary.id, kind: 'task', label, detail: parts.filter(Boolean).join(' · '), state: summary.state, status: stateLabel(summary).toLowerCase(), draft: !!draft, position: position(summary.id, column) });
   }

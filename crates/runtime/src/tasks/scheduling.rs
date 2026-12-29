@@ -480,6 +480,7 @@ impl TaskRuntime {
             request,
         )?
         .for_task(budget, task.definition.paths.clone())
+        .with_command_results(&task.definition)
         .with_task_tools(
             task.definition.tools.clone(),
             workflow.limits.tool_calls_per_task,

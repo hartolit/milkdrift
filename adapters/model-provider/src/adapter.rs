@@ -38,6 +38,7 @@ use crate::{
 
 mod authoring;
 mod report;
+mod review;
 
 use report::{ProviderFailure, report_failure, report_uncertain};
 
@@ -254,9 +255,15 @@ impl ModelEndpointAdapter {
             }
         };
         let task = self.load_task(context, request, limits, &mut materialization)?;
-        let context_parts =
+        let mut context_parts =
             self.load_context_parts(context, request, limits, &mut materialization)?;
         self.negotiate(&task, &context_parts)?;
+        if task
+            .structured_output()
+            .is_some_and(|output| output.name() == "milkdrift_assessment")
+        {
+            review::link_copies(request, &mut context_parts);
+        }
         let materialization = RefCell::new(materialization);
         let load = |reference: &milkdrift_capability::ArtifactReference| {
             if let Some(selection) = context.direct_selection() {

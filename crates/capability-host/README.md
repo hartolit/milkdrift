@@ -57,6 +57,14 @@ call that same worker through its admitted process tool. Each call checks the pa
 native claim and the selected generation again before entry. The managed installation also
 protects the worker's own working volume, even for read-only project access.
 
+A model can describe work it never ran. The tool loop records process outcomes
+from settled adapter reports before returning feedback to the model. A successful
+model task with process access publishes those outcomes independently of its
+answer, even when it never used a command. An uncertain process still prevents
+normal settlement. To include a bounded excerpt from the last process, declare
+[command results](../../docs/reference/control-api.md#command-results) with the
+documented media type. Check what that program prints before sharing its result.
+
 An overlapping writer blocks readers and writers, including callers using symlink aliases.
 Workflow tasks wait and retry the frozen start through bounded scheduling. Direct and peer
 invocations refuse contention before entry. Claims survive host loss and uncertain results.
@@ -114,8 +122,9 @@ runtime alone creates or schedules tasks. A task without tools keeps the ordinar
 path. A task with tools reserves the complete maximum conversation before its first request, using
 the provider's profile-wide token/charge ceilings and the configured process tools' enforceable
 duration/output bounds. Tool descriptions show how many calls remain across all tools.
-After the last call, the host withdraws the tools and sends a separate
-message asking for a final answer that identifies anything still unverified.
+After the last call, the host withdraws the tools. It puts a final answer
+reminder alongside the task before the tool history so a chat template
+can alternate roles. The reminder asks what remains unverified.
 The tool result stays intact. A command printed in the answer is text and
 cannot run.
 The host still refuses calls beyond the limit. The maximum is 16 calls.

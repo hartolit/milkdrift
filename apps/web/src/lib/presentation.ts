@@ -87,11 +87,15 @@ function reservationMessage(reason: string): string | null {
 }
 
 export function reviewDecisionLabel(disposition: string) {
+  if (disposition === 'unavailable') return 'no review result';
   return disposition === 'malformed' ? 'incomplete proposal' : disposition.replaceAll('_', ' ');
 }
 
 /** Keep generated input identities in diagnostics so waiting messages stay readable. */
 export function readableReason(reason: string | null, dependency?: (id: string) => string | undefined): string | null {
+  if (reason === 'local preparation refused before entry: executor failed before adapter entry: prepared model request exceeds its input or output token contract') {
+    return 'The request was too large for this model’s limits. Nothing was sent. Try fewer inputs or a model with a larger allowance.';
+  }
   if (reason === 'invalid task transition: only investigation or repair can introduce work') {
     return 'The proposed task changes did not match the reviewer’s decision. No work was added.';
   }

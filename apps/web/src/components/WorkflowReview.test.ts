@@ -34,7 +34,7 @@ const preview: DirectionPreviewDto = {
 const base = '/v1/workflows/workflow-a';
 const previewPath = base + '/direction-preview';
 const changePath = base + '/changes';
-function setup(options: Partial<WorkflowReviewDto> = {}, drawing = false, copies = false, cutoff = false) {
+function setup(options: Partial<WorkflowReviewDto> = {}, drawing = false, copies = false, cutoff = false, failedReview = false) {
   const task = acceptedTask('r');
   task.definition.title = 'Challenge';
   task.state = 'completed';
@@ -47,6 +47,17 @@ function setup(options: Partial<WorkflowReviewDto> = {}, drawing = false, copies
   }
   const calibration = acceptedTask('k');
   calibration.definition.title = 'Calibration';
+  if (failedReview) {
+    task.state = 'failed';
+    task.result = null;
+    task.reason = 'local preparation refused before entry: executor failed before adapter entry: prepared model request exceeds its input or output token contract';
+    task.frozen = { inputs: {}, entered: false, actor_id: 'a', grant_id: 'g', grant_revision: 1, capability_generation: 1 };
+    for (const output of ['model_response', 'final_text', 'private']) {
+      task.definition.inputs[output] = { kind: 'task_output', task: 'k', output, optional: false };
+      task.frozen.inputs[output] = { restricted: output === 'private', kind: 'artifact', name: null,
+        artifact_id: output, text: null, text_truncated: false, digest: null };
+    }
+  }
   const verifier = acceptedTask('v');
   verifier.definition.title = 'Trace verifier';
   verifier.definition.outputs.verdict = { required: true, media_type: 'text/plain', max_bytes: 4096 };
@@ -87,6 +98,21 @@ async function setReviewer(requirement: string, rounds: string, stall: string) {
   await enter('Maximum rounds', rounds);
   await enter('Consecutive rounds without progress', stall);
 }
+
+it('explains an oversized review before entry and links each visible source once', async () => {
+  const failed = { ...assessment, decisions: [{ ...assessment.decisions[0], disposition: 'unavailable', tasks: [] }] };
+  const { submissions } = setup({ assessments: [failed] }, false, false, false, true);
+  await click('Workflow');
+  await click('Inspect review · Challenge');
+  await screen.findByText('Evidence · Challenge');
+  expect(screen.getByText('This task ended without a retained result.')).toBeTruthy();
+  expect(screen.getAllByText(/Nothing was sent/).length).toBeGreaterThan(0);
+  expect(screen.getAllByRole('button', { name: /^View source/ })).toHaveLength(1);
+  await waitFor(() => expect(button('View source · 2 outputs · Calibration')).toHaveProperty('disabled', false));
+  await click('View source · 2 outputs · Calibration');
+  await screen.findByText('Evidence · Calibration');
+  expect(submissions()).toEqual([]);
+});
 
 it('offers assessment only to an enrolled owner with ongoing authority and a model in the direction', async () => {
   const { snapshot, rerender, submissions } = setup();

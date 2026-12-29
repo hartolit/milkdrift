@@ -98,6 +98,8 @@ it('plots recorded overlapping intervals on the same axis and excludes queued wo
 });
 
 it('presents required-input waiting without generated identities and preserves unknown diagnostics', () => {
+  expect(readableReason('local preparation refused before entry: executor failed before adapter entry: prepared model request exceeds its input or output token contract'))
+    .toContain('Nothing was sent');
   expect(readableReason('deterministic scheduling failed: execution duration cumulative allowance exhausted or absent'))
     .toContain('Earlier reservations still count');
   expect(readableReason('model requested more tool calls than the frozen task allowance (model_tool_loop_refused)'))

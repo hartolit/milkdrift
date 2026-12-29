@@ -628,17 +628,25 @@ these choices so a reviewer can generate a complete proposal in one reply.
 
 - Use `investigate` for additions or future revisions and `repair` for a
   correction linked to a settled failure. Include at least one concrete edit.
+  Start with the complete `capability` in `definition_example`. An entry in
+  the list of permitted operations lacks the fields that identify a suitable
+  executor. Change `exact_capability` and `operation` together when needed.
   In the task definition, list task IDs as strings in `dependencies` and map
   each ID to `success` or `settled` in `dependency_predicates`. Give each
   named output a byte limit, for example `"report": {"max_bytes": 2048}`.
   For a project task, include `execution` with the reviewed project
   generation. Choose `project` to request the configured defaults or
   `explicit` with settings, access (`none`, `read` or `write`) and tools.
-  Admission still checks project access and authority for every new task.
+  The proposal schema pairs `none` with an empty tool list. Explicit
+  `write` requires `settings.allow_changes` to be true. Changing a field
+  in an example cannot grant access. Admission still checks project
+  settings, tools and authority for every new task.
 - If the owner offered methods, `investigate` can instead select exactly one
   `activate_method` change. Use a number from this review's list. The next
   review can have a different list.
 - Use an empty change list for `keep`, `ask`, `stop` and `propose_finish`.
+  `keep` starts no work. The reviewer watches for a relevant change. A
+  method offer alone does not run the method.
 
 These recommendations cannot issue owner commands. A new task may use
 observed dependencies or new aliases in the same batch. A workflow input
@@ -739,6 +747,38 @@ The canonical response is named `model_response`, with media type
 `application/vnd.milkdrift.model-response.v1+json`. A structured-only response can have no
 `final_text`; an action task that requires a named result should declare `model_response` instead.
 Ordinary text responses may separately publish `final_text` with media type `text/plain`.
+
+### Command results
+
+A successful host model loop with a process tool also publishes `command_results`
+(`application/vnd.milkdrift.command-results.v1+json`). Version 1 has
+`schema_version: 1`, an ordered `commands` array and a `last_output` object.
+Each row gives the call number, the zero-based tool index and the observed terminal
+status. File tools have no row. An empty array records that no process ran.
+A missing publication, including one from an older host, gives no such evidence.
+
+By default `last_output` is empty. To share command output, explicitly declare
+`command_results` with that exact media type and at least 2,048 bytes. The
+host retains up to 8,192 bytes for the whole report, within the task's allowance.
+For the last process it uses `worker_result` when present, otherwise `stdout`
+and `stderr` when provided. Each value is either null for unavailable text
+or a UTF-8 suffix in `text` with an `omitted_bytes` count. Each suffix starts
+with a limit of 4,096 bytes and shrinks to fit the report. The host excludes
+arguments, but program output can itself contain sensitive data. This publication
+follows the same result access and assessment source rules as other named outputs.
+An assessment can receive it as `command_results_N` with its task binding in
+the manifest. Success describes a process exit. It cannot certify which tests ran.
+
+For a completed `model.generate` task whose results are shared, the
+observation includes `model_tools` with the available tool kinds. An empty
+array means the model had no tools. Null gives no information about tool
+access. Availability alone supplies no evidence that a call ran. Where
+the same observation includes a full model response and byte-identical
+answer text or provider metadata, the
+[adapter](../../adapters/model-provider/README.md) may refer to that
+response field in the prompt. The source bindings and artifacts stay intact.
+
+### Correcting a proposal
 
 Human edits and task starts invalidate stale model snapshots. Progress reports do not invalidate the
 source task's own snapshot. Invalid/conflicted output retains a bounded decision reason. With

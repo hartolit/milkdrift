@@ -106,6 +106,15 @@ The task editor shows whether a model can propose tasks or use tools.
 For ongoing review the client distinguishes models that can submit a proposal
 and explains required write permission before previewing the objective. The daemon checks those
 features before accepting a new or revised task. An answer can still support a manual follow-up.
+For a completed model task with command access, reviewers can compare the
+answer with the host's record of which calls failed or succeeded. The task
+can opt into sharing an excerpt from the last command. The browser flags
+missing calls and unsuccessful last calls when the full report fits the
+visible preview. The reviewer still judges whether this proves the objective.
+The review shows which tools each visible model result could use. A task
+with no tools can describe a fix but cannot apply it. Repeated copies of
+the same response fields can share prompt space. A large review can still
+stop before the model receives it.
 Shared admission validates connections to declared future outputs or actual retained named results,
 including source permissions and correction compatibility. Contextual actions expose prospective
 edits, correction, stop, removal, wait/resume, completion, limits and proposal dismissal. Exact pending

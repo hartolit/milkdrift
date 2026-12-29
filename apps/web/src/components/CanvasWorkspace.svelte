@@ -13,6 +13,8 @@
   import MethodUses from './MethodUses.svelte';
   import MethodOrigin from './MethodOrigin.svelte';
   import OutputDownloads from './OutputDownloads.svelte';
+  import CommandResults from './CommandResults.svelte';
+  import { hasCommandTool } from '../lib/command-results';
   import PeerRecovery from './PeerRecovery.svelte';
   import { canStartReview, canGuide, decisionLabels } from '../lib/review';
   import WorkflowSpending, { confirmsRenewal } from './WorkflowSpending.svelte';
@@ -413,7 +415,7 @@
     const draft = canvas.tasks.find((task) => task.id === id);
     const actual = canvas.details.find((task) => task.id === id);
     const metadata = authoring(session, draft?.definition.capability ?? actual?.definition.capability ?? { id: '', operation: '' });
-    if (draft?.version === null) return metadata?.outputs ?? [];
+    if (draft?.version === null) return metadata?.outputs.filter(port => port.name !== 'command_results' || hasCommandTool(draft.definition, project)) ?? [];
     const declarations = actual?.definition.outputs ?? {};
     const published = actual?.result?.outputs ?? {};
     return [...new Set([...Object.keys(declarations), ...Object.keys(published)])].map((name) => ({ name, label: `${metadata?.outputs.find((port) => port.name === name)?.label ?? name.replaceAll('_', ' ')}${actual?.result && !published[name] ? ' · Not published' : ''}`, required: declarations[name]?.required ?? true, media_type: declarations[name]?.media_type ?? published[name]?.media_type ?? null, max_bytes: declarations[name]?.max_bytes ?? session.task_output_limit_bytes, available: actual?.result_restricted ? false : published[name]?.available ?? (declarations[name]?.required === false || !actual?.result) }));
@@ -424,6 +426,19 @@
   const targetContract = $derived(targetDraft ? authoring(session, targetDraft.definition.capability) : undefined);
   const availableSlots = $derived(targetContract?.inputs.filter((slot) => !(slot.name in (targetDraft?.definition.inputs ?? {}))) ?? []);
   const outputPlan = $derived(connection && !connection.outcome && !connection.order ? draftOutputPlan(connection.source, connection.output) : null);
+
+  function includeCommandOutput(task: CanvasTask, include: boolean) {
+    const outputs = { ...task.definition.outputs };
+    if (include) {
+      const proposed = draftOutputPlan(task.id, 'command_results')?.command_results;
+      const used = Object.values(outputs).reduce((total, output) => total + output.max_bytes, 0);
+      if (!proposed || proposed.max_bytes + used > session.task_output_limit_bytes) {
+        throw new Error('This task has no room for command output. Remove an unused result first.');
+      }
+      outputs.command_results = proposed;
+    } else delete outputs.command_results;
+    updateDefinition(canvas, task, { ...task.definition, outputs });
+  }
 
   function draftOutputPlan(id: string, name: string) {
     const producer = canvas.tasks.find((task) => task.id === id && task.version === null);
@@ -1090,6 +1105,13 @@
                 {#if graph.nodes.some((node) => node.kind === 'task' && node.id !== draftTask!.id)}
                   <label>Run after<select value="" onchange={(event) => { if (event.currentTarget.value) attempt(() => { draftTask!.explicitDependencies = [...new Set([...draftTask!.explicitDependencies, event.currentTarget.value])]; synchronizeDependencies(draftTask!); }); }}><option value="">Choose a prerequisite task</option>{#each graph.nodes.filter((node) => node.kind === 'task' && node.id !== draftTask!.id) as node (node.id)}<option value={node.id}>{taskLabel(node.id)}</option>{/each}</select></label>
                 {/if}
+                {#if draftTask.version === null && (draftTask.definition.outputs.command_results ||
+                    (contract?.outputs.some(port => port.name === 'command_results') && hasCommandTool(draftTask.definition, project)))}
+                  {@const linked = sourceEdges.some(edge => edge.binding?.kind === 'task_output' && edge.binding.output === 'command_results')}
+                  <label class="checkbox-label"><input type="checkbox" checked={!!draftTask.definition.outputs.command_results} disabled={linked}
+                    onchange={event => attempt(() => includeCommandOutput(draftTask!, event.currentTarget.checked))} /> Include last command output</label>
+                  <p class="field-hint">Shares a short excerpt with result readers and reviewers. Check for sensitive output first.{linked ? ' Disconnect this result to turn sharing off.' : ''}</p>
+                {/if}
                 <label class="checkbox-label"><input type="checkbox" bind:checked={draftTask.definition.required} /> This task must succeed for the workflow to finish</label>
               </details>
               {#if contract?.category === 'model'}<TaskPermissions definition={draftTask.definition} {session} steered={!!workflow?.review?.direction} native={!projectId && (!draftTask.definition.execution || draftTask.definition.execution.kind === 'standalone')} onchange={(definition) => attempt(() => updateDefinition(canvas, draftTask!, definition))} onerror={(message) => canvas.error = message} />{/if}
@@ -1146,6 +1168,7 @@
             {@const limitNotice = modelLimitNotice(selectedTask.result, result)}
             {@const noAnswer = limitNotice && !outputs.final_text}
             {#if limitNotice}<p class="notice warning">{limitNotice}</p>{/if}
+            <CommandResults task={selectedTask} />
             {#if worker && selectedTask.definition.execution?.kind === 'bound'}
               <p class="field-hint">Selected Podman worker · {worker.capability} · generation {worker.generation} · {accessLabel(worker.access)} at <code>{worker.directory}</code> on {session.daemon_name}.
                 {#if selectedTask.definition.execution.binding.tools.length}The model could call this tool. Selection alone does not confirm a call.{/if}</p>

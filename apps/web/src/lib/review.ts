@@ -1,4 +1,18 @@
-import type { TaskSessionDto, WorkflowOperationDto, TaskChangeDto, WorkflowDecisionDto, WorkflowReadDto } from './protocol.generated';
+import type { TaskReadDto, TaskSessionDto, WorkflowOperationDto, TaskChangeDto, WorkflowDecisionDto, WorkflowReadDto } from './protocol.generated';
+
+// Each output from the same producer opens the same task. Link it once
+// without counting restricted inputs or repeating the same output.
+export function evidenceSources(task: TaskReadDto) {
+  const sources = new Map<string, Set<string>>();
+  for (const [name, input] of Object.entries(task.frozen?.inputs ?? {})) {
+    const source = task.definition.inputs[name];
+    if (input.restricted || !input.artifact_id || source?.kind !== 'task_output') continue;
+    const outputs = sources.get(source.task) ?? new Set<string>();
+    outputs.add(source.output);
+    sources.set(source.task, outputs);
+  }
+  return Array.from(sources, ([id, outputs]) => ({ id, label: outputs.size === 1 ? [...outputs][0] : `${outputs.size} outputs` }));
+}
 
 export function effectLabel(effect: string) {
   switch (effect) {

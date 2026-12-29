@@ -3,6 +3,7 @@
   import { SvelteMap } from 'svelte/reactivity';
   import { authoring, capabilityKey, copy, emptyDefinition, outputPlan } from '../lib/canvas';
   import { nameAvailable, nextName, readMethod } from '../lib/methods';
+  import { hasCommandTool } from '../lib/command-results';
   import { hasWorkerCommand } from '../lib/task-input';
   import type { ProjectCatalog } from '../lib/projects';
   import type { InputBinding, MethodCallDto, MethodSummaryDto, MethodTemplateDto, NewTaskDto, ProjectDto, TaskCapabilityAuthoringDto, TaskSessionDto } from '../lib/protocol.generated';
@@ -262,6 +263,8 @@
 {#each template.tasks as task, index (task.alias)}
   {@const definition = task.definition}
   {@const choice = authoring(session, definition.capability)}
+  {@const availableOutputs = choice?.outputs.filter(port => !Object.hasOwn(definition.outputs, port.name)
+      && (port.name !== 'command_results' || hasCommandTool(definition, project))) ?? []}
   {@const standalone = !definition.execution || definition.execution.kind === 'standalone'}
   {@const applied = Object.hasOwn(template.apply_instructions, task.alias) ? template.apply_instructions[task.alias] : []}
   <article class="method-step" aria-label={`Method task ${index + 1}`}>
@@ -319,7 +322,10 @@
         <button class="quiet" disabled={inUse(task.alias, name)} onclick={() => delete definition.outputs[name]}>Remove result</button>
       </div>
     {/each}
-    {#if choice?.outputs.some(port => !Object.hasOwn(definition.outputs, port.name))}
+    {#if definition.outputs.command_results}
+      <p class="field-hint">The last command’s output excerpt can be read by result readers and reviewers. Check for sensitive output before sharing.</p>
+    {/if}
+    {#if availableOutputs.length}
       <label>Declare result
         <select value="" onchange={event => {
           const next = outputPlan(session, definition, event.currentTarget.value);
@@ -327,7 +333,7 @@
           else error = 'Remove unavailable results before declaring another output.';
         }}>
           <option value="">Choose an output</option>
-          {#each choice.outputs.filter(port => !Object.hasOwn(definition.outputs, port.name)) as port (port.name)}
+          {#each availableOutputs as port (port.name)}
             <option value={port.name}>{port.label}</option>
           {/each}
         </select>
