@@ -170,6 +170,13 @@ works with `workflow preview-direction`. Inspect the preview before accepting.
 Selected sources must settle before the reviewer can use them. You can now
 disconnect. The daemon checks the evidence and admits permitted work.
 
+Allow room for a final review of completed work. For example, three
+separate method selections and a final recommendation need at least four
+rounds. A reviewer that runs out of output space or forgets to specify the
+work can use one more authorized round to correct the reply. A lost
+connection during generation can leave the result uncertain. Inspect the
+outstanding review before taking further action.
+
 After renaming a check, review the exact result it requires. A grant
 listed under its new name may concern a different result. If your proposed
 total has already been spent, the preview reports how many rounds the

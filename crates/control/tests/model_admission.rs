@@ -402,6 +402,15 @@ impl Fixture {
         text: &str,
         structured: Option<serde_json::Value>,
     ) -> TestResult {
+        self.respond_with_finish(dispatch, text, structured, FinishReason::Stop)
+    }
+    fn respond_with_finish(
+        &self,
+        dispatch: ExecutionDispatch,
+        text: &str,
+        structured: Option<serde_json::Value>,
+        finish: FinishReason,
+    ) -> TestResult {
         *self
             .executor
             .response
@@ -410,7 +419,7 @@ impl Fixture {
             text.to_owned(),
             structured.map(BoundedJson::new).transpose()?,
             Vec::new(),
-            FinishReason::Stop,
+            finish,
             Usage {
                 input_units: None,
                 output_units: None,

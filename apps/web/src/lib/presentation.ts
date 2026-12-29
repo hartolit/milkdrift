@@ -49,7 +49,9 @@ export function modelLimitNotice(result: TaskResultDto, preview: ReturnType<type
     const document = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, output.bytes)));
     if (document?.schema_version === 1 && document.response?.finish_reason === 'length'
         && document.response.text === (hasAnswer ? preview.text : '')) {
-      return 'The model reached its output limit. The answer may be incomplete. Check the last step before using it.';
+      return hasAnswer
+        ? 'The model reached its output limit. The answer may be incomplete. Check the last step before using it.'
+        : 'The model reached its output limit before returning an answer. Check for any work it already did before trying again.';
     }
   } catch {
     // Keep unfamiliar publications readable without guessing why the model stopped.
@@ -84,13 +86,20 @@ function reservationMessage(reason: string): string | null {
   return `The task needed a reservation of ${BigInt(requested).toLocaleString()} ms. The workflow had ${BigInt(available).toLocaleString()} ms available.${live} ${guidance}`;
 }
 
-/** Generated input identities belong in diagnostics, not the ordinary waiting message. */
+export function reviewDecisionLabel(disposition: string) {
+  return disposition === 'malformed' ? 'incomplete proposal' : disposition.replaceAll('_', ' ');
+}
+
+/** Keep generated input identities in diagnostics so waiting messages stay readable. */
 export function readableReason(reason: string | null, dependency?: (id: string) => string | undefined): string | null {
   if (reason === 'invalid task transition: only investigation or repair can introduce work') {
     return 'The proposed task changes did not match the reviewer’s decision. No work was added.';
   }
   if (reason === 'invalid task transition: the reviewer chose to investigate or repair but supplied no task changes') {
     return 'The reviewer requested more work but supplied no task changes.';
+  }
+  if (reason === 'invalid control contract: new project work must explicitly use the reviewed project settings or complete task settings') {
+    return 'The reviewer left out how the task should access the project. Choose project access when adding the task or offer a method with those settings.';
   }
   const missingExecutor = 'stop request outcome is unresolved: capability unavailable: no exact generation owns the cancellation invocation';
   if (reason === missingExecutor || reason?.startsWith(missingExecutor + '\n')) {

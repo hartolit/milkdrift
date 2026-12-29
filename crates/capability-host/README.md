@@ -114,7 +114,10 @@ runtime alone creates or schedules tasks. A task without tools keeps the ordinar
 path. A task with tools reserves the complete maximum conversation before its first request, using
 the provider's profile-wide token/charge ceilings and the configured process tools' enforceable
 duration/output bounds. Tool descriptions show how many calls remain across all tools.
-After the last call, the model gets the results and can answer without any tools on offer.
+After the last call, the host withdraws the tools and sends a separate
+message asking for a final answer that identifies anything still unverified.
+The tool result stays intact. A command printed in the answer is text and
+cannot run.
 The host still refuses calls beyond the limit. The maximum is 16 calls.
 Larger task policy values refuse preparation because the complete conversation must fit the
 task owner's finite durable observation allowance.

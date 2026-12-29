@@ -360,7 +360,7 @@
               </select>
             </label>
             {#if choice.reviewer}
-              <p class="field-hint">The reviewer sees your purpose and can choose this use once. Enter inputs as text. Queue up to eight offers before starting ongoing review in Workflow.</p>
+              <p class="field-hint">Purpose guides the reviewer. Use Activation prerequisites to wait for an existing task. Enter inputs as text. Queue up to eight offers before starting ongoing review in Workflow.</p>
             {/if}
           {/if}
           {#if stale && !loading}
@@ -375,7 +375,7 @@
     {/if}
     {#if draft && !pending}<button class="quiet" disabled={loading} onclick={() => { draft = undefined; current = undefined; error = ''; }}>Discard use draft</button>{/if}
     {#if !draft}
-      <h3>Queued uses ({uses.length})</h3>
+      <h3>{loading ? 'Queued uses' : `Queued uses (${uses.length})`}</h3>
       {#if workflow.can_edit && uses.length}
         <p class="field-hint">You can withdraw a waiting use even when method history is full. This releases its prerequisites without starting any tasks.</p>
       {/if}

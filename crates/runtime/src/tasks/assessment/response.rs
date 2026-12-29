@@ -70,6 +70,8 @@ impl TaskRuntime {
 
     /// Keep a refusal with its source. A late refusal cannot replace an accepted
     /// result. Only malformed output on an unchanged basis can buy one retry.
+    /// Use a fixed diagnostic for format feedback. The next reviewer sees
+    /// that message even when it cannot read the rejected response.
     ///
     /// # Errors
     /// Returns storage, clock or missing workflow errors.
@@ -118,10 +120,7 @@ impl TaskRuntime {
                 "The grant changed. Review the response and authorize the reviewer again.",
             )
         } else if malformed {
-            (
-                "malformed",
-                "The response did not match the assessment format. Return a structured disposition using the current snapshot.",
-            )
+            ("malformed", reason)
         } else {
             ("refused", reason)
         };
@@ -263,9 +262,7 @@ impl WorkflowRecord {
         let changes = &proposal.batch.changes;
         let needs_work = matches!(proposal.disposition, Choice::Investigate | Choice::Repair);
         if needs_work && changes.is_empty() {
-            return Err(invalid(
-                "the reviewer chose to investigate or repair but supplied no task changes",
-            ));
+            return Err(RuntimeError::MissingAssessmentChanges);
         }
         if !needs_work && !changes.is_empty() {
             return Err(invalid("only investigation or repair can introduce work"));

@@ -354,6 +354,27 @@ fn ordinary_process_tool_uses_registered_profile_and_returns_exact_stdout() -> T
             .1,
     )?;
     assert!(wire.get("tools").is_none_or(|value| value == &json!([])));
+    assert_eq!(requests.len(), 2);
+    assert!(
+        !requests
+            .first()
+            .ok_or("missing first request")?
+            .contains("No tool calls remain")
+    );
+    let notice = wire
+        .get("messages")
+        .and_then(Value::as_array)
+        .and_then(|messages| messages.last())
+        .ok_or("missing last message")?;
+    assert_eq!(notice.get("role"), Some(&json!("user")));
+    assert!(
+        notice
+            .get("content")
+            .and_then(Value::as_str)
+            .is_some_and(
+                |text| text.contains("No tool calls remain") && text.contains("will not run")
+            )
+    );
     let feedback = wire
         .get("messages")
         .and_then(Value::as_array)

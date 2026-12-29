@@ -87,7 +87,15 @@ fn enqueue(f: &Fixture, review: &Review, id: &str, offered: bool) -> TestResult 
 }
 
 fn choose(f: &Fixture, review: &Review, choice: u8) -> TestResult<TaskId> {
-    let dispatch = review.launch(f)?;
+    respond_choice(f, review, review.launch(f)?, choice)
+}
+
+fn respond_choice(
+    f: &Fixture,
+    review: &Review,
+    dispatch: super::ExecutionDispatch,
+    choice: u8,
+) -> TestResult<TaskId> {
     let id = TaskId::new(dispatch.node().as_str())?;
     let mut proposal = review.proposal(f, &dispatch, "investigate", vec![])?;
     *proposal
@@ -184,7 +192,18 @@ fn the_reviewer_can_reuse_a_nested_method_from_two_offers_across_restart() -> Te
     enqueue(&f, &review, "use:a", false)?;
     enqueue(&f, &review, "use:b", true)?;
     enqueue(&f, &review, "use:c", true)?;
-    let first = choose(&f, &review, 2)?;
+    let dispatch = review.launch(&f)?;
+    let schema = super::scope::schema_for(&dispatch)?;
+    let changes = schema
+        .pointer("/oneOf/1/properties/batch/properties/changes")
+        .ok_or("missing method choice")?;
+    assert_eq!(changes.get("minItems"), Some(&json!(1)));
+    assert_eq!(changes.get("maxItems"), Some(&json!(1)));
+    assert_eq!(
+        changes.pointer("/items/properties/choice/enum"),
+        Some(&json!([1, 2]))
+    );
+    let first = respond_choice(&f, &review, dispatch, 2)?;
     f.process()?;
     let policy = review.policy(&f)?;
     let decision = policy.decisions.front().ok_or("missing first method")?;

@@ -28,6 +28,11 @@ pub enum RuntimeError {
     /// A requested transition is not valid from the exact projection.
     #[error("invalid task transition: {0}")]
     InvalidTransition(String),
+    /// A current investigation or repair omitted its entire batch of changes.
+    #[error(
+        "The reviewer requested more work but supplied no task changes. Include a task change or ask for the missing information."
+    )]
+    MissingAssessmentChanges,
     /// The proposed cumulative review limit cannot pay for another round.
     #[error("Allow for the rounds already spent on this requirement ({rounds}).")]
     AssessmentLimit {

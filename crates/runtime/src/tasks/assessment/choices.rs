@@ -24,6 +24,21 @@ struct Choice {
     purpose: String,
 }
 
+pub(super) fn numbers(binding: &TaskInputBinding) -> Result<Vec<usize>, RuntimeError> {
+    let TaskInputBinding::Inline {
+        value: TaskInputValue::Text { text },
+    } = binding
+    else {
+        return Err(invalid("missing review method choices"));
+    };
+    let offers: Offers = serde_json::from_str(text)?;
+    Ok(offers
+        .choices
+        .into_iter()
+        .map(|offer| offer.choice)
+        .collect())
+}
+
 impl AssessmentRequest {
     /// Include only uses offered by this workflow's owner to this objective reviewer.
     /// No bindings or template content are shared with the reviewer.

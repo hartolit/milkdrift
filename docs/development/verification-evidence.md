@@ -3592,6 +3592,49 @@ source to the stock calculation and closed it with focus back on the
 review. The runtime cancellation test checks that the stop remains
 eligible and the deadline still accounts for elapsed time.
 
+The Nightwatch browser exercise used the same Qwen model and a networkless
+Podman worker. The operator supplied the Rust data type, fixtures and tests
+for a telescope scheduler. Three offered jobs shared a parent method that
+called a child to compile, test and correct one component. The review
+could spend six rounds and each job could call the worker four times.
+Qwen selected the reader and then the planner. The reader passed five
+tests. The planner used its full 4,096 tokens without publishing an answer
+or writing the file. On round three the reviewer cited the cutoff but
+proposed finishing. No integration ran. The workflow stayed open and a
+fresh client linked the recommendation to the incomplete planner result.
+
+A five-round repair exercise reused that reader with a faulty planner.
+The reviewer commissioned the repair. Four of seven planner tests passed
+before and after the edits. The next review reached its output limit.
+The browser showed a third round correcting the response on the same
+evidence. The worker did not run again. That correction supplied objects
+for dependencies and strings for output declarations. Milkdrift refused
+the proposal and waited with two rounds unused. The schema now specifies
+both shapes and the control tests check them.
+
+With the same server and a separate profile requesting
+`reasoning_effort=none`, Qwen started both offered jobs. Their final replies printed tool
+requests after all four calls per job were used. The integration job also
+edited the planner despite the instruction to change only the entry point.
+The worker had project write access. The third review proposed invalid
+project access and the fourth omitted the choice. Review stopped without
+admitting either proposal. In a clean build the planner failed with E0507.
+In a separate copy the planner from the first job’s unexecuted reply
+passed all 18 tests with the generated CLI. The demo returned score 25
+and IDs A D. An independent comparison enumerated every subset of each
+of 2,000 small schedules. The unattended workflow remained incomplete.
+Automated tests cover the project schema and final tool notice added
+after this run. Their effect on Qwen remains unmeasured.
+
+The provider tests exercise a different boundary. Complete chat replies
+and streams with an explicit length stop retain the text and usage without
+a structured proposal. An interrupted stream remains uncertain. Control
+tests cover a current empty investigation across restart, a valid correction,
+an exhausted allowance, an abnormal stop, stale generation and absent
+citations. The public API inventories for both feature sets added
+`RuntimeError::MissingAssessmentChanges` for the control decision. The
+control and model provider inventories were unchanged.
+
 Earlier real endpoint records retain important negative evidence: an LM Studio Gemma stream
 encountered unmapped `reasoning_content` deltas and left one entered attempt uncertain.
 Ornith smoke passes used explicit `reasoning_effort: "none"` and do not qualify default reasoning.

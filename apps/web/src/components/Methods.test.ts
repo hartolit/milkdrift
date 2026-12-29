@@ -334,7 +334,9 @@ it('keeps queue permissions separate and submits only the reviewed intent and da
 
 it('offers a manual use only to the selected reviewer with all inputs entered', async () => {
   let saved: MethodCommandRequest | undefined;
+  const updatedQueue = delayedRead<unknown>();
   await connect((path, body) => {
+    if (saved && path.startsWith('/v1/method-uses?workflow_id=')) return updatedQueue.promise;
     if (path === '/v1/method-commands') { saved = body; return receipt(body, 'q'); }
   }, false, [], undefined, true);
   await openUses();
@@ -346,6 +348,7 @@ it('offers a manual use only to the selected reviewer with all inputs entered', 
   await change(label, 'model-a');
   expect(screen.queryByLabelText(/Activate automatically/)).toBeNull();
   expect(screen.getByText(/Choose Enter text for fixture/)).toBeTruthy();
+  expect(screen.getByText(/Purpose guides the reviewer.*Activation prerequisites/)).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Preview method' })).toHaveProperty('disabled', true);
   await change(/fixture · Can arrive/, 'text');
   await input('Text for fixture', 'trace A');
@@ -354,6 +357,9 @@ it('offers a manual use only to the selected reviewer with all inputs entered', 
   await click('Queue method');
   await screen.findByText('Method queued.');
   expect(saved?.command).toMatchObject({ kind: 'queue', selection: { automatic: false, reviewer: 'model-a' } });
+  expect(screen.queryByText('Queued uses (0)')).toBeNull();
+  updatedQueue.resolve({ items: [queued] });
+  await screen.findByText('Queued uses (1)');
   await waitFor(() => expect(screen.getByRole('button', { name: 'Use again · Calibration' })).toHaveProperty('disabled', false));
   await click('Use again · Calibration');
   expect(await screen.findByLabelText(label)).toHaveProperty('value', '');

@@ -34,11 +34,17 @@ const preview: DirectionPreviewDto = {
 const base = '/v1/workflows/workflow-a';
 const previewPath = base + '/direction-preview';
 const changePath = base + '/changes';
-function setup(options: Partial<WorkflowReviewDto> = {}, drawing = false, copies = false) {
+function setup(options: Partial<WorkflowReviewDto> = {}, drawing = false, copies = false, cutoff = false) {
   const task = acceptedTask('r');
   task.definition.title = 'Challenge';
   task.state = 'completed';
   task.result = { text: 'Measure the browser too', text_truncated: false, text_unavailable: false, outputs: {}, artifacts: [], input_digests: {}, digest: 'review', follow_up_output: null };
+  if (cutoff) {
+    const text = JSON.stringify({ schema_version: 1, response: { text: '', finish_reason: 'length' } });
+    task.result = { ...task.result, text, artifacts: ['response'], outputs: { model_response: {
+      available: true, artifact_id: 'response', bytes: text.length, media_type: 'application/vnd.milkdrift.model-response.v1+json',
+    } } };
+  }
   const calibration = acceptedTask('k');
   calibration.definition.title = 'Calibration';
   const verifier = acceptedTask('v');
@@ -200,6 +206,51 @@ it('describes a finish proposal without repeating the whole objective as missing
     assessments: [{ ...proposal, gap: 'No independent verification' }] } } });
   expect(screen.queryByText(/The reviewer proposed finishing.*Finish workflow/)).toBeNull();
   expect(screen.getByText('Evidence gap · No independent verification')).toBeTruthy();
+});
+
+it('links a finish recommendation to a visible cutoff without accepting it or assuming unrelated results are missing', async () => {
+  const proposal = { ...assessment, reason: 'Done',
+    decisions: [{ ...assessment.decisions[0], reason: 'Done', disposition: 'propose_finish', tasks: [] }] };
+  const { snapshot, rerender, submissions } = setup({ assessments: [proposal] }, false, false, true);
+  await click('Workflow');
+  await fireEvent.click(await screen.findByRole('button', { name: 'Check incomplete result · Challenge' }));
+  expect(await screen.findByText(/The model reached its output limit before returning/)).toBeTruthy();
+  await rerender({ workflow: { ...snapshot, review: { ...snapshot.review, assessments: [{ ...proposal, sources: [] }] } } });
+  expect(screen.queryByText(/Check what it finished/)).toBeNull();
+  expect(submissions()).toEqual([]);
+});
+
+it('explains why an incomplete proposal stopped without suggesting a retry during an outstanding review', async () => {
+  const prior = { ...assessment, reason: 'The model reached its output limit.', decisions: [
+    { ...assessment.decisions[0], disposition: 'malformed', tasks: [], reason: 'The model reached its output limit.' },
+  ] };
+  const { snapshot, rerender, submissions } = setup({ assessments: [prior] });
+  await click('Workflow');
+  expect(screen.getByText('Decision · incomplete proposal', { selector: 'strong' })).toBeTruthy();
+  expect(screen.getByText(/No work was added.*limit for rounds without progress/)).toBeTruthy();
+  for (const [changes, hint] of [
+    [{ round_limit: 3 }, /All authorized rounds have been used/],
+    [{ stall_limit: 4 }, /Automatic retries have stopped/],
+    [{ source: 'v', status: 'reviewing', reason: 'Correcting the response format on the same evidence.' }, /Correcting the response format/],
+  ] as const) {
+    await rerender({ workflow: { ...snapshot, review: { ...snapshot.review, assessments: [{ ...prior, ...changes }] } } });
+    expect(screen.getByText(hint)).toBeTruthy();
+  }
+  expect(screen.queryByText(/No work was added/)).toBeNull();
+  expect(submissions()).toEqual([]);
+});
+
+it('explains a missing project choice without showing a contract error', async () => {
+  const reason = 'invalid control contract: new project work must explicitly use the reviewed project settings or complete task settings';
+  const review = { ...assessment, reason, decisions: [
+    { ...assessment.decisions[0], disposition: 'refused', tasks: [], reason },
+  ] };
+  const { submissions } = setup({ assessments: [review] });
+  await click('Workflow');
+  expect(screen.getByText(/^The reviewer left out how the task should access the project/)).toBeTruthy();
+  expect(screen.getByText(/^Decision · refused · The reviewer left out/)).toBeTruthy();
+  expect(screen.queryByText(/invalid control contract/)).toBeNull();
+  expect(submissions()).toEqual([]);
 });
 
 it('keeps an earlier refusal in history while the next review has an uncertain outcome', async () => {

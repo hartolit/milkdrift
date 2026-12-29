@@ -1,4 +1,4 @@
-import { heldLabel, readableReason, resultPreview, stateLabel, timeLabel } from './presentation';
+import { heldLabel, modelLimitNotice, readableReason, reviewDecisionLabel, resultPreview, stateLabel, timeLabel } from './presentation';
 import type { DecisionDraft } from './review';
 import { methodInputLabel, type MethodUseDraft } from './methods';
 import type { ChangeWorkflowRequest, CreateWorkflowRequest, InputBinding, InputValue, MethodCommandRequest, TaskCapability, TaskChangeDto, TaskDefinitionDto, TaskReadDto, TaskSessionDto, TaskSummaryDto, TaskUploadRequest, WorkflowLimitsDto, WorkflowReadDto, WorkflowRenewalDto, WorkflowRenewalReceiptDto } from './protocol.generated';
@@ -364,12 +364,15 @@ export function projectGraph(canvas: CanvasState, workflow: WorkflowReadDto | nu
       review?.protected.includes(summary.id) && 'Protected',
       review?.outstanding.includes(summary.id) && (summary.state !== 'running' || held || summary.stop_requested) && 'Unsettled effects'];
     const decision = decisions.get(summary.id);
+    const visible = detail?.result && !detail.result_restricted ? detail.result : null;
+    const preview = visible && resultPreview(visible);
+    const limit = visible && preview && modelLimitNotice(visible, preview);
     const description = workflow?.pause && summary.state === 'queued' ? 'Workflow paused'
       : readableReason(summary.reason, id => summary.dependencies.includes(id) ? labels.get(id) : undefined)
       || (summary.state === 'running' && summary.started_at !== null && `Started ${timeLabel(summary.started_at)}`)
-      || (decision && `Decision · ${decision.disposition.replaceAll('_', ' ')} · ${readableReason(decision.reason)?.slice(0, 100)}`)
+      || (decision && `Decision · ${reviewDecisionLabel(decision.disposition)} · ${readableReason(decision.reason)?.slice(0, 100)}`)
       || (summary.started_at === null && !held ? 'Ready when inputs arrive'
-        : (detail?.result && !detail.result_restricted && resultPreview(detail.result).text.slice(0, 100)) || summary.description || 'Inspect task');
+        : limit || preview?.text.slice(0, 100) || summary.description || 'Inspect task');
     const parts = origin ? [description, ...flags] : [...flags, description];
     nodes.push({ id: summary.id, kind: 'task', label, detail: parts.filter(Boolean).join(' · '), state: summary.state, status: stateLabel(summary).toLowerCase(), draft: !!draft, position: position(summary.id, column) });
   }

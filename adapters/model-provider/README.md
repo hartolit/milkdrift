@@ -201,6 +201,13 @@ and provider metadata get separate artifacts. Tool calls remain response data he
 explicitly admitted task tool catalog determines which calls can execute within its bounded loop.
 Missing usage stays unknown, and a successful workflow response can still contain no useful final text.
 
+For OpenAI-compatible structured requests, a complete response can still
+lack usable JSON. A normal stop with prose, or a confirmed length stop with
+even a complete-looking object, preserves the text and usage without
+publishing structured output. This lets the workflow apply its own rules
+for correcting a proposal. A length stop with tool calls remains ambiguous.
+Streams still need `[DONE]` and cannot reverse a reported finish reason.
+
 Cancellation signals a local flag and SSE reading checks it between reads. It cannot prove that
 remote computation stopped; non-streaming reads remain bounded by the HTTP timeout. A lost reply,
 truncated/malformed stream, or post-entry timeout retains uncertainty without publishing successful

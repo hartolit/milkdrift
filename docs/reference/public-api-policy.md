@@ -82,6 +82,11 @@ or records a refusal with `reject_assessment`. Only runtime mutates
 that state to client labels. The daemon
 projects them to [both clients](control-api.md#ongoing-assessment), checking
 access to the published response before showing its explanation.
+Control recognizes `RuntimeError::MissingAssessmentChanges` after runtime
+checks the review's authority, spending and evidence. This lets it request a
+format correction for an empty investigation or repair without interpreting
+a refusal message. Consumers that exhaustively match runtime errors must
+handle this variant. The stored decision still uses `malformed`.
 `RuntimeError::AssessmentLimit` lets the daemon report the cumulative
 charge of the selected requirement even when its old grant is no longer
 listed. The CLI uses this count without interpreting diagnostic text. Offline

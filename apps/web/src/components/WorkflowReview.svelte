@@ -1,8 +1,8 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { copy, detailScope } from '../lib/canvas';
-  import { heldLabel, readableReason, modelLimitNotice, resultPreview, saveBlob, stateLabel } from '../lib/presentation';
-  import type { AssessmentDecisionDto, CheckApprovalDto, DirectionPreviewDto, DirectionPreviewRequest, ProtectedCheckDto, RecentAcceptanceDto, TaskReadDto, TaskSessionDto, WorkflowDecisionDto, WorkflowOperationDto, WorkflowReadDto, WorkflowReceipt } from '../lib/protocol.generated';
+  import { copy, detailScope, matchesSummary } from '../lib/canvas';
+  import { heldLabel, readableReason, reviewDecisionLabel, modelLimitNotice, resultPreview, saveBlob, stateLabel } from '../lib/presentation';
+  import type { AssessmentDto, AssessmentDecisionDto, CheckApprovalDto, DirectionPreviewDto, DirectionPreviewRequest, ProtectedCheckDto, RecentAcceptanceDto, TaskReadDto, TaskSessionDto, WorkflowDecisionDto, WorkflowOperationDto, WorkflowReadDto, WorkflowReceipt } from '../lib/protocol.generated';
   import { availableReviewers, canStartReview, reviewTargets, operationDetails, effectLabel, canGuide, confirmationLabels, decisionLabels, type DecisionDraft, type Guide } from '../lib/review';
   import { DaemonError, type DaemonClient } from '../lib/transport';
   import DecisionEditor from './DecisionEditor.svelte';
@@ -91,6 +91,15 @@
     const title = reviewTitle(id, task.version, task.title);
     return workflow.tasks.some(other => other.id !== id && other.title === task.title) ? `${title} · ${id}` : title;
   }
+  // Only warn about results already visible to this viewer. A review
+  // recommendation can refer to work that has since changed or left the page.
+  function limitedResults(item: AssessmentDto) {
+    const ids = new Set([...item.sources, ...item.decisions.flatMap(decision => decision.tasks)]);
+    return details.filter(task => ids.has(task.id) && !task.result_restricted && task.result
+      && workflow.tasks.some(row => matchesSummary(task, row))
+      && modelLimitNotice(task.result, resultPreview(task.result)));
+  }
+
   function reviewerLabel(id: string) {
     const operation = direction?.operations.find(op => op.capability === id && op.operation === 'model.generate');
     const model = operation && operationDetails(session, operation);
@@ -208,7 +217,7 @@
 {/snippet}
 
 {#snippet assessmentDecision(item: AssessmentDecisionDto, displayedReason?: string)}
-  <p><strong>Decision · {item.disposition.replaceAll('_', ' ')}</strong> · generation {item.generation}</p>
+  <p><strong>Decision · {reviewDecisionLabel(item.disposition)}</strong> · generation {item.generation}</p>
   {#if item.reason !== displayedReason}<p>{readableReason(item.reason)}</p>{/if}
   <button class="quiet" disabled={reading} onclick={(event) => showEvidence(item.source, event.currentTarget)}>View reviewer response · {taskLabel(item.source)}</button>
   {#each item.tasks as id (id)}
@@ -244,11 +253,25 @@
         <article class="obligation" aria-label={`Assessment recorded under ${item.check}`}>
           <strong>{disabledGrant ? 'Earlier grant · ' : ''}{item.check} · {item.status}</strong>
           <p class:notice={item.status === 'waiting'} class:warning={item.status === 'waiting'}>{readableReason(item.reason)}</p>
+          {#if waitingOnDecision && item.decisions[0]?.disposition === 'malformed'}
+            <p>No work was added from this reply. Open the reviewer response before trying again.
+              {#if item.rounds >= item.round_limit}All authorized rounds have been used.
+              {:else if item.streak >= item.stall_limit}The limit for rounds without progress has been reached.
+              {:else}Automatic retries have stopped.{/if}
+            </p>
+          {/if}
           {#if waitingOnDecision && item.decisions[0]?.disposition === 'refused'}
             <p>The last proposal added no work. Check the reviewer’s response and the selected evidence.{item.rounds >= item.round_limit ? ' All authorized rounds have been used.' : ''}</p>
           {/if}
           {#if waitingOnDecision && item.decisions[0]?.disposition === 'propose_finish'}
             <p>The reviewer proposed finishing. The workflow is still open.{review.can_steer ? ' Review the results before choosing Finish workflow.' : ''}</p>
+            {@const limited = limitedResults(item)}
+            {#if limited.length}
+              <p class="notice warning">A model reached its output limit. Check what it finished before accepting this recommendation.</p>
+              {#each limited as task (task.id)}
+                <button class="connection-row" disabled={reading} onclick={(event) => showEvidence(task.id, event.currentTarget)}>Check incomplete result · {taskLabel(task.id)}</button>
+              {/each}
+            {/if}
           {/if}
           <p>Reviewer · {item.version === direction.version ? reviewerLabel(item.reviewer) : item.reviewer}{item.version !== direction.version ? ' · direction ' + item.version : ''}
             <small>Review history · {item.rounds} of {item.round_limit} rounds used · {item.streak} of {item.stall_limit} consecutive rounds without progress</small>
@@ -389,7 +412,11 @@
         {@const preview = resultPreview(evidence.result)}
         {@const limitNotice = modelLimitNotice(evidence.result, preview)}
         {#if limitNotice}<p class="notice warning">{limitNotice}</p>{/if}
-        <pre>{preview.text}</pre>
+        {#if limitNotice && !evidence.result.outputs.final_text}
+          <details><summary>Response details</summary><pre>{preview.text}</pre></details>
+        {:else}
+          <pre>{preview.text}</pre>
+        {/if}
         {#if preview.truncated}<p>Only part of this result is shown.</p>{/if}
         {#if preview.evidence}
           <details>

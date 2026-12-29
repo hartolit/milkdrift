@@ -184,8 +184,11 @@ prevent deletion.
 
 To let the model choose the next job, start manual steering without protected
 checks. Include the model, tools and worker the jobs need. Under **Use method**,
-describe the job and its prerequisites in **Purpose**, enter each input as text
-and select **Offer to an objective reviewer**. Review and queue each offer
+describe the job in **Purpose**, enter each input as text and select **Offer
+to an objective reviewer**. Purpose guides the reviewer. To require an
+existing task to finish first, set **Activation prerequisites**. If the task
+asks a model to run tests, a successful response alone does not establish
+that the tests passed. Review and queue each offer
 before allowing ongoing review. Use **Use again** to offer the same nested
 procedure for another job. Each copy starts with manual activation selected.
 The reviewer gets up to eight numbered purposes. It can start one copy per
@@ -509,6 +512,20 @@ Rounds already spent on the same verifier, output and verdict still count
 after a rename. Use **Preview decision** to check the total limit.
 **Disable review** ends permission for future reviews under that grant.
 Work already underway can still finish and incur charges.
+
+An **incomplete proposal** adds no work. When the daemon has a complete reply,
+the reviewer can spend one more authorized round to fix the format on the
+same evidence. That includes reaching the model’s output limit or asking
+for work without a task. If the review stops, open **View reviewer response**
+to inspect the reply. Check both limits before authorizing more rounds.
+
+A finish recommendation still needs your judgment. A model task can finish
+without returning an answer. The graph shows the output limit when the
+complete response confirms it. For results loaded in this view, **Check
+incomplete result** opens an affected source or recent task from the
+recommendation. Inspect files and test results before deciding whether work
+is complete. A command printed in an answer is text. It cannot change files
+or run tests. Use **View response details** for the original response.
 
 If the reviewer's outcome is uncertain, choose **View outstanding review**.
 The assessment waits for evidence of that attempt's outcome. Continuing

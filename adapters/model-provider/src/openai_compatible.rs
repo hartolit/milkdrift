@@ -168,16 +168,7 @@ pub(crate) fn response(
     let tool_calls = parse_tool_calls(message.get("tool_calls"))?;
     let finish = finish(choice.get("finish_reason").and_then(Value::as_str));
     let usage = parse_usage(value.get("usage"))?;
-    let structured = if structured_requested && !text.is_empty() {
-        Some(
-            BoundedJson::new(
-                serde_json::from_str(&text).map_err(|_| HttpError::MalformedResponse)?,
-            )
-            .map_err(|_| HttpError::MalformedResponse)?,
-        )
-    } else {
-        None
-    };
+    let structured = proposal_content(structured_requested, finish, &text, &tool_calls)?;
     let metadata = response_metadata(
         value.get("id"),
         value.get("model"),
@@ -185,6 +176,38 @@ pub(crate) fn response(
         reasoning_omitted,
     )?;
     ModelResponse::new(text, structured, tool_calls, finish, usage, metadata)
+        .map_err(|_| HttpError::MalformedResponse)
+}
+
+// Only a complete envelope (or a completed stream) reaches this point.
+// A model can run out of tokens or simply answer in prose. Preserve its
+// completed reply and usage without treating that text as structured work.
+// An unfinished stream, ambiguous tool call or oversized value still fails.
+fn proposal_content(
+    requested: bool,
+    finish: FinishReason,
+    text: &str,
+    calls: &[ToolCall],
+) -> Result<Option<BoundedJson>, HttpError> {
+    if finish == FinishReason::Length && !calls.is_empty() {
+        return Err(HttpError::MalformedResponse);
+    }
+    if !requested || text.is_empty() || finish == FinishReason::Length {
+        return Ok(None);
+    }
+    let value = match serde_json::from_str(text) {
+        Ok(value) => value,
+        Err(error)
+            if finish == FinishReason::Stop
+                && calls.is_empty()
+                && (error.is_syntax() || error.is_eof()) =>
+        {
+            return Ok(None);
+        }
+        Err(_) => return Err(HttpError::MalformedResponse),
+    };
+    BoundedJson::new(value)
+        .map(Some)
         .map_err(|_| HttpError::MalformedResponse)
 }
 
@@ -309,6 +332,11 @@ impl StreamState {
         else {
             return Ok(());
         };
+        if self.finish != FinishReason::Unknown {
+            // A later choice must not turn a length stop into a complete
+            // proposal. A separate usage event has no choices.
+            return Err(HttpError::MalformedResponse);
+        }
         if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
             self.finish = finish(Some(reason));
         }
@@ -380,16 +408,7 @@ impl StreamState {
                 .map_err(|_| HttpError::MalformedResponse)?,
             );
         }
-        let structured = if structured_requested && !self.text.is_empty() {
-            Some(
-                BoundedJson::new(
-                    serde_json::from_str(&self.text).map_err(|_| HttpError::MalformedResponse)?,
-                )
-                .map_err(|_| HttpError::MalformedResponse)?,
-            )
-        } else {
-            None
-        };
+        let structured = proposal_content(structured_requested, self.finish, &self.text, &calls)?;
         let metadata = if self.response_id.is_some()
             || self.response_model.is_some()
             || self.raw_usage.is_some()
@@ -648,6 +667,59 @@ mod tests {
             Some(&Value::Bool(true))
         );
         assert!(!metadata.to_string().contains("private fragment"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_length_stop_never_publishes_a_proposal_or_tool_call() -> Result<(), HttpError> {
+        for content in [r#"{"a":"#, r#"{"a":1}"#] {
+            let answer = response(
+                &json!({"choices":[{"message":{"role":"assistant","content":content},"finish_reason":"length"}],"usage":{"completion_tokens":12}}),
+                true,
+            )?;
+            assert_eq!(answer.finish_reason(), FinishReason::Length);
+            assert_eq!(answer.usage().output_units, Some(12));
+            assert_eq!(answer.text(), content);
+            assert!(answer.structured().is_none());
+            for done in [false, true] {
+                let mut stream = StreamState::new();
+                stream.event(
+                    &json!({"choices":[{"delta":{"content":content},"finish_reason":"length"}]})
+                        .to_string(),
+                    |_| Ok(()),
+                )?;
+                if !done {
+                    assert!(stream.complete(true).is_err());
+                    continue;
+                }
+                stream.event("[DONE]", |_| Ok(()))?;
+                let answer = stream.complete(true)?;
+                assert_eq!(answer.finish_reason(), FinishReason::Length);
+                assert_eq!(answer.text(), content);
+                assert!(answer.structured().is_none());
+            }
+        }
+        let mut stream = StreamState::new();
+        stream.event(
+            r#"{"choices":[{"delta":{"content":"{}"},"finish_reason":"length"}]}"#,
+            |_| Ok(()),
+        )?;
+        assert!(
+            stream
+                .event(
+                    r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+                    |_| Ok(())
+                )
+                .is_err()
+        );
+        assert!(
+            response(
+                &json!({"choices":[{"message":{"role":"assistant","content":"{"}}]}),
+                true
+            )
+            .is_err()
+        );
+        assert!(response(&json!({"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"name":"f","arguments":"{}"}}]},"finish_reason":"length"}]}),false).is_err());
         Ok(())
     }
 

@@ -1334,13 +1334,116 @@ fn a_review_that_requests_work_must_supply_it_in_the_same_response() -> TestResu
         let dispatch = check.launch(&fixture)?;
         let proposed = check.proposal(&fixture, &dispatch, disposition, vec![])?;
         fixture.respond(dispatch, "more work needed", Some(proposed))?;
-        fixture.process()?;
+        drop(fixture);
+        let fixture = reopen(root.path())?;
+        let retry = check.launch(&fixture)?;
         let policy = check.policy(&fixture)?;
         let refusal = policy.decisions.front().ok_or("missing refusal")?;
-        assert_eq!(refusal.disposition, "refused");
+        assert_eq!(refusal.disposition, "malformed");
         assert!(refusal.reason.contains("supplied no task changes"));
         assert!(refusal.tasks.is_empty());
-        assert_eq!(check.row(&fixture)?.admitted_tasks, 2);
+        assert_eq!(policy.rounds, 2);
+        let row = check.row(&fixture)?;
+        assert_eq!(row.admitted_tasks, 3);
+        let next = row
+            .tasks
+            .get(&TaskId::new(retry.node().as_str())?)
+            .ok_or("missing retry")?;
+        assert!(
+            next.definition
+                .instructions
+                .contains("supplied no task changes")
+        );
+        let proposed = check.proposal(&fixture, &retry, "investigate", vec![trace("probe")?])?;
+        fixture.respond(retry, "measure", Some(proposed))?;
+        fixture.process()?;
+        assert_eq!(check.row(&fixture)?.admitted_tasks, 4);
+    }
+    Ok(())
+}
+
+#[test]
+fn an_empty_investigation_cannot_turn_stale_or_uncited_work_into_a_retry() -> TestResult {
+    for (field, invalid) in [
+        ("/batch/expected_generation", json!(0)),
+        ("/evidence", json!([])),
+    ] {
+        let root = tempfile::tempdir()?;
+        let fixture = Fixture::open(root.path())?;
+        let check = Review::prepare(&fixture, 3, 3)?;
+        let dispatch = check.launch(&fixture)?;
+        let mut proposed = check.proposal(&fixture, &dispatch, "investigate", vec![])?;
+        *proposed
+            .pointer_mut(field)
+            .ok_or("missing proposal field")? = invalid;
+        fixture.respond(dispatch, "investigate", Some(proposed))?;
+        fixture.process()?;
+        let policy = check.policy(&fixture)?;
+        assert_eq!(
+            policy.decisions.front().ok_or("no decision")?.disposition,
+            "refused"
+        );
+        assert_eq!(policy.rounds, 1);
+        assert!(fixture.runtime.tick(1)?.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn an_abnormal_stop_cannot_commission_work_or_trigger_format_feedback() -> TestResult {
+    use super::FinishReason;
+    for finish in [
+        FinishReason::ContentFilter,
+        FinishReason::Error,
+        FinishReason::Unknown,
+        FinishReason::Cancelled,
+        FinishReason::ToolCalls,
+    ] {
+        let root = tempfile::tempdir()?;
+        let fixture = Fixture::open(root.path())?;
+        let check = Review::prepare(&fixture, 3, 3)?;
+        let dispatch = check.launch(&fixture)?;
+        let proposal =
+            check.proposal(&fixture, &dispatch, "investigate", vec![trace("partial")?])?;
+        fixture.respond_with_finish(dispatch, "interrupted", Some(proposal), finish)?;
+        fixture.process()?;
+        let policy = check.policy(&fixture)?;
+        assert_eq!(policy.rounds, 1);
+        assert_eq!(
+            policy.decisions.front().ok_or("no decision")?.disposition,
+            "refused"
+        );
+        assert!(fixture.runtime.tick(1)?.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_length_stop_never_commissions_partial_work_or_buys_extra_rounds() -> TestResult {
+    for limit in [1, 3] {
+        let root = tempfile::tempdir()?;
+        let fixture = Fixture::open(root.path())?;
+        let check = Review::prepare(&fixture, limit, u8::try_from(limit)?)?;
+        for _ in 0..limit.min(2) {
+            let dispatch = check.launch(&fixture)?;
+            let proposal =
+                check.proposal(&fixture, &dispatch, "investigate", vec![trace("partial")?])?;
+            fixture.respond_with_finish(
+                dispatch,
+                "cut short",
+                Some(proposal),
+                super::FinishReason::Length,
+            )?;
+        }
+        fixture.process()?;
+        let policy = check.policy(&fixture)?;
+        assert_eq!(policy.rounds, limit.min(2));
+        for decision in policy.decisions {
+            assert_eq!(decision.disposition, "malformed");
+            assert!(decision.reason.contains("output limit"));
+            assert!(decision.tasks.is_empty());
+        }
+        assert!(fixture.runtime.tick(1)?.is_empty());
     }
     Ok(())
 }

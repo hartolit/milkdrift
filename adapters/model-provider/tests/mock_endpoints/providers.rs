@@ -86,6 +86,97 @@ fn openai_compatible_non_streaming_preserves_tools_structure_usage_and_artifacts
 }
 
 #[test]
+fn a_complete_reply_with_unusable_content_keeps_usage_and_text_but_no_proposal() -> TestResult {
+    use milkdrift_model::{FinishReason, ModelResponseDocument};
+    for (finish, text, expected) in [
+        ("length", r#"{"disposition":"#, FinishReason::Length),
+        (
+            "stop",
+            "I could not produce a decision.",
+            FinishReason::Stop,
+        ),
+    ] {
+        for streaming in [false, true] {
+            let usage = json!({"prompt_tokens":12,"completion_tokens":7});
+            let (body, media) = if streaming {
+                let chunk = json!({"choices":[{"delta":{"content":text},"finish_reason":finish}]});
+                let totals = json!({"choices":[],"usage":usage});
+                (
+                    format!("data: {chunk}\n\ndata: {totals}\n\ndata: [DONE]\n\n"),
+                    "text/event-stream",
+                )
+            } else {
+                (json!({"choices":[{"message":{"role":"assistant","content":text},"finish_reason":finish}],"usage":usage}).to_string(),"application/json")
+            };
+            let (address, server) = serve(body, media)?;
+            let profile = profile(
+                &address,
+                "review-local",
+                ProviderProtocol::OpenAiCompatible {
+                    path: "v1/chat/completions".to_owned(),
+                },
+                AuthMode::NoAuth,
+                BTreeSet::from([
+                    ModelFeature::Streaming,
+                    ModelFeature::SystemRole,
+                    ModelFeature::StructuredOutput,
+                ]),
+            )?;
+            let task = ModelTaskRequest::new(
+                vec![Message::new(
+                    MessageRole::User,
+                    vec![ContentPart::Text {
+                        text: "review".into(),
+                    }],
+                    None,
+                )?],
+                Vec::new(),
+                Some(StructuredOutput::new(
+                    "review",
+                    BoundedJson::new(json!({"type":"object"}))?,
+                    false,
+                )?),
+                None,
+                64,
+                streaming,
+                BTreeMap::new(),
+            )?;
+            let data = Arc::new(MockData::default());
+            let events = execute(
+                profile,
+                task,
+                data.clone(),
+                Arc::new(InMemorySecretResolver::new()),
+            )?;
+            server.join().map_err(|_| "server panicked")??;
+            assert_eq!(
+                events
+                    .last()
+                    .and_then(|event| event.kind().terminal())
+                    .map(|result| result.status()),
+                Some(TerminalStatus::Success)
+            );
+            let outputs = data.published.lock().map_err(|_| "published lock")?;
+            assert!(
+                !outputs
+                    .iter()
+                    .any(|(name, _, _)| name == "structured_output" || name == "tool_calls")
+            );
+            let (_, _, bytes) = outputs
+                .iter()
+                .find(|(name, _, _)| name == "model_response")
+                .ok_or("missing response")?;
+            let response = ModelResponseDocument::from_json(bytes)?;
+            assert_eq!(response.body().finish_reason(), expected);
+            assert_eq!(response.body().text(), text);
+            assert_eq!(response.body().usage().output_units, Some(7));
+            assert!(response.body().structured().is_none());
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn anthropic_native_streaming_maps_events_and_required_headers() -> TestResult {
     let body = [
         json!({"type":"message_start","message":{"usage":{"input_tokens":9}}}),

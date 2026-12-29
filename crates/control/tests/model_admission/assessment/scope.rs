@@ -9,6 +9,27 @@ use milkdrift_blueprint::{ProtectedCheck, TaskPathAccess};
 use milkdrift_persistence::{PersistenceError, TimestampMillis};
 use milkdrift_runtime::{BoundaryClock, ManualClock};
 
+pub(super) fn schema_for(dispatch: &super::ExecutionDispatch) -> TestResult<serde_json::Value> {
+    let input = dispatch
+        .request()
+        .inputs()
+        .iter()
+        .find(|input| input.name() == milkdrift_model::MODEL_TASK_INPUT_NAME)
+        .ok_or("missing review input")?;
+    let milkdrift_capability::InvocationValueReference::Inline { value } = input.value() else {
+        return Err("expected inline review request".into());
+    };
+    let request =
+        milkdrift_model::ModelTaskRequestDocument::from_json(&serde_json::to_vec(value.value())?)?;
+    let schema = request
+        .body()
+        .structured_output()
+        .ok_or("missing review schema")?
+        .schema()
+        .value();
+    Ok(schema.clone())
+}
+
 #[test]
 fn reviewer_schema_offers_only_observed_ids_and_handles_no_sources() -> TestResult {
     for selected in [false, true] {
@@ -33,41 +54,76 @@ fn reviewer_schema_offers_only_observed_ids_and_handles_no_sources() -> TestResu
             },
         )?;
         let dispatch = check.launch(&fixture)?;
-        let input = dispatch
-            .request()
-            .inputs()
-            .iter()
-            .find(|input| input.name() == milkdrift_model::MODEL_TASK_INPUT_NAME)
-            .ok_or("missing review input")?;
-        let milkdrift_capability::InvocationValueReference::Inline { value } = input.value() else {
-            return Err("expected inline review request".into());
-        };
-        let request = milkdrift_model::ModelTaskRequestDocument::from_json(&serde_json::to_vec(
-            value.value(),
-        )?)?;
-        let schema = request
-            .body()
-            .structured_output()
-            .ok_or("missing review schema")?
-            .schema()
-            .value();
-        assert_eq!(
-            schema.pointer("/properties/reason/maxLength"),
-            Some(&json!(256))
-        );
-        let evidence = schema
-            .pointer("/properties/evidence")
-            .ok_or("missing evidence")?;
-        if selected {
+        let output = schema_for(&dispatch)?;
+        let branches = output
+            .get("oneOf")
+            .and_then(serde_json::Value::as_array)
+            .ok_or("missing alternatives")?;
+        assert_eq!(branches.len(), 2);
+        let generation = fixture.generation(&check.id, &TaskId::new(dispatch.node().as_str())?)?;
+        for schema in branches {
             assert_eq!(
-                evidence.pointer("/items/enum"),
-                Some(&json!([check.evidence]))
+                schema.pointer("/properties/batch/properties/expected_generation/const"),
+                Some(&json!(generation))
             );
-            assert_eq!(evidence.get("minItems"), Some(&json!(1)));
-            assert_eq!(evidence.get("maxItems"), Some(&json!(1)));
-        } else {
-            assert_eq!(evidence.get("maxItems"), Some(&json!(0)));
-            assert!(evidence.pointer("/items/enum").is_none());
+            let changes = schema
+                .pointer("/properties/batch/properties/changes")
+                .ok_or("missing changes")?;
+            if schema.pointer("/properties/disposition/enum")
+                == Some(&json!(["investigate", "repair"]))
+            {
+                assert_eq!(changes.get("minItems"), Some(&json!(1)));
+                assert_eq!(
+                    changes.pointer("/items/oneOf/0/properties/kind/const"),
+                    Some(&json!("add"))
+                );
+                assert_eq!(
+                    changes.pointer("/items/oneOf/1/properties/kind/const"),
+                    Some(&json!("revise"))
+                );
+                let edits = changes
+                    .pointer("/items/oneOf")
+                    .and_then(serde_json::Value::as_array)
+                    .ok_or("missing edits")?;
+                for edit in edits {
+                    let fields = edit
+                        .pointer("/properties/definition/properties")
+                        .ok_or("missing task schema")?;
+                    assert_eq!(
+                        fields.pointer("/dependencies/items/type"),
+                        Some(&json!("string"))
+                    );
+                    assert_eq!(
+                        fields.pointer("/dependency_predicates/additionalProperties/enum"),
+                        Some(&json!(["success", "settled"]))
+                    );
+                    assert_eq!(
+                        fields.pointer("/outputs/additionalProperties/required"),
+                        Some(&json!(["max_bytes"]))
+                    );
+                    assert_eq!(fields.pointer("/actions/type"), Some(&json!("null")));
+                }
+            } else {
+                assert_eq!(changes.get("const"), Some(&json!([])));
+            }
+            assert_eq!(
+                schema.pointer("/properties/reason/maxLength"),
+                Some(&json!(256))
+            );
+            let evidence = schema
+                .pointer("/properties/evidence")
+                .ok_or("missing evidence")?;
+            if selected {
+                assert_eq!(
+                    evidence.pointer("/items/enum"),
+                    Some(&json!([check.evidence]))
+                );
+                assert_eq!(evidence.get("minItems"), Some(&json!(1)));
+                assert_eq!(evidence.get("maxItems"), Some(&json!(1)));
+            } else {
+                assert_eq!(evidence.get("const"), Some(&json!([])));
+                assert!(evidence.pointer("/items/enum").is_none());
+            }
         }
     }
     Ok(())

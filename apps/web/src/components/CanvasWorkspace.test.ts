@@ -1486,6 +1486,26 @@ it('refuses reusing a restricted source and exposes no ungranted folder picker',
   expect(request.mock.calls.some(([, body]) => !!body)).toBe(false);
 });
 
+it('keeps a length stop with no answer visible on the graph and hides raw details until opened', async () => {
+  const task = acceptedTask('planner');
+  const text = JSON.stringify({ schema_version: 1, response: { text: '', finish_reason: 'length' } });
+  task.state = 'completed';
+  task.started_at = 1;
+  task.result = { text, text_unavailable: false, text_truncated: false, digest: 'reply', follow_up_output: null,
+    artifacts: ['response'], input_digests: {}, outputs: { model_response: { available: true, artifact_id: 'response',
+      bytes: text.length, media_type: 'application/vnd.milkdrift.model-response.v1+json' } } };
+  const { connection, request } = client(session(), [task]);
+  render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: workflow([task]) });
+  await fireEvent.click(await screen.findByRole('button', { name: /^Accepted task · completed/ }));
+  const warning = /output limit before returning an answer/;
+  expect(await within(inspector()).findByText(warning)).toBeTruthy();
+  expect(screen.getAllByText(warning).length).toBeGreaterThan(1);
+  expect(screen.queryByText(/finish_reason/)).toBeNull();
+  await fireEvent.click(within(inspector()).getByRole('button', { name: 'View response details' }));
+  expect(screen.getByTestId('result-output').textContent).toBe(text);
+  expect(request.mock.calls.every(([, body]) => !body)).toBe(true);
+});
+
 it('compares corrections, follows the chosen answer and reads a fixed connection without offering edits', async () => {
   function answer(id: string, text: string) {
     const task = acceptedTask(id);

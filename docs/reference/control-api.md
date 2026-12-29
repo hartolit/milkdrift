@@ -623,9 +623,23 @@ exactly as listed in the observations. With no observations, return an
 empty array. Keep explanations in `reason`. The generated schema requests
 at most 256 Unicode characters so even four-byte characters fit the
 1,024-byte admission limit. The daemon still checks the UTF-8 byte count
-and citations independently. Use `investigate` for additions
-or future revisions and `repair` for a correction linked to a settled failure.
-Use an empty change list for `keep`, `ask`, `stop` and `propose_finish`.
+and citations independently. The schema fixes the generation and separates
+these choices so a reviewer can generate a complete proposal in one reply.
+
+- Use `investigate` for additions or future revisions and `repair` for a
+  correction linked to a settled failure. Include at least one concrete edit.
+  In the task definition, list task IDs as strings in `dependencies` and map
+  each ID to `success` or `settled` in `dependency_predicates`. Give each
+  named output a byte limit, for example `"report": {"max_bytes": 2048}`.
+  For a project task, include `execution` with the reviewed project
+  generation. Choose `project` to request the configured defaults or
+  `explicit` with settings, access (`none`, `read` or `write`) and tools.
+  Admission still checks project access and authority for every new task.
+- If the owner offered methods, `investigate` can instead select exactly one
+  `activate_method` change. Use a number from this review's list. The next
+  review can have a different list.
+- Use an empty change list for `keep`, `ask`, `stop` and `propose_finish`.
+
 These recommendations cannot issue owner commands. A new task may use
 observed dependencies or new aliases in the same batch. A workflow input
 outside the snapshot requires a separate authorized edit.
@@ -659,8 +673,16 @@ Read `review.assessments` to see each state, direction version, source, gap,
 reason, spending and up to eight decisions in newest-first order. Look up
 the returned task IDs individually. A reviewer explanation requires access
 to its response publication. A stale response leaves a conflict and cannot
-admit work. A newer observation can start one fresh review. A malformed
-response can use one more round to correct its format on the same basis.
+admit work. A newer observation can start one fresh review.
+
+A complete reply that lacks a usable proposal can spend one more authorized
+round on the same evidence. This includes a confirmed output limit and a
+current investigation or repair that omits its changes. A reply cut short by
+the limit cannot commission work, even if the last character closes a JSON
+object. The reviewer gets a short explanation in `format_feedback`. Both rounds
+count toward the limits. A second format failure waits for the owner.
+A stale decision, denied operation or invalid citation cannot fund a retry.
+
 A waiting check can coexist with independent work. If the reviewer itself
 becomes uncertain, the assessment reports `waiting` and keeps its `source`.
 Inspect that task. Continuing cannot release its response slot or refund

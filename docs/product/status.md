@@ -18,8 +18,11 @@ evidence and finish. The CLI and browser show the same current direction
 and recent request keys for the signed-in actor. With a separate [assessment grant](../operations/daemon.md#leave-a-review-running),
 an owner can allow an external reviewer to investigate or correct failed
 work while clients are away. Both clients show the gap, the last decisions,
-charges and the reason a check is waiting. The owner still chooses whether
-to adopt a correction or finish. An open check directs the viewer to inspect
+charges and the reason a check is waiting. The request separates advice,
+task changes and any offered method choices. A complete but unusable reply
+can spend one authorized round on a format correction. An uncertain review
+keeps its place until resolved. The owner still chooses whether to adopt a
+correction or finish. An open check directs the viewer to inspect
 the evidence. For a verifier with several outputs, compare the named
 publication with the required verdict. The daemon checks the actual bytes,
 sources and current authority at approval.

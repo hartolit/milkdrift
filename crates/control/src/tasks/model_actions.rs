@@ -6,7 +6,7 @@ use milkdrift_blueprint::{
     MAX_TASK_INPUTS, MAX_TASK_OUTPUT_BYTES, TaskBatch, TaskChange, TaskId, TaskInputBinding,
     TaskInputValue, WorkflowId,
 };
-use milkdrift_model::ModelResponseDocument;
+use milkdrift_model::{FinishReason, ModelResponseDocument};
 use milkdrift_persistence::{
     PersistenceError, StorageFailureClass, WorkflowStore, WorkflowWakeReason,
 };
@@ -202,19 +202,34 @@ impl TaskControlService {
     }
 
     fn process_response(&self, record: &ModelResponseSource) -> Result<(), ControlError> {
-        let mut malformed = false;
+        let mut feedback = None;
         let result = self.response_context(record).and_then(|context| {
             if !record.assessment && record.admission.status == ModelAdmissionStatus::Rejected {
                 let batch = Self::feedback_batch(record)?;
                 return self.admit_actions(&context, record, batch, true);
             }
             let Some(response) = self.read_response(&context, record)? else {
-                malformed = !record.assessment;
-                return Err(invalid(
-                    "action-enabled task did not publish a canonical model_response",
-                ));
+                let message = "action-enabled task did not publish a canonical model_response";
+                feedback = (!record.assessment).then_some(message);
+                return Err(invalid(message));
             };
-            let proposal = Proposal::parse(record, &response).inspect_err(|_| malformed = true)?;
+            // A provider can stop at its limit just after closing a JSON
+            // object. Even syntactically complete fragments are not proposals.
+            match response.body().finish_reason() {
+                FinishReason::Length => {
+                    let message = "The model reached its output limit. Return one short decision and only the changes needed for that decision.";
+                    feedback = Some(message);
+                    return Err(invalid(message));
+                }
+                FinishReason::Stop => {}
+                _ if record.assessment => {
+                    return Err(invalid("The provider did not report a normal stop. Inspect the reviewer response before continuing."));
+                }
+                _ => {}
+            }
+            let proposal = Proposal::parse(record, &response).inspect_err(|_| {
+                feedback = Some("The response did not match the assessment format. Return one structured decision using the current snapshot.");
+            })?;
             match proposal {
                 Proposal::Actions(batch) => self.admit_actions(&context, record, batch, false),
                 Proposal::Method(mut proposal, choice, original) => {
@@ -262,12 +277,24 @@ impl TaskControlService {
             }
             let reason = error.to_string();
             if record.assessment {
-                self.runtime.reject_assessment(record, &reason, malformed)?;
+                // An empty investigation is eligible only after runtime
+                // has checked the generation, evidence and spending.
+                let missing = matches!(
+                    error,
+                    ControlError::Runtime(
+                        milkdrift_runtime::RuntimeError::MissingAssessmentChanges
+                    )
+                );
+                self.runtime.reject_assessment(
+                    record,
+                    feedback.unwrap_or(&reason),
+                    feedback.is_some() || missing,
+                )?;
             } else if record.admission.status == ModelAdmissionStatus::Rejected {
                 self.runtime
                     .refuse_model_repair(&record.id, &record.task.id, &reason)?;
             } else {
-                let repair = malformed
+                let repair = feedback.is_some()
                     && record
                         .task
                         .definition

@@ -1144,6 +1144,7 @@
             {@const outputs = selectedTask.result.outputs}
             {@const worker = selectedTask.result.project_worker}
             {@const limitNotice = modelLimitNotice(selectedTask.result, result)}
+            {@const noAnswer = limitNotice && !outputs.final_text}
             {#if limitNotice}<p class="notice warning">{limitNotice}</p>{/if}
             {#if worker && selectedTask.definition.execution?.kind === 'bound'}
               <p class="field-hint">Selected Podman worker · {worker.capability} · generation {worker.generation} · {accessLabel(worker.access)} at <code>{worker.directory}</code> on {session.daemon_name}.
@@ -1151,7 +1152,7 @@
             {/if}
             {#if canReadSelected}
               <div class="input-actions">
-                <button onclick={() => { resultOpen = !resultOpen; if (resultOpen) sheetOpen = true; if (inspector) inspector.scrollTop = 0; }}>{reading ? 'Hide result' : 'Read result'}</button>
+                <button onclick={() => { resultOpen = !resultOpen; if (resultOpen) sheetOpen = true; if (inspector) inspector.scrollTop = 0; }}>{reading ? 'Hide result' : noAnswer ? 'View response details' : 'Read result'}</button>
                 {#if reading && hasText}<button disabled={downloading} onclick={() => downloadResult()}>Download result</button>{/if}
                 {#if !outside && canAuthor && hasDestination}<button onclick={() => beginConnection(selectedTask!.id)}>Use result</button>{/if}
               </div>
@@ -1163,7 +1164,7 @@
             {:else if reading}
               <pre class="result-content" data-testid="result-output">{result.text}</pre>
               {#if result.truncated}<p class="notice">Preview only. Download the result to read the remaining text.</p>{/if}
-            {:else}
+            {:else if !noAnswer}
               <p class="result-preview">{result.text.slice(0, 180)}{result.text.length > 180 || result.truncated ? '…' : ''}</p>
             {/if}
             {#if canReadSelected}
@@ -1177,7 +1178,7 @@
                   <summary>Compare with correction · {taskLabel(related.id)}</summary>
                   <p class="field-hint">The answer above stays unchanged. Open the correction to follow up on it instead.</p>
                   {#if correctionNotice}<p class="notice warning">{correctionNotice}</p>{/if}
-                  {#if other.text && !related.result?.text_unavailable}<pre class="result-content">{other.text}</pre>{/if}
+                  {#if other.text && !related.result?.text_unavailable && (!correctionNotice || related.result?.outputs.final_text)}<pre class="result-content">{other.text}</pre>{/if}
                   {#if other.truncated}<p>Preview only. Open the correction to download it.</p>{/if}
                   <button onclick={() => openTask(related.id, true, canvas.selected)}>Open correction · {taskLabel(related.id)}</button>
                 </details>

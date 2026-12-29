@@ -777,14 +777,20 @@ fn resolution_context(
 }
 fn task_with(
     task: &ModelTaskRequest,
-    messages: Vec<Message>,
+    mut messages: Vec<Message>,
     definitions: &[ToolDefinition],
     remaining: u32,
 ) -> Result<ModelTaskRequest, AdapterError> {
     // Always start with the original descriptions. Tool results remain exact,
     // and after the last allowed call the model can still report what happened.
     let mut tools = Vec::new();
-    if remaining > 0 {
+    if remaining == 0 {
+        // With the catalog withdrawn its descriptions are gone too. Keep
+        // this notice separate from the exact observation and call ID.
+        messages.push(Message::new(MessageRole::User,vec![ContentPart::Text {
+            text:"Milkdrift tool limit reached. No tool calls remain. Return your final answer using the observed results. State what is still unverified or blocked. Commands in your answer will not run.".into(),
+        }],None).map_err(adapter_error)?);
+    } else {
         for tool in definitions {
             let description = format!(
                 "{} Remaining calls across all tools in this task: {remaining}.",
