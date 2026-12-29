@@ -164,6 +164,14 @@
     return () => window.removeEventListener('popstate', restoreLocation);
   });
 
+  function dismissNavigation(event: KeyboardEvent) {
+    if (!navigationOpen || event.key !== 'Escape' || event.defaultPrevented || !navigationButton?.getClientRects().length) return;
+    if (!(event.target instanceof Element) || event.target instanceof HTMLSelectElement) return;
+    if (event.target !== navigationButton && !event.target.closest('#daemon-navigation')) return;
+    event.preventDefault();
+    closeNavigation();
+  }
+
   function closeNavigation() {
     if (navigationOpen) {
       navigationOpen = false;
@@ -985,12 +993,17 @@
   onDestroy(() => { cancelBootstrap(); for (const connection of connections) { connection.lifetime.abort(); connection.snapshot.abort(); connection.projectRead?.abort(); connection.client.disconnect(); } });
 </script>
 
+<svelte:window onkeydown={dismissNavigation} />
 <svelte:head><meta name="description" content="Submit work to your Milkdrift daemon, follow its progress, and return to retained results." /></svelte:head>
 <a class="skip-link" href="#main">Skip to workspace</a>
 <div class="workspace" class:canvas-active={canvasActive}>
   <header class="app-header">
     <img class="mobile-logo" src="/milkdrift-logo.svg" alt="" width="34" height="32" />
-    <button class="navigation-toggle" bind:this={navigationButton} aria-label="Workspace navigation" aria-expanded={navigationOpen} aria-controls="daemon-navigation" onclick={() => navigationOpen = !navigationOpen}><span aria-hidden="true">☰</span> Navigate</button>
+    <button class="navigation-toggle" bind:this={navigationButton} aria-label="Workspace navigation" aria-expanded={navigationOpen} aria-controls="daemon-navigation" onclick={() => navigationOpen = !navigationOpen}>
+      <svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+        <path d="M4 6h16M4 12h16M4 18h16" />
+      </svg>
+    </button>
     <div class="workspace-context"><span class="eyebrow">{active ? active.session.daemon_name : 'Milkdrift workspace'}</span><span class="context-title">{connectionForm ? 'Connection' : active?.view === 'settings' ? 'Daemon settings' : active?.view === 'projects' ? 'Projects' : active?.view === 'methods' ? 'Methods' : active?.view === 'models' ? 'Models & agents' : visibleDraft?.target.kind === 'new' ? 'Unsaved workflow' : active?.selected?.title ?? (active?.selectedId ? 'Loading workflow…' : 'All workflows')}</span></div>
     <div class="header-status"><span class="status-dot" class:connected={!!active} aria-hidden="true"></span>{active ? 'Connected' : 'Not connected'}</div>
   </header>

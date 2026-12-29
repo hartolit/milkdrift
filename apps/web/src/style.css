@@ -205,7 +205,7 @@ main { grid-column: 2; grid-row: 2; padding: 24px; min-width: 0; width: 100%; }
   .workspace { display: block; }
   .app-header { min-height: 66px; padding: 10px 16px; gap: 12px; flex-wrap: wrap; }
   .mobile-logo { display: block; object-fit: contain; }
-  .navigation-toggle { display: block; padding: 7px 10px; font-size: 1.1rem; }
+  .navigation-toggle { display: grid; place-items: center; flex: none; width: 42px; height: 42px; padding: 0; }
   .workspace-context { flex: 1; min-width: 110px; }
   .context-title { font-size: .8rem; }
   .header-status { margin-left: auto; font-size: .7rem; padding: 5px 8px; }
