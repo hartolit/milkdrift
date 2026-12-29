@@ -25,6 +25,31 @@ async function addTask(text: string) {
 }
 function inspector() { return screen.getByRole('complementary', { name: 'Selected item' }); }
 
+it.each(['accepted', 'repaired'])('navigates an %s proposal by receipt without inferring dependencies or opening missing tasks', async status => {
+  const source = acceptedTask('plan'), child = acceptedTask('expiry');
+  source.definition.title = 'Plan checks';
+  source.state = 'completed';
+  child.definition.title = 'Check expiry';
+  child.state = 'running';
+  child.origin = { task_id: source.id, status, aliases: { check: child.id, absent: 'lost' },
+    reason: null, review_required: false, response_digest: null, receipt_key: null };
+  const tasks = [source, child], snapshot = workflow(tasks);
+  snapshot.admissions = [child.origin];
+  const { connection, request } = client(session(), tasks);
+  render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: snapshot });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Plan checks · completed' }));
+  const followUps = within(await screen.findByRole('region', { name: 'Model follow-ups' }));
+  expect(followUps.getByRole('heading').textContent).toBe(status === 'accepted' ? 'Proposal accepted' : 'Proposal sent for automatic repair');
+  expect(followUps.getByText('2 tasks added to this workflow.')).toBeTruthy();
+  expect(followUps.getByText(/Outside this page or retained history · lost/)).toBeTruthy();
+  expect(followUps.getAllByRole('button')).toHaveLength(1);
+  await fireEvent.click(followUps.getByRole('button', { name: /View follow-up · Check expiry/ }));
+  await fireEvent.click(await within(inspector()).findByRole('button', { name: /View proposing task · Plan checks/ }));
+  expect(within(inspector()).getByRole('heading', { name: 'Plan checks' })).toBeTruthy();
+  expect(request.mock.calls.some(([, body]) => body)).toBe(false);
+  expect(child.definition.dependencies).toEqual([]);
+});
+
 it('lets the first model task use a smaller tool budget without changing the offered defaults', async () => {
   const configured = session(), { connection, request } = client(configured);
   const offered = copy(configured.limits);

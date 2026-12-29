@@ -34,7 +34,7 @@ const preview: DirectionPreviewDto = {
 const base = '/v1/workflows/workflow-a';
 const previewPath = base + '/direction-preview';
 const changePath = base + '/changes';
-function setup(options: Partial<WorkflowReviewDto> = {}, drawing = false) {
+function setup(options: Partial<WorkflowReviewDto> = {}, drawing = false, copies = false) {
   const task = acceptedTask('r');
   task.definition.title = 'Challenge';
   task.state = 'completed';
@@ -45,6 +45,14 @@ function setup(options: Partial<WorkflowReviewDto> = {}, drawing = false) {
   verifier.definition.title = 'Trace verifier';
   verifier.definition.outputs.verdict = { required: true, media_type: 'text/plain', max_bytes: 4096 };
   const tasks = [task, calibration, verifier];
+  if (copies) {
+    for (const [item, purpose] of [[calibration, 'Parse events'], [verifier, 'Allocate stock']] as const) {
+      item.definition.title = 'Calibration';
+      item.version = 2;
+      item.method_origin = { alias: 'clock', use_id: purpose, purpose, sources: [],
+        aliases: { clock: item.id }, exports: {}, local_changes: false };
+    }
+  }
   const snapshot = { ...workflow(tasks), review: { ...review, ...options } };
   const client = new DaemonClient('http://127.0.0.1:3000', 'private-token');
   const request = vi.spyOn(client, 'request').mockImplementation(async <T>(path: string, body?: unknown): Promise<T> => {
@@ -244,6 +252,23 @@ it('invalidates an assessment preview after revocation and preserves a lost with
   expect(hasDraft(canvas)).toBe(false);
 });
 
+it('copies a waiting assessment into an editable draft without submitting or modifying the grant', async () => {
+  const { snapshot, submissions, canvas, rerender } = setup({ can_assess: true, assessments: [assessment] });
+  await click('Workflow');
+  await click('Edit assessment for objective');
+  expect(canvas.guide?.decision).toMatchObject({ kind: 'assess', check: 'objective', reviewer: 'model-a',
+    round_limit: 6, stall_limit: 2, sources: ['r'], reason: '' });
+  await fireEvent.click(screen.getByRole('checkbox', { name: /Challenge · completed/ }));
+  expect(canvas.guide?.decision).toMatchObject({ sources: [] });
+  expect(assessment.sources).toEqual(['r']);
+  await click('Discard decision');
+  for (const change of [{ source: 'v' }, { status: 'disabled' }, { version: 1 }, { reviewer: 'retired' }]) {
+    await rerender({ workflow: { ...snapshot, review: { ...snapshot.review, assessments: [{ ...assessment, ...change }] } } });
+    expect(screen.queryByText('Edit assessment for objective')).toBeNull();
+  }
+  expect(submissions()).toEqual([]);
+});
+
 it('reviews a new grant for an objective without assuming previous sources or resetting rounds', async () => {
   const { submissions } = setup({ can_assess: true, assessments: [{ ...assessment, status: 'disabled' }] });
   await click('Workflow');
@@ -299,12 +324,28 @@ it.each(['disabled', 'waiting'])('keeps a %s grant’s spending historical when 
   expect(submissions()).toEqual([]);
 });
 
+it('distinguishes method copies in the steering choices and preview without changing the selected ID', async () => {
+  const { request } = setup({ direction: null }, false, true);
+  await click('Workflow');
+  await click('Start manual steering');
+  await enter('Objective', 'Check the parser');
+  await fireEvent.click(screen.getByRole('checkbox', { name: /Research model · generation 3/ }));
+  await fireEvent.click(await screen.findByRole('checkbox', { name: /Parse events · Calibration · queued/ }));
+  expect(screen.getByRole('checkbox', { name: /Allocate stock · Calibration · queued/ })).toHaveProperty('checked', false);
+  await reasonAndPreview();
+  expect(screen.getByText('Parse events · Calibration · queued', { selector: 'strong' })).toBeTruthy();
+  expect(request).toHaveBeenCalledWith(previewPath, expect.objectContaining({
+    decision: expect.objectContaining({ carry: ['k'] }),
+  }), expect.any(AbortSignal));
+});
+
 it('enrolls from the list with explicit generations, selected work and no effects by default, leaving a drawing separate', async () => {
   const { request, submissions, canvas } = setup({ direction: null, can_amend: false }, true);
   await click('List');
   await click('Workflow');
   await click('Start manual steering');
   expect(screen.queryByText('Add protected check')).toBeNull();
+  expect(screen.getByText(/unknown effects needs Allow writes even without tools/)).toBeTruthy();
   await enter('Objective', 'Measure delay');
   await fireEvent.click(screen.getByRole('checkbox', { name: /Research model · generation 3/ }));
   await fireEvent.click(screen.getByRole('checkbox', { name: /Calibration · queued/ }));

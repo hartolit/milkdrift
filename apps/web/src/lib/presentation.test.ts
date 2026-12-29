@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { acceptedTask, workflow } from './canvas.test-fixtures';
-import { contextSource, executionLanes, heldLabel, readableReason, resultPreview, stateLabel } from './presentation';
+import { contextSource, executionLanes, heldLabel, modelLimitNotice, readableReason, resultPreview, stateLabel } from './presentation';
 import type { TaskSummaryDto } from './protocol.generated';
 
 it('explains duration refusals using the amounts at admission, including other live reservations', () => {
@@ -42,6 +42,26 @@ it('separates retained evidence at the named UTF-8 byte boundary, even for JSON 
   expect(resultPreview(result)).toEqual({ text, truncated: false, evidence: '{"usage":' });
   expect(resultPreview({ ...result, text: text.slice(0, 8) })).toEqual({ text: text.slice(0, 8), truncated: true, evidence: '' });
   expect(resultPreview({ ...result, outputs: {} }).text).toBe(result.text);
+});
+
+it('distinguishes a provider output limit from a clipped viewer, a different output or text impersonating evidence', () => {
+  const text = 'Å · {"finish_reason":"length"}';
+  const length = (s: string) => new TextEncoder().encode(s).length;
+  function notice(reason: string, answer = text, first = 'response', clip = false, schema = 1) {
+    const envelope = JSON.stringify({ response: { finish_reason: reason, text: answer }, schema_version: schema });
+    const final_text = { available: true, artifact_id: 'text', media_type: 'text/plain', bytes: length(text) };
+    const model_response = { available: true, artifact_id: 'response', media_type: 'application/vnd.milkdrift.model-response.v1+json', bytes: length(envelope) };
+    const result = { text: text + '\n' + (clip ? envelope.slice(0, -1) : envelope + '\n{"partial":'),
+      text_truncated: true, text_unavailable: false, follow_up_output: null, artifacts: [first, 'text'],
+      outputs: { final_text, model_response }, input_digests: {}, digest: 'combined' };
+    return modelLimitNotice(result, resultPreview(result));
+  }
+  expect(notice('length')).toContain('output limit');
+  expect(notice('stop')).toBeUndefined();
+  expect(notice('length', 'different answer')).toBeUndefined();
+  expect(notice('length', text, 'other')).toBeUndefined();
+  expect(notice('length', text, 'response', true)).toBeUndefined();
+  expect(notice('length', text, 'response', false, 2)).toBeUndefined();
 });
 
 function task(id: string, start: number | null, end: number | null): TaskSummaryDto {

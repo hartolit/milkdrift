@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { copy, detailScope } from '../lib/canvas';
-  import { heldLabel, resultPreview, saveBlob, stateLabel } from '../lib/presentation';
+  import { heldLabel, modelLimitNotice, resultPreview, saveBlob, stateLabel } from '../lib/presentation';
   import type { AssessmentDecisionDto, CheckApprovalDto, DirectionPreviewDto, DirectionPreviewRequest, ProtectedCheckDto, RecentAcceptanceDto, TaskReadDto, TaskSessionDto, WorkflowDecisionDto, WorkflowOperationDto, WorkflowReadDto, WorkflowReceipt } from '../lib/protocol.generated';
   import { canGuide, confirmationLabels, decisionLabels, type DecisionDraft, type Guide } from '../lib/review';
   import { DaemonError, type DaemonClient } from '../lib/transport';
@@ -73,9 +73,14 @@
       } else onerror(failure);
     } finally { if (!signal.aborted) reading = false; }
   }
+  // Permission review concerns the recorded version, even if a draft renames it.
+  function reviewTitle(id: string, version: number, title: string) {
+    const origin = details.find(item => item.id === id && item.version === version)?.method_origin;
+    return origin ? `${origin.purpose} · ${title}` : title;
+  }
   function taskLabel(id: string) {
     const task = workflow.tasks.find((item) => item.id === id);
-    return task ? `${task.title} · ${id}` : id;
+    return task ? `${reviewTitle(id, task.version, task.title)} · ${id}` : id;
   }
   async function showEvidence(id: string, origin?: HTMLButtonElement) {
     evidence = undefined;
@@ -228,6 +233,13 @@
               {/each}
             </details>
           {:else}<p class="field-hint">No additional evidence sources selected.</p>{/if}
+          {#if !draft && item.status === 'waiting' && !item.source && item.version === direction.version && requirements.includes(item.check)}
+            {@const edit = { kind: 'assess' as const, check: item.check, reviewer: item.reviewer,
+              sources: item.sources, round_limit: item.round_limit, stall_limit: item.stall_limit, reason: '' }}
+            {#if canReview(edit) && reviewers.some(op => op.capability === item.reviewer)}
+              <button disabled={locked || capacityBlocked} onclick={() => start(copy(edit))}>Edit assessment for {item.check}</button>
+            {/if}
+          {/if}
           {#if !draft && canReview(disable)}
             <button disabled={locked || capacityBlocked} onclick={() => start(disable)}>Disable assessment for {item.check}</button>
           {/if}
@@ -319,6 +331,8 @@
     {:else if evidence.result}
       {#if !evidence.result.text_unavailable && evidence.result.text}
         {@const preview = resultPreview(evidence.result)}
+        {@const limitNotice = modelLimitNotice(evidence.result, preview)}
+        {#if limitNotice}<p class="notice warning">{limitNotice}</p>{/if}
         <pre>{preview.text}</pre>
         {#if preview.truncated}<p>Only part of this result is shown.</p>{/if}
         {#if preview.evidence}
@@ -384,7 +398,7 @@
       <p>Entered work can still settle and incur charges.</p>
       <ul>
         {#each result.tasks as task (task.task)}
-          <li><strong>{task.title} · {task.state}</strong>
+          <li><strong>{reviewTitle(task.task, task.version, task.title)} · {task.state}</strong>
             <small>{task.task} · version {task.version} · {task.entered ? 'Entered' : task.frozen ? 'Frozen before entry' : 'Unstarted'}</small>
             {task.currently_permitted ? 'Permitted' : 'Held'} → {task.permitted ? 'Permitted' : 'Held'}
             {#if task.requests_stop}<strong>{task.entered ? "Stop requested. Effects may still occur." : "Stops before entry"}</strong>{/if}
@@ -414,7 +428,7 @@
       {/if}
       <form onsubmit={(event) => { event.preventDefault(); void inspect(); }}>
         <fieldset disabled={locked}>
-          <DecisionEditor {workflow} {details} {session} {reviewers} {requirements} bind:decision={draft.decision} />
+          <DecisionEditor {workflow} {details} {session} {reviewers} {requirements} {reviewTitle} bind:decision={draft.decision} />
           <button class="primary" type="submit">Preview decision</button>
         </fieldset>
       </form>

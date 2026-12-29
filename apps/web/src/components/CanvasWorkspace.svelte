@@ -7,7 +7,7 @@
   import { DaemonClient, DaemonError } from '../lib/transport';
   import { canvasBounds, outputPlan as planOutputs, releaseDraftPosition } from '../lib/canvas';
   import { captureTextRequest, hasWorkerCommand } from '../lib/task-input';
-  import { contextSource, executionLanes, hasOutput, readableReason, resultPreview, saveBlob, stateLabel, taskCountLabel, timeLabel } from '../lib/presentation';
+  import { contextSource, executionLanes, hasOutput, modelLimitNotice, readableReason, resultPreview, saveBlob, stateLabel, taskCountLabel, timeLabel } from '../lib/presentation';
   import WorkflowCanvas from './WorkflowCanvas.svelte';
   import WorkflowReview from './WorkflowReview.svelte';
   import MethodUses from './MethodUses.svelte';
@@ -17,6 +17,7 @@
   import { canGuide, decisionLabels } from '../lib/review';
   import WorkflowSpending, { confirmsRenewal } from './WorkflowSpending.svelte';
   import WorkflowTaskLimits from './WorkflowTaskLimits.svelte';
+  import ModelFollowUps from './ModelFollowUps.svelte';
   import TaskPermissions from './TaskPermissions.svelte';
   import ProjectChooser from './ProjectChooser.svelte';
   import TaskProject from './TaskProject.svelte';
@@ -995,6 +996,9 @@
           <div class="task-summary"><span class="badge {selectedTask.state}">{stateLabel(selectedTask)}</span>
             <span class="assigned-model">{selectedTask.state === 'completed' && selectedTask.frozen?.entered ? 'Run by ' : ''}{executor && (!selectedTask.frozen || selectedTask.frozen.capability_generation === executor.generation) ? executor.label : selectedTask.definition.capability.id}</span>
           </div>
+          {#if workflow}
+            <ModelFollowUps task={selectedTask} {workflow} label={taskLabel} onselect={openTask} />
+          {/if}
           {#if selectedTask.method_origin && workflow}
             <MethodOrigin origin={selectedTask.method_origin} {workflow} definition={selectedTask.definition} {session} onselect={select} />
           {:else}
@@ -1029,6 +1033,8 @@
             {@const hasText = !selectedTask.result.text_unavailable && !!result.text}
             {@const outputs = selectedTask.result.outputs}
             {@const worker = selectedTask.result.project_worker}
+            {@const limitNotice = modelLimitNotice(selectedTask.result, result)}
+            {#if limitNotice}<p class="notice warning">{limitNotice}</p>{/if}
             {#if worker && selectedTask.definition.execution?.kind === 'bound'}
               <p class="field-hint">Selected Podman worker · {worker.capability} · generation {worker.generation} · {accessLabel(worker.access)} at <code>{worker.directory}</code> on {session.daemon_name}.
                 {#if selectedTask.definition.execution.binding.tools.length}The model could call this tool. Selection alone does not confirm a call.{/if}</p>

@@ -2,9 +2,10 @@
   import { capabilityKey } from '../lib/canvas';
   import type { TaskReadDto, TaskSessionDto, WorkflowDecisionDto, WorkflowOperationDto, WorkflowReadDto } from '../lib/protocol.generated';
 
-  let { decision = $bindable(), workflow, session, details, reviewers, requirements }: {
+  let { decision = $bindable(), workflow, session, details, reviewers, requirements, reviewTitle }: {
     decision: WorkflowDecisionDto; workflow: WorkflowReadDto; session: TaskSessionDto; details: TaskReadDto[];
     reviewers: WorkflowOperationDto[]; requirements: string[];
+    reviewTitle: (id: string, version: number, title: string) => string;
   } = $props();
 
   const operations = $derived(session.authoring.map(({ capability, generation, label, supports_tools }) => ({
@@ -55,6 +56,7 @@
   <fieldset>
     <legend>Allowed operations</legend>
     <p>Select up to 32. Choose every operation this investigation may need. Tasks still need their own grants.</p>
+    <p class="field-hint">An executor with unknown effects needs Allow writes even without tools. This setting alone gives it no file or tool access.</p>
     {#if workflow.review?.can_assess && workflow.review.is_owner}
       <p>To allow ongoing assessment later, include a reviewer model here. Starting automatic reviews takes a separate decision.</p>
     {/if}
@@ -83,7 +85,7 @@
       {#if decision.dissent && !challenges.some((task) => task.id === decision.dissent)}
         <option value={decision.dissent}>Outside this page · {decision.dissent}</option>
       {/if}
-      {#each challenges as task (task.id)}<option value={task.id}>{task.title} · {task.id}</option>{/each}
+      {#each challenges as task (task.id)}<option value={task.id}>{reviewTitle(task.id, task.version, task.title)} · {task.id}</option>{/each}
     </select>
   </label>
 {:else if decision.kind === 'assess' && workflow.review?.direction}
@@ -142,7 +144,7 @@
       <label class="checkbox-label">
         <input type="checkbox" checked={selected.includes(task.id)} disabled={selected.length >= limit && !selected.includes(task.id)}
           onchange={(event) => toggleTask(selected, task.id, event.currentTarget.checked)} />
-        <span>{task.title} · {task.state}<small>{task.id} · version {task.version}</small></span>
+        <span>{reviewTitle(task.id, task.version, task.title)} · {task.state}<small>{task.id} · version {task.version}</small></span>
       </label>
     {/each}
     {#each selected.filter((id) => id !== challenge && !tasks.some((task) => task.id === id)) as id (id)}
@@ -165,7 +167,7 @@
           <select required value={check.verifier} onchange={(event) => { check.verifier = event.currentTarget.value; check.output = ''; }}>
             <option value="">Choose a task with a required text output</option>
             {#if check.verifier && !verifier}<option value={check.verifier}>Outside this selection · {check.verifier}</option>{/if}
-            {#each verifiers as task (task.id)}<option value={task.id}>{task.title} · {task.id}</option>{/each}
+            {#each verifiers as task (task.id)}<option value={task.id}>{reviewTitle(task.id, task.version, task.title)} · {task.id}</option>{/each}
           </select>
         </label>
         <label>Verdict output

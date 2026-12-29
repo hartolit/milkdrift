@@ -83,6 +83,33 @@ it('starts a draft from a saved project and still requires a review before sendi
   expect(screen.getByLabelText('What should this task do?')).toHaveProperty('value', title);
 });
 
+it('reviews proposal authority separately from file access and refuses a changed repair setting', async () => {
+  let mismatch = false;
+  const { request } = await connect((path, body) => {
+    if (path !== '/v1/project-preview') return;
+    const result = resolved((body as ProjectPreviewRequest).definition);
+    if (mismatch) result.actions = { automatic_repair: false };
+    return result;
+  });
+  await newProjectTask();
+  await change('Task access', 'none');
+  await fireEvent.click(screen.getByText('Tools & autonomy'));
+  await fireEvent.click(screen.getByLabelText('Let this model propose follow-up tasks'));
+  await click('Review project access');
+  await screen.findByText(/Automatic proposal repair is off/);
+  await click('Back to draft');
+  await fireEvent.click(screen.getByText('Tools & autonomy'));
+  await fireEvent.click(screen.getByLabelText(/Let it retry refused proposals/));
+  await click('Review project access');
+  await screen.findByText(/Automatic proposal repair is on/);
+  await click('Back to draft');
+  mismatch = true;
+  await click('Review project access');
+  await screen.findByText(/did not confirm the requested project/);
+  expect(screen.queryByRole('button', { name: 'Start workflow' })).toBeNull();
+  expect(request.mock.calls.some(([path]) => path === '/v1/workflows')).toBe(false);
+});
+
 it('adds a project to an unassigned draft only by request and never redirects it to another folder', async () => {
   const second = { ...project, id: 'two', name: 'Another project', folder: '/work/other' };
   await connect(path => {

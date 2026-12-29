@@ -56,6 +56,14 @@ model's support for task proposals, process calls and project files. A text-only
 describe a command. Running one needs a configured tool and permission to use it.
 A manual follow-up on an answer works without automatic proposals.
 
+Choose **Let this model propose follow-up tasks** to let the daemon start
+accepted work in the same workflow. The project review shows whether the
+model can retry a refused proposal. That retry helps with proposal format.
+A failed build still needs a task or tool call that can fix and retest it.
+Open the proposing task to see what the daemon accepted. **View follow-up**
+opens each added task on this page. **View proposing task** takes you back.
+For repeated decisions about what to do next, use ongoing assessment.
+
 On the task, **Add input** or **Attach file**
 connects context directly when there is one destination. The task shows missing required inputs.
 On the canvas, **+ Text** and **+ File** make separate sources. Drag a connector to a task or
@@ -283,6 +291,11 @@ expand **Individual outputs** and choose its name. For a binary result the
 named downloads appear directly. The daemon checks access again when
 you request the bytes.
 
+Even a completed task can end mid-answer. The reader warns when the
+intact model response in the preview says the model reached its output
+limit. With a clipped preview or missing response details, check the
+download before relying on the answer.
+
 **Follow up** starts a draft with the completed answer linked as an input. The shortcut appears
 when you can edit, the daemon identifies a readable answer to reuse and a model accepts it as
 context. It uses the same model if its configuration is still current. Otherwise **Follow up with**
@@ -391,8 +404,13 @@ and check every destination again. The browser will not stage a partial selectio
 Open **Workflow** from the canvas or list. If you have steering access, **Start manual steering**
 lets you set an objective for an existing workflow. Choose the exact operations and generations
 you need, including any verifier. Tools and writes start off. These choices limit future work.
+If an executor declares unknown effects, review **Allow writes** even
+for a model that only answers questions. The direction must permit its
+declared effects. File and tool access still require separate permission.
 Each task still needs its own permissions. Select the tasks you intend to keep and their
-prerequisites. Unselected work loses permission to start. Entered work can still finish and
+prerequisites. When a method's task details are loaded, the checklist and
+preview show its purpose beside the task title. Check the ID and version
+when two uses share a purpose. Unselected work loses permission to start. Entered work can still finish and
 incur charges.
 
 Explain the decision and choose **Preview decision**. Compare the permissions before and after
@@ -440,13 +458,19 @@ On return, choose **Review direction** to see what the reviewer recommended, wha
 daemon accepted or declined and why. Open a reviewer response or an admitted task to
 inspect its instructions and result. If progress stalls, read the evidence gap and the
 next step. A redirect keeps the limits and asks for a fresh assessment. To change the
-reviewer, sources or limits, choose **Allow ongoing assessment** again.
+reviewer, sources or limits on a waiting assessment, choose **Edit assessment**
+to copy the current settings into a draft. Enter a new reason and preview
+the decision. To start with a blank form, choose **Allow ongoing assessment**.
 **Grant history** shows the rounds recorded under each name, including earlier
 grants that are now disabled. A different check can use the same name today.
 Rounds already spent on the same verifier, output and verdict still count
 after a rename. Use **Preview decision** to check the total limit.
 **Disable assessment** ends permission for future reviews under that grant.
 Work already underway can still finish and incur charges.
+
+If the reviewer's outcome is uncertain, choose **View outstanding review**.
+The assessment waits for evidence of that attempt's outcome. Continuing
+or changing the grant cannot start a second review in its place.
 
 ## Check a lost peer reply
 

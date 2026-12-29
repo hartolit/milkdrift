@@ -3472,6 +3472,73 @@ stream fixtures. The daemon test for an unreadable response checked the
 same guidance on the card and in task details, an uncertain outcome and
 no published output.
 
+In Cold Dispatch, the same Qwen model proposed two inventory test
+scenarios from a single planner task. The daemon admitted both. The
+browser linked the proposal and its tasks in both directions. One answer
+ended mid-sentence. The client identified the provider's length limit
+from the intact model response even though the task completed.
+
+The operator used the same saved parent and nested writer four times
+in one workflow for parsing, expiring stock, replaying orders and
+packaging the CLI. The writer used project file access. Qwen invoked
+Rust with warnings denied in the managed Podman worker. The operator
+supplied the tests in advance and checked the worker output separately.
+Two parser runs each failed two tests. The model diagnosed its reversed
+parity check after its second call. A follow-up applied that diagnosis
+and passed all five tests.
+
+The operator reduced future tasks to one tool call to fit the shared
+time allowance. Four attempts requested another call and failed. The
+first stock correction fixed two compiler errors but missed a line
+and failed four tests. The ledger printed a literal day placeholder,
+also failing four tests. Given the diagnostics, Qwen corrected both
+modules in linked tasks and passed five stock and six ledger checks.
+The operator selected the passing corrections for subsequent work.
+After a string pattern failed to compile, the model corrected the
+argument match, built the binary and passed all five subprocess tests.
+The four test sources kept their original hashes. Independent checks
+reran all 21 tests, exercised both proposed scenarios and compared
+12,800 transactions and as many counts with a per-unit simulator.
+
+The operator carried only the two reports into ongoing assessment.
+The first preview incorrectly blamed the executor generation when
+the model's unknown effects required write permission. With that
+permission and no tools, the reviewer reached 4,096 generated tokens.
+No readable decision was published. The operator disabled the grant
+after one round. The workflow stayed blocked by the uncertain attempt.
+
+In a separate workflow with no project or tools, the operator selected
+one rule and disconnected. The first assessment proposed an expiry
+example but included explanations in its citations. Its automatic
+format repair also failed. The daemon spent exactly two rounds,
+admitted no new tasks and waited. The operator stopped the workflow.
+
+With the schema restricted to observed IDs, a fresh two-round trial
+produced the exact citation and a proposed two-lot shipping task.
+The model's explanation filled 1,024 characters but used 1,026 UTF-8
+bytes. Admission refused it and incorrectly blamed the evidence.
+The generated schema now leaves room for four bytes per character.
+The control tests inspect the request with and without sources and
+check the refusal when a reply exceeds the byte limit.
+
+After restarting the daemon the operator confirmed one spent round
+and authorized the remaining round under the same ceiling. With the
+browser disconnected, Qwen proposed a task with 240 and 130 units in
+two lots and an order for 180. The daemon admitted it and ran the task
+on the same model. It used the earlier lot first and left 190 units
+in the later lot. Cold Dispatch reproduced the result and lost no
+units at the first expiry. The assessment waited at two rounds.
+The operator opened the admitted result, copied the assessment into
+a draft, discarded it without changing spending, disabled assessment
+and finished the workflow. No round remained for a model verdict.
+
+The runtime test distinguishes unknown effects from a changed executor
+generation. The control test reopens an uncertain review and confirms
+that continuing keeps its response slot and spent round. Default and
+all-feature public API inventories for the runtime, control and daemon
+matched the corresponding earlier inventories. The runtime exposes
+additional test helpers with all features enabled.
+
 Earlier real endpoint records retain important negative evidence: an LM Studio Gemma stream
 encountered unmapped `reasoning_content` deltas and left one entered attempt uncertain.
 Ornith smoke passes used explicit `reasoning_effort: "none"` and do not qualify default reasoning.

@@ -164,6 +164,15 @@ if (path) {
     await button('Close evidence').click();
     expect(writes).toEqual([]);
 
+    await button('Edit assessment for objective').click();
+    await expect(review.getByLabel('Assess which requirement?')).toHaveValue('objective');
+    await expect(review.getByRole('combobox', { name: 'Reviewer' })).toHaveValue('controlled-planner');
+    await expect(review.getByLabel('Maximum rounds')).toHaveValue('5');
+    await expect(review.getByLabel('Reason for this decision')).toHaveValue('');
+    await button('Discard decision').click();
+    await expect(assessment).toContainText('3 of 5 rounds used');
+    expect(writes).toEqual([]);
+
     await button('Allow ongoing assessment').click();
     await review.getByLabel('Assess which requirement?').selectOption({ label: 'Workflow objective' });
     await review.getByRole('combobox', { name: 'Reviewer' }).selectOption('controlled-planner');

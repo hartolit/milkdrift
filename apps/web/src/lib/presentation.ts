@@ -26,6 +26,27 @@ export function resultPreview(result: TaskResultDto) {
   };
 }
 
+/** The provider publishes the response first. The daemon moves the answer
+ * ahead of it. Only read an intact, identified response after the answer. */
+export function modelLimitNotice(result: TaskResultDto, preview: ReturnType<typeof resultPreview>) {
+  const output = result.outputs.model_response;
+  if (!output?.available || !output.artifact_id || output.artifact_id !== result.artifacts[0]
+      || output.media_type !== 'application/vnd.milkdrift.model-response.v1+json'
+      || result.text_unavailable || preview.truncated) return;
+  const hasAnswer = !!result.outputs.final_text;
+  const bytes = new TextEncoder().encode(hasAnswer ? preview.evidence : preview.text);
+  if (!output.bytes || bytes.length < output.bytes || (bytes.length > output.bytes && bytes[output.bytes] !== 10)) return;
+  try {
+    const document = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, output.bytes)));
+    if (document?.schema_version === 1 && document.response?.finish_reason === 'length'
+        && document.response.text === (hasAnswer ? preview.text : '')) {
+      return 'The model reached its output limit. The answer may be incomplete. Check the last step before using it.';
+    }
+  } catch {
+    // Keep unfamiliar publications readable without guessing why the model stopped.
+  }
+}
+
 /** Only a frozen, visible artifact proves a connected context was supplied. */
 export function contextSource(task: TaskReadDto, tasks: TaskSummaryDto[]) {
   const binding = task.definition.inputs.context;

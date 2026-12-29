@@ -62,6 +62,7 @@
           || !settings.allow_changes && execution.binding.access === 'write'
           || selection.kind === 'explicit' && selection.access !== execution.binding.access
           || selection.kind === 'explicit' && !sameTools(selection.tools, execution.binding.tools)
+          || resolved.actions?.automatic_repair !== definition.actions?.automatic_repair
           || capabilityKey(resolved.capability) !== capabilityKey(definition.capability)
           || resolved.authoring_generation !== definition.authoring_generation) {
           throw new Error('The reply did not confirm the requested project and executor. Refresh before reviewing again.');
@@ -92,6 +93,10 @@
 {:else}
   {#each results as definition, index (index)}
     <h3>{definition.title}</h3>
+    {#if definition.actions}
+      <p class="notice warning">This model can propose follow-up tasks. The daemon can start accepted work while you’re away.
+        {definition.actions.automatic_repair ? 'Automatic proposal repair is on.' : 'Automatic proposal repair is off.'}</p>
+    {/if}
     <ExecutionDetails {definition} {session} preview />
   {/each}
   <p class="field-hint">The daemon rechecks access when you submit.</p>

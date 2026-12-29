@@ -638,6 +638,14 @@ test('the daemon admits model-authored parallel research and correction without 
   await expect(page.getByTestId('result-output')).toHaveText(/^Final animation report/);
   await closeDetails(page);
   await expect(taskNode(page, 'Research render validation')).toContainText('failed');
+  await selectTask(page, title);
+  const followUps = inspector(page).getByRole('region', { name: 'Model follow-ups' });
+  await expect(followUps.getByText('Proposal accepted')).toBeVisible();
+  await followUps.getByRole('button', { name: /View follow-up · Research render validation/ }).click();
+  await expect(inspector(page).getByRole('heading', { name: 'Research render validation' })).toBeVisible();
+  await inspector(page).getByRole('button', { name: /View proposing task · Automatic animation/ }).click();
+  await expect(followUps).toBeVisible();
+  expect(continuations).toBe(0);
   await page.getByRole('button', { name: 'Timeline', exact: true }).click();
   const bars = page.getByLabel('Recorded task lifetimes');
   const interval = async (title: string) => bars.getByRole('button', { name: new RegExp(`^${title}: start recorded`) }).evaluate((e) => ({ left: parseFloat((e as HTMLElement).style.left), width: parseFloat((e as HTMLElement).style.width) }));

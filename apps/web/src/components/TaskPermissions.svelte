@@ -42,7 +42,13 @@
   {#if !contract?.supports_actions}
     <p class="field-hint">This model can answer a question. You can follow up on its answer yourself. For automatic proposals, choose a model that supports them.</p>
   {/if}
-  {#if definition.actions && contract?.supports_actions}<label class="checkbox-label"><input type="checkbox" checked={definition.actions.automatic_repair} onchange={(event) => change((next) => { if (next.actions) next.actions.automatic_repair = event.currentTarget.checked; })} /> Let it retry refused proposals within this workflow’s limits</label>{/if}
+  {#if definition.actions && contract?.supports_actions}
+    <p class="field-hint">The daemon can start accepted tasks automatically. For repeated reviews, set up ongoing assessment in Workflow.</p>
+    <label class="checkbox-label"><input type="checkbox" checked={definition.actions.automatic_repair} onchange={(event) => change((next) => { if (next.actions) next.actions.automatic_repair = event.currentTarget.checked; })} /> Let it retry refused proposals within this workflow’s limits</label>
+    {#if definition.actions.automatic_repair}
+      <p class="field-hint">This lets the model correct the format of a refused proposal. A failed build or test needs a separate correction.</p>
+    {/if}
+  {/if}
   {#if native}
   <details><summary>Daemon files</summary><p class="field-hint">Captured input files need no folder access. These permissions let the model use files on the daemon.</p>
     {#each definition.paths as claim (claim.path)}<div class="permission-row"><span>{session.filesystem_roots?.find((item) => claim.path === item.path || claim.path.startsWith(`${item.path}/`))?.label ?? 'Previously selected folder'}<small>{claim.write ? 'Writing permitted' : 'Read only'} · {claim.path}</small></span><button type="button" class="quiet" onclick={() => removeFolder(claim.path)}>Remove</button></div>{/each}

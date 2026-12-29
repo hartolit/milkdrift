@@ -1792,10 +1792,10 @@ it('refuses draft overflow without losing earlier work and frees space only afte
   });
   await connectApp();
   for (const [index, snapshot] of workflows.entries()) {
-    if (index) await fireEvent.click(screen.getByRole('button', { name: 'All workflows' }));
-    await fireEvent.click(discoveryButton(snapshot.title));
-    await screen.findByRole('heading', { name: snapshot.title, level: 1 });
-    await fireEvent.click(screen.getByRole('button', { name: '+ Add task' }));
+    if (index) await fireEvent.click(screen.getByText('All workflows', { selector: 'button' }));
+    await fireEvent.click(screen.getByText(snapshot.title, { selector: 'h3' }).closest('button')!);
+    await screen.findByText(snapshot.title, { selector: 'h1' });
+    await fireEvent.click(screen.getByText('+ Add task', { selector: 'button' }));
     if (index < 8) await fireEvent.input(screen.getByLabelText('What should this task do?'), { target: { value: `Draft ${index}` } });
   }
   expect(screen.queryByLabelText('What should this task do?')).toBeNull();
