@@ -3465,6 +3465,13 @@ and printed `08:35 A > B > C` for the two-leg trip. Independent checks
 reran the suite, exercised 26 CLI cases, round-tripped all 1,440 clock
 minutes and compared 16,384 route queries against exhaustive search.
 
+For the execution time and unreadable response messages, default and
+all-feature `cargo public-api` inventories covered the runtime and model
+provider. The differences were runtime test helpers and the provider’s
+stream fixtures. The daemon test for an unreadable response checked the
+same guidance on the card and in task details, an uncertain outcome and
+no published output.
+
 Earlier real endpoint records retain important negative evidence: an LM Studio Gemma stream
 encountered unmapped `reasoning_content` deltas and left one entered attempt uncertain.
 Ornith smoke passes used explicit `reasoning_effort: "none"` and do not qualify default reasoning.

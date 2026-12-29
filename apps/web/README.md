@@ -353,6 +353,12 @@ choice. Changes to inputs never release the pause. Entered work can still finish
 request remains pending until settlement. The inspector distinguishes frozen work from
 external entry. A queued task with a frozen start will reuse its original instructions.
 
+If Milkdrift could not read a model reply, check the endpoint format and
+whether the provider cut off the reply at its token limit. Review earlier
+tool calls and any file changes. An uncertain task can still hold a claim
+on the project folder, including its subfolders. A correction waits for
+the original task to settle. Pausing the workflow leaves that claim intact.
+
 **Edit task**, **Create correction**, **Use correction for future work** and
 **Remove unstarted task** are contextual actions. Workflow actions expose wait, resume, completion
 and prospective limits. If a failed task has a frozen start with no external entry,

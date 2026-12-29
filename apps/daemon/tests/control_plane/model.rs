@@ -68,6 +68,8 @@ async fn malformed_model_response_explains_uncertainty_on_the_card_and_in_detail
     assert_eq!(summary.reason, task.reason);
     let reason = task.reason.ok_or("missing failure explanation")?;
     assert!(reason.contains("could not read the model response"));
+    assert!(reason.contains("whether the reply reached its token limit"));
+    assert!(reason.contains("Earlier tool calls may have changed files"));
     assert!(reason.ends_with("(malformed_response)"));
     assert!(!reason.contains("InvocationFailure"));
     assert!(task.result.ok_or("missing terminal")?.outputs.is_empty());

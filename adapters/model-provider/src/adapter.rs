@@ -491,7 +491,7 @@ impl ModelEndpointAdapter {
                         retryable: false,
                         code: error.code(),
                         message: if error == HttpError::MalformedResponse {
-                            "Milkdrift could not read the model response. Check the endpoint format before starting new work."
+                            "Milkdrift could not read the model response. Check the endpoint format and whether the reply reached its token limit. Earlier tool calls may have changed files."
                         } else {
                             "The model response ended before Milkdrift could confirm the outcome."
                         },
