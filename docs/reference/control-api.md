@@ -308,6 +308,11 @@ after the producer finishes. Check the workflow hold and any
 identifies the specific limit reached. It does not prevent independent
 actions such as supplying a missing value or resolving an uncertain effect.
 
+When an uncertain task has a pending stop, the card shows the latest
+status. A task detail read that can see the retained result also includes
+the earlier failure in its bounded reason when a stop has superseded it.
+Neither message proves the attempt stopped.
+
 The live ceiling applies to live tasks plus open proposals whose source
 has settled. Live tasks plus pending executor releases must fit the same
 ceiling independently. `active` gives this workflow's runtime charges.

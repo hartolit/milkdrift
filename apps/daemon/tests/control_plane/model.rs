@@ -73,6 +73,35 @@ async fn malformed_model_response_explains_uncertainty_on_the_card_and_in_detail
     assert!(reason.ends_with("(malformed_response)"));
     assert!(!reason.contains("InvocationFailure"));
     assert!(task.result.ok_or("missing terminal")?.outputs.is_empty());
+    daemon
+        .client
+        .change_workflow(
+            &receipt.workflow_id,
+            &ChangeWorkflowRequest {
+                request_id: task.stop_request_id,
+                expected_generation: page.generation,
+                changes: vec![TaskChangeDto::Stop {
+                    task: task.id.clone(),
+                }],
+            },
+        )
+        .await?;
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        loop {
+            let current = daemon.client.task(&receipt.workflow_id, &task.id).await?;
+            let detail = current.reason.ok_or("missing stop status")?;
+            if detail.contains("Earlier failure") {
+                assert!(detail.starts_with("stop request outcome is unresolved"));
+                assert!(detail.ends_with(&reason));
+                let page = daemon.client.workflow(&receipt.workflow_id).await?;
+                let summary = page.tasks.first().ok_or("missing summary")?;
+                assert_eq!(summary.reason.as_deref(), detail.lines().next());
+                return TestResult::Ok(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await??;
     daemon.stop().await
 }
 

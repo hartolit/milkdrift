@@ -277,7 +277,9 @@ refund consumed allowance; uncertainty does not manufacture an exactly-once outc
 
 On shutdown, admission closes and task scheduling stops before effect workers drain or cancel under
 the configured policy and deadline. A cancellation request is distinct from terminal cancellation
-evidence. Deadline expiry can leave uncertainty; do not turn that observation into a success claim.
+evidence. An unresolved stop remains eligible for delivery. Repeated identical
+failures leave the workflow generation unchanged, so an operator can still inspect
+the evidence. The open attempt continues to count toward the time limit.
 Restart recovers from durable facts. A clock that cannot safely advance closes admission rather
 than backdating effects or authority.
 

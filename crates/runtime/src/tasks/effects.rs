@@ -545,11 +545,22 @@ impl TaskRuntime {
         if task.state.is_settled() {
             return Ok(());
         }
-        task.state = TaskState::Uncertain;
         let frozen = task
             .frozen
             .as_mut()
             .ok_or_else(|| invalid("uncertain task lost its accepted start"))?;
+        let reason = milkdrift_contracts::truncate_utf8(reason, 4096);
+        // Retrying an unanswered stop can produce the same failure on every
+        // poll. Keep the stop pending without invalidating every open review.
+        // The outstanding clock still accrues at deadlines and transitions.
+        if task.state == TaskState::Uncertain
+            && task.stop_requested
+            && frozen.execution_duration.is_some()
+            && task.reason.as_deref() == Some(reason)
+        {
+            return Ok(());
+        }
+        task.state = TaskState::Uncertain;
         if frozen.execution_duration.is_none() {
             let started_at = task
                 .started_at
@@ -560,7 +571,7 @@ impl TaskRuntime {
                 maximum_ms: workflow.limits.active_execution_ms,
             });
         }
-        task.reason = Some(milkdrift_contracts::truncate_utf8(reason, 4096).to_owned());
+        task.reason = Some(reason.to_owned());
         workflow.uncertain_operation(task_id)?;
         super::duration::accrue(&mut workflow, self.clock.now()?)?;
         super::duration::request_limit_stop(&mut workflow);

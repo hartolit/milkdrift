@@ -407,7 +407,7 @@ impl Owner {
                 TaskState::Stopped => TaskStateDto::Stopped,
                 TaskState::Uncertain => TaskStateDto::Uncertain,
             },
-            reason: task_reason(task),
+            reason: task_reason(task, result.is_some() && !result_restricted),
             started_at: task.started_at.map(|time| time.get()),
             ended_at: task.ended_at.map(|time| time.get()),
             stop_requested: task.stop_requested,
@@ -669,20 +669,29 @@ pub(super) fn public_state(state: TaskState) -> TaskStateDto {
         TaskState::Uncertain => TaskStateDto::Uncertain,
     }
 }
-// A later stop or recovery observation can supersede the failure summary.
-// Only replace the debug rendering of this exact terminal in the public view.
-fn task_reason(task: &TaskRecord) -> Option<String> {
+// A stop can supersede the failure summary. Keep its status first and
+// explain the original failure only in a detail read that can see the result.
+fn task_reason(task: &TaskRecord, include_result: bool) -> Option<String> {
     let reason = task.reason.as_ref()?;
-    if let Some(failure) = task
+    let Some(failure) = task
         .effective_result()
         .and_then(|result| result.terminal.failure())
-        && *reason == format!("{failure:?}")
-    {
-        return Some(if failure.message().is_empty() {
+    else {
+        return Some(reason.clone());
+    };
+    let message = || {
+        if failure.message().is_empty() {
             failure.code().to_owned()
         } else {
             format!("{} ({})", failure.message(), failure.code())
-        });
+        }
+    };
+    if *reason == format!("{failure:?}") {
+        return Some(message());
+    }
+    if include_result && task.stop_requested && task.state == TaskState::Uncertain {
+        let detail = format!("{reason}\nEarlier failure · {}", message());
+        return Some(preview(&detail, 4096).to_owned());
     }
     Some(reason.clone())
 }
@@ -701,7 +710,7 @@ fn task_summary(workflow: &str, task: &TaskRecord) -> TaskSummaryDto {
             .collect(),
         state: state(task),
         entered: task.frozen.as_ref().is_some_and(|start| start.entered),
-        reason: task_reason(task),
+        reason: task_reason(task, false),
         started_at: task.started_at.map(|t| t.get()),
         ended_at: task.ended_at.map(|t| t.get()),
         stop_requested: task.stop_requested,

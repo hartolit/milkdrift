@@ -164,6 +164,12 @@ fn a_lost_stop_reply_keeps_the_unsettled_execution_protected() -> TestResult {
     let row = unresolved.tasks.get(&task).ok_or("missing task")?;
     assert_eq!(row.state, TaskState::Uncertain);
     assert!(!row.cancellation_sent && row.ended_at.is_none());
+    fixture.clock.advance(25)?;
+    fixture
+        .runtime
+        .execute_cancellation(&next_stop(&fixture)?)?;
+    assert_eq!(fixture.executor.cancellations.load(Ordering::SeqCst), 2);
+    assert_eq!(fixture.record(&workflow)?, unresolved);
     active.lose_outcome()?;
     fixture.clock.advance(THIRTY_DAYS_MS)?;
     assert!(
@@ -172,6 +178,11 @@ fn a_lost_stop_reply_keeps_the_unsettled_execution_protected() -> TestResult {
             .collect_workflow_task(&workflow, unresolved.generation, &task)?
     );
     assert_eq!(fixture.record(&workflow)?, unresolved);
+    assert_eq!(next_stop(&fixture)?, stop);
+    fixture.runtime.process_deadlines(1)?;
+    let exhausted = fixture.record(&workflow)?;
+    assert_eq!(exhausted.active_execution_ms, THIRTY_DAYS_MS + 25);
+    assert!(exhausted.wait_question.is_some());
     assert_eq!(next_stop(&fixture)?, stop);
     Ok(())
 }
