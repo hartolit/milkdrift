@@ -165,6 +165,12 @@ from the queue when a preview fails or method history fills up. It releases
 the prerequisites without starting a copy. A queued use or saved parent can
 prevent deletion.
 
+A success requirement names one task. Adopting a correction for the workflow
+leaves this requirement in place. If that task failed or stopped, choose
+**Repair or replace**. When its completed correction is loaded on this page,
+use the suggested replacement or edit **Activation prerequisites** directly.
+Review the new selection in **Preview method** and choose **Update queued use**.
+
 If the selected executor is busy, the preview can still show the tasks
 and let you queue the use. For manual activation, open the queued preview
 and choose **Check again** after capacity becomes available. A project
@@ -311,6 +317,11 @@ more than 200 retained tasks exceed the canvas review limit. Started tasks
 keep their frozen versions. The canvas distinguishes missing, restricted,
 expired and outside-page sources and leaves unavailable content absent.
 
+**Required result** describes what the next task needs. A completed model
+task can return a report of a failed build or test. Open **Inputs used at
+start** to identify the source task and output for a visible result on the
+current page. Read that report before treating the work as verified.
+
 The rail keeps the daemon switcher, workflow creation, recent workflows and **All workflows**
 discovery. Browser Back/Forward restores location without submitting work. Each authenticated
 connection retains up to eight canvas drafts in memory. A canvas bounds its staged changes to 32,
@@ -344,7 +355,15 @@ external entry. A queued task with a frozen start will reuse its original instru
 
 **Edit task**, **Create correction**, **Use correction for future work** and
 **Remove unstarted task** are contextual actions. Workflow actions expose wait, resume, completion
-and prospective limits. Rejected model proposals can be reviewed and dismissed with repaired work
+and prospective limits. If a failed task has a frozen start with no external entry,
+**Create correction** copies its instructions into an editable draft. Review access
+and submit the new task. If the workflow is waiting for a decision, review the hold
+and choose **Continue after review** separately. After the correction succeeds,
+open the failed task and choose **Use correction for future work**. The browser
+preselects a sole loaded success. Check the choice and any future consumers,
+choose **Use selected correction**, then **Apply changes**.
+
+Rejected model proposals can be reviewed and dismissed with repaired work
 in the same atomic change; dismissal does not resume a separate human wait. Model continuation,
 automatic repair and tools remain deliberate permissions. For work without a project, open
 **Tools & autonomy** and **Daemon files** to select a permitted folder and access mode

@@ -1094,6 +1094,36 @@ it('keeps the canvas camera while selection changes only the left inspector', as
   expect(state.camera).toEqual({ x: 28, y: 37, zoom: .8 });
 });
 
+it('distinguishes a required model answer from a passing check and names its method use only for visible inputs', async () => {
+  const sources = ['Reports', 'Timetable'].map(purpose => {
+    const task = acceptedTask(purpose);
+    task.definition.title = 'Compile and test';
+    task.state = 'completed';
+    task.method_origin = { alias: 'compiler', use_id: purpose, purpose, sources: [], aliases: { compiler: task.id }, exports: {}, local_changes: false };
+    return task;
+  });
+  const task = acceptedTask('verify');
+  task.definition.dependencies = sources.map(source => source.id);
+  task.frozen = { inputs: {}, capability_generation: 3, actor_id: 'actor-a', grant_id: 'grant-a', grant_revision: 1, entered: true };
+  task.state = 'completed';
+  for (const source of sources) {
+    const restricted = source.id === 'Reports';
+    task.definition.inputs[source.id] = { kind: 'task_output', task: source.id, output: 'final_text', optional: false };
+    task.frozen.inputs[source.id] = { restricted, kind: 'artifact', name: null, text: null, text_truncated: false, digest: null, artifact_id: restricted ? null : 'answer' };
+  }
+  const tasks = [...sources, task], configured = session(), snapshot = workflow(tasks);
+  const initial = createCanvas(configured, { kind: 'existing', workflowId: snapshot.id, title: snapshot.title, generation: snapshot.generation });
+  for (const item of tasks) cacheTask(initial, item);
+  const { connection } = client(configured, tasks);
+  render(CanvasWorkspaceTestHarness, { initial, session: configured, client: connection, workflow: snapshot });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Accepted task · completed' }));
+  expect(within(inspector()).getByRole('button', { name: /Timetable · Compile and test\s*Required result/ })).toBeTruthy();
+  const frozen = within(inspector()).getByText('Inputs used at start').closest('details')!;
+  expect(frozen.textContent).toContain('Timetable · Compile and test · Answer text');
+  expect(frozen.textContent).toContain('Access restricted');
+  expect(frozen.textContent).not.toContain('Reports');
+});
+
 it('labels frozen inputs from their captured value after a shared source is replaced', async () => {
   const original = acceptedTask(); original.state = 'completed'; original.started_at = 10; original.ended_at = 20;
   original.definition.inputs.context = { kind: 'supplied', name: 'shared', optional: false };
@@ -1319,7 +1349,8 @@ it('selects a correction and named future consumers without typing task or input
   render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: snapshot, initial });
   await fireEvent.click(screen.getByRole('button', { name: 'Failed research · failed' }));
   await fireEvent.click(screen.getByRole('button', { name: 'Use correction for future work' }));
-  await fireEvent.change(screen.getByLabelText('Successful correction'), { target: { value: replacement.id } });
+  expect((screen.getByLabelText('Successful correction') as HTMLSelectElement).value).toBe(replacement.id);
+  expect(request.mock.calls.some(([, body]) => body)).toBe(false);
   await fireEvent.click(screen.getByRole('checkbox', { name: 'Waiting composition' }));
   await fireEvent.click(screen.getByRole('button', { name: 'Use selected correction' }));
   await fireEvent.click(screen.getByRole('button', { name: 'Apply changes' }));
@@ -1371,6 +1402,25 @@ it('preserves the whole root when granting an explicitly available root folder',
 });
 
 
+it.each([true, false])('only restores instructions automatically after failure before external entry (entered %s)', async (entered) => {
+  const task = acceptedTask();
+  task.state = 'failed';
+  task.started_at = 1;
+  task.ended_at = 2;
+  task.frozen = { inputs: {}, capability_generation: 3, actor_id: 'actor-a', grant_id: 'grant-a', grant_revision: 1, entered };
+  const configured = session(), { connection, request } = client(configured, [task]);
+  render(CanvasWorkspaceTestHarness, { session: configured, client: connection, workflow: workflow([task]) });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Accepted task · failed' }));
+  await fireEvent.click(await screen.findByRole('button', { name: 'Use correction for future work' }));
+  expect(screen.getByText(/No successful correction is loaded/)).toBeTruthy();
+  await fireEvent.click(screen.getByRole('button', { name: 'Create correction' }));
+  const input = screen.getByLabelText('What should this task do?') as HTMLTextAreaElement;
+  expect(input.value).toBe(entered ? '' : task.definition.instructions);
+  await fireEvent.input(input, { target: { value: 'Adjust build flags' } });
+  expect(task.definition.instructions).toBe('Accepted task');
+  expect(request.mock.calls.some(([, body]) => body)).toBe(false);
+});
+
 it('a correction retains the original source connections when the new draft becomes reactive', async () => {
   const original = acceptedTask(); original.state = 'stopped'; original.definition.inputs.context = { kind: 'supplied', name: 'original-context', optional: false };
   const snapshot = workflow([original]), configured = session(), initial = createCanvas(configured, { kind: 'existing', workflowId: snapshot.id, title: snapshot.title, generation: snapshot.generation }); cacheTask(initial, original);
@@ -1378,6 +1428,7 @@ it('a correction retains the original source connections when the new draft beco
   render(CanvasWorkspaceTestHarness, { session: configured, client: connection, workflow: snapshot, initial, onstate: (canvas) => state = canvas });
   await fireEvent.click(screen.getByRole('button', { name: 'Accepted task · stopped' }));
   await fireEvent.click(screen.getByRole('button', { name: 'Create correction' }));
+  expect((screen.getByLabelText('What should this task do?') as HTMLTextAreaElement).value).toBe('');
   await fireEvent.input(screen.getByLabelText('What should this task do?'), { target: { value: 'Repair this analysis' } });
   expect(state.tasks[0].definition.inputs).toEqual(original.definition.inputs);
   expect(state.tasks[0].definition.corrective_of).toBe(original.id);

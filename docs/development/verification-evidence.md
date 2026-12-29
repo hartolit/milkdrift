@@ -3424,6 +3424,47 @@ tests. Nineteen command checks covered the acceptance example, sorted output,
 zero stock, target and integer boundaries, bad arguments and invalid rows.
 File access alone did not let the model compile or run the program.
 
+In the Last Train browser exercise, the same Qwen model used host file
+tools to write Rust and a rootless Podman worker with networking disabled
+to compile and test it. **Deliver transit module** called **Build and test
+Rust**. Four activation receipts in one workflow mapped those same saved
+methods to twelve distinct tasks for routing, reports, timetable parsing
+and CLI integration. The integration use required the three verification
+tasks and a separate successful test correction.
+
+The worker reported Rust 1.95.0. Its recorded compiler output showed
+E0308 in the direct-train baseline. Qwen corrected the type mismatch,
+implemented transfers and reran all five routing tests successfully.
+The timetable repair resolved five E0599 errors and exposed a failing
+test. Both the child and parent reported eight passes and one failure.
+The fourth row was valid despite a test expecting an error. After an
+explicit instruction permitting a fixture change, one attempt spent its
+only call inspecting the file. A linked correction used that inspection,
+changed the row to a zero-duration trip, kept the assertion and ran all
+nine tests successfully. The operator selected that correction as the
+queued use’s prerequisite. Completing a model response alone gives no
+guarantee that the tests it reports passed.
+
+The first CLI writer reached its 4,096-token response limit and returned
+an unreadable response. Its outcome remained uncertain. The original
+workflow stayed paused and its project claim prevented a check in a
+subdirectory from starting. The operator stopped that check before entry
+and copied the three tested modules to a separate project directory.
+
+The build workflow ran the nineteen module tests and reused the same
+parent and child for integration. Qwen corrected an E0308 error before
+its test invoked the test harness as the CLI. Nineteen tests passed and
+one failed. The task exhausted its tool calls. Given the diagnostics, a
+linked correction replaced the subprocess test with an in-process check
+and handled invalid UTF-8 on standard input. Qwen reported that a stray
+period in the supplied test command filtered out all twenty tests.
+
+After the operator redirected the verifier to the correction, the worker
+compiled with warnings denied, passed all twenty tests without a filter
+and printed `08:35 A > B > C` for the two-leg trip. Independent checks
+reran the suite, exercised 26 CLI cases, round-tripped all 1,440 clock
+minutes and compared 16,384 route queries against exhaustive search.
+
 Earlier real endpoint records retain important negative evidence: an LM Studio Gemma stream
 encountered unmapped `reasoning_content` deltas and left one entered attempt uncertain.
 Ornith smoke passes used explicit `reasoning_effort: "none"` and do not qualify default reasoning.

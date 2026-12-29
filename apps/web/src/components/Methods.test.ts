@@ -346,6 +346,54 @@ it('distinguishes queued copies by purpose and only labels known prerequisites',
   expect(await screen.findByLabelText('Purpose')).toHaveProperty('value', 'Review returns');
 });
 
+it('explains a failed success requirement newly selected in an empty draft', async () => {
+  const task = acceptedTask('source');
+  task.state = 'failed';
+  await connect(() => undefined, true, [task]);
+  await openUses();
+  await change('Choose method', calibration.id);
+  await change('Prerequisite · Accepted task · failed', 'success');
+  expect(screen.getByText(/Accepted task failed. Change the success requirement/)).toBeTruthy();
+  await change('Prerequisite · Accepted task · failed', 'settled');
+  expect(screen.queryByText(/Change the success requirement/)).toBeNull();
+});
+
+it.each(['failed', 'stopped'] as const)('offers a completed correction for a %s prerequisite only through a fresh preview', async (state) => {
+  const original = acceptedTask('source'), correction = acceptedTask('repair'), other = acceptedTask('other');
+  original.state = state;
+  original.definition.title = 'Check timetable';
+  correction.state = 'completed';
+  correction.definition.title = 'Fix the test';
+  correction.definition.corrective_of = original.id;
+  other.state = 'queued';
+  other.definition.corrective_of = original.id;
+  const use = copy(queued);
+  use.selection.prerequisites = { source: 'success', other: 'settled' };
+  use.blocked = 'Waiting for Success of source. Review the prerequisite or replace this use.';
+  const { request } = await connect(path => {
+    if (path.startsWith('/v1/method-uses?workflow_id=')) return { items: [use] };
+  }, true, [original, correction, other]);
+  await openUses();
+  await screen.findByText(`Check timetable ${state}. This use still requires that exact task to succeed. Choose Repair or replace to change the prerequisite.`);
+  await click('Repair or replace');
+  const replacement = { name: 'Require Fix the test instead of Check timetable' };
+  await screen.findByRole('button', replacement);
+  const requirement = `Prerequisite · Check timetable · ${state}`;
+  await change(requirement, 'settled');
+  expect(screen.queryByRole('button', replacement)).toBeNull();
+  await change(requirement, 'success');
+  const swap = await screen.findByRole('button', replacement);
+  expect(screen.getAllByRole('button', { name: /^Require .* instead of/ })).toHaveLength(1);
+  await fireEvent.click(swap);
+  expect(screen.queryByRole('button', replacement)).toBeNull();
+  await click('Preview method');
+  await screen.findByText('After Fix the test · success');
+  expect(request.mock.calls.find(([path]) => path === '/v1/method-preview')?.[1])
+    .toMatchObject({ prerequisites: { repair: 'success', other: 'settled' } });
+  expect(use.selection.prerequisites).toEqual({ source: 'success', other: 'settled' });
+  expect(request.mock.calls.some(([path]) => path === '/v1/method-commands')).toBe(false);
+});
+
 it('repairs a blocked parameter and withdraws the correct queued version', async () => {
   const use = copy(queued);
   const { request } = await connect((path, body) => {

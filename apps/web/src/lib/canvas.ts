@@ -386,7 +386,7 @@ export function projectGraph(canvas: CanvasState, workflow: WorkflowReadDto | nu
         nodes.push({ id, kind: sourceTask ? 'boundary' : 'source', label, detail: sourceTask ? 'Select to inspect' : unavailable || text?.slice(0, 100) || 'Text input', state: unavailable ? 'waiting' : 'source', draft: task.draft, position: position(id, 0) });
       }
       if (sourceTask) bound.add(binding.task);
-      edges.push({ id: `edge:${task.id}:${name}`, source: id, target: task.id, input: name, binding, label: binding.kind === 'task_output' ? binding.optional ? 'Result, if available' : 'Successful result' : binding.kind === 'settled_outcome' ? 'Outcome, including failure' : 'Input', draft: task.draft });
+      edges.push({ id: `edge:${task.id}:${name}`, source: id, target: task.id, input: name, binding, label: binding.kind === 'task_output' ? binding.optional ? 'Result, if available' : 'Required result' : binding.kind === 'settled_outcome' ? 'Outcome, including failure' : 'Input', draft: task.draft });
     }
     for (const dependency of task.definition?.dependencies ?? task.dependencies) if (!bound.has(dependency)) {
       if (!nodes.some((node) => node.id === dependency)) nodes.push({ id: dependency, kind: 'boundary', label: 'Task outside this page', detail: 'Ordering prerequisite', state: 'source', draft: false, position: position(dependency, 0) });

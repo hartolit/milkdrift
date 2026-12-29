@@ -707,7 +707,8 @@
       const selected = canvas.selected, inspectorOpen = canvas.inspector;
       const draft = addDraft(task.definition.capability);
       try {
-      draft.definition = { ...copy(task.definition), title: `Correction: ${task.definition.title}`, instructions: '', corrective_of: task.id };
+      const beforeEntry = task.state === 'failed' && task.frozen?.entered === false;
+      draft.definition = { ...copy(task.definition), title: `Correction: ${task.definition.title}`, instructions: beforeEntry ? task.definition.instructions : '', corrective_of: task.id };
       if (project) {
         const binding = draft.definition.execution?.kind === 'bound' ? draft.definition.execution.binding : null;
         draft.definition.execution = binding ? { kind: 'explicit', expected_generation: project.generation, settings: binding.settings, access: binding.access, tools: binding.tools }
@@ -1105,12 +1106,14 @@
               {#if canAuthor}
                 <button onclick={() => createCorrection(selectedTask!)}>Create correction</button>
                 {#if !fixedByReview(selectedTask.id) && ['failed', 'stopped'].includes(selectedTask.state)}
-                  <button onclick={() => { correctionOpen = !correctionOpen; correction = ''; redirectChoices = []; }}>Use correction for future work</button>
+                  <button onclick={() => { correctionOpen = !correctionOpen; correction = corrections.length === 1 ? corrections[0].id : ''; redirectChoices = []; }}>Use correction for future work</button>
                 {/if}
               {/if}
             </div>
           {/if}
-          {#if canAuthor && correctionOpen}
+          {#if canAuthor && correctionOpen && !corrections.length}
+            <p class="field-hint">No successful correction is loaded. Create a correction or load the page with the completed task.</p>
+          {:else if canAuthor && correctionOpen}
             <label>Successful correction<select bind:value={correction}>
               <option value="">Choose completed corrective work</option>
               {#each corrections as task (task.id)}<option value={task.id}>{taskLabel(task.id)}</option>{/each}
@@ -1143,7 +1146,24 @@
             </div>
           {/each}
           <details><summary>Timing & history</summary><dl class="facts"><dt>Inputs fixed at start</dt><dd>{selectedTask.started_at === null ? 'Not started' : timeLabel(selectedTask.started_at)}</dd><dt>External entry</dt><dd>{selectedTask.frozen?.entered ? 'Entry recorded. Check the outcome separately.' : 'No entry recorded'}</dd><dt>Settled</dt><dd>{selectedTask.ended_at === null ? 'No settlement recorded' : timeLabel(selectedTask.ended_at)}</dd></dl>{#if selectedTask.definition.corrective_of}<p>Corrects {taskLabel(selectedTask.definition.corrective_of)}</p>{/if}{#if selectedTask.origin}<p>Created by a follow-up proposal from {taskLabel(selectedTask.origin.task_id)}.</p>{/if}</details>
-          {#if selectedTask.frozen}<details><summary>Inputs used at start</summary>{#each Object.entries(selectedTask.frozen.inputs) as [name, input] (name)}<h3>{input.name ?? 'Captured input'}</h3>{#if input.restricted}<p>Access restricted.</p>{:else if input.text !== null}<pre>{input.text}</pre>{:else}<p>{input.kind === 'absent' ? 'Explicitly absent' : 'Captured immutable input'}</p>{/if}{#if input.text_truncated}<p class="field-hint">Bounded preview; the complete captured bytes are unchanged.</p>{/if}{/each}</details>{/if}
+          {#if selectedTask.frozen}
+            <details>
+              <summary>Inputs used at start</summary>
+              {#each Object.entries(selectedTask.frozen.inputs) as [name, input] (name)}
+                {@const binding = selectedTask.definition.inputs[name]}
+                <h3>{input.name ?? 'Captured input'}</h3>
+                {#if input.restricted}
+                  <p>Access restricted.</p>
+                {:else}
+                  {#if binding?.kind === 'task_output' && workflow?.tasks.some(task => task.id === binding.task)}
+                    <p class="field-hint">{taskLabel(binding.task)} · {binding.output === 'final_text' ? 'Answer text' : binding.output}</p>
+                  {/if}
+                  {#if input.text !== null}<pre>{input.text}</pre>{:else}<p>{input.kind === 'absent' ? 'Explicitly absent' : 'Captured immutable input'}</p>{/if}
+                  {#if input.text_truncated}<p class="field-hint">Bounded preview. The complete captured bytes are unchanged.</p>{/if}
+                {/if}
+              {/each}
+            </details>
+          {/if}
           <details><summary>Technical diagnostics</summary><dl class="facts"><dt>Task</dt><dd data-testid="task-id">{selectedTask.id}</dd><dt>Version</dt><dd>{selectedTask.version}</dd>{#if selectedTask.reason}<dt>Daemon reason</dt><dd>{selectedTask.reason}</dd>{/if}<dt>Result digest</dt><dd>{selectedTask.result?.digest ?? 'No result'}</dd></dl></details>
         {:else if selectedSource}
           <h2>{selectedSource.label}</h2>

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte';
-  import { copy } from '../lib/canvas';
+  import { copy, matchesSummary } from '../lib/canvas';
   import { newMethodInput, readMethod, readUses, type MethodUseDraft } from '../lib/methods';
   import type { InputBinding, MethodCommandDto, MethodCommandRequest, MethodDto, MethodPageDto, MethodPreviewDto,
     MethodQueuedDto, MethodReceiptDto, MethodSelectionDto, MethodSummaryDto, TaskReadDto, TaskSessionDto, WorkflowReadDto } from '../lib/protocol.generated';
@@ -52,6 +52,16 @@
     return catalog.find(item => item.id === id)?.name ?? id;
   }
 
+  function failedPrerequisites(selection: MethodSelectionDto) {
+    return workflow.tasks.filter(task => selection.prerequisites[task.id] === 'success'
+      && (task.state === 'failed' || task.state === 'stopped'));
+  }
+
+  function completedCorrections(id: string) {
+    return details.filter(task => task.definition.corrective_of === id && task.state === 'completed'
+      && workflow.tasks.some(summary => summary.id === task.id && matchesSummary(task, summary)));
+  }
+
   function waitingReason(reason: string, selection: MethodSelectionDto) {
     if (reason.startsWith('capability capacity unavailable before entry:')) {
       return 'The executor is busy. This use can stay queued.';
@@ -60,6 +70,11 @@
       const condition = predicate === 'success' ? 'Success' : 'Settled';
       if (reason === `Waiting for ${condition} of ${id}. Review the prerequisite or replace this use.`
         && workflow.tasks.some(task => task.id === id)) {
+        const failed = failedPrerequisites(selection).find(task => task.id === id);
+        if (failed) {
+          const action = workflow.can_edit ? ' Choose Repair or replace to change the prerequisite.' : '';
+          return `${taskLabel(id)} ${failed.state}. This use still requires that exact task to succeed.${action}`;
+        }
         return `Waiting for ${taskLabel(id)} to ${predicate === 'success' ? 'succeed' : 'settle'}.`;
       }
     }
@@ -273,6 +288,15 @@
           {/each}
           {#each Object.keys(choice.bindings).filter(name => !Object.hasOwn(current!.template.parameters, name)) as name (name)}
             <button onclick={() => delete choice.bindings[name]}>Remove obsolete parameter · {name}</button>
+          {/each}
+          {#each failedPrerequisites(choice) as failed (failed.id)}
+            <p class="notice warning">{taskLabel(failed.id)} {failed.state}. Change the success requirement under Activation prerequisites.</p>
+            {#each completedCorrections(failed.id) as correction (correction.id)}
+              <button type="button" onclick={() => {
+                delete choice.prerequisites[failed.id];
+                choice.prerequisites[correction.id] = 'success';
+              }}>Require {taskLabel(correction.id)} instead of {taskLabel(failed.id)}</button>
+            {/each}
           {/each}
           <details>
             <summary>Activation prerequisites ({Object.keys(choice.prerequisites).length})</summary>
