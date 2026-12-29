@@ -1326,6 +1326,26 @@ fn a_failed_measurement_can_be_corrected_but_replacing_a_future_input_is_explici
 }
 
 #[test]
+fn a_review_that_requests_work_must_supply_it_in_the_same_response() -> TestResult {
+    for disposition in ["investigate", "repair"] {
+        let root = tempfile::tempdir()?;
+        let fixture = Fixture::open(root.path())?;
+        let check = Review::prepare(&fixture, 3, 2)?;
+        let dispatch = check.launch(&fixture)?;
+        let proposed = check.proposal(&fixture, &dispatch, disposition, vec![])?;
+        fixture.respond(dispatch, "more work needed", Some(proposed))?;
+        fixture.process()?;
+        let policy = check.policy(&fixture)?;
+        let refusal = policy.decisions.front().ok_or("missing refusal")?;
+        assert_eq!(refusal.disposition, "refused");
+        assert!(refusal.reason.contains("supplied no task changes"));
+        assert!(refusal.tasks.is_empty());
+        assert_eq!(check.row(&fixture)?.admitted_tasks, 2);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_reviewer_can_ask_or_recommend_completion_but_cannot_issue_the_owner_command() -> TestResult {
     for disposition in ["keep", "ask", "stop", "propose_finish"] {
         let root = tempfile::tempdir()?;

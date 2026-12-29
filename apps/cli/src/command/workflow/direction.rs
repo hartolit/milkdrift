@@ -41,7 +41,7 @@ pub(super) async fn preview(
         .read_json(decision, MAX_DOCUMENT_BYTES, "direction decision")
         .await?;
     let decision = serde_json::from_value(document)
-        .map_err(|_| CliError::Guidance("Supply a decision object with kind enroll, redirect, amend, assess, disable_assessment, attest, stop or finish and its required fields."))?;
+        .map_err(|_| CliError::Guidance("Supply a decision object with kind enroll, redirect, amend, assess, disable_assessment, attest, stop or finish and its required fields. See workflow preview-direction --help for enrollment and ongoing review."))?;
     let request = DirectionPreviewRequest {
         expected_generation: generation,
         decision,
@@ -113,6 +113,26 @@ fn conflict(
     decision: &WorkflowDecisionDto,
     api: &milkdrift_control_protocol::ErrorEnvelope,
 ) -> String {
+    if let WorkflowDecisionDto::Enroll { operations, .. } = decision
+        && let Some(index) = api
+            .details
+            .get("requires_allow_writes_index")
+            .and_then(|value| value.parse::<usize>().ok())
+        && operations.get(index).is_some_and(|op| !op.allow_writes)
+    {
+        return format!(
+            "Operation {} requires allow_writes even without tools. Review its external effects in workflow capabilities before allowing writes or choose a read-only executor. File access and tools require separate permission.",
+            index + 1
+        );
+    }
+    if matches!(decision, WorkflowDecisionDto::Assess { .. })
+        && api
+            .details
+            .get("reviewer_unsupported")
+            .is_some_and(|value| value == "true")
+    {
+        return "This model cannot return structured proposals for ongoing review. Use workflow capabilities to find an eligible model in the current direction or use workflow follow-up for one more answer.".into();
+    }
     if let WorkflowDecisionDto::Assess { round_limit, .. } = decision
         && let Some(spent) = api
             .details
@@ -146,7 +166,7 @@ fn conflict(
             "Redirect was refused. Check the generation with workflow show WORKFLOW. Review each task in carry and its prerequisites. Writers and tasks with tools must stay held. Select a completed result for dissent."
         }
         WorkflowDecisionDto::Enroll { .. } => {
-            "Enrollment was refused. Check the generation in workflow show WORKFLOW and the selected operations in workflow capabilities. Review the initial tasks, prerequisites, effects and protected verifier definitions."
+            "Enrollment was refused. Check the generation in workflow show WORKFLOW. Match each operation and generation in workflow capabilities and check its requires_allow_writes flag even when tools are off. Review the initial tasks, prerequisites and protected verifier definitions."
         }
         WorkflowDecisionDto::Amend { .. } => {
             "Amendment was refused. Use workflow show WORKFLOW to check the generation and existing checks. Review the full replacement and each verifier's required named inputs and text verdict with workflow task."

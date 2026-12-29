@@ -9,6 +9,7 @@ import sessionFixture from '../../../crates/control-protocol/tests/fixtures/task
 
 const fixture = { ...sessionFixture, value: { ...sessionFixture.value, authoring: [{
   capability: sessionFixture.value.capabilities[0], generation: 1, label: 'Fixture report', category: 'process',
+  side_effect: 'none', requires_allow_writes: false, supports_assessment: false,
   inputs: [], outputs: [], default_output: null, supports_actions: false, supports_tools: false, supports_file_tools: false, allows_additional_inputs: false,
 }] } };
 
@@ -50,19 +51,17 @@ it('keeps the selected discovery page during observations and resets its cursor 
   expect(screen.getByRole('heading', { name: 'Second page task' })).toBeTruthy();
   await fireEvent.submit(screen.getByRole('searchbox').closest('form')!);
   await waitFor(() => expect(request.mock.calls.some(([path]) => path === '/v1/workflows?limit=50&search=new+search')).toBe(true));
-  await screen.findByRole('heading', { name: 'No matches on this page' });
+  await screen.findByText('1 match on this page for “new search”.');
   expect(screen.getByText(/Expired task details are outside the search/)).toBeTruthy();
-  expect(screen.getByText('Find next match checks up to 8 more pages. Next page checks just one.')).toBeTruthy();
-  expect(request.mock.calls.some(([path]) => path.endsWith('search=new+search&cursor=page-two'))).toBe(false);
-  expect(screen.queryByRole('button', { name: 'First page' })).toBeNull();
-  await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
-  await screen.findByRole('heading', { name: 'Second page task' });
-  expect(screen.getByText('1 match on this page for “new search”.')).toBeTruthy();
   expect(discoveryButton('Second page task').textContent).toContain('1 retained task · 3 expired');
   expect(request.mock.calls.some(([path]) => path === '/v1/workflows?limit=50&search=new+search&cursor=page-two')).toBe(true);
   expect(screen.getByRole('searchbox')).toHaveProperty('value', 'new search');
   await fireEvent.click(screen.getByRole('button', { name: 'First page' }));
-  await screen.findByRole('heading', { name: 'No matches on this page' });
+  await screen.findByRole('heading', { name: 'No match yet' });
+  expect(screen.getByText('Find next match checks up to 8 more pages. Next page checks just one.')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'First page' })).toBeNull();
+  await emit({ event: 'workflow_changed', id: 'later', data: '{}' });
+  expect(request.mock.calls.filter(([path]) => path.endsWith('search=new+search&cursor=page-two'))).toHaveLength(1);
 });
 
 it('keeps keyboard focus on Next page over empty search pages and moves to the first match', async () => {
@@ -80,8 +79,14 @@ it('keeps keyboard focus on Next page over empty search pages and moves to the f
   });
   await connectApp();
   const search = screen.getByRole('searchbox');
+  search.focus();
   await fireEvent.input(search, { target: { value: 'needle' } });
   await fireEvent.submit(search.closest('form')!);
+  await screen.findByRole('heading', { name: found.title });
+  await waitFor(() => expect(document.activeElement).toBe(discoveryButton(found.title)));
+  expect(cursors).toEqual([null, 'second', 'third']);
+  cursors.length = 0;
+  await fireEvent.click(screen.getByRole('button', { name: 'First page' }));
   const next = () => screen.getByRole('button', { name: 'Next page' });
   (await screen.findByRole('button', { name: 'Next page' })).focus();
   await fireEvent.click(next());
@@ -92,7 +97,91 @@ it('keeps keyboard focus on Next page over empty search pages and moves to the f
   expect(cursors).toEqual([null, 'second', 'third']);
 });
 
-it('stops a search after eight empty continuations and resumes from the last checked cursor', async () => {
+it.each([0, 3])('keeps the explicit search budget when access changes after %i checked pages', async checked => {
+  const emit = observedStream(), old = delayedRead<unknown>(), grant = delayedRead<unknown>();
+  const found = workflow('found', 'The retained answer');
+  const cursors: number[] = [];
+  let sessions = 0;
+  vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string) => {
+    if (path === '/v1/session') return (++sessions === 1 ? fixture.value : await grant.promise) as T;
+    const query = new URL(path, 'http://127.0.0.1').searchParams;
+    if (!query.get('search')) return { items: [], next_cursor: null, truncated: false } as T;
+    const cursor = Number(query.get('cursor'));
+    cursors.push(cursor);
+    if (cursors.length === checked + 1) return await old.promise as T;
+    if (cursor === (checked ? 8 : 7)) return { items: [workflowSummary(found)], next_cursor: null, truncated: false } as T;
+    return { items: [], next_cursor: String(cursor + 1), truncated: true } as T;
+  });
+  await connectApp();
+  const search = screen.getByRole('searchbox');
+  await fireEvent.input(search, { target: { value: 'needle' } });
+  screen.getByRole('button', { name: 'Search' }).focus();
+  await fireEvent.submit(search.closest('form')!);
+  await waitFor(() => expect(cursors).toHaveLength(checked + 1));
+  await emit({ event: 'workflow_changed', data: '{}', id: 'check-grant' });
+  old.resolve({ items: [workflowSummary(workflow('private', 'Former match'))], next_cursor: 'unexpected', truncated: true });
+  await waitFor(() => expect(sessions).toBe(2));
+  expect(cursors).toHaveLength(checked + 1);
+  expect(screen.queryByText('Former match')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Cancel search' })).toBeTruthy();
+  grant.resolve(fixture.value);
+  if (checked) {
+    await screen.findByRole('button', { name: 'Find next match' });
+    expect(cursors).toEqual([0, 1, 2, 3, 3, 4, 5, 6, 7]);
+    await fireEvent.click(screen.getByRole('button', { name: 'Find next match' }));
+  } else {
+    await screen.findByRole('heading', { name: found.title });
+    expect(cursors).toEqual([0, 0, 1, 2, 3, 4, 5, 6, 7]);
+  }
+  await waitFor(() => expect(document.activeElement).toBe(discoveryButton(found.title)));
+});
+
+it.each(['typing', 'moving focus', 'clicking elsewhere'])('leaves focus alone after %s while a search is pending', async intent => {
+  idleStream();
+  const delayed = delayedRead<unknown>(), found = workflow('found', 'The retained answer');
+  vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string) => {
+    if (path === '/v1/session') return fixture.value as T;
+    if (path.endsWith('search=needle')) return await delayed.promise as T;
+    return { items: [], next_cursor: null, truncated: false } as T;
+  });
+  await connectApp();
+  const search = screen.getByRole('searchbox');
+  search.focus();
+  await fireEvent.input(search, { target: { value: 'needle' } });
+  await fireEvent.submit(search.closest('form')!);
+  if (intent === 'typing') await fireEvent.input(search, { target: { value: 'new phrase' } });
+  if (intent === 'moving focus') screen.getByRole('button', { name: 'Refresh' }).focus();
+  if (intent === 'clicking elsewhere') await fireEvent.pointerDown(screen.getByRole('main'));
+  const focus = document.activeElement;
+  delayed.resolve({ items: [workflowSummary(found)], next_cursor: null, truncated: false });
+  await screen.findByRole('heading', { name: found.title });
+  await settleReplies();
+  expect(document.activeElement).toBe(focus);
+});
+
+it('allows cancellation before the first reply and never mistakes it for an empty search', async () => {
+  idleStream();
+  const delayed = delayedRead<unknown>();
+  const request = vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string) => {
+    if (path === '/v1/session') return fixture.value as T;
+    if (path.endsWith('search=needle')) return await delayed.promise as T;
+    return { items: [], next_cursor: null, truncated: false } as T;
+  });
+  await connectApp();
+  const search = screen.getByRole('searchbox');
+  await fireEvent.input(search, { target: { value: 'needle' } });
+  await fireEvent.submit(search.closest('form')!);
+  await fireEvent.click(await screen.findByRole('button', { name: 'Cancel search' }));
+  expect(request.mock.calls.find(([path]) => path.endsWith('search=needle'))?.[2]?.aborted).toBe(true);
+  delayed.resolve({ items: [], next_cursor: 'more', truncated: true });
+  await settleReplies();
+  expect(screen.getByText(/Search stopped before the first page/)).toBeTruthy();
+  expect(screen.queryByRole('heading', { name: 'No matching workflows' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Find next match' })).toBeNull();
+  expect(search).toHaveProperty('value', 'needle');
+});
+
+it('stops a search after eight empty pages and resumes from the last checked cursor', async () => {
   idleStream();
   const found = workflow('found', 'Matched after a change');
   const delayed = delayedRead<unknown>();
@@ -118,11 +207,8 @@ it('stops a search after eight empty continuations and resumes from the last che
   await fireEvent.input(search, { target: { value: 'needle' } });
   await fireEvent.submit(search.closest('form')!);
   const seek = await screen.findByRole('button', { name: 'Find next match' });
+  expect(seen).toEqual(['0', '1', '2', '3', '4', '5', '6', '7']);
   seek.focus();
-  await fireEvent.click(seek);
-  await settleReplies();
-  expect(seen).toEqual(['0', '1', '2', '3', '4', '5', '6', '7', '8']);
-  expect(document.activeElement).toBe(seek);
   await fireEvent.click(seek);
   await waitFor(() => expect(pending).toBeDefined());
   await fireEvent.click(screen.getByRole('button', { name: 'Cancel search' }));
@@ -134,7 +220,7 @@ it('stops a search after eight empty continuations and resumes from the last che
   delayed.resolve({ items: [workflowSummary({ ...found, title: 'Stale match' })], next_cursor: null, truncated: false });
   await settleReplies();
   expect(screen.queryByText('Stale match')).toBeNull();
-  expect(seen.slice(9)).toEqual(['9', '10', '10']);
+  expect(seen.slice(8)).toEqual(['8', '9', '10', '10']);
 });
 
 it.each(['end', 'expired_cursor', 'invalid_input', 'forbidden'])('ends a continued search on %s and lets the user restart', async stop => {
@@ -146,6 +232,7 @@ it.each(['end', 'expired_cursor', 'invalid_input', 'forbidden'])('ends a continu
     if (!query.get('search')) return { items: [], next_cursor: null, truncated: false } as T;
     const cursor = query.get('cursor');
     seen.push(cursor);
+    if (query.get('search') === 'new phrase') return { items: [], next_cursor: null, truncated: false } as T;
     if (cursor && stop !== 'end') throw new DaemonError(stop, 'The search grant changed', stop === 'expired_cursor' ? 410 : stop === 'invalid_input' ? 400 : 403);
     return { items: [], next_cursor: cursor ? null : 'more', truncated: !cursor } as T;
   });
@@ -153,7 +240,6 @@ it.each(['end', 'expired_cursor', 'invalid_input', 'forbidden'])('ends a continu
   const search = screen.getByRole('searchbox');
   await fireEvent.input(search, { target: { value: 'old phrase' } });
   await fireEvent.submit(search.closest('form')!);
-  await fireEvent.click(await screen.findByRole('button', { name: 'Find next match' }));
   await settleReplies();
   if (stop === 'end') expect(screen.getByText(/reached the last page/)).toBeTruthy();
   if (stop === 'forbidden') {
@@ -166,7 +252,7 @@ it.each(['end', 'expired_cursor', 'invalid_input', 'forbidden'])('ends a continu
   expect(screen.queryByRole('button', { name: 'Cancel search' })).toBeNull();
   await fireEvent.input(search, { target: { value: 'new phrase' } });
   await fireEvent.submit(search.closest('form')!);
-  await screen.findByRole('button', { name: 'Find next match' });
+  await screen.findByRole('heading', { name: 'No matching workflows' });
   expect(seen.at(-1)).toBeNull();
 });
 
@@ -270,6 +356,62 @@ function privateResult() {
   return task;
 }
 
+it.each(['task', 'result', 'off page', 'restricted', 'expired'])('opens a %s match directly and rechecks the task before showing output', async kind => {
+  idleStream();
+  const task = privateResult();
+  task.definition.title = 'Write final notice';
+  const other = acceptedTask('other');
+  const page = kind === 'off page'
+    ? { ...workflowFixture([other]), task_count: 2, next_task_cursor: 'more' }
+    : workflowFixture([other, task]);
+  const result = kind !== 'task';
+  const hit = { ...workflowSummary(page), search_match: { task_id: task.id, title: task.definition.title, result } };
+  let revisiting = false;
+  const requests = vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string) => {
+    if (path === '/v1/session') return fixture.value as T;
+    if (path === '/v1/workflows/workflow-a') return (kind === 'expired' && revisiting
+      ? { ...workflowFixture([other]), generation: 6, expired_tasks: 1 } : page) as T;
+    if (path.endsWith('/tasks/other')) return other as T;
+    if (path.endsWith('/tasks/accepted-task')) return (kind === 'restricted' && revisiting
+      ? { ...task, result: null, result_restricted: true } : task) as T;
+    return { items: path.endsWith('search=') ? [workflowSummary(page)] : [hit], next_cursor: null, truncated: false } as T;
+  });
+  await connectApp();
+  if (kind === 'restricted' || kind === 'expired') {
+    await fireEvent.click(discoveryButton(page.title));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Write final notice · completed' }));
+    await screen.findByText('Previous private result', { selector: '.result-preview' });
+    await fireEvent.click(screen.getByRole('button', { name: 'All workflows' }));
+  }
+  const search = screen.getByRole('searchbox');
+  await fireEvent.input(search, { target: { value: result ? 'private' : 'final notice' } });
+  await fireEvent.submit(search.closest('form')!);
+  const label = (result ? 'Read result' : 'View task') + ' · Write final notice';
+  revisiting = true;
+  await fireEvent.click(await screen.findByRole('button', { name: label }));
+  if (kind === 'expired') {
+    await screen.findByText(/The matching task is no longer available/);
+    expect(screen.queryByText(/Previous private result/)).toBeNull();
+    return;
+  }
+  expect((await screen.findByTestId('task-id')).textContent).toBe(task.id);
+  if (kind === 'restricted') {
+    expect(screen.getByText('This connection cannot read the retained result.')).toBeTruthy();
+    expect(screen.queryByText(/Previous private result/)).toBeNull();
+  } else if (result) {
+    expect((await screen.findByTestId('result-output')).textContent).toBe(task.result?.text);
+  } else {
+    expect(screen.queryByTestId('result-output')).toBeNull();
+  }
+  await fireEvent.click(screen.getByRole('button', { name: 'Close details' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'All workflows' }));
+  await screen.findByRole('button', { name: label });
+  await fireEvent.click(discoveryButton(page.title));
+  await screen.findByRole('heading', { name: page.title, level: 1 });
+  expect(screen.queryByTestId('result-output')).toBeNull();
+  expect(requests.mock.calls.every(([path, body]) => !body && !path.includes('cursor=more'))).toBe(true);
+});
+
 it.each(['resync_required', 'expired_cursor', 'invalid_input'])('resumes from fresh task detail after %s without losing a permitted draft', async kind => {
   const emit = observedStream();
   const task = privateResult();
@@ -287,7 +429,7 @@ it.each(['resync_required', 'expired_cursor', 'invalid_input'])('resumes from fr
   await fireEvent.click(discoveryButton(first.title));
   await fireEvent.click(await screen.findByRole('button', { name: 'Accepted task · completed' }));
   await screen.findByText('Previous private result', { selector: '.result-preview' });
-  await fireEvent.click(screen.getByRole('button', { name: '+ Add task' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'New task' }));
   await fireEvent.input(screen.getByLabelText('What should this task do?'), { target: { value: 'Keep this proposal' } });
   await fireEvent.click(screen.getByRole('button', { name: 'Next task page' }));
   permitted = false;
@@ -401,7 +543,7 @@ it('ignores a late private result after the first hint and keeps the unsent task
   });
   await connectApp();
   await fireEvent.click(discoveryButton(page.title));
-  await fireEvent.click(await screen.findByRole('button', { name: '+ Add task' }));
+  await fireEvent.click(await screen.findByRole('button', { name: 'New task' }));
   await fireEvent.input(screen.getByLabelText('What should this task do?'), { target: { value: 'Keep my draft' } });
   const signal = requests.mock.calls.find(([path]) => path.endsWith('/tasks/accepted-task'))![2];
   await emit({ event: 'workflow_changed', data: '{}', id: 'new-grant' });
@@ -635,7 +777,7 @@ it.each(['selected', 'hidden', 'off page'])('rechecks a %s workflow draft withou
   await connectApp();
   for (const entry of [b, a]) {
     await fireEvent.click(recentButton(entry.title));
-    await fireEvent.click(await screen.findByRole('button', { name: '+ Add task' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'New task' }));
     await fireEvent.input(screen.getByLabelText('What should this task do?'), { target: { value: 'Draft for ' + entry.title } });
   }
   if (state !== 'selected') await fireEvent.click(recentButton(b.title));
@@ -678,7 +820,10 @@ it('warns before losing a draft on disconnect, forget or unload and keeps it whe
   expect(confirm).toHaveBeenCalledTimes(2);
   expect(confirm.mock.calls[0][0]).toContain('unsent drafts');
   expect(confirm.mock.calls[1][0]).toContain('Forget');
-  await fireEvent.click(screen.getByRole('button', { name: 'New workflow' }));
+  expect(screen.queryByRole('button', { name: 'New workflow' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Resume draft · Keep my draft' })).toBeTruthy();
+  expect(screen.getByText(/Reloading or disconnecting clears this draft/)).toBeTruthy();
+  await fireEvent.click(screen.getByRole('button', { name: 'Resume draft' }));
   expect(screen.getByLabelText('What should this task do?')).toHaveProperty('value', 'Keep my draft');
   await fireEvent.click(screen.getByRole('button', { name: 'Discard draft' }));
   expect(mayUnload()).toBe(true);
@@ -710,6 +855,38 @@ it('keeps another daemon draft open when an earlier connection confirms a submis
   accept({ request_id: 'first-request', workflow_id: 'workflow-a', generation: 1, aliases: {} });
   await waitFor(() => expect(request.mock.calls.filter(([path, body]) => path === '/v1/workflows' && body)).toHaveLength(1));
   expect((screen.getByLabelText('What should this task do?') as HTMLTextAreaElement).value).toBe('Second daemon draft');
+});
+
+it('replaces the draft history entry and restores a scrollable list even from an older draft entry', async () => {
+  idleStream();
+  const created = workflow('created', 'Created workflow');
+  const request = vi.spyOn(DaemonClient.prototype, 'request').mockImplementation(async <T>(path: string, body?: unknown) => {
+    if (path === '/v1/session') return fixture.value as T;
+    if (path === '/v1/workflows' && body) return { request_id: 'accepted', workflow_id: created.id, generation: 1, aliases: {} } as T;
+    if (path === '/v1/workflows/created') return created as T;
+    return { items: [workflowSummary(created)], next_cursor: null, truncated: false } as T;
+  });
+  await connectApp();
+  await openNewWorkflow('New work');
+  const unsaved = structuredClone(window.history.state);
+  expect(screen.getByRole('button', { name: 'All workflows' }).classList.contains('active')).toBe(false);
+  await fireEvent.click(screen.getByRole('button', { name: 'All workflows' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Resume draft' }));
+  const push = vi.spyOn(window.history, 'pushState');
+  await submitCanvas();
+  await screen.findByRole('heading', { name: created.title, level: 1 });
+  const accepted = structuredClone(window.history.state);
+  expect(accepted.milkdrift.workflow).toBe(created.id);
+  expect(push).not.toHaveBeenCalled();
+  window.dispatchEvent(new PopStateEvent('popstate', { state: unsaved }));
+  await screen.findByRole('heading', { name: 'Your workflows' });
+  expect(screen.getByRole('main').classList.contains('canvas-main')).toBe(false);
+  expect(screen.getByRole('button', { name: 'All workflows' }).classList.contains('active')).toBe(true);
+  await waitFor(() => expect(document.activeElement).toBe(discoveryButton(created.title)));
+  window.dispatchEvent(new PopStateEvent('popstate', { state: accepted }));
+  await screen.findByRole('heading', { name: created.title, level: 1 });
+  expect(screen.getByRole('main').classList.contains('canvas-main')).toBe(true);
+  expect(request.mock.calls.filter(([, body]) => body)).toHaveLength(1);
 });
 
 it('opens the accepted workflow from its receipt while discovery refresh remains pending', async () => {
@@ -936,7 +1113,7 @@ it('keeps a loaded empty discovery result and refreshes the name while live read
   await observation;
   await fireEvent.input(screen.getByRole('searchbox'), { target: { value: 'different search' } });
   await fireEvent.submit(screen.getByRole('searchbox').closest('form')!);
-  expect(within(screen.getByRole('main')).getByText('Loading workflows…')).toBeTruthy();
+  expect(within(screen.getByRole('main')).getByText('Checking up to 8 pages for a match…')).toBeTruthy();
   expect(screen.queryByRole('heading', { name: 'No matching workflows' })).toBeNull();
   holdDiscovery = false;
   finish(emptyPage);
@@ -1548,7 +1725,7 @@ it('retains each workflow draft through navigation and history without submittin
   await connectApp();
   await fireEvent.click(discoveryButton(a.title));
   await screen.findByRole('heading', { name: a.title, level: 1 });
-  await fireEvent.click(screen.getByRole('button', { name: '+ Add task' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'New task' }));
   await fireEvent.input(screen.getByLabelText('What should this task do?'), { target: { value: 'Unfinished work for A' } });
   const locationA = structuredClone(window.history.state);
   await fireEvent.click(recentButton(b.title));
@@ -1583,7 +1760,7 @@ it('does not reopen a resumed draft after a newer navigation supersedes its slow
   await connectApp();
   await fireEvent.click(discoveryButton(a.title));
   await screen.findByRole('heading', { name: a.title, level: 1 });
-  await fireEvent.click(screen.getByRole('button', { name: '+ Add task' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'New task' }));
   await fireEvent.input(screen.getByLabelText('What should this task do?'), { target: { value: 'Retained A draft' } });
   await fireEvent.click(recentButton(b.title));
   await screen.findByRole('heading', { name: b.title, level: 1 });
@@ -1619,7 +1796,7 @@ it('replays an uncertain addition only against its original workflow after navig
   await connectApp();
   await fireEvent.click(discoveryButton(a.title));
   await screen.findByRole('heading', { name: a.title, level: 1 });
-  await fireEvent.click(screen.getByRole('button', { name: '+ Add task' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'New task' }));
   await fireEvent.input(screen.getByLabelText('What should this task do?'), { target: { value: 'Add only to A' } });
   await submitCanvas();
   await screen.findByRole('button', { name: 'Replay exact submission' });
@@ -1666,7 +1843,7 @@ it('keeps the task page and follows the selected alias through acceptance and pa
   await press('List');
   await press('Next task page');
   await screen.findByText(other.definition.title, { selector: 'strong' });
-  await press('+ Add task');
+  await press('New task');
   await fireEvent.input(screen.getByLabelText('What should this task do?'), { target: { value: added.definition.title } });
   await submitCanvas();
   await waitFor(() => expect(screen.getByTestId('task-id').textContent).toBe(added.id));
@@ -1696,7 +1873,7 @@ it('keeps the workflow inspector and pause question open when a pending addition
   });
   await connectApp();
   await fireEvent.click(discoveryButton(snapshot.title));
-  await fireEvent.click(await screen.findByRole('button', { name: '+ Add task' }));
+  await fireEvent.click(await screen.findByRole('button', { name: 'New task' }));
   await fireEvent.input(screen.getByLabelText('What should this task do?'), { target: { value: 'Compare the reports' } });
   await submitCanvas();
   await screen.findByText('Waiting for the daemon’s reply…');
@@ -1707,11 +1884,12 @@ it('keeps the workflow inspector and pause question open when a pending addition
   await fireEvent.click(open);
   const inspector = screen.getByRole('complementary', { name: 'Selected item' });
   expect(within(inspector).getByText(question)).toBeTruthy();
+  await waitFor(() => expect(document.activeElement).toBe(inspector));
   accept();
   await screen.findByText('2 of 256 used');
   expect(screen.getByRole('complementary', { name: 'Selected item' })).toBe(inspector);
   expect(within(inspector).getByText(question)).toBeTruthy();
-  expect(document.activeElement).toBe(open);
+  expect(document.activeElement).toBe(inspector);
   expect(screen.queryByRole('button', { name: 'Discard drawing' })).toBeNull();
   expect(request.mock.calls.filter(([, body]) => body)).toHaveLength(1);
 });
@@ -1731,7 +1909,7 @@ it('does not navigate away from B when an in-flight addition to A is accepted', 
   await connectApp();
   await fireEvent.click(discoveryButton(a.title));
   await screen.findByRole('heading', { name: a.title, level: 1 });
-  await fireEvent.click(screen.getByRole('button', { name: '+ Add task' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'New task' }));
   await fireEvent.input(screen.getByLabelText('What should this task do?'), { target: { value: 'Pending A addition' } });
   await submitCanvas();
   await fireEvent.click(recentButton(b.title));
@@ -1812,7 +1990,7 @@ it('refuses draft overflow without losing earlier work and frees space only afte
     if (index) await fireEvent.click(screen.getByText('All workflows', { selector: 'button' }));
     await fireEvent.click(screen.getByText(snapshot.title, { selector: 'h3' }).closest('button')!);
     await screen.findByText(snapshot.title, { selector: 'h1' });
-    await fireEvent.click(screen.getByText('+ Add task', { selector: 'button' }));
+    await fireEvent.click(screen.getByText('New task', { selector: 'button' }));
     if (index < 8) await fireEvent.input(screen.getByLabelText('What should this task do?'), { target: { value: `Draft ${index}` } });
   }
   expect(screen.queryByLabelText('What should this task do?')).toBeNull();
@@ -1824,7 +2002,7 @@ it('refuses draft overflow without losing earlier work and frees space only afte
   await fireEvent.click(screen.getByRole('button', { name: 'All workflows' }));
   await fireEvent.click(discoveryButton(workflows[8].title));
   await screen.findByRole('heading', { name: workflows[8].title, level: 1 });
-  await fireEvent.click(screen.getByRole('button', { name: '+ Add task' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'New task' }));
   expect((screen.getByLabelText('What should this task do?') as HTMLTextAreaElement).value).toBe('');
 });
 
@@ -1841,9 +2019,9 @@ it('retains a connected drawing while visiting models and another workflow', asy
   await connectApp();
   await fireEvent.click(discoveryButton(a.title));
   await screen.findByRole('heading', { name: a.title, level: 1 });
-  await fireEvent.click(screen.getByRole('button', { name: '+ Add task' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'New task' }));
   await fireEvent.input(screen.getByLabelText('What should this task do?'), { target: { value: 'First draft task' } });
-  await fireEvent.click(screen.getByRole('button', { name: '+ Add task' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'New task' }));
   await fireEvent.input(screen.getByLabelText('What should this task do?'), { target: { value: 'Second draft task' } });
   const runAfter = screen.getByLabelText('Run after');
   const firstTask = [...(runAfter as HTMLSelectElement).options].find((option) => option.textContent === 'First draft task')!;
@@ -1925,7 +2103,7 @@ it('retains a renewal through navigation, requires a fresh decision after change
   expect(screen.queryByRole('button', { name: 'New workflow' })).toBeNull();
   await fireEvent.click(discoveryButton(a.title));
   await fireEvent.click(await screen.findByRole('button', { name: 'Workflow' }));
-  expect(screen.queryByRole('button', { name: /^(\+ Add task|Add a task|Pause workflow|Review limits|Wait for a decision|Finish when work settles)$/ })).toBeNull();
+  expect(screen.queryByRole('button', { name: /^(New task|Add a task|Pause workflow|Review limits|Wait for a decision|Finish when work settles)$/ })).toBeNull();
   await fireEvent.click(screen.getByRole('button', { name: 'Renew allowance' }));
   await fireEvent.input(screen.getByLabelText('Additional model batches'), { target: { value: '2' } });
   await fireEvent.input(screen.getByLabelText('Additional execution time (ms)'), { target: { value: '60000' } });

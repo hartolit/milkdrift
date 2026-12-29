@@ -91,11 +91,17 @@ clients and restart. The workspace presents tasks, text/file sources and result 
 canvas with pan, zoom, fit and an accessible list. Task editing and result reading share space
 with the interactive graph. Desktop details sit beside the graph. Small screens offer an
 expandable sheet below it. **New workflow** focuses the instructions.
-**Follow up** prepares a draft connected to a named output. The visible **Model or agent** choice
+**Resume draft** returns to the unsent workflow and its project. A project filter
+offers a separate choice to create work in that project or without one.
+**Follow up on this answer** prepares a draft connected to a named output.
+A readable completed correction can be compared with the original without
+changing either answer. Started tasks link back to their inputs. The visible **Model or agent** choice
 uses daemon-configured capabilities. Explicit submission accepts related changes atomically.
 
 Adapter-owned authoring metadata supplies input slots, output ports and configuration generations.
-The task editor shows whether a model can propose tasks or use tools. The daemon checks those
+The task editor shows whether a model can propose tasks or use tools.
+For ongoing review the client distinguishes models that can submit a proposal
+and explains required write permission before previewing the objective. The daemon checks those
 features before accepting a new or revised task. An answer can still support a manual follow-up.
 Shared admission validates connections to declared future outputs or actual retained named results,
 including source permissions and correction compatibility. Contextual actions expose prospective
@@ -211,8 +217,9 @@ Each waiting use keeps room for withdrawal, including at the receipt and
 byte ceilings. Receipt history still limits new saves and activations.
 
 Persistent execution-host connection administration is absent.
-Search scans a finite window with explicit continuation and has no
-advanced index. These gaps do not authorize the former sprint's remaining features automatically.
+An explicit search checks up to eight pages at a time and may link
+directly to the first matching task or answer in a workflow. Live refresh
+rechecks only the current page. Search has no advanced index. These gaps do not authorize the former sprint's remaining features automatically.
 
 A separate actor can [renew the approved workflow account](../reference/control-api.md#renew-a-workflow)
 from the CLI or browser. Ordinary limit edits stay within that account.

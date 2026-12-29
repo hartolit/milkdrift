@@ -28,7 +28,7 @@ use milkdrift_control_protocol::tasks::{
     WorkflowDecisionDto, WorkflowGrantDto, WorkflowLimitsDto, WorkflowLoadDto,
     WorkflowOperationDto, WorkflowPageDto, WorkflowPauseDto, WorkflowReadDto, WorkflowReceipt,
     WorkflowReceiptQuery, WorkflowRenewalDto, WorkflowRenewalReceiptDto, WorkflowReviewDto,
-    WorkflowSummaryDto, WorkflowWaitsDto,
+    WorkflowSearchMatchDto, WorkflowSummaryDto, WorkflowWaitsDto,
 };
 use milkdrift_control_protocol::{DaemonMetadataDto, RenameDaemonReceipt, RenameDaemonRequest};
 use ts_rs::TS;
@@ -117,6 +117,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         PeerRecoveryDto::decl(&config),
         TaskReadDto::decl(&config),
         TaskSummaryDto::decl(&config),
+        WorkflowSearchMatchDto::decl(&config),
         WorkflowSummaryDto::decl(&config),
         ModelAdmissionDto::decl(&config),
         WorkflowPauseDto::decl(&config),

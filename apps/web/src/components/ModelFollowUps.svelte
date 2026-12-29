@@ -10,34 +10,42 @@
   const proposal = $derived(workflow.admissions.find(item => item.task_id === task.id));
 </script>
 
-{#snippet link(id: string, action: string)}
+{#snippet link(id: string, origin: boolean)}
   {@const member = workflow.tasks.find(item => item.id === id)}
   {#if member}
-    <button class="connection-row" onclick={() => onselect(id)}>{action} · {label(id)} <small>{stateLabel(member)}</small></button>
+    <button class="connection-row" onclick={() => onselect(id)}>{origin ? 'View proposing task' : 'View follow-up'} · {label(id)} <small>{stateLabel(member)}</small></button>
   {:else}
-    <p class="field-hint">{action} · Outside this page or retained history · {id}</p>
+    <details>
+      <summary>{origin ? 'Proposing task' : 'Follow-up'} unavailable on this page</summary>
+      <p class="field-hint">Outside this page or retained history · {id}</p>
+    </details>
   {/if}
 {/snippet}
 
 {#if task.origin}
-  {@render link(task.origin.task_id, 'View proposing task')}
+  {@render link(task.origin.task_id, true)}
 {/if}
-{#if proposal && !proposal.review_required && (proposal.status === 'accepted' || proposal.status === 'repaired')}
+{#if proposal && !proposal.review_required && proposal.status === 'pending'}
+  <p class="field-hint" role="status">Proposal pending. The daemon has not accepted these changes yet.</p>
+{:else if proposal?.status === 'dismissed'}
+  <p class="field-hint">Proposal dismissed. The model’s response remains in the task history.</p>
+{:else if proposal && !proposal.review_required && (proposal.status === 'accepted' || proposal.status === 'repaired')}
   {@const created = Object.values(proposal.aliases)}
   <section aria-label="Model follow-ups">
     {#if proposal.status === 'repaired'}
       <h3>Proposal sent for automatic repair</h3>
-      {#if proposal.reason}<p>{proposal.reason}</p>{/if}
+      <p class="field-hint">A separate task was added to fix the format of the proposal. Check its result before relying on the proposed work.</p>
+      {#if proposal.reason}<details><summary>Why the proposal needed repair</summary><p>{proposal.reason}</p></details>{/if}
     {:else}
       <h3>Proposal accepted</h3>
     {/if}
     {#if created.length}
       <p class="field-hint">{created.length} {created.length === 1 ? 'task added' : 'tasks added'} to this workflow.</p>
       {#each created as id (id)}
-        {@render link(id, 'View follow-up')}
+        {@render link(id, false)}
       {/each}
     {:else}
-      <p class="field-hint">No new tasks were added.</p>
+      <p class="field-hint">No new tasks were added. Review the workflow for changes to existing work.</p>
     {/if}
   </section>
 {/if}

@@ -39,7 +39,7 @@ impl Owner {
         match &decision {
             decision if withdraws_permission(decision) => {}
             WorkflowDecision::Enroll { operations, .. } => {
-                self.check_operations(session, operations)?
+                self.check_operations(session, operations, &decision)?
             }
             _ => {
                 let record = self.task_window(
@@ -51,7 +51,7 @@ impl Owner {
                     },
                 )?;
                 if let Some(direction) = record.steering {
-                    self.check_operations(session, &direction.operations)?;
+                    self.check_operations(session, &direction.operations, &decision)?;
                 }
             }
         }
@@ -62,33 +62,40 @@ impl Owner {
         &self,
         session: &ActorSession,
         operations: &[WorkflowOperation],
+        decision: &WorkflowDecision,
     ) -> Result<(), PublicFailure> {
         let choices = self.capability_generations(session)?;
-        for selection in operations {
-            let Some(entry) = choices.iter().find(|entry| {
-                entry.current
-                    && !entry.draining
-                    && entry.capability.as_str() == selection.capability
-                    && entry.descriptor_revision == selection.generation
-                    && entry.operation_contracts.iter().any(|(operation, contract)| {
-                        operation.as_str() == selection.operation
-                            && (selection.allow_writes
-                                || matches!(
-                                    contract.side_effect(),
-                                    milkdrift_capability::SideEffectClass::None
-                                        | milkdrift_capability::SideEffectClass::ReadOnly
-                                ))
-                            // Peer processes have a scoped remote contract but no local
-                            // authoring profile. They cannot inherit local tool grants.
-                            && match entry.locality {
-                                milkdrift_capability::Locality::Peer => entry.peer.is_some()
-                                    && entry.category == milkdrift_capability::CapabilityCategory::Process
-                                    && !selection.allow_tools,
-                                _ => entry.task_authoring.get(operation).is_some_and(|authoring|
-                                    !selection.allow_tools || authoring.supports_tools),
-                            }
-                    })
-            }) else {
+        // Check the whole selection before suggesting a permission change.
+        // A missing generation or lost peer grant takes precedence.
+        let mut refusal = None;
+        for (index, selection) in operations.iter().enumerate() {
+            let selected = choices
+                .iter()
+                .filter(|entry| {
+                    entry.current
+                        && !entry.draining
+                        && entry.capability.as_str() == selection.capability
+                        && entry.descriptor_revision == selection.generation
+                })
+                .find_map(|entry| {
+                    let (operation, contract) = entry
+                        .operation_contracts
+                        .iter()
+                        .find(|(operation, _)| operation.as_str() == selection.operation)?;
+                    let authoring = entry.task_authoring.get(operation);
+                    // Peer processes cannot inherit local tool grants.
+                    let allowed = match entry.locality {
+                        milkdrift_capability::Locality::Peer => {
+                            entry.peer.is_some()
+                                && entry.category
+                                    == milkdrift_capability::CapabilityCategory::Process
+                                && !selection.allow_tools
+                        }
+                        _ => authoring.is_some_and(|a| !selection.allow_tools || a.supports_tools),
+                    };
+                    allowed.then_some((entry, operation, contract, authoring))
+                });
+            let Some((entry, operation, contract, authoring)) = selected else {
                 return Err(PublicFailure::new(
                     ErrorCode::Conflict,
                     "An executor, its allowed tools or its generation has changed. Review the current choices.",
@@ -103,8 +110,40 @@ impl Owner {
                     "review:workflow-executor",
                 )?;
             }
+            if refusal.is_some() {
+                continue;
+            }
+            if !selection.allow_writes
+                && let Some(reason) = Steering::write_requirement(contract.side_effect())
+            {
+                let mut error = PublicFailure::new(
+                    ErrorCode::Conflict,
+                    format!("For {} ({}), {reason}.", entry.capability, operation),
+                    false,
+                );
+                error
+                    .details
+                    .insert("requires_allow_writes_index".into(), index.to_string());
+                refusal = Some(error);
+            } else if let WorkflowDecision::Assess { reviewer, .. } = decision
+                && reviewer == &selection.capability
+                && operation.as_str() == "model.generate"
+                && !authoring.is_some_and(|a| {
+                    super::authoring::supports_assessment(&entry.category, operation, a)
+                })
+            {
+                let mut error = PublicFailure::new(
+                    ErrorCode::Conflict,
+                    "This model cannot return the structured proposals needed for ongoing review. Choose an eligible model in the direction or follow up manually.",
+                    false,
+                );
+                error
+                    .details
+                    .insert("reviewer_unsupported".into(), "true".into());
+                refusal = Some(error);
+            }
         }
-        Ok(())
+        refusal.map_or(Ok(()), Err)
     }
 
     pub(super) fn preview_direction(
@@ -128,7 +167,7 @@ impl Owner {
             )
             .map_err(super::super::read_model::public_control)?;
         if !withdraws_permission(&decision) {
-            self.check_operations(session, &review.operations)?;
+            self.check_operations(session, &review.operations, &decision)?;
         }
         let (tasks, additional) = impact_window(review.tasks.into_iter().map(|impact| {
             DirectionImpactDto {

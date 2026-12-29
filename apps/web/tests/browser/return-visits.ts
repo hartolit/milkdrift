@@ -71,7 +71,7 @@ export async function exchange(browser: Browser, root: string) {
     const chooser = sender.waitForEvent('filechooser');
     await button(sender, 'Attach file').click();
     await (await chooser).setFiles(join(root, 'delay-report.txt'));
-    await expect(sender.getByRole('complementary', { name: 'Selected item' })).toContainText('A captured file');
+    await expect(sender.getByRole('complementary', { name: 'Selected item' })).toContainText('delay-report.txt');
     await sender.route('**/v1/workflows', async route => {
       if (route.request().method() !== 'POST') return route.continue();
       record(root, 'browser-request.json', route.request().postDataJSON());
@@ -123,7 +123,7 @@ export async function exchange(browser: Browser, root: string) {
     expect((await matches).ok()).toBe(true);
     await expect(result).toBeVisible();
     await expect(fresh.locator('.workflow-list')).toHaveAccessibleDescription(
-      '2 matches on this page for “' + phrase + '”. A match can appear in the summary, a task or a retained result. Expired task details are outside the search.');
+      '2 matches on this page for “' + phrase + '”. Each workflow shows its first match. Expired task details are outside the search.');
     const answerOnCard = (await result.innerText()).includes(phrase);
     const wrong = match(goals.browser);
     await choose('Open wrong match', wrong);
@@ -147,7 +147,7 @@ export async function exchange(browser: Browser, root: string) {
     await choose('Read result');
     await expect(fresh.getByTestId('result-output')).toContainText(phrase);
     const firstAnswer = performance.now();
-    await choose('Follow up');
+    await choose('Follow up on this answer');
     const prompt = fresh.getByLabel('What should this task do?');
     await expect(prompt).toBeFocused();
     await prompt.fill(goals.question);
@@ -158,7 +158,7 @@ export async function exchange(browser: Browser, root: string) {
     await expect(select(goals.question)).toHaveAttribute('aria-pressed', 'true');
     expect(changes).toBe(0);
     const added = fresh.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/changes'));
-    await choose('Add task');
+    await choose('Send follow-up');
     const response = await added;
     expect(response.ok()).toBe(true);
     const receipt = decodeResponse<WorkflowReceipt>(await response.json());

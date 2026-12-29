@@ -479,13 +479,23 @@ pub(super) fn capabilities(
             cap.operation.escape_debug()
         ))?;
         if let Some(selected) = contract {
-            line(format_args!("    Generation {}", selected.generation))?;
+            let writes = if selected.requires_allow_writes {
+                "direction requires allow_writes even without tools"
+            } else {
+                "operation itself needs no write permission"
+            };
+            line(format_args!(
+                "    Generation {} · external effects {} · {writes}",
+                selected.generation,
+                selected.side_effect.escape_debug(),
+            ))?;
         }
         if let Some(model) = contract.filter(|item| item.category == "model") {
             let available = |enabled| if enabled { "available" } else { "unavailable" };
             line(format_args!(
-                "    Task proposals {} · process tools {} · project files {}",
+                "    Task proposals {} · ongoing review {} · process tools {} · project files {}",
                 available(model.supports_actions),
+                available(model.supports_assessment),
                 available(model.supports_tools),
                 available(model.supports_file_tools),
             ))?;

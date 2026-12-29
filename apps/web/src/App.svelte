@@ -14,7 +14,7 @@
   import { emptyCatalog, projectDraft, selectProject, type ProjectCatalog, type ProjectDraft } from './lib/projects';
   import { endpointUrl, loadProfiles, maxConnections, saveProfiles } from './lib/connections';
   import type { ConnectionProfile } from './lib/connections';
-  import type { ProjectDirectoryPageDto, ProjectDto, ProjectEnvironmentPageDto, ProjectPageDto, RenameDaemonReceipt, TaskCapability, TaskSessionDto, WorkflowPageDto, WorkflowReadDto, WorkflowReceipt, WorkflowSummaryDto } from './lib/protocol.generated';
+  import type { ProjectDirectoryPageDto, ProjectDto, ProjectEnvironmentPageDto, ProjectPageDto, RenameDaemonReceipt, TaskCapability, TaskSessionDto, WorkflowPageDto, WorkflowReadDto, WorkflowReceipt, WorkflowSearchMatchDto, WorkflowSummaryDto } from './lib/protocol.generated';
   import { createCanvas, hasDraft, type CanvasState as TaskDraft, type CanvasTarget as TaskDraftTarget } from './lib/canvas';
   import { DaemonClient, DaemonError } from './lib/transport';
   import { taskCountLabel, timeLabel } from './lib/presentation';
@@ -34,10 +34,11 @@
     workflows: WorkflowSummaryDto[];
     nextCursor: string | null;
     pageCursor: string | undefined;
-    seeking: boolean;
+    searchRemaining: number;
     truncated: boolean;
     search: string;
     appliedSearch: string;
+    searchTarget?: { workflowId: string; taskId: string; kind: 'result' | 'task' };
     selected: WorkflowReadDto | null;
     selectedId: string;
     snapshot: AbortController;
@@ -75,6 +76,11 @@
   let active = $derived(connections.find((connection) => connection.profile.id === activeId));
   const visibleDraftIndex = $derived(active?.drafts.findIndex((draft) => draft.id === active.visibleDraftId) ?? -1);
   const visibleDraft = $derived(active?.drafts[visibleDraftIndex]);
+  // Only a mounted canvas needs a fixed viewport. The list and loading states scroll normally.
+  const canvasActive = $derived(active?.view === 'work' && !connectionForm && visibleDraft
+    && (visibleDraft.target.kind === 'new' ? !active.selectedId : active.selected?.id === visibleDraft.target.workflowId));
+  const newDraft = $derived(active?.drafts.find(item => item.target.kind === 'new' && hasDraft(item)));
+  const filteredProject = $derived(active?.projects.items.find(item => item.id === active?.projectFilter));
   const maxDrafts = 8;
   const searchBatch = 8;
   let workflowView: { canNavigate: () => boolean; addTask: () => Promise<void> } | undefined = $state();
@@ -150,8 +156,7 @@
       return;
     }
     connection.view = location.view === 'settings' || location.view === 'models' ? location.view : 'work';
-    connection.visibleDraftId = connection.drafts.some((draft) => draft.id === location.draft) ? location.draft : '';
-    void selectWorkflow(connection, location.workflow || '', undefined, false, false);
+    void selectWorkflow(connection, location.workflow || '', { history: 'skip', draftId: location.draft });
     closeNavigation();
   }
   onMount(() => {
@@ -169,7 +174,7 @@
   function showWorkflows() {
     if (!mayLeaveWork()) return;
     closeConnectionForm();
-    if (active) { active.view = 'work'; active.visibleDraftId = ''; void selectWorkflow(active, ''); }
+    if (active) void selectWorkflow(active, '');
     closeNavigation();
   }
 
@@ -240,6 +245,7 @@
     connection.selectedId = '';
     connection.search = '';
     connection.appliedSearch = '';
+    connection.searchTarget = undefined;
     connection.nextCursor = null;
     connection.pageCursor = undefined;
     connection.taskCursor = undefined;
@@ -343,7 +349,7 @@
     connection.reading = false;
     connection.pending = null;
     connection.loading = false;
-    connection.seeking = false;
+    connection.searchRemaining = 0;
   }
 
   function invalidateReads(connection: Connection, mode: 'observed' | 'page' = 'observed') {
@@ -379,7 +385,7 @@
 
   // Finish the visible read even under a burst of hints. Keep just one rerun,
   // including a session check if any of the hints came from the live stream.
-  async function refresh(connection: Connection, mode: 'observed' | 'page' = 'page') {
+  async function refresh(connection: Connection, mode: 'observed' | 'page' = 'page'): Promise<void> {
     if (connection.lifetime.signal.aborted) return;
     if (connection.reading) {
       if (connection.pending !== 'observed') connection.pending = mode;
@@ -397,7 +403,15 @@
         connection.reading = false;
         const pending = connection.pending;
         connection.pending = null;
-        if (pending) void refresh(connection, pending);
+        // A first live hint invalidates the reply in flight. Finish the
+        // explicit search under the checked session before returning focus.
+        if (pending && connection.searchRemaining) await refresh(connection, pending);
+        else if (pending) void refresh(connection, pending);
+        else if (connection.searchRemaining) {
+          // A failed access check leaves no read to finish this search.
+          connection.searchRemaining = 0;
+          connection.loading = false;
+        }
       }
     }
   }
@@ -417,7 +431,8 @@
       if (signal.aborted) return;
       readingPage = false;
       // Keep the current selection visible even if it is outside this catalog page.
-      const drawing = connection.drafts.find(item => item.id === connection.visibleDraftId);
+      // A new draft can be resumed directly from the list without reopening the catalog.
+      const drawing = connection.drafts.find(item => item.target.kind === 'new');
       const pins = [connection.projectEdit.id, connection.selected?.project_id,
         drawing?.target.kind === 'new' ? drawing.target.projectId : null,
         connection.projectFilter === 'unassociated' ? null : connection.projectFilter];
@@ -483,11 +498,16 @@
     }
   }
 
-  function filterProjects(connection: Connection, id: string) {
+  function filterProjects(connection: Connection, id: string, fromProjects = false) {
     cancelSnapshot(connection);
     connection.projectFilter = id;
     connection.pageCursor = undefined;
     connection.recent = [];
+    if (fromProjects) {
+      connection.search = connection.appliedSearch = '';
+      void selectWorkflow(connection, '');
+      return;
+    }
     void refresh(connection);
   }
 
@@ -523,7 +543,7 @@
       await Promise.all([readSelection(connection, signal), refreshRecent(connection, signal)]);
       return;
     }
-    let pageCursor = connection.seeking ? connection.nextCursor : connection.pageCursor;
+    let pageCursor = connection.searchRemaining ? connection.nextCursor : connection.pageCursor;
     const query = new SvelteURLSearchParams({ limit: '50', search: connection.appliedSearch });
     if (connection.projectFilter === 'unassociated') query.set('earlier', 'true');
     else if (connection.projectFilter) query.set('project_id', connection.projectFilter);
@@ -531,15 +551,15 @@
     // Stream replay refreshes the same snapshot repeatedly. Keep an already loaded empty result
     // visible; only a different search/page or the initial read needs the loading placeholder.
     connection.loading = connection.discoveryKey !== query.toString();
-    if (connection.loading && !connection.seeking) {
+    if (connection.loading && !connection.searchRemaining) {
       connection.nextCursor = null;
       connection.workflows = [];
       connection.truncated = false;
     }
     try {
-      // Only a deliberate search continuation may cross empty windows.
+      // Only an explicit search or continuation may cross empty windows.
       // Publish each checked cursor so cancellation leaves a way to resume.
-      for (let turn = 0; turn < searchBatch; turn++) {
+      for (;;) {
         const page = await connection.client.request<WorkflowPageDto>(`/v1/workflows?${query}`, undefined, signal);
         if (signal.aborted || connection.sessionRequired) return;
         connection.workflows = page.items;
@@ -547,11 +567,13 @@
         connection.nextCursor = page.next_cursor;
         connection.truncated = page.truncated;
         connection.discoveryKey = query.toString();
-        if (!connection.seeking || page.items.length || !page.next_cursor || connection !== active || connection.view !== 'work' || connectionForm) break;
+        if (connection.searchRemaining) connection.searchRemaining--;
+        if (!connection.searchRemaining || page.items.length || !page.next_cursor
+          || connection !== active || connection.view !== 'work' || connectionForm) break;
         pageCursor = page.next_cursor;
         query.set('cursor', pageCursor);
       }
-      connection.seeking = false;
+      connection.searchRemaining = 0;
       connection.loading = false;
       connection.error = '';
       if (!pageCursor && !connection.appliedSearch) updateRecent(connection, connection.workflows);
@@ -561,8 +583,8 @@
       if (failure instanceof DaemonError && failure.rejectsCursor(pageCursor)) resync(connection);
       else discoveryFailure(connection, failure);
     } finally {
-      if (!signal.aborted) {
-        connection.seeking = false;
+      if (!signal.aborted && !connection.sessionRequired) {
+        connection.searchRemaining = 0;
         connection.loading = false;
       }
     }
@@ -662,7 +684,7 @@
         profile, client, session, rename: { name: session.daemon_name, dirty: false, pending: null }, storage: null, retention: null,
         projects: emptyCatalog(), projectFilter: '', projectEdit: projectDraft(),
         library: { id: '', pending: null },
-        workflows: [], nextCursor: null, pageCursor: undefined, seeking: false, truncated: false, search: '', appliedSearch: '', selected: null, taskCursor: undefined,
+        workflows: [], nextCursor: null, pageCursor: undefined, searchRemaining: 0, truncated: false, search: '', appliedSearch: '', selected: null, taskCursor: undefined,
         selectedId: '', sessionGeneration: 0, sessionRequired: false, recent: [], drafts: [], visibleDraftId: '', view: session.can_inspect_workflows ? 'work' : 'settings', loading: session.can_inspect_workflows, discoveryKey: undefined,
         error: '', observation: 'Connecting live updates', lifetime: new AbortController(), observations: new AbortController(), cursor: undefined,
         snapshot: new AbortController(), reading: false, pending: null,
@@ -721,6 +743,13 @@
         const canvas = ensureCanvas(connection, { kind: 'existing', workflowId: selected.id, title: selected.title, generation: selected.generation });
         if (canvas) connection.visibleDraftId = canvas.id;
       }
+      const target = connection.searchTarget;
+      if (target?.workflowId === id && selected.tasks.length === selected.task_count
+        && !selected.tasks.some(task => task.id === target.taskId)) {
+        connection.searchTarget = undefined;
+        const canvas = connection.drafts.find(item => item.id === connection.visibleDraftId);
+        if (canvas) canvas.error = 'The matching task is no longer available. Return to All workflows to search again.';
+      }
       const { title, description, generation: revision, state, created_at, updated_at, task_count, expired_tasks } = selected;
       const summary: WorkflowSummaryDto = { id: selected.id, project_id: selected.project_id, title, description, generation: revision, state, created_at, updated_at, task_count, expired_tasks };
       connection.recent = visiting
@@ -738,6 +767,7 @@
           return false;
         });
         connection.visibleDraftId = '';
+        connection.searchTarget = undefined;
         connection.selected = null;
         connection.selectedId = '';
         connection.taskCursor = undefined;
@@ -754,18 +784,30 @@
     }
   }
 
-  async function selectWorkflow(connection: Connection, id: string, cursor?: string, history = true, resumeDraft = true) {
+  async function selectWorkflow(connection: Connection, id: string, options: {
+    cursor?: string; history?: 'skip' | 'replace'; draftId?: string; match?: WorkflowSearchMatchDto;
+  } = {}) {
     if (!connection.session.can_inspect_workflows) return;
     if (connection === active && connection.selectedId !== id && !mayLeaveWork()) return;
+    const { cursor, history, draftId, match } = options;
     const previous = connection.selectedId;
     closeConnectionForm();
     if (connection.selectedId !== id || connection.taskCursor !== cursor) cancelSnapshot(connection);
     if (connection.selectedId !== id) connection.selected = null;
     connection.selectedId = id;
     connection.taskCursor = cursor;
-    if (history) connection.view = 'work';
-    if (resumeDraft) connection.visibleDraftId = connection.drafts.find((draft) => draft.target.kind === 'existing' && draft.target.workflowId === id)?.id ?? '';
-    if (history) rememberLocation();
+    // Earlier history entries may refer to a new draft that has since been accepted.
+    // A draft identity alone cannot restore the old destination.
+    const drawing = connection.drafts.find(({ target, id: key }) =>
+      target.kind === 'existing' ? target.workflowId === id : !id && key === draftId);
+    connection.visibleDraftId = drawing?.id ?? '';
+    // Permission to inspect output may have changed since the previous visit.
+    if (match && drawing) drawing.details = drawing.details.filter(task => task.id !== match.task_id);
+    connection.searchTarget = match ? { workflowId: id, taskId: match.task_id, kind: match.result ? 'result' : 'task' } : undefined;
+    if (history !== 'skip') {
+      connection.view = 'work';
+      rememberLocation(history === 'replace');
+    }
     closeNavigation();
     if (!id && connection.visibleDraftId) return;
     const reading = refresh(connection);
@@ -786,27 +828,41 @@
   }
 
   async function discover(connection: Connection, search: string, cursor?: string, seek = false) {
-    const paging = document.activeElement?.hasAttribute('data-workflow-page');
-    if (seek || connection.seeking || connection.pageCursor !== cursor || connection.appliedSearch !== search) cancelSnapshot(connection);
-    connection.seeking = seek;
-    if (!seek) connection.pageCursor = cursor;
+    const focus = document.activeElement;
+    const paging = focus?.hasAttribute('data-workflow-page');
+    if (seek || connection.searchRemaining || connection.pageCursor !== cursor || connection.appliedSearch !== search) cancelSnapshot(connection);
+    connection.searchRemaining = seek ? searchBatch : 0;
+    if (seek && !cursor) {
+      connection.workflows = [];
+      connection.nextCursor = null;
+      connection.truncated = false;
+      connection.discoveryKey = undefined;
+    }
+    if (!seek || !cursor) connection.pageCursor = cursor;
     connection.appliedSearch = search;
     const { signal } = connection.snapshot;
-    await refresh(connection);
-    if (!paging) return;
-    await tick();
-    // Paging removes the focused control while the daemon reads the next
-    // window. Leave any new focus the user chose during that read alone.
-    if (signal.aborted || active !== connection || connection.error || connection.view !== 'work'
-      || connectionForm || document.activeElement !== document.body) return;
-    const target = connection.workflows.length ? '.workflow-card'
-      : seek && connection.nextCursor ? '[data-workflow-page="seek"]'
-      : connection.nextCursor ? '[data-workflow-page="next"]' : '[data-workflow-page="first"]';
-    document.querySelector<HTMLButtonElement>(target)?.focus();
+    if (!paging && !seek) return refresh(connection);
+    // Typing more, scrolling or choosing another control takes precedence
+    // over moving focus to the first match, even if focus hasn't changed.
+    const interaction = new AbortController();
+    for (const event of ['input', 'keydown', 'pointerdown', 'wheel', 'focusin']) {
+      document.addEventListener(event, () => interaction.abort(), { capture: true, signal: interaction.signal });
+    }
+    try {
+      await refresh(connection);
+      await tick();
+      if (signal.aborted || interaction.signal.aborted || active !== connection || connection.error || connection.view !== 'work'
+        || connectionForm || document.activeElement !== document.body && document.activeElement !== focus) return;
+      if (!paging && !connection.workflows.length) return;
+      const target = connection.workflows.length ? '.workflow-card'
+        : seek && connection.nextCursor ? '[data-workflow-page="seek"]'
+        : connection.nextCursor ? '[data-workflow-page="next"]' : '[data-workflow-page="first"]';
+      document.querySelector<HTMLButtonElement>(target)?.focus();
+    } finally { interaction.abort(); }
   }
 
   function continueSearch(connection: Connection) {
-    if (!connection.seeking) return discover(connection, connection.appliedSearch, undefined, true);
+    if (!connection.searchRemaining) return discover(connection, connection.appliedSearch, connection.nextCursor ?? undefined, true);
     const observed = connection.pending === 'observed';
     cancelSnapshot(connection);
     if (observed) void refresh(connection, 'observed');
@@ -830,10 +886,11 @@
     if (!connection.session.can_create || !connection.session.can_inspect_workflows) return;
     const draft = ensureCanvas(connection, { kind: 'new' });
     if (!draft) return;
-    if (project) {
-      if (!connection.session.can_inspect_projects || draft.target.kind !== 'new' || draft.target.projectId) return;
+    if (draft.target.kind !== 'new') return;
+    if (project || !hasDraft(draft) && draft.target.projectId) {
+      if (project && (!connection.session.can_inspect_projects || hasDraft(draft) && draft.target.projectId)) return;
       try {
-        selectProject(draft, connection.projects, project.id);
+        selectProject(draft, connection.projects, project?.id ?? '');
       } catch (failure) {
         connection.error = failure instanceof Error ? failure.message : 'Check project access in your draft.';
         return;
@@ -841,6 +898,7 @@
     }
     connection.selectedId = '';
     connection.selected = null;
+    connection.searchTarget = undefined;
     cancelSnapshot(connection);
     connection.visibleDraftId = draft.id;
     connection.view = 'work';
@@ -867,7 +925,9 @@
   }
 
   function draftDestination(connection: Connection, target: TaskDraftTarget) {
-    if (target.kind === 'new') return 'New workflow';
+    if (target.kind === 'new') return target.projectId
+      ? connection.projects.items.find(item => item.id === target.projectId)?.name ?? 'Check project access'
+      : 'No project';
     // A revision can contain a title copied from the server. Wait for a
     // current read of the workflow before displaying either label.
     if (connection.selected?.id === target.workflowId) return connection.selected.title;
@@ -879,12 +939,7 @@
     if (draft.disposed || !mayLeaveWork()) return;
     if (draft.guide && !draft.tasks.length) { draft.selected = 'workflow'; draft.inspector = true; }
     if (draft.methodDraft || draft.pendingMethod) { draft.selected = 'methods'; draft.inspector = true; }
-    const read = draft.target.kind === 'existing' ? selectWorkflow(connection, draft.target.workflowId, undefined, false, false) : selectWorkflow(connection, '', undefined, false, false);
-    connection.view = 'work';
-    connection.visibleDraftId = draft.id;
-    closeNavigation();
-    rememberLocation();
-    await read;
+    await selectWorkflow(connection, draft.target.kind === 'existing' ? draft.target.workflowId : '', { draftId: draft.id });
   }
 
   function composerError(connection: Connection, failure: unknown) {
@@ -918,7 +973,7 @@
     for (const source of draft.sources) delete draft.positions[source.id];
     draft.target = { kind: 'existing', workflowId: receipt.workflow_id, title: draft.title || draft.tasks[0]?.definition.title || (draft.target.kind === 'existing' ? draft.target.title : 'Workflow'), generation: receipt.generation };
     draft.tasks = []; draft.sources = []; draft.changes = []; draft.bindings = {}; draft.conflict = false; draft.error = ''; draft.notice = '';
-    if (stillHere && !existing) await selectWorkflow(connection, receipt.workflow_id);
+    if (stillHere && !existing) await selectWorkflow(connection, receipt.workflow_id, { history: 'replace' });
     else await refresh(connection);
     await tick();
     if (!stillHere || active !== connection || visibleDraft !== draft || connection.view !== 'work' || connectionForm
@@ -932,7 +987,7 @@
 
 <svelte:head><meta name="description" content="Submit work to your Milkdrift daemon, follow its progress, and return to retained results." /></svelte:head>
 <a class="skip-link" href="#main">Skip to workspace</a>
-<div class="workspace" class:canvas-active={!!active && active.view === 'work' && !!visibleDraft && !connectionForm}>
+<div class="workspace" class:canvas-active={canvasActive}>
   <header class="app-header">
     <img class="mobile-logo" src="/milkdrift-logo.svg" alt="" width="34" height="32" />
     <button class="navigation-toggle" bind:this={navigationButton} aria-label="Workspace navigation" aria-expanded={navigationOpen} aria-controls="daemon-navigation" onclick={() => navigationOpen = !navigationOpen}><span aria-hidden="true">☰</span> Navigate</button>
@@ -948,7 +1003,13 @@
     {#if active}
       {#if active.session.can_inspect_workflows}
         {#if active.session.can_create}
-          <button class="primary new-workflow" aria-label="New workflow" onclick={() => openNewWorkflow(active!)}>+ New workflow</button>
+          {#if newDraft}
+            {@const current = canvasActive && visibleDraft === newDraft}
+            <button class="primary new-workflow" aria-current={current ? 'page' : undefined} disabled={current}
+              onclick={() => resumeDraft(active!, newDraft!)}>{current ? 'Editing draft' : 'Resume draft'}</button>
+          {:else}
+            <button class="primary new-workflow" aria-label="New workflow" onclick={() => openNewWorkflow(active!)}>+ New workflow</button>
+          {/if}
         {/if}
         <nav class="recent-workflows" aria-label="Recent workflows">
           <p class="eyebrow">Current & recent</p>
@@ -959,7 +1020,7 @@
       {/if}
       <nav class="workspace-navigation" aria-label="Workspace">
         {#if active.session.can_inspect_workflows}
-          <button class:active={active.view === 'work' && !active.selectedId} onclick={showWorkflows}><span aria-hidden="true">▦</span> All workflows</button>
+          <button class:active={active.view === 'work' && !active.selectedId && !canvasActive && !connectionForm} onclick={showWorkflows}><span aria-hidden="true">▦</span> All workflows</button>
         {/if}
         {#if active.session.can_inspect_projects}<button class:active={active.view === 'projects'} onclick={() => showProjects()}><span aria-hidden="true">▤</span> Projects{active.projectEdit.pending ? ' · Reply unconfirmed' : active.projectEdit.dirty ? ' · Draft' : ''}</button>{/if}
         {#if active.session.can_use_methods || active.session.can_edit_methods}
@@ -985,7 +1046,7 @@
     {/if}
     <p class="sidebar-footer">Closing this client leaves your daemon running.</p>
   </aside>
-  <main id="main" class:canvas-main={!!active && active.view === 'work' && !!visibleDraft && !connectionForm}>
+  <main id="main" class:canvas-main={canvasActive}>
     {#if globalError}<p class="notice error" role="alert">{globalError}</p>{/if}
     {#if connectionForm}
       {#key reconnectProfile?.id}<ConnectionForm profile={reconnectProfile} onconnect={connect} oncancel={closeConnectionForm} />{/key}
@@ -1005,7 +1066,7 @@
             {#key connection.observations}
               {#if connection.view === 'projects' && connection.session.can_inspect_projects}
                 <ProjectSettings client={connection.client} session={connection.session} catalog={connection.projects} workflow={connection.selected}
-                  workflowDraft={connection.drafts.find(item => item.target.kind === 'new')} onworkflow={openNewWorkflow.bind(null, connection)}
+                  workflowDraft={newDraft} onworkflow={openNewWorkflow.bind(null, connection)} onview={(id) => filterProjects(connection, id, true)}
                   bind:draft={connection.projectEdit} onpage={readProjects.bind(null, connection)} onrefresh={refreshProjects.bind(null, connection)}
                   onresync={resync.bind(null, connection)} onerror={fail.bind(null, connection)} onback={() => { connection.view = 'work'; rememberLocation(); }} />
               {:else if connection.view === 'methods' && (connection.session.can_use_methods || connection.session.can_edit_methods)}
@@ -1020,11 +1081,12 @@
         {:else if active.view === 'models'}
           <ModelsAgents client={active.client} session={active.session} onrefresh={refreshSession.bind(null, active)} onerror={fail.bind(null, active)} onback={() => { active!.view = 'work'; rememberLocation(); }} />
         {:else}
-          {#if visibleDraft && (visibleDraft.target.kind === 'new' || active.selected?.id === visibleDraft.target.workflowId)}
+          {#if canvasActive && visibleDraft}
             {@const connection = active}{@const draft = visibleDraft}
             {#key draft.id}<CanvasWorkspace bind:this={workflowView} bind:canvas={connection.drafts[visibleDraftIndex]} workflow={draft.target.kind === 'existing' && connection.selected?.id === draft.target.workflowId ? connection.selected : null} client={connection.client} session={connection.session} preferredCapability={connection.preferredCapability}
               catalog={connection.projects} onprojectpage={readProjects.bind(null, connection)} onprojects={showProjects} onmethods={showMethods}
-              onaccepted={accepted.bind(null, connection, draft)} onreviewed={reviewed.bind(null, connection, draft)} onrefresh={() => refresh(connection)} onpage={(cursor) => selectWorkflow(connection, connection.selectedId, cursor, false, false)} onerror={composerError.bind(null, connection)} oncapabilitychoice={(capability) => connection.preferredCapability = capability} onmodels={showModels} ondiscard={() => discardDrawing(connection, draft)} />{/key}
+              searchTarget={connection.searchTarget} onsearchopened={() => connection.searchTarget = undefined}
+              onaccepted={accepted.bind(null, connection, draft)} onreviewed={reviewed.bind(null, connection, draft)} onrefresh={() => refresh(connection)} onpage={(cursor) => selectWorkflow(connection, connection.selectedId, { cursor, history: 'skip' })} onerror={composerError.bind(null, connection)} oncapabilitychoice={(capability) => connection.preferredCapability = capability} onmodels={showModels} ondiscard={() => discardDrawing(connection, draft)} />{/key}
           {:else if active.selectedId}
             <div class="panel" role="status">{active.reading ? 'Loading workflow…' : 'This workflow could not be loaded.'}<button onclick={() => refresh(active!)}>Retry workflow</button></div>
           {:else}
@@ -1033,28 +1095,54 @@
             <ProjectChooser label="Filter by project" empty="All visible workflows" value={active.projectFilter}
               catalog={active.projects} filter onchange={filterProjects.bind(null, active)} onpage={readProjects.bind(null, active)} />
           {/if}
-          <form class="toolbar" onsubmit={(event) => { event.preventDefault(); discover(active!, active!.search); }}><label><span class="visually-hidden">Search workflows and retained results</span><input type="search" bind:value={active.search} placeholder="Search workflows and retained results" /></label><button>Search</button><button type="button" onclick={() => refresh(active!)}>Refresh</button></form>
+          {#if active.session.can_create && newDraft}
+            <div class="notice">
+              <button onclick={() => resumeDraft(active!, newDraft!)}>Resume draft · {newDraft.title || newDraft.tasks[0]?.definition.title || 'New workflow'}</button>
+              <p>{draftDestination(active, newDraft.target)} · {newDraft.busy ? 'Sending' : newDraft.pending || newDraft.pendingUpload ? 'Reply unconfirmed' : 'Unsent'}. Reloading or disconnecting clears this draft.</p>
+            </div>
+          {:else if active.session.can_create && filteredProject}
+            <div class="form-actions">
+              {#if filteredProject.availability === 'available'}
+                <button class="primary" onclick={() => openNewWorkflow(active!, filteredProject)}>New workflow in {filteredProject.name}</button>
+                <span class="field-hint">Default access · {filteredProject.settings.allow_changes ? 'Read & write' : 'Read only'}</span>
+              {:else}
+                <span class="field-hint">The folder for {filteredProject.name} is unavailable.</span>
+              {/if}
+              <button onclick={() => openNewWorkflow(active!)}>Start without a project</button>
+            </div>
+          {/if}
+          <form class="toolbar" onsubmit={(event) => { event.preventDefault(); discover(active!, active!.search, undefined, !!active!.search); }}><label><span class="visually-hidden">Search workflows and retained results</span><input type="search" bind:value={active.search} placeholder="Search workflows and retained results" /></label><button>Search</button><button type="button" onclick={() => refresh(active!)}>Refresh</button></form>
           {#if active.appliedSearch}
             <p class="field-hint" id="search-summary" role="status">
               {#if active.workflows.length}
                 <strong>{active.workflows.length} {active.workflows.length === 1 ? 'match' : 'matches'} on this page for “{active.appliedSearch}”.</strong>
-                A match can appear in the summary, a task or a retained result.
+                Each workflow shows its first match.
               {/if}
               Expired task details are outside the search.
             </p>
           {/if}
           {#if active.workflows.length}
-            <ul class="workflow-list" aria-describedby={active.appliedSearch ? 'search-summary' : undefined}>{#each active.workflows as workflow (workflow.id)}<li><button class="workflow-card" data-workflow={workflow.id} onclick={() => selectWorkflow(active!, workflow.id)}><span><h3>{workflow.title}</h3><p>{workflow.description}</p>
+            <ul class="workflow-list" aria-describedby={active.appliedSearch ? 'search-summary' : undefined}>{#each active.workflows as workflow (workflow.id)}
+              {@const match = active.appliedSearch && workflow.search_match}
+              <li class:workflow-match={!!match}><button class="workflow-card" data-workflow={workflow.id} onclick={() => selectWorkflow(active!, workflow.id)}><span><h3>{workflow.title}</h3><p>{workflow.description}</p>
               {#if active.session.can_inspect_projects}
                 <small>{workflow.project_id ? active.projects.items.find(item => item.id === workflow.project_id)?.name ?? 'Project outside this page' : 'No visible project'} · </small>
               {/if}
-              <small>{taskCountLabel(workflow)} · Updated {timeLabel(workflow.updated_at)}</small></span><span><span class="badge {workflow.state}">{workflow.state}</span></span></button></li>{/each}</ul>
-          {:else if active.seeking}
-            <p role="status">Checking up to {searchBatch} more pages for a match…</p>
+              <small>{taskCountLabel(workflow)} · Updated {timeLabel(workflow.updated_at)}</small></span><span><span class="badge {workflow.state}">{workflow.state}</span></span></button>
+              {#if match}
+                <button class="matched-task" onclick={() => selectWorkflow(active!, workflow.id, { match })}>
+                  {match.result ? 'Read result' : 'View task'} · {match.title}
+                </button>
+              {/if}
+            </li>{/each}</ul>
+          {:else if active.searchRemaining}
+            <p role="status">Checking up to {searchBatch} pages for a match…</p>
           {:else if active.loading}<p role="status">Loading workflows…</p>
+          {:else if !active.error && active.appliedSearch && !active.discoveryKey}
+            <p role="status">Search stopped before the first page arrived. Choose Search to try again.</p>
           {:else if !active.error && (active.nextCursor || active.pageCursor || active.truncated)}
             <div class="panel empty" role="status">
-              <h2>{active.appliedSearch ? 'No matches on this page' : 'No workflows on this page'}</h2>
+              <h2>{active.appliedSearch ? active.nextCursor ? 'No match yet' : 'No matches on this page' : 'No workflows on this page'}</h2>
               {#if active.nextCursor && active.appliedSearch}<p>Find next match checks up to {searchBatch} more pages. Next page checks just one.</p>
               {:else if active.nextCursor}<p>There’s more to check. Choose Next page to continue.</p>
               {:else if !active.truncated}<p>You’ve reached the last page. Go back to the first page or try another search.</p>{/if}
@@ -1066,19 +1154,21 @@
                 <h2>No matching workflows</h2><p>Choose another project or clear the filter to see other workflows.</p>
               {:else if active.appliedSearch}
                 <h2>No matching workflows</h2><p>The daemon returned no accessible workflows for this search. Try a different title or result phrase.</p>
+              {:else if newDraft}
+                <h2>No submitted workflows yet</h2><p>Resume your draft to review and start the work.</p>
               {:else if active.session.can_create}
                 <h2>Your first workflow starts with a task</h2><p>Choose New workflow, describe the work, and follow its progress here. Add more tasks whenever you need them.</p>
               {:else}
                 <h2>No workflows available</h2><p>Workflows you have permission to inspect will appear here.</p>
               {/if}
-              {#if active.session.can_create}<button class="primary" onclick={() => openNewWorkflow(active!)}>Create a workflow</button>{/if}
+              {#if active.session.can_create && !newDraft && !filteredProject}<button class="primary" onclick={() => openNewWorkflow(active!)}>Create a workflow</button>{/if}
             </div>
           {/if}
           {#if active.truncated && !active.nextCursor}<p class="notice warning">The search stopped early. Try a more specific title or result phrase.</p>{/if}
-          {#if active.pageCursor || active.nextCursor}
+          {#if active.searchRemaining || active.pageCursor || active.nextCursor}
             <div class="form-actions">
-              {#if active.appliedSearch && !active.workflows.length && active.nextCursor}
-                <button data-workflow-page="seek" onclick={() => continueSearch(active!)}>{active.seeking ? 'Cancel search' : 'Find next match'}</button>
+              {#if active.appliedSearch && !active.workflows.length && (active.searchRemaining || active.nextCursor)}
+                <button data-workflow-page="seek" onclick={() => continueSearch(active!)}>{active.searchRemaining ? 'Cancel search' : 'Find next match'}</button>
               {/if}
               {#if active.pageCursor}<button data-workflow-page="first" disabled={active.loading} onclick={() => discover(active!, active!.appliedSearch)}>First page</button>{/if}
               {#if active.nextCursor}<button data-workflow-page="next" disabled={active.loading} onclick={() => discover(active!, active!.appliedSearch, active!.nextCursor!)}>Next page</button>{/if}

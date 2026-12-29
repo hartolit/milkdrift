@@ -1,4 +1,4 @@
-# Local control API 3.23
+# Local control API 3.24
 
 Use this API to submit ordinary tasks, discover permitted workflows and inspect retained results.
 All clients use the daemon's owner queue. The standalone [Svelte client](../../apps/web/README.md),
@@ -13,7 +13,7 @@ maps that credential to an immutable actor/grant revision. JSON cannot choose an
 Negotiate the exact version before use. The daemon refuses earlier versions, including 3.18.
 
 ```json
-{"protocol":{"major":3,"minor":23}}
+{"protocol":{"major":3,"minor":24}}
 ```
 
 Send this to `POST /v1/version`. `GET /v1/session` returns `daemon_id`, `daemon_name`,
@@ -47,13 +47,13 @@ collection sizes before dispatch.
 Success bodies use the common envelope:
 
 ```json
-{"protocol":{"major":3,"minor":23},"request_id":"req-1","value":{}}
+{"protocol":{"major":3,"minor":24},"request_id":"req-1","value":{}}
 ```
 
 Errors use a stable code and redacted explanation. They never include credentials or task content:
 
 ```json
-{"protocol":{"major":3,"minor":23},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
+{"protocol":{"major":3,"minor":24},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
 ```
 
 `unauthenticated` means the credential failed, `unauthorized` means the current grant does not
@@ -289,7 +289,7 @@ For example, send the original JSON body to
 `POST /v1/workflow-requests/supply-manifest-1/verify?major=3&minor=3&workflow=WORKFLOW_ID`.
 Supply the original destination for edits and omit `workflow` for creates. Use the current
 daemon protocol for transport. The query selects a supported public request format
-(3.1–3.3 or 3.7–3.23). Earlier receipts did not record the sender's version, so a match
+(3.1–3.3 or 3.7–3.24). Earlier receipts did not record the sender's version, so a match
 establishes the destination and canonical request only.
 
 The daemon checks the actor's current inspection permission on the recorded workflow before
@@ -515,6 +515,15 @@ An operation whose executor declares writes or unknown effects requires
 `allow_writes` even if the task has no tools. The daemon checks the
 recorded executor when carrying a task and the selected executor before
 a new start. Permitting an effect does not grant filesystem access.
+
+An enrollment conflict can include `details.requires_allow_writes_index`.
+This decimal string gives the zero-based index in the proposed `operations`
+when the daemon confirms the current selection and finds missing write
+permission. Review that operation's external effects before deciding whether
+to allow it. Other checks can fail first, including a stale generation or
+an incompatible frozen task. Without an index, refresh the workflow and
+executor choices before revising the decision.
+
 New definitions admitted under the current direction can run without joining
 the list of survivors. Settling them frees live slots. Renewal preserves the
 objective and earlier spending. A redirect requires a new decision about which
@@ -532,8 +541,14 @@ with no protected checks, replace the example capability and task ID.
 {"expected_generation":17,"decision":{"kind":"assess","check":"objective","reviewer":"review-model","sources":["challenge-task"],"round_limit":5,"stall_limit":3,"reason":"Check whether setup time explains the delay"}}
 ```
 
-With protected checks, use an open check name. The reviewer must be a
-reviewed `model.generate` capability. Select up to eight distinct evidence
+With protected checks, use an open check name. Choose a `model.generate`
+operation in the current direction. Match its capability ID, operation and
+generation in the session's `authoring` list and check `supports_assessment`.
+An `assess` conflict with `details.reviewer_unsupported` set to the string
+`"true"` means the model cannot return the required structured proposals.
+Choose an eligible enrolled model or request another answer manually.
+
+Select up to eight distinct evidence
 tasks. A check can use 1–32 reviews in total, with a consecutive limit of
 1–8 without progress. The limit includes reviews already admitted, even
 when their replies arrive too late to use. For withdrawal send
@@ -692,8 +707,9 @@ by its producer, including optional outputs. A required-success binding cannot c
 producer's partial output merely because a sibling binding accepts its settled outcome.
 
 Set a model task's `actions` to `{"automatic_repair":false}` to enable structured future-work
-proposals. The daemon supplies a bounded authoring snapshot and requests a canonical `TaskBatch`;
-plain result text never becomes commands. The immutable response and pending admission are retained
+proposals. The daemon supplies a bounded authoring snapshot and requests a canonical `TaskBatch`.
+The model can request a wait. Only an authorized direct command can release the hold.
+Plain result text never becomes commands. The immutable response and pending admission are retained
 before control processes it. Accepted changes, source linkage and alias receipt commit together.
 A restart or lost reply recovers that admission without issuing new children.
 
@@ -791,6 +807,12 @@ An earlier proposal cannot use the new grant for automatic feedback.
 Discovery searches workflow and task titles, descriptions and authorized retained text results.
 One request examines at most 4,000 workflow headers and fetches at most 50 task rows across
 the whole search. A title or description match on a workflow needs no task rows.
+When a task supplies the match, Control 3.24 adds `search_match` to that workflow's
+summary. It gives the first matching task's `task_id` and `title`. Open the task
+details when `result` is false or the result reader when it is true. The daemon
+checks the task title and description before reading any output. Search stops at
+the first match in each workflow, so other tasks may match too. An empty query
+or a match on the workflow itself omits `search_match`.
 
 Retained results can be large. After reading 2 MiB of text or attempting eight artifact
 ranges, discovery finishes the current task before yielding to other requests. The last
@@ -819,6 +841,8 @@ A selected task contains its definition and frozen input provenance. Frozen text
 result text have explicitly labelled 16 KiB previews; their digests refer to complete content.
 Search, preview and combined download check access to the result's artifact metadata and
 named outputs. A restricted result cannot match on the text of one accessible output.
+A result match can fall outside the preview or in the response details. Open
+the task again to check current access before offering its contents.
 When a model publishes named `final_text`, the result preview and complete text download put that
 answer first, followed by the remaining textual artifacts in retained order. Canonical response and
 tool evidence remain available; clients do not parse provider JSON to extract a different answer.
@@ -899,6 +923,14 @@ These describe technical support. The actor still needs a grant and the task mus
 A text answer can be used in a manual follow-up even when proposals are unavailable.
 The daemon refuses unsupported tools or proposals before accepting a new task or revision.
 A client reading a session without these flags treats the options as unavailable.
+
+For each generation, `side_effect` describes the executor's declared external
+effects as `none`, `read_only`, `idempotent_write`, `non_idempotent_write` or
+`unknown`. Use `requires_allow_writes` to show when the operation itself
+requires explicit write permission in a direction. Tools and project files
+have separate access checks. A true `supports_assessment` means this model
+generation accepts the structured request for [ongoing assessment](#ongoing-assessment).
+The workflow owner still needs to authorize review separately.
 
 A new or revised task may include `authoring_generation` to bind its composition choices to the
 observed registered generation. A stale or unavailable contract refuses the entire request before

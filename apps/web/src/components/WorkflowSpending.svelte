@@ -20,6 +20,7 @@
 <script lang="ts">
   import { byteLength, copy, type RenewalDraft } from '../lib/canvas';
   import type { WorkflowLimitsDto, WorkflowReadDto } from '../lib/protocol.generated';
+  import { executionTime } from '../lib/presentation';
   import WorkflowCapacity from './WorkflowCapacity.svelte';
   import WorkflowTaskLimits from './WorkflowTaskLimits.svelte';
 
@@ -101,10 +102,12 @@
 <dl class="facts spending">
   {#each cumulative as { key, label, spent, code } (key)}
     {@const left = workflow.limits[key] - workflow[spent]}
-    <dt>{label}</dt>
+    {@const duration = key === 'active_execution_ms'}
+    {@const amount = duration ? executionTime : (value: number) => value.toLocaleString()}
+    <dt>{duration ? 'Execution time' : label}</dt>
     <dd>
-      {workflow[spent].toLocaleString()} of {workflow.limits[key].toLocaleString()} {key === 'active_execution_ms' ? 'elapsed' : 'used'}
-      <small>{#if workflow.capacity.exhausted.includes(code)}<strong>Limit reached</strong>{:else}{left.toLocaleString()} left{/if} · {workflow.account[key].toLocaleString()} approved</small>
+      {amount(workflow[spent])} of {amount(workflow.limits[key])} {duration ? 'elapsed' : 'used'}
+      <small>{#if workflow.capacity.exhausted.includes(code)}<strong>Limit reached</strong>{:else}{amount(left)} left{/if} · {amount(workflow.account[key])} approved</small>
     </dd>
   {/each}
   <dt>Currency</dt><dd>{workflow.spending_currency ?? 'None recorded'}</dd>

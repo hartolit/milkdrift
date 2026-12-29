@@ -267,11 +267,28 @@ impl Steering {
         Ok(())
     }
 
+    /// Explain when a direction must permit writes for the operation itself.
+    /// The daemon projects this same requirement before the owner decides.
+    #[must_use]
+    pub fn write_requirement(
+        effect: milkdrift_capability::SideEffectClass,
+    ) -> Option<&'static str> {
+        use milkdrift_capability::SideEffectClass;
+        match effect {
+            SideEffectClass::None | SideEffectClass::ReadOnly => None,
+            SideEffectClass::Unknown => Some(
+                "this executor declares unknown effects and requires write permission even without tools. Review the operation or choose a read-only executor",
+            ),
+            SideEffectClass::IdempotentWrite | SideEffectClass::NonIdempotentWrite => Some(
+                "this executor requires write permission. Review the operation or choose a read-only executor",
+            ),
+        }
+    }
+
     pub(super) fn check_executor(
         &self,
         selected: &milkdrift_capability::ResolvedCapabilitySnapshot,
     ) -> Result<(), &'static str> {
-        use milkdrift_capability::SideEffectClass;
         let reviewed = self
             .operations
             .iter()
@@ -283,18 +300,13 @@ impl Steering {
             .ok_or(
                 "the current direction excludes the selected executor operation or generation",
             )?;
-        if reviewed.allow_writes {
-            return Ok(());
+        if !reviewed.allow_writes
+            && let Some(reason) =
+                Self::write_requirement(selected.operation_contract().side_effect())
+        {
+            return Err(reason);
         }
-        match selected.operation_contract().side_effect() {
-            SideEffectClass::None | SideEffectClass::ReadOnly => Ok(()),
-            SideEffectClass::Unknown => Err(
-                "this executor declares unknown effects and requires write permission even without tools. Review the operation or choose a read-only executor",
-            ),
-            SideEffectClass::IdempotentWrite | SideEffectClass::NonIdempotentWrite => Err(
-                "this executor requires write permission. Review the operation or choose a read-only executor",
-            ),
-        }
+        Ok(())
     }
 }
 

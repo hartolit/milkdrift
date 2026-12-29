@@ -35,9 +35,9 @@ async function returnToReview(page: Page, path: string, host: 'a' | 'b') {
   await expect(assessment.getByText('objective · waiting')).toBeVisible();
   await expect(assessment.getByText('Decision · ask')).toBeVisible();
   await expect(assessment.getByText(/^Browser paint timing is missing/)).toContainText('Capture the first visible frame');
-  await assessment.getByText('Earlier assessment decisions', { exact: true }).press('Enter');
+  await assessment.getByText('Earlier review decisions', { exact: true }).press('Enter');
   await expect(assessment.getByText('Decision · investigate')).toBeVisible();
-  await expect(assessment.getByRole('button', { name: /^View admitted task/ })).toHaveCount(1);
+  await expect(assessment.getByRole('button', { name: /^View added task/ })).toHaveCount(1);
   return { review, assessment, button, writes };
 }
 
@@ -90,8 +90,8 @@ if (path) {
     const stall = review.getByLabel('Consecutive rounds without progress');
     const count = review.getByText(/Rounds already used still count/);
     const advice = review.getByText(/A grant recorded under this name may belong to another requirement/);
-    await expect(review.getByRole('button', { name: /^Disable assessment/ })).toHaveCount(0);
-    await click('Allow ongoing assessment');
+    await expect(review.getByRole('button', { name: /^Disable review/ })).toHaveCount(0);
+    await click('Set up ongoing review');
     await check.selectOption('First');
     await review.getByRole('combobox', { name: 'Reviewer' }).selectOption('controlled-planner');
     await rounds.fill('1');
@@ -99,9 +99,9 @@ if (path) {
     await review.getByLabel('Reason for this decision').fill('Review the matched requirement.');
     await expect(count).toHaveCount(0);
     await expect(advice).toBeVisible();
-    await expect(grant).toContainText('Grant history · 1 of 2 rounds used');
+    await expect(grant).toContainText('Review history · 1 of 2 rounds used');
     await click('Preview decision');
-    await expect(button(page, 'Confirm assessment')).toBeEnabled();
+    await expect(button(page, 'Start ongoing review')).toBeEnabled();
     await expect(count).toHaveCount(0);
     await expect(advice).toBeVisible();
     await expect(review.getByText('Assess · First', { exact: true })).toBeVisible();
@@ -118,7 +118,7 @@ if (path) {
     await expect(advice).toBeVisible();
     const returned = page.waitForResponse(async r => r.url().endsWith(base) && r.request().method() === 'GET'
       && !!decodeResponse<WorkflowReadDto>(await r.json()).review?.assessments?.some(item => item.check === 'Second' && item.status === 'waiting'));
-    await click('Confirm assessment');
+    await click('Start ongoing review');
     const after = decodeResponse<WorkflowReadDto>(await (await returned).json());
     expect(after.admitted_tasks).toBe(4);
     expect(after.tasks.filter(t => t.title === 'Assess Second · round 2')).toMatchObject([{ entered: true, state: 'completed' }]);
@@ -126,9 +126,9 @@ if (path) {
       rounds: 2, round_limit: 2, streak: 2, decisions: [{ disposition: 'ask' }],
     });
     const current = review.getByRole('article', { name: 'Assessment recorded under Second' });
-    await expect(current).toContainText('Grant history · 2 of 2 rounds used');
-    await expect(button(page, 'Disable assessment for Second')).toBeVisible();
-    await expect(button(page, 'Disable assessment for First')).toHaveCount(0);
+    await expect(current).toContainText('Review history · 2 of 2 rounds used');
+    await expect(button(page, 'Disable review for Second')).toBeVisible();
+    await expect(button(page, 'Disable review for First')).toHaveCount(0);
     await expect(grant).toContainText('1 of 2 rounds used');
     expect(writes).toEqual([...Array(3).fill(base + '/direction-preview'), base + '/changes']);
     record(root, 'clock-return.json', { generation: after.generation, assessments: after.review?.assessments, writes });
@@ -138,7 +138,7 @@ if (path) {
     const { review, assessment, writes } = await returnToReview(page, path, 'a');
     await expect(assessment).toContainText('2 of 5 rounds used');
     await expect(assessment.getByText('Decision · conflict')).toHaveCount(0);
-    await assessment.getByRole('button', { name: /^View admitted task · Separate session setup/ }).click();
+    await assessment.getByRole('button', { name: /^View added task · Separate session setup/ }).click();
     await expect(review.locator('pre')).toContainText(/Session setup took \d+ µs. A direct workflow read took \d+ µs/);
     expect(writes).toEqual([]);
   });
@@ -147,7 +147,10 @@ if (path) {
     const { review, assessment, button, writes } = await returnToReview(page, path, 'b');
     await expect(review.getByText('Measure browser refresh separately from notification delivery.', { exact: true })).toBeVisible();
     await expect(review.getByText(/^Why · The slow test included setup/)).toBeVisible();
-    await expect(assessment.getByText(/^Evidence gap · /)).toBeVisible();
+    // The recorded gap here repeats the objective. Keep the specific request
+    // for a browser measurement visible without repeating the objective.
+    await expect(assessment.getByText(/^Evidence gap · /)).toHaveCount(0);
+    await expect(assessment.getByText(/^Browser paint timing is missing/)).toBeVisible();
     await expect(assessment).toContainText('3 of 5 rounds used');
     await expect(assessment.getByText('Decision · conflict')).toBeVisible();
     await expect(assessment.getByText(/No work was admitted from the old review/)).toBeVisible();
@@ -155,7 +158,7 @@ if (path) {
     await expect(review.locator('pre')).toContainText('Separate session setup from a direct read');
     await review.getByRole('button', { name: /^View challenge · R/ }).click();
     await expect(review.locator('pre')).toContainText('The slow test includes setup.');
-    await assessment.getByRole('button', { name: /^View admitted task · C · Trace invalidation/ }).click();
+    await assessment.getByRole('button', { name: /^View added task · C · Trace invalidation/ }).click();
     await expect(review.locator('pre')).toContainText(/Invalidation to refresh took \d+ µs and \d+ µs/);
     await expect(review.locator('pre')).toContainText('Browser paint was not observed.');
     await expect(review.locator('pre')).not.toContainText('provider_metadata');
@@ -164,7 +167,7 @@ if (path) {
     await button('Close evidence').click();
     expect(writes).toEqual([]);
 
-    await button('Edit assessment for objective').click();
+    await button('Edit review for objective').click();
     await expect(review.getByLabel('Assess which requirement?')).toHaveValue('objective');
     await expect(review.getByRole('combobox', { name: 'Reviewer' })).toHaveValue('controlled-planner');
     await expect(review.getByLabel('Maximum rounds')).toHaveValue('5');
@@ -173,7 +176,8 @@ if (path) {
     await expect(assessment).toContainText('3 of 5 rounds used');
     expect(writes).toEqual([]);
 
-    await button('Allow ongoing assessment').click();
+    await expect(button('Set up ongoing review')).toHaveCount(0);
+    await button('Edit review for objective').click();
     await review.getByLabel('Assess which requirement?').selectOption({ label: 'Workflow objective' });
     await review.getByRole('combobox', { name: 'Reviewer' }).selectOption('controlled-planner');
     const rounds = review.getByLabel('Maximum rounds');
@@ -189,10 +193,10 @@ if (path) {
     await expect(source).toBeChecked();
     await rounds.fill('5');
     await button('Preview decision').click();
-    await expect(assessment).toContainText('Grant history · 3 of 5 rounds used');
+    await expect(assessment).toContainText('Review history · 3 of 5 rounds used');
     await expect(review.getByText(/Earlier rounds for this requirement still count/)).toBeVisible();
     await expect(review.getByRole('button', { name: /^View selected evidence · R/ })).toBeVisible();
-    await expect(button('Confirm assessment')).toBeEnabled();
+    await expect(button('Update ongoing review')).toBeEnabled();
     // Leave the original wait intact for another returning operator.
     await button('Edit decision').click();
     await button('Discard decision').click();

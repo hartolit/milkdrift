@@ -367,7 +367,7 @@ export function projectGraph(canvas: CanvasState, workflow: WorkflowReadDto | nu
     const description = workflow?.pause && summary.state === 'queued' ? 'Workflow paused'
       : readableReason(summary.reason, id => summary.dependencies.includes(id) ? labels.get(id) : undefined)
       || (summary.state === 'running' && summary.started_at !== null && `Started ${timeLabel(summary.started_at)}`)
-      || (decision && `Decision · ${decision.disposition.replaceAll('_', ' ')} · ${decision.reason.slice(0, 100)}`)
+      || (decision && `Decision · ${decision.disposition.replaceAll('_', ' ')} · ${readableReason(decision.reason)?.slice(0, 100)}`)
       || (summary.started_at === null && !held ? 'Ready when inputs arrive'
         : (detail?.result && !detail.result_restricted && resultPreview(detail.result).text.slice(0, 100)) || summary.description || 'Inspect task');
     const parts = origin ? [description, ...flags] : [...flags, description];

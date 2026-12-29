@@ -26,10 +26,12 @@ instructions. Select another card to change the details alongside the drawing, o
 on narrow screens. Close details
 to give the drawing more room. On small screens **Expand details** gives the editor or
 result the full space. Access review and **Read result** open at full height on small screens.
-**Show canvas** brings the drawing back without losing your edits.
+Choose **Back to canvas**, **Back to list** or **Back to timeline** to return to the
+same view. Open a card with Enter to move into details. Escape returns to the card.
 **Start workflow** accepts the first task or connected group together. An empty canvas creates no
-durable work. Within an existing workflow, **Add task** or **Apply changes** accepts the drawing
-through one guarded request. Cards and wires remain drafts until that explicit action.
+durable work. Within an existing workflow, **New task** opens a draft. **Run task**,
+**Send follow-up** or **Run correction** submits one task. **Apply changes** sends a
+group of changes together. Cards and wires remain drafts until that explicit action.
 If you are still viewing a new card in an existing workflow when the reply arrives,
 the client uses the receipt to open the accepted task without changing pages.
 Even when a link to the new task is already visible, the client requests its
@@ -62,11 +64,11 @@ model can retry a refused proposal. That retry helps with proposal format.
 A failed build still needs a task or tool call that can fix and retest it.
 Open the proposing task to see what the daemon accepted. **View follow-up**
 opens each added task on this page. **View proposing task** takes you back.
-For repeated decisions about what to do next, use ongoing assessment.
+For repeated decisions about what to do next, use ongoing review.
 
 On the task, **Add input** or **Attach file**
 connects context directly when there is one destination. The task shows missing required inputs.
-On the canvas, **+ Text** and **+ File** make separate sources. Drag a connector to a task or
+On the canvas, open **Inputs** to add text or a file as a separate source. Drag a connector to a task or
 use **Connect to…** to choose which task receives it. Available inputs come from the daemon. Binding
 keys and task identities are generated. Captured files are UTF-8 and bounded by the daemon's
 advertised upload limit, currently 16 KiB; capturing a file grants no daemon filesystem access.
@@ -81,16 +83,21 @@ and environment, then choose **Attach project**. Host file tools start read-only
 process needs that permission and a compatible configured working directory. Claims coordinate
 Milkdrift access. Your editor and Git can still change files independently.
 
+**View workflows** opens the list with this project selected. You can start work in
+the selected project or choose **Start without a project**. Changing the filter
+leaves any existing draft and its access unchanged. **Resume draft** returns to it.
+
 Choose **New workflow in this project** to open the first task with that folder selected.
 If you already have an unassigned draft, **Use this project in draft** keeps its instructions.
 For a draft that already names a project, **Resume workflow draft** keeps its original selection.
-You can change it in the draft before reviewing access.
+You can change it in the draft before reviewing access. To switch to a read-only
+project, first remove any explicit write access from your draft tasks.
 
 On a new drawing, choose **Workflow project** to group the work and **Task access** to
 review how each task will use it. Project defaults can include a configured host process
 or a Podman worker. Choose host file tools alone to narrow their scope to a subfolder,
-or **No project tools or files**
-to send only the task and its inputs. **Follow up** starts with this empty selection even in a
+or **No project folder or tools**
+to send only the task and its inputs. **Follow up on this answer** starts with this empty selection even in a
 writable project. **Review project access** asks the daemon to show each new selection,
 including the project generation, executor, environment, tools and claimed folders.
 Check the preview before submitting. If another client changed the project, return to
@@ -179,7 +186,7 @@ To let the model choose the next job, start manual steering without protected
 checks. Include the model, tools and worker the jobs need. Under **Use method**,
 describe the job and its prerequisites in **Purpose**, enter each input as text
 and select **Offer to an objective reviewer**. Review and queue each offer
-before allowing ongoing assessment. Use **Use again** to offer the same nested
+before allowing ongoing review. Use **Use again** to offer the same nested
 procedure for another job. Each copy starts with manual activation selected.
 The reviewer gets up to eight numbered purposes. It can start one copy per
 review. For an objective, every review counts against both limits. Passing
@@ -290,8 +297,10 @@ submission** use the original request, including the grant you selected.
 
 ## Read and continue
 
-Open a workflow from **Current & recent** or search **All workflows**. If the search shows
-**No matches on this page**, the next page may include more tasks from the same workflow.
+Open a workflow from **Current & recent** or search **All workflows**. A search stops at
+the first page with results or after eight pages. When a task supplies the match,
+**View task** or **Read result** takes you straight there, even on another task page.
+Opening the result checks your current access. **No match yet** means there is more to search.
 Choose **Next page** to check one more page or **Find next match** to check up to eight
 more pages, stopping at the first page with results. **Cancel search** stops at the last
 page received. You can continue there or submit a new search to start at the beginning.
@@ -313,17 +322,22 @@ expand **Individual outputs** and choose its name. For a binary result the
 named downloads appear directly. The daemon checks access again when
 you request the bytes.
 
-Even a completed task can end mid-answer. The reader warns when the
-intact model response in the preview says the model reached its output
+Even a completed task can end mid-answer. The reader and the correction
+comparison warn when the intact model response in the preview says the model reached its output
 limit. With a clipped preview or missing response details, check the
 download before relying on the answer.
 
-**Follow up** starts a draft with the completed answer linked as an input. The shortcut appears
+Expand **Compare with correction** to read a loaded correction without replacing
+the original. Open the correction to use its answer. For a task that already started,
+choose a prerequisite to inspect the input it used. **Read source** opens the producer.
+The result may contain other outputs in addition to the one this task received.
+
+**Follow up on this answer** starts a draft with the completed answer linked as an input. The shortcut appears
 when you can edit, the daemon identifies a readable answer to reuse and a model accepts it as
 context. It uses the same model if its configuration is still current. Otherwise **Follow up with**
 asks you to choose a model. The link gives the model the whole named output, even when you see
 only a preview. Tools, project folders and automatic proposals start
-off. Review the instructions and model, then choose **Add task** to send the draft.
+off. Review the instructions and model, then choose **Send follow-up** to send the draft.
 If the draft is still selected, its receipt opens the accepted task in the inspector.
 The canvas and list stay on the same task page, even when the new task is on another
 page. **View selected task** reopens that inspector after you close it.
@@ -423,7 +437,7 @@ and check every destination again. The browser will not stage a partial selectio
 
 ## Guide an investigation
 
-Open **Workflow** from the canvas or list. If you have steering access, **Start manual steering**
+Open **Workflow** from the canvas or list. If you have steering access, **Set objective and permissions**
 lets you set an objective for an existing workflow. Choose the exact operations and generations
 you need, including any verifier. Tools and writes start off. These choices limit future work.
 If an executor declares unknown effects, review **Allow writes** even
@@ -464,15 +478,20 @@ receipt by request ID and generation without sending the decision again.
 
 ## Let a reviewer continue while you’re away
 
-Include a reviewer model among the allowed operations when you start manual steering.
-The workflow owner also needs separate permission for ongoing assessment. In **Workflow**,
-choose **Allow ongoing assessment**, select an open protected check or the workflow objective
+Choose **Set up ongoing review** from an answer, or open **Workflow**. If the
+workflow has no objective, first choose a model marked **Can review** and keep the
+tasks you will need as evidence. Confirming the objective leaves automatic review
+off. A model marked **Unknown external effects** needs explicit permission for
+possible writes. That choice alone grants no tools or project access.
+The workflow owner also needs separate permission for ongoing review. In **Workflow**,
+choose **Set up ongoing review**, select an open protected check or the workflow objective
 if there are no checks, then choose a reviewer. Select up to eight evidence sources.
-Include the review that raised the question. If it’s still queued, assessment waits for
-it to settle.
+Each selected task shares all its published outputs. That can include the full model
+response, even if the answer pane shows only a summary. The reviewer also receives
+any challenge and the chosen check’s verifier. Review waits for its sources to settle.
 
 Set a total of 1–32 rounds and a limit of 1–8 consecutive rounds without progress.
-Choose **Preview decision** to review the sources, permissions and limits. **Confirm assessment**
+Choose **Preview decision** to review the sources, permissions and limits. **Start ongoing review**
 lets the daemon run reviews and accept permitted work even with the browser closed.
 It preserves separate approval requirements and the workflow budget.
 
@@ -480,14 +499,15 @@ On return, choose **Review direction** to see what the reviewer recommended, wha
 daemon accepted or declined and why. Open a reviewer response or an admitted task to
 inspect its instructions and result. If progress stalls, read the evidence gap and the
 next step. A redirect keeps the limits and asks for a fresh assessment. To change the
-reviewer, sources or limits on a waiting assessment, choose **Edit assessment**
-to copy the current settings into a draft. Enter a new reason and preview
-the decision. To start with a blank form, choose **Allow ongoing assessment**.
-**Grant history** shows the rounds recorded under each name, including earlier
-grants that are now disabled. A different check can use the same name today.
+reviewer, sources or limits, choose **Edit review** for the relevant check.
+Enter a new reason, preview the decision and choose **Update ongoing review**.
+An outstanding review keeps its place. Changing the limits cannot launch a
+second copy. **Review history** shows the rounds recorded under each name,
+including earlier grants that are now disabled. A different check can use
+the same name today.
 Rounds already spent on the same verifier, output and verdict still count
 after a rename. Use **Preview decision** to check the total limit.
-**Disable assessment** ends permission for future reviews under that grant.
+**Disable review** ends permission for future reviews under that grant.
 Work already underway can still finish and incur charges.
 
 If the reviewer's outcome is uncertain, choose **View outstanding review**.

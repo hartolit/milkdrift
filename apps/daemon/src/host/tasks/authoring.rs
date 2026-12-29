@@ -3,7 +3,8 @@
 use super::{ActorSession, Owner, PublicFailure, failure};
 use milkdrift_authority::{AccessMode, AuthorityOperation};
 use milkdrift_blueprint::TaskInputValue;
-use milkdrift_capability_host::GenerationView;
+use milkdrift_capability::{CapabilityCategory, OperationId};
+use milkdrift_capability_host::{GenerationView, TaskAuthoringContract};
 use milkdrift_control_protocol::{
     ErrorCode,
     tasks::{
@@ -12,8 +13,21 @@ use milkdrift_control_protocol::{
     },
 };
 use milkdrift_persistence::ArtifactStore;
+use milkdrift_runtime::Steering;
 use milkdrift_workspace::ArtifactId;
 use std::collections::BTreeMap;
+
+// A review requests a structured proposal. An answer-only model can still
+// participate in the direction as an ordinary executor.
+pub(super) fn supports_assessment(
+    category: &CapabilityCategory,
+    operation: &OperationId,
+    authoring: &TaskAuthoringContract,
+) -> bool {
+    *category == CapabilityCategory::Model
+        && operation.as_str() == "model.generate"
+        && authoring.supports_actions
+}
 
 impl Owner {
     pub(in crate::host) fn task_authoring(
@@ -41,44 +55,57 @@ impl Owner {
                 generation
                     .task_authoring
                     .into_iter()
-                    .map(move |(operation, contract)| TaskCapabilityAuthoringDto {
-                        capability: TaskCapability {
-                            id: generation.capability.to_string(),
-                            operation: operation.to_string(),
-                        },
-                        generation: generation.descriptor_revision,
-                        label: contract.label,
-                        category: super::super::read_model::snake_debug(&generation.category),
-                        inputs: contract
-                            .inputs
-                            .into_iter()
-                            .map(|port| TaskInputSlotDto {
-                                name: port.name,
-                                label: port.label,
-                                required: port.required,
-                                accepts_artifacts: port.accepts_artifacts,
-                                media_type: port.media_type,
-                                max_bytes: port.max_bytes,
-                            })
-                            .collect(),
-                        allows_additional_inputs: contract.allows_additional_inputs,
-                        supports_actions: contract.supports_actions,
-                        supports_tools: contract.supports_tools,
-                        supports_file_tools: contract.supports_file_tools,
-                        outputs: contract
-                            .outputs
-                            .into_iter()
-                            .map(|port| TaskOutputPortDto {
-                                name: port.name,
-                                label: port.label,
-                                required: port.required,
-                                media_type: port.media_type,
-                                max_bytes: port
-                                    .max_bytes
-                                    .min(milkdrift_blueprint::MAX_TASK_OUTPUT_BYTES),
-                            })
-                            .collect(),
-                        default_output: contract.default_output,
+                    .filter_map(move |(operation, contract)| {
+                        let effect = generation
+                            .operation_contracts
+                            .get(&operation)?
+                            .side_effect();
+                        Some(TaskCapabilityAuthoringDto {
+                            capability: TaskCapability {
+                                id: generation.capability.to_string(),
+                                operation: operation.to_string(),
+                            },
+                            generation: generation.descriptor_revision,
+                            category: super::super::read_model::snake_debug(&generation.category),
+                            side_effect: super::super::read_model::snake_debug(&effect),
+                            requires_allow_writes: Steering::write_requirement(effect).is_some(),
+                            supports_assessment: supports_assessment(
+                                &generation.category,
+                                &operation,
+                                &contract,
+                            ),
+                            label: contract.label,
+                            inputs: contract
+                                .inputs
+                                .into_iter()
+                                .map(|port| TaskInputSlotDto {
+                                    name: port.name,
+                                    label: port.label,
+                                    required: port.required,
+                                    accepts_artifacts: port.accepts_artifacts,
+                                    media_type: port.media_type,
+                                    max_bytes: port.max_bytes,
+                                })
+                                .collect(),
+                            allows_additional_inputs: contract.allows_additional_inputs,
+                            supports_actions: contract.supports_actions,
+                            supports_tools: contract.supports_tools,
+                            supports_file_tools: contract.supports_file_tools,
+                            outputs: contract
+                                .outputs
+                                .into_iter()
+                                .map(|port| TaskOutputPortDto {
+                                    name: port.name,
+                                    label: port.label,
+                                    required: port.required,
+                                    media_type: port.media_type,
+                                    max_bytes: port
+                                        .max_bytes
+                                        .min(milkdrift_blueprint::MAX_TASK_OUTPUT_BYTES),
+                                })
+                                .collect(),
+                            default_output: contract.default_output,
+                        })
                     })
             })
             .collect()

@@ -158,10 +158,14 @@ ordinary task and choose a direction. Include a configured external
 An executor with unknown effects needs the write allowance even if the task
 requests no file tools. File access still requires its own grants and claims.
 
-In **Workflow**, choose **Allow ongoing assessment**. Select a requirement
-or the workflow objective when there are no protected checks. Select a reviewer,
+In **Workflow**, choose **Set objective and permissions**. Include a model marked
+**Can review**, then preview and confirm the objective. This leaves automatic
+review off. Choose **Set up ongoing review**. Select a requirement or the
+workflow objective when there are no protected checks. Select a reviewer,
 the tasks it may read, a total round limit and a limit on consecutive rounds
-without progress. The [same decision](../reference/control-api.md#ongoing-assessment)
+without progress. Each selected task shares all its published outputs, which
+can include the full model response. The reviewer also receives any challenge
+and the selected check’s verifier. The [same decision](../reference/control-api.md#ongoing-assessment)
 works with `workflow preview-direction`. Inspect the preview before accepting.
 Selected sources must settle before the reviewer can use them. You can now
 disconnect. The daemon checks the evidence and admits permitted work.
@@ -200,7 +204,7 @@ grant will leave that revision out even if it is still queued. Select
 it as a source to share its eventual result, or make a separate authorized
 edit if the task itself needs a change.
 
-Withdraw assessment for that check to end automatic reviews. This leaves
+Choose **Disable review** for that check to end automatic reviews. This leaves
 already admitted work in place. Use pause or stop for broader control.
 Check other obligations before approving evidence or finishing.
 
@@ -301,12 +305,14 @@ See [web hosting](../../apps/web/README.md) for build commands and connection se
 
 The client shows the daemon's shared name in its navigation and contextual header. On a narrow
 screen, open **Workspace navigation** to switch daemons or reach **Daemon settings**. **New workflow**
-creates a workflow with its first task; **Add task** submits to the selected workflow. Both use a
-compact composer with instructions, optional context/files and a visible executor. The rail keeps
-current/recent workflows available, while **All workflows** provides discovery and search. Selected task
-details sit beside the timeline on wide screens and below it on narrow screens. Hiding the inspector
-preserves an unfinished edit; it does not stop or change daemon work. Results and technical facts
-use labeled disclosures, while execution state and stop requests remain visible.
+opens a draft. Choose **Start workflow** to submit it. Within a workflow,
+**New task** opens another draft. **Run task**, **Send follow-up** or **Run correction**
+submits the task. **Apply changes** submits a group of edits. When a project
+is attached, review its access before confirming.
+The sidebar keeps recent workflows available. **All workflows** includes
+search and can open a matching answer directly. Task details sit beside the
+canvas on wide screens and below it on narrow screens. Closing details
+preserves an unfinished edit. Execution state and stop requests remain visible.
 Task drafts remain in memory across navigation, bounded to eight per authenticated connection;
 disconnect or lost authority clears them. See [client authoring and recovery](../../apps/web/README.md)
 for exact replay, advanced editing and draft disposal.

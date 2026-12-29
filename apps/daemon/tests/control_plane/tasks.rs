@@ -573,6 +573,7 @@ async fn task_discovery_and_uploads_recheck_actor_scope_and_cursor_binding() -> 
     );
     let one = daemon.client.workflows("", None, 1).await?;
     assert_eq!(one.items.len(), 1);
+    assert!(one.items.iter().all(|item| item.search_match.is_none()));
     let cursor = one
         .next_cursor
         .as_deref()
@@ -700,10 +701,12 @@ async fn search_resumes_inside_a_workflow_after_a_shared_window_without_hits() -
     let fresh = client(&daemon.endpoint, CONTROLLER_TOKEN)?;
     let resumed = fresh.workflows(query, Some(cursor), 1).await?;
     assert_eq!(resumed.items.len(), 1);
-    assert_eq!(
-        &resumed.items.first().ok_or("late match missing")?.id,
-        large
-    );
+    let hit = resumed.items.first().ok_or("late match missing")?;
+    assert_eq!(&hit.id, large);
+    let matched = hit.search_match.as_ref().ok_or("matching task missing")?;
+    assert_eq!(Some(&matched.task_id), identities.iter().rev().nth(1));
+    assert_eq!(matched.title, "Needle in the tail");
+    assert!(!matched.result);
     assert!(resumed.truncated && resumed.next_cursor.is_some());
     let final_page = fresh
         .workflows(query, resumed.next_cursor.as_deref(), 1)
@@ -989,6 +992,19 @@ async fn selected_text_is_a_bounded_preview_while_download_and_digest_cover_exac
     assert!(result.text.len() <= 16_384);
     assert!(output.starts_with(&result.text));
     assert!(!result.text.contains("retained-tail-marker"));
+    let page = daemon
+        .client
+        .workflows("retained-tail-marker", None, 10)
+        .await?;
+    let found = page
+        .items
+        .first()
+        .and_then(|item| item.search_match.as_ref())
+        .ok_or("missing match outside the preview")?;
+    assert!(found.result);
+    assert_eq!(&found.task_id, task);
+    assert_eq!(found.title, completed.definition.title);
+    assert!(!serde_json::to_string(&page)?.contains("private-result-marker"));
     assert_eq!(
         result.digest,
         format!("b3_{}", blake3::hash(output.as_bytes()))
@@ -1047,13 +1063,13 @@ async fn selected_text_is_a_bounded_preview_while_download_and_digest_cover_exac
             .iter()
             .any(|value| value.id == *task && value.has_result)
     );
-    assert_eq!(
-        observer
-            .workflows("large-preview-work", None, 10)
-            .await?
+    let title_page = observer.workflows("large-preview-work", None, 10).await?;
+    assert_eq!(title_page.items.len(), 1);
+    assert!(
+        title_page
             .items
-            .len(),
-        1
+            .iter()
+            .all(|item| item.search_match.is_none())
     );
     assert!(
         observer

@@ -1,16 +1,16 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { copy, detailScope } from '../lib/canvas';
-  import { heldLabel, modelLimitNotice, resultPreview, saveBlob, stateLabel } from '../lib/presentation';
+  import { heldLabel, readableReason, modelLimitNotice, resultPreview, saveBlob, stateLabel } from '../lib/presentation';
   import type { AssessmentDecisionDto, CheckApprovalDto, DirectionPreviewDto, DirectionPreviewRequest, ProtectedCheckDto, RecentAcceptanceDto, TaskReadDto, TaskSessionDto, WorkflowDecisionDto, WorkflowOperationDto, WorkflowReadDto, WorkflowReceipt } from '../lib/protocol.generated';
-  import { canGuide, confirmationLabels, decisionLabels, type DecisionDraft, type Guide } from '../lib/review';
+  import { availableReviewers, canStartReview, reviewTargets, operationDetails, effectLabel, canGuide, confirmationLabels, decisionLabels, type DecisionDraft, type Guide } from '../lib/review';
   import { DaemonError, type DaemonClient } from '../lib/transport';
   import DecisionEditor from './DecisionEditor.svelte';
   import OutputDownloads from './OutputDownloads.svelte';
 
-  let { workflow, session, client, details, disabled, capacityBlocked, draft = $bindable(), onguide, onrefresh, onerror }: {
+  let { workflow, session, client, details, fromAnswer, disabled, capacityBlocked, draft = $bindable(), onguide, onrefresh, onerror }: {
     workflow: WorkflowReadDto; session: TaskSessionDto; client: DaemonClient; details: TaskReadDto[];
-    disabled: boolean; capacityBlocked: boolean; draft?: DecisionDraft;
+    fromAnswer?: string; disabled: boolean; capacityBlocked: boolean; draft?: DecisionDraft;
     onguide: (change: Guide, generation: number) => Promise<void>;
     onrefresh: (accessDenied: boolean) => Promise<void>; onerror: (failure: unknown) => void;
   } = $props();
@@ -19,14 +19,15 @@
   const direction = $derived(review?.direction);
   const assessments = $derived(review?.assessments ?? []);
   const ongoing = $derived(assessments.filter((item) => item.status !== 'disabled'));
-  const reviewers = $derived(direction?.operations.filter((op) => op.operation === 'model.generate') ?? []);
-  const requirements = $derived(direction?.checks.length
-    ? direction.checks.filter((check) => !Object.hasOwn(direction.approvals, check.name)).map((check) => check.name)
-    : ['objective']);
+  const reviewers = $derived(availableReviewers(session, direction?.operations ?? []));
+  const missingPermission = $derived(draft?.decision.kind === 'enroll'
+    && draft.decision.operations.some(op => !op.allow_writes && operationDetails(session, op)?.requires_allow_writes));
+  const requirements = $derived(reviewTargets(workflow));
   const completed = $derived(!!direction && workflow.state === 'completed');
   const base = $derived('/v1/workflows/' + encodeURIComponent(workflow.id));
   const scope = $derived(JSON.stringify([session.daemon_id, session.actor_id, detailScope(workflow),
-    session.authoring.map(({ capability, generation, supports_tools }) => [capability, generation, supports_tools]),
+    session.authoring.map(({ capability, generation, supports_tools, supports_assessment, requires_allow_writes, side_effect }) =>
+      [capability, generation, supports_tools, supports_assessment, requires_allow_writes, side_effect]),
     workflow.generation, workflow.updated_at, workflow.expired_tasks, completed]));
   let reading = $state(false);
   let error = $state('');
@@ -34,6 +35,12 @@
   let evidence = $state<TaskReadDto>();
   let receipt = $state<WorkflowReceipt>();
   let heading = $state<HTMLHeadingElement>();
+  let current = $state<HTMLHeadingElement>();
+  function focusStep(element?: HTMLElement) {
+    element?.focus({ preventScroll: true });
+    element?.scrollIntoView?.({ block: 'start' });
+  }
+  export function showCurrent() { focusStep(current); }
   let evidenceHeading = $state<HTMLHeadingElement>();
   let evidenceOrigin: HTMLButtonElement | undefined;
   let controller = new AbortController();
@@ -80,7 +87,14 @@
   }
   function taskLabel(id: string) {
     const task = workflow.tasks.find((item) => item.id === id);
-    return task ? `${reviewTitle(id, task.version, task.title)} · ${id}` : id;
+    if (!task) return id;
+    const title = reviewTitle(id, task.version, task.title);
+    return workflow.tasks.some(other => other.id !== id && other.title === task.title) ? `${title} · ${id}` : title;
+  }
+  function reviewerLabel(id: string) {
+    const operation = direction?.operations.find(op => op.capability === id && op.operation === 'model.generate');
+    const model = operation && operationDetails(session, operation);
+    return model && session.authoring.filter(entry => entry.label === model.label).length === 1 ? model.label : id;
   }
   async function showEvidence(id: string, origin?: HTMLButtonElement) {
     evidence = undefined;
@@ -118,6 +132,9 @@
       receipt = reply;
     });
   }
+  function existingReview(check: string) {
+    return ongoing.find(item => item.check === check && item.version === direction?.version);
+  }
   function canReview(decision: WorkflowDecisionDto) {
     if (decision.kind === 'attest' && direction && Object.hasOwn(direction.approvals, decision.check)) return false;
     if (decision.kind === 'disable_assessment' && !ongoing.some((item) => item.check === decision.check)) return false;
@@ -131,10 +148,18 @@
     draft = { generation: workflow.generation, decision };
     error = '';
     await tick();
-    heading?.focus();
+    focusStep(heading);
+  }
+  const enrollment = { kind: 'enroll' as const, objective: '', reason: '', operations: [], carry: [], checks: [] };
+  const assessment = { kind: 'assess' as const, check: '', reviewer: '', sources: [], round_limit: 0, stall_limit: 0, reason: '' };
+  export async function setupReview() {
+    if (draft) focusStep(heading);
+    else if (!direction) await start(copy(enrollment));
+    else if (canReview(assessment)) await start(copy(assessment));
+    else focusStep(heading);
   }
   async function inspect() {
-    if (locked || !draft || !canReview(draft.decision)) return;
+    if (locked || missingPermission || !draft || !canReview(draft.decision)) return;
     const request: DirectionPreviewRequest = { expected_generation: workflow.generation, decision: copy(draft.decision) };
     await read(async (signal) => {
       const result = await client.request<DirectionPreviewDto>(`${base}/direction-preview`, request, signal);
@@ -142,7 +167,7 @@
       if (result.generation !== workflow.generation || !result.proof) throw new Error('The review is stale or incomplete. Refresh and preview again.');
       preview = { decision: request.decision, result };
       await tick();
-      heading?.focus();
+      focusStep(heading);
     });
   }
   function confirm() {
@@ -156,7 +181,9 @@
 {#snippet operations(items: WorkflowOperationDto[])}
   <ul>
     {#each items as item (JSON.stringify([item.capability, item.operation]))}
-      <li>{item.capability} · {item.operation} · generation {item.generation}
+      {@const model = operationDetails(session, item)}
+      <li>{model?.label ?? item.capability}{model ? ' · ' + effectLabel(model.side_effect) : ' · Check availability'}
+        <details><summary>Operation details</summary>{item.capability} · {item.operation} · generation {item.generation}</details>
         <small>{item.allow_tools ? 'Tools allowed' : 'No tools'} · {item.allow_writes ? 'Writes allowed' : 'No writes'}</small>
       </li>
     {/each}
@@ -182,48 +209,61 @@
 
 {#snippet assessmentDecision(item: AssessmentDecisionDto, displayedReason?: string)}
   <p><strong>Decision · {item.disposition.replaceAll('_', ' ')}</strong> · generation {item.generation}</p>
-  {#if item.reason !== displayedReason}<p>{item.reason}</p>{/if}
+  {#if item.reason !== displayedReason}<p>{readableReason(item.reason)}</p>{/if}
   <button class="quiet" disabled={reading} onclick={(event) => showEvidence(item.source, event.currentTarget)}>View reviewer response · {taskLabel(item.source)}</button>
   {#each item.tasks as id (id)}
-    <button class="connection-row" disabled={reading} onclick={(event) => showEvidence(id, event.currentTarget)}>View admitted task · {taskLabel(id)}</button>
+    <button class="connection-row" disabled={reading} onclick={(event) => showEvidence(id, event.currentTarget)}>View added task · {taskLabel(id)}</button>
   {/each}
 {/snippet}
 
 <section class="review" aria-label="Workflow decisions">
-  {#if review && direction}
-    <h3>Current direction · generation {direction.version}</h3>
-    <p class="objective">{direction.objective}</p>
-    <p>Why · {direction.reason}</p>
-    {#if direction.dissent}<button class="quiet" disabled={reading} onclick={(event) => showEvidence(direction.dissent!, event.currentTarget)}>View challenge · {taskLabel(direction.dissent)}</button>{/if}
+  {#if review && !draft && !direction && review.can_steer}
+    <h3>Guide this workflow</h3>
+    <p>Set an objective and choose which tasks to keep.{review.is_owner && review.can_assess && session.authoring.some(item => item.supports_assessment) ? ' You can then start ongoing review so a model can check results and add work within your limits.' : ''}</p>
+    <button disabled={locked || capacityBlocked} onclick={setupReview}>{decisionLabels.enroll}</button>
+  {:else if review && direction}
+    <h3 tabindex="-1" bind:this={current}>Current direction</h3>
     <p class="notice">{assessments.length ? 'Next step · ' : ''}{review.next_decision}</p>
+    {#if !draft && canStartReview(workflow, session)}
+      {#if !assessments.length}
+        <p>Ongoing review is off. Choose a reviewer, evidence and round limits to let a model check results and add work while you’re away.</p>
+      {/if}
+      <button disabled={locked || capacityBlocked} onclick={setupReview}>{decisionLabels.assess}</button>
+    {:else if !draft && !completed && !direction.stopped && canGuide(workflow, assessment) && !reviewers.length}
+      <p class="field-hint">Ongoing review needs a reviewer model among the authorized operations. Check the model version and its permissions.</p>
+    {/if}
     {#if assessments.length}
-      <h3>{ongoing.length ? 'Ongoing assessment' : 'Earlier assessments'}</h3>
+      <h3>{ongoing.length ? 'Ongoing review' : 'Earlier assessments'}</h3>
       {#if workflow.execution_grant}
-        <p>Owner’s execution grant · {workflow.execution_grant.grant_id} · revision {workflow.execution_grant.grant_revision}</p>
+        <details><summary>Execution permissions</summary><p>Owner’s execution grant · {workflow.execution_grant.grant_id} · revision {workflow.execution_grant.grant_revision}</p></details>
       {/if}
       {#each assessments as item (item.check)}
         {@const disable = { kind: 'disable_assessment' as const, check: item.check, reason: '' }}
         {@const disabledGrant = item.status === 'disabled'}
-        {@const proposedFinish = !completed && !direction.stopped && item.status === 'waiting' && item.version === direction.version && item.decisions[0]?.disposition === 'propose_finish'}
+        {@const waitingOnDecision = !item.source && !completed && !direction.stopped && item.status === 'waiting' && item.version === direction.version}
         <article class="obligation" aria-label={`Assessment recorded under ${item.check}`}>
           <strong>{disabledGrant ? 'Earlier grant · ' : ''}{item.check} · {item.status}</strong>
-          <p class:notice={item.status === 'waiting'} class:warning={item.status === 'waiting'}>{item.reason}</p>
-          {#if proposedFinish}
+          <p class:notice={item.status === 'waiting'} class:warning={item.status === 'waiting'}>{readableReason(item.reason)}</p>
+          {#if waitingOnDecision && item.decisions[0]?.disposition === 'refused'}
+            <p>The last proposal added no work. Check the reviewer’s response and the selected evidence.{item.rounds >= item.round_limit ? ' All authorized rounds have been used.' : ''}</p>
+          {/if}
+          {#if waitingOnDecision && item.decisions[0]?.disposition === 'propose_finish'}
             <p>The reviewer proposed finishing. The workflow is still open.{review.can_steer ? ' Review the results before choosing Finish workflow.' : ''}</p>
           {/if}
-          {#if item.gap && (!proposedFinish || item.gap !== direction.objective)}<p>Evidence gap · {item.gap}</p>{/if}
-          <p>Reviewer · {item.reviewer} · direction {item.version}
-            <small>Grant history · {item.rounds} of {item.round_limit} rounds used · {item.streak} of {item.stall_limit} consecutive rounds without progress</small>
+          <p>Reviewer · {item.version === direction.version ? reviewerLabel(item.reviewer) : item.reviewer}{item.version !== direction.version ? ' · direction ' + item.version : ''}
+            <small>Review history · {item.rounds} of {item.round_limit} rounds used · {item.streak} of {item.stall_limit} consecutive rounds without progress</small>
           </p>
+          {#if item.gap && item.gap !== direction.objective}<p>Evidence gap · {item.gap}</p>{/if}
           {#if item.source}
             <button class="connection-row" disabled={reading} onclick={(event) => showEvidence(item.source!, event.currentTarget)}>View outstanding review · {taskLabel(item.source)}</button>
           {/if}
           {#if item.decisions.length}
-            {@render assessmentDecision(item.decisions[0], item.reason)}
-            {#if item.decisions.length > 1}
+            {#if !item.source}{@render assessmentDecision(item.decisions[0], item.reason)}{/if}
+            {@const earlier = item.source ? item.decisions : item.decisions.slice(1)}
+            {#if earlier.length}
               <details>
-                <summary>Earlier assessment decisions</summary>
-                {#each item.decisions.slice(1) as previous (previous.generation)}
+                <summary>Earlier review decisions</summary>
+                {#each earlier as previous (previous.generation)}
                   {@render assessmentDecision(previous)}
                 {/each}
               </details>
@@ -237,21 +277,25 @@
               {/each}
             </details>
           {:else}<p class="field-hint">No additional evidence sources selected.</p>{/if}
-          {#if !draft && item.status === 'waiting' && !item.source && item.version === direction.version && requirements.includes(item.check)}
-            {@const edit = { kind: 'assess' as const, check: item.check, reviewer: item.reviewer,
+          {#if !draft && !disabledGrant && item.version === direction.version && requirements.includes(item.check)}
+            {@const edit = { kind: 'assess' as const, check: item.check, reviewer: reviewers.some(op => op.capability === item.reviewer) ? item.reviewer : '',
               sources: item.sources, round_limit: item.round_limit, stall_limit: item.stall_limit, reason: '' }}
-            {#if canReview(edit) && reviewers.some(op => op.capability === item.reviewer)}
-              <button disabled={locked || capacityBlocked} onclick={() => start(copy(edit))}>Edit assessment for {item.check}</button>
+            {#if canReview(edit)}
+              <button disabled={locked || capacityBlocked} onclick={() => start(copy(edit))}>Edit review for {item.check}</button>
             {/if}
           {/if}
           {#if !draft && canReview(disable)}
-            <button disabled={locked || capacityBlocked} onclick={() => start(disable)}>Disable assessment for {item.check}</button>
+            <button disabled={locked || capacityBlocked} onclick={() => start(disable)}>Disable review for {item.check}</button>
           {/if}
         </article>
       {/each}
     {/if}
+    <p class="objective">{direction.objective}</p>
+    <p>Why · {direction.reason}</p>
+    {#if direction.dissent}<button class="quiet" disabled={reading} onclick={(event) => showEvidence(direction.dissent!, event.currentTarget)}>View challenge · {taskLabel(direction.dissent)}</button>{/if}
     <details>
       <summary>Authorized operations and effects</summary>
+      <p>Current direction · generation {direction.version}</p>
       {@render operations(direction.operations)}
     </details>
     {#if review.held.length}
@@ -316,15 +360,23 @@
   {/if}
   {#if evidence}
     <h3 tabindex="-1" bind:this={evidenceHeading}>Evidence · {evidence.definition.title}</h3>
-    <small>{evidence.id} · version {evidence.version} · {evidence.state}</small>
-    {#if evidence.reason}<p>{evidence.reason}</p>{/if}
+    <strong>{stateLabel(evidence)}</strong>
+    {#if evidence.reason}<p>{readableReason(evidence.reason)}</p>{/if}
     <details><summary>Task instructions</summary><p class="task-instructions">{evidence.definition.instructions}</p></details>
+    <details>
+      <summary>Task version & input details</summary>
+      <small>{evidence.id} · version {evidence.version}</small>
+      {#if evidence.frozen}
+        <p>{evidence.definition.capability.id} · generation {evidence.frozen.capability_generation}</p>
+        {#each Object.entries(evidence.frozen.inputs) as [name, input] (name)}
+          <p>{name} · {input.restricted ? 'Restricted input' : input.artifact_id ?? input.kind}</p>
+          {#if !input.restricted && input.digest}<small>Input digest · {input.digest}</small>{/if}
+        {/each}
+      {/if}
+    </details>
     {#if evidence.frozen}
-      <p>{evidence.definition.capability.id} · generation {evidence.frozen.capability_generation}</p>
       {#each Object.entries(evidence.frozen.inputs) as [name, input] (name)}
         {@const source = evidence.definition.inputs[name]}
-        <p>{name} · {input.restricted ? 'Restricted input' : input.artifact_id ?? input.kind}</p>
-        {#if !input.restricted && input.digest}<small>Input digest · {input.digest}</small>{/if}
         {#if !input.restricted && input.artifact_id && source?.kind === 'task_output'}
           <button class="quiet" disabled={reading} onclick={() => showEvidence(source.task)}>View source · {source.output} · {taskLabel(source.task)}</button>
         {/if}
@@ -355,9 +407,19 @@
     <button class="quiet" disabled={reading} onclick={closeEvidence}>Close evidence</button>
   {/if}
   {#if draft}
-    <h3 tabindex="-1" bind:this={heading}>{preview ? 'Review' : 'Draft'} · {decisionLabels[draft.decision.kind]}</h3>
+    {@const editingReview = draft.decision.kind === 'assess' && existingReview(draft.decision.check)}
+    <h3 tabindex="-1" bind:this={heading}>{preview ? 'Review' : 'Draft'} · {editingReview ? 'Edit ongoing review' : decisionLabels[draft.decision.kind]}</h3>
+    {#if fromAnswer && (draft.decision.kind === 'enroll' || draft.decision.kind === 'assess')}
+      {@const enrolling = draft.decision.kind === 'enroll'}
+      {@const included = draft.decision.kind === 'enroll' ? draft.decision.carry.includes(fromAnswer) : draft.decision.sources.includes(fromAnswer)}
+      <p class="notice" class:warning={!included}>
+        {taskLabel(fromAnswer)} · {enrolling
+          ? included ? 'Kept. Choose it again as evidence when you set up the review.' : 'Choose this task under Keep existing work to make it available for review.'
+          : included ? 'Selected as evidence for this reviewer.' : 'This task is not among your selected evidence sources.'}
+      </p>
+    {/if}
     {#if draft.decision.kind === 'assess' && draft.decision.check && assessments.length}
-      <p class="notice">Earlier rounds for this requirement still count even if it changed names. A grant recorded under this name may belong to another requirement. Preview checks the total limit.</p>
+      <p class="notice">Earlier rounds for this requirement still count. {#if direction?.checks.length}A grant recorded under this name may belong to another requirement. {/if}Preview checks the total limit.</p>
     {/if}
     {#if !canReview(draft.decision)}
       <p class="notice warning">This decision is unavailable. Your draft is retained.</p>
@@ -365,14 +427,18 @@
       {@const decision = preview.decision}
       {@const result = preview.result}
       <p>Workflow generation {result.generation} · {session.actor_id}</p>
+      {#if decision.kind === 'enroll' && review?.is_owner && review.can_assess}
+        <p class="notice">{availableReviewers(session, decision.operations).length ? 'This sets the objective. Ongoing review stays off until you choose a reviewer and confirm its limits.' : 'No reviewer selected. You’ll need to guide this objective yourself.'}</p>
+      {/if}
       {#if 'objective' in decision}<p>New objective · {decision.objective}</p>{/if}
       {#if decision.kind === 'enroll'}{@render operations(decision.operations)}{/if}
       {#if decision.kind === 'redirect' && decision.dissent}<p>Challenge · {taskLabel(decision.dissent)}</p>{/if}
       {#if decision.kind === 'attest'}<p>Approve · {decision.check}</p>{/if}
       {#if decision.kind === 'assess'}
-        {@const reviewer = reviewers.find((op) => op.capability === decision.reviewer)}
         <p>Assess · {decision.check}</p>
-        <p>Reviewer · {decision.reviewer}{reviewer ? ` · generation ${reviewer.generation}` : ''}</p>
+        <p>Reviewer · {reviewerLabel(decision.reviewer)}</p>
+        {#if editingReview && editingReview.source}<p class="notice warning">An existing review is still outstanding. Changing the limits does not start a second review in its place.</p>{/if}
+        <p>Selected tasks share all published outputs, which can include the full model response. The reviewer also receives any challenge and the selected check’s verifier.</p>
         <p>Maximum rounds · {decision.round_limit}. Ask for help after {decision.stall_limit} {decision.stall_limit === 1 ? 'round' : 'consecutive rounds'} without progress.</p>
         {#each decision.sources as id (id)}
           <button class="connection-row" disabled={reading} onclick={(event) => showEvidence(id, event.currentTarget)}>View selected evidence · {taskLabel(id)}</button>
@@ -380,11 +446,11 @@
         <p>The daemon can run reviews and accept work while you’re away. Protected approvals stay separate. The following limits on operations and effects still apply.</p>
         {@render operations(direction?.operations ?? [])}
       {:else if decision.kind === 'disable_assessment'}
-        <p>End ongoing assessment for <strong>{decision.check}</strong>. Previous decisions and spending remain.</p>
+        <p>End ongoing review for <strong>{decision.check}</strong>. Previous decisions and spending remain.</p>
       {:else if decision.kind === 'redirect' && ongoing.length}
-        <p class="notice warning">Ongoing assessment continues under the new direction with the same limits. Only carried tasks and the selected challenge can remain as evidence sources. An earlier review cannot authorize new work.</p>
+        <p class="notice warning">Ongoing review continues under the new direction with the same limits. Only carried tasks and the selected challenge can remain as evidence sources. An earlier review cannot authorize new work.</p>
       {:else if decision.kind === 'attest' && ongoing.some((item) => item.check === decision.check)}
-        <p>Approval ends ongoing assessment for this check.</p>
+        <p>Approval ends ongoing review for this check.</p>
       {:else if decision.kind === 'amend' && ongoing.length}
         <p class="notice warning">Removing or renaming a check ends its assessment. Changing the verifier, output or required verdict also needs a fresh grant. Renaming keeps the rounds already spent.</p>
       {/if}
@@ -403,7 +469,8 @@
       <ul>
         {#each result.tasks as task (task.task)}
           <li><strong>{reviewTitle(task.task, task.version, task.title)} · {task.state}</strong>
-            <small>{task.task} · version {task.version} · {task.entered ? 'Entered' : task.frozen ? 'Frozen before entry' : 'Unstarted'}</small>
+            <small>{task.entered ? 'Entered' : task.frozen ? 'Frozen before entry' : 'Unstarted'}</small>
+            <details><summary>Task details</summary>{task.task} · version {task.version}</details>
             {task.currently_permitted ? 'Permitted' : 'Held'} → {task.permitted ? 'Permitted' : 'Held'}
             {#if task.requests_stop}<strong>{task.entered ? "Stop requested. Effects may still occur." : "Stops before entry"}</strong>{/if}
             {#each task.paths as path (path.path)}<small>{path.write ? 'Write' : 'Read'} · {path.path}</small>{/each}
@@ -414,14 +481,14 @@
         <h3>Evidence for this decision</h3>
         {#each result.evidence as item (JSON.stringify([item.task, item.output]))}
           <button class="connection-row" disabled={reading} onclick={(event) => showEvidence(item.task, event.currentTarget)}>View {item.output} · {taskLabel(item.task)}</button>
-          <small>Artifact · {item.artifact_id}</small>
-          <small>Digest · {item.digest}</small>
+          <details><summary>Evidence details</summary><small>Artifact · {item.artifact_id}</small>
+            <small>Digest · {item.digest}</small></details>
         {/each}
       {/if}
       <p>The decision is submitted separately. Your drawing and any pause stay in place.</p>
       <div class="inspector-actions">
         <button class="quiet" disabled={locked} onclick={() => preview = undefined}>Edit decision</button>
-        <button class={decision.kind === 'stop' ? 'danger' : 'primary'} disabled={locked} onclick={confirm}>{confirmationLabels[decision.kind]}</button>
+        <button class={decision.kind === 'stop' ? 'danger' : 'primary'} disabled={locked} onclick={confirm}>{editingReview ? 'Update ongoing review' : confirmationLabels[decision.kind]}</button>
       </div>
     {:else}
       {#if draft.generation !== workflow.generation}
@@ -433,22 +500,13 @@
       <form onsubmit={(event) => { event.preventDefault(); void inspect(); }}>
         <fieldset disabled={locked}>
           <DecisionEditor {workflow} {details} {session} {reviewers} {requirements} {reviewTitle} bind:decision={draft.decision} />
-          <button class="primary" type="submit">Preview decision</button>
+          <button class="primary" type="submit" disabled={missingPermission}>Preview decision</button>
         </fieldset>
       </form>
     {/if}
     {#if !preview}<button class="quiet" disabled={locked} onclick={() => { draft = undefined; error = ''; }}>Discard decision</button>{/if}
-  {:else if review && !direction?.stopped}
+  {:else if review && direction && !direction.stopped}
     <div class="inspector-actions">
-      {#if !direction && review.can_steer}
-        <button disabled={locked || capacityBlocked} onclick={() => start({ kind: 'enroll', objective: '', reason: '', operations: [], carry: [], checks: [] })}>{decisionLabels.enroll}</button>
-      {:else if direction}
-        {@const assessment = { kind: 'assess' as const, check: '', reviewer: '', sources: [], round_limit: 0, stall_limit: 0, reason: '' }}
-        {#if canReview(assessment)}
-          <button disabled={locked || capacityBlocked} onclick={() => start(assessment)}>{decisionLabels.assess}</button>
-        {:else if !completed && canGuide(workflow, assessment) && !reviewers.length}
-          <p class="field-hint">Ongoing assessment needs a reviewer model among the authorized operations.</p>
-        {/if}
         {#if review.can_steer}
           <button disabled={locked || capacityBlocked} onclick={() => start({ kind: 'redirect', objective: '', reason: '', dissent: null, carry: [] })}>{decisionLabels.redirect}</button>
         {/if}
@@ -459,7 +517,6 @@
           {#if !completed}<button disabled={locked || capacityBlocked} onclick={() => start({ kind: 'finish', reason: '' })}>{decisionLabels.finish}</button>{/if}
           {#if workflow.can_stop}<button class="danger" disabled={locked || capacityBlocked} onclick={() => start({ kind: 'stop', reason: '' })}>{decisionLabels.stop}</button>{/if}
         {/if}
-      {/if}
     </div>
   {/if}
   {#if reading}<p role="status">Reading from the daemon…</p>{/if}
@@ -473,6 +530,7 @@
   .review :global(fieldset) { min-width: 0; border: 0; margin: 0 0 12px; padding: 0; }
   .review :global(legend) { font-weight: 600; margin-bottom: 8px; }
   .review :global(button) { max-width: 100%; padding: 8px 10px; white-space: normal; overflow-wrap: anywhere; font-size: .78rem; }
+  .review h3[tabindex] { scroll-margin-block-start: 60px; }
   .review ul { padding-inline-start: 18px; }
   .review li { margin-bottom: 8px; }
   .objective { white-space: pre-wrap; font-size: .95rem; }

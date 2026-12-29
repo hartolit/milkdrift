@@ -451,6 +451,36 @@ fn actor() -> TestResult<ActorAuthorityContext> {
 }
 
 #[test]
+fn ordinary_proposals_neither_offer_nor_accept_continue() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::open(root.path())?;
+    let (workflow, source, dispatch, _) = fixture.start(false)?;
+    let request = serde_json::to_string(dispatch.request().inputs())?;
+    assert!(request.contains("wait {question}"));
+    assert!(!request.contains("continue"));
+    let batch = TaskBatch {
+        expected_generation: fixture.generation(&workflow, &source)?,
+        changes: vec![TaskChange::Continue],
+    };
+    fixture.respond(dispatch, "Resume", Some(serde_json::to_value(batch)?))?;
+    fixture.process()?;
+    let record = fixture
+        .runtime
+        .workflow(&workflow)?
+        .ok_or("workflow absent")?;
+    assert_eq!(
+        record
+            .admissions
+            .get(&source)
+            .ok_or("admission absent")?
+            .status,
+        ModelAdmissionStatus::Rejected
+    );
+    assert_eq!(record.admitted_model_batches, 0);
+    Ok(())
+}
+
+#[test]
 fn model_rejection_requires_open_attempts_but_skips_unrelated_queued_tasks() -> TestResult {
     for open in [false, true] {
         reject_with_unreadable_neighbor(open)?;

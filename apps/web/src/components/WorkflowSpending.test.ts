@@ -65,7 +65,7 @@ it('shows cumulative usage, active limits and higher approved totals without off
   expect(screen.getByText((4100).toLocaleString() + ' of ' + (4100).toLocaleString() + ' used')).toBeTruthy();
   expect(screen.getByText('Limit reached').parentElement!.textContent).toContain((4200).toLocaleString() + ' approved');
   expect(screen.getByText('6 of 16 used')).toBeTruthy();
-  expect(screen.getByText(/750 of .* elapsed/)).toBeTruthy();
+  expect(screen.getByText('750 ms of 10 min elapsed')).toBeTruthy();
   expect(screen.getByText('USD')).toBeTruthy();
   expect(screen.getByText(current.grant_digest)).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Renew allowance' })).toBeNull();

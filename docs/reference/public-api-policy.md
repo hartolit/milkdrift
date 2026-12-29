@@ -64,6 +64,10 @@ separates a stop request from direction membership. The daemon projects the rele
 part of `Steering` on a task window. Grant credentials stay internal.
 Pass the actual record to `Steering::permits` so projections check the
 accepted definition under the same direction as runtime.
+The daemon uses `Steering::write_requirement` to explain an executor's
+declared effects when listing operations and reviewing a direction.
+Runtime applies the same rule to the frozen executor when carrying a task
+and to each new selection before entry.
 Storage and runtime share `MAX_RECENT_WORKFLOW_ACCEPTANCES` to check the
 same suffix against actor-scoped receipts.
 
@@ -413,6 +417,10 @@ these decisions. The new presets are `WorkflowOwner`, `WorkflowSteward`,
 Public task DTOs in `control-protocol::tasks` are transport contracts for CLI, Svelte and independent
 JSON consumers. Rust generates the TypeScript declarations and envelope decoder. Summary/read/result
 DTOs deliberately have different payload sizes: a discovery page never embeds all captured files.
+The daemon supplies `WorkflowSummaryDto::search_match` only when a permitted
+task or result matched the query. The web client uses the task ID and match
+kind to open the corresponding view. The title labels the link. A new task
+read checks access before that view can show an answer.
 Use `TaskResultDto::follow_up_output` on an authorized task or result read
 to offer a shortcut. Null leaves explicit binding choices to the editor.
 `validate_response_capacity`, cursor binding and error status mapping remain pure wire helpers.

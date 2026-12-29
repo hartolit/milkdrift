@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { effectLabel } from '../lib/review';
   import { capabilityKey } from '../lib/canvas';
   import type { TaskReadDto, TaskSessionDto, WorkflowDecisionDto, WorkflowOperationDto, WorkflowReadDto } from '../lib/protocol.generated';
 
@@ -8,7 +9,8 @@
     reviewTitle: (id: string, version: number, title: string) => string;
   } = $props();
 
-  const operations = $derived(session.authoring.map(({ capability, generation, label, supports_tools }) => ({
+  const operations = $derived(session.authoring.map(({ capability, generation, label, supports_tools, supports_assessment, requires_allow_writes, side_effect }) => ({
+    reviewer: supports_assessment, requiresWrites: requires_allow_writes, effect: side_effect,
     key: capabilityKey(capability), label, tools: supports_tools,
     operation: { capability: capability.id, operation: capability.operation, generation, allow_tools: false, allow_writes: false },
   })));
@@ -54,11 +56,14 @@
 {#if decision.kind === 'enroll'}
   {@const selected = decision.operations}
   <fieldset>
-    <legend>Allowed operations</legend>
-    <p>Select up to 32. Choose every operation this investigation may need. Tasks still need their own grants.</p>
-    <p class="field-hint">An executor with unknown effects needs Allow writes even without tools. This setting alone gives it no file or tool access.</p>
+    <legend>Who can work on this objective?</legend>
+    <p>Choose the models and tools you’ll need. You can’t add others to this objective later. Each task still needs its own permissions.</p>
     {#if workflow.review?.can_assess && workflow.review.is_owner}
-      <p>To allow ongoing assessment later, include a reviewer model here. Starting automatic reviews takes a separate decision.</p>
+      {#if operations.some(item => item.reviewer)}
+        <p class="field-hint">For ongoing review, include a model marked “Can review”. After confirming, choose what it sees and when it stops.</p>
+      {:else}
+        <p class="field-hint">None of the available models can run ongoing reviews. You can still guide this work yourself.</p>
+      {/if}
     {/if}
     {#each selected.filter((op) => !operations.some((item) => sameOperation(op, item.operation))) as old (JSON.stringify(old))}
       <p class="notice warning">Selection unavailable · {old.capability} · {old.operation} · generation {old.generation}</p>
@@ -66,13 +71,21 @@
     {/each}
     {#each operations as item (item.key)}
       {@const op = selected.find((entry) => sameOperation(item.operation, entry))}
-      <label class="checkbox-label"><input type="checkbox" checked={!!op} disabled={!op && selected.length >= 32}
+      <label class="checkbox-label" data-capability={item.operation.capability} data-operation={item.operation.operation}><input type="checkbox" checked={!!op} disabled={!op && selected.length >= 32}
         onchange={(event) => toggleOperation(item.operation, event.currentTarget.checked)} />
-        <span>{item.label} · generation {item.operation.generation}<small>{item.operation.capability} · {item.operation.operation}</small></span>
+        <span>{item.label}{operations.some(other => other !== item && other.label === item.label) ? ' · ' + item.operation.capability + ' · ' + item.operation.operation : ''}
+          <small>{effectLabel(item.effect)}{item.reviewer && workflow.review?.can_assess && workflow.review.is_owner ? ' · Can review' : ''}</small>
+        </span>
       </label>
       {#if op}
+        {#if item.requiresWrites}
+          <p class={op.allow_writes ? 'field-hint' : 'notice warning'}>{item.label} {item.effect === 'unknown' ? 'has unknown external effects' : 'can make external changes'}. Allow writes for this option even without tools, or deselect it. This permission alone gives no access to files or tools.</p>
+        {/if}
         {#if item.tools}<label class="checkbox-label"><input type="checkbox" bind:checked={op.allow_tools} /> Allow tools for {item.label}</label>{/if}
-        <label class="checkbox-label"><input type="checkbox" bind:checked={op.allow_writes} /> Allow writes for {item.label}</label>
+        {#if item.requiresWrites || item.tools || op.allow_writes}
+          <label class="checkbox-label"><input type="checkbox" bind:checked={op.allow_writes} /> Allow writes for {item.label}</label>
+        {/if}
+        <details><summary>Operation details</summary>{item.operation.capability} · {item.operation.operation} · generation {item.operation.generation}</details>
       {/if}
     {:else}
       <p>No configured operations are available to this connection.</p>
@@ -107,11 +120,11 @@
       <option value="">Choose a model</option>
       {#each reviewers as reviewer (reviewer.capability)}
         {@const model = operations.find((item) => sameOperation(reviewer, item.operation))}
-        <option value={reviewer.capability}>{model ? model.label + ' · ' : ''}{reviewer.capability} · generation {reviewer.generation}</option>
+        <option value={reviewer.capability}>{model && !operations.some(other => other !== model && other.label === model.label) ? model.label : reviewer.capability}</option>
       {/each}
     </select>
   </label>
-  <p>Set a total limit of 1–32 rounds. Ask for help after 1–8 rounds without progress, up to that total.</p>
+  <p>Set a total limit of 1–32 rounds, including any already used. Ask for help after 1–8 rounds without progress, up to that total.</p>
   {#if !workflow.review.direction.checks.length}
     <p class="field-hint">For an objective, every review counts toward both limits, even when a job passes its tests. Allow one round per method and one more to review the last result.</p>
   {/if}
@@ -124,7 +137,7 @@
       oninput={(event) => selection.stall_limit = event.currentTarget.valueAsNumber || 0} />
   </label>
 {:else if decision.kind === 'disable_assessment'}
-  <p>End ongoing assessment for <strong>{decision.check}</strong>. Already entered work can still settle and incur charges.</p>
+  <p>End ongoing review for <strong>{decision.check}</strong>. Already entered work can still settle and incur charges.</p>
 {/if}
 {#if 'carry' in decision || decision.kind === 'assess'}
   {@const selected = decision.kind === 'assess' ? decision.sources : decision.carry}
@@ -134,7 +147,7 @@
   <fieldset>
     <legend>{decision.kind === 'assess' ? 'Evidence sources' : 'Keep existing work'} ({selected.length}/{limit})</legend>
     {#if decision.kind === 'assess'}
-      <p>Choose any permitted tasks to share, including the review that raised the question. Assessment waits for selected tasks to settle.</p>
+      <p>Each selected task shares all its published outputs, which can include the full model response. Reviews wait for these tasks to settle. Any challenge and the chosen check’s verifier are included automatically.</p>
       {#if challenge}
         <label class="checkbox-label">
           <input type="checkbox" checked={selected.includes(challenge)} disabled={selected.length >= limit && !selected.includes(challenge)}
@@ -143,14 +156,14 @@
         </label>
       {/if}
     {:else}
-      <p>Unselected tasks lose permission for future work. Include the prerequisites of each task you keep.</p>
+      <p>Keep tasks and their prerequisites eligible. You’ll choose which results to share when you set up ongoing review. Unselected tasks lose permission for future work.</p>
       {#if decision.kind === 'redirect'}<p>Keep only independent work. Earlier approvals will reopen.</p>{/if}
     {/if}
     {#each tasks as task (task.id)}
-      <label class="checkbox-label">
+      <label class="checkbox-label" data-task={task.id}>
         <input type="checkbox" checked={selected.includes(task.id)} disabled={selected.length >= limit && !selected.includes(task.id)}
           onchange={(event) => toggleTask(selected, task.id, event.currentTarget.checked)} />
-        <span>{reviewTitle(task.id, task.version, task.title)} · {task.state}<small>{task.id} · version {task.version}</small></span>
+        <span>{reviewTitle(task.id, task.version, task.title)} · {task.state}{#if tasks.some(other => other.id !== task.id && other.title === task.title)}<small>{task.id} · version {task.version}</small>{/if}</span>
       </label>
     {/each}
     {#each selected.filter((id) => id !== challenge && !tasks.some((task) => task.id === id)) as id (id)}

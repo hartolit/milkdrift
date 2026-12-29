@@ -9,7 +9,8 @@ pub(super) fn choices() -> TestResult<Value> {
     let mut session = fixture.get("value").ok_or("missing session")?.clone();
     *session.get_mut("authoring").ok_or("missing authoring")? = json!([{
         "capability": session.pointer("/capabilities/0").ok_or("missing capability")?, "generation":3,"label":"Report",
-        "category":"process","inputs":[{"name":"manifest","label":"Manifest","required":true,
+        "category":"process","side_effect":"read_only","requires_allow_writes":false,
+        "supports_assessment":false,"inputs":[{"name":"manifest","label":"Manifest","required":true,
         "accepts_artifacts":true,"media_type":"text/plain","max_bytes":512}],
         "allows_additional_inputs":false,"outputs":[],"default_output":null
     }]);
@@ -216,6 +217,7 @@ fn follow_up_fixture(answer: &str) -> TestResult<(Value, Value)> {
     *available.get_mut("capabilities").ok_or("missing choices")? = json!([model]);
     *available.get_mut("authoring").ok_or("missing contract")? = json!([{
         "capability":model,"generation":3,"label":"Model","category":"model","inputs":[],
+        "side_effect":"unknown","requires_allow_writes":true,"supports_assessment":false,
         "allows_additional_inputs":true,"outputs":[],"default_output":"model_response"
     }]);
     let task = json!({
@@ -232,6 +234,37 @@ fn follow_up_fixture(answer: &str) -> TestResult<(Value, Value)> {
             }}
     });
     Ok((available, task))
+}
+
+#[test]
+fn capabilities_distinguish_operation_effects_from_ongoing_review_support() -> TestResult {
+    let (model, _) = follow_up_fixture("final_text")?;
+    let server = Server::new(vec![
+        negotiation(),
+        response(model.clone()),
+        negotiation(),
+        response(model),
+    ])?;
+    let arguments = ["workflow", "capabilities"];
+    let (exit, output, errors) = super::invoke_mode(&server.endpoint, &arguments, false, false)?;
+    assert_eq!(exit, 0, "{errors}");
+    for hint in [
+        "external effects unknown",
+        "requires allow_writes even without tools",
+        "ongoing review unavailable",
+    ] {
+        assert!(output.contains(hint), "{output}");
+    }
+    let (exit, rows, errors) = server.invoke(&arguments, false)?;
+    assert_eq!(exit, 0, "{errors}");
+    let model = rows
+        .first()
+        .and_then(|row| row.pointer("/value/authoring/0"))
+        .ok_or("model")?;
+    assert_eq!(model.get("side_effect"), Some(&json!("unknown")));
+    assert_eq!(model.get("requires_allow_writes"), Some(&json!(true)));
+    assert_eq!(model.get("supports_assessment"), Some(&json!(false)));
+    Ok(())
 }
 
 #[test]

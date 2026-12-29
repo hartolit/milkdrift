@@ -75,6 +75,10 @@ it('distinguishes frozen preparation and deferred entry from running or proven s
   expect(stateLabel({ ...frozen, entered: true })).toBe('Running');
   expect(stateLabel({ ...frozen, state: 'uncertain', stop_requested: true })).toBe('Uncertain · stop requested');
   expect(stateLabel({ ...frozen, state: 'stopped', stop_requested: true })).toBe('Stopped');
+  const stop = 'stop request outcome is unresolved: capability unavailable: no exact generation owns the cancellation invocation';
+  expect(readableReason(stop)).toContain('The outcome is still uncertain.');
+  expect(readableReason(stop + '\nEarlier failure · Incomplete response'))
+    .toContain('The outcome is still uncertain.\nEarlier failure · Incomplete response');
   expect(readableReason('Project is in use')).toBe('Project is in use');
 });
 

@@ -34,7 +34,7 @@ test.describe('public API canvas review cases', () => {
   });
 
   const panel = (page: Page) => page.getByRole('complementary', { name: 'Selected item', exact: true });
-  const apply = (page: Page) => page.locator('.drawing-actions').getByRole('button', { name: /^(Add task|Apply changes)$/ });
+  const apply = (page: Page) => page.locator('.drawing-actions').getByRole('button', { name: /^(Run task|Send follow-up|Run correction|Apply changes)$/ });
 
   async function read<T>(page: Page, path: string): Promise<T> {
     const response = await page.request.get(`${config.a.url}${path}`, { headers: { authorization: `Bearer ${config.a.token}`, 'x-milkdrift-daemon': config.a.identity } });
@@ -58,7 +58,7 @@ test.describe('public API canvas review cases', () => {
     const search = page.getByRole('searchbox');
     await search.fill('Paged cousumer');
     await page.getByRole('button', { name: 'Search', exact: true }).click();
-    const empty = page.getByRole('heading', { name: 'No matches on this page' });
+    const empty = page.getByRole('heading', { name: /^No (match yet|matches on this page)$/ });
     await expect(empty).toBeVisible();
     await expect(page.getByText('Find next match checks up to 8 more pages. Next page checks just one.')).toBeVisible();
     const next = page.getByRole('button', { name: 'Next page', exact: true });
@@ -127,7 +127,7 @@ test.describe('public API canvas review cases', () => {
     const started = performance.now();
     if (lost) {
       const failed = page.waitForEvent('requestfailed', submission);
-      await button(page, 'Add task').press('Enter');
+      await button(page, 'Send follow-up').press('Enter');
       expect((await failed).failure()).toBeTruthy();
       expect(accepted).toBeDefined();
     }
@@ -141,7 +141,7 @@ test.describe('public API canvas review cases', () => {
       return r.request().method() === 'GET' && url.pathname === path && url.searchParams.has('cursor') === cursor
         && decodeResponse<WorkflowReadDto>(await r.json()).task_count === count;
     });
-    await button(page, lost ? 'Find submission receipt' : 'Add task').press('Enter');
+    await button(page, lost ? 'Find submission receipt' : 'Send follow-up').press('Enter');
     const reply = await recorded;
     expect(reply.ok()).toBe(true);
     const receipt = decodeResponse<WorkflowReceipt>(await reply.json());
@@ -195,7 +195,7 @@ test.describe('public API canvas review cases', () => {
     await button(page, 'List').press('Enter');
     await page.locator('.list-node').filter({ hasText: 'Original answer' }).press('Enter');
     await button(page, 'Read result').press('Enter');
-    await button(page, 'Follow up').press('Enter');
+    await button(page, 'Follow up on this answer').press('Enter');
     const prompt = page.getByLabel('What should this task do?');
     await expect(prompt).toBeFocused();
     await prompt.fill('Follow the first answer');
@@ -212,7 +212,7 @@ test.describe('public API canvas review cases', () => {
     await button(page, 'Next task page').press('Enter');
     await expect(page.locator('.list-node[aria-pressed=true]')).toContainText('Follow the first answer');
     await button(page, 'Read result').press('Enter');
-    await button(page, 'Follow up').press('Enter');
+    await button(page, 'Follow up on this answer').press('Enter');
     await expect(prompt).toBeFocused();
     await prompt.fill('Follow the second answer');
     await submitFollowUp(page, seed.workflow, next, 52, { cursor: true, onPage: true });
@@ -236,7 +236,7 @@ test.describe('public API canvas review cases', () => {
     await search.fill(phrase);
     await search.press('Enter');
     const seek = button(page, 'Find next match');
-    await expect(seek).toBeVisible();
+    await expect(seek.or(match)).toBeVisible();
     let choices = 0;
     while (choices < 4 && !await match.isVisible()) {
       await seek.press('Enter');
@@ -245,7 +245,7 @@ test.describe('public API canvas review cases', () => {
     }
     await expect(match).toBeFocused();
     expect(pages.size).toBeGreaterThanOrEqual(4);
-    expect(choices).toBe(Math.ceil((pages.size - 1) / 8));
+    expect(choices).toBe(Math.ceil(pages.size / 8) - 1);
     record(root, 'return-search.json', { choices, pages: pages.size, until_match_ms: performance.now() - started });
     await match.press('Enter');
     await button(page, 'List').press('Enter');
@@ -253,7 +253,7 @@ test.describe('public API canvas review cases', () => {
     await page.locator('.list-node').filter({ hasText: 'Original answer' }).press('Enter');
     await expect(page.getByTestId('task-id')).toHaveText(seed.source);
     await button(page, 'Read result').press('Enter');
-    await button(page, 'Follow up').press('Enter');
+    await button(page, 'Follow up on this answer').press('Enter');
     const prompt = page.getByLabel('What should this task do?');
     await expect(prompt).toBeFocused();
     await prompt.fill('Compare the later answer');
@@ -320,7 +320,7 @@ test.describe('public API canvas review cases', () => {
     await expect(panel(page)).toContainText(before.wait_question!);
     await expect(panel(page)).toContainText('Proposal from Rejected follow-up proposal');
     await expect(panel(page).locator('dt:text-is("Open proposals") + dd')).toHaveText('1');
-    await page.getByRole('button', { name: '+ Add task', exact: true }).click();
+    await page.getByRole('button', { name: 'New task', exact: true }).click();
     await page.getByLabel('What should this task do?', { exact: true }).fill('Reviewed repair awaiting the separate budget decision');
     await page.getByRole('combobox', { name: 'Model or agent', exact: true }).selectOption(JSON.stringify(['controlled-model', 'model.generate']));
     await select(page, 'Rejected follow-up proposal');
@@ -400,20 +400,13 @@ test.describe('public API canvas review cases', () => {
 
     let submissions = 0;
     page.on('request', (request) => { if (request.method() === 'POST') submissions++; });
-    await page.getByRole('button', { name: '+ Add task', exact: true }).click();
+    await page.getByRole('button', { name: 'New task', exact: true }).click();
     await page.getByLabel('What should this task do?', { exact: true }).fill('Use only the context this connection may access');
     await panel(page).getByText('More actions', { exact: true }).click();
     await page.getByLabel('Task title', { exact: true }).fill('Scoped consumer');
     await page.getByRole('combobox', { name: 'Model or agent', exact: true }).selectOption(JSON.stringify(['controlled-model', 'model.generate']));
-    const permissions = panel(page).locator('.task-permissions');
-    await permissions.locator(':scope > summary').focus();
-    await page.keyboard.press('Enter');
-    await expect(permissions).toHaveAttribute('open', '');
-    const projects = permissions.locator('details').filter({ has: page.getByText('Daemon files', { exact: true }) });
-    await projects.locator('summary').focus();
-    await page.keyboard.press('Enter');
-    await expect(projects).toHaveAttribute('open', '');
-    await expect(panel(page)).toContainText('No native folders are available with this connection’s permissions.');
+    await expect(panel(page).getByText('Daemon files', { exact: true })).toHaveCount(0);
+    await expect(panel(page).getByText('Tools & autonomy', { exact: true })).toHaveCount(0);
     await expect(page.getByRole('combobox', { name: 'Daemon folder', exact: true })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Allow folder access', exact: true })).toHaveCount(0);
     await page.locator('.canvas-list article').filter({ has: page.locator('.list-node').filter({ hasText: 'Access restricted' }) }).getByRole('button', { name: 'Connect to…', exact: true }).click();

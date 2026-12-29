@@ -102,6 +102,9 @@ export function selectProject(canvas: CanvasState, catalog: ProjectCatalog, id: 
   if (project && canvas.tasks.some(({ definition }) => definition.paths.length || definition.tools.length
       || definition.execution?.kind === 'explicit' && definition.execution.settings.environment.kind === 'podman'))
     throw new Error('Remove the selected tools or subfolders before changing projects. Your drawing is intact.');
+  if (project && !project.settings.allow_changes && canvas.tasks.some(({ definition }) =>
+    definition.execution?.kind === 'explicit' && definition.execution.access === 'write'))
+    throw new Error(`${project.name} is read-only. Change task access to read only or no project folder before switching. Your current project is unchanged.`);
   const tasks = canvas.tasks.map(task => {
     const definition = { ...task.definition };
     if (project) {

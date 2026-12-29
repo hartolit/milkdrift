@@ -46,6 +46,11 @@ describe('bounded canvas authoring', () => {
     expect(nodes).toContainEqual(expect.objectContaining({ label: 'Offered methods', detail: 'Round 1' }));
     expect(nodes).toContainEqual(expect.objectContaining({ label: 'Round 1', detail: 'Decision · investigate · Need a parser' }));
     expect(nodes).toContainEqual(expect.objectContaining({ label: 'job · Write the parser' }));
+    const decision = snapshot.review.assessments![0].decisions[0];
+    decision.disposition = 'refused';
+    decision.reason = 'invalid task transition: only investigation or repair can introduce work';
+    expect(projectGraph(canvas, snapshot).nodes.find(node => node.id === review.id)?.detail)
+      .toContain('The proposed task changes did not match');
     snapshot.review.assessments = [];
     expect(projectGraph(canvas, snapshot).nodes.some(node => node.label === 'Offered methods')).toBe(false);
   });
@@ -138,7 +143,7 @@ describe('bounded canvas authoring', () => {
 
   it('uses a configured process slot without asking for its mechanical name', () => {
     const configured = session(); const capability = { id: 'cargo-reader', operation: 'process.run' };
-    configured.capabilities = [capability]; configured.authoring = [{ capability, category: 'process', generation: 9, label: 'Read Cargo manifest', inputs: [{ name: 'manifest', label: 'Cargo manifest', required: true, media_type: 'text/plain', max_bytes: 16384, accepts_artifacts: true }], outputs: [], supports_actions: false, supports_tools: false, supports_file_tools: false, allows_additional_inputs: false, default_output: null }];
+    configured.capabilities = [capability]; configured.authoring = [{ capability, category: 'process', generation: 9, label: 'Read Cargo manifest', inputs: [{ name: 'manifest', label: 'Cargo manifest', required: true, media_type: 'text/plain', max_bytes: 16384, accepts_artifacts: true }], outputs: [], side_effect: 'none', requires_allow_writes: false, supports_assessment: false, supports_actions: false, supports_tools: false, supports_file_tools: false, allows_additional_inputs: false, default_output: null }];
     const canvas = createCanvas(configured, { kind: 'new' }), task = addCanvasTask(canvas, configured);
     updateInstructions(canvas, task, 'Inspect this manifest');
     expect(() => freezeCanvas(canvas, configured)).toThrow('needs Cargo manifest');

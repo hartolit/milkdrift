@@ -214,9 +214,13 @@ fn direction_conflicts_explain_the_requested_action_without_daemon_diagnostics()
         "--generation",
         "7",
     ];
-    for (action, help) in [
+    let enroll = json!({"kind":"enroll","objective":"Compare","reason":"Review both clients",
+        "operations":[{"capability":"model","operation":"model.generate","generation":3,
+            "allow_tools":false,"allow_writes":false}],"checks":[],"carry":[]});
+    for (action, details, help) in [
         (
             json!({"kind":"attest","check":"paired","reason":"Review"}),
+            json!({}),
             [
                 "owner requirement",
                 "workflow result WORKFLOW VERIFIER",
@@ -225,17 +229,52 @@ fn direction_conflicts_explain_the_requested_action_without_daemon_diagnostics()
         ),
         (
             json!({"kind":"finish","reason":"Review complete"}),
+            json!({}),
             ["open checks", "unsettled tasks", "readable evidence"],
+        ),
+        (
+            enroll.clone(),
+            json!({"requires_allow_writes_index":"0"}),
+            [
+                "Operation 1 requires allow_writes",
+                "external effects",
+                "separate permission",
+            ],
+        ),
+        (
+            enroll,
+            json!({"requires_allow_writes_index":"1"}),
+            [
+                "Enrollment was refused",
+                "generation",
+                "workflow capabilities",
+            ],
+        ),
+        (
+            json!({"kind":"assess","check":"objective","reviewer":"model","sources":[],
+                "round_limit":2,"stall_limit":1,"reason":"Check for drift"}),
+            json!({"reviewer_unsupported":"true"}),
+            [
+                "structured proposals",
+                "workflow capabilities",
+                "workflow follow-up",
+            ],
         ),
     ] {
         fs::write(&plan, serde_json::to_vec(&action)?)?;
+        let refusal = http(
+            409,
+            json!({"protocol":ProtocolVersion::CURRENT,"request_id":null,
+                "code":"conflict","message":PROOF,"retryable":false,"details":details})
+            .to_string(),
+        );
         let server = Server::new(vec![
             negotiation(),
             response(start::choices()?),
-            failure(409, "conflict"),
+            refusal.clone(),
             negotiation(),
             response(start::choices()?),
-            failure(409, "conflict"),
+            refusal,
         ])?;
         let (exit, stdout, stderr) = invoke_mode(&server.endpoint, &args, false, false)?;
         assert_eq!(exit, 4);

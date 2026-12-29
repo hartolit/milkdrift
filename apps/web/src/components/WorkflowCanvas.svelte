@@ -3,7 +3,7 @@
   import type { CanvasState, GraphEdge, GraphNode, Point } from '../lib/canvas';
   let { canvas, nodes, edges, canAuthor, onselect, onconnect, ondropfile, onedge }: {
     canvas: CanvasState; nodes: GraphNode[]; edges: GraphEdge[]; canAuthor: boolean;
-    onselect: (id: string) => void; onconnect: (source: string, target?: string) => void;
+    onselect: (id: string, button: HTMLButtonElement) => void; onconnect: (source: string, target?: string) => void;
     ondropfile: (file: File, target: string) => void; onedge: (edge: GraphEdge) => void;
   } = $props();
   let surface: HTMLDivElement;
@@ -19,7 +19,8 @@
   // selected card after selection or a change in the space beside the editor.
   function reveal(id: string) {
     if (canvas.camera.automatic && frame(.68)) return;
-    const node = nodes.find((entry) => entry.id === id);
+    const node = nodes.find((entry) => entry.id === id)
+      ?? (canvas.camera.automatic ? nodes.find(entry => entry.kind === 'task') : undefined);
     if (!node || !surface?.clientWidth || !surface.clientHeight) return;
     const { x, y, zoom } = canvas.camera;
     const inset = (start: number, size: number, extent: number, before: number, after: number) => {
@@ -151,7 +152,7 @@
             if (!event.key.startsWith('Arrow')) return; event.preventDefault();
             canvas.positions[node.id] = { x: node.position.x + (event.key === 'ArrowLeft' ? -30 : event.key === 'ArrowRight' ? 30 : 0), y: node.position.y + (event.key === 'ArrowUp' ? -30 : event.key === 'ArrowDown' ? 30 : 0) };
           }}>⠿</button>
-          <button class="node-content" aria-label={`${node.label} · ${node.draft ? 'Unsaved changes' : node.status ?? node.state}`} aria-pressed={canvas.selected === node.id && canvas.inspector} onclick={() => onselect(node.id)}><span class="node-type">{node.kind === 'task' ? 'Task' : node.kind === 'boundary' ? 'Outside this page' : 'Input'}{#if node.draft}<span>Unsaved</span>{/if}</span><strong>{node.label}</strong><span class="node-description">{node.detail}</span><span class="node-state {node.state}"><span aria-hidden="true">●</span> {node.state === 'draft' ? 'Draft' : node.state === 'source' ? 'Ready to connect' : node.status ?? node.state}</span></button>
+          <button class="node-content" aria-label={`${node.label} · ${node.draft ? 'Unsaved changes' : node.status ?? node.state}`} aria-pressed={canvas.selected === node.id && canvas.inspector} onclick={(event) => onselect(node.id, event.currentTarget)}><span class="node-type">{node.kind === 'task' ? 'Task' : node.kind === 'boundary' ? 'Outside this page' : 'Input'}{#if node.draft}<span>Unsaved</span>{/if}</span><strong>{node.label}</strong><span class="node-description">{node.detail}</span><span class="node-state {node.state}"><span aria-hidden="true">●</span> {node.state === 'draft' ? 'Draft' : node.state === 'source' ? node.kind === 'boundary' ? 'Outside this page' : edges.some(edge => edge.source === node.id) ? 'Connected' : 'Ready to connect' : node.status ?? node.state}</span></button>
           {#if canAuthor && node.kind !== 'boundary'}<button class="node-port" aria-label={`Connect from ${node.label}`} title="Drag to a task, or choose a destination" onpointerdown={(event) => begin(event, 'wire', node.id)} onclick={() => { if (suppressConnectorClick) suppressConnectorClick = false; else onconnect(node.id); }}><span aria-hidden="true"></span></button>{/if}
         </article>
       {/each}

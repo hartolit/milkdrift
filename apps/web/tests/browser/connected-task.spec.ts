@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { basename } from 'node:path';
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import type { MethodReceiptDto, StorageIncreaseReceipt, TaskSessionDto, WorkflowGrantDto, WorkflowPauseDto, WorkflowReadDto, WorkflowReceipt } from '../../src/lib/protocol.generated';
@@ -60,7 +61,7 @@ const esc = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const inspector = (page: Page) => page.getByRole('complementary', { name: 'Selected item', exact: true });
 const taskNode = (page: Page, title: string) => page.locator('.graph-node.task').filter({ has: page.locator('strong').filter({ hasText: new RegExp(`^${esc(title)}(?: · Task \\d+)?$`) }) });
 const instructions = (page: Page) => page.getByLabel('What should this task do?', { exact: true });
-const apply = (page: Page) => page.locator('.drawing-actions').getByRole('button', { name: /^(Start workflow|Add task|Apply changes)$/ });
+const apply = (page: Page) => page.locator('.drawing-actions').getByRole('button', { name: /^(Start workflow|Run task|Send follow-up|Run correction|Apply changes)$/ });
 
 async function chooseAgent(page: Page, id = config.model_capability!, operation = 'model.generate') {
   await page.getByRole('combobox', { name: 'Model or agent', exact: true }).selectOption(JSON.stringify([id, operation]));
@@ -70,14 +71,14 @@ async function closeDetails(page: Page) {
   if (await close.count()) await close.click();
 }
 async function selectTask(page: Page, title: string) {
-  await expect(page.getByRole('button', { name: '+ Add task', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'New task', exact: true })).toBeEnabled();
   await closeDetails(page);
   await page.getByRole('button', { name: 'Canvas', exact: true }).click();
   await page.getByRole('button', { name: 'Fit', exact: true }).click();
   await taskNode(page, title).locator('.node-content').click();
 }
 async function addTask(page: Page, title: string, id = config.model_capability!, operation = 'model.generate') {
-  await page.getByRole('button', { name: '+ Add task', exact: true }).click();
+  await page.getByRole('button', { name: 'New task', exact: true }).click();
   await describeTask(page, title, id, operation);
 }
 async function describeTask(page: Page, title: string, id: string, operation: string) {
@@ -94,7 +95,8 @@ async function attach(page: Page, file: string | { name: string; mimeType: strin
   const selected = page.waitForEvent('filechooser');
   await inspector(page).getByRole('button', { name: 'Attach file', exact: true }).click();
   await (await selected).setFiles(file);
-  await expect(inspector(page)).toContainText('A captured file');
+  await expect(inspector(page)).toContainText(typeof file === 'string' ? basename(file) : file.name);
+  await expect(instructions(page)).toBeVisible();
 }
 async function addText(page: Page, text: string) {
   await inspector(page).getByRole('button', { name: '+ Add input', exact: true }).click();
@@ -154,7 +156,7 @@ async function createSimpleWorkflow(page: Page, title: string) {
   await waitState(page, title, 'completed');
 }
 async function workflowDecision(page: Page, decision: 'wait' | 'continue', question = '') {
-  await expect(page.getByRole('button', { name: '+ Add task', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'New task', exact: true })).toBeEnabled();
   await page.getByRole('button', { name: 'Workflow', exact: true }).click();
   const submitted = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith('/changes'));
   if (decision === 'wait') {
@@ -164,7 +166,7 @@ async function workflowDecision(page: Page, decision: 'wait' | 'continue', quest
   } else await page.getByRole('button', { name: 'Resume workflow', exact: true }).click();
   expect((await submitted).ok()).toBe(true);
   await expect(page.getByRole('region', { name: 'Workflow pause', exact: true })).toHaveCount(decision === 'wait' ? 1 : 0);
-  await expect(page.getByRole('button', { name: '+ Add task', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'New task', exact: true })).toBeEnabled();
 }
 async function connectNodes(page: Page, source: string, destination: string, outcome = false) {
   await closeDetails(page);
@@ -188,8 +190,8 @@ test('a project owner recovers registration and reviews current access with a se
     await connect(page, config.a);
     await newTask(page, 'Check file tool availability', config.planning_capability!);
     await inspector(page).getByText('Tools & autonomy', { exact: true }).click();
-    await inspector(page).getByText('Daemon files', { exact: true }).click();
-    await expect(inspector(page)).toContainText(/do not support native file tools|No native folders/);
+    await expect(inspector(page).getByText('Daemon files', { exact: true })).toHaveCount(0);
+    await expect(inspector(page).getByRole('button', { name: 'Allow folder access' })).toHaveCount(0);
     await expect(inspector(page).getByLabel('Daemon folder')).toHaveCount(0);
     return;
   }
@@ -276,15 +278,15 @@ test('a project owner recovers registration and reviews current access with a se
     await (await findWorkflow(other, title)).match.click();
     await button(other, 'Read result').click();
     await expect(inspector(other)).toContainText('Accepted project access · Read only');
-    await button(other, 'Follow up').click();
+    await button(other, 'Follow up on this answer').click();
     await expect(other.getByRole('combobox', { name: 'Task access', exact: true })).toHaveValue('none');
     await chooseAgent(other);
     const next = 'Summarize the measurement';
     await instructions(other).fill(next);
     await button(other, 'Review project access').click();
-    await expect(inspector(other)).toContainText('Effective access · No files');
+    await expect(inspector(other)).toContainText('No project folder access');
     const sent = other.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/changes'));
-    await button(other, 'Add task').click();
+    await button(other, 'Send follow-up').click();
     expect((await sent).postDataJSON().changes[0].definition).toMatchObject({
       execution: { kind: 'explicit', expected_generation: 3, tools: [], access: 'none' }, tools: [], paths: [], actions: null,
     });
@@ -353,7 +355,7 @@ test('a queued missing-input task can be edited and repaired through the same in
   await waitMissing(page, title);
   await expect(inspector(page)).toContainText('Inspect only the captured runtime Cargo manifest');
   await supply(page, config.input_b); await apply(page).click();
-  await expect(page.getByRole('button', { name: '+ Add task', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'New task', exact: true })).toBeEnabled();
   if (await page.getByRole('button', { name: 'Refresh workflow for review', exact: true }).isVisible()) {
     await page.getByRole('button', { name: 'Refresh workflow for review', exact: true }).click(); await apply(page).click();
   }
@@ -387,7 +389,7 @@ test('the left inspector preserves a long-title draft, keyboard focus and enlarg
   await expect(page.locator('.canvas-view')).toHaveCSS('display', 'none');
   await expect(instructions(page)).toHaveValue(draft);
   await page.screenshot({ path: testInfo.outputPath('phone-task-sheet.png'), fullPage: true });
-  await page.getByRole('button', { name: 'Show canvas', exact: true }).click();
+  await page.getByRole('button', { name: 'Back to canvas', exact: true }).click();
   await expect(page.locator('.graph-surface')).toBeVisible();
   expect(await page.locator('.graph-plane').getAttribute('style')).toBe(beforeSheet);
   await expect(instructions(page)).toHaveValue(draft);
@@ -525,7 +527,7 @@ test('one task leads directly to its answer and a deliberate follow-up without t
   await page.screenshot({ path: testInfo.outputPath('first-answer.png'), fullPage: true });
   let submissions = 0;
   page.on('request', (r) => { if (r.method() === 'POST' && r.url().endsWith('/changes')) submissions++; });
-  await page.getByRole('button', { name: 'Follow up', exact: true }).click();
+  await page.getByRole('button', { name: 'Follow up on this answer', exact: true }).click();
   await expect(instructions(page)).toBeFocused();
   await expect(inspector(page)).toContainText(title);
   await instructions(page).fill(next);
@@ -548,12 +550,11 @@ test('a fresh browser follows up on the retained delay answer without inheriting
   const graph = page.getByRole('region', { name: 'Workflow canvas' });
   await expect(graph).toBeVisible();
   await expect(taskNode(page, title)).toBeInViewport();
-  await expect(page.getByRole('button', { name: '+ Add task' })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'New task' })).toBeEnabled();
   await expect(inspector(page)).toContainText('cannot run commands');
-  await inspector(page).getByText('Tools & autonomy', { exact: true }).click();
+  await expect(inspector(page).getByText('Tools & autonomy', { exact: true })).toHaveCount(0);
   await expect(inspector(page).getByLabel('Let this model propose follow-up tasks')).toHaveCount(0);
-  await inspector(page).getByText('Daemon files', { exact: true }).click();
-  await expect(inspector(page)).toContainText('do not support native file tools');
+  await expect(inspector(page).getByText('Daemon files', { exact: true })).toHaveCount(0);
   await expect(inspector(page).getByLabel('Daemon folder', { exact: true })).toHaveCount(0);
   await attach(page, { name: 'delay-report.txt', mimeType: 'text/plain', buffer: Buffer.from('[redacted-delay-example] Two browsers on one daemon. A later update took 40.7 seconds including setup.') });
   await apply(page).click();
@@ -566,7 +567,7 @@ test('a fresh browser follows up on the retained delay answer without inheriting
     await fresh.goto('/'); await connect(fresh, config.a); await discoverWorkflow(fresh, title);
     await fresh.getByRole('button', { name: 'Read result', exact: true }).click();
     await expect(fresh.getByTestId('result-output')).toHaveText(firstAnswer);
-    await fresh.getByRole('button', { name: 'Follow up', exact: true }).click();
+    await fresh.getByRole('button', { name: 'Follow up on this answer', exact: true }).click();
     await expect(inspector(fresh)).toContainText(title);
     await instructions(fresh).fill(next);
     const submission = fresh.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/changes'));
@@ -583,7 +584,7 @@ test('a fresh browser follows up on the retained delay answer without inheriting
       await expect(card).toBeInViewport({ ratio: .99 });
     }
     await expect(inspector(fresh)).toContainText('Run by controlled-brief-review');
-    await expect(inspector(fresh)).toContainText(`Used the answer from “${title}” (final_text).`);
+    await expect(inspector(fresh)).toContainText(`Used the answer from “${title}”.`);
     await fresh.screenshot({ path: testInfo.outputPath('delay-return.png'), fullPage: true });
   } finally { await fresh.close(); }
 });
@@ -623,7 +624,7 @@ test('the daemon admits model-authored parallel research and correction without 
   await selectTask(page, title);
   await page.getByText('Tools & autonomy', { exact: true }).click();
   await page.getByLabel('Let this model propose follow-up tasks', { exact: true }).check();
-  await page.getByLabel('Let it retry refused proposals within this workflow’s limits', { exact: true }).check();
+  await page.getByLabel('Retry proposals with an invalid format', { exact: true }).check();
   await page.getByRole('button', { name: 'Workflow', exact: true }).click();
   await page.getByLabel('Finish when required work settles', { exact: true }).uncheck();
   let continuations = 0;
@@ -914,7 +915,7 @@ test('an independent renewal preserves a tighter task limit, past spending and t
     await expect(inspector(reviewer).getByText('Missing required input', { exact: true })).toBeVisible();
     await expect(inspector(reviewer).getByText('Protected for execution records', { exact: true })).toBeVisible();
     await inspector(reviewer).getByText(/^Capacity & waits/).click();
-    for (const name of ['New workflow', 'Resume workflow', '+ Add task', 'Review limits']) {
+    for (const name of ['New workflow', 'Resume workflow', 'New task', 'Review limits']) {
       await expect(reviewer.getByRole('button', { name, exact: true })).toHaveCount(0);
       await expect(page.getByRole('button', { name, exact: true })).toBeEnabled();
     }
@@ -1125,7 +1126,7 @@ test('an actual daemon authorization refusal disposes the inaccessible drawing',
   await page.unroute('**/v1/workflows/*/changes'); await openSavedConnections(page); await page.getByRole('button', { name: /^Studio A/ }).click();
   await page.getByLabel('Bearer credential').fill(config.a.token); await page.getByRole('button', { name: 'Connect', exact: true }).click();
   await discoverWorkflow(page, title); await expect(page.locator('.graph-node.task')).toHaveCount(1);
-  await page.getByRole('button', { name: '+ Add task', exact: true }).click(); await expect(page.getByRole('combobox', { name: 'Model or agent', exact: true })).toHaveValue('');
+  await page.getByRole('button', { name: 'New task', exact: true }).click(); await expect(page.getByRole('combobox', { name: 'Model or agent', exact: true })).toHaveValue('');
 });
 
 test('a retained named process result feeds a model through a visible connector after reconnect', async ({ page, browser }, testInfo) => {
@@ -1285,7 +1286,7 @@ test('independent clients share a recovered rename and distinguish duplicate nam
   await connect(second, config.a);
   await second.getByRole('searchbox').fill(`No workflow matches this ${Date.now()}`);
   await second.getByRole('button', { name: 'Search', exact: true }).click();
-  await expect(second.getByRole('heading', { name: /^No (matching workflows|matches on this page)$/ })).toBeVisible();
+  await expect(second.getByRole('heading', { name: /^No (match yet|matching workflows|matches on this page)$/ })).toBeVisible();
   await connect(first, config.b);
   await openSavedConnections(first);
   await first.getByRole('button', { name: /^Studio A/ }).click();
@@ -1420,7 +1421,8 @@ test('touch alternatives distinguish duplicate task titles and preserve assignme
 test('dragging a source connector uses the same visible connection action and keeps drawing local', async ({ page }) => {
   await page.goto('/'); await connect(page, config.a); await newTask(page, 'Use dragged context');
   await closeDetails(page);
-  await page.getByRole('button', { name: '+ Text', exact: true }).click();
+  await page.getByRole('button', { name: 'Inputs', exact: true }).click();
+  await page.getByRole('button', { name: 'Add text to canvas', exact: true }).click();
   await page.getByLabel('Input text', { exact: true }).fill('Research context to connect');
   await closeDetails(page); await page.getByRole('button', { name: 'Fit', exact: true }).click();
   const source = await page.getByRole('button', { name: 'Connect from Research context to connect', exact: true }).boundingBox();
@@ -1441,7 +1443,7 @@ test('dragging a source connector uses the same visible connection action and ke
 test('the finite drawing limit retains all thirty-two tasks and provides a discard path', async ({ page }) => {
   await page.goto('/'); await connect(page, config.a); await newTask(page, 'First retained draft');
   for (let index = 1; index < 32; index++) await addTask(page, `Retained draft ${index + 1}`);
-  await page.getByRole('button', { name: '+ Add task', exact: true }).click();
+  await page.getByRole('button', { name: 'New task', exact: true }).click();
   await expect(page.getByRole('alert')).toContainText('at most 32 changes');
   await expect(page.locator('.graph-node.is-draft.task')).toHaveCount(32);
   await expect(instructions(page)).toHaveValue('Retained draft 32');
@@ -1511,14 +1513,14 @@ test('replacing a shared input visibly affects future starts while an earlier ta
   for (const task of [title, future]) {
     await expect(taskNode(page, task).locator('.node-description')).toHaveText('Waiting for a required input');
   }
-  await expect(page.getByRole('button', { name: '+ Add task', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'New task', exact: true })).toBeEnabled();
   await closeDetails(page); await page.getByRole('button', { name: 'Fit', exact: true }).click();
   await page.locator('.graph-node.source .node-content').first().click();
   await expect(inspector(page)).toContainText(title); await expect(inspector(page)).toContainText(future);
   await page.getByLabel('Replacement text', { exact: true }).fill('Original shared context');
   await page.getByRole('button', { name: 'Supply input', exact: true }).click(); await apply(page).click();
   await waitState(page, title, 'completed'); await expect(taskNode(page, future).locator('.node-state')).toContainText('queued');
-  await expect(page.getByRole('button', { name: '+ Add task', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'New task', exact: true })).toBeEnabled();
   await closeDetails(page); await page.getByRole('button', { name: 'Fit', exact: true }).click();
   await page.locator('.graph-node.source .node-content').filter({ hasText: 'Original shared context' }).click();
   await expect(inspector(page).getByText(/^Affected future tasks:/)).toHaveText(`Affected future tasks: ${future}.`);

@@ -8,6 +8,10 @@ main.canvas-main { padding: 0; min-height: 0; height: 100dvh; overflow: hidden; 
 .canvas-title h1 { font-size: 1rem; max-width: 42ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 0; letter-spacing: -.015em; }
 .canvas-title .eyebrow { font-size: .63rem; margin: 0 0 3px; }
 .canvas-title .direction-link { display: block; max-width: min(100%, 55ch); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left; padding: 3px 0; font-size: .76rem; }
+.shared-inputs { position: relative; }
+.input-menu { position: absolute; inset: calc(100% + 6px) 0 auto auto; z-index: 10; width: min(250px, 85vw); padding: 12px; background: #171d2d; border: 1px solid #424963; border-radius: 10px; box-shadow: 0 8px 26px #0006; }
+.input-menu p { font-size: .79rem; line-height: 1.5; margin: 0 0 6px; color: var(--muted); }
+.input-menu button { display: block; width: 100%; margin-top: 6px; }
 .canvas-toolbar-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
 .canvas-toolbar-actions button { padding: 8px 11px; min-height: 38px; font-size: .8rem; }
 .canvas-workspace:has(> .workflow-pause) { grid-template-rows: auto auto minmax(0, 1fr) auto; }
@@ -127,7 +131,7 @@ main.canvas-main { padding: 0; min-height: 0; height: 100dvh; overflow: hidden; 
 .canvas-empty h2 { font-size: 1.13rem; }.canvas-empty p { font-size: .8rem; color: #8f9cb4; }.canvas-empty button { pointer-events: auto; margin-top: 10px; }
 .canvas-status { min-width: 0; min-height: 48px; display: flex; align-items: center; justify-content: space-between; gap: 12px; background: #101521; border-top: 1px solid #2e3448; padding: 9px 20px; font-size: .7rem; color: #aab5c9; }
 .canvas-status > div, .drawing-actions { display: flex; align-items: center; gap: 10px; }.canvas-status button { font-size: .75rem; padding: 7px 10px; }
-.canvas-status > div:first-child { min-width: 0; }.canvas-status > div:first-child > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.canvas-status > div:first-child { min-width: 0; flex-wrap: wrap; row-gap: 3px; }.canvas-status > div:first-child > span:not(.status-dot) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .drawing-actions { flex-shrink: 0; min-width: 0; flex-wrap: wrap; }.drawing-actions > span { font-size: .68rem; }
 .canvas-message { position: absolute; bottom: 58px; left: 20px; right: 20px; z-index: 3; margin: 0; padding: 12px 14px; max-height: 26dvh; overflow: auto; box-shadow: 0 7px 24px #0008; }
 .canvas-workspace:has(.inspector-visible) > .canvas-message { left: calc(clamp(300px, 35%, 460px) + 10px); }
@@ -141,9 +145,11 @@ main.canvas-main { padding: 0; min-height: 0; height: 100dvh; overflow: hidden; 
   .canvas-workspace:has(.inspector-visible) > .canvas-message { left: 10px; }
   .canvas-connections:not([open]) { max-width: none; }.canvas-connections:not([open]) summary { white-space: nowrap; }
   .workspace.canvas-active .app-header { display: flex; min-height: 54px; height: 54px; padding: 7px 12px; gap: 8px; flex-wrap: nowrap; }.canvas-active .context-title { display: none; }.canvas-active .workspace-context { min-width: 0; }.canvas-active .workspace-context .eyebrow { font-size: .63rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.canvas-active .header-status { font-size: 0; padding: 4px; border: 0; }.canvas-active .navigation-toggle { font-size: .8rem; padding: 8px; min-height: 40px; }
-  main.canvas-main { height: calc(100dvh - 54px); padding: 0; }.canvas-workspace { min-height: 400px; }.canvas-toolbar { min-height: 84px; gap: 6px; flex-wrap: wrap; padding: 9px 12px; }.canvas-title { width: 100%; max-width: 100%; }.canvas-title h1 { font-size: .9rem; max-width: 34ch; }.canvas-title .eyebrow { display: none; }.canvas-toolbar-actions { width: 100%; gap: 5px; }.canvas-toolbar-actions button { min-height: 40px; font-size: .72rem; padding: 7px 9px; }
+  main.canvas-main { height: calc(100dvh - 54px); padding: 0; }.canvas-workspace { min-height: 400px; }.canvas-toolbar { min-height: 84px; gap: 6px; flex-wrap: wrap; padding: 9px 12px; }.canvas-title { width: 100%; max-width: 100%; }.canvas-title h1 { font-size: .9rem; max-width: 34ch; }.canvas-title .eyebrow:not(.project-name) { display: none; }.canvas-title .project-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }.canvas-toolbar-actions { width: 100%; gap: 5px; }.canvas-toolbar-actions button { min-height: 40px; font-size: .72rem; padding: 7px 9px; }
   .canvas-toolbar-actions .pause-suffix { display: none; }
-  .canvas-toolbar-actions button { padding-inline: 7px; }
+  .canvas-toolbar-actions button { padding-inline: 6px; }
+  .canvas-toolbar-actions > button { max-width: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .canvas-toolbar-actions .shared-inputs { margin-left: auto; }
   .canvas-body.inspector-visible { grid-template-columns: minmax(0, 1fr); grid-template-rows: clamp(45%, 290px, 56%) minmax(0, 1fr); }
   .canvas-inspector { grid-row: 2; border-top: 1px solid #35354b; border-right: 0; padding-inline: 15px; }
   .canvas-view { grid-row: 1; }

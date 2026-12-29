@@ -52,7 +52,7 @@ if (path) test('a returning owner reviews a challenge and redirects a paused inv
 
   async function decide(decision: Extract<WorkflowDecisionDto, { kind: 'enroll' | 'redirect' }>, generation: number) {
     await review.getByLabel('Objective', { exact: true }).fill(decision.objective);
-    await review.locator('label').filter({ hasText: seed.calibration }).getByRole('checkbox').check();
+    await review.locator(`label[data-task="${seed.calibration}"]`).getByRole('checkbox').check();
     await review.getByLabel('Reason for this decision').fill(decision.reason);
     const previewRead = page.waitForResponse((response) => response.url() === base + '/direction-preview' && response.request().method() === 'POST');
     await button('Preview decision').click();
@@ -65,7 +65,7 @@ if (path) test('a returning owner reviews a challenge and redirects a paused inv
     await expect(review.getByText('Permission before and after')).toBeVisible();
     await expect(paused).toBeVisible();
     const submission = page.waitForResponse((response) => response.url() === base + '/changes' && response.request().method() === 'POST');
-    await button(decision.kind === 'enroll' ? 'Confirm enrollment' : 'Confirm redirect').click();
+    await button(decision.kind === 'enroll' ? 'Confirm objective and permissions' : 'Confirm redirect').click();
     const response = await submission;
     expect(response.ok()).toBe(true);
     const receipt = decodeResponse<WorkflowReceipt>(await response.json());
@@ -75,17 +75,18 @@ if (path) test('a returning owner reviews a challenge and redirects a paused inv
       request_id: receipt.request_id, expected_generation: generation,
       changes: [{ kind: 'guide', decision, preview: preview.proof }],
     });
-    await expect(review.getByRole('heading', { name: `Current direction · generation ${receipt.generation}`, exact: true })).toBeVisible();
+    await expect(review.getByRole("heading", { name: "Current direction", exact: true })).toBeVisible();
+    await expect(review.getByText(`Current direction · generation ${receipt.generation}`, { exact: true })).toHaveCount(1);
     await expect(review.getByText(decision.objective, { exact: true })).toBeVisible();
     await expect(paused).toBeVisible();
     return receipt;
   }
 
-  await button('Start manual steering').click();
+  await button('Set objective and permissions').click();
   for (const selection of seed.operations) {
-    const label = review.locator('label').filter({ hasText: `${selection.capability} · ${selection.operation}` });
-    await expect(label).toContainText(`generation ${selection.generation}`);
+    const label = review.locator(`label[data-capability="${selection.capability}"][data-operation="${selection.operation}"]`);
     await label.getByRole('checkbox').check();
+    await expect(review.locator('details').filter({ hasText: `${selection.capability} · ${selection.operation}` })).toContainText(`generation ${selection.generation}`);
   }
   const enrollment = await decide({
     kind: 'enroll', objective: 'Investigate the delay in local daemon reads.',

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, expect, it, vi } from 'vitest';
 import App from '../App.svelte';
 import { acceptedTask, delayedRead, session, worker, workerEnvironment, workerOffer, workflow } from '../lib/canvas.test-fixtures';
@@ -83,6 +83,90 @@ it('starts a draft from a saved project and still requires a review before sendi
   expect(screen.getByLabelText('What should this task do?')).toHaveProperty('value', title);
 });
 
+it('distinguishes each task’s attached copies and answers from its project folder permissions', async () => {
+  const { request } = await connect((path, body) => {
+    if (path === '/v1/task-inputs') return { input_id: 'uploaded-notes', name: 'workshop-notes.md' };
+    if (path === '/v1/project-preview') return resolved((body as ProjectPreviewRequest).definition);
+  });
+  await newProjectTask();
+  await change('Task access', 'none');
+  expect(screen.getByText(/Attached inputs still go to this task/)).toBeTruthy();
+  await click('Attach file');
+  const file = { name: 'workshop-notes.md', size: 5, arrayBuffer: async () => new TextEncoder().encode('Notes').buffer };
+  await fireEvent.change(screen.getByLabelText('Attach text file'), { target: { files: [file] } });
+  await screen.findByRole('button', { name: 'Connect from workshop-notes.md' });
+  await click('New task');
+  await input('What should this task do?', 'Write the report');
+  await click(`Connect from ${title}`);
+  await selectOption('Destination task', /Write the report/);
+  await change('Result to use', 'final_text');
+  await click('Connect');
+  await click('Review project access');
+  const first = within(await screen.findByRole('region', { name: title }));
+  const second = within(screen.getByRole('region', { name: 'Write the report' }));
+  expect(first.getByText('Copy of workshop-notes.md')).toBeTruthy();
+  expect(first.getByText('Effective access · No project folder access')).toBeTruthy();
+  expect(first.getByText('Technical details').closest('details')?.open).toBe(false);
+  expect(first.getByText(/model.generate/).closest('details')).toBeTruthy();
+  expect(second.queryByText(/workshop-notes.md/)).toBeNull();
+  expect(second.getByText(`Answer from “${title}”`)).toBeTruthy();
+  expect(second.getByText('Effective access · Read & write')).toBeTruthy();
+  expect(second.getByText(/can change real files/).closest('details')).toBeNull();
+  expect(request.mock.calls.some(([path]) => path === '/v1/workflows')).toBe(false);
+});
+
+it('reviews the correction’s retained permissions and only names readable captured files', async () => {
+  const original = acceptedTask();
+  original.state = 'completed';
+  original.definition = resolved(original.definition);
+  original.definition.actions = { automatic_repair: true };
+  original.definition.inputs = {
+    file: { kind: 'inline', value: { kind: 'uploaded', input_id: 'accepted-file' } },
+    hidden: { kind: 'inline', value: { kind: 'uploaded', input_id: 'other-file' } },
+  };
+  original.inline_inputs.file = { availability: 'available', value: { restricted: false, kind: 'text_file',
+    name: 'schedule.md', text: 'Original schedule', text_truncated: false, digest: 'file-digest', artifact_id: null } };
+  original.inline_inputs.hidden = { availability: 'restricted', value: null };
+  const existing = { ...workflow([original]), project_id: project.id };
+  const { request } = await connect((path, body) => {
+    if (path.startsWith('/v1/workflows?')) return { items: [existing], next_cursor: null, truncated: false };
+    if (path === '/v1/workflows/workflow-a') return existing;
+    if (path.endsWith('/tasks/accepted-task')) return original;
+    if (path === '/v1/project-preview') return resolved((body as ProjectPreviewRequest).definition);
+  });
+  await fireEvent.click(screen.getByRole('heading', { name: existing.title }).closest('button')!);
+  await click('Accepted task · completed');
+  await click('Create correction');
+  expect(screen.getByText(/Can change files in/).textContent).toContain(project.folder);
+  expect(screen.getByText(/Accepted proposals can run automatically/).textContent).toContain('Automatic format retries');
+  await input('What should this task do?', 'Check the start time again');
+  await click('Review project access');
+  await screen.findByRole('button', { name: 'Run correction' });
+  const review = within(screen.getByRole('region', { name: 'Correction: Accepted task' }));
+  expect(review.getByText('Copy of schedule.md')).toBeTruthy();
+  expect(review.getByText('Attached input · Name unavailable')).toBeTruthy();
+  expect(review.queryByText(/other-file|Original schedule/)).toBeNull();
+  expect(review.getByText('Effective access · Read & write')).toBeTruthy();
+  expect(request.mock.calls.some(([path]) => path.endsWith('/changes'))).toBe(false);
+});
+
+it('explains how to use attached inputs when the model cannot use project file tools', async () => {
+  const [model] = session().authoring;
+  const { request } = await connect((path, body) => {
+    if (path === '/v1/project-preview') return resolved((body as ProjectPreviewRequest).definition);
+  }, { authoring: [{ ...model, supports_actions: false, supports_tools: false, supports_file_tools: false }] });
+  await newProjectTask();
+  expect(screen.getByText(/This model cannot use host file tools/)).toBeTruthy();
+  expect(screen.getByRole('option', { name: /Read files only/ })).toHaveProperty('disabled', true);
+  expect(screen.queryByText('Tools & autonomy')).toBeNull();
+  await change('Task access', 'none');
+  await click('Review project access');
+  await screen.findByText('Effective access · No project folder access');
+  expect(request.mock.calls.find(([path]) => path === '/v1/project-preview')?.[1]).toMatchObject({
+    definition: { execution: { kind: 'explicit', access: 'none', tools: [] } },
+  });
+});
+
 it('reviews proposal authority separately from file access and refuses a changed repair setting', async () => {
   let mismatch = false;
   const { request } = await connect((path, body) => {
@@ -96,12 +180,12 @@ it('reviews proposal authority separately from file access and refuses a changed
   await fireEvent.click(screen.getByText('Tools & autonomy'));
   await fireEvent.click(screen.getByLabelText('Let this model propose follow-up tasks'));
   await click('Review project access');
-  await screen.findByText(/Automatic proposal repair is off/);
+  await screen.findByText(/Automatic format retries are off/);
   await click('Back to draft');
   await fireEvent.click(screen.getByText('Tools & autonomy'));
-  await fireEvent.click(screen.getByLabelText(/Let it retry refused proposals/));
+  await fireEvent.click(screen.getByLabelText('Retry proposals with an invalid format'));
   await click('Review project access');
-  await screen.findByText(/Automatic proposal repair is on/);
+  await screen.findByText(/Automatic format retries are on/);
   await click('Back to draft');
   mismatch = true;
   await click('Review project access');
@@ -286,7 +370,7 @@ it('keeps new work optional, checks every project selection with the daemon and 
   await input('What should this task do?', title);
   expect(screen.getByRole('button', { name: 'Start workflow' })).toBeTruthy();
   await change('Workflow project', project.id);
-  await click('+ Add task');
+  await click('New task');
   await input('What should this task do?', 'Review the report');
   await click('Review project access');
   await screen.findByRole('button', { name: 'Start workflow' });
@@ -331,7 +415,7 @@ it('refuses mismatched previews, invalidates a reviewed generation and retains e
   expect(screen.queryByRole('button', { name: 'Start workflow' })).toBeNull();
   await click('Back to draft');
   expect(screen.getByLabelText('What should this task do?')).toHaveProperty('value', title);
-  await click('Use current project generation');
+  await click('Keep my access choice');
   await click('Review project access');
   const previews = request.mock.calls.filter(([path]) => path === '/v1/project-preview');
   expect(previews.at(-1)?.[1]).toMatchObject({ definition: { tools: [], paths: [], execution: {
@@ -467,7 +551,7 @@ it('asks for a workflow refresh before an outdated project preview or approval',
     if (path === '/v1/project-preview') return resolved((body as ProjectPreviewRequest).definition);
   });
   await fireEvent.click(screen.getByRole('heading', { name: existing.title }).closest('button')!);
-  await click('+ Add task');
+  await click('New task');
   await input('What should this task do?', title);
   existing = { ...existing, generation: 6 };
   await refresh();
@@ -476,11 +560,11 @@ it('asks for a workflow refresh before an outdated project preview or approval',
   expect(request.mock.calls.some(([, body]) => body)).toBe(false);
   await click('Refresh workflow for review');
   await click('Review project access');
-  await screen.findByRole('button', { name: 'Add task' });
+  await screen.findByRole('button', { name: 'Run task' });
   existing = { ...existing, generation: 7 };
   await refresh();
   await screen.findByText(/workflow changed during review/);
-  expect(screen.queryByRole('button', { name: 'Add task' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Run task' })).toBeNull();
   await click('Refresh workflow for review');
   expect(await screen.findByLabelText('What should this task do?')).toHaveProperty('value', title);
   expect(request.mock.calls.filter(([, body]) => body).map(([path]) => path)).toEqual(['/v1/project-preview']);
@@ -504,10 +588,10 @@ it('keeps the task selected during the session check for a confirmed project add
     }
   });
   await fireEvent.click(screen.getByRole('heading', { name: existing.title }).closest('button')!);
-  await click('+ Add task');
+  await click('New task');
   await input('What should this task do?', title);
   await click('Review project access');
-  const confirm = await screen.findByRole('button', { name: 'Add task' });
+  const confirm = await screen.findByRole('button', { name: 'Run task' });
   const check = delayedRead<TaskSessionDto>();
   request.mockReturnValueOnce(check.promise);
   await fireEvent.click(confirm);
@@ -603,6 +687,82 @@ it('retains the unsaved defaults through a rename and rechecks them against the 
     { kind: 'rename', expected_generation: 1, project_id: project.id, name: 'Updated selection' },
     { kind: 'settings', expected_generation: 3, project_id: project.id, settings: { environment: { kind: 'host' }, allow_changes: false } },
   ]);
+});
+
+it('opens project work without the previous search and makes using writable defaults an explicit action', async () => {
+  const { request } = await connect(() => undefined);
+  const search = screen.getByRole('searchbox');
+  await fireEvent.input(search, { target: { value: 'another subject' } });
+  await fireEvent.submit(search.closest('form')!);
+  await click('Projects');
+  await change('Project', project.id);
+  await click('View workflows in Research');
+  expect(screen.getByRole('searchbox')).toHaveProperty('value', '');
+  expect(screen.getByLabelText('Filter by project')).toHaveProperty('value', project.id);
+  expect(request.mock.calls.some(([path]) => path === '/v1/workflows?limit=50&search=&project_id=project%3Aone')).toBe(true);
+  expect(screen.getByText('Default access · Read & write')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Create a workflow' })).toBeNull();
+  await click('Start without a project');
+  expect(await screen.findByLabelText('Workflow project')).toHaveProperty('value', '');
+  expect(screen.queryByLabelText('Task access')).toBeNull();
+  await click('Discard draft');
+  await click('New workflow in Research');
+  expect(await screen.findByLabelText('Workflow project')).toHaveProperty('value', project.id);
+  expect(screen.getByLabelText('Task access')).toHaveProperty('value', 'project');
+  expect(document.activeElement).toBe(screen.getByLabelText('What should this task do?'));
+  expect(request.mock.calls.every(([, body]) => !body)).toBe(true);
+});
+
+it('keeps the original project and access on a draft when returning through a different project filter', async () => {
+  const second = { ...project, id: 'two', name: 'Other work', folder: '/work/other' };
+  await connect(path => {
+    if (path.startsWith('/v1/projects?')) return { items: [project, second], next_cursor: null };
+  });
+  await newProjectTask();
+  await change('Task access', 'none');
+  await click('All workflows');
+  await change('Filter by project', second.id);
+  expect(screen.queryByRole('button', { name: 'New workflow in Other work' })).toBeNull();
+  expect(screen.getByText(/Research · Unsent/)).toBeTruthy();
+  await click('Resume draft · ' + title);
+  expect(await screen.findByLabelText('Workflow project')).toHaveProperty('value', project.id);
+  expect(screen.getByLabelText('Task access')).toHaveProperty('value', 'none');
+  expect(screen.getByLabelText('What should this task do?')).toHaveProperty('value', title);
+});
+
+it('keeps the original project until explicit write access is compatible with a read-only destination', async () => {
+  const second = { ...project, id: 'two', name: 'Archive', folder: '/work/archive',
+    settings: { ...project.settings, allow_changes: false } };
+  const { request } = await connect(path => {
+    if (path.startsWith('/v1/projects?')) return { items: [project, second], next_cursor: null };
+  });
+  await newProjectTask();
+  await change('Task access', 'write');
+  await change('Workflow project', second.id);
+  expect(await screen.findByText(/Archive is read-only/)).toBeTruthy();
+  expect(screen.getByLabelText('Workflow project')).toHaveProperty('value', project.id);
+  expect(screen.getByLabelText('Task access')).toHaveProperty('value', 'write');
+  await change('Task access', 'read');
+  await change('Workflow project', second.id);
+  expect(screen.getByLabelText('Workflow project')).toHaveProperty('value', second.id);
+  expect(screen.getByLabelText('Task access')).toHaveProperty('value', 'read');
+  expect(screen.getByText('/work/archive').parentElement?.textContent).toContain('Can read files in');
+  expect(request.mock.calls.every(([, body]) => !body)).toBe(true);
+});
+
+it('keeps the new draft’s project available when the list moves to a different project page', async () => {
+  await connect(path => {
+    if (path === '/v1/projects?limit=30') return { items: [project], next_cursor: 'more' };
+    if (path === '/v1/projects?limit=30&cursor=more') return { items: [], next_cursor: null };
+    if (path === '/v1/projects/project%3Aone') return project;
+  });
+  await newProjectTask();
+  await click('All workflows');
+  await click('Next projects');
+  await screen.findByRole('button', { name: 'First projects' });
+  await click('Resume draft · ' + title);
+  expect(await screen.findByLabelText('Task access')).toHaveProperty('value', 'project');
+  expect(screen.getByLabelText('Workflow project')).toHaveProperty('value', project.id);
 });
 
 it('loads the authorized project page and starts a fresh workflow search for each filter', async () => {

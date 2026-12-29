@@ -203,13 +203,6 @@ all earlier work. Use `null` for `dissent` if there is no challenge.
 }
 ```
 
-For an unattended investigation use the same commands with an
-[`assess` decision](../../docs/reference/control-api.md#ongoing-assessment).
-The original owner needs the separate `workflow_assessor` permission.
-After reconnecting, `workflow show` includes the evidence gap, spending,
-review source, recent dispositions and admitted task IDs. Use
-`disable_assessment` to withdraw permission for a check.
-
 Use the workflow generation you reviewed. Choose a new output file in a private directory.
 The preview displays each affected task's old and proposed permission, declared paths,
 recorded entries, evidence and checks. Review those effects before confirming the guide
@@ -235,11 +228,52 @@ Use this same preview and guide procedure for each decision. Every decision need
 | Decision kind | What to review |
 | --- | --- |
 | `enroll` | Give the `objective`, `operations`, `checks` and initial task IDs to `carry`. For each operation select the `capability`, `operation` and `generation` from `workflow capabilities` and specify `allow_tools` and `allow_writes`. |
+| `assess` | Authorize ongoing review of a `check` by one enrolled model. Choose the `reviewer`, task IDs in `sources`, total `round_limit` and consecutive `stall_limit` without progress. |
+| `disable_assessment` | Name the `check` to withdraw permission for future rounds. Earlier effects can still settle. |
 | `redirect` | Replace the objective and name only independent earlier work to keep. A writer cannot carry forward. Prior approvals reopen. |
 | `amend` | Replace the complete `checks` list, including unchanged requirements, with permission to change criteria. Review each check's `name`, `verifier` task ID, `output` name, exact `positive` text and `owner_approval` flag. |
 | `attest` | Supply the `check` name. Inspect the verifier's frozen inputs with `workflow task` and its result with `workflow result`. Approval requires direct authority and can be reserved to the original owner. |
 | `stop` | Withdraw future work and request cancellation of remaining effects. Inspect settlement separately. Use `workflow stop WORKFLOW TASK` to request cancellation of just one task. |
 | `finish` | Resolve outstanding work and approve every protected check against its current evidence before requesting completion. |
+
+### Authorize ongoing review
+
+For one more answer, use [follow-up](#continue-from-an-answer). A task with
+proposals enabled can submit a batch of changes to future work. Ongoing
+review gives a model repeated opportunities to inspect evidence and request
+more work within your limits. The original owner needs the current workflow
+grant and permission to assess, available with the `workflow_assessor` preset.
+
+1. Inspect `milkdrift --json workflow capabilities`. In `value.authoring`,
+   match the capability ID, operation and generation. Choose a reviewer with
+   `supports_assessment` set to true. Read `side_effect` for each operation.
+   When `requires_allow_writes` is true, enrollment requires you to accept
+   writes even with tools off. This includes providers with unknown external
+   effects. File access and tools require separate permission.
+2. If the workflow has no direction, preview and submit an `enroll` decision
+   with those operations and the tasks to keep. This establishes the objective
+   and permissions. Review is still off.
+3. Refresh `milkdrift --json workflow show WORKFLOW_ID`. Check
+   `value.review.can_assess` and use the new generation to preview a separate
+   `assess` decision. Replace the model and evidence IDs below. With protected
+   checks, replace `objective` with an open check name.
+
+```json
+{
+  "kind": "assess",
+  "check": "objective",
+  "reviewer": "review-model",
+  "sources": ["calibration-task"],
+  "round_limit": 3,
+  "stall_limit": 2,
+  "reason": "Check the delay estimate against the calibration"
+}
+```
+
+Submit the saved preview with `workflow guide` only after reviewing its
+consequences. The [total limit](../../docs/reference/control-api.md#ongoing-assessment)
+includes earlier rounds. Return to `workflow show` for the evidence gap,
+spending, review source, recent decisions and admitted task IDs.
 
 ## Continue from an answer
 

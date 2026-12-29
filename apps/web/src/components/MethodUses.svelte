@@ -5,6 +5,7 @@
   import type { InputBinding, MethodCommandDto, MethodCommandRequest, MethodDto, MethodPageDto, MethodPreviewDto,
     MethodQueuedDto, MethodReceiptDto, MethodSelectionDto, MethodSummaryDto, TaskReadDto, TaskSessionDto, WorkflowReadDto } from '../lib/protocol.generated';
   import { DaemonError, type DaemonClient } from '../lib/transport';
+  import { availableReviewers } from '../lib/review';
   import MethodCommand from './MethodCommand.svelte';
   import MethodTasks from './MethodTasks.svelte';
 
@@ -32,7 +33,7 @@
   const locked = $derived(disabled || loading || !!pending || !workflow.can_edit);
   const reviewers = $derived(workflow.review?.is_owner && workflow.review.can_assess
     && workflow.review.direction && !workflow.review.direction.stopped && !workflow.review.direction.checks.length
-    ? workflow.review.direction.operations.filter(op => op.operation === 'model.generate') : []);
+    ? availableReviewers(session, workflow.review.direction.operations) : []);
   const local = $derived(workflow.tasks.flatMap(item => {
     const task = details.find(detail => detail.id === item.id);
     return task?.method_origin ? [task] : [];
@@ -359,7 +360,7 @@
               </select>
             </label>
             {#if choice.reviewer}
-              <p class="field-hint">The reviewer sees your purpose and can choose this use once. Enter inputs as text. Queue up to eight offers before allowing ongoing assessment in Workflow.</p>
+              <p class="field-hint">The reviewer sees your purpose and can choose this use once. Enter inputs as text. Queue up to eight offers before starting ongoing review in Workflow.</p>
             {/if}
           {/if}
           {#if stale && !loading}

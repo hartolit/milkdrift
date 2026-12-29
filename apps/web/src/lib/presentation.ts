@@ -5,6 +5,15 @@ export function taskCountLabel({ task_count, expired_tasks }: Pick<WorkflowSumma
   return expired_tasks ? `${task_count} retained ${noun} · ${expired_tasks} expired` : `${task_count} ${noun}`;
 }
 
+/** Keep the millisecond precision used for workflow limits. */
+export function executionTime(ms: number) {
+  if (ms < 1000) return `${ms} ms`;
+  const hours = Math.floor(ms / 3600000);
+  const minutes = Math.floor(ms / 60000) % 60;
+  const seconds = (ms % 60000) / 1000;
+  return [hours && `${hours} h`, minutes && `${minutes} min`, seconds && `${seconds.toLocaleString()} s`].filter(Boolean).join(' ');
+}
+
 /** A terminal record can describe a failure without publishing anything. */
 export function hasOutput(task?: TaskReadDto) {
   return !!task?.result && !task.result_restricted
@@ -77,6 +86,16 @@ function reservationMessage(reason: string): string | null {
 
 /** Generated input identities belong in diagnostics, not the ordinary waiting message. */
 export function readableReason(reason: string | null, dependency?: (id: string) => string | undefined): string | null {
+  if (reason === 'invalid task transition: only investigation or repair can introduce work') {
+    return 'The proposed task changes did not match the reviewer’s decision. No work was added.';
+  }
+  if (reason === 'invalid task transition: the reviewer chose to investigate or repair but supplied no task changes') {
+    return 'The reviewer requested more work but supplied no task changes.';
+  }
+  const missingExecutor = 'stop request outcome is unresolved: capability unavailable: no exact generation owns the cancellation invocation';
+  if (reason === missingExecutor || reason?.startsWith(missingExecutor + '\n')) {
+    return 'Milkdrift could not reach the original executor to confirm the stop. The outcome is still uncertain.' + reason.slice(missingExecutor.length);
+  }
   const wait = dependency && reason?.match(/^dependency (\S+) is (Queued|Running|Completed|Failed|Stopped|Uncertain)$/);
   if (wait && dependency) {
     const title = dependency(wait[1]);

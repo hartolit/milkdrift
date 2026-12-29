@@ -5,7 +5,7 @@ use milkdrift_authority::{AuthorityOperation, RequestedResourceFacts};
 use milkdrift_blueprint::{TaskId, WorkflowId};
 use milkdrift_control_protocol::{
     Cursor,
-    tasks::{WorkflowPageDto, WorkflowSummaryDto},
+    tasks::{WorkflowPageDto, WorkflowSearchMatchDto, WorkflowSummaryDto},
 };
 use milkdrift_persistence::WorkflowStore;
 use milkdrift_runtime::TaskSelection;
@@ -73,7 +73,7 @@ impl SearchPosition {
 }
 
 enum TaskSearch {
-    Match,
+    Match(WorkflowSearchMatchDto),
     NoMatch,
     Continue(TaskId),
 }
@@ -177,12 +177,14 @@ impl Owner {
                     || snapshot.title.to_lowercase().contains(&search)
                     || snapshot.description.to_lowercase().contains(&search);
 
-                if !title_matches {
+                let search_match = if title_matches {
+                    None
+                } else {
                     let after = previous.as_ref().and_then(|pos| pos.task.as_ref());
                     match self
                         .search_workflow_tasks(session, &snapshot, &search, after, &mut work)?
                     {
-                        TaskSearch::Match => {}
+                        TaskSearch::Match(found) => Some(found),
                         TaskSearch::NoMatch => continue,
                         TaskSearch::Continue(task) => {
                             position = Some(SearchPosition {
@@ -192,8 +194,8 @@ impl Owner {
                             break 'pages;
                         }
                     }
-                }
-                let summary = workflow_summary(snapshot, association);
+                };
+                let summary = workflow_summary(snapshot, association, search_match);
                 let bytes = serde_json::to_vec(&summary).map_err(failure)?.len();
                 if page_bytes + bytes > 900_000 && !items.is_empty() {
                     position = previous;
@@ -264,11 +266,14 @@ impl Owner {
             work.rows += rows.tasks.len();
             let mut tasks = rows.tasks.values().peekable();
             while let Some(task) = tasks.next() {
-                if task.definition.title.to_lowercase().contains(search)
-                    || task.definition.description.to_lowercase().contains(search)
-                    || self.search_task_text(session, task, search, &mut work.reads)?
-                {
-                    return Ok(TaskSearch::Match);
+                let metadata = task.definition.title.to_lowercase().contains(search)
+                    || task.definition.description.to_lowercase().contains(search);
+                if metadata || self.search_task_text(session, task, search, &mut work.reads)? {
+                    return Ok(TaskSearch::Match(WorkflowSearchMatchDto {
+                        task_id: task.id.to_string(),
+                        title: task.definition.title.clone(),
+                        result: !metadata,
+                    }));
                 }
                 if work.result_limit() && tasks.peek().is_some() {
                     return Ok(TaskSearch::Continue(task.id.clone()));
@@ -289,8 +294,10 @@ impl Owner {
 fn workflow_summary(
     header: milkdrift_persistence::WorkflowHeader,
     project_id: Option<String>,
+    search_match: Option<WorkflowSearchMatchDto>,
 ) -> WorkflowSummaryDto {
     WorkflowSummaryDto {
+        search_match,
         project_id,
         id: header.workflow.to_string(),
         title: header.title,

@@ -9,24 +9,38 @@ const searchPageLimit = 64;
 
 async function* searchPages(page: Page, query: string) {
   const search = page.getByRole('searchbox');
-  const cards = page.locator('.workflow-list').getByRole('button');
+  const cards = page.locator('.workflow-list .workflow-card');
   const seen = new Set<string>();
   let cursor: string | null = null;
   await search.fill(query);
   for (let index = 0; index < searchPageLimit; index++) {
-    const [response] = await Promise.all([
-      page.waitForResponse(response => {
-        const url = new URL(response.url());
-        return response.request().method() === 'GET' && url.pathname === '/v1/workflows'
-          && url.searchParams.get('search') === query && url.searchParams.get('cursor') === cursor;
-      }),
-      page.getByRole('button', { name: cursor ? 'Next page' : 'Search', exact: true }).click(),
-    ]);
-    expect(response.ok()).toBe(true);
-    const result: WorkflowPageDto = decodeResponse(await response.json());
+    // Search continues through up to eight empty pages. Next page is a single read.
+    const windows = cursor ? 1 : 8;
+    const replies = new Map<string | null, Promise<WorkflowPageDto>>();
+    function collect(response: import('@playwright/test').Response) {
+      const url = new URL(response.url());
+      if (response.request().method() === 'GET' && url.pathname === '/v1/workflows' && url.searchParams.get('search') === query) {
+        replies.set(url.searchParams.get('cursor'), response.json().then(body => decodeResponse<WorkflowPageDto>(body)));
+      }
+    }
+    page.on('response', collect);
+    let result: WorkflowPageDto;
+    try {
+      await page.getByRole('button', { name: cursor ? 'Next page' : 'Search', exact: true }).click();
+      for (let turn = 1; ; turn++) {
+        await expect.poll(() => replies.has(cursor)).toBe(true);
+        result = await replies.get(cursor)!;
+        expect(result.truncated).toBe(!!result.next_cursor);
+        if (result.items.length || !result.next_cursor || turn === windows) break;
+        cursor = result.next_cursor;
+        if (seen.has(cursor)) throw new Error('Workflow search repeated a continuation');
+        seen.add(cursor);
+        index++;
+      }
+    } finally { page.off('response', collect); }
     await expect(search).toHaveValue(query);
     if (result.items.length) await expect(cards.getByRole('heading')).toHaveText(result.items.map(item => item.title));
-    else await expect(page.getByRole('heading', { name: /^No (matches on this page|matching workflows)$/ })).toBeVisible();
+    else await expect(page.getByRole('heading', { name: /^No (match yet|matches on this page|matching workflows)$/ })).toBeVisible();
     expect(result.truncated).toBe(!!result.next_cursor);
     yield { cards, index };
     cursor = result.next_cursor;

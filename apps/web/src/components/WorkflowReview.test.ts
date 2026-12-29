@@ -73,7 +73,7 @@ const choose = (label: RegExp, value: string) => fireEvent.change(screen.getByLa
 async function reasonAndPreview(reason = 'Review the evidence') {
   await enter('Reason for this decision', reason);
   await click('Preview decision');
-  await waitFor(() => expect(button(/^Confirm /).hasAttribute('disabled')).toBe(false));
+  await waitFor(() => expect(button(/^(Confirm |Start ongoing review$|Update ongoing review$)/).hasAttribute('disabled')).toBe(false));
 }
 async function setReviewer(requirement: string, rounds: string, stall: string) {
   await choose(/Assess which requirement/, requirement);
@@ -85,7 +85,7 @@ async function setReviewer(requirement: string, rounds: string, stall: string) {
 it('offers assessment only to an enrolled owner with ongoing authority and a model in the direction', async () => {
   const { snapshot, rerender, submissions } = setup();
   await click('Workflow');
-  const action = () => screen.queryByRole('button', { name: 'Allow ongoing assessment' });
+  const action = () => screen.queryByRole('button', { name: 'Set up ongoing review' });
   expect(action()).toBeNull();
   const authorized = { ...snapshot.review, can_assess: true };
   await rerender({ workflow: { ...snapshot, review: { ...authorized, is_owner: false } } });
@@ -108,7 +108,7 @@ it('reviews the exact check, model, queued and completed evidence and finite lim
   } }, true);
   await click('List');
   await click('Workflow');
-  await click('Allow ongoing assessment');
+  await click('Set up ongoing review');
   expect((screen.getByLabelText(/Assess which requirement/) as HTMLSelectElement).value).toBe('');
   expect((screen.getByLabelText(/Reviewer/) as HTMLSelectElement).value).toBe('');
   expect((screen.getByLabelText('Maximum rounds') as HTMLInputElement).value).toBe('');
@@ -127,15 +127,15 @@ it('reviews the exact check, model, queued and completed evidence and finite lim
   await click('Workflow');
   request.mockResolvedValueOnce({ ...preview, checks: [check] });
   await click('Preview decision');
-  await waitFor(() => expect(button('Confirm assessment').hasAttribute('disabled')).toBe(false));
+  await waitFor(() => expect(button('Start ongoing review').hasAttribute('disabled')).toBe(false));
   const decision = { kind: 'assess', check: check.name, reviewer: 'model-a', sources: ['r', 'k'],
     round_limit: 4, stall_limit: 2, reason: 'Follow the challenge' };
   expect(request).toHaveBeenCalledWith(previewPath, { expected_generation: 5, decision }, expect.any(AbortSignal));
-  expect(screen.getByText('Reviewer · model-a · generation 3')).toBeTruthy();
+  expect(screen.getByText('Reviewer · Research model')).toBeTruthy();
   expect(screen.getByText(/Maximum rounds · 4/)).toBeTruthy();
   expect(submissions()).toEqual([]);
   request.mockRejectedValueOnce(new Error('Assessment reply lost'));
-  await click('Confirm assessment');
+  await click('Start ongoing review');
   await screen.findByText('Assessment reply lost');
   expect(submissions()).toEqual([{ request_id: expect.any(String), expected_generation: 5, changes: [{ kind: 'guide', decision, preview: preview.proof }] }]);
   expect(button('Discard decision').hasAttribute('disabled')).toBe(true);
@@ -152,7 +152,7 @@ it('keeps eight selected sources across task pages and lets the owner replace an
   const otherPage = Array.from({ length: 8 }, (_, index) => ({ ...tasks[0], id: 'id' + index, title: 'Source ' + index }));
   await rerender({ workflow: { ...snapshot, tasks: otherPage, task_count: 11 } });
   await click('Workflow');
-  await click('Allow ongoing assessment');
+  await click('Set up ongoing review');
   for (const box of screen.getAllByRole('checkbox', { name: /Source / })) await fireEvent.click(box);
   await rerender({ workflow: { ...snapshot, task_count: 11 } });
   const source = screen.getByRole('checkbox', { name: /Challenge · completed/ });
@@ -171,9 +171,9 @@ it('keeps the named challenge available across a redirect and paging and only of
     },
   } });
   await click('Workflow');
-  expect(screen.getByText('Challenge · r · Completed · Settled history')).toBeTruthy();
-  expect(screen.getByText('Trace verifier · v · Queued · Held before entry')).toBeTruthy();
-  await click('Allow ongoing assessment');
+  expect(screen.getByText('Challenge · Completed · Settled history')).toBeTruthy();
+  expect(screen.getByText('Trace verifier · Queued · Held before entry')).toBeTruthy();
+  await click('Set up ongoing review');
   expect(screen.queryByRole('option', { name: closed.name })).toBeNull();
   expect(screen.getByRole('option', { name: check.name })).toBeTruthy();
   expect(screen.queryByRole('checkbox', { name: /Trace verifier/ })).toBeNull();
@@ -202,6 +202,23 @@ it('describes a finish proposal without repeating the whole objective as missing
   expect(screen.getByText('Evidence gap · No independent verification')).toBeTruthy();
 });
 
+it('keeps an earlier refusal in history while the next review has an uncertain outcome', async () => {
+  const prior = { ...assessment, round_limit: 3, decisions: [
+    { ...assessment.decisions[0], disposition: 'refused', tasks: [], reason: 'Missing task changes' },
+  ] };
+  const { snapshot, rerender, submissions } = setup({ assessments: [prior] });
+  await click('Workflow');
+  expect(screen.getByText(/The last proposal added no work.*All authorized rounds/)).toBeTruthy();
+  const waiting = { ...prior, source: 'v', reason: 'The reviewer’s outcome is uncertain.' };
+  await rerender({ workflow: { ...snapshot, review: { ...snapshot.review, assessments: [waiting] } } });
+  expect(screen.getByText(waiting.reason)).toBeTruthy();
+  expect(screen.queryByText(/The last proposal added no work/)).toBeNull();
+  expect(button('View outstanding review · Trace verifier')).toBeTruthy();
+  await fireEvent.click(screen.getByText('Earlier review decisions'));
+  expect(screen.getByText('Missing task changes')).toBeTruthy();
+  expect(submissions()).toEqual([]);
+});
+
 it('reconstructs the stalled review and decisions from a fresh read without launching another round', async () => {
   const { snapshot, request, rerender } = setup({ can_assess: false, assessments: [assessment],
     next_decision: 'Choose a different trace', direction: { ...direction, dissent: 'r' } });
@@ -215,13 +232,13 @@ it('reconstructs the stalled review and decisions from a fresh read without laun
   expect(screen.getByText('Evidence gap · ' + assessment.gap)).toBeTruthy();
   expect(screen.getByText(/3 of 6 rounds used · 2 of 2 consecutive rounds without progress/)).toBeTruthy();
   expect(screen.getByText(assessment.decisions[0].reason)).toBeTruthy();
-  expect(screen.queryByRole('button', { name: /Disable assessment/ })).toBeNull();
-  await fireEvent.click(screen.getByText('Earlier assessment decisions'));
+  expect(screen.queryByRole('button', { name: /Disable review/ })).toBeNull();
+  await fireEvent.click(screen.getByText('Earlier review decisions'));
   expect(screen.getByText(assessment.decisions[1].reason)).toBeTruthy();
   await click('View challenge · r');
   expect(await screen.findByText('Measure the browser too')).toBeTruthy();
-  await waitFor(() => expect(button('View admitted task · Calibration · k').hasAttribute('disabled')).toBe(false));
-  await click('View admitted task · Calibration · k');
+  await waitFor(() => expect(button('View added task · Calibration').hasAttribute('disabled')).toBe(false));
+  await click('View added task · Calibration');
   expect(await screen.findByText('Evidence · Calibration')).toBeTruthy();
   await fireEvent.click(screen.getByText('Selected evidence sources (1)'));
   await waitFor(() => expect(button('View evidence · r').hasAttribute('disabled')).toBe(false));
@@ -231,7 +248,7 @@ it('reconstructs the stalled review and decisions from a fresh read without laun
     const updated = { ...assessment, status, source: status === 'reviewing' ? 'v' : null, reason: 'Updated by daemon' };
     await rerender({ workflow: { ...returned, review: { ...snapshot.review, assessments: [updated] } } });
     expect(screen.getByText('objective · ' + status)).toBeTruthy();
-    if (status === 'reviewing') expect(button('View outstanding review · Trace verifier · v')).toBeTruthy();
+    if (status === 'reviewing') expect(button('View outstanding review · Trace verifier')).toBeTruthy();
   }
   expect(request.mock.calls.every(([, body]) => body === undefined)).toBe(true);
 });
@@ -240,10 +257,10 @@ it('invalidates an assessment preview after revocation and preserves a lost with
   const { snapshot, request, rerender, canvas, submissions } = setup({ can_withdraw_assessment: true, assessments: [assessment] });
   const revoked = { ...snapshot, review: { ...snapshot.review, can_withdraw_assessment: false } };
   await click('Workflow');
-  expect(screen.queryByRole("button", { name: "Allow ongoing assessment" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Set up ongoing review" })).toBeNull();
   request.mockResolvedValueOnce({ ...preview, tasks: preview.tasks.map((task) => ({ ...task, currently_permitted: true, requests_stop: true })),
     additional: { withdrawn: 0, released: 0, retained: 2, held: 0, outstanding: 0, stop_requests: 1 } });
-  await click('Disable assessment for objective');
+  await click('Disable review for objective');
   await reasonAndPreview('Pause future reviews');
   expect(await screen.findByText("Stops before entry")).toBeTruthy();
   expect(screen.getByText(/Stop requests for 1 more/)).toBeTruthy();
@@ -271,16 +288,16 @@ it('invalidates an assessment preview after revocation and preserves a lost with
 it('copies a waiting assessment into an editable draft without submitting or modifying the grant', async () => {
   const { snapshot, submissions, canvas, rerender } = setup({ can_assess: true, assessments: [assessment] });
   await click('Workflow');
-  await click('Edit assessment for objective');
+  await click('Edit review for objective');
   expect(canvas.guide?.decision).toMatchObject({ kind: 'assess', check: 'objective', reviewer: 'model-a',
     round_limit: 6, stall_limit: 2, sources: ['r'], reason: '' });
   await fireEvent.click(screen.getByRole('checkbox', { name: /Challenge · completed/ }));
   expect(canvas.guide?.decision).toMatchObject({ sources: [] });
   expect(assessment.sources).toEqual(['r']);
   await click('Discard decision');
-  for (const change of [{ source: 'v' }, { status: 'disabled' }, { version: 1 }, { reviewer: 'retired' }]) {
+  for (const change of [{ status: 'disabled' }, { version: 1 }]) {
     await rerender({ workflow: { ...snapshot, review: { ...snapshot.review, assessments: [{ ...assessment, ...change }] } } });
-    expect(screen.queryByText('Edit assessment for objective')).toBeNull();
+    expect(screen.queryByText('Edit review for objective')).toBeNull();
   }
   expect(submissions()).toEqual([]);
 });
@@ -288,14 +305,14 @@ it('copies a waiting assessment into an editable draft without submitting or mod
 it('reviews a new grant for an objective without assuming previous sources or resetting rounds', async () => {
   const { submissions } = setup({ can_assess: true, assessments: [{ ...assessment, status: 'disabled' }] });
   await click('Workflow');
-  expect(screen.queryByText(/Disable assessment for/)).toBeNull();
-  await click('Allow ongoing assessment');
+  expect(screen.queryByText(/Disable review for/)).toBeNull();
+  await click('Set up ongoing review');
   expect(screen.getByText(/every review counts toward both limits/)).toBeTruthy();
   await setReviewer('objective', '6', '2');
   await reasonAndPreview('New evidence available');
   expect(screen.getByRole('article', { name: 'Assessment recorded under objective' }).textContent).toContain('3 of 6 rounds used');
   expect(screen.getByText(/Earlier rounds for this requirement still count/)).toBeTruthy();
-  await click('Confirm assessment');
+  await click('Start ongoing review');
   expect(submissions()[0].changes[0]).toMatchObject({ decision: { kind: 'assess', check: 'objective', sources: [], round_limit: 6, stall_limit: 2 } });
 });
 
@@ -306,7 +323,7 @@ it.each(['disabled', 'waiting'])('keeps a %s grant’s spending historical when 
     can_assess: true, can_withdraw_assessment: true, assessments: [grant], direction: { ...direction, checks: [check, second] },
   });
   await click('Workflow');
-  await click('Allow ongoing assessment');
+  await click('Set up ongoing review');
   await setReviewer(check.name, '2', '2');
   const history = (name: string) => screen.getByRole('article', { name: 'Assessment recorded under ' + name });
   expect(history(check.name).textContent).toContain('1 of 6 rounds used');
@@ -316,7 +333,7 @@ it.each(['disabled', 'waiting'])('keeps a %s grant’s spending historical when 
   await rerender({ workflow: { ...snapshot, generation: 6, review: moved } });
   expect(screen.queryByText(/Rounds already used still count \(1\)/)).toBeNull();
   expect(history(check.name).textContent).toContain('1 of 6 rounds used');
-  expect(screen.queryByText(/Disable assessment for/)).toBeNull();
+  expect(screen.queryByText(/Disable review for/)).toBeNull();
   expect(screen.getByText(/Earlier rounds for this requirement still count/)).toBeTruthy();
   request.mockResolvedValueOnce({ ...preview, generation: 6, checks });
   await reasonAndPreview('Review the newly named check');
@@ -326,9 +343,9 @@ it.each(['disabled', 'waiting'])('keeps a %s grant’s spending historical when 
   await click('Discard decision');
   const regranted = { ...grant, check: second.name, rounds: 2, version: 7 };
   await rerender({ workflow: { ...snapshot, generation: 7, review: { ...moved, assessments: [...moved.assessments, regranted] } } });
-  expect(!!screen.queryByText('Disable assessment for Compare traces')).toBe(status === 'waiting');
-  expect(button('Disable assessment for Timing')).toBeTruthy();
-  await click('Allow ongoing assessment');
+  expect(!!screen.queryByText('Disable review for Compare traces')).toBe(status === 'waiting');
+  expect(button('Disable review for Timing')).toBeTruthy();
+  await click('Set up ongoing review');
   await setReviewer(second.name, '3', '2');
   expect(history(second.name).textContent).toContain('2 of 6 rounds used');
   expect(screen.getByText(/Earlier rounds for this requirement still count/)).toBeTruthy();
@@ -344,9 +361,9 @@ it.each(['disabled', 'waiting'])('keeps a %s grant’s spending historical when 
 it('distinguishes method copies in the steering choices and preview without changing the selected ID', async () => {
   const { request } = setup({ direction: null }, false, true);
   await click('Workflow');
-  await click('Start manual steering');
+  await click('Set objective and permissions');
   await enter('Objective', 'Check the parser');
-  await fireEvent.click(screen.getByRole('checkbox', { name: /Research model · generation 3/ }));
+  await fireEvent.click(screen.getByRole('checkbox', { name: /Research model/ }));
   await fireEvent.click(await screen.findByRole('checkbox', { name: /Parse events · Calibration · queued/ }));
   expect(screen.getByRole('checkbox', { name: /Allocate stock · Calibration · queued/ })).toHaveProperty('checked', false);
   await reasonAndPreview();
@@ -360,18 +377,18 @@ it('enrolls from the list with explicit generations, selected work and no effect
   const { request, submissions, canvas } = setup({ direction: null, can_amend: false }, true);
   await click('List');
   await click('Workflow');
-  await click('Start manual steering');
+  await click('Set objective and permissions');
   expect(screen.queryByText('Add protected check')).toBeNull();
-  expect(screen.getByText(/unknown effects needs Allow writes even without tools/)).toBeTruthy();
+  expect(screen.queryByText(/has unknown external effects/)).toBeNull();
   await enter('Objective', 'Measure delay');
-  await fireEvent.click(screen.getByRole('checkbox', { name: /Research model · generation 3/ }));
+  await fireEvent.click(screen.getByRole('checkbox', { name: /Research model/ }));
   await fireEvent.click(screen.getByRole('checkbox', { name: /Calibration · queued/ }));
   await reasonAndPreview('Compare timing');
   const decision = { kind: 'enroll', objective: 'Measure delay', reason: 'Compare timing', operations: [operation], checks: [], carry: ['k'] };
   expect(request).toHaveBeenCalledWith(previewPath, { expected_generation: 5, decision }, expect.any(AbortSignal));
   expect(submissions()).toEqual([]);
   expect(screen.getByText(/Held → Permitted/)).toBeTruthy();
-  await click('Confirm enrollment');
+  await click('Confirm objective and permissions');
   expect(submissions()).toEqual([{ request_id: expect.any(String), expected_generation: 5, changes: [{ kind: 'guide', decision, preview: preview.proof }] }]);
   expect(canvas.guide).toBeUndefined();
   expect(canvas.tasks).toHaveLength(1);
@@ -391,7 +408,7 @@ it('retains the redirect draft across navigation, links dissent, and requires an
   expect(hasDraft(canvas)).toBe(true);
   await click('Workflow');
   await reasonAndPreview('Original scope too narrow');
-  expect(screen.getByText('Challenge · Challenge · r')).toBeTruthy();
+  expect(screen.getByText('Challenge · Challenge')).toBeTruthy();
   request.mockRejectedValueOnce(new DaemonError('conflict', 'Workflow changed during review', 409));
   await click('Confirm redirect');
   expect((await screen.findByRole('alert')).textContent).toContain('Workflow changed during review');
@@ -435,7 +452,7 @@ it('points to the named verdict when a different output leads the evidence previ
     },
   };
   request.mockResolvedValueOnce(verifier);
-  await click('View verifier · Trace verifier · v');
+  await click('View verifier · Trace verifier');
   expect(await screen.findByText('pass', { selector: 'pre' })).toBeTruthy();
   expect(screen.getByText('fail', { selector: 'code' })).toBeTruthy();
   expect(screen.getByText(/Check the named output/)).toBeTruthy();
@@ -448,7 +465,7 @@ it('links the retained challenge and the exact trace in a scoped approval, then 
     direction: { ...direction, dissent: 'r', checks: [check] } });
   await rerender({ workflow: { ...snapshot, can_edit: false } });
   await click('Workflow');
-  await click('View challenge · Challenge · r');
+  await click('View challenge · Challenge');
   expect(await screen.findByText('Measure the browser too')).toBeTruthy();
   expect(screen.queryByText('Draft approval for Compare traces')).toBeNull();
   await rerender({ workflow: { ...snapshot, can_edit: false, review: { ...snapshot.review, is_owner: true } } });
@@ -457,13 +474,13 @@ it('links the retained challenge and the exact trace in a scoped approval, then 
   request.mockResolvedValueOnce({ ...preview, checks: [check], evidence: [{ task: 'r', output: 'trace', digest: 'trace-one', artifact_id: 'exact-input' }] });
   await reasonAndPreview();
   expect(screen.getByText('Digest · trace-one')).toBeTruthy();
-  await click('View trace · Challenge · r');
+  await click('View trace · Challenge');
   expect(await screen.findByText('Measure the browser too')).toBeTruthy();
   await waitFor(() => expect(button('Close evidence').hasAttribute('disabled')).toBe(false));
   await click('Close evidence');
-  expect(document.activeElement).toBe(button('View trace · Challenge · r'));
+  expect(document.activeElement).toBe(button('View trace · Challenge'));
   expect(screen.queryByText('Measure the browser too')).toBeNull();
-  await click('View trace · Challenge · r');
+  await click('View trace · Challenge');
   await screen.findByText('Measure the browser too');
   await rerender({ workflow: snapshot });
   expect(screen.queryByText('Measure the browser too')).toBeNull();
@@ -590,7 +607,7 @@ it('retains a pending amendment draft without offering it again after another ac
 it('clears scoped evidence after a denied approval preview and retains the unsent decision', async () => {
   const { request, submissions, canvas } = setup({ direction: { ...direction, dissent: 'r', checks: [check] } });
   await click('Workflow');
-  await click('View challenge · Challenge · r');
+  await click('View challenge · Challenge');
   await screen.findByText('Measure the browser too');
   await waitFor(() => expect(button('Draft approval for Compare traces').hasAttribute('disabled')).toBe(false));
   await click('Draft approval for Compare traces');
@@ -646,4 +663,39 @@ it('reads recent personal acceptances without sending work and shows the previou
   expect(await screen.findByText('Receipt confirmed · key · workflow workflow-a · generation 4')).toBeTruthy();
   expect(request).toHaveBeenCalledWith('/v1/workflow-requests/key', undefined, expect.any(AbortSignal));
   expect(submissions()).toEqual([]);
+});
+
+it('opens setup from an answer, explains the selected model and requires explicit permission before preview', async () => {
+  const { request, rerender, submissions } = setup({ can_assess: true, direction: null });
+  const configured = session();
+  Object.assign(configured.authoring[0], { requires_allow_writes: true, side_effect: 'unknown' });
+  await rerender({ session: configured });
+  await click(/^Challenge ·/);
+  await fireEvent.click(await screen.findByRole('button', { name: 'Set up ongoing review' }));
+  await screen.findByLabelText('Objective');
+  await enter('Objective', 'Check the measurements');
+  await fireEvent.click(screen.getByRole('checkbox', { name: /Research model.*Can review/ }));
+  expect(screen.getByText(/Research model has unknown external effects/)).toBeTruthy();
+  expect(button('Preview decision')).toHaveProperty('disabled', true);
+  const writes = screen.getByRole('checkbox', { name: 'Allow writes for Research model' });
+  expect(writes).toHaveProperty('checked', false);
+  await fireEvent.click(writes);
+  await reasonAndPreview();
+  expect(request).toHaveBeenCalledWith(previewPath, expect.objectContaining({
+    decision: expect.objectContaining({ operations: [{ ...operation, allow_writes: true }], carry: [] }),
+  }), expect.any(AbortSignal));
+  expect(screen.getByText(/Ongoing review stays off/)).toBeTruthy();
+  expect(submissions()).toEqual([]);
+});
+
+it('offers only current reviewer versions that can submit a proposal under the existing permissions', async () => {
+  const { rerender } = setup({ can_assess: true });
+  await click('Workflow');
+  for (const change of [{ supports_assessment: false }, { generation: 4 }, { requires_allow_writes: true }]) {
+    const configured = session();
+    Object.assign(configured.authoring[0], change);
+    await rerender({ session: configured });
+    expect(screen.queryByRole('button', { name: 'Set up ongoing review' })).toBeNull();
+    expect(screen.getByText(/needs a reviewer model/)).toBeTruthy();
+  }
 });

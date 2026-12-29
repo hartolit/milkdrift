@@ -7,9 +7,9 @@
   import { DaemonClient, DaemonError } from '../lib/transport';
   import ProjectChooser from './ProjectChooser.svelte';
 
-  let { client, session, catalog, draft = $bindable(), workflow, workflowDraft, onworkflow, onpage, onrefresh, onresync, onerror, onback }: {
+  let { client, session, catalog, draft = $bindable(), workflow, workflowDraft, onworkflow, onview, onpage, onrefresh, onresync, onerror, onback }: {
     client: DaemonClient; session: TaskSessionDto; catalog: ProjectCatalog; draft: ProjectDraft;
-    workflowDraft?: CanvasState; onworkflow: (project?: ProjectDto) => void;
+    workflowDraft?: CanvasState; onworkflow: (project?: ProjectDto) => void; onview: (id: string) => void;
     workflow: WorkflowReadDto | null; onpage: (cursor?: string) => void; onrefresh: () => Promise<void>;
     onresync: () => void; onerror: (failure: unknown) => void; onback: () => void;
   } = $props();
@@ -131,6 +131,9 @@
     value={draft.id} {catalog} {onpage} disabled={busy || loading || draft.dirty || !!draft.pending} onchange={select} />
   {#if notice}<p class="notice" role="status">{notice}</p>{/if}
   {#if project}
+    {#if session.can_inspect_workflows}
+      <button onclick={() => onview(project!.id)}>View workflows in {project.name}</button>
+    {/if}
     <dl class="facts">
       <dt>Folder</dt><dd>{project.folder}</dd>
       <dt>Folder availability</dt><dd>{project.availability}</dd>

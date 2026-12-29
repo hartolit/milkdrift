@@ -136,6 +136,11 @@ main { grid-column: 2; grid-row: 2; padding: 24px; min-width: 0; width: 100%; }
 .toolbar label { margin: 0; flex: 1; }
 #search-summary { overflow-wrap: anywhere; }
 .workflow-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+.form-actions + .toolbar { margin-top: 16px; }
+.notice button, .form-actions button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.workflow-match { min-width: 0; }
+.workflow-match:has(.matched-task) .workflow-card { border-radius: 8px 8px 0 0; }
+.matched-task { width: 100%; display: block; text-align: left; padding: 11px 18px; font-size: .85rem; overflow-wrap: anywhere; white-space: normal; border-radius: 0 0 8px 8px; }
 .workflow-card { width: 100%; text-align: left; display: flex; justify-content: space-between; gap: 20px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 18px 20px; font-weight: 400; }
 .workflow-card > span:first-child { min-width: 0; overflow-wrap: anywhere; }
 .workflow-card > span:last-child { flex-shrink: 0; max-width: 100%; }

@@ -3566,6 +3566,32 @@ project, four tool calls per task and two hours of active time. It
 demonstrates unattended selection and repair within owner-supplied jobs.
 It does not establish independent workflow creation or approval.
 
+For Lantern Night the browser attached a stock note to one task without
+project access or tools. The same Qwen model calculated 212 servings and
+four packs costing 28 credits. Its explanation of the old headcount went
+beyond the note. Searching for “servings spare” opened that answer directly.
+Back restored the query and match. At 654 × 658 the operator reached all
+six workflows after clearing the project filter. Keyboard activation and
+Escape moved focus into and out of task details in the 390 × 844 list
+and the 1366 × 820 canvas.
+
+The owner authorized two review rounds to check a second attendance
+scenario. The first proposed an investigation without task changes.
+The daemon refused it and charged one round. After clarifying the model
+instructions and restarting the daemon, the operator renewed the review
+with the same total. The server recorded 4,096 generated tokens for round
+two. Milkdrift could not read the response. On reconnect the browser
+showed two rounds used and an outstanding uncertain task. Neither review
+added work. The second scenario remains unverified.
+
+When the execution deadline passed, repeated failures to confirm the same
+stop advanced the workflow generation and closed the evidence reader.
+After restarting with duplicate failure writes suppressed, the generation
+stayed stable. The operator opened the outstanding review, followed the
+source to the stock calculation and closed it with focus back on the
+review. The runtime cancellation test checks that the stop remains
+eligible and the deadline still accounts for elapsed time.
+
 Earlier real endpoint records retain important negative evidence: an LM Studio Gemma stream
 encountered unmapped `reasoning_content` deltas and left one entered attempt uncertain.
 Ornith smoke passes used explicit `reasoning_effort: "none"` and do not qualify default reasoning.

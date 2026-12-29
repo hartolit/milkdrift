@@ -213,6 +213,100 @@ async fn refuse(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn answer_only_model_explains_effects_and_refuses_ongoing_review() -> TestResult {
+    let directory = TempDir::new()?;
+    let endpoint = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    endpoint.set_nonblocking(true)?;
+    let mut config = super::model::configuration_with_model(&directory, endpoint.local_addr()?, 1)?;
+    config.actors.first_mut().ok_or("owner")?.preset = AuthorityPresetConfig::WorkflowAssessor;
+    let daemon = start(config.validate(directory.path())?, CONTROLLER_TOKEN).await?;
+    let owner = &daemon.client;
+    let model = owner
+        .task_session()
+        .await?
+        .authoring
+        .into_iter()
+        .find(|item| item.capability.id == "writing-model")
+        .ok_or("model")?;
+    assert_eq!(model.side_effect, "unknown");
+    assert!(model.requires_allow_writes);
+    assert!(!model.supports_assessment && !model.supports_actions);
+    let mut create = create_request("review", false);
+    create.finish_when_settled = false;
+    create.tasks.first_mut().ok_or("task")?.definition =
+        task_definition(&model.capability.id, &model.capability.operation);
+    let receipt = owner.create_workflow(&create).await?;
+    let id = &receipt.workflow_id;
+    let source = receipt.aliases.get("inspect").ok_or("source")?;
+    wait_task(owner, id, source, TaskStateDto::Queued).await?;
+    let enroll = |generation, allow_writes| WorkflowDecisionDto::Enroll {
+        objective: "Check the supplied brief.".into(),
+        reason: "Keep manual control of each step.".into(),
+        operations: vec![WorkflowOperationDto {
+            capability: model.capability.id.clone(),
+            operation: model.capability.operation.clone(),
+            generation,
+            allow_tools: false,
+            allow_writes,
+        }],
+        checks: vec![],
+        carry: vec![source.clone()],
+    };
+    for (generation, reason, index) in [
+        (model.generation, "unknown effects", Some("0")),
+        (model.generation + 1, "generation has changed", None),
+    ] {
+        let response = owner
+            .preview_direction(
+                id,
+                &DirectionPreviewRequest {
+                    expected_generation: owner.workflow(id).await?.generation,
+                    decision: enroll(generation, false),
+                },
+            )
+            .await;
+        assert!(
+            matches!(&response, Err(ClientError::Api(error)) if
+                error.code == ErrorCode::Conflict && error.message.contains(reason)
+                    && error.details.get("requires_allow_writes_index").map(String::as_str) == index
+            ),
+            "{response:?}"
+        );
+    }
+    decide(owner, id, "enroll", enroll(model.generation, true)).await?;
+    let generation = owner.workflow(id).await?.generation;
+    let response = owner
+        .preview_direction(
+            id,
+            &DirectionPreviewRequest {
+                expected_generation: generation,
+                decision: WorkflowDecisionDto::Assess {
+                    check: "objective".into(),
+                    reviewer: model.capability.id,
+                    sources: vec![source.clone()],
+                    round_limit: 2,
+                    stall_limit: 1,
+                    reason: "Review when the brief arrives.".into(),
+                },
+            },
+        )
+        .await;
+    assert!(
+        matches!(&response, Err(ClientError::Api(error)) if
+            error.code == ErrorCode::Conflict && error.message.contains("structured proposals")
+                && error.details.get("reviewer_unsupported").map(String::as_str) == Some("true")
+        ),
+        "{response:?}"
+    );
+    assert_eq!(owner.workflow(id).await?.generation, generation);
+    daemon.stop().await?;
+    assert!(
+        matches!(endpoint.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_owner_can_withdraw_assessment_after_an_unused_executor_disappears() -> TestResult {
     let directory = TempDir::new()?;
     let endpoint = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
@@ -253,17 +347,25 @@ async fn the_owner_can_withdraw_assessment_after_an_unused_executor_disappears()
             },
         )
         .await?;
-    let operations = owner
-        .task_session()
-        .await?
-        .authoring
+    let authoring = owner.task_session().await?.authoring;
+    assert!(
+        authoring
+            .iter()
+            .any(|item| item.capability.id == "writing-model"
+                && item.supports_assessment
+                && item.requires_allow_writes)
+    );
+    assert!(authoring.iter().any(|item| item.capability.id == COPY
+        && !item.supports_assessment
+        && !item.requires_allow_writes));
+    let operations = authoring
         .into_iter()
         .map(|item| WorkflowOperationDto {
             capability: item.capability.id,
             operation: item.capability.operation,
             generation: item.generation,
             allow_tools: false,
-            allow_writes: item.category == "model",
+            allow_writes: item.requires_allow_writes,
         })
         .collect::<Vec<_>>();
     assert!(operations.iter().any(|op| op.capability == COPY));

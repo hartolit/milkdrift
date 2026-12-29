@@ -20,7 +20,7 @@ function client(configured = session(), tasks: TaskReadDto[] = []) {
   return { connection, request };
 }
 async function addTask(text: string) {
-  await fireEvent.click(screen.getByRole('button', { name: '+ Add task' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'New task' }));
   await fireEvent.input(screen.getByLabelText('What should this task do?'), { target: { value: text } });
 }
 function inspector() { return screen.getByRole('complementary', { name: 'Selected item' }); }
@@ -215,7 +215,7 @@ it('keeps task stop separate from editing and receipt lookup available after a g
   await rerender({ workflow: { ...snapshot, can_edit: false, can_stop: false } });
   expect(screen.queryByRole('button', { name: 'Replay exact submission' })).toBeNull();
   await fireEvent.click(screen.getByRole('button', { name: 'Find submission receipt' }));
-  await screen.findByText('Stop requested. Waiting for the daemon to report the outcome.');
+  await screen.findByText('Stop request accepted. Check the task for its outcome.');
   const original = { request_id: task.stop_request_id, expected_generation: snapshot.generation, changes: [{ kind: 'stop', task: task.id }] };
   expect(request.mock.calls.filter(([, body]) => body)).toEqual([
     ['/v1/workflows/workflow-a/changes', original],
@@ -265,7 +265,7 @@ it('keeps a deferred frozen task immutable and requests stop without inventing s
   expect(request.mock.calls.find(([, body]) => body)?.[1]).toEqual({ request_id: deferred.stop_request_id, expected_generation: 5, changes: [{ kind: 'stop', task: deferred.id }] });
   expect(state.tasks[0].definition.instructions).toBe('Keep my unrelated idea');
   expect(state.selected).toBe(deferred.id); expect(accepted).not.toHaveBeenCalled();
-  expect(screen.getByText('Stop requested. Waiting for the daemon to report the outcome.')).toBeTruthy();
+  expect(screen.getByText('Stop request accepted. Check the task for its outcome.')).toBeTruthy();
   expect(within(inspector()).getByText('No settlement recorded')).toBeTruthy();
 });
 
@@ -596,7 +596,7 @@ it('binds the exact output named by the daemon only when the workflow is editabl
   expect(screen.queryByText(/Follow up/)).toBeNull();
   await rerender({ session: session() });
   expect(screen.getByText('Use review notes as input to a new task.')).toBeTruthy();
-  await fireEvent.click(screen.getByRole('button', { name: 'Follow up' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Follow up on this answer' }));
   expect(request.mock.calls.every(([, body]) => !body)).toBe(true);
   await fireEvent.input(screen.getByLabelText('What should this task do?'), { target: { value: 'Compare the observations' } });
   await submit();
@@ -638,7 +638,8 @@ it('connects text by keyboard selection without introducing protocol fields', as
   render(CanvasWorkspaceTestHarness, { session: session(), client: connection, onstate: (canvas) => state = canvas });
   await addTask('Summarize this source');
   expect(screen.getByRole('region', { name: 'Workflow canvas' }).closest('[inert]')).toBeNull();
-  await fireEvent.click(screen.getByRole('button', { name: '+ Text' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Inputs' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Add text to canvas' }));
   await fireEvent.input(screen.getByLabelText('Input text'), { target: { value: 'Captured research notes' } });
   await fireEvent.click(screen.getByRole('button', { name: 'Connect to…' }));
   await fireEvent.change(screen.getByLabelText('Destination task'), { target: { value: state.tasks[0].id } });
@@ -1059,7 +1060,7 @@ it('cancels the point read on another selection and ignores a late refusal', asy
   await Promise.allSettled(request.mock.results.map(result => result.value));
   expect(onerror).not.toHaveBeenCalled();
   expect(screen.getByTestId('task-id').textContent).toBe(here.id);
-  expect(document.activeElement).toBe(card);
+  expect(document.activeElement).toBe(inspector());
   expect(state.details.map(task => task.id)).toEqual([here.id]);
 });
 
@@ -1476,11 +1477,78 @@ it('refuses reusing a restricted source and exposes no ungranted folder picker',
   render(CanvasWorkspaceTestHarness, { session: configured, client: connection, workflow: snapshot, initial, onstate: (canvas) => state = canvas });
   await addTask('Consume available context');
   expect(screen.queryByLabelText('Daemon folder')).toBeNull();
-  expect(screen.getByText('No native folders are available with this connection’s permissions.')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Allow folder access' })).toBeNull();
   await fireEvent.click(screen.getByRole('button', { name: 'Connect from Required input' }));
   await fireEvent.change(screen.getByLabelText('Destination task'), { target: { value: state.tasks[0].id } });
   await fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
   expect(screen.getByRole('alert').textContent).toContain('restricted or expired');
   expect(state.tasks[0].definition.inputs).toEqual({});
   expect(request.mock.calls.some(([, body]) => !!body)).toBe(false);
+});
+
+it('compares corrections, follows the chosen answer and reads a fixed connection without offering edits', async () => {
+  function answer(id: string, text: string) {
+    const task = acceptedTask(id);
+    task.definition.title = id;
+    task.state = 'completed';
+    task.started_at = 1;
+    task.frozen = { inputs: {}, capability_generation: 3, actor_id: 'actor-a', grant_id: 'grant-a', grant_revision: 1, entered: true };
+    task.result = { text, text_unavailable: false, text_truncated: false, digest: id, follow_up_output: 'final_text',
+      artifacts: [id], input_digests: {}, outputs: { final_text: { available: true, artifact_id: id, bytes: text.length, media_type: 'text/plain' } } };
+    return task;
+  }
+  const original = answer('First', 'Eight'), corrected = answer('Recount', 'Two'), final = answer('Summary', 'Two places');
+  corrected.definition.corrective_of = original.id;
+  const response = JSON.stringify({ schema_version: 1, response: { text: 'Two', finish_reason: 'length' } });
+  corrected.result!.text += '\n' + response;
+  corrected.result!.artifacts.unshift('response');
+  corrected.result!.outputs.model_response = { available: true, artifact_id: 'response', bytes: response.length,
+    media_type: 'application/vnd.milkdrift.model-response.v1+json' };
+  final.definition.dependencies = [corrected.id];
+  final.definition.inputs.context = { kind: 'task_output', task: corrected.id, output: 'final_text', optional: false };
+  final.frozen!.inputs.context = { kind: 'artifact', artifact_id: corrected.id, restricted: false, digest: 'd', text: 'Two', name: null, text_truncated: false };
+  const hidden = answer('Private', 'Hidden answer');
+  hidden.definition.corrective_of = original.id;
+  hidden.result_restricted = true;
+  const tasks = [original, corrected, final, hidden];
+  const { connection, request } = client(session(), tasks);
+  let state!: CanvasState;
+  render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: workflow(tasks), onstate: value => state = value });
+  const click = async (name: string | RegExp) => fireEvent.click(await screen.findByRole('button', { name }));
+  await click(/^Summary ·/);
+  await fireEvent.click(await within(inspector()).findByRole('button', { name: /Recount.*Required result/ }));
+  expect(within(inspector()).getByText('Two')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Remove connection' })).toBeNull();
+  await click('Read source · Recount');
+  expect(screen.getByTestId('result-output').textContent).toBe('Two');
+  await click('Back to Summary');
+  expect(screen.getByTestId('task-id').textContent).toBe(final.id);
+  await click(/^First ·/);
+  await fireEvent.click(await screen.findByText('Compare with correction · Recount'));
+  expect(inspector().textContent).toContain('Eight');
+  expect(within(inspector()).getByText(/The model reached its output limit/)).toBeTruthy();
+  expect(inspector().textContent).not.toContain('Hidden answer');
+  expect(screen.queryByText('Compare with correction · Private')).toBeNull();
+  await click('Open correction · Recount');
+  await click('Follow up on this answer');
+  expect(state.tasks[0].definition.inputs.context).toEqual({ kind: 'task_output', task: corrected.id, output: 'final_text', optional: false });
+  expect(screen.getByRole('button', { name: 'Send follow-up' })).toBeTruthy();
+  expect(request.mock.calls.every(([, body]) => !body)).toBe(true);
+});
+
+it('clears local validation on selection and keeps live status when the last change is undone', async () => {
+  const snapshot = workflow();
+  const configured = session(), { connection } = client(configured);
+  const initial = createCanvas(configured, { kind: 'existing', workflowId: snapshot.id, title: snapshot.title, generation: 5 });
+  initial.error = 'Connect this input first';
+  render(CanvasWorkspaceTestHarness, { initial, workflow: snapshot, session: configured, client: connection });
+  await fireEvent.click(screen.getByRole('button', { name: 'Workflow' }));
+  expect(screen.queryByText('Connect this input first')).toBeNull();
+  await fireEvent.click(screen.getByRole('button', { name: 'Finish when work settles' }));
+  expect(screen.getByRole('button', { name: 'Apply changes' })).toBeTruthy();
+  expect(screen.getByText(/waiting · 0 tasks/)).toBeTruthy();
+  await fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+  expect(screen.queryByRole('button', { name: 'Apply changes' })).toBeNull();
+  expect(screen.queryByText(/Change added|unsaved change/)).toBeNull();
+  expect(screen.getByText(/waiting · 0 tasks/)).toBeTruthy();
 });

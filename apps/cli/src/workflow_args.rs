@@ -47,7 +47,10 @@ pub(crate) enum WorkflowCommand {
         #[arg(long, requires = "project")]
         preview: bool,
     },
-    /// Add a model task using a completed answer as its input.
+    /// Submit one model task using only the selected answer as prior context.
+    ///
+    /// File access, tools and permission to propose tasks do not carry over.
+    /// For ongoing review, see workflow preview-direction --help.
     FollowUp {
         workflow: String,
         instructions: String,
@@ -128,7 +131,17 @@ pub(crate) enum WorkflowCommand {
         #[arg(long)]
         preview: bool,
     },
-    /// Review a proposed direction or evidence decision with the daemon. Submit nothing.
+    /// Preview a direction, ongoing review or evidence decision. Submit nothing.
+    ///
+    /// To delegate ongoing review, use workflow capabilities to find a reviewer.
+    /// If there is no direction, preview and submit an enroll decision with objective,
+    /// operations, checks, carry and reason. Each operation needs capability, operation, generation,
+    /// allow_tools and allow_writes. Review external effects before allowing writes.
+    ///
+    /// Then read the new generation with workflow show. Preview an assess decision
+    /// with check (objective when there are no checks), reviewer (enrolled model ID),
+    /// sources (task IDs), round_limit (total), stall_limit (consecutive rounds
+    /// without progress) and reason. Use workflow guide separately for each approval.
     PreviewDirection {
         workflow: String,
         /// JSON decision with kind enroll, redirect, amend, assess, disable_assessment, attest, stop or finish.
@@ -218,6 +231,6 @@ pub(crate) enum WorkflowCommand {
         #[arg(long)]
         request: String,
     },
-    /// Inspect this daemon identity, actor and configured task choices.
+    /// Inspect executor generations, external effects and support for ongoing review.
     Capabilities,
 }

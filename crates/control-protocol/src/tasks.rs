@@ -139,6 +139,14 @@ pub struct TaskCapabilityAuthoringDto {
     pub label: String,
     /// Explicit adapter category rather than a guess from its identity.
     pub category: String,
+    /// External effects declared by this operation, using the capability catalog's labels.
+    pub side_effect: String,
+    /// Whether including this operation in a direction requires `allow_writes`.
+    /// Accepting its external effects alone grants no file or tool access.
+    pub requires_allow_writes: bool,
+    /// Whether this generation can return the structured decisions needed for ongoing review.
+    /// The owner must still authorize a reviewer in the current direction.
+    pub supports_assessment: bool,
     /// Exact configured input choices.
     pub inputs: Vec<TaskInputSlotDto>,
     /// Whether generated additional context keys are supported.
@@ -267,7 +275,7 @@ pub struct TaskDefinitionDto {
 #[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct TaskActionPolicyDto {
-    /// Invalid/conflicted responses may request feedback within the same authority and allowance.
+    /// Malformed proposals may request feedback within the same authority and allowance.
     pub automatic_repair: bool,
 }
 
@@ -560,7 +568,7 @@ impl WorkflowReceiptQuery {
     /// the sending client's version, which was absent from historical request bytes.
     #[must_use]
     pub fn supported(&self) -> bool {
-        self.major == 3 && matches!(self.minor, 1..=3 | 7..=23)
+        self.major == 3 && matches!(self.minor, 1..=3 | 7..=24)
     }
 }
 
@@ -838,11 +846,28 @@ pub struct PeerRecoveryDto {
     pub can_reconcile: bool,
 }
 
+/// The first matching task in a workflow. Read the task again to check current access.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowSearchMatchDto {
+    /// Task to inspect in the enclosing workflow.
+    pub task_id: String,
+    /// Task title at search time.
+    pub title: String,
+    /// True for a retained text result, false for a task title or description.
+    pub result: bool,
+}
+
 /// Discovery metadata without task definitions, captured inputs or result bodies.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowSummaryDto {
+    /// Present only when a task supplied the match. Workflow metadata takes precedence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "web-codegen", ts(optional))]
+    pub search_match: Option<WorkflowSearchMatchDto>,
     /// Current project organization; null when absent or restricted.
     #[serde(default)]
     pub project_id: Option<String>,

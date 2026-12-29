@@ -261,9 +261,13 @@ impl WorkflowRecord {
             }
         }
         let changes = &proposal.batch.changes;
-        if matches!(proposal.disposition, Choice::Investigate | Choice::Repair)
-            == changes.is_empty()
-        {
+        let needs_work = matches!(proposal.disposition, Choice::Investigate | Choice::Repair);
+        if needs_work && changes.is_empty() {
+            return Err(invalid(
+                "the reviewer chose to investigate or repair but supplied no task changes",
+            ));
+        }
+        if !needs_work && !changes.is_empty() {
             return Err(invalid("only investigation or repair can introduce work"));
         }
         let aliases: BTreeSet<_> = changes

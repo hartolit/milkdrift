@@ -1,30 +1,70 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { capabilityKey, type CanvasState } from '../lib/canvas';
+  import { authoring, capabilityKey, deriveTaskTitle, type CanvasState } from '../lib/canvas';
+  import { effectLabel } from '../lib/review';
+  import { hasWorkerCommand } from '../lib/task-input';
   import { environmentKey, sameTools, type ProjectCatalog } from '../lib/projects';
-  import type { ProjectDto, ProjectPreviewRequest, TaskDefinitionDto, TaskSessionDto } from '../lib/protocol.generated';
+  import type { InputBinding, ProjectDto, ProjectPreviewRequest, TaskDefinitionDto, TaskSessionDto } from '../lib/protocol.generated';
   import { DaemonClient, DaemonError } from '../lib/transport';
   import ExecutionDetails from './ExecutionDetails.svelte';
 
-  let { client, session, project, projects, drawing, disabled, submitLabel, onback, onconfirm, onrefresh, onerror }: {
+  let { client, session, project, projects, drawing, sources, details, label, disabled, submitLabel, onback, onconfirm, onrefresh, onerror }: {
     client: DaemonClient; session: TaskSessionDto; project: ProjectDto; projects: ProjectCatalog;
+    sources: CanvasState['sources']; details: CanvasState['details']; label: (id: string) => string;
     drawing: NonNullable<CanvasState['pending']>; disabled: boolean; submitLabel: string;
     onback: () => void; onconfirm: () => void; onrefresh: () => Promise<void>; onerror: (failure: unknown) => void;
   } = $props();
 
-  let results = $state<TaskDefinitionDto[]>([]);
+  let results = $state<Array<{ id: string; definition: TaskDefinitionDto }>>([]);
   let error = $state('');
   let loading = $state(true);
   let busy = $state(false);
   const controller = new AbortController();
   const request = $derived(drawing.request);
   const tasks = $derived('tasks' in request ? request.tasks : request.changes.filter(change => change.kind === 'add' || change.kind === 'revise'));
+  // An upload is a copy, independent of access to the project folder. Use
+  // the exact ID attached to each task, including copies reused in corrections.
+  const fileNames = $derived.by(() => {
+    const names: Record<string, string> = Object.create(null);
+    for (const task of details) {
+      for (const [name, input] of Object.entries(task.definition.inputs)) {
+        const captured = task.inline_inputs[name];
+        if (input.kind === 'inline' && input.value.kind === 'uploaded'
+          && captured?.availability === 'available' && !captured.value?.restricted && captured.value?.name)
+          names[input.value.input_id] = captured.value.name;
+      }
+    }
+    for (const source of sources) {
+      if (source.value?.kind === 'uploaded') names[source.value.input_id] = source.label;
+    }
+    return names;
+  });
+
+  function describe(input: InputBinding) {
+    switch (input.kind) {
+      case 'inline': {
+        if (input.value.kind === 'absent') return 'No value supplied';
+        if (input.value.kind === 'uploaded') {
+          const name = fileNames[input.value.input_id];
+          return name ? `Copy of ${name}` : 'Attached input · Name unavailable';
+        }
+        const excerpt = deriveTaskTitle(input.value.text);
+        return excerpt ? `Attached text · ${excerpt}` : 'Attached text';
+      }
+      case 'task_output': {
+        const output = input.output === 'final_text' ? 'Answer' : input.output === 'model_response' ? 'Complete response' : `Output “${input.output}”`;
+        return `${output} from “${label(input.task)}”${input.optional ? ' if available' : ''}`;
+      }
+      case 'settled_outcome': return `Outcome of “${label(input.task)}”, including failure`;
+      case 'supplied': return input.optional ? 'Shared input if available' : 'Required shared input';
+    }
+  }
   // Rechecking access can discard a preview. The drawing still names the
   // generation the user chose, even before a fresh preview arrives.
   const stale = $derived(tasks.some(({ definition: { execution } }) =>
     (execution?.kind === 'project' || execution?.kind === 'explicit') && execution.expected_generation !== project.generation));
   const unavailable = $derived.by(() => {
-    for (const { execution } of results) {
+    for (const { definition: { execution } } of results) {
       if (execution?.kind !== 'bound') continue;
       const { environment } = execution.binding.settings;
       if (environment.kind !== 'podman') continue;
@@ -46,8 +86,9 @@
     results = [];
     const project_id = project.id;
     try {
-      for (const { definition } of tasks) {
+      for (const task of tasks) {
         if (stale) return;
+        const { definition } = task;
         const selection = definition.execution;
         if (selection?.kind !== 'project' && selection?.kind !== 'explicit') continue;
         const settings = selection.kind === 'project' ? project.settings : selection.settings;
@@ -67,7 +108,7 @@
           || resolved.authoring_generation !== definition.authoring_generation) {
           throw new Error('The reply did not confirm the requested project and executor. Refresh before reviewing again.');
         }
-        results.push(resolved);
+        results.push({ id: 'alias' in task ? task.alias : task.task, definition: resolved });
       }
     } catch (failure) {
       if (signal.aborted) return;
@@ -85,19 +126,35 @@
 </script>
 
 <h2>Review project access</h2>
-<p class="field-hint">{project.name} · project generation {project.generation}</p>
-{#if stale}<p class="notice warning">Project settings changed. Return to your draft to review the current generation.</p>
+<p class="field-hint">{project.name} · {session.daemon_name}</p>
+{#if stale}<p class="notice warning">Project settings changed. Return to your draft to review the new settings.</p>
 {:else if error}<p class="notice error" role="alert">{error}{#if !busy} Return to the draft to change the selection.{/if}</p>
 {:else if unavailable}<p class="notice warning" role="alert">{unavailable} Return to the draft to choose another environment.</p>
 {:else if loading}<p role="status">Checking each new selection on {session.daemon_name}…</p>
 {:else}
-  {#each results as definition, index (index)}
-    <h3>{definition.title}</h3>
-    {#if definition.actions}
-      <p class="notice warning">This model can propose follow-up tasks. The daemon can start accepted work while you’re away.
-        {definition.actions.automatic_repair ? 'Automatic proposal repair is on.' : 'Automatic proposal repair is off.'}</p>
-    {/if}
-    <ExecutionDetails {definition} {session} preview />
+  {#each tasks as task ('alias' in task ? task.alias : task.task)}
+    {@const id = 'alias' in task ? task.alias : task.task}
+    {@const preview = results.find(item => item.id === id)}
+    {@const definition = preview?.definition ?? task.definition}
+    {@const executor = authoring(session, definition.capability)}
+    {@const title = label(id)}
+    <section class="recipient" aria-label={title}>
+      <h3>{title}</h3>
+      <p class="field-hint">Runs with {executor?.label ?? definition.capability.id}</p>
+      <ul aria-label="Task inputs">
+        {#each Object.entries(task.definition.inputs) as [name, input] (name)}
+          <li>{name === 'command' && hasWorkerCommand(executor) && input.kind === 'inline' ? 'Worker command' : describe(input)}</li>
+        {:else}
+          <li>No attached inputs</li>
+        {/each}
+      </ul>
+      <ExecutionDetails {definition} {session} preview={!!preview} />
+      {#if definition.actions}
+        <p class="notice warning">The daemon can act on this model’s proposals automatically, including stopping tasks or finishing the workflow.
+          {definition.actions.automatic_repair ? 'Automatic format retries are on.' : 'Automatic format retries are off.'}
+          {#if executor?.requires_allow_writes} {executor.label} · {effectLabel(executor.side_effect)}.{/if}</p>
+      {/if}
+    </section>
   {/each}
   <p class="field-hint">The daemon rechecks access when you submit.</p>
 {/if}
@@ -109,3 +166,9 @@
     <button type="button" class="primary" {disabled} onclick={onconfirm}>{submitLabel}</button>
   {/if}
 </div>
+
+<style>
+  .recipient { margin-block: var(--space-2); padding: var(--space-2); background: var(--surface-raised); border-radius: var(--radius); overflow-wrap: anywhere; }
+  .recipient h3 { margin: 0 0 5px; font-size: .94rem; color: inherit; }
+  .recipient ul { font-size: .85rem; line-height: 1.5; margin: 8px 0 12px; padding-left: 1.1rem; }
+</style>

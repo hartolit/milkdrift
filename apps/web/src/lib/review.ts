@@ -1,25 +1,65 @@
-import type { TaskChangeDto, WorkflowDecisionDto, WorkflowReadDto } from './protocol.generated';
+import type { TaskSessionDto, WorkflowOperationDto, TaskChangeDto, WorkflowDecisionDto, WorkflowReadDto } from './protocol.generated';
+
+export function effectLabel(effect: string) {
+  switch (effect) {
+    case 'none': return 'No external effects';
+    case 'read_only': return 'Read only';
+    case 'idempotent_write':
+    case 'non_idempotent_write': return 'May write externally';
+    default: return 'Unknown external effects';
+  }
+}
+
+export function operationDetails(session: TaskSessionDto, op: WorkflowOperationDto) {
+  return session.authoring.find(item => item.capability.id === op.capability
+    && item.capability.operation === op.operation && item.generation === op.generation);
+}
+
+export function availableReviewers(session: TaskSessionDto, operations: WorkflowOperationDto[]) {
+  return operations.filter(op => {
+    const model = operationDetails(session, op);
+    return model?.supports_assessment && (!model.requires_allow_writes || op.allow_writes);
+  });
+}
+
+export function reviewTargets(workflow: WorkflowReadDto) {
+  const review = workflow.review;
+  const direction = review?.direction;
+  if (!direction) return [];
+  return direction.checks.length
+    ? direction.checks.filter(check => !Object.hasOwn(direction.approvals, check.name)).map(check => check.name)
+    : ['objective'];
+}
+
+export function canStartReview(workflow: WorkflowReadDto, session: TaskSessionDto) {
+  const review = workflow.review;
+  if (!review?.is_owner || !review.can_assess || review.direction?.stopped) return false;
+  if (!review.direction) return review.can_steer && session.authoring.some(item => item.supports_assessment);
+  return workflow.state !== 'completed' && availableReviewers(session, review.direction.operations).length > 0
+    && reviewTargets(workflow).some(check => !review.assessments?.some(item =>
+      item.check === check && item.version === review.direction?.version && item.status !== 'disabled'));
+}
 
 export type DecisionDraft = { generation: number; decision: WorkflowDecisionDto };
 export type Guide = Extract<TaskChangeDto, { kind: 'guide' }>;
 
 export const decisionLabels = {
-  enroll: 'Start manual steering',
+  enroll: 'Set objective and permissions',
   redirect: 'Redirect work',
   amend: 'Change protected checks',
   attest: 'Approve evidence',
-  assess: 'Allow ongoing assessment',
-  disable_assessment: 'Disable assessment',
+  assess: 'Set up ongoing review',
+  disable_assessment: 'Disable review',
   stop: 'Stop workflow',
   finish: 'Finish workflow',
 };
 
 export const confirmationLabels = {
-  enroll: 'Confirm enrollment',
+  enroll: 'Confirm objective and permissions',
   redirect: 'Confirm redirect',
   amend: 'Confirm amendment',
   attest: 'Confirm approval',
-  assess: 'Confirm assessment',
+  assess: 'Start ongoing review',
   disable_assessment: 'Confirm disable',
   stop: 'Confirm stop',
   finish: 'Confirm finish',

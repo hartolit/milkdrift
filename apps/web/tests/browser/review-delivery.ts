@@ -102,7 +102,9 @@ export async function reviewDelivery(page: Page, root: string, base: string) {
     const id = traces.aliases[alias];
     const artifact = proof?.evidence.find(item => item.task === id && item.output === output);
     expect(artifact?.digest).toBeTruthy();
-    const source = review.getByRole('button', { name: new RegExp('^View ' + output + ' · ') }).filter({ hasText: id });
+    const task = proof?.tasks.find(item => item.task === id);
+    expect(task?.title).toBeTruthy();
+    const source = review.getByRole('button', { name: 'View ' + output + ' · ' + task!.title, exact: true });
     await source.press('Enter');
     await expect(review.getByText(artifact!.artifact_id, { exact: true })).toBeVisible();
     const download = page.waitForEvent('download');
