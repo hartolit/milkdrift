@@ -204,9 +204,12 @@ impl WorkflowRecord {
                 "workflow allowance exhausted. Review spending before continuing",
             ));
         }
-        if proposal.reason.trim().is_empty()
-            || proposal.reason.len() > MAX_REASON
-            || proposal.evidence.is_empty() && !p.observed.is_empty()
+        if proposal.reason.trim().is_empty() || proposal.reason.len() > MAX_REASON {
+            return Err(invalid(format!(
+                "give a nonempty assessment reason of at most {MAX_REASON} UTF-8 bytes"
+            )));
+        }
+        if proposal.evidence.is_empty() && !p.observed.is_empty()
             || proposal.evidence.len() > MAX_OBSERVED
             || proposal.evidence.iter().collect::<BTreeSet<_>>().len() != proposal.evidence.len()
             || proposal
@@ -214,7 +217,9 @@ impl WorkflowRecord {
                 .iter()
                 .any(|id| !p.observed.contains_key(id))
         {
-            return Err(invalid("explain the decision using only observed evidence"));
+            return Err(invalid(
+                "cite distinct task IDs exactly as observed. Leave evidence empty only when there are no observations",
+            ));
         }
         for (id, observation) in &p.observed {
             let task = self

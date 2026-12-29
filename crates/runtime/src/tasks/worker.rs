@@ -23,12 +23,27 @@ impl WorkflowRecord {
         id: &TaskId,
         selected: &ResolvedCapabilitySnapshot,
     ) -> bool {
-        self.reviewing(id)
-            .is_none_or(|(check, p)| p.may_enter() && p.proven(self.steering.as_ref(), check))
-            && self
-                .steering
-                .as_ref()
-                .is_none_or(|s| self.permits_task(id) && s.matches(selected))
+        self.check_descriptor(id, selected).is_ok()
+    }
+
+    pub(super) fn check_descriptor(
+        &self,
+        id: &TaskId,
+        selected: &ResolvedCapabilitySnapshot,
+    ) -> Result<(), &'static str> {
+        if self
+            .reviewing(id)
+            .is_some_and(|(check, p)| !p.may_enter() || !p.proven(self.steering.as_ref(), check))
+        {
+            return Err("the ongoing assessment no longer permits this review");
+        }
+        if let Some(direction) = &self.steering {
+            if !self.permits_task(id) {
+                return Err("the current direction excludes this task");
+            }
+            direction.check_executor(selected)?;
+        }
+        Ok(())
     }
 
     pub(super) fn check_worker(&self, task: &TaskRecord) -> Result<(), RuntimeError> {

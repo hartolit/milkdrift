@@ -203,6 +203,75 @@ fn omitted_first_task_cannot_take_the_last_slot_or_keep_a_schedule_wake() -> Tes
 }
 
 #[test]
+fn direction_distinguishes_unknown_effects_from_a_changed_generation() -> TestResult {
+    let mut fixture: serde_json::Value = serde_json::from_slice(include_bytes!(
+        "../../../capability/tests/fixtures/descriptor-v1.json"
+    ))?;
+    *fixture
+        .pointer_mut("/descriptor/operations/model.generate/side_effect")
+        .ok_or("missing effect")? = "unknown".into();
+    // The deterministic process fixture has a bounded admission envelope.
+    *fixture
+        .pointer_mut("/descriptor/category")
+        .ok_or("missing category")? = serde_json::json!({"type": "process"});
+    let descriptor = CapabilityDescriptorDocument::from_json(&serde_json::to_vec(&fixture)?)?;
+    let root = tempfile::tempdir()?;
+    let clock = Arc::new(ManualClock::new(1000));
+    let store = task_store(root.path(), &clock)?;
+    let authority = Arc::new(RevocableAuthority(AtomicBool::new(false)));
+    let executor = Arc::new(DeterministicExecutor::new(descriptor.body().clone()));
+    let runtime = Arc::new(TaskRuntime::new(
+        store.clone(),
+        executor.clone(),
+        authority.clone(),
+        clock.clone(),
+        Arc::new(SequentialIdGenerator::new("review", 1)?),
+    ));
+    let control = TaskControlService::new(runtime.clone(), authority, clock, store);
+    let id = control.create(&context()?, "create", ready()?)?.workflow;
+    let dispatch = runtime.tick_due(1)?.pop().ok_or("missing frozen start")?;
+    let generation = enroll(&runtime, &id, 2)
+        .err()
+        .ok_or("accepted the wrong generation")?
+        .to_string();
+    assert!(
+        generation.contains("operation or generation"),
+        "{generation}"
+    );
+    let effects = enroll(&runtime, &id, 3)
+        .err()
+        .ok_or("accepted unknown effects without write permission")?
+        .to_string();
+    assert!(
+        effects.contains("unknown effects") && effects.contains("write permission"),
+        "{effects}"
+    );
+    assert!(
+        runtime
+            .workflow(&id)?
+            .ok_or("workflow absent")?
+            .steering
+            .is_none()
+    );
+    runtime.execute(dispatch)?;
+    let next = control.create(&context()?, "second", ready()?)?.workflow;
+    enroll(&runtime, &next, 3)?;
+    let before = runtime.workflow(&next)?.ok_or("workflow absent")?;
+    assert!(runtime.tick_due(1)?.is_empty());
+    let after = runtime.workflow(&next)?.ok_or("workflow absent")?;
+    let task = after.tasks.values().next().ok_or("missing task")?;
+    assert!(
+        task.reason
+            .as_deref()
+            .is_some_and(|s| s.contains("unknown effects"))
+    );
+    assert!(task.frozen.is_none());
+    assert_eq!(before.committed_allowance, after.committed_allowance);
+    assert_eq!(executor.entry_count(), 1);
+    Ok(())
+}
+
+#[test]
 fn unreviewed_executor_revision_cannot_freeze_or_spend() -> TestResult {
     let root = tempfile::tempdir()?;
     let (runtime, executor, control, _) = runtime_and_store(
@@ -219,6 +288,11 @@ fn unreviewed_executor_revision_cannot_freeze_or_spend() -> TestResult {
     let task = row.tasks.values().next().ok_or("task absent")?;
     assert!(task.frozen.is_none());
     assert_eq!(task.state, TaskState::Failed);
+    assert!(
+        task.reason
+            .as_deref()
+            .is_some_and(|s| s.contains("operation or generation"))
+    );
     assert_eq!(executor.entry_count(), 0);
     assert_eq!(row.committed_allowance, before.committed_allowance);
     Ok(())

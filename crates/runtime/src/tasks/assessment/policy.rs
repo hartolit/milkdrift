@@ -473,7 +473,13 @@ impl WorkflowRecord {
                     "A relevant observation changed. Review the current evidence.",
                 );
             }
-            if !p.proven(self.steering.as_ref(), check) {
+            if p.source
+                .as_ref()
+                .and_then(|id| self.tasks.get(id))
+                .is_some_and(|task| task.state == TaskState::Uncertain)
+            {
+                p.wait("The reviewer's outcome is uncertain. Inspect the outstanding review. Another round cannot start while it is unresolved.");
+            } else if !p.proven(self.steering.as_ref(), check) {
                 p.wait(UNPROVEN);
             } else if p.grant != grant::reference(&self.execution_authority) {
                 p.wait("The owner's execution grant changed. Authorize the reviewer again.");

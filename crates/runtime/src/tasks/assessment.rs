@@ -145,9 +145,9 @@ pub struct AssessmentRequest {
 pub enum AssessmentStatus {
     /// No new reviews are authorized. An earlier reply may still be outstanding.
     Disabled,
-    /// A review has been admitted and still owns the response slot.
+    /// A review has been admitted and can still supply its response.
     Reviewing,
-    /// A decision or more evidence is needed.
+    /// A decision or more evidence is needed. An unresolved review keeps its slot.
     Waiting,
     /// The latest observations have yet to be reviewed.
     Pending,
@@ -165,10 +165,10 @@ impl Assessment {
     pub fn status(&self) -> AssessmentStatus {
         if !self.enabled {
             AssessmentStatus::Disabled
-        } else if self.source.is_some() {
-            AssessmentStatus::Reviewing
         } else if self.waiting {
             AssessmentStatus::Waiting
+        } else if self.source.is_some() {
+            AssessmentStatus::Reviewing
         } else if self.dirty {
             AssessmentStatus::Pending
         } else {

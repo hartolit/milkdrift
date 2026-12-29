@@ -9,6 +9,89 @@ use milkdrift_blueprint::{ProtectedCheck, TaskPathAccess};
 use milkdrift_persistence::{PersistenceError, TimestampMillis};
 use milkdrift_runtime::{BoundaryClock, ManualClock};
 
+#[test]
+fn reviewer_schema_offers_only_observed_ids_and_handles_no_sources() -> TestResult {
+    for selected in [false, true] {
+        let root = tempfile::tempdir()?;
+        let fixture = Fixture::open(root.path())?;
+        let check = Review::enrolled(&fixture, Default::default(), None)?;
+        guide(
+            &fixture.control,
+            &check.id,
+            "assess-evidence",
+            WorkflowDecision::Assess {
+                check: "objective".into(),
+                reviewer: MODEL.into(),
+                sources: if selected {
+                    vec![check.evidence.clone()]
+                } else {
+                    Vec::new()
+                },
+                round_limit: 2,
+                stall_limit: 2,
+                reason: "Verify the evidence scope".into(),
+            },
+        )?;
+        let dispatch = check.launch(&fixture)?;
+        let input = dispatch
+            .request()
+            .inputs()
+            .iter()
+            .find(|input| input.name() == milkdrift_model::MODEL_TASK_INPUT_NAME)
+            .ok_or("missing review input")?;
+        let milkdrift_capability::InvocationValueReference::Inline { value } = input.value() else {
+            return Err("expected inline review request".into());
+        };
+        let request = milkdrift_model::ModelTaskRequestDocument::from_json(&serde_json::to_vec(
+            value.value(),
+        )?)?;
+        let schema = request
+            .body()
+            .structured_output()
+            .ok_or("missing review schema")?
+            .schema()
+            .value();
+        assert_eq!(
+            schema.pointer("/properties/reason/maxLength"),
+            Some(&json!(256))
+        );
+        let evidence = schema
+            .pointer("/properties/evidence")
+            .ok_or("missing evidence")?;
+        if selected {
+            assert_eq!(
+                evidence.pointer("/items/enum"),
+                Some(&json!([check.evidence]))
+            );
+            assert_eq!(evidence.get("minItems"), Some(&json!(1)));
+            assert_eq!(evidence.get("maxItems"), Some(&json!(1)));
+        } else {
+            assert_eq!(evidence.get("maxItems"), Some(&json!(0)));
+            assert!(evidence.pointer("/items/enum").is_none());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn reviewer_over_byte_limit_gets_a_reason_error_even_with_an_exact_citation() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::open(root.path())?;
+    let check = Review::prepare(&fixture, 2, 2)?;
+    let dispatch = check.launch(&fixture)?;
+    let mut proposal = check.proposal(&fixture, &dispatch, "investigate", vec![trace("probe")?])?;
+    proposal["reason"] = json!(format!("{}…", "x".repeat(1023)));
+    fixture.respond(dispatch, "Check the measurement", Some(proposal))?;
+    fixture.process()?;
+    let policy = check.policy(&fixture)?;
+    let refusal = policy.decisions.front().ok_or("missing refusal")?;
+    assert_eq!(refusal.disposition, "refused");
+    assert!(refusal.reason.contains("1024 UTF-8 bytes"), "{refusal:?}");
+    assert!(refusal.tasks.is_empty());
+    assert!(fixture.runtime.tick(1)?.is_empty());
+    Ok(())
+}
+
 pub(super) fn add(
     fixture: &Fixture,
     check: &Review,

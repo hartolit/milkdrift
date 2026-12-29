@@ -853,6 +853,38 @@ fn bounded_format_repair_charges_every_round_and_waits_across_restart() -> TestR
 }
 
 #[test]
+fn an_uncertain_reviewer_keeps_its_slot_and_reports_a_wait_across_restart() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::open(root.path())?;
+    let check = Review::prepare(&fixture, 3, 2)?;
+    let dispatch = check.launch(&fixture)?;
+    let id = TaskId::new(dispatch.node().as_str())?;
+    fixture
+        .executor
+        .uncertain
+        .store(true, super::Ordering::SeqCst);
+    fixture.respond(dispatch, "No terminal report", None)?;
+    let before = check.policy(&fixture)?;
+    assert_eq!(
+        before.status(),
+        milkdrift_runtime::AssessmentStatus::Waiting
+    );
+    assert_eq!(before.source.as_ref(), Some(&id));
+    assert!(before.reason.contains("uncertain"));
+    drop(fixture);
+
+    let fixture = Fixture::open(root.path())?;
+    check.edit(&fixture, "continue", TaskChange::Continue)?;
+    fixture.process()?;
+    let after = check.policy(&fixture)?;
+    assert_eq!(after.status(), milkdrift_runtime::AssessmentStatus::Waiting);
+    assert_eq!(after.source.as_ref(), Some(&id));
+    assert_eq!(after.rounds, 1);
+    assert!(fixture.runtime.tick(1)?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn an_unresolved_measurement_waits_even_on_continue_but_does_not_block_independent_work()
 -> TestResult {
     let root = tempfile::tempdir()?;

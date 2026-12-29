@@ -435,11 +435,9 @@ impl TaskRuntime {
             self.authority.as_ref(),
             now.get(),
         )?;
-        if !workflow.permits_descriptor(&task.id, resolved.snapshot()) {
-            return Err(invalid(
-                "current direction excludes the selected executor generation",
-            ));
-        }
+        workflow
+            .check_descriptor(&task.id, resolved.snapshot())
+            .map_err(invalid)?;
         let authorization = resolved
             .authorization()
             .ok_or_else(|| invalid("executor omitted exact selection authorization"))?

@@ -497,6 +497,10 @@ The preview shows up to 64 task rows within 400,000 encoded bytes.
 The `additional` counts describe permission transitions and outstanding
 entries beyond that window. Review the workflow pages for individual tasks.
 The proof covers the complete affected set even when only a page is displayed.
+An operation whose executor declares writes or unknown effects requires
+`allow_writes` even if the task has no tools. The daemon checks the
+recorded executor when carrying a task and the selected executor before
+a new start. Permitting an effect does not grant filesystem access.
 New definitions admitted under the current direction can run without joining
 the list of survivors. Settling them frees live slots. Renewal preserves the
 objective and earlier spending. A redirect requires a new decision about which
@@ -574,7 +578,12 @@ replacement explicitly to share its publication. The check's verifier and
 the current dissent remain in scope when extending the grant.
 
 The model returns `disposition`, `reason`, observed task IDs in `evidence` and a
-`batch` at its frozen `expected_generation`. Use `investigate` for additions
+`batch` at its frozen `expected_generation`. Cite one or more distinct IDs
+exactly as listed in the observations. With no observations, return an
+empty array. Keep explanations in `reason`. The generated schema requests
+at most 256 Unicode characters so even four-byte characters fit the
+1,024-byte admission limit. The daemon still checks the UTF-8 byte count
+and citations independently. Use `investigate` for additions
 or future revisions and `repair` for a correction linked to a settled failure.
 Use an empty change list for `keep`, `ask`, `stop` and `propose_finish`.
 These recommendations cannot issue owner commands. A new task may use
@@ -612,8 +621,10 @@ the returned task IDs individually. A reviewer explanation requires access
 to its response publication. A stale response leaves a conflict and cannot
 admit work. A newer observation can start one fresh review. A malformed
 response can use one more round to correct its format on the same basis.
-A waiting check can coexist with independent work. Review the wait before
-continuing or withdrawing permission.
+A waiting check can coexist with independent work. If the reviewer itself
+becomes uncertain, the assessment reports `waiting` and keeps its `source`.
+Inspect that task. Continuing cannot release its response slot or refund
+the round. Review the wait before continuing or withdrawing permission.
 
 ## Future changes and completion
 

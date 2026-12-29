@@ -373,10 +373,10 @@ impl TaskRuntime {
             self.authority.as_ref(),
             self.clock.now()?.get(),
         )?;
-        if steering.is_some_and(|s| !s.matches(resolved.snapshot())) {
-            return Err(invalid(
-                "executor generation or side effects exceed the reviewed direction",
-            ));
+        if let Some(direction) = steering {
+            direction
+                .check_executor(resolved.snapshot())
+                .map_err(invalid)?;
         }
         if !definition.tools.is_empty()
             && resolved.descriptor().category() != &milkdrift_capability::CapabilityCategory::Model
@@ -402,10 +402,10 @@ impl TaskRuntime {
                     self.clock.now()?.get(),
                 )?;
                 digests.push(tool.snapshot().digest().to_owned());
-                if steering.is_some_and(|s| !s.matches(tool.snapshot())) {
-                    return Err(invalid(
-                        "tool generation or side effects exceed the reviewed direction",
-                    ));
+                if let Some(direction) = steering {
+                    direction
+                        .check_executor(tool.snapshot())
+                        .map_err(|reason| invalid(format!("process tool: {reason}")))?;
                 }
                 if tool.descriptor().category()
                     != &milkdrift_capability::CapabilityCategory::Process

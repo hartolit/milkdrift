@@ -261,31 +261,40 @@ impl Steering {
             ));
         }
         if let Some(start) = &task.frozen {
-            let selected = start.dispatch.resolution();
-            if !self.matches(selected) {
-                return Err(invalid(
-                    "frozen executor differs from the reviewed generation",
-                ));
-            }
+            self.check_executor(start.dispatch.resolution())
+                .map_err(invalid)?;
         }
         Ok(())
     }
 
-    pub(super) fn matches(
+    pub(super) fn check_executor(
         &self,
         selected: &milkdrift_capability::ResolvedCapabilitySnapshot,
-    ) -> bool {
-        self.operations.iter().any(|op| {
-            op.capability == selected.capability().as_str()
-                && op.operation == selected.operation().as_str()
-                && op.generation == selected.descriptor_revision()
-                && (op.allow_writes
-                    || matches!(
-                        selected.operation_contract().side_effect(),
-                        milkdrift_capability::SideEffectClass::None
-                            | milkdrift_capability::SideEffectClass::ReadOnly
-                    ))
-        })
+    ) -> Result<(), &'static str> {
+        use milkdrift_capability::SideEffectClass;
+        let reviewed = self
+            .operations
+            .iter()
+            .find(|op| {
+                op.capability == selected.capability().as_str()
+                    && op.operation == selected.operation().as_str()
+                    && op.generation == selected.descriptor_revision()
+            })
+            .ok_or(
+                "the current direction excludes the selected executor operation or generation",
+            )?;
+        if reviewed.allow_writes {
+            return Ok(());
+        }
+        match selected.operation_contract().side_effect() {
+            SideEffectClass::None | SideEffectClass::ReadOnly => Ok(()),
+            SideEffectClass::Unknown => Err(
+                "this executor declares unknown effects and requires write permission even without tools. Review the operation or choose a read-only executor",
+            ),
+            SideEffectClass::IdempotentWrite | SideEffectClass::NonIdempotentWrite => Err(
+                "this executor requires write permission. Review the operation or choose a read-only executor",
+            ),
+        }
     }
 }
 
