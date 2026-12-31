@@ -698,7 +698,12 @@
         current.pending = null;
         if (!control) {
           current.conflict = current.target.kind === 'existing' && failure.status === 409;
-          if (current.conflict) current.notice = '';
+          if (current.conflict) {
+            current.notice = '';
+            if (failure.message.startsWith('invalid task transition: stale workflow generation:')) {
+              current.error = 'The workflow changed before your edits could be applied. Your edits are still here.';
+            }
+          }
           if (projectId && failure.status === 409 && mounted) await refresh();
         }
         else if (failure.status === 409) {
@@ -731,15 +736,25 @@
     try {
       const snapshot = await client.request<WorkflowReadDto>(`/v1/workflows/${encodeURIComponent(current.target.workflowId)}`, undefined, signal);
       if (signal.aborted || current.disposed || current.target.kind !== 'existing') return;
-      if (!workflow || snapshot.id !== workflow.id || snapshot.generation < workflow.generation || !snapshot.can_edit) {
+      if (!workflow?.can_edit || snapshot.id !== current.target.workflowId || snapshot.id !== workflow.id || !snapshot.can_edit) {
         await onrefresh();
         return;
       }
       for (const draft of current.tasks.filter((task) => task.version !== null)) {
-        const actual = await client.request<TaskReadDto>(`/v1/workflows/${encodeURIComponent(snapshot.id)}/tasks/${encodeURIComponent(draft.id)}`, undefined, signal);
-        if (signal.aborted || current.disposed || snapshot.generation < workflow.generation) return;
-        if (actual.started_at !== null || actual.state !== 'queued') throw new Error(`${actual.definition.title} has started. Discard its proposed edit or create a correction; the drawing is retained.`);
-        if (actual.version !== draft.version) throw new Error(`${actual.definition.title} was edited elsewhere. Discard this task’s proposed edit and review its latest connections before editing again.`);
+        const actual = await readTask(snapshot.id, draft.id, signal);
+        if (signal.aborted || current.disposed || !workflow?.can_edit || workflow.id !== snapshot.id) return;
+        if (actual.id !== draft.id) throw new Error('The reply did not identify this task.');
+        // Live progress can overtake either read. A start permanently rules
+        // out this edit, but an older snapshot cannot authorize a resubmit.
+        const live = workflow.generation >= snapshot.generation ? workflow.tasks.find(task => task.id === draft.id) : undefined;
+        const title = live?.title ?? actual.definition.title;
+        if (actual.started_at !== null || live?.started_at != null) throw new Error(`${title} has started. Your edit is still here. Copy it into a new task or choose Discard edit.`);
+        if (actual.state !== 'queued' || (live && live.state !== 'queued')) throw new Error(`${title} can no longer be edited. Your draft is still here.`);
+        if (actual.version !== draft.version || (live && live.version !== draft.version)) throw new Error(`${title} was edited elsewhere. Discard this task’s proposed edit and review its latest connections before editing again.`);
+      }
+      if (snapshot.generation < workflow.generation) {
+        current.error = 'The workflow changed again while you were reviewing it. Your edits are still here. Refresh to check the latest tasks.';
+        return;
       }
       current.target.generation = snapshot.generation; current.conflict = false; current.error = '';
       current.notice = 'Workflow refreshed. Review your retained changes before applying them.';
@@ -1070,6 +1085,11 @@
                 <p class="field-hint">This model can answer using the inputs you attach. It cannot run commands, edit files or propose follow-up tasks.</p>
               {/if}
               <button type="button" class="text-action" onclick={onmodels}>View models & agents</button>
+              {#if contract?.category === 'model'}
+                <TaskPermissions definition={draftTask.definition} {session} firstTask={composing} steered={!!workflow?.review?.direction}
+                  native={!projectId && (!draftTask.definition.execution || draftTask.definition.execution.kind === 'standalone')}
+                  onchange={(definition) => attempt(() => updateDefinition(canvas, draftTask!, definition))} onerror={(message) => canvas.error = message} />
+              {/if}
               {@render projectChooser()}
               {#if project}
                 <TaskProject {project} projects={catalog} {session} definition={draftTask.definition} onchange={(definition) => attempt(() => updateDefinition(canvas, draftTask!, definition))} />
@@ -1114,7 +1134,6 @@
                 {/if}
                 <label class="checkbox-label"><input type="checkbox" bind:checked={draftTask.definition.required} /> This task must succeed for the workflow to finish</label>
               </details>
-              {#if contract?.category === 'model'}<TaskPermissions definition={draftTask.definition} {session} steered={!!workflow?.review?.direction} native={!projectId && (!draftTask.definition.execution || draftTask.definition.execution.kind === 'standalone')} onchange={(definition) => attempt(() => updateDefinition(canvas, draftTask!, definition))} onerror={(message) => canvas.error = message} />{/if}
               {#if draftTask.definition.corrective_of}<p class="field-hint">Corrects {taskLabel(draftTask.definition.corrective_of)}. The original outcome stays unchanged.</p>{/if}
             </fieldset>
             {#if !composing || canvas.sources.length}
@@ -1473,8 +1492,14 @@
     {/if}
   </footer>
   {#if canvas.changes.length}<details class="drawing-review"><summary>Changes to apply ({changeCount(canvas)})</summary><ul>{#each canvas.tasks as task (task.id)}<li>{task.version === null ? 'Add' : 'Edit'} {task.definition.title || 'New task'} · {Object.keys(task.definition.inputs).length} inputs</li>{/each}{#each canvas.changes as change, index (index)}<li>{change.kind === 'set_limits' ? 'Update workflow limits' : change.kind === 'bind_input' ? 'Supply input for future tasks' : change.kind === 'adopt_correction' ? `Use ${taskLabel(change.correction)} for ${taskLabel(change.task)}` : change.kind.replaceAll('_', ' ')}{'task' in change && change.kind !== 'adopt_correction' ? `: ${taskLabel(change.task)}` : ''}<button class="quiet" disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} onclick={() => { clearFeedback(); canvas.changes = canvas.changes.filter((_, at) => at !== index); }}>Undo</button></li>{/each}</ul></details>{/if}
-  {#if canvas.error}<p class="notice error canvas-message" role="alert">{canvas.error}</p>{/if}
-  {#if canvas.conflict || staleProjectDrawing}<div class="notice warning canvas-message">The workflow changed. Your drawing is intact. Review the current tasks before submitting. <button disabled={canvas.busy} onclick={refreshConflict}>Refresh workflow for review</button></div>{/if}
+  {#if canvas.conflict || staleProjectDrawing}
+    <div class="notice warning canvas-message" role="alert">
+      {canvas.error || 'The workflow changed. Your edits are still here. Review the current tasks before submitting.'}
+      <button disabled={canvas.busy} onclick={refreshConflict}>Refresh workflow for review</button>
+    </div>
+  {:else if canvas.error}
+    <p class="notice error canvas-message" role="alert">{canvas.error}</p>
+  {/if}
   {#if canvas.pending && canvas.busy}
     <p class="notice canvas-message" role="status">Waiting for the daemon’s reply…</p>
   {:else if canvas.pending}

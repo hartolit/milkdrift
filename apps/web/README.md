@@ -6,6 +6,32 @@ The browser can close while work continues. A fresh browser needs the daemon URL
 credential; it learns the daemon's name and identity from its authenticated session and discovers
 permitted workflows without a recovery file or a previously known workflow ID.
 
+## Start with a goal
+
+Choose **New workflow**, describe the outcome and check **Model or agent**.
+For one task, choose **Start workflow**. You can read the result later and
+choose **Follow up on this answer** to use it in another task.
+
+To let the model plan the work, select **Delegate this workflow** before
+starting. This option appears on the first task for models that support proposals.
+For example, ask “Develop a Rust approach to learned animation.” The model
+can propose tasks and connect their results. The daemon checks each proposal
+against the workflow’s permissions and limits. It can start or change tasks,
+request stops and finish the workflow without asking again. Later tasks can use
+permitted tools and files even if the first task uses none.
+
+Delegation turns on **Retry proposals with an invalid format**. Clear it to
+review malformed proposals yourself. A retry uses the same model, tools and
+budget. A failed build still needs a task or tool call that can fix and retest it.
+By default, the daemon waits for all tasks to settle and any holds or unresolved
+proposals to clear. Required work must succeed or have an adopted correction.
+
+To have a model reassess the objective as results arrive, set up
+[ongoing review](#let-a-reviewer-continue-while-youre-away) separately.
+You choose the evidence, permissions and round limits.
+
+## Connect and work on the canvas
+
 The daemon owns its name. **Daemon settings** lets an authorized administrator rename it for every
 client; readers without that permission see the name without a rename action. Concurrent edits
 retain the draft for a new decision. A lost reply offers **Find rename receipt** or **Replay exact
@@ -19,8 +45,8 @@ If a saved address points to a different daemon, reconnect stops before loading 
 address, deliberately forget the saved connection, then connect afresh. **Connection details**
 explains the stable identity; it identifies the daemon, not a device, and is not a setup field.
 
-Choose **New workflow** to write the first task immediately. The cursor starts in **What should
-this task do?** When the first line exceeds 96 UTF-8 bytes, the suggested title prefers a
+In **New workflow**, the cursor starts in **What should this task do?**
+When the first line exceeds 96 UTF-8 bytes, the suggested title prefers a
 complete sentence or a word boundary. Edit it under **More actions** without shortening your
 instructions. Select another card to change the details alongside the drawing, or below it
 on narrow screens. Close details
@@ -58,13 +84,11 @@ model's support for task proposals, process calls and project files. A text-only
 describe a command. Running one needs a configured tool and permission to use it.
 A manual follow-up on an answer works without automatic proposals.
 
-Choose **Let this model propose follow-up tasks** to let the daemon start
-accepted work in the same workflow. The project review shows whether the
-model can retry a refused proposal. That retry helps with proposal format.
-A failed build still needs a task or tool call that can fix and retest it.
+When adding or editing a task, look under **Tools & autonomy** for
+**Let this model propose follow-up tasks**. Check the retry setting separately.
+Project access review shows both choices before submission.
 Open the proposing task to see what the daemon accepted. **View follow-up**
 opens each added task on this page. **View proposing task** takes you back.
-For repeated decisions about what to do next, use ongoing review.
 
 On the task, **Add input** or **Attach file**
 connects context directly when there is one destination. The task shows missing required inputs.
@@ -595,8 +619,12 @@ without submitting work. If the daemon has no receipt, **Replay exact submission
 submit the retained request.
 The draft retains the exact destination and request across navigation. A confirmed receipt opens
 its workflow if that draft is still current; it never pulls you away from another workflow or daemon.
-A generation conflict keeps the draft for **Refresh workflow for review** and a new explicit
-submission. In **Drafts**, **Check workflow access** means the workflow is
+If another change arrives before you submit, choose **Refresh workflow for review**.
+Your edits stay in the draft. A task that has started keeps its original instructions.
+Copy your changes into a new task or choose **Discard edit**. If the task is still
+editable, review the latest work before applying the changes again.
+
+In **Drafts**, **Check workflow access** means the workflow is
 outside the current views or its permissions need checking. Select the draft
 to read the workflow again. If access is refused or the workflow is gone,
 the client removes that draft and keeps your other work.
@@ -691,10 +719,11 @@ orchestration stay in Rust. The TypeScript tests operate the client, inspect pub
 invoke the Rust seed command for bounded retained-state scenarios; they do not write daemon stores.
 When the harness supplies `model_capability` and `model_expect`, the suite also exercises the
 controlled external model through the same canvas and verifies the retained response.
-The automatic-work browser cases require `planning_capability` from that Rust harness. Their journey
-submits only the initial planning task, observes daemon-created research/composition/correction, checks recorded
-parallel intervals and the failed original, and asserts that the browser sent no continuation
-batch. The fixture controls external responses and delays; it does not schedule child work.
+The delegation case uses `planning_capability` from that Rust harness. It submits
+one goal with a brief, then checks that the daemon accepted the proposed
+research, composition and correction. It checks overlapping task intervals,
+the original failure and completion without another browser submission.
+The fixture controls external responses and delays. The daemon schedules the work.
 
 For assessment, start a fresh Rust **serve --assessment** fixture. Set
 `MILKDRIFT_ASSESSMENT_CONFIG` to its private `browser.json` and run

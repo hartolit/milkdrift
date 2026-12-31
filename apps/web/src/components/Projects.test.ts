@@ -177,12 +177,17 @@ it('reviews proposal authority separately from file access and refuses a changed
   });
   await newProjectTask();
   await change('Task access', 'none');
-  await fireEvent.click(screen.getByText('Tools & autonomy'));
-  await fireEvent.click(screen.getByLabelText('Let this model propose follow-up tasks'));
+  await fireEvent.click(screen.getByLabelText('Delegate this workflow'));
+  expect(screen.queryByText('Tools & autonomy')).toBeNull();
+  expect(screen.getByLabelText('Task access')).toHaveProperty('value', 'none');
+  await fireEvent.click(screen.getByLabelText('Retry proposals with an invalid format'));
   await click('Review project access');
   await screen.findByText(/Automatic format retries are off/);
+  expect(request.mock.calls.find(([path]) => path === '/v1/project-preview')?.[1]).toMatchObject({
+    definition: { actions: { automatic_repair: false }, paths: [], tools: [],
+      execution: { kind: 'explicit', access: 'none', tools: [] } },
+  });
   await click('Back to draft');
-  await fireEvent.click(screen.getByText('Tools & autonomy'));
   await fireEvent.click(screen.getByLabelText('Retry proposals with an invalid format'));
   await click('Review project access');
   await screen.findByText(/Automatic format retries are on/);

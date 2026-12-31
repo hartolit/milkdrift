@@ -1,29 +1,31 @@
-//! Compose a single ordinary task from the daemon's current authoring contract.
-use crate::{error::CliError, session::CliSession};
+//! Start with one task. Only an explicit delegation lets its response propose more work.
+use crate::{error::CliError, session::CliSession, workflow_args::StartArgs};
 use milkdrift_control_protocol::tasks::{
     ChangeWorkflowRequest, CreateWorkflowRequest, DependencyPredicateDto, InputBinding, InputValue,
-    NewTaskDto, TaskCapabilityAuthoringDto, TaskChangeDto, TaskDefinitionDto, TaskSessionDto,
-    TaskStateDto,
+    NewTaskDto, TaskActionPolicyDto, TaskCapabilityAuthoringDto, TaskChangeDto, TaskDefinitionDto,
+    TaskSessionDto, TaskStateDto,
 };
 use std::{collections::BTreeMap, path::Path};
 
-pub(super) async fn execute(
-    session: &CliSession,
-    instructions: &str,
-    agent: Option<&str>,
-    text_file: Option<&Path>,
-    project: Option<(&str, u64)>,
-    preview: bool,
-) -> Result<(), CliError> {
-    let choices = session.client().task_session().await?;
-    let client = session
-        .client()
-        .clone()
-        .with_daemon_identity(&choices.daemon_id)?;
-    let contract = select(&choices, agent)?;
-    let mut definition = definition(contract, instructions)?;
-    if let Some((path, key, maximum)) = input_slot(contract, text_file, choices.input_limit_bytes)?
-    {
+pub(super) async fn execute(session: &CliSession, args: &StartArgs) -> Result<(), CliError> {
+    let (client, choices) = super::pinned_session(session).await?;
+    let contract = select(&choices, args.agent.as_deref())?;
+    let mut definition = definition(contract, &args.instructions)?;
+    if args.delegate {
+        if contract.category != "model" || !contract.supports_actions {
+            return Err(CliError::Guidance(
+                "--delegate requires a model that can propose tasks. Run workflow capabilities and choose one with --agent, or omit --delegate for a single task.",
+            ));
+        }
+        definition.actions = Some(TaskActionPolicyDto {
+            automatic_repair: true,
+        });
+    }
+    if let Some((path, key, maximum)) = input_slot(
+        contract,
+        args.text_file.as_deref(),
+        choices.input_limit_bytes,
+    )? {
         let bytes = session.read_bounded(path, maximum, "text input").await?;
         let text = String::from_utf8(bytes)
             .map_err(|_| CliError::Guidance("--text-file requires UTF-8 text."))?;
@@ -34,14 +36,14 @@ pub(super) async fn execute(
             },
         );
     }
-    if let Some((id, expected_generation)) = project {
+    if let Some((id, expected_generation)) = args.project.as_ref().zip(args.project_generation) {
         definition.execution =
             milkdrift_control_protocol::task_execution::TaskExecutionDto::Project {
                 expected_generation,
             };
-        if preview {
+        if args.preview {
             let request = milkdrift_control_protocol::projects::ProjectPreviewRequest {
-                project_id: id.into(),
+                project_id: id.clone(),
                 definition,
             };
             return crate::command::project::preview(
@@ -51,7 +53,7 @@ pub(super) async fn execute(
         }
     }
     let request = CreateWorkflowRequest {
-        project_id: project.map(|(id, _)| id.into()),
+        project_id: args.project.clone(),
         request_id: request_id(session)?,
         title: definition.title.clone(),
         description: String::new(),
@@ -60,6 +62,8 @@ pub(super) async fn execute(
             definition,
         }],
         inputs: BTreeMap::new(),
+        // Pending proposals also block completion. A batch that only adds work
+        // can finish once that work settles without another planning round.
         finish_when_settled: true,
         limits: None,
     };
@@ -77,11 +81,7 @@ pub(super) async fn follow_up(
     from: Option<&str>,
     agent: Option<&str>,
 ) -> Result<(), CliError> {
-    let choices = session.client().task_session().await?;
-    let client = session
-        .client()
-        .clone()
-        .with_daemon_identity(&choices.daemon_id)?;
+    let (client, choices) = super::pinned_session(session).await?;
     let snapshot = client.workflow(workflow).await?;
     let task = match from {
         Some(task) => task,

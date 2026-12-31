@@ -1,33 +1,42 @@
 # Connect a separately managed model endpoint
 
-Milkdrift treats a model server as an external capability. It does not load weights or manage
-inference memory. Run and secure the server separately, or use the existing managed-resource owner
-for a separately configured owned service. The [operator recipe](../../examples/operator/README.md)
-registers the model adapter and creates ordinary daemon tasks.
+Run and secure the model server separately, or use a configured managed service.
+Milkdrift sends requests to that server. It does not load weights or manage inference
+memory. If your model already appears in **Models & agents**, you can
+[try a task](#exercise-the-ordinary-path).
 
-In the browser, **Models & agents** shows the choices available to this account on the selected daemon. Its setup instructions point the operator to this guide.
+## Choose model features
 
 Copy the [endpoint template](../../examples/local-model/openai-compatible-loopback.example.json)
-to a private operator directory. Set the exact endpoint, provider protocol, model alias, revision,
-feature declarations and request/response bounds. An OpenAI-compatible chat endpoint uses protocol
-`open_ai_compatible` with its exact configured path, commonly `v1/chat/completions`. The supported
-Anthropic mapping is selected explicitly through its own profile. A server advertising an HTTP API
-does not establish compatibility with the selected model or every feature.
+to a private directory as `model-profile.json`. Set the exact endpoint, model alias
+and revision. Set limits for requests and responses. The `open_ai_compatible` protocol needs the
+server's chat path, commonly `v1/chat/completions`. The Anthropic mapping uses its
+own profile. Declare only features the server and its
+[provider mapping](../../adapters/model-provider/README.md#choose-features-the-endpoint-actually-supports) support.
+
+- **One answer** needs `system_role` for the daemon's context. You can use a
+  [previous answer](model-continuation.md) in a new task without enabling proposals.
+- **Task proposals and ongoing review** also need `structured_output`. The loopback
+  template leaves it out. Enable it only if the server accepts the OpenAI-compatible
+  `json_schema` response format. The native Anthropic mapping refuses it.
+- **Tool calls** need `tools` and separate permission for the chosen files or
+  processes. A model can propose tasks without calling tools itself.
 
 ## Declare enforceable limits
 
-Ordinary task execution requires explicit enforceable external unit and monetary bounds. A profile
-whose billing or token limits remain `unknown` cannot establish those task reservations. Declare
-unbilled service only when the operator can establish that fact. Use a supported counting contract
-only after inspecting the exact tokenizer, template, provider settings and output-cap behavior.
-The template's placeholder/unknown values are not qualification evidence.
+Replace the template's `unknown` values for `billing` and `token_limits` before
+setup. Declare `unbilled` only if you can establish that the service makes no
+charge. Check the [counting contract](../../adapters/model-provider/README.md#reserve-and-settle-supported-model-usage)
+against the exact tokenizer, template and provider settings. Each task starts with
+a fresh, nonstreaming request for 4,096 output units. The provider must enforce
+that cap including any hidden reasoning it counts, even after a disconnect.
 
-The current ordinary model task owner constructs a fresh nonstream request with a 4096 output-unit
-allowance from the accepted instructions and named inputs. It selects no structured-output schema
-or opaque provider session. Configure the profile to admit that request and enforce its complete
-output cap, including any hidden reasoning that the provider counts. A client or socket timeout
-cannot establish that remote generation stopped. Profile accounting and external provider facts
-remain separate responsibilities.
+Allow space for instructions, named inputs, tool definitions and any proposal schema.
+Each text input or captured UTF-8 file can be up to 16 KiB. For a small context
+window, select only relevant review sources. The review identifies each output
+by its input name. The daemon still has to load and check each selected output.
+If the combined request is too large, narrow the inputs or choose a model with a
+larger allowance.
 
 When planning multiple tasks, allow for the maximum time of every model call. A file-tool
 loop with 16 possible calls reserves up to 17 model requests, including the final response.
@@ -36,32 +45,48 @@ would exceed a one-hour grant even if the first finished in a minute. Check the 
 tool limits before starting another task. Elapsed workflow time alone cannot tell you whether
 the next task will fit.
 
-Named text and captured UTF-8 files become bounded selected evidence. Individual text inputs are
-limited to 16 KiB; the daemon also checks the combined instructions and selected inputs. Producer outputs must be
-explicitly bound to future tasks; previous conversations are not discovered automatically. The
-[continuation guide](model-continuation.md) explains using prior immutable results as fresh evidence.
-The daemon freezes the selected bytes, capability generation and actor/grant facts before entry.
-
 ## Set up the first daemon
 
-With a reviewed profile and an existing directory for a fresh installation, run the following on the daemon host. Set `MILKDRIFT_TOKEN` to a private bearer credential for this daemon and make the same credential available to the CLI. If the profile requires a provider credential, set the separate `MILKDRIFT_PROVIDER_TOKEN` on the daemon host.
+Prepare the [endpoint profile](#choose-model-features) with
+[enforceable limits](#declare-enforceable-limits). In a fresh directory on the daemon host, set
+`MILKDRIFT_TOKEN` to a private bearer credential. Make the same credential
+available to the CLI. If the profile needs a provider credential, set
+`MILKDRIFT_PROVIDER_TOKEN` separately on the daemon host.
+
+The monetary ceiling defaults to zero. A tariff with a nonzero cost needs an explicit
+`--max-cost-minor` in the tariff currency's minor units. Setup checks the maximum
+cost of one call and writes the chosen ceiling into the execution grant.
 
 ```sh
 milkdrift-daemon setup-model --profile model-profile.json --output daemon.toml
+```
+
+Setup refuses an existing output or adjacent data store. Review `daemon.toml`.
+It uses the profile identity as the capability ID, the configured operation and
+destination, and the [operator template's](../../examples/operator/README.md)
+loopback listener. Keep the profile at its recorded absolute path.
+
+The generated `controller` can manage workflows, read their artifacts and
+[delegate tasks](../operations/daemon.md#delegate-a-task) to a capable model.
+It has no filesystem roots, peer access or permission to authorize ongoing review.
+If you want [ongoing review](../operations/daemon.md#leave-a-review-running),
+configure the owner's [assessment permission](../operations/authority.md#manual-workflow-decisions)
+before creating the workflow.
+
+For multiple tasks, review the cumulative budget before starting the daemon.
+
+```sh
 milkdrift-daemon --config daemon.toml
 ```
 
-The first command writes a new configuration and refuses an existing output or adjacent data store. Review it before starting the daemon. It uses the profile identity as the capability ID, the configured model operation and destination, and the local loopback listener from the operator template. It links the profile by absolute path. Keep that file available. The generated operator account can manage workflows and read their artifacts on this fresh daemon. It receives no filesystem roots or peer access.
-
-The per-call monetary ceiling defaults to zero. A reviewed tariff requiring a higher ceiling needs an explicit `--max-cost-minor` in the tariff currency's minor units. Setup checks the declared contracts locally. The first submitted task exercises the endpoint and its actual credentials.
-
-From a second terminal with the daemon credential, submit `milkdrift workflow start 'Write a short greeting'`. For agents, results and reconnect instructions see the [CLI guide](../../apps/cli/README.md#from-an-instruction-to-a-result).
+Setup checks declarations locally. [Submit a task](#exercise-the-ordinary-path)
+from a second terminal to exercise the endpoint and its credentials.
 
 ## Register the connection on the daemon
 
-After completing and qualifying the endpoint profile, add its path to the existing daemon's
-`adapters.model_profiles`. For example, this TOML entry selects one profile stored beside the
-daemon configuration; replace the identity and filename for the actual connection:
+For an existing daemon, add the reviewed profile to `adapters.model_profiles`.
+This example uses a profile beside the daemon configuration. Replace the identity
+and filename with your own.
 
 ```toml
 [[adapters.model_profiles]]
@@ -73,52 +98,45 @@ If the configuration already has `model_profiles = []` under `[adapters]`, repla
 declaration with the table above instead of declaring the same key twice. Grant the intended
 account this capability's `model.generate` operation and its actual network, secret, budget and
 trust requirements through the [operator configuration](../../examples/operator/README.md#configure-the-host-and-account).
-Capability operation scope determines which registered models appear in the account's choices.
-Displayed availability does not prove that its other execution requirements are authorized;
-network, secret and budget checks still apply before execution. Store credential values only in the configured private file or environment secret
-source; the endpoint profile names the reference.
+Capability scope determines which models the account sees. The daemon checks
+network access, secrets and budget again before execution.
 
 Check the edited daemon configuration, then restart the daemon with it using the
-[daemon procedure](../operations/daemon.md). Existing work remains in its selected store; profile
-changes use a new generation and do not rewrite frozen tasks. Reconnect the browser and open
-**Models & agents**, or run `milkdrift --json workflow capabilities`, to inspect the permitted
-choices. Select the connection on a task before submitting work. Registration and displayed local
-readiness do not establish a successful remote call.
+[daemon procedure](../operations/daemon.md#configuration-and-startup). Profile changes
+use a new generation. Tasks that have started keep their original selection.
 
 ## Transport and unsupported features
 
-Plain HTTP is allowed only for explicit loopback development with an allowlisted host. Remote
-provider endpoints require HTTPS. Redirect and proxy behavior are configured rather than inferred
-from ambient credentials. Profiles contain opaque secret references; resolve them through private
-files or environment sources in daemon configuration. Never place a credential in the URL.
+Use HTTPS for remote providers. Plain HTTP requires explicit loopback development
+and an allowlisted host. Configure redirects and proxies explicitly. Keep credentials
+in private files or environment sources on the daemon. The profile names the secret
+reference. Never place credentials in the URL.
 
-The adapter's direct invocation path exposes the provider-neutral model request. Tools, image parts,
-developer roles, reasoning controls, structured output and streaming require explicit support by
-the selected profile and mapping. Direct requests require the fresh session marker.
-Neither mapping accepts generic file parts. Consult the
-[adapter contract](../../adapters/model-provider/README.md) for supported mappings and refusals.
+Direct model requests require the fresh session marker. Check the
+[adapter contract](../../adapters/model-provider/README.md#choose-features-the-endpoint-actually-supports)
+before using images, developer roles, reasoning controls or streaming. Neither
+mapping accepts generic file parts.
 
-Local preparation checks request encoding, selected content, feature support and bounds before
-recording external entry. A known refusal leaves a failed task without HTTP entry. After preparation,
-the runtime checks authority again and durably records entry intent before sending. A crash after
-intent, interrupted request or incomplete response remains uncertain when no terminal evidence
-establishes its outcome. No automatic retry follows possible provider entry.
-
-The canonical response preserves the mapped output and usage. Separate OpenAI-compatible
-`reasoning_content` stays out of the answer and follow-up requests. Check the finish reason
-and content, then verify the answer independently before relying on it.
-The [result guide](result-acceptance.md) explains required outputs and corrective tasks. Cancellation
-is best effort and does not claim provider-side termination.
+A local refusal during preparation leaves a failed task without an HTTP call.
+The daemon rechecks authority and records intent before sending. If a crash or
+interruption leaves the outcome uncertain, the daemon keeps that attempt open
+without retrying it. A timeout or cancellation request cannot prove the server stopped.
 
 ## Exercise the ordinary path
 
-The standalone [web client](../../apps/web/README.md) and CLI both use `workflow create` with the
-same configured `model.generate` capability. Inspect `workflow task` for frozen input evidence and
-`workflow result` for the retained response. Large text is labelled as a preview; download immutable
-artifacts to examine complete content.
+Open **Models & agents** or run `milkdrift --json workflow capabilities`.
+In `value.authoring`, check `supports_actions` for task proposals and
+`supports_assessment` for ongoing review. With just one model available, try
+`milkdrift workflow start 'Write a short greeting'`. This exercises only the
+answer path. The [CLI guide](../../apps/cli/README.md#from-an-instruction-to-a-result)
+shows how to choose among several models and [try delegation](../../apps/cli/README.md#delegate-a-workflow).
 
-The Rust `connected-tasks` fixture supplies a controlled input-dependent model endpoint for browser
-verification. It proves the local integration path, not a real provider. The
-[external evidence harness](external-evidence.md) requires an operator-supplied model profile and
-real coding process for its combined qualification; explicit fixture mode remains non-qualifying.
-Retired `local-model-evidence` and graph/controller recipes are not current operating procedures.
+Inspect `workflow task` for the inputs, model generation and grant frozen at start.
+Use `workflow result` to check the output, usage and finish reason. Download the
+artifacts if the preview is incomplete. Separate OpenAI-compatible `reasoning_content`
+stays out of the answer and follow-ups. [Verify the result](result-acceptance.md)
+before relying on it.
+
+The Rust `connected-tasks` fixture tests browser integration with a controlled
+endpoint. [External qualification](external-evidence.md) requires an operator-supplied
+model profile and a real coding process.

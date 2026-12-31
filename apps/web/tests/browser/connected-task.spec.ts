@@ -553,6 +553,7 @@ test('a fresh browser follows up on the retained delay answer without inheriting
   await expect(page.getByRole('button', { name: 'New task' })).toBeEnabled();
   await expect(inspector(page)).toContainText('cannot run commands');
   await expect(inspector(page).getByText('Tools & autonomy', { exact: true })).toHaveCount(0);
+  await expect(inspector(page).getByLabel('Delegate this workflow')).toHaveCount(0);
   await expect(inspector(page).getByLabel('Let this model propose follow-up tasks')).toHaveCount(0);
   await expect(inspector(page).getByText('Daemon files', { exact: true })).toHaveCount(0);
   await expect(inspector(page).getByLabel('Daemon folder', { exact: true })).toHaveCount(0);
@@ -614,22 +615,32 @@ test('the configured controlled model receives separate context and a captured f
 
 test('the daemon admits model-authored parallel research and correction without browser continuation', async ({ page }, testInfo) => {
   test.setTimeout(120000);
-  const title = `Automatic animation ${Date.now()}`;
+  const goal = 'Develop a Rust approach to learned animation.';
   await page.goto('/'); await connect(page, config.a);
-  await newTask(page, title, config.planning_capability!);
-  await inspector(page).getByText('More actions', { exact: true }).click();
-  await page.getByLabel('Task title', { exact: true }).fill(title);
-  await instructions(page).fill('Plan parallel animation research, correct the failed research prospectively and finish after the final report.');
-  await addText(page, 'Develop a Rust approach to learned animation. Compare motion representation, training data and render validation in separate folders.');
-  await selectTask(page, title);
-  await page.getByText('Tools & autonomy', { exact: true }).click();
-  await page.getByLabel('Let this model propose follow-up tasks', { exact: true }).check();
-  await page.getByLabel('Retry proposals with an invalid format', { exact: true }).check();
-  await page.getByRole('button', { name: 'Workflow', exact: true }).click();
-  await page.getByLabel('Finish when required work settles', { exact: true }).uncheck();
-  let continuations = 0;
-  page.on('request', (r) => { if (r.method() === 'POST' && r.url().endsWith('/changes')) continuations++; });
+  let continuations = 0, starts = 0;
+  page.on('request', (r) => {
+    if (r.method() !== 'POST') return;
+    if (r.url().endsWith('/changes')) continuations++;
+    if (r.url().endsWith('/v1/workflows')) starts++;
+  });
+  await newTask(page, goal, config.planning_capability!);
+  const delegate = inspector(page).getByRole('checkbox', { name: 'Delegate this workflow' });
+  await expect(delegate).not.toBeChecked();
+  await delegate.focus();
+  await page.keyboard.press('Space');
+  await expect(delegate).toBeChecked();
+  await expect(inspector(page)).toContainText('without asking again');
+  await expect(inspector(page).getByLabel('Retry proposals with an invalid format')).toBeChecked();
+  // The controlled planner passes the attached brief on to the researchers.
+  await addText(page, 'Focus on motion representation, training data and render validation.');
+  expect(starts).toBe(0);
+  const submission = page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith('/v1/workflows'));
   await apply(page).click();
+  expect((await submission).postDataJSON()).toMatchObject({
+    title: goal, finish_when_settled: true, limits: null,
+    tasks: [{ definition: { instructions: goal, capability: { id: config.planning_capability },
+      dependencies: [], tools: [], paths: [], actions: { automatic_repair: true } } }],
+  });
   await expect.poll(() => page.locator('.graph-node.task .node-state.running').count(), { timeout: 30000 }).toBeGreaterThanOrEqual(2);
   await page.getByRole('button', { name: 'Timeline', exact: true }).click();
   await expect.poll(() => page.getByLabel('Recorded task lifetimes').getByRole('button', { name: /, external entry recorded, no end recorded$/ }).count()).toBeGreaterThanOrEqual(2);
@@ -637,14 +648,15 @@ test('the daemon admits model-authored parallel research and correction without 
   await page.getByRole('button', { name: 'Canvas', exact: true }).click();
   await result(page, 'Final animation report'); expect(continuations).toBe(0);
   await expect(page.getByTestId('result-output')).toHaveText(/^Final animation report/);
+  await expect(page.locator('.canvas-status')).toContainText('completed · 8 tasks');
   await closeDetails(page);
   await expect(taskNode(page, 'Research render validation')).toContainText('failed');
-  await selectTask(page, title);
+  await selectTask(page, goal);
   const followUps = inspector(page).getByRole('region', { name: 'Model follow-ups' });
   await expect(followUps.getByText('Proposal accepted')).toBeVisible();
   await followUps.getByRole('button', { name: /View follow-up · Research render validation/ }).click();
   await expect(inspector(page).getByRole('heading', { name: 'Research render validation' })).toBeVisible();
-  await inspector(page).getByRole('button', { name: /View proposing task · Automatic animation/ }).click();
+  await inspector(page).getByRole('button', { name: `View proposing task · ${goal}` }).click();
   await expect(followUps).toBeVisible();
   expect(continuations).toBe(0);
   await page.getByRole('button', { name: 'Timeline', exact: true }).click();
@@ -654,6 +666,8 @@ test('the daemon admits model-authored parallel research and correction without 
   expect(motion.left).toBeLessThan(training.left + training.width); expect(training.left).toBeLessThan(motion.left + motion.width);
   await selectTask(page, 'Animation composition'); await page.getByText('Inputs used at start', { exact: true }).click();
   await expect(inspector(page)).toContainText(/fail/i);
+  expect(starts).toBe(1);
+  expect(continuations).toBe(0);
 });
 
 test('two workflows retain their own canvas drafts across navigation and ordinary additions', async ({ page, browser }, testInfo) => {
@@ -1107,7 +1121,8 @@ test('a stale addition retains its drawing and needs a fresh decision without cl
   try {
     const editor = await other.newPage(); await editor.goto('/'); await connect(editor, config.a); await discoverWorkflow(editor, title); await workflowDecision(editor, 'wait', 'A separate client requested this decision.');
     const requests: string[] = []; page.on('request', (r) => { if (r.method() === 'POST' && r.url().endsWith('/changes')) requests.push(r.postData()!); });
-    await apply(page).click(); await expect(page.getByRole('alert')).toContainText('stale workflow generation');
+    await apply(page).click(); await expect(page.getByRole('alert')).toContainText('The workflow changed before your edits could be applied.');
+    await expect(page.getByRole('alert')).not.toContainText('stale workflow generation');
     await expect(instructions(page)).toHaveValue(draft); expect(requests).toHaveLength(1);
     await page.getByRole('button', { name: 'Refresh workflow for review', exact: true }).click(); expect(requests).toHaveLength(1);
     await apply(page).click(); await expect(page.locator('.graph-node.task:not(.is-draft)')).toHaveCount(2);

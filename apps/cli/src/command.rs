@@ -40,11 +40,11 @@ impl Cli {
         match &self.command {
             TopCommand::Method(_) => "method",
             TopCommand::Project(_) => "project",
-            TopCommand::Workflow(args) => match args.command {
-                crate::workflow_args::WorkflowCommand::Start { preview: true, .. } => {
+            TopCommand::Workflow(args) => match &args.command {
+                crate::workflow_args::WorkflowCommand::Start(start) if start.preview => {
                     "project.preview"
                 }
-                crate::workflow_args::WorkflowCommand::Start { .. } => "workflow.start",
+                crate::workflow_args::WorkflowCommand::Start(_) => "workflow.start",
                 crate::workflow_args::WorkflowCommand::FollowUp { .. } => "workflow.follow-up",
                 crate::workflow_args::WorkflowCommand::List { .. } => "workflow.list",
                 crate::workflow_args::WorkflowCommand::Show { .. } => "workflow.show",

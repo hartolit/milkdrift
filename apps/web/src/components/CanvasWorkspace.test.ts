@@ -576,6 +576,7 @@ it.each(['failed', 'unavailable', 'ambiguous', 'readable'] as const)('offers no 
 it('binds the exact output named by the daemon only when the workflow is editable and a model accepts context', async () => {
   const task = acceptedTask();
   task.state = 'completed';
+  task.definition.actions = { automatic_repair: true };
   task.frozen = { inputs: {}, capability_generation: 3, actor_id: 'actor-a', grant_id: 'grant-a', grant_revision: 1, entered: true };
   task.result = {
     text: 'Report\nNotes', text_unavailable: false, text_truncated: false, digest: 'digest',
@@ -597,6 +598,7 @@ it('binds the exact output named by the daemon only when the workflow is editabl
   await rerender({ session: session() });
   expect(screen.getByText('Use review notes as input to a new task.')).toBeTruthy();
   await fireEvent.click(screen.getByRole('button', { name: 'Follow up on this answer' }));
+  expect(screen.queryByLabelText('Delegate this workflow')).toBeNull();
   expect(request.mock.calls.every(([, body]) => !body)).toBe(true);
   await fireEvent.input(screen.getByLabelText('What should this task do?'), { target: { value: 'Compare the observations' } });
   await submit();
@@ -620,7 +622,70 @@ it('keeps the empty workflow unsaved, then submits instructions with a visibly a
   await submit();
   await waitFor(() => expect(request.mock.calls.some(([path, body]) => path === '/v1/workflows' && !!body)).toBe(true));
   const sent = request.mock.calls.find(([, body]) => body)?.[1];
-  expect(sent).toMatchObject({ title: 'Research motion matching', tasks: [{ definition: { instructions: 'Research motion matching', capability: { id: 'model-a', operation: 'model.generate' }, inputs: {}, tools: [], paths: [], actions: null } }] });
+  expect(sent).toMatchObject({
+    title: 'Research motion matching', finish_when_settled: true, tasks: [{ definition: {
+      instructions: 'Research motion matching', capability: { id: 'model-a', operation: 'model.generate' },
+      inputs: {}, tools: [], paths: [], actions: null,
+    } }],
+  });
+});
+
+it('delegates one goal without assembling tasks, enabling tools or setting up ongoing review', async () => {
+  const configured = session(), { connection, request } = client(configured);
+  Object.assign(configured.authoring[0], { supports_tools: false, supports_file_tools: false, supports_assessment: false });
+  render(CanvasWorkspaceTestHarness, { session: configured, client: connection });
+  const goal = 'Develop a Rust approach to learned animation.';
+  await addTask(goal);
+  const delegate = screen.getByRole('checkbox', { name: 'Delegate this workflow', checked: false, description: /one task/ });
+  expect(delegate.closest('details')).toBeNull();
+  expect(screen.queryByLabelText('Let this model propose follow-up tasks')).toBeNull();
+  await fireEvent.click(delegate);
+  expect(screen.getByRole('checkbox', { name: 'Delegate this workflow', checked: true,
+    description: /permissions and limits.*without asking again.*Ongoing review is a separate choice/ })).toBeTruthy();
+  expect(screen.getByRole('checkbox', { name: 'Retry proposals with an invalid format', checked: true })).toBeTruthy();
+  expect(request).not.toHaveBeenCalled();
+  await fireEvent.click(screen.getByRole('button', { name: 'Start workflow' }));
+  await waitFor(() => expect(request.mock.calls.filter(([, body]) => body)).toMatchObject([
+    ['/v1/workflows', { title: goal, finish_when_settled: true, limits: null, inputs: {},
+      tasks: [{ definition: { instructions: goal, inputs: {}, dependencies: [], tools: [], paths: [], actions: { automatic_repair: true } } }],
+    }],
+  ]));
+});
+
+it('keeps task proposals and format retry separate when editing queued work', async () => {
+  const task = acceptedTask(), { connection, request } = client(session(), [task]);
+  render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: workflow([task]) });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Accepted task · queued' }));
+  await fireEvent.click(await screen.findByRole('button', { name: 'Edit task' }));
+  expect(screen.queryByLabelText('Delegate this workflow')).toBeNull();
+  await fireEvent.click(screen.getByText('Tools & autonomy'));
+  await fireEvent.click(screen.getByLabelText('Let this model propose follow-up tasks'));
+  expect(screen.getByRole('checkbox', { name: 'Retry proposals with an invalid format', checked: false })).toBeTruthy();
+  await submit();
+  await waitFor(() => expect(request.mock.calls.find(([, body]) => body)?.[1]).toMatchObject({
+    changes: [{ kind: 'revise', task: task.id, definition: { actions: { automatic_repair: false } } }],
+  }));
+});
+
+it('keeps the goal when a model loses proposal support and lets the author return to one task', async () => {
+  const configured = session(), refreshed = session();
+  refreshed.authoring[0].supports_actions = false;
+  const { connection, request } = client(refreshed);
+  const { rerender } = render(CanvasWorkspaceTestHarness, { session: configured, client: connection });
+  await addTask('Compare these observations');
+  await fireEvent.click(screen.getByLabelText('Delegate this workflow'));
+  await submit();
+  await screen.findByText(/This model cannot propose tasks/);
+  expect(request.mock.calls.some(([, body]) => body)).toBe(false);
+  await rerender({ session: refreshed });
+  expect(screen.queryByLabelText('Delegate this workflow')).toBeNull();
+  expect(screen.queryByLabelText('Retry proposals with an invalid format')).toBeNull();
+  await fireEvent.click(screen.getByText('Tools & autonomy'));
+  await fireEvent.click(screen.getByLabelText('Let this model propose follow-up tasks'));
+  await submit();
+  await waitFor(() => expect(request.mock.calls.find(([, body]) => body)?.[1]).toMatchObject({
+    tasks: [{ definition: { instructions: 'Compare these observations', actions: null } }],
+  }));
 });
 
 it('makes adding models discoverable without discarding the selected draft', async () => {
@@ -1193,7 +1258,7 @@ it('keeps the submitted alias until the receipt confirms this request and workfl
   await waitFor(() => expect(accepted).toHaveBeenCalledExactlyOnceWith(receipt));
 });
 
-it('retains an exact pending drawing and recovers its receipt without resubmission', async () => {
+it.each([false, true])('recovers the exact pending drawing without resubmission with delegation set to %s', async delegate => {
   const configured = session(), { connection, request } = client(configured); let state!: CanvasState;
   const accepted = vi.fn(async () => {});
   request.mockImplementation(async <T>(path: string): Promise<T> => {
@@ -1202,9 +1267,20 @@ it('retains an exact pending drawing and recovers its receipt without resubmissi
     return { request_id: state.pending!.request.request_id, workflow_id: 'workflow-a', generation: 1, aliases: {} } as T;
   });
   render(CanvasWorkspaceTestHarness, { session: configured, client: connection, onstate: (canvas) => state = canvas, onaccepted: accepted });
-  await addTask('Keep exact work'); await submit();
+  await addTask('Keep exact work');
+  if (delegate) {
+    await fireEvent.click(screen.getByLabelText('Delegate this workflow'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Workflow' }));
+    await fireEvent.click(screen.getByLabelText('Finish when required work settles'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Back to task' }));
+    await fireEvent.click(screen.getByLabelText('Retry proposals with an invalid format'));
+  }
+  await submit();
   await screen.findByRole('button', { name: 'Find submission receipt' });
   const frozen = copy(state.pending!.request);
+  expect(frozen).toMatchObject({
+    finish_when_settled: !delegate, tasks: [{ definition: { actions: delegate ? { automatic_repair: false } : null } }],
+  });
   await fireEvent.click(screen.getByRole('button', { name: 'Workflow' }));
   expect((screen.getByLabelText('Workflow name') as HTMLInputElement).disabled).toBe(true);
   expect((screen.getByLabelText('Finish when required work settles') as HTMLInputElement).disabled).toBe(true);
@@ -1291,24 +1367,45 @@ it.each([false, true])('submits selected work with dismissal while preserving a 
   expect(body.changes.some((change) => change.kind === 'continue')).toBe(false);
 });
 
-it('explains a start racing a prospective edit and keeps the rejected instructions', async () => {
+it.each([
+  { delay: 'none', start: 'detail' },
+  { delay: 'workflow', start: 'detail' },
+  { delay: 'task', start: 'detail' },
+  { delay: 'task', start: 'live' },
+  { delay: 'task', start: 'none' },
+])('keeps an edit through a conflict refresh with delay=$delay and start=$start', async ({ delay, start }) => {
   const original = acceptedTask(), snapshot = workflow([original]), configured = session(), initial = createCanvas(configured, { kind: 'existing', workflowId: snapshot.id, title: snapshot.title, generation: 5 }); cacheTask(initial, original);
   const { connection, request } = client(configured, [original]); let state!: CanvasState;
+  const pending = delayedRead<void>();
+  const reading = delayedRead<void>();
   request.mockImplementation(async <T>(path: string, body?: unknown): Promise<T> => {
     if (path === '/v1/session') return configured as T;
     if (body) throw new DaemonError('conflict', 'Task already started', 409);
-    if (path.endsWith(`/tasks/${original.id}`)) return { ...original, state: 'running', started_at: 99 } as T;
+    const read = path.endsWith(`/tasks/${original.id}`) ? 'task' : 'workflow';
+    if (read === delay) {
+      reading.resolve();
+      await pending.promise;
+    }
+    if (read === 'task') return (start === 'detail' ? { ...original, state: 'running', started_at: 99 } : original) as T;
     return { ...snapshot, generation: 6 } as T;
   });
-  render(CanvasWorkspaceTestHarness, { session: configured, client: connection, workflow: snapshot, initial, onstate: (canvas) => state = canvas });
+  const { rerender } = render(CanvasWorkspaceTestHarness, { session: configured, client: connection, workflow: snapshot, initial, onstate: (canvas) => state = canvas });
   await fireEvent.click(screen.getByRole('button', { name: 'Accepted task · queued' }));
   await fireEvent.click(screen.getByRole('button', { name: 'Edit task' }));
   await fireEvent.input(screen.getByLabelText('What should this task do?'), { target: { value: 'Prospective edit' } });
   await submit(); await screen.findByRole('button', { name: 'Refresh workflow for review' });
   await fireEvent.click(screen.getByRole('button', { name: 'Refresh workflow for review' }));
-  await waitFor(() => expect(state.error).toContain('has started'));
+  if (delay !== 'none') {
+    await reading.promise;
+    const latest = start === 'live' ? workflow([{ ...original, state: 'running', started_at: 99 }]) : snapshot;
+    await rerender({ workflow: { ...latest, generation: 7 } });
+    pending.resolve();
+  }
+  await waitFor(() => expect(state.error).toContain(start === 'none' ? 'changed again' : 'has started'));
   expect(state.tasks[0].definition.instructions).toBe('Prospective edit');
   expect(state.conflict).toBe(true);
+  expect(state.target).toMatchObject({ generation: 5 });
+  expect(request.mock.calls.filter(([, body]) => body)).toHaveLength(1);
 });
 
 it('retains camera and draft when switching to the accessible list and back', async () => {

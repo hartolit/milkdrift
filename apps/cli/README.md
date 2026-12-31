@@ -86,6 +86,30 @@ the wait question and task IDs. Read the result after settlement. Human output s
 model's answer from the rest of the response. JSON keeps the combined preview, truncation flag,
 digest and artifact identities.
 
+## Delegate a workflow
+
+Use `workflow capabilities` to find a model with **Task proposals available**.
+Give it the objective in one command. Replace `planner` with that model's ID.
+
+```sh
+milkdrift --command-id dependency-review workflow start --delegate --agent planner \
+  --text-file Cargo.toml 'Review the dependency groups and recommend simplifications.'
+```
+
+The receipt's `work` task can propose more tasks and connect their results.
+The daemon checks each proposal against the workflow's permissions and limits
+and runs accepted work automatically. `--delegate` also authorizes
+[automatic format corrections](../../docs/reference/control-api.md#correcting-a-proposal)
+that spend the same allowance. Later tasks can use tools and files allowed
+by the workflow grant, even when the planner itself has no tools.
+Use [project preview](#work-in-a-project) to check the first task's access.
+
+Use `workflow show WORKFLOW_ID` to see proposals, waits and task IDs, then
+`workflow result WORKFLOW_ID TASK_ID` to read a result. The workflow can
+finish when all tasks have settled, required work is satisfied and no hold
+or undecided proposal remains. [Ongoing review](#authorize-ongoing-review)
+requires separate authorization.
+
 ## Use a shared method
 
 Start with `milkdrift method list` and `milkdrift method show METHOD`.

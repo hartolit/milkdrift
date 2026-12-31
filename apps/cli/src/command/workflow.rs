@@ -9,31 +9,15 @@ use crate::{
     session::CliSession,
     workflow_args::{WorkflowArgs, WorkflowCommand},
 };
+use milkdrift_control_client::ControlClient;
 use milkdrift_control_protocol::tasks::{
-    ChangeWorkflowRequest, CreateWorkflowRequest, TaskChangeDto, TaskUploadRequest,
+    ChangeWorkflowRequest, CreateWorkflowRequest, TaskChangeDto, TaskSessionDto, TaskUploadRequest,
     WorkflowGrantDto, WorkflowReadDto, WorkflowRenewalDto,
 };
 
 pub(crate) async fn execute(session: &CliSession, args: &WorkflowArgs) -> Result<(), CliError> {
     match &args.command {
-        WorkflowCommand::Start {
-            instructions,
-            agent,
-            text_file,
-            project,
-            project_generation,
-            preview,
-        } => {
-            start::execute(
-                session,
-                instructions,
-                agent.as_deref(),
-                text_file.as_deref(),
-                project.as_deref().zip(*project_generation),
-                *preview,
-            )
-            .await
-        }
+        WorkflowCommand::Start(args) => start::execute(session, args).await,
         WorkflowCommand::FollowUp {
             workflow,
             instructions,
@@ -359,15 +343,23 @@ pub(crate) async fn execute(session: &CliSession, args: &WorkflowArgs) -> Result
     }
 }
 
+// Keep subsequent reads and submissions on the daemon that supplied the choices.
+async fn pinned_session(session: &CliSession) -> Result<(ControlClient, TaskSessionDto), CliError> {
+    let choices = session.client().task_session().await?;
+    let client = session
+        .client()
+        .clone()
+        .with_daemon_identity(&choices.daemon_id)?;
+    Ok((client, choices))
+}
+
 async fn submit_control(
     session: &CliSession,
     workflow: &str,
     kind: &str,
     change: TaskChangeDto,
 ) -> Result<(), CliError> {
-    let client = session.client();
-    let identity = client.task_session().await?.daemon_id;
-    let client = client.clone().with_daemon_identity(&identity)?;
+    let (client, _) = pinned_session(session).await?;
     let request = ChangeWorkflowRequest {
         request_id: start::request_id(session)?,
         expected_generation: client.workflow(workflow).await?.generation,
@@ -395,10 +387,8 @@ async fn read_result(
         );
     }
 
-    // Keep discovery and the subsequent read on the same daemon. A page with one
-    // task does not establish that it is the only task in the workflow.
-    let identity = client.task_session().await?.daemon_id;
-    let client = client.clone().with_daemon_identity(&identity)?;
+    // A page with one task does not establish that it is the only task in the workflow.
+    let (client, _) = pinned_session(session).await?;
     let snapshot = client.workflow(workflow).await?;
     let task = only_result(&snapshot, session.cli().json)?;
     display::result(

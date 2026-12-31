@@ -2,9 +2,34 @@
 
 Run one `milkdrift-daemon` for a configured data root. It owns persistence, task execution and
 configured external adapters. Clients connect through authenticated HTTP. A second writer is
-refused while the first holds the store lock. Begin with the
-[operator configuration](../../examples/operator/README.md) and use a new explicit development
-root for the task cutover. Preserve existing services, old stores and Git checkpoints.
+refused while the first holds the store lock. For a fresh installation, start with the
+[model setup](../guides/local-model-endpoint.md#set-up-the-first-daemon) or the
+[operator configuration](../../examples/operator/README.md). For an existing installation,
+check the [store requirements](#offline-inspection-and-backup) before upgrading.
+
+## Delegate a task
+
+For one answer, leave delegation off and [follow up](../guides/model-continuation.md)
+as needed. To delegate an outcome, choose a model that supports
+[task proposals](../guides/local-model-endpoint.md#choose-model-features).
+For example, attach two reports and ask the model to investigate discrepancies
+and deliver a summary with evidence.
+
+Before submitting, check the [workflow grant](authority.md#workflow-and-capability-scope)
+and [task limits](../../apps/web/README.md#review-the-allowance). Even if the planner
+has no tools itself, it can propose tasks that use other permitted tools and files.
+Limit the grant to the access you are willing to give those tasks.
+
+Select [**Delegate this workflow**](../../apps/web/README.md#start-with-a-goal)
+before starting, or use [`workflow start --delegate`](../../apps/cli/README.md#delegate-a-workflow).
+Both allow [format retries](../reference/control-api.md#correcting-a-proposal)
+within the same budget. A failed task still needs a separate correction.
+
+Once the daemon accepts the request, you can disconnect. Each planner's reply
+can propose a batch of changes. The daemon checks the batch before it can add,
+revise or remove future work, request stops or finish the workflow. For repeated
+decisions as evidence arrives, use [ongoing review](#leave-a-review-running).
+When you [return](#return-to-a-workflow), check which changes the daemon accepted.
 
 ## Configuration and startup
 
@@ -112,14 +137,12 @@ Longer periods cannot recover detail that already expired.
 
 ## Review a change of direction
 
-Ordinary task creation and follow-up need no steering setup. To let a
-person direct a longer investigation, issue the appropriate
-[scoped authority](authority.md) and check the executor generations
-in their session. A solo operator can use `workflow_owner`. A separate
-steward can direct work with `workflow_steward` while a `criteria_editor`
-changes obligations and an `evidence_approver` reviews publications.
-Reserve approval to the original owner when the investigation needs it.
-All reviewers still need access to the relevant resources and evidence.
+Set a direction when you need to protect a requirement, reserve approval or
+redirect an investigation. Choose [who may make each decision](authority.md#manual-workflow-decisions)
+and check the executor generations in their session. A solo operator can use
+`workflow_owner`. Reviewers need access to the relevant resources and evidence.
+Once a direction is set, use [ongoing review](#leave-a-review-running) for automatic decisions.
+Earlier planner replies need individual review, even if they arrive later.
 
 To keep a process on another host, select its current authenticated peer
 generation. The reviewer must be able to inspect that peer. Leave tools
@@ -128,16 +151,15 @@ project attachment supplies no files to that host. Give the remote work
 its own fixture or bind an explicit input.
 
 Use **Workflow** in the browser or
-[`workflow preview-direction`](../../apps/cli/README.md) to review a
+[`workflow preview-direction`](../../apps/cli/README.md#review-a-change-of-direction) to review a
 decision. Pause first if the work might change while you compare it.
 A redirect keeps only the tasks you select. Include every prerequisite
 that must remain usable. A task with tools, path claims or write permission
 cannot carry over. Submit new work for it under the new direction.
-Check the pause separately before resuming. An earlier planner's answer
-can still arrive and needs individual review.
+Check the pause separately before resuming.
 
 For each open check, inspect the verifier's frozen inputs and named result.
-Use the [CLI's output list](../../apps/cli/README.md) to retrieve that
+Use the [CLI's output list](../../apps/cli/README.md#review-a-change-of-direction) to retrieve that
 publication separately when the result contains several outputs.
 Completion alone says nothing about whether the verdict was positive.
 Check that the inputs match distinct original publications. If a preview
@@ -150,70 +172,90 @@ steps on two local fixtures.
 
 ## Leave a review running
 
-For a workflow that may need another investigation while you are away, use
-`workflow_assessor` for the owner. It adds review delegation to
-`workflow_owner`. Existing grants keep their original limits. Start with an
-ordinary task and choose a direction. Include a configured external
-`model.generate` operation in its permissions. Review all effect flags first.
-An executor with unknown effects needs the write allowance even if the task
-requests no file tools. File access still requires its own grants and claims.
+An external reviewer can inspect results and request investigations or
+corrections while you are away. You decide whether to adopt a correction,
+approve evidence and finish. The original owner needs the current workflow
+execution grant with [assessment permission](authority.md#manual-workflow-decisions),
+for example `workflow_assessor`. For a new investigation, leave delegation
+off on the first task.
 
-In **Workflow**, choose **Set objective and permissions**. Include a model marked
-**Can review**, then preview and confirm the objective. This leaves automatic
-review off. Choose **Set up ongoing review**. Select a requirement or the
-workflow objective when there are no protected checks. Select a reviewer,
-the tasks it may read, a total round limit and a limit on consecutive rounds
-without progress. Each selected task shares all its published outputs, which
-can include the full model response. The reviewer also receives any challenge
-and the selected check’s verifier. The [same decision](../reference/control-api.md#ongoing-assessment)
-works with `workflow preview-direction`. Inspect the preview before accepting.
-Selected sources must settle before the reviewer can use them. You can now
-disconnect. The daemon checks the evidence and admits permitted work.
+1. In **Workflow**, choose **Set objective and permissions**. Include a
+   `model.generate` operation marked **Can review** and keep the tasks you
+   need as evidence. Check each operation. Unknown effects require **Allow
+   writes** even with tools off. File access still requires its own grants
+   and claims. Preview and confirm the objective. Automatic review is still off.
+2. Choose **Set up ongoing review**. Select an open protected check, or the
+   objective if there are no checks. Choose a reviewer and the tasks it may
+   read. Review waits for those tasks to settle. It shares **all** published
+   outputs from successful sources, including any full model response, and
+   the outcome of a failed task. The reviewer also receives the challenge
+   and the check's verifier when present.
+3. Set a total round limit and a limit on consecutive rounds without progress.
+   Preview the decision and choose **Start ongoing review**. You can now
+   disconnect. The [CLI](../../apps/cli/README.md#authorize-ongoing-review)
+   uses the same two decisions.
 
-Allow room for a final review of completed work. For example, three
-separate method selections and a final recommendation need at least four
-rounds. A reviewer that runs out of output space or forgets to specify the
-work can use one more authorized round to correct the reply. A lost
-connection during generation can leave the result uncertain. Inspect the
-outstanding review before taking further action.
+Allow for a final review. Three method selections and a final recommendation
+need at least four rounds under both limits for an objective without checks.
+If the provider reports an output limit or the reviewer requests work without
+specifying tasks, a [format correction](../reference/control-api.md#ongoing-assessment)
+can use one more authorized round.
 
-After renaming a check, review the exact result it requires. A grant
-listed under its new name may concern a different result. If your proposed
-total has already been spent, the preview reports how many rounds the
-requirement used, even after the original grant disappears from the list.
-Approve a higher total only if you intend to fund another review.
+On return, open **Review direction**. Read the evidence gap and latest decision,
+then inspect the cited results and any tasks the daemon accepted. A conflict
+means the old recommendation could not change work. Check for a newer review.
+If the reviewer asks for help, supply the missing evidence or change direction.
+For a failed task, inspect any [linked correction](../guides/result-acceptance.md)
+and adopt it explicitly for the future tasks that should use it.
 
-Changing both the name and the expected verdict still carries spending
-forward. When one amendment replaces several results, each new result
-inherits the largest round count among those removed. A returning result
-keeps the higher of that count and its own balance. To start or restore
-an independent check, add it alongside the existing ones before retiring
-any of them. If an amendment cannot retain a higher count for a returning
-result, it is refused. You can still direct tasks manually.
-
-When you return, read the current direction, evidence gap and latest decision.
-Open the cited challenge and any admitted tasks. A conflict means the old
-recommendation could not change work. Check the newer review. When a reviewer
-asks for help, supply the missing evidence or change direction. Continuing
-can request a fresh review under the original limits. It cannot restore spent
-rounds. For a failed task, inspect any linked correction and adopt it explicitly
-for the future consumers that should use it.
-
-If a reader is waiting for an output its producer omitted, extend the
-same active review with the settled producer and the alternative evidence.
-Keep the earlier sources. Leave the blocked reader out of the source list,
-since a source must finish before review starts. An unchanged, unstarted
-reader commissioned by that review can then be revised within the grant.
-If you replace the reader yourself, the reviewer loses access to that plan.
-Select the replacement as a source to share its result. An older review
-can wait if the daemon cannot tell who revised the plan. Extending the
-grant will leave that revision out even if it is still queued. Select
-it as a source to share its eventual result, or make a separate authorized
-edit if the task itself needs a change.
+If a task is waiting for a missing output, extend the same review. Keep its
+earlier sources and add the settled producer and alternative evidence. Leave
+the waiting task out of the source list so the review can start. The reviewer
+can revise an unchanged task it commissioned before that task starts. If you
+replaced the task or the daemon cannot establish who revised it, edit it
+yourself or select it as a source to share its eventual result.
 
 Choose **Disable review** for that check to end automatic reviews. This leaves
 already admitted work in place. Use pause or stop for broader control.
 Check other obligations before approving evidence or finishing.
+
+## Return to a workflow
+
+Reconnect to the same daemon and open **All workflows**, or use
+`milkdrift workflow list` and `milkdrift workflow show WORKFLOW_ID`.
+Check the wait reason, spending and tasks in progress before starting more work.
+
+| What you see | What to do |
+| --- | --- |
+| A rejected proposal | Open the proposing task and read the reason. You can [dismiss the proposal](../reference/control-api.md#correcting-a-proposal) and submit reviewed changes together. |
+| A pause | [Resume the named pause](../../apps/cli/README.md#pause-and-return) when ready. Other holds remain. |
+| A policy hold | Address its cause, then choose **Continue after review**. Continuing can request a fresh review within the remaining limits. |
+| A review reached a limit | Check both round counts and the evidence gap. Use **Edit review** to authorize higher limits if warranted, or direct the next task yourself. |
+| Tasks, model batches or execution time ran out | Use **Review limits** within the approved totals. For more, a separate actor must [renew the allowance](../../apps/cli/README.md#review-an-allowance-or-replace-the-execution-grant). |
+| An uncertain task or reviewer | Inspect the original attempt. It keeps its reservation and can still be running. For a peer, [check the original request](peers.md#check-an-interrupted-workflow-task). |
+
+Continuing, resuming and renewing preserve spending. None can start a second
+review in place of an uncertain one. Renewal also leaves pauses and holds intact.
+
+After renaming or replacing a check, verify the exact result it requires.
+A grant listed under its new name may concern a different result. Earlier
+rounds still count, even if the old grant disappears. Preview the new total
+and check [how replacements carry spending forward](../reference/control-api.md#ongoing-assessment).
+Add an independent check alongside the existing ones before retiring any of them.
+
+For renewals, configure a separate actor with preset `workflow_renewer` and
+restrict its scope to the intended workflow. Keep its credentials independent
+from the workflow owner. It needs no catalog or tool access.
+
+To replace the owner's execution grant, pause first if queued work should
+wait for the change. Issue the grant in the owner's configuration with
+scope for this workflow and enough total budget to cover earlier charges.
+Use a higher revision when keeping the grant ID. Restart the daemon and
+have the reviewer inspect the [offered grant](../reference/control-api.md#renew-a-workflow).
+Only selecting it during renewal changes the basis for future starts.
+Check the receipt before resuming separately. A queued retry of an
+already frozen task still needs its original authority. Withdrawing
+that authority can prevent entry.
 
 ## Grant changes and daemon roles
 
@@ -444,20 +486,8 @@ An exact command receipt can retain submitted text even after its task
 detail leaves the ordinary task window.
 
 The daemon first checks pending cleanup and occupied slots before scheduling.
-A later increase needs [an independent renewal](../reference/control-api.md#renew-a-workflow).
-Configure a separate actor with preset `workflow_renewer` and restrict
-its workflow scope to the intended workflow. Keep its credentials
-independent from the workflow owner. It needs no catalog or tool access.
-
-To replace the owner's execution grant, pause first if queued work should
-wait for the change. Issue the grant in the owner's configuration with
-scope for this workflow and enough total budget to cover earlier charges.
-Use a higher revision when keeping the grant ID. Restart the daemon and
-have the reviewer inspect the [offered grant](../reference/control-api.md#renew-a-workflow).
-Only selecting it during renewal changes the basis for future starts.
-Check the receipt before resuming separately. A queued retry of an
-already frozen task still needs its original authority. Withdrawing
-that authority can prevent entry.
+A later increase to an approved workflow total needs
+[an independent renewal](#return-to-a-workflow).
 
 Historical spending totals survive. Older records can lack the separate cost of nested
 calls, so the check can compare those totals to the grant but cannot itemize each call.

@@ -132,6 +132,12 @@ pub(super) fn preview(
         definition.capability.operation.escape_debug(),
         generation
     ))?;
+    if let Some(policy) = &definition.actions {
+        let retries = if policy.automatic_repair { "on" } else { "off" };
+        line(format_args!(
+            "Task proposals enabled · automatic format retries {retries}"
+        ))?;
+    }
     let location = match &binding.settings.environment {
         ProjectEnvironmentDto::Host => "Host file tools".to_owned(),
         ProjectEnvironmentDto::Podman {

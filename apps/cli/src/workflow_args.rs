@@ -7,6 +7,31 @@ pub(crate) struct WorkflowArgs {
     pub(crate) command: WorkflowCommand,
 }
 
+#[derive(Args)]
+pub(crate) struct StartArgs {
+    pub(crate) instructions: String,
+    /// Select the capability ID when the daemon offers more than one.
+    #[arg(long)]
+    pub(crate) agent: Option<String>,
+    /// Let a model propose and connect tasks that the daemon runs within your permissions.
+    /// Later tasks can use other permitted tools and files.
+    /// This also authorizes automatic retries to correct proposal formatting within workflow limits.
+    #[arg(long)]
+    pub(crate) delegate: bool,
+    /// Include bounded UTF-8 file contents as a text input (use - for stdin).
+    #[arg(long)]
+    pub(crate) text_file: Option<PathBuf>,
+    /// Use the reviewed defaults of this project on the selected daemon.
+    #[arg(long, requires = "project_generation")]
+    pub(crate) project: Option<String>,
+    /// Generation shown by project show. Newer settings require a fresh review.
+    #[arg(long, requires = "project")]
+    pub(crate) project_generation: Option<u64>,
+    /// Show the first task's effective access, executor and tools without creating a workflow.
+    #[arg(long, requires = "project")]
+    pub(crate) preview: bool,
+}
+
 // Any grant flag opts in to the entire reviewed offer. Preserve the decimal strings
 // exactly so a retry cannot select a newer revision or silently normalize the request.
 #[derive(Args)]
@@ -28,25 +53,8 @@ pub(crate) struct RenewalGrantArgs {
 
 #[derive(Subcommand)]
 pub(crate) enum WorkflowCommand {
-    /// Start one task from instructions. The daemon supplies its available executors.
-    Start {
-        instructions: String,
-        /// Select the capability ID when the daemon offers more than one.
-        #[arg(long)]
-        agent: Option<String>,
-        /// Include bounded UTF-8 file contents as a text input (use - for stdin).
-        #[arg(long)]
-        text_file: Option<PathBuf>,
-        /// Use the reviewed defaults of this project on the selected daemon.
-        #[arg(long, requires = "project_generation")]
-        project: Option<String>,
-        /// Generation shown by project show. Newer settings require a fresh review.
-        #[arg(long, requires = "project")]
-        project_generation: Option<u64>,
-        /// Show effective access, executor and tools without creating a workflow.
-        #[arg(long, requires = "project")]
-        preview: bool,
-    },
+    /// Start one task or delegate the workflow to a model with --delegate.
+    Start(StartArgs),
     /// Submit one model task using only the selected answer as prior context.
     ///
     /// File access, tools and permission to propose tasks do not carry over.
@@ -231,6 +239,6 @@ pub(crate) enum WorkflowCommand {
         #[arg(long)]
         request: String,
     },
-    /// Inspect executor generations, external effects and support for ongoing review.
+    /// Inspect executor generations, external effects, task proposals and ongoing review.
     Capabilities,
 }

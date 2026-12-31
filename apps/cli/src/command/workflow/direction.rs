@@ -46,11 +46,7 @@ pub(super) async fn preview(
         expected_generation: generation,
         decision,
     };
-    let identity = session.client().task_session().await?;
-    let client = session
-        .client()
-        .clone()
-        .with_daemon_identity(&identity.daemon_id)?;
+    let (client, identity) = super::pinned_session(session).await?;
     let preview = client
         .preview_direction(workflow, &request)
         .await

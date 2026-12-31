@@ -3,19 +3,22 @@
   import { authoring, capabilityKey, copy } from '../lib/canvas';
   import { effectLabel } from '../lib/review';
   import { hasWorkerCommand } from '../lib/task-input';
-  let { definition, session, onchange, onerror, native = true, steered = false }: {
-    definition: TaskDefinitionDto; session: TaskSessionDto; native?: boolean; steered?: boolean;
+  let { definition, session, onchange, onerror, native = true, steered = false, firstTask = false }: {
+    definition: TaskDefinitionDto; session: TaskSessionDto; native?: boolean; steered?: boolean; firstTask?: boolean;
     onchange: (definition: TaskDefinitionDto) => void; onerror: (message: string) => void;
   } = $props();
   const contract = $derived(authoring(session, definition.capability));
-  const canPropose = $derived(contract?.supports_actions && !steered);
+  const canPropose = $derived(contract?.supports_actions === true && !steered);
+  const offerDelegation = $derived(firstTask && canPropose);
+  const help = $props.id();
   const processes = $derived(session.authoring.filter(item => item.category === 'process'));
   const canAddProcess = $derived(contract?.supports_tools && processes.length > 0);
   const canAddFolder = $derived(contract?.supports_file_tools && session.filesystem_roots.length > 0);
   const selectedProcesses = $derived(definition.tools.filter(tool => tool.kind === 'process'));
   const folderControls = $derived(native && (canAddFolder || definition.paths.length > 0));
   const processControls = $derived(native && (canAddProcess || selectedProcesses.length > 0));
-  const hasOptions = $derived(canPropose || definition.actions || folderControls || processControls);
+  const proposalOptions = $derived(!offerDelegation && (canPropose || definition.actions !== null));
+  const hasOptions = $derived(proposalOptions || folderControls || processControls);
   const permissions = $derived.by(() => {
     const summary: string[] = [];
     if (native) {
@@ -27,8 +30,9 @@
         const choice = authoring(session, tool.capability);
         summary.push(canAddProcess && choice ? `Can run ${choice.label}` : `Unavailable tool · ${choice?.label ?? tool.capability.id}`);
       }
-      if (!summary.length) summary.push('No tools');
+      if (!summary.length) summary.push(offerDelegation ? 'No tools for this task' : 'No tools');
     }
+    if (offerDelegation) return summary.join(' · ');
     if (!definition.actions) summary.push(steered ? 'No task proposals' : 'Manual follow-up only');
     else if (!canPropose) summary.push('Proposals unavailable');
     else {
@@ -68,7 +72,36 @@
   }
 </script>
 
-{#if hasOptions || contract?.supports_tools || contract?.supports_actions}
+{#snippet proposals()}
+  <label class="checkbox-label proposal-choice">
+    <input type="checkbox" checked={definition.actions !== null} aria-describedby={canPropose ? help : undefined}
+      onchange={(event) => change((next) => { next.actions = event.currentTarget.checked ? { automatic_repair: offerDelegation } : null; })} />
+    {offerDelegation ? 'Delegate this workflow' : 'Let this model propose follow-up tasks'}
+  </label>
+  {#if canPropose}
+    <p class="field-hint" id={help} aria-live="polite">
+      {#if offerDelegation && !definition.actions}
+        Leave off for one task. When you delegate, the model plans the work and the daemon runs accepted tasks automatically.
+      {:else}
+        Within the workflow’s permissions and limits, the daemon can add or change tasks, request stops and finish without asking again.
+        {#if offerDelegation}New tasks can use other permitted tools and files. Ongoing review is a separate choice.{/if}
+      {/if}
+    </p>
+  {/if}
+  {#if definition.actions && canPropose}
+    <label class="checkbox-label proposal-choice">
+      <input type="checkbox" checked={definition.actions.automatic_repair} aria-describedby="{help}-retry"
+        onchange={(event) => change((next) => { if (next.actions) next.actions.automatic_repair = event.currentTarget.checked; })} />
+      Retry proposals with an invalid format
+    </label>
+    <p class="field-hint" id="{help}-retry">A retry uses the same model, tools and budget. Failed work still needs a separate correction.</p>
+  {/if}
+{/snippet}
+
+{#if offerDelegation}
+  {@render proposals()}
+{/if}
+{#if permissions && (hasOptions || contract?.supports_tools || contract?.supports_actions)}
   <p class="field-hint permission-summary">{permissions}</p>
 {/if}
 {#if definition.actions && !canPropose}
@@ -83,15 +116,8 @@
 {/if}
 {#if hasOptions}
 <details class="task-permissions"><summary>Tools &amp; autonomy</summary>
-  {#if canPropose || definition.actions}
-    <label class="checkbox-label"><input type="checkbox" checked={definition.actions !== null} onchange={(event) => change((next) => { next.actions = event.currentTarget.checked ? { automatic_repair: false } : null; })} /> Let this model propose follow-up tasks</label>
-    {#if canPropose}
-      <p class="field-hint">Within this workflow’s permissions and limits, the daemon can add, change or stop tasks and finish the workflow without asking again.</p>
-    {/if}
-  {/if}
-  {#if definition.actions && canPropose}
-    <label class="checkbox-label"><input type="checkbox" checked={definition.actions.automatic_repair} onchange={(event) => change((next) => { if (next.actions) next.actions.automatic_repair = event.currentTarget.checked; })} /> Retry proposals with an invalid format</label>
-    <p class="field-hint">A retry uses the same model, tools and budget. Failed work still needs a separate correction.</p>
+  {#if proposalOptions}
+    {@render proposals()}
   {/if}
   {#if folderControls}
   <details><summary>Daemon files</summary><p class="field-hint">Attached files are copies. Allow folder access only if the model needs to open files on {session.daemon_name}.</p>
@@ -116,5 +142,6 @@
 {/if}
 
 <style>
+  label.proposal-choice { margin-bottom: 4px; }
   .permission-summary { overflow-wrap: anywhere; margin: 0 0 6px; }
 </style>

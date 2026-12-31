@@ -69,7 +69,12 @@ toward storage. Clients still read the current value and each start's captured i
 
 An operator can generate a first daemon configuration from a reviewed endpoint profile. The CLI
 can start one task from instructions and optional UTF-8 text using a sole or explicitly selected
-executor. Fresh clients can discover its state and read the result. Both the CLI and the browser
+executor. With a model that supports proposals, [`workflow start --delegate`](../../apps/cli/README.md#delegate-a-workflow)
+and [**Delegate this workflow**](../../apps/web/README.md#start-with-a-goal)
+let the model split a goal into connected tasks. Accepted work runs within
+the existing grant and limits. Both choices enable format retries and the
+browser lets the owner turn them off. Ongoing assessment needs a separate grant.
+Fresh clients can discover the workflow and read its results. Both the CLI and the browser
 can add a model task using a completed answer as its input. The daemon chooses the
 named answer for both clients after checking access. Configured external processes and
 models perform tasks. Opted-in model responses can propose typed
