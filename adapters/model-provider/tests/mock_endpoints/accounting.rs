@@ -27,6 +27,115 @@ fn bounded_profile(address: &str, billing: Value) -> TestResult<EndpointProfile>
 }
 
 #[test]
+fn adaptive_budget_counts_the_sent_bytes_and_refuses_a_missing_single_byte_locally() -> TestResult {
+    let data = Arc::new(MockData::default());
+    let text = "A quoted observation \"✓\"\n".repeat(80);
+    let mut inputs = Vec::new();
+    for name in ["first", "second"] {
+        let reference = data.install(
+            &format!("proof-{name}"),
+            "text/plain",
+            text.as_bytes().to_vec(),
+        )?;
+        inputs.push(InputReference::new(
+            name,
+            InvocationValueReference::Artifact { reference },
+        )?);
+    }
+    let run = |address: &str, tokens: usize, body: usize, inputs: Vec<InputReference>| {
+        let profile =
+            bounded_profile(address, json!({"type":"unbilled","source":"local fixture"}))?;
+        let mut config = serde_json::to_value(profile)?;
+        *config
+            .pointer_mut("/token_limits/maximum_input_tokens")
+            .ok_or("missing input limit")? = json!(tokens);
+        *config
+            .pointer_mut("/limits/max_request_bytes")
+            .ok_or("missing body limit")? = json!(body);
+        execute_bound(
+            serde_json::from_value(config)?,
+            super::uncertainty::ordinary_task(false)?,
+            data.clone(),
+            Arc::new(InMemorySecretResolver::new()),
+            inputs,
+        )
+    };
+    let send = |tokens: usize, body: usize| -> TestResult<String> {
+        let (address, server) = serve(
+            super::effect_stages::complete_response(),
+            "application/json",
+        )?;
+        run(&address, tokens, body, inputs.clone())?;
+        let http = server.join().map_err(|_| "fixture panicked")??;
+        let sent = http.split_once("\r\n\r\n").ok_or("missing HTTP body")?.1;
+        let published = data.published.lock().map_err(|_| "outputs lock")?;
+        let bytes = &published
+            .iter()
+            .rev()
+            .find(|row| row.0 == "model_response")
+            .ok_or("missing response")?
+            .2;
+        let document: Value = serde_json::from_slice(bytes)?;
+        let facts = document
+            .pointer("/response/provider_metadata/org.milkdrift~1model-accounting")
+            .ok_or("missing accounting")?;
+        assert_eq!(
+            facts
+                .get("request_digest")
+                .and_then(Value::as_str)
+                .ok_or("missing digest")?,
+            format!("b3_{}", blake3::hash(sent.as_bytes()))
+        );
+        let envelope: milkdrift_capability::InvocationAdmissionEnvelope = serde_json::from_value(
+            facts
+                .get("reservation_envelope")
+                .ok_or("missing envelope")?
+                .clone(),
+        )?;
+        // One system message, one joined user turn and the fixed overhead.
+        assert_eq!(
+            envelope.input_units().bounded(),
+            Some(&(sent.len() as u64 + 192))
+        );
+        Ok(sent.to_owned())
+    };
+    let full = send(32_768, 32_768)?;
+    assert_eq!(full.matches("A quoted observation").count(), 160);
+    let compact = send(full.len() + 191, 32_768)?;
+    assert_eq!(compact.matches("A quoted observation").count(), 80);
+    for marker in [
+        "Identical content in input first.",
+        "proof-first",
+        "proof-second",
+        "bounded hostile endpoint",
+    ] {
+        assert!(compact.contains(marker));
+    }
+    assert_eq!(compact, send(32_768, compact.len())?);
+    assert_eq!(compact, send(compact.len() + 192, 32_768)?);
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let address = listener.local_addr()?.to_string();
+    for (tokens, body) in [(compact.len() + 191, 32_768), (32_768, compact.len() - 1)] {
+        let refusal = run(&address, tokens, body, inputs.clone())
+            .err()
+            .ok_or("oversize evidence was sent")?;
+        assert!(refusal.to_string().contains("Narrow the selected inputs"));
+    }
+    // Both named inputs must still be materialized before considering a link.
+    data.artifacts
+        .lock()
+        .map_err(|_| "artifact lock")?
+        .remove("proof-second");
+    let missing = run(&address, compact.len() + 192, 32_768, inputs.clone())
+        .err()
+        .ok_or("missing artifact was linked")?;
+    assert!(missing.to_string().contains("artifact missing"));
+    assert!(matches!(listener.accept(),Err(e) if e.kind()==std::io::ErrorKind::WouldBlock));
+    Ok(())
+}
+
+#[test]
 fn prepared_mapping_and_reported_usage_fit_the_supported_tariff_without_relabelling_provider_cost()
 -> TestResult {
     use milkdrift_capability::{AdmissionMonetaryBound, InvocationAdmissionEnvelope};

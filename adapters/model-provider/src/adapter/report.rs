@@ -170,11 +170,8 @@ impl ModelEndpointAdapter {
             media_type: RESPONSE_MEDIA,
             bytes: canonical,
         }];
-        let intermediate_tool_response = !response.tool_calls().is_empty()
-            && request.extensions().iter().any(|(key, value)| {
-                key.as_str() == "org.milkdrift/model-tool-loop"
-                    && value.value() == &serde_json::Value::Bool(true)
-            });
+        let intermediate_tool_response =
+            !response.tool_calls().is_empty() && super::is_tool_loop(request);
         if !intermediate_tool_response && !response.text().is_empty() {
             outputs.push(PreparedOutput {
                 name: "final_text",

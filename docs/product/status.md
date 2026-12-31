@@ -118,8 +118,11 @@ missing calls and unsuccessful last calls when the full report fits the
 visible preview. The reviewer still judges whether this proves the objective.
 The review shows which tools each visible model result could use. A task
 with no tools can describe a fix but cannot apply it. Repeated copies of
-the same response fields can share prompt space. A large review can still
-stop before the model receives it.
+the same response fields can share prompt space. When a prompt is too
+large, the [model adapter](../../adapters/model-provider/README.md#fit-the-available-context)
+can link repeated evidence and keep older command output by reference.
+It preserves the latest tool round. If the required context still cannot
+fit, the task reports the byte shortfall before sending the request.
 Shared admission validates connections to declared future outputs or actual retained named results,
 including source permissions and correction compatibility. Contextual actions expose prospective
 edits, correction, stop, removal, wait/resume, completion, limits and proposal dismissal. Exact pending

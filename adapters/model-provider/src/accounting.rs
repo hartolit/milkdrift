@@ -88,6 +88,18 @@ fn source_valid(source: &str) -> bool {
     !source.trim().is_empty() && source.len() <= 2048 && !source.chars().any(char::is_control)
 }
 
+fn template_overhead(
+    message_count: usize,
+    per_message: u64,
+    per_request: u64,
+) -> Result<u64, &'static str> {
+    u64::try_from(message_count)
+        .ok()
+        .and_then(|count| count.checked_mul(per_message))
+        .and_then(|tokens| tokens.checked_add(per_request))
+        .ok_or("model input bound arithmetic overflow")
+}
+
 impl EndpointProfile {
     pub(crate) fn validate_accounting(&self) -> Result<(), ProfileError> {
         let valid_billing = match self.billing() {
@@ -156,6 +168,27 @@ impl EndpointProfile {
         Ok(bound
             .bounded()
             .map(|cost| cost.maximum_micros().div_ceil(10_000)))
+    }
+
+    // Count messages after provider mapping. A chat template may see fewer
+    // turns than the task supplied when consecutive user messages are joined.
+    pub(crate) fn request_byte_budget(&self, message_count: usize) -> Result<u64, &'static str> {
+        let body_limit = self.limits().max_request_bytes;
+        let ModelTokenLimits::ByteBpe {
+            template_tokens_per_message,
+            template_tokens_per_request,
+            maximum_input_tokens,
+            ..
+        } = self.token_limits()
+        else {
+            return Ok(body_limit);
+        };
+        let overhead = template_overhead(
+            message_count,
+            *template_tokens_per_message,
+            *template_tokens_per_request,
+        )?;
+        Ok(body_limit.min(maximum_input_tokens.saturating_sub(overhead)))
     }
 
     pub(crate) fn prepared_envelope(
@@ -252,14 +285,14 @@ impl EndpointProfile {
                         return Err("bounded text accounting refuses non-text input parts");
                     }
                 }
+                let overhead = template_overhead(
+                    messages.len(),
+                    *template_tokens_per_message,
+                    *template_tokens_per_request,
+                )?;
                 let input = u64::try_from(bytes.len())
                     .ok()
-                    .and_then(|n| {
-                        template_tokens_per_message
-                            .checked_mul(messages.len() as u64)
-                            .and_then(|overhead| n.checked_add(overhead))
-                    })
-                    .and_then(|n| n.checked_add(*template_tokens_per_request))
+                    .and_then(|n| n.checked_add(overhead))
                     .ok_or("model input bound arithmetic overflow")?;
                 let output = wire[output_control.field()]
                     .as_u64()

@@ -86,8 +86,41 @@ After reading and checking every input, the adapter can point a duplicate
 to the matching field in the same observation. This keeps both source
 labels and the full response. Different bytes, a different observation or
 an unreadable response document prevent the substitution. All original
-inputs count toward materialization limits. A review that still exceeds
-the request limit stops before contacting the model.
+inputs count toward materialization limits.
+
+### Fit the available context
+
+The adapter measures the encoded request after joining turns and adding
+schemas, tools, instructions and evidence. It uses the smaller of the HTTP
+body limit and the bytes left after template overhead under a `byte_bpe`
+contract. Without a counting contract only the body limit is known.
+The adapter sends a fitting request as prepared. It never asks a model
+to summarize or tries a larger request against the server first.
+
+When a text request exceeds that limit, ordinary inputs with identical
+verified bytes and media type can refer to the first copy by name. For
+reviews, repeated billing terms and token limits inside model responses
+can point to the same field of another selected response. Each call keeps
+its own usage, reservation, request digest and any accounting error.
+
+In an OpenAI-compatible workflow tool loop, earlier process replies can
+also shed repeated output text. The adapter checks the byte count and
+digest against the retained artifact, keeps the reference and marks
+`omitted_bytes`. It starts with the oldest successes, then older failures,
+stopping as soon as the body fits. The entire latest tool round stays
+intact, as do calls, statuses, failure details and the separately published
+command results. Only the provider's copy changes. The host retains its
+original observations.
+
+If required material still exceeds the limit, preparation stops locally
+and reports the needed and available bytes. Select fewer inputs, split
+the work or choose a larger configured allowance. Accounting and the
+request digest use the exact bytes that will be sent.
+
+An ordinary planner correcting a proposal can receive the same rejected
+changes twice in a single response artifact. When the original text
+parses to exactly the structured value, the prompt keeps that text and
+points the structured field to it. A different parsed value stays visible.
 
 Some OpenAI-compatible servers send private reasoning in a separate `reasoning_content` string
 on the assistant message or a streamed delta. The adapter discards that string and records

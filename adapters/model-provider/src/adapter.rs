@@ -37,8 +37,10 @@ use crate::{
 };
 
 mod authoring;
+mod budget;
 mod report;
 mod review;
+mod tool_history;
 
 use report::{ProviderFailure, report_failure, report_uncertain};
 
@@ -46,6 +48,29 @@ const RESPONSE_MEDIA: &str = "application/vnd.milkdrift.model-response.v1+json";
 const TOOL_CALLS_MEDIA: &str = "application/vnd.milkdrift.model-tool-calls.v1+json";
 const STRUCTURED_MEDIA: &str = "application/vnd.milkdrift.model-structured-output.v1+json";
 const PROVIDER_METADATA_MEDIA: &str = "application/vnd.milkdrift.model-provider-metadata.v1+json";
+
+fn is_tool_loop(request: &InvocationRequest) -> bool {
+    request.extensions().iter().any(|(key, value)| {
+        key.as_str() == "org.milkdrift/model-tool-loop" && value.value().as_bool() == Some(true)
+    })
+}
+
+// Never echo an endpoint's error body. A server may support each
+// feature separately and still reject this combination.
+fn rejection_message(
+    status: reqwest::StatusCode,
+    schema: Option<&str>,
+    has_tools: bool,
+) -> &'static str {
+    if status == reqwest::StatusCode::BAD_REQUEST
+        && has_tools
+        && schema == Some("milkdrift_task_batch")
+    {
+        "The endpoint rejected a planner request with tools. If it cannot combine proposals and tools, start a planner without tools and let workers use the project."
+    } else {
+        "model endpoint rejected the request"
+    }
+}
 
 pub(crate) enum MaterializedContextPart {
     Text {
@@ -258,12 +283,6 @@ impl ModelEndpointAdapter {
         let mut context_parts =
             self.load_context_parts(context, request, limits, &mut materialization)?;
         self.negotiate(&task, &context_parts)?;
-        if task
-            .structured_output()
-            .is_some_and(|output| output.name() == "milkdrift_assessment")
-        {
-            review::link_copies(request, &mut context_parts);
-        }
         let materialization = RefCell::new(materialization);
         let load = |reference: &milkdrift_capability::ArtifactReference| {
             if let Some(selection) = context.direct_selection() {
@@ -283,12 +302,12 @@ impl ModelEndpointAdapter {
                 })?;
             Ok(bytes)
         };
-        let wire = match self.profile.protocol() {
+        let render = |parts: &[MaterializedContextPart]| match self.profile.protocol() {
             ProviderProtocol::OpenAiCompatible { .. } => openai_compatible::request(
                 &task,
                 self.profile.model(),
                 &selection_text,
-                &context_parts,
+                parts,
                 self.profile.provider_options(),
                 self.profile.output_control(),
                 load,
@@ -297,25 +316,13 @@ impl ModelEndpointAdapter {
                 &task,
                 self.profile.model(),
                 &selection_text,
-                &context_parts,
+                parts,
                 self.profile.provider_options(),
                 load,
             ),
-        }
-        .map_err(|error| AdapterError::rejected(error.to_string()))?;
-        let wire_bytes = serde_json::to_vec(&wire)
-            .map_err(|_| AdapterError::rejected("model request encoding failed"))?;
-        if u64::try_from(wire_bytes.len())
-            .map_or(true, |size| size > self.profile.limits().max_request_bytes)
-        {
-            return Err(AdapterError::rejected(
-                "encoded model request exceeds the endpoint request-body bound",
-            ));
-        }
-        let envelope = self
-            .profile
-            .prepared_envelope(&wire, &wire_bytes)
-            .map_err(AdapterError::rejected)?;
+        };
+        let (wire_bytes, envelope) =
+            budget::encode(&self.profile, invocation, &task, &mut context_parts, render)?;
         let request_digest = format!("b3_{}", blake3::hash(&wire_bytes));
         let url = self
             .profile
@@ -423,7 +430,11 @@ impl ModelEndpointAdapter {
                     class: mapped.class,
                     retryable: mapped.retryable,
                     code: mapped.code,
-                    message: "model endpoint rejected the request",
+                    message: rejection_message(
+                        response.status(),
+                        task.structured_output().map(|output| output.name()),
+                        !task.tools().is_empty(),
+                    ),
                 },
                 started,
             );

@@ -377,6 +377,103 @@ fn command_receipts_distinguish_prose_from_process_calls_and_limit_disclosure() 
 }
 
 #[test]
+fn tight_context_keeps_the_latest_process_output_without_an_extra_turn() -> TestResult {
+    let run = |limit: u64| -> TestResult<(Value, Value)> {
+        let (address, server) = sequence(
+            vec![
+                tool("process_0", json!({"inputs":{}})),
+                tool("process_0", json!({"inputs":{}})),
+                super::effect_stages::complete_response(),
+            ],
+            None,
+        )?;
+        let mut profile = serde_json::to_value(endpoint(&address)?)?;
+        *profile
+            .pointer_mut("/limits/max_request_bytes")
+            .ok_or("missing request limit")? = json!(limit);
+        let fixture = ModelFixture::with_tools(
+            serde_json::from_value(profile)?,
+            "Run the configured process twice.",
+            Arc::new(Allow),
+            Arc::new(NoFaults),
+            vec![process_tool()?],
+            vec![],
+        )?;
+        let dispatch = fixture.runtime.tick(1)?.pop().ok_or("missing start")?;
+        fixture.runtime.execute(dispatch)?;
+        let requests = server.join().map_err(|_| "fixture server panicked")?;
+        let state = fixture.state()?;
+        assert_eq!(
+            state.state,
+            milkdrift_runtime::TaskState::Completed,
+            "{state:?}"
+        );
+        let result = state.result.ok_or("missing terminal result")?;
+        let nested = result
+            .terminal
+            .usage()
+            .and_then(|u| u.nested_work())
+            .ok_or("missing nested usage")?;
+        assert_eq!(nested.invocations().process(), 2);
+        assert_eq!(nested.invocations().model(), 2);
+        let requests = requests?;
+        let [_, second, last] = requests.as_slice() else {
+            return Err("expected exactly three model requests".into());
+        };
+        let body = |request: &str| -> TestResult<Value> {
+            let bytes = request.split_once("\r\n\r\n").ok_or("missing body")?.1;
+            assert!(u64::try_from(bytes.len())? <= limit);
+            Ok(serde_json::from_str(bytes)?)
+        };
+        Ok((body(second)?, body(last)?))
+    };
+    let result = |wire: &Value, message: usize| -> TestResult<Value> {
+        let text = wire
+            .pointer(&format!("/messages/{message}/content"))
+            .and_then(Value::as_str)
+            .ok_or("missing feedback")?;
+        Ok(serde_json::from_str(text)?)
+    };
+    // Measure the actual final body so this case keeps crossing the
+    // boundary even as tool descriptions and input labels change.
+    let (_, full) = run(limits().max_request_bytes)?;
+    let stdout = "real process tool result\n";
+    assert_eq!(
+        result(&full, 3)?
+            .pointer("/outputs/stdout/text")
+            .and_then(Value::as_str),
+        Some(stdout)
+    );
+    let limit = u64::try_from(serde_json::to_vec(&full)?.len())? - 1;
+    let (second, last) = run(limit)?;
+    let mut expected = result(&second, 3)?;
+    let old_output = expected
+        .pointer_mut("/outputs/stdout")
+        .ok_or("missing stdout")?;
+    assert_eq!(old_output.get("text").and_then(Value::as_str), Some(stdout));
+    assert!(
+        old_output
+            .pointer("/reference/identity")
+            .is_some_and(Value::is_string)
+    );
+    assert_eq!(
+        old_output
+            .pointer("/reference/digest")
+            .and_then(Value::as_str),
+        Some(blake3::hash(stdout.as_bytes()).to_hex().as_str())
+    );
+    *old_output = json!({"reference":old_output.get("reference"),"omitted_bytes":stdout.len()});
+    assert_eq!(result(&last, 3)?, expected);
+    assert_eq!(
+        result(&last, 5)?
+            .pointer("/outputs/stdout/text")
+            .and_then(Value::as_str),
+        Some(stdout)
+    );
+    Ok(())
+}
+
+#[test]
 fn ordinary_process_tool_uses_registered_profile_and_returns_exact_stdout() -> TestResult {
     let (address, server) = sequence(
         vec![

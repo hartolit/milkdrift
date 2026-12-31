@@ -26,6 +26,81 @@ fn tariff() -> Value {
 }
 
 #[test]
+fn request_byte_budget_matches_the_last_admissible_utf8_byte() -> TestResult {
+    let profile = profile(tariff())?;
+    assert_eq!(profile.request_byte_budget(2)?, 9_872);
+    assert_eq!(profile.request_byte_budget(3)?, 9_840);
+    assert_eq!(profile.request_byte_budget(311)?, 0);
+
+    let mut wire = wire();
+    let padding = 9_872_usize
+        .checked_sub(serde_json::to_vec(&wire)?.len())
+        .ok_or("fixture too large")?;
+    let content = wire
+        .pointer_mut("/messages/1/content")
+        .ok_or("missing user content")?;
+    let mut text = content.as_str().ok_or("missing text")?.to_owned();
+    text.push_str(&"x".repeat(padding));
+    *content = json!(text);
+    let bytes = serde_json::to_vec(&wire)?;
+    assert_eq!(bytes.len(), 9_872);
+    assert_eq!(
+        profile.prepared_envelope(&wire, &bytes)?.input_units(),
+        &AdmissionBound::Bounded(10_000)
+    );
+    text.push('x');
+    *wire
+        .pointer_mut("/messages/1/content")
+        .ok_or("missing user content")? = json!(text);
+    assert!(
+        profile
+            .prepared_envelope(&wire, &serde_json::to_vec(&wire)?)
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn request_byte_budget_respects_the_body_limit_even_without_a_token_contract() -> TestResult {
+    let mut config = serde_json::to_value(profile(json!({"type":"unknown"}))?)?;
+    *config
+        .pointer_mut("/limits/max_request_bytes")
+        .ok_or("missing request limit")? = json!(1_024);
+    let bounded: EndpointProfile = serde_json::from_value(config.clone())?;
+    assert_eq!(bounded.request_byte_budget(2)?, 1_024);
+    *config
+        .get_mut("token_limits")
+        .ok_or("missing token limits")? = json!({"type":"unknown"});
+    let unknown: EndpointProfile = serde_json::from_value(config)?;
+    assert_eq!(unknown.request_byte_budget(311)?, 1_024);
+    let wire = wire();
+    assert!(
+        unknown
+            .prepared_envelope(&wire, &serde_json::to_vec(&wire)?)?
+            .input_units()
+            .is_unknown()
+    );
+    Ok(())
+}
+
+#[test]
+fn request_byte_budget_and_admission_refuse_template_overflow() -> TestResult {
+    let wire = wire();
+    let bytes = serde_json::to_vec(&wire)?;
+    for field in ["template_tokens_per_message", "template_tokens_per_request"] {
+        let mut config = serde_json::to_value(profile(tariff())?)?;
+        *config
+            .get_mut("token_limits")
+            .and_then(|terms| terms.get_mut(field))
+            .ok_or("missing overhead")? = json!(u64::MAX);
+        let profile: EndpointProfile = serde_json::from_value(config)?;
+        assert!(profile.request_byte_budget(2).is_err());
+        assert!(profile.prepared_envelope(&wire, &bytes).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn whole_request_bound_includes_utf8_context_and_template_and_rejects_undermining_options()
 -> TestResult {
     let profile = profile(json!({"type":"unbilled","source":"operator fixture declaration v1"}))?;

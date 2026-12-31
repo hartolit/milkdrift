@@ -1,6 +1,121 @@
 use super::*;
 
 #[test]
+fn tight_review_keeps_each_answer_and_command_result_while_sharing_profile_terms() -> TestResult {
+    use milkdrift_model::{FinishReason, ModelResponse, ModelResponseDocument, Usage};
+
+    let task = ModelTaskRequest::new(
+        vec![Message::new(
+            MessageRole::User,
+            vec![ContentPart::Text {
+                text: "Assess the command evidence.".into(),
+            }],
+            None,
+        )?],
+        vec![],
+        Some(StructuredOutput::new(
+            "milkdrift_assessment",
+            BoundedJson::new(json!({"type":"object"}))?,
+            false,
+        )?),
+        None,
+        64,
+        false,
+        BTreeMap::new(),
+    )?;
+    let data = Arc::new(MockData::default());
+    let mut inputs = Vec::new();
+    for (index, answer) in ["First answer", "Second answer"].into_iter().enumerate() {
+        let response = ModelResponse::new(
+            answer.into(),
+            None,
+            vec![],
+            FinishReason::Stop,
+            Usage {
+                input_units: None,
+                output_units: None,
+                cached_input_units: None,
+                cost_micros: None,
+                currency: None,
+            },
+            BTreeMap::from([(
+                milkdrift_capability::ExtensionKey::new("org.milkdrift/model-accounting")?,
+                BoundedJson::new(
+                    json!({"billing":{"type":"unbilled","source":"The same reviewed unbilled endpoint for both tasks"},
+                    "token_limits":{"type":"unknown"},"request_digest":format!("request-{index}")}),
+                )?,
+            )]),
+        )?;
+        let name = format!("source_{index}_0");
+        let reference = data.install(
+            &name,
+            "application/vnd.milkdrift.model-response.v1+json",
+            ModelResponseDocument::new(response).to_canonical_json()?,
+        )?;
+        inputs.push(InputReference::new(
+            name,
+            InvocationValueReference::Artifact { reference },
+        )?);
+    }
+    let command = data.install("result", "application/vnd.milkdrift.command-results.v1+json",
+        serde_json::to_vec(&json!({"commands":[{"status":"failure","call":1,"tool":0}],"last_output":{"stderr":{"text":"missing module","omitted_bytes":0}}}))?)?;
+    inputs.push(InputReference::new(
+        "command_results_1",
+        InvocationValueReference::Artifact { reference: command },
+    )?);
+    let send = |max_request_bytes| -> TestResult<String> {
+        let (address, server) = serve(
+            json!({"choices":[{"message":{"content":"{}"},"finish_reason":"stop"}]}).to_string(),
+            "application/json",
+        )?;
+        let profile = profile_with_limits(
+            &address,
+            "review",
+            ProviderProtocol::OpenAiCompatible {
+                path: "v1/chat/completions".into(),
+            },
+            AuthMode::NoAuth,
+            BTreeSet::from([ModelFeature::SystemRole, ModelFeature::StructuredOutput]),
+            EndpointLimits {
+                max_request_bytes,
+                ..limits()
+            },
+        )?;
+        execute_bound(
+            profile,
+            task.clone(),
+            data.clone(),
+            Arc::new(InMemorySecretResolver::new()),
+            inputs.clone(),
+        )?;
+        let http = server.join().map_err(|_| "fixture panicked")??;
+        Ok(http
+            .split_once("\r\n\r\n")
+            .ok_or("missing body")?
+            .1
+            .to_owned())
+    };
+    let full = send(limits().max_request_bytes)?;
+    let compact = send(u64::try_from(full.len())? - 1)?;
+    assert_eq!(full.matches("same reviewed").count(), 2);
+    assert_eq!(compact.matches("same reviewed").count(), 1);
+    assert!(compact.len() < full.len());
+    for marker in [
+        "same_field_as_input",
+        "First answer",
+        "Second answer",
+        "request-0",
+        "request-1",
+        "command_results_1",
+        "failure",
+        "missing module",
+    ] {
+        assert!(compact.contains(marker), "lost {marker}");
+    }
+    Ok(())
+}
+
+#[test]
 fn injected_selection_system_role_is_negotiated_before_network_entry() -> TestResult {
     let profile = profile(
         "127.0.0.1:9",
