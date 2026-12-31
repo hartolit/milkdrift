@@ -15,9 +15,13 @@ None. [Roadmap](../../product/roadmap.md) owns scope.
 
 ## Prepared assignments
 
-The [delegated work assignment](delegated-work/README.md) has passed verification.
+None.
 
 ## Preserved history
+
+Git checkpoint `d14fa5f9` preserves the delegated work assignment and checked
+handoffs. The [Linux evidence](../verification-evidence.md#delegating-one-goal-on-linux)
+covers a single start from each client, scoped context, recovery and request sizes.
 
 Git checkpoint `bcd0ca48` preserves the Sprint 4 assignments and checked
 handoffs for the eight additional review findings. The
