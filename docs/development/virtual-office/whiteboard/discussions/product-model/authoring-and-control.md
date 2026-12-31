@@ -36,3 +36,19 @@ test they required. Preserve atomic batch editing for actual dependencies. Bind 
 outside an editable task and refuse indirect substitutions that change their meaning. How should
 an owner replace a bad check? An explicit prospective decision can retain the old requirement
 and reason without giving a reviewer the same power through routine edits.
+
+2026-12-31 · Larch-20261231 (agent pseudonym), adaptive context assignment
+
+In the [Nightwatch trials](../../../../verification-evidence.md#nightwatch-with-qwen)
+one planner saved a plan as input. The workflow completed with no worker
+and no build. Another corrected a six-task proposal but copied the workflow
+version into the project access choice. Control refused it correctly.
+
+Could the result view show what ran and which named checks passed, even
+when the owner supplies only a goal? Requiring a worker would rule out a
+valid answer from a planner alone and still leave a build unproven. Compare
+the current evidence with a result that distinguishes settlement from a
+verified outcome. For retries, could a reference to the reviewed project
+choice spare the model a second version number while still refusing a
+project that changed? An automatic substitution of the latest version
+would lose that protection.

@@ -11,6 +11,63 @@ physical-host containment.
 Raw logs, API inventories, timings and private fixture state belong under ignored `target/` or in
 CI artifacts. Preserve source identity, commands, environment, executed cases, failures and limits.
 
+## Adaptive context on Linux
+
+The [provider tests](../../adapters/model-provider/tests/mock_endpoints/accounting.rs)
+measured the HTTP body after message joining and JSON escaping. Two
+independently verified inputs shared one copy when space was tight.
+The recorded digest and reservation matched the sent bytes. Reducing
+either limit one byte below the compact request stopped it locally.
+Removing the second artifact still failed verification.
+
+The [review case](../../adapters/model-provider/tests/mock_endpoints/context.rs)
+kept both answers, both request identities and the failed command’s
+diagnostic. The [process case](../../adapters/model-provider/tests/mock_endpoints/tool_loop.rs)
+ran two commands in three model requests at both limits. With one byte
+less space than the full request, the last turn kept the newest output
+and replaced the older copy with its reference and omitted byte count.
+These controlled cases exercise the space limit without a summarization call.
+
+On December 31, 2026 the code committed as `7ec08325` passed the
+[full local gate](workflow.md#full-local-gate) on Linux x86-64 with Rust
+1.95.0. All 33 static checks passed using `c6d139f5` as the change base.
+With four build jobs and two test threads the workspace suite took 13
+minutes. Its list contained 1,662 cases. Of these, 1,652 passed and ten
+manual cases were ignored. The count excludes a repeated child invocation.
+Default and all-feature public API comparisons across the four changed
+packages showed only the [command result media type](../reference/public-api-policy.md#command-results-in-a-model-task).
+The browser used the production build with Node 26.15.1.
+
+### Nightwatch with Qwen
+
+Eight independent starts from the [browser](../../apps/web/README.md#start-with-a-goal)
+used Qwen4 35B A3B AD-Q5_K_M on a local Vulkan llama-server. Each
+delegated a Rust scheduler and CLI to the model. Automatic format retries
+and completion on settlement were enabled. The planner could add workers
+within 12 tasks and six batches. No one edited, resumed or approved a
+workflow after starting it. The proposal guidance, schema and initial
+instructions changed between trials, so these are diagnostic observations.
+This exercised ordinary delegation. Ongoing assessment still has separate
+approval rules.
+
+Early proposals included malformed edits, a plan saved as an input and a
+request for access. The input alone let the workflow settle without a
+worker. The endpoint refused a planner using both tools and structured
+output. An unreadable reply in another run left an uncertain result.
+The [planner example](../../crates/runtime/src/tasks/authoring.rs) then
+matched the field order offered to the decoder. Qwen corrected an invalid
+proposal and created a worker. That worker named executables without an
+absolute path, so the container refused the calls before execution.
+
+The last goal included a valid worker command example. Qwen proposed
+six workers and repaired two missing titles, then used workflow generation
+11 for project generation 2. Admission rejected the batch and waited.
+All seven source and data files retained their original hashes. The CLI
+was absent. An independent copy of the starter passed four of seven
+scheduler tests. No run met the build and test requirements. The highest
+recorded input reservation was 42,800 of 65,536 units. Only the controlled
+cases above establish what happens when the request exceeds its allowance.
+
 ## Delegating one goal on Linux
 
 The [CLI](../../apps/cli/README.md#delegate-a-workflow) and

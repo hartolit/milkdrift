@@ -15,7 +15,7 @@ None. [Roadmap](../../product/roadmap.md) owns scope.
 
 ## Prepared assignments
 
-None.
+[Adaptive context](adaptive-context/README.md) is a direct owner assignment.
 
 ## Preserved history
 

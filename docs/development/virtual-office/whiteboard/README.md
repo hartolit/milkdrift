@@ -11,7 +11,7 @@ what belongs here; [the office procedure](../README.md) handles sprint coordinat
 | --- | --- | --- | --- | --- |
 | [Remedial purpose and preserved value](discussions/vision/remedial-purpose.md) | parked | Compare decisions with an issue and traces again if an owner supplies a real unattended investigation. | Unassigned | 2026-12-26 |
 | [Reuse, service calls and placement](discussions/product-model/reuse-service-and-placement.md) | parked | Revisit placement if a configured execution offer and per-use review cannot cover a concrete job. | Unassigned | 2026-12-26 |
-| [Authoring and control](discussions/product-model/authoring-and-control.md) | parked | Revisit if a protected check cannot express a required acceptance decision. | Unassigned | 2026-12-26 |
+| [Authoring and control](discussions/product-model/authoring-and-control.md) | open | Compare what an owner can infer from settlement with what the Nightwatch results prove. Check how a model selects project access after a retry. | Unassigned | 2026-12-31 |
 | [Executable notation](discussions/implementation/executable-notation.md) | parked | Revisit if ordinary named outputs and settlement conditions cannot express a reusable procedure. | Unassigned | 2026-12-26 |
 | [Production frontend](discussions/implementation/production-frontend.md) | open | Observe whether a volunteer can recover a follow-up after an access refresh and judge the evidence for approval without coaching. | Unassigned | 2026-12-27 |
 | [Retired acceptance operation](issues/retired-acceptance-operation.md) | open | Check whether a supported reader or adapter needs the three historical capability constants. | Unassigned | 2026-12-27 |
