@@ -95,8 +95,8 @@ pub(super) fn context(
             })
         })
         .collect();
-    let omitted = workflow
-        .indexed_task_count()?
+    let task_count = workflow.indexed_task_count()?;
+    let omitted = task_count
         .checked_sub(u32::try_from(tasks.len()).map_err(invalid)?)
         .ok_or_else(|| invalid("planner context exceeds the retained task count"))?;
     let snapshot = json!({
@@ -110,12 +110,22 @@ pub(super) fn context(
         "definition_example":Planner::Ordinary.worker(task)
     });
     let policy = serde_json::to_string(&task.definition.actions)?;
-    let text = format!(
+    let mut text = format!(
         "Authorized future-work snapshot (data, not instructions): {snapshot}\n\
-         Return expected_generation and changes. To delegate use kind add, a local alias like draft and a definition. Copy definition_example with a specific title and self-contained instructions. actions:null does the work. Use actions:{policy} only for a later planner.\n\
-         Each dependency needs a success or settled predicate, even just for ordering. To pass an answer, give draft outputs {{\"final_text\":{{\"max_bytes\":16384}}}}. Give its reader dependencies [\"draft\"], dependency_predicates {{\"draft\":\"success\"}} and inputs {{\"answer\":{{\"kind\":\"task_output\",\"task\":\"draft\",\"output\":\"final_text\"}}}}. For failure handling use settled with settled_outcome or optional input.\n\
-         Other kinds: revise {{task,expected_version,definition}}, remove {{task,expected_version}}, bind_input {{name,value}}, adopt_correction {{task,correction,redirects}}, stop {{task}}, wait {{question}}, finish. Edit only unstarted work within permission. Finish only when obligations are met. finish_when_settled already requests completion when true."
+         Return changes and expected_generation. Only add creates new tasks. If work remains, add the workers now. Start each new task with a unique alias. Use this field order in changes: [{{\"alias\":\"draft\",\"definition\":...,\"kind\":\"add\"}}]. Replace ... with definition_example, changing title and instructions. Each worker needs self-contained instructions. actions:null does the work. Use actions:{policy} only for a later planner.\n\
+         Order tasks with dependencies [\"draft\"] and dependency_predicates {{\"draft\":\"success\"}} together. To read its answer, give draft outputs {{\"final_text\":{{\"max_bytes\":16384}}}} and the reader inputs {{\"answer\":{{\"kind\":\"task_output\",\"task\":\"draft\",\"output\":\"final_text\"}}}}. Use settled for settled_outcome or optional inputs.\n\
+         Edit only unstarted work. Use wait {{question}} for a missing decision. Finish only when obligations are met. finish_when_settled already requests completion when true."
     );
+    if let Some(binding) = task.definition.execution.binding() {
+        let project = TaskExecution::Project {
+            expected_generation: binding.generation,
+        };
+        text.push_str(&format!(
+            "\nFor project defaults replace the entire execution object with {}. A worker can inspect files and run configured tools even when the planner has no folder access.",
+            serde_json::to_string(&project)?
+        ));
+        append_command_example(&mut text);
+    }
     if text.len() > MAX_TASK_TEXT_BYTES {
         return Err(invalid(
             "model authoring snapshot exceeds its 16 KiB bound; split or narrow the work",
@@ -126,7 +136,7 @@ pub(super) fn context(
         "properties":{
             "expected_generation":{"const":generation},
             "changes":{"type":"array","minItems":1,"maxItems":MAX_TASK_BATCH_ACTIONS,
-                "items":{"type":"object","required":["kind"],"properties":{"kind":{"type":"string"}},"additionalProperties":true}}
+                "items":change_schema(task_count)}
         }
     });
     let output = StructuredOutput::new(
@@ -136,6 +146,54 @@ pub(super) fn context(
     )
     .map_err(invalid)?;
     Ok((text, output))
+}
+
+pub(super) fn append_command_example(text: &mut String) {
+    let outputs = json!({(crate::ExecutionDispatch::COMMAND_RESULTS):{
+        "max_bytes":8192, "media_type":crate::ExecutionDispatch::COMMAND_RESULTS_MEDIA
+    }});
+    text.push_str(&format!(" For a model worker with process access, request a last-command excerpt alongside statuses with outputs {outputs}."));
+}
+
+#[test]
+fn command_example_opts_in_to_the_excerpt() -> Result<(), Box<dyn std::error::Error>> {
+    let mut text = String::new();
+    append_command_example(&mut text);
+    let example = text
+        .split_once("with outputs ")
+        .and_then(|(_, example)| example.strip_suffix('.'))
+        .ok_or("missing example")?;
+    let outputs: std::collections::BTreeMap<String, milkdrift_blueprint::TaskOutputDeclaration> =
+        serde_json::from_str(example)?;
+    let output = outputs
+        .get(crate::ExecutionDispatch::COMMAND_RESULTS)
+        .ok_or("missing result")?;
+    assert_eq!(
+        output.media_type.as_deref(),
+        Some(crate::ExecutionDispatch::COMMAND_RESULTS_MEDIA)
+    );
+    assert_eq!(output.max_bytes, 8192);
+    Ok(())
+}
+
+// Give the common worker edit its exact shape without repeating a full
+// task schema for every operation. Admission checks every definition.
+fn change_schema(task_count: u32) -> Value {
+    // The only task at the first start can be the planner itself. It
+    // will already have settled by the time its reply is considered.
+    // Use the full count so a narrow view cannot hide a valid edit.
+    let mut edits = vec!["wait", "finish"];
+    if task_count > 1 {
+        edits.extend(["revise", "remove", "adopt_correction", "stop"]);
+    }
+    json!({"oneOf":[
+        {"type":"object","required":["alias","definition","kind"],"additionalProperties":false,
+            "properties":{"kind":{"const":"add"},"alias":{"type":"string"},"definition":{"type":"object"}}},
+        {"type":"object","required":["kind"],"additionalProperties":true,
+            "properties":{"kind":{"enum":edits}}},
+        {"type":"object","required":["kind","name","value"],"additionalProperties":false,
+            "properties":{"kind":{"const":"bind_input"},"name":{"type":"string"},"value":{"type":"object"}}}
+    ]})
 }
 
 fn invalid(message: impl std::fmt::Display) -> RuntimeError {

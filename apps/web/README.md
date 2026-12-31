@@ -20,6 +20,12 @@ against the workflow’s permissions and limits. It can start or change tasks,
 request stops and finish the workflow without asking again. Later tasks can use
 permitted tools and files even if the first task uses none.
 
+Some endpoints reject proposals and tools in the same request. For these
+models, set the planner's **Task access** to **No project folder or tools**.
+Choose the project and tell the planner that workers can inspect the files
+using project defaults. Check the tasks it creates and their results.
+Saving a plan as a workflow input runs no commands.
+
 Delegation turns on **Retry proposals with an invalid format**. Clear it to
 review malformed proposals yourself. A retry uses the same model, tools and
 budget. A failed build still needs a task or tool call that can fix and retest it.

@@ -495,7 +495,9 @@ operation through the public task protocol.
 ## Command results in a model task
 
 `ExecutionDispatch::COMMAND_RESULTS` names the output shared by the scheduler,
-assessment input builder and host. `ExecutionDispatch::command_results()` exposes
+assessment input builder and host. `ExecutionDispatch::COMMAND_RESULTS_MEDIA`
+gives both planner examples and the host the same exact opt-in type.
+`ExecutionDispatch::command_results()` exposes
 the accepted declaration through preparation and renewed entry authority. The
 host uses its media type and byte allowance to decide whether to retain text.
 An older start without the optional field cannot opt into text by resuming.

@@ -189,7 +189,8 @@ pub(in crate::tasks) fn authoring(
         .keys()
         .any(|input| input.starts_with("command_results_"))
     {
-        text.push_str("\nCheck command_results.commands ([] means none) and last_output when present. A successful exit cannot identify which tests passed. To request an excerpt on a model task with process access, declare outputs.command_results with max_bytes 8192.");
+        text.push_str("\nCheck command_results.commands ([] means none) and last_output when present. A successful exit cannot identify which tests passed.");
+        crate::tasks::authoring::append_command_example(&mut text);
     }
     let choices = task
         .definition

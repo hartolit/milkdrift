@@ -552,6 +552,10 @@ impl ExecutionDispatch {
     /// task can explicitly request command output alongside status.
     pub const COMMAND_RESULTS: &str = "command_results";
 
+    /// Declaring this exact output type opts a process-enabled model task
+    /// into sharing text from its last command alongside the call statuses.
+    pub const COMMAND_RESULTS_MEDIA: &str = "application/vnd.milkdrift.command-results.v1+json";
+
     pub(crate) fn with_command_results(
         mut self,
         definition: &milkdrift_blueprint::TaskDefinition,

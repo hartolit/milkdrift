@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 pub(super) const NAME: &str = ExecutionDispatch::COMMAND_RESULTS;
-pub(super) const MEDIA: &str = "application/vnd.milkdrift.command-results.v1+json";
+pub(super) const MEDIA: &str = ExecutionDispatch::COMMAND_RESULTS_MEDIA;
 pub(super) const MAX_BYTES: u64 = 8192;
 
 pub(super) fn port() -> crate::TaskAuthoringPort {

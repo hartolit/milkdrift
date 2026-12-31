@@ -327,6 +327,18 @@ fn no_progress_and_rejected_feedback_share_a_restart_stable_stop_allowance() -> 
     assert!(engine.tick(1)?.is_empty());
     let stopped = engine.workflow(&workflow)?.ok_or("workflow absent")?;
     assert_eq!(stopped.rejected_responses, 2);
+    let refused = stopped
+        .admissions
+        .get(&rejected_source)
+        .ok_or("source admission absent")?;
+    assert!(!refused.repair_allowed);
+    assert_eq!(refused.reason.as_deref(), Some("invalid second response"));
+    let wait = stopped
+        .wait_question
+        .as_deref()
+        .ok_or("missing retry limit")?;
+    assert!(wait.contains("workflow limit") && wait.contains("invalid second response"));
+    assert!(engine.next_model_response(&workflow, None)?.is_none());
     let mut repair = stopped
         .tasks
         .get(&rejected_source)

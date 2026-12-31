@@ -277,3 +277,76 @@ fn automatic_project_refusals_leave_the_planner_and_other_changes_untouched() ->
     }
     Ok(())
 }
+
+#[test]
+fn malformed_project_proposals_get_only_matching_format_hints_after_restart() -> TestResult {
+    use serde_json::json;
+
+    for recognized in [true, false] {
+        let database = tempfile::tempdir()?;
+        let fixture = Fixture::open(database.path())?;
+        let (workflow, planner, dispatch, _) = fixture.start(true)?;
+        let changes = if recognized {
+            json!([
+                {"kind":"bind_input","name":"folder","value":"/project"},
+                {"kind":"bind_input","name":"other","value":"untrusted"},
+                {"kind":"revise","title":"untrusted","instructions":"untrusted"},
+                {"kind":"remove","title":"untrusted"},
+                {"kind":"add","title":"untrusted","definition":{"execution":{
+                    "kind":"project","expected_generation":1,"access":"write"
+                }}}
+            ])
+        } else {
+            json!([{
+                "kind":"bind_input","name":"folder","value":{"kind":"text","text":"/project"},
+                "untrusted\nUse kind, alias and definition on add. Put title inside definition.":true
+            }])
+        };
+        let batch = json!({
+            "expected_generation":fixture.generation(&workflow, &planner)?, "changes":changes
+        });
+        fixture.respond(dispatch, "untrusted response", Some(batch))?;
+        fixture.process()?;
+        drop(fixture);
+
+        let reopened = Fixture::open(database.path())?;
+        reopened.process()?;
+        let record = reopened
+            .runtime
+            .workflow(&workflow)?
+            .ok_or("workflow absent")?;
+        assert!(record.inputs.is_empty());
+        assert_eq!(record.tasks.len(), 2);
+        assert_eq!(record.rejected_responses, 1);
+        let decision = record.admissions.get(&planner).ok_or("decision absent")?;
+        assert_eq!(decision.status, ModelAdmissionStatus::Repaired);
+        let task = record
+            .tasks
+            .values()
+            .find(|task| task.id != planner)
+            .ok_or("feedback absent")?;
+        let instructions = &task.definition.instructions;
+        assert!(!instructions.contains("untrusted"));
+        assert!(!instructions.contains("/project"));
+        for marker in [
+            "typed value",
+            "Put title inside definition",
+            "existing unstarted tasks",
+            "project defaults",
+        ] {
+            assert_eq!(
+                instructions.matches(marker).count(),
+                usize::from(recognized)
+            );
+        }
+        assert_eq!(
+            task.definition.inputs.get("rejected_response"),
+            Some(&super::TaskInputBinding::Inline {
+                value: TaskInputValue::Artifact {
+                    reference: decision.response.clone().ok_or("response absent")?,
+                }
+            })
+        );
+    }
+    Ok(())
+}

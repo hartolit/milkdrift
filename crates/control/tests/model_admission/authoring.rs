@@ -73,6 +73,51 @@ fn later_planner_guidance_follows_the_selected_retry_policy() -> TestResult {
             return Err("missing planner instructions".into());
         };
         assert!(text.contains(&serde_json::to_string(&definition.actions)?));
+        assert!(text.contains("Only add creates new tasks"));
+        let alternatives = request
+            .body()
+            .structured_output()
+            .ok_or("missing schema")?
+            .schema()
+            .value()
+            .pointer("/properties/changes/items/oneOf")
+            .and_then(Value::as_array)
+            .ok_or("missing change shapes")?;
+        let [add, edits, binding] = alternatives.as_slice() else {
+            return Err("expected worker and other edits".into());
+        };
+        let fields = add
+            .get("properties")
+            .and_then(Value::as_object)
+            .ok_or("missing add fields")?;
+        // Some constrained decoders require properties in schema order.
+        // The example should be generatable as written.
+        let example = text
+            .split_once("in changes: [")
+            .and_then(|(_, tail)| tail.split_once("]."))
+            .ok_or("missing example")?
+            .0;
+        let mut rest = example;
+        for field in fields.keys() {
+            rest = rest
+                .split_once(&format!("\"{field}\""))
+                .ok_or("field order differs")?
+                .1;
+        }
+        assert_eq!(
+            add.get("required"),
+            Some(&json!(["alias", "definition", "kind"]))
+        );
+        assert_eq!(add.pointer("/properties/kind/const"), Some(&json!("add")));
+        assert_eq!(add.get("additionalProperties"), Some(&json!(false)));
+        assert_eq!(
+            binding.pointer("/properties/value/type"),
+            Some(&json!("object"))
+        );
+        assert_eq!(
+            edits.pointer("/properties/kind/enum"),
+            Some(&json!(["wait", "finish"]))
+        );
     }
     Ok(())
 }
@@ -145,6 +190,24 @@ fn copied_workers_do_the_work_and_a_later_planner_sees_only_its_dependency() -> 
     fixture.respond(work, "Draft result", None)?;
     let review = next()?;
     let second = snapshot(&review)?;
+    let request = model_request(&review)?;
+    let schema = request
+        .body()
+        .structured_output()
+        .ok_or("missing planner schema")?
+        .schema()
+        .value();
+    assert_eq!(
+        schema.pointer("/properties/changes/items/oneOf/1/properties/kind/enum"),
+        Some(&json!([
+            "wait",
+            "finish",
+            "revise",
+            "remove",
+            "adopt_correction",
+            "stop"
+        ]))
+    );
     assert_eq!(second.get("omitted_tasks"), Some(&json!(1)));
     assert!(second.to_string().contains(&producer));
     assert!(!second.to_string().contains(ancestor.as_str()));

@@ -747,6 +747,12 @@ Start with `definition_example` to add a worker. Give it its own instructions.
 The example has `actions: null`. To have a later task plan again, explicitly
 give that task an action policy. Pass needed results through named inputs.
 Ordering a task after another task alone supplies no content.
+An `add` change requires an alias and a definition. When the planner is
+the only task, its schema leaves out operations on other tasks. A `bind_input`
+change supplies a typed value. Saving a plan as a value creates no work.
+With automatic settlement a workflow can therefore complete without
+running a worker. Check the admitted tasks and results before relying
+on the outcome.
 The model can request a wait. Only an authorized direct command can release the hold.
 Plain result text never becomes commands. The immutable response and pending admission are retained
 before control processes it. Accepted changes, source linkage and alias receipt commit together.
@@ -793,8 +799,12 @@ Human edits and task starts invalidate stale model snapshots. Progress reports d
 source task's own snapshot. Invalid/conflicted output retains a bounded decision reason. With
 `automatic_repair:true`, control can admit a format correction for malformed output while its
 original basis is current. The task keeps the same capability, tools and account. It receives
-the rejected response as data and new instructions to correct the format. Neither old instructions
-nor decoder diagnostics become its prompt. Substantive changes, including input replacement, rule
+the rejected response as data and new instructions to correct the format.
+For a malformed input binding, worker alias, edit target or project selection, the
+daemon can include a fixed hint about the expected fields. It never
+copies arbitrary decoder diagnostics into instructions. At the rejection
+limit the workflow keeps the last rejection reason and waits without
+scheduling another correction. Substantive changes, including input replacement, rule
 out retrying an earlier proposal. Denied authority waits for a person.
 Workflow reads expose decisions for source
 tasks on their page, and selected task reads expose their admitting origin independently of paging.

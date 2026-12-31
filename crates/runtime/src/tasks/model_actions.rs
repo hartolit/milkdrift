@@ -513,16 +513,24 @@ impl TaskRuntime {
         // A binding can win after control read an invalid proposal. Its old
         // instructions cannot seed a feedback task under the replacement.
         admission.status = ModelAdmissionStatus::Rejected;
-        admission.repair_allowed = repair && admission.expected_generation >= record.feedback_basis;
-        let reason = admission.save_refusal_reason(reason, current_grant);
         record.rejected_responses = record
             .rejected_responses
             .checked_add(1)
             .ok_or_else(|| invalid("model rejection account overflow"))?;
+        // Do not queue a feedback task that cannot be admitted. That
+        // refusal would replace the useful reason the proposal failed.
+        let exhausted = record.rejected_responses >= record.limits.rejected_responses;
+        admission.repair_allowed =
+            repair && !exhausted && admission.expected_generation >= record.feedback_basis;
+        let reason = admission.save_refusal_reason(reason, current_grant);
         if record.wait_question.is_none() {
-            record.wait_question = Some(format!(
-                "Model actions from {source} need a decision: {reason}"
-            ));
+            record.wait_question = Some(if exhausted && repair {
+                format!(
+                    "Automatic retries reached the workflow limit. Review the proposal from {source}. {reason}"
+                )
+            } else {
+                format!("Model actions from {source} need a decision: {reason}")
+            });
             record.model_admission_wait = Some(source.clone());
         }
         let prior = self.advance(&mut record)?;
