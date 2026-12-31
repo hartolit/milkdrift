@@ -15,9 +15,14 @@ None. [Roadmap](../../product/roadmap.md) owns scope.
 
 ## Prepared assignments
 
-[Simple plans](simple-plans/README.md) is a direct owner assignment.
+None.
 
 ## Preserved history
+
+Git checkpoint `2675d143` preserves the simple planning assignment and
+checked handoffs. The [Linux evidence](../verification-evidence.md#planning-by-name-on-linux)
+covers project choices, direct dependencies, command checks and the
+execution grant that stopped the last unattended Nightwatch workflow.
 
 Git checkpoint `fa2bef83` preserves the adaptive context assignment and
 checked handoffs. The [Linux evidence](../verification-evidence.md#adaptive-context-on-linux)
