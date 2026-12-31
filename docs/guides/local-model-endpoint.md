@@ -45,6 +45,16 @@ would exceed a one-hour grant even if the first finished in a minute. Check the 
 tool limits before starting another task. Elapsed workflow time alone cannot tell you whether
 the next task will fit.
 
+For a [delegated goal](../reference/control-api.md#planning-a-single-goal),
+include the planner and each worker in that estimate. With eight tool
+calls, a worker that runs commands can reserve nine model requests
+**and** eight process calls at their configured maxima. A workflow with
+room for eight more tasks may have time for fewer. The
+[Nightwatch trial](../development/verification-evidence.md#nightwatch-with-named-steps)
+stopped at that boundary. Before starting, choose a tool limit that leaves
+enough calls to repair a failed check and enough time for later workers.
+Changing the active time limit alone cannot increase the execution grant.
+
 ## Set up the first daemon
 
 Prepare the [endpoint profile](#choose-model-features) with

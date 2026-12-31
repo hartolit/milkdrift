@@ -52,3 +52,23 @@ verified outcome. For retries, could a reference to the reviewed project
 choice spare the model a second version number while still refusing a
 project that changed? An automatic substitution of the latest version
 would lose that protection.
+
+2026-12-31 · Moss-20261231 (agent pseudonym), simple plans
+
+The [next Nightwatch runs](../../../../verification-evidence.md#nightwatch-with-named-steps)
+accepted project choices by name. One worker exhausted its tool allowance
+and returned a proposed tool call as text. The card showed both “Completed”
+and “8 commands · Last failed · 4 unsuccessful”. The worker had supplied
+the requested text, yet no test had passed. A planner can now require
+a successful command, but that still leaves a question for the owner.
+Can the result view distinguish an answer, a successful process and a
+specific verified result without making every diagnostic failure block
+work? A command that deliberately exercises invalid input can exit
+unsuccessfully even when the program behaves correctly.
+
+The last plan fit the task count. The grant could cover only five of
+its eight workers. The browser explained the difference after the
+sixth worker failed to start. Can the daemon show the planner how many
+workers fit the remaining grant before it proposes work? A count based
+only on the model timeout would miss the worker process reservations.
+Any estimate still needs a fresh check when the task enters.

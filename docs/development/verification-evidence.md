@@ -11,6 +11,94 @@ physical-host containment.
 Raw logs, API inventories, timings and private fixture state belong under ignored `target/` or in
 CI artifacts. Preserve source identity, commands, environment, executed cases, failures and limits.
 
+## Planning by name on Linux
+
+The [admission tests](../../crates/control/tests/model_admission/plans.rs)
+covered a restart, direct dependencies, missing answers and questions for
+the owner. Saving a plan as input could not finish the goal. The
+[project tests](../../crates/control/tests/model_admission/projects.rs)
+checked access against the selected project and refused stale settings
+or a command check without a process tool. With a
+[controlled provider](../../adapters/model-provider/tests/mock_endpoints/tool_loop.rs),
+a task requiring a receipt passed with an observed successful command
+and failed when the model claimed the same success without running it.
+[Host tests](../../crates/capability-host/src/model_loop/commands.rs)
+also checked that an earlier success cannot hide a later failure.
+
+On December 31, 2026 the code committed through `57969ac2` passed
+the [full local gate](workflow.md#full-local-gate) on Linux x86-64
+with Rust 1.95.0. All 33 static checks passed against `c885629b`.
+An earlier listing lost a daemon library during a concurrent rebuild.
+The repeated workspace run with six build jobs and four test threads
+took 15 minutes. Its separate listing contained 1,673 cases. Of these,
+1,663 passed and ten manual tests were ignored. This excludes a repeated
+child invocation. Default and all-feature public API comparisons across
+the four changed packages showed only the [documented runtime additions](../reference/public-api-policy.md#command-results-in-a-model-task).
+The browser used the production build with Node 26.15.1.
+
+### Nightwatch with named steps
+
+Three [browser](../../apps/web/README.md#start-with-a-goal) starts used
+the same Rust scheduler goal and seven starter files. A local Vulkan
+llama-server ran Qwen4 35B A3B AD-Q5_K_M. The planner had no tools.
+Workers could use a writable Podman project. The limits were 12 tasks,
+six batches, one active task and eight tool calls per task. The daemon
+could retry malformed proposals and finish on settlement. No one edited,
+approved or resumed any of these workflows after starting them.
+
+With a 131,072-token context Qwen first asked the owner for files already
+in the project. The workflow paused with the starter unchanged. After
+the guidance explained that workers could inspect the project, a fresh
+start produced six workers in one accepted proposal. Qwen chose no
+command checks. The scheduler worker returned an attempted tool call as
+text after four failed commands. Its answer satisfied the text requirement.
+The next worker built the CLI and left two extra source files. The daemon
+refused further work on a clock error during host memory pressure. Linux
+later stopped the model server while Rust binaries were linking.
+
+Rebuilding just the two requested files with the original supporting
+files passed all five reader and seven scheduler tests. Four of six CLI
+tests failed. The first line was `25` where the tests expected `score 25`.
+
+The last start used a clean project and a 65,536-token context with
+6,144 tokens reserved for the reply. The planner saw a linked example
+of editing and checking, with guidance to preserve the owner's file
+restrictions and commands. Qwen proposed eight workers in one batch.
+Qwen linked inspection and editing to separate reader tests, scheduler
+tests and a build. The plan required all three before the sample run,
+then CLI tests and final verification. Qwen chose command checks for
+the last six workers.
+
+The five reader tests passed. Across four scheduler test runs Qwen
+passed four, six, one and finally all seven tests. The build succeeded.
+The browser then showed six of nine tasks completed, including the
+planner. The [cumulative execution grant](../../crates/runtime/src/tasks/account.rs)
+could not reserve another worker's maximum duration. The sample step
+failed before entry and the CLI and final checks stayed queued. The
+workflow remained blocked. The 12,000,000 ms active time limit and
+the 48,000,000 ms execution grant were separate bounds.
+
+For this configuration the [host](../../crates/capability-host/src/model_loop/reporting.rs)
+allowed nine model requests at 360,000 ms each and eight
+[attached process calls](../../adapters/managed-linux/src/worker.rs)
+at 782,255 ms each, including helper and cleanup time. That amounts
+to 9,498,040 ms per worker. Five workers and the initial model request
+account for 47,850,200 ms even when commands finish early.
+
+Only `planner.rs` and `main.rs` changed among sources. The other six
+starter files matched their original hashes. In an independent copy,
+`rustc --edition 2024 --test` on each test file, with `main.rs` built as
+`nightwatch` before CLI tests, passed all 18 cases. Running
+`./nightwatch 5 < tonight.csv` printed `score 25` then `A D`. The
+scheduler also matched exhaustive subset selection on 2,000 generated
+small cases. A separate invalid UTF-8 input caused a panic with exit
+101 instead of the required exit 2. These checks ran after the stop
+and do not count as workflow completion.
+
+This tested ordinary delegation. The model context and guidance changed
+between runs. These observations cannot isolate either change or
+establish a success rate for ongoing assessment.
+
 ## Adaptive context on Linux
 
 The [provider tests](../../adapters/model-provider/tests/mock_endpoints/accounting.rs)
