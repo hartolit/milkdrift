@@ -52,9 +52,9 @@ fn link_structured(text: &mut String) {
     let Some(value) = response.pointer_mut("/response/structured") else {
         return;
     };
-    if parsed
-        .get("changes")
-        .is_some_and(serde_json::Value::is_array)
+    if ["changes", "steps"]
+        .iter()
+        .any(|key| parsed.get(key).is_some_and(serde_json::Value::is_array))
         && *value == parsed
     {
         *value = json!({"same_json_as":"response.text"});

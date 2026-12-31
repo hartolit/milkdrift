@@ -64,7 +64,7 @@ fn rejection_message(
 ) -> &'static str {
     if status == reqwest::StatusCode::BAD_REQUEST
         && has_tools
-        && schema == Some("milkdrift_task_batch")
+        && matches!(schema, Some("milkdrift_task_batch" | "milkdrift_plan"))
     {
         "The endpoint rejected a planner request with tools. If it cannot combine proposals and tools, start a planner without tools and let workers use the project."
     } else {

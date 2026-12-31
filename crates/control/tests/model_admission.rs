@@ -9,6 +9,8 @@ mod capacity;
 mod grant;
 #[path = "model_admission/legacy.rs"]
 mod legacy;
+#[path = "model_admission/plans.rs"]
+mod plans;
 #[cfg(unix)]
 #[path = "model_admission/projects.rs"]
 mod projects;
@@ -141,6 +143,7 @@ struct ResponseExecutor {
     native: CapabilityHost,
     data: Arc<StoreInvocationDataAccess>,
     response: Mutex<Option<ModelResponse>>,
+    publish_text: AtomicBool,
     failure: Mutex<Option<InvocationFailure>>,
     preparation_contested: AtomicBool,
     uncertain: AtomicBool,
@@ -218,35 +221,54 @@ impl TaskExecutor for ResponseExecutor {
                 };
                 let context = AdapterExecutionContext::from_dispatch(dispatch)
                     .map_err(|error| fail(Box::new(error)))?;
-                let bytes = ModelResponseDocument::new(response)
+                let document = ModelResponseDocument::new(response);
+                let bytes = document
                     .to_canonical_json()
                     .map_err(|error| fail(Box::new(error)))?;
-                let reference = self
-                    .data
-                    .publish_bytes(
-                        &context,
-                        dispatch.request(),
-                        "model_response",
-                        "application/vnd.milkdrift.model-response.v1+json",
-                        &bytes,
-                        MaterializationLimits {
-                            max_files: 1,
-                            max_file_bytes: 2_097_152,
-                            max_total_bytes: 2_097_152,
-                            max_path_bytes: 4096,
-                            max_directory_depth: 8,
-                            chunk_bytes: 262_144,
+                let mut publications = vec![(
+                    "model_response",
+                    "application/vnd.milkdrift.model-response.v1+json",
+                    bytes.as_slice(),
+                )];
+                if self.publish_text.load(Ordering::SeqCst) && !document.body().text().is_empty() {
+                    publications.push((
+                        "final_text",
+                        "text/plain",
+                        document.body().text().as_bytes(),
+                    ));
+                }
+                let mut outputs = Vec::new();
+                let mut sequence = 1;
+                for (name, media, content) in publications {
+                    let reference = self
+                        .data
+                        .publish_bytes(
+                            &context,
+                            dispatch.request(),
+                            name,
+                            media,
+                            content,
+                            MaterializationLimits {
+                                max_files: 1,
+                                max_file_bytes: 2_097_152,
+                                max_total_bytes: 2_097_152,
+                                max_path_bytes: 4096,
+                                max_directory_depth: 8,
+                                chunk_bytes: 262_144,
+                            },
+                        )
+                        .map_err(|error| fail(Box::new(error)))?;
+                    reporter.invocation(InvocationEvent::new(
+                        dispatch.request().invocation().clone(),
+                        sequence,
+                        InvocationEventKind::Output {
+                            name: name.into(),
+                            reference: reference.clone(),
                         },
-                    )
-                    .map_err(|error| fail(Box::new(error)))?;
-                reporter.invocation(InvocationEvent::new(
-                    dispatch.request().invocation().clone(),
-                    1,
-                    InvocationEventKind::Output {
-                        name: "model_response".into(),
-                        reference: reference.clone(),
-                    },
-                )?)?;
+                    )?)?;
+                    outputs.push(reference);
+                    sequence += 1;
+                }
                 if self.uncertain.load(Ordering::SeqCst) {
                     return Err(ExecutorError::BoundaryAfterEntry(
                         "fixture lost terminal report".into(),
@@ -254,11 +276,11 @@ impl TaskExecutor for ResponseExecutor {
                 }
                 reporter.invocation(InvocationEvent::new(
                     dispatch.request().invocation().clone(),
-                    2,
+                    sequence,
                     InvocationEventKind::Terminal {
                         terminal: InvocationTerminal::new(
                             TerminalStatus::Success,
-                            vec![reference],
+                            outputs,
                             None,
                             None,
                             SideEffectClass::None,
@@ -347,6 +369,7 @@ impl Fixture {
                 },
             )?),
             response: Mutex::new(None),
+            publish_text: AtomicBool::new(false),
             failure: Mutex::new(None),
             preparation_contested: AtomicBool::new(false),
             uncertain: AtomicBool::new(false),
@@ -467,7 +490,7 @@ fn ordinary_proposals_neither_offer_nor_accept_continue() -> TestResult {
     let fixture = Fixture::open(root.path())?;
     let (workflow, source, dispatch, _) = fixture.start(false)?;
     let request = serde_json::to_string(dispatch.request().inputs())?;
-    assert!(request.contains("wait {question}"));
+    assert!(request.contains("question"));
     assert!(!request.contains("continue"));
     let batch = TaskBatch {
         expected_generation: fixture.generation(&workflow, &source)?,
@@ -1299,6 +1322,16 @@ fn feedback_preserves_colliding_frozen_inputs_and_refuses_full_input_capacity() 
                     .definition
                     .instructions
                     .contains("rejected response is supplied as input rejected_response_2")
+            );
+            let retry = fixture.runtime.tick(1)?.pop().ok_or("missing retry")?;
+            let request = authoring::model_request(&retry)?;
+            assert_eq!(
+                request
+                    .body()
+                    .structured_output()
+                    .ok_or("missing edit schema")?
+                    .name(),
+                "milkdrift_task_batch"
             );
         }
     }

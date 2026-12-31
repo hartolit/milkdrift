@@ -22,9 +22,11 @@ permitted tools and files even if the first task uses none.
 
 Some endpoints reject proposals and tools in the same request. For these
 models, set the planner's **Task access** to **No project folder or tools**.
-Choose the project and tell the planner that workers can inspect the files
-using project defaults. Check the tasks it creates and their results.
-Saving a plan as a workflow input runs no commands.
+Choose the project and describe the outcome. Workers can inspect the
+files using project defaults. For a [single goal without attachments](../../docs/reference/control-api.md#planning-a-single-goal)
+the model names the workers, the answers each one needs and what to check.
+It can request a command check when the project can run programs. Check the
+results to see which tests ran. A successful command alone cannot tell you.
 
 Delegation turns on **Retry proposals with an invalid format**. Clear it to
 review malformed proposals yourself. A retry uses the same model, tools and

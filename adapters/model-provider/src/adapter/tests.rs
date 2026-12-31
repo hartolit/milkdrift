@@ -4,6 +4,10 @@ use super::*;
 fn tool_advice_only_applies_to_a_rejected_planner_request() {
     use reqwest::StatusCode;
     let planner = Some("milkdrift_task_batch");
+    assert!(
+        rejection_message(StatusCode::BAD_REQUEST, Some("milkdrift_plan"), true)
+            .contains("without tools")
+    );
     assert!(rejection_message(StatusCode::BAD_REQUEST, planner, true).contains("without tools"));
     for (status, schema, tools) in [
         (StatusCode::UNAUTHORIZED, planner, true),

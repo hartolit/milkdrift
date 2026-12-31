@@ -29,7 +29,7 @@ fn request(
     })
 }
 
-fn attach(fixture: &Fixture, root: &Path, workflow: &WorkflowId) -> TestResult<ProjectRecord> {
+fn register(fixture: &Fixture, root: &Path) -> TestResult<ProjectRecord> {
     let project = ProjectRecord {
         id: "project:future".into(),
         name: DaemonDisplayName::new("Follow-up work")?,
@@ -44,6 +44,11 @@ fn attach(fixture: &Fixture, root: &Path, workflow: &WorkflowId) -> TestResult<P
         request("attach", &project, None)?,
         ProjectMutation::Attach(project.clone()),
     )?;
+    Ok(project)
+}
+
+fn attach(fixture: &Fixture, root: &Path, workflow: &WorkflowId) -> TestResult<ProjectRecord> {
+    let project = register(fixture, root)?;
     fixture.store.mutate_project(
         request("associate", &project, Some(workflow))?,
         ProjectMutation::Associate {
@@ -57,6 +62,152 @@ fn attach(fixture: &Fixture, root: &Path, workflow: &WorkflowId) -> TestResult<P
         Some(&project)
     );
     Ok(project)
+}
+
+#[test]
+fn plan_uses_reviewed_defaults_and_refuses_stale_or_unavailable_project_access() -> TestResult {
+    use milkdrift_authority::{AccessMode, FilesystemScope};
+    use serde_json::json;
+
+    for (mode, stale, authorized) in [
+        ("project", false, true),
+        ("project", true, true),
+        ("project", false, false),
+        ("check", false, true),
+    ] {
+        let database = tempfile::tempdir()?;
+        let folder = tempfile::tempdir()?;
+        let root = folder.path().canonicalize()?;
+        let mut grant = super::FixtureGrant::default();
+        if authorized {
+            grant.paths.push(FilesystemScope::from_canonical_host_path(
+                &root,
+                [AccessMode::Read, AccessMode::Write].into(),
+            )?);
+        }
+        let fixture = Fixture::with_grant(
+            database.path(),
+            super::Arc::new(super::SystemBoundaryClock),
+            super::RedbStoreConfig::new(database.path()),
+            "project-plan",
+            grant,
+        )?;
+        let project = register(&fixture, &root)?;
+        let mut definition = without_files(serde_json::from_value(json!({
+            "title":"Plan","instructions":"Inspect the project and report.",
+            "capability":super::CapabilityRequirement::new(super::OperationId::new("model.generate")?)
+        }))?);
+        definition.actions = Some(super::TaskActionPolicy {
+            automatic_repair: true,
+        });
+        let request = serde_json::from_value(json!({
+            "project_id":project.id,"title":"Project plan",
+            "tasks":[{"alias":"plan","definition":definition}]
+        }))?;
+        let workflow = fixture
+            .control
+            .create(&actor()?, "delegate", request)?
+            .workflow;
+        let dispatch = fixture.runtime.tick(1)?.pop().ok_or("missing planner")?;
+        let request = super::authoring::model_request(&dispatch)?;
+        let context = request
+            .body()
+            .messages()
+            .last()
+            .ok_or("missing planner instructions")?;
+        let [milkdrift_model::ContentPart::Text { text }] = context.parts() else {
+            return Err("missing project example".into());
+        };
+        let example: serde_json::Value =
+            serde_json::from_str(text.lines().last().ok_or("missing example")?)?;
+        assert_eq!(example.pointer("/steps/0/use"), Some(&json!("project")));
+        assert!(!text.contains("expected_generation"));
+        let schema = request
+            .body()
+            .structured_output()
+            .ok_or("missing plan")?
+            .schema()
+            .value();
+        assert_eq!(
+            schema.pointer("/oneOf/0/properties/steps/items/properties/use/enum"),
+            Some(&json!(["answer", "project", "check"]))
+        );
+        let planner = TaskId::new(dispatch.node().as_str())?;
+        // The workflow and project already have different versions at start.
+        assert_ne!(fixture.generation(&workflow, &planner)?, project.generation);
+        fixture.respond(
+            dispatch,
+            "Plan",
+            Some(json!({"steps":[
+                {"after":[],"name":"inspect","use":mode,
+                 "instructions":"Inspect the project.","done_when":"The result is known."},
+                {"after":["inspect"],"name":"report","use":"answer",
+                 "instructions":"Explain the result.","done_when":"A report is available."}
+            ]})),
+        )?;
+        if stale {
+            change_settings(&fixture, project.clone())?;
+        }
+        fixture.process()?;
+        let record = fixture
+            .runtime
+            .workflow(&workflow)?
+            .ok_or("missing workflow")?;
+        let decision = record.admissions.get(&planner).ok_or("missing admission")?;
+        if stale || !authorized || mode == "check" {
+            assert_eq!(
+                decision.status,
+                ModelAdmissionStatus::Rejected,
+                "{decision:?}"
+            );
+            assert!(!decision.repair_allowed);
+            assert!(decision.aliases.is_empty());
+            assert_eq!(record.tasks.len(), 1);
+            assert_eq!(record.admitted_model_batches, 0);
+            let reason = decision.reason.as_deref().ok_or("missing refusal")?;
+            if stale {
+                assert!(reason.contains("project generation"), "{reason}");
+            } else if !authorized {
+                assert!(reason.contains("Revoked"), "{reason}");
+            } else {
+                assert!(
+                    reason.contains("process") || reason.contains("command"),
+                    "{reason}"
+                );
+            }
+            continue;
+        }
+        assert_eq!(
+            decision.status,
+            ModelAdmissionStatus::Accepted,
+            "{decision:?}"
+        );
+        for (alias, access) in [
+            ("inspect", TaskProjectAccess::Write),
+            ("report", TaskProjectAccess::None),
+        ] {
+            let id = decision
+                .aliases
+                .get(&TaskId::new(alias)?)
+                .ok_or("missing alias")?;
+            let worker = record.tasks.get(id).ok_or("missing task")?;
+            let binding = worker
+                .definition
+                .execution
+                .binding()
+                .ok_or("missing binding")?;
+            assert_eq!(binding.project_id, project.id);
+            assert_eq!(binding.generation, project.generation);
+            assert_eq!(binding.access, access);
+            if access == TaskProjectAccess::Write {
+                assert!(binding.tools.contains(&TaskTool::WriteFile));
+                assert_eq!(binding.scopes, std::slice::from_ref(&binding.folder));
+            } else {
+                assert!(binding.paths.is_empty() && binding.tools.is_empty());
+            }
+        }
+    }
+    Ok(())
 }
 
 fn change_settings(fixture: &Fixture, mut project: ProjectRecord) -> TestResult {

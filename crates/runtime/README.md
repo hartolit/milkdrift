@@ -262,12 +262,15 @@ Opted-in model tasks publish an immutable `model_response`. Accepting its output
 pending action admission in the same transaction, so a restart cannot detach that accepted response
 from its proposal. Control admits actions only after successful task settlement; an interrupted
 entered source remains uncertain with its pending response inspectable.
-Control reads only its structured `TaskBatch`, checks current authority, and calls the ordinary batch
-transaction. Source linkage, allocated IDs and receipt commit together. Exact replay cannot add the
+Control reads the structured proposal, checks current authority and calls the ordinary batch
+transaction. [Single goals](../../docs/reference/control-api.md#planning-a-single-goal)
+use names for workers and their direct answers. The frozen schema distinguishes
+these starts from earlier requests for a complete batch. Source linkage, allocated
+IDs and receipt commit together. Exact replay cannot add the
 children again. The authoring generation changes with edits and starts; the source task's own progress
 reports do not invalidate its snapshot. A competing edit/start requires a refreshed proposal.
 
-[Planner context](src/tasks/authoring.rs) follows the task's direct connections.
+[Planner context](src/tasks/authoring.rs) for edits follows the task's direct connections.
 The example keeps the selected executor and the scope of any tools but starts
 with a worker. A planner must explicitly ask a later task to propose changes.
 The example leaves out the planner's description, inputs and output obligations.

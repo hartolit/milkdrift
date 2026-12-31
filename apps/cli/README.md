@@ -103,6 +103,9 @@ and runs accepted work automatically. `--delegate` also authorizes
 that spend the same allowance. Later tasks can use tools and files allowed
 by the workflow grant, even when the planner itself has no tools.
 Use [project preview](#work-in-a-project) to check the first task's access.
+For [one goal without attachments](../../docs/reference/control-api.md#planning-a-single-goal),
+the model can name steps and dependencies without copying project settings.
+If you need tests, include the expected result in the goal and inspect what ran.
 
 Use `workflow show WORKFLOW_ID` to see proposals, waits and task IDs, then
 `workflow result WORKFLOW_ID TASK_ID` to read a result. The workflow can

@@ -24,7 +24,7 @@ pub(super) fn encode(
         review::link_copies(request, parts);
     } else if task
         .structured_output()
-        .is_some_and(|output| output.name() == "milkdrift_task_batch")
+        .is_some_and(|output| matches!(output.name(), "milkdrift_task_batch" | "milkdrift_plan"))
     {
         review::link_proposals(request, parts);
     }

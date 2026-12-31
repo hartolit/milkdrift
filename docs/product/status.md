@@ -71,7 +71,11 @@ An operator can generate a first daemon configuration from a reviewed endpoint p
 can start one task from instructions and optional UTF-8 text using a sole or explicitly selected
 executor. With a model that supports proposals, [`workflow start --delegate`](../../apps/cli/README.md#delegate-a-workflow)
 and [**Delegate this workflow**](../../apps/web/README.md#start-with-a-goal)
-let the model split a goal into connected tasks. Accepted work runs within
+let the model split a goal into connected tasks. For [one goal without
+attachments](../reference/control-api.md#planning-a-single-goal) the planner
+can select the project, name dependencies and give each worker a completion
+criterion. A command check requires a successful final process call.
+Text criteria still depend on the worker's judgment. Accepted work runs within
 the existing grant and limits. Both choices enable format retries and the
 browser lets the owner turn them off. Ongoing assessment needs a separate grant.
 Fresh clients can discover the workflow and read its results. Both the CLI and the browser

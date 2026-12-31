@@ -304,7 +304,11 @@ refund time. A single pause, resume, continuation or finish request also
 uses these clocks. Stop and proposal dismissal add the named task. Those
 commands cannot change the dependency graph. Scheduling reads the selected
 tasks and their direct sources.
-It resolves the actual inputs before freezing a new start. An ordinary planner
+It resolves the actual inputs before freezing a new start. A planner starting
+[one goal](reference/control-api.md#planning-a-single-goal) can name workers
+and their direct predecessors. Control expands those choices into required
+tasks with success dependencies and named answers. The frozen selection
+supplies the capability and reviewed project generation. A planner editing work
 sees its own task, direct dependencies and correction target, with an omitted count.
 The [authoring message](../crates/runtime/src/tasks/authoring.rs) describes
 the accepted start. It leaves out the predecessors of those dependencies.

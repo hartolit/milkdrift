@@ -742,7 +742,40 @@ producer's partial output merely because a sibling binding accepts its settled o
 
 Set a model task's `actions` to `{"automatic_repair":false}` to enable structured future-work
 proposals or use `{"automatic_repair":true}` to allow a [format retry](#correcting-a-proposal).
-The daemon supplies a bounded authoring snapshot and requests a canonical `TaskBatch`.
+
+### Planning a single goal
+
+For a single planner with no attached inputs and automatic completion,
+the daemon asks for a short plan. The model supplies a nonempty `steps`
+list or one `question` for the owner. A question pauses work. Each step
+is a required worker on the planner's model.
+
+| Step field | What the worker receives |
+| --- | --- |
+| `name` | A short local name. Use a unique word such as `draft`. |
+| `after` | A list of names in this plan. Each must succeed first. Its answer arrives under that name. An empty list means no predecessors. |
+| `instructions` | The work to perform. Include the relevant constraints from the goal. |
+| `done_when` | A concrete condition to check and report. Every worker must return answer text, up to 65,536 bytes. |
+| `use` | `answer` needs no tools. `same` keeps the planner's tools and access. `project` requests project defaults. `check` also requires a successful final process call. |
+
+For example, a step named `review` with `after` set to `["draft"]` receives
+the draft's answer. It cannot see the earlier steps that supplied the draft.
+Every dependency must refer to this plan. The daemon rejects the whole
+proposal if it finds a cycle, a repeated name or an incomplete step.
+
+The planner can request the selected project's tools even if it has no
+folder access itself. A narrower directory selection cannot expand to the
+whole folder through this shortcut. Control uses the workflow and project
+versions from the original start. A settings change requires a new
+decision. A saved input or a finish request alone cannot settle this goal.
+The daemon retains the submitted plan and the assigned task identities.
+
+### Planning edits
+
+For attached inputs, changes to existing work or a separate finish
+decision, the daemon supplies a bounded authoring snapshot and requests
+a canonical `TaskBatch`. A provider that already emits typed batches can
+also create required work or ask a question for a single goal.
 Start with `definition_example` to add a worker. Give it its own instructions.
 The example has `actions: null`. To have a later task plan again, explicitly
 give that task an action policy. Pass needed results through named inputs.
@@ -764,6 +797,14 @@ The canonical response is named `model_response`, with media type
 Ordinary text responses may separately publish `final_text` with media type `text/plain`.
 
 ### Command results
+
+A `check` step requires the host's `successful_command` output. The host
+publishes a JSON object with `call`, `tool` and `status` only if the last
+process succeeded. A missing call, a failed final call or a prose claim
+alone leaves the required output missing. The worker can repair and retry
+within its tool allowance. A successful command does not prove which tests
+ran or whether the worker satisfied a text criterion. Inspect the results
+or use a protected requirement for independent verification.
 
 A successful host model loop with a process tool also publishes `command_results`
 (`application/vnd.milkdrift.command-results.v1+json`). Version 1 has

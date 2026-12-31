@@ -68,6 +68,32 @@ pub(super) fn context(
     if workflow.assessment_for(&task.id).is_some() {
         return super::assessment::context::authoring(workflow, task, generation);
     }
+    let task_count = workflow.indexed_task_count()?;
+    // A single goal needs no task addresses or source wiring. Keep the
+    // full edit language for work with named inputs or earlier workers.
+    let initial = task_count == 1 && task.definition.inputs.is_empty();
+    // Each repair adds one response artifact and keeps all earlier
+    // inputs. A user-supplied name with the same prefix is still an input.
+    let inputs = &task.definition.inputs;
+    let retry = !inputs.is_empty()
+        && task_count.checked_sub(1) == Some(workflow.rejected_responses)
+        && u32::try_from(inputs.len()).ok() == Some(workflow.rejected_responses)
+        && (0..inputs.len()).all(|index| {
+            let key = if index == 0 {
+                "rejected_response".to_owned()
+            } else {
+                format!("rejected_response_{index}")
+            };
+            matches!(
+                inputs.get(&key),
+                Some(milkdrift_blueprint::TaskInputBinding::Inline {
+                    value: milkdrift_blueprint::TaskInputValue::Artifact { .. }
+                })
+            )
+        });
+    if workflow.finish_when_settled && (initial || retry) {
+        return goal_plan(workflow, task);
+    }
     // A direct dependency does not make its own predecessors visible.
     let selected = |id: &TaskId| {
         *id == task.id
@@ -95,7 +121,6 @@ pub(super) fn context(
             })
         })
         .collect();
-    let task_count = workflow.indexed_task_count()?;
     let omitted = task_count
         .checked_sub(u32::try_from(tasks.len()).map_err(invalid)?)
         .ok_or_else(|| invalid("planner context exceeds the retained task count"))?;
@@ -139,13 +164,92 @@ pub(super) fn context(
                 "items":change_schema(task_count)}
         }
     });
-    let output = StructuredOutput::new(
-        "milkdrift_task_batch",
-        BoundedJson::new(schema).map_err(invalid)?,
-        false,
-    )
-    .map_err(invalid)?;
+    proposal("milkdrift_task_batch", text, schema)
+}
+
+const PLAN: &str = "milkdrift_plan";
+
+impl super::ModelResponseSource {
+    /// Interpret a reply against the format actually requested, even if the
+    /// workflow changed or the daemon restarted before reading the reply.
+    ///
+    /// # Errors
+    /// Refuses a missing or malformed frozen planner request.
+    pub fn expects_plan(&self) -> Result<bool, RuntimeError> {
+        let start = self
+            .task
+            .frozen
+            .as_ref()
+            .ok_or_else(|| invalid("planner start missing"))?;
+        let (_, schema) = super::dispatch::saved_context(start.dispatch.request())?;
+        Ok(schema.name() == PLAN)
+    }
+}
+
+fn proposal(
+    name: &str,
+    text: String,
+    schema: Value,
+) -> Result<(String, StructuredOutput), RuntimeError> {
+    let output = StructuredOutput::new(name, BoundedJson::new(schema).map_err(invalid)?, false)
+        .map_err(invalid)?;
     Ok((text, output))
+}
+
+fn goal_plan(
+    workflow: &WorkflowRecord,
+    task: &TaskRecord,
+) -> Result<(String, StructuredOutput), RuntimeError> {
+    let remaining = workflow
+        .limits
+        .tasks
+        .saturating_sub(workflow.admitted_tasks);
+    let limit = remaining.min(MAX_TASK_BATCH_ACTIONS as u64);
+    let question = json!({"type":"object","additionalProperties":false,"required":["question"],
+        "properties":{"question":{"type":"string"}}});
+    if limit == 0 {
+        return proposal(
+            PLAN,
+            "No worker slots remain. Return a question asking the owner how to proceed.".into(),
+            question,
+        );
+    }
+    let mut access = vec!["answer"];
+    let mut text = format!(
+        "Create the work needed to finish this goal. Return one JSON object with steps (1 to {limit}). Each runs on this model, with up to {} tool calls. The workflow ends after all steps succeed. Give each a short unique name using letters, digits or underscores. Use after for the names of steps that must succeed first. Their answers become inputs. Other steps can run independently.\n\
+         Each worker sees only its own instructions, done_when and those answers. Include concrete requirements, keep it short and let workers do the work. Use answer for text without tools.",
+        workflow.limits.tool_calls_per_task
+    );
+    if !task.definition.tools.is_empty() {
+        access.push("same");
+        text.push_str(" Use same to keep the planner's tools and access.");
+    }
+    let project = task.definition.execution.binding().is_some_and(|binding| {
+        binding
+            .paths
+            .iter()
+            .all(|path| path.path == binding.folder.requested)
+    });
+    if project {
+        access.extend(["project", "check"]);
+        text.push_str(" Project workers can read files, discover formats and inspect tests themselves. Delegate those details. Never ask the owner to paste files available in the project. Use project for folder work. Use check for running commands or tests when the project provides a process tool. It has the same project access and requires the final command to succeed. Include fixes and retesting.");
+    }
+    text.push_str("\nOnly return a question for a decision that requires the owner. Otherwise return your complete plan in this form:\n");
+    text.push_str(if project {
+        r#"{"steps":[{"after":[],"done_when":"The requested change is implemented and verified","instructions":"Read the project, implement the change, run the checks and fix errors","name":"implement","use":"project"}]}"#
+    } else {
+        r#"{"steps":[{"after":[],"done_when":"The findings cite the evidence","instructions":"Explain the findings","name":"report","use":"answer"}]}"#
+    });
+    let step = json!({"type":"object","additionalProperties":false,
+    "required":["after","done_when","instructions","name","use"],
+    "properties":{
+        "after":{"type":"array","maxItems":limit.saturating_sub(1),"items":{"type":"string"}},
+        "done_when":{"type":"string"},"instructions":{"type":"string"},
+        "name":{"type":"string"},"use":{"enum":access}
+    }});
+    let schema = json!({"oneOf":[{"type":"object","additionalProperties":false,"required":["steps"],
+            "properties":{"steps":{"type":"array","minItems":1,"maxItems":limit,"items":step}}},question]});
+    proposal(PLAN, text, schema)
 }
 
 pub(super) fn append_command_example(text: &mut String) {

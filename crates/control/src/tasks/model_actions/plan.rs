@@ -1,0 +1,344 @@
+//! Expand the planner's choices into ordinary changes. Only the frozen
+//! source can supply versions, capability constraints and tool selections.
+
+use super::invalid;
+use crate::ControlError;
+use milkdrift_blueprint::{
+    DependencyPredicate, MAX_TASK_BATCH_ACTIONS, ProjectEnvironment, ProjectSettings, TaskBatch,
+    TaskChange, TaskDefinition, TaskExecution, TaskId, TaskInputBinding, TaskOutputDeclaration,
+    TaskProjectAccess, WorkflowLimits, validate_task_set,
+};
+use milkdrift_runtime::{ExecutionDispatch, ModelResponseSource};
+use serde::Deserialize;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Plan {
+    Steps(Vec<Step>),
+    Question(String),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Step {
+    name: TaskId,
+    after: Vec<TaskId>,
+    instructions: String,
+    done_when: String,
+    #[serde(rename = "use")]
+    access: String,
+}
+
+pub(super) fn expand(
+    record: &ModelResponseSource,
+    value: Value,
+) -> Result<TaskBatch, ControlError> {
+    Ok(TaskBatch {
+        expected_generation: record.admission.expected_generation,
+        changes: changes(&record.task.definition, value)?,
+    })
+}
+
+fn changes(source: &TaskDefinition, value: Value) -> Result<Vec<TaskChange>, ControlError> {
+    let steps = match serde_json::from_value(value)? {
+        Plan::Question(question) => {
+            if question.trim().is_empty() || question.len() > 4096 {
+                return Err(invalid("Supply a short question for the owner."));
+            }
+            return Ok(vec![TaskChange::Wait { question }]);
+        }
+        Plan::Steps(steps) => steps,
+    };
+    if steps.is_empty() || steps.len() > MAX_TASK_BATCH_ACTIONS {
+        return Err(invalid(format!(
+            "Supply 1 to {MAX_TASK_BATCH_ACTIONS} steps."
+        )));
+    }
+
+    let mut order = Vec::new();
+    let mut definitions = BTreeMap::new();
+    let mut remaining = milkdrift_persistence::MAX_WORKFLOW_REQUEST_BYTES;
+    for step in steps {
+        let alias = step.name.clone();
+        let definition = worker(source, step)?;
+        // A short plan can repeat a large selection of tools and paths.
+        remaining = remaining
+            .checked_sub(serde_json::to_vec(&definition)?.len())
+            .ok_or_else(|| invalid("Expanded plan is too large. Use fewer steps."))?;
+        if definitions.insert(alias.clone(), definition).is_some() {
+            return Err(invalid("Use a different name for each step."));
+        }
+        order.push(alias);
+    }
+    // Validate as a closed graph so a name cannot select an existing
+    // task. Admission still enforces the workflow's actual remaining limits.
+    validate_task_set(&definitions, &WorkflowLimits::default(), |_, _| None)
+        .map_err(|error| invalid(error.to_string()))?;
+    order
+        .into_iter()
+        .map(|alias| {
+            let definition = definitions
+                .remove(&alias)
+                .ok_or_else(|| invalid("Missing plan step."))?;
+            Ok(TaskChange::Add { alias, definition })
+        })
+        .collect()
+}
+
+fn worker(source: &TaskDefinition, step: Step) -> Result<TaskDefinition, ControlError> {
+    let name = step.name.as_str();
+    if name.contains(':')
+        || matches!(
+            name,
+            "instructions" | milkdrift_model::MODEL_TASK_INPUT_NAME
+        )
+    {
+        return Err(invalid("Choose a step name that can also label an input."));
+    }
+    if step.instructions.trim().is_empty() || step.done_when.trim().is_empty() {
+        return Err(invalid(
+            "Each step needs instructions and a completion criterion.",
+        ));
+    }
+    let count = step.after.len();
+    let dependencies = step.after.into_iter().collect::<BTreeSet<_>>();
+    if dependencies.len() != count {
+        return Err(invalid("List each dependency only once."));
+    }
+    let mut instructions = format!(
+        "{}\n\nDone when {}\nReport the observed result.",
+        step.instructions, step.done_when
+    );
+    let mut outputs = BTreeMap::from([(
+        "final_text".into(),
+        TaskOutputDeclaration {
+            required: true,
+            media_type: Some("text/plain".into()),
+            max_bytes: 65_536,
+        },
+    )]);
+    if step.access == "check" {
+        instructions.push_str(" Run the actual check as your last process call. Fix failures and retest. Do not run unrelated commands afterwards.");
+        outputs.insert(
+            ExecutionDispatch::SUCCESSFUL_COMMAND.into(),
+            TaskOutputDeclaration {
+                required: true,
+                media_type: Some("application/json".into()),
+                max_bytes: 128,
+            },
+        );
+    }
+    let mut definition = TaskDefinition {
+        title: name.replace(['-', '_'], " "),
+        instructions,
+        description: String::new(),
+        capability: source.capability.clone(),
+        actions: None,
+        required: true,
+        corrective_of: None,
+        inputs: dependencies
+            .iter()
+            .map(|task| {
+                (
+                    task.to_string(),
+                    TaskInputBinding::TaskOutput {
+                        task: task.clone(),
+                        output: "final_text".into(),
+                        optional: false,
+                    },
+                )
+            })
+            .collect(),
+        dependency_predicates: dependencies
+            .iter()
+            .map(|task| (task.clone(), DependencyPredicate::Success))
+            .collect(),
+        dependencies,
+        outputs,
+        execution: TaskExecution::Standalone,
+        paths: Vec::new(),
+        tools: Vec::new(),
+    };
+    let binding = source.execution.binding();
+    match step.access.as_str() {
+        "project" | "check" => {
+            let project =
+                binding.ok_or_else(|| invalid("This planner has no selected project."))?;
+            if project
+                .paths
+                .iter()
+                .any(|path| path.path != project.folder.requested)
+            {
+                return Err(invalid(
+                    "Keep the planner's narrower folder access with same.",
+                ));
+            }
+            definition.execution = TaskExecution::Project {
+                expected_generation: project.generation,
+            };
+        }
+        "same" => {
+            definition.paths.clone_from(&source.paths);
+            if let Some(project) = binding {
+                definition.execution = TaskExecution::Explicit {
+                    expected_generation: project.generation,
+                    settings: project.settings.clone(),
+                    access: project.access,
+                    tools: project.tools.clone(),
+                };
+            } else {
+                definition.tools.clone_from(&source.tools);
+            }
+        }
+        "answer" => {
+            if let Some(project) = binding {
+                definition.execution = TaskExecution::Explicit {
+                    expected_generation: project.generation,
+                    settings: ProjectSettings {
+                        environment: ProjectEnvironment::Host,
+                        allow_changes: false,
+                    },
+                    access: TaskProjectAccess::None,
+                    tools: Vec::new(),
+                };
+            }
+        }
+        _ => {
+            return Err(invalid(
+                "Choose answer, same, project or check for each step.",
+            ));
+        }
+    }
+    Ok(definition)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use milkdrift_blueprint::{TaskPathAccess, TaskProjectBinding, TaskProjectFolder, TaskTool};
+    use milkdrift_capability::{CapabilityRequirement, OperationId};
+    use serde_json::json;
+
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    fn planner() -> TestResult<TaskDefinition> {
+        Ok(serde_json::from_value(json!({
+            "title":"Plan", "instructions":"Write a report",
+            "capability":CapabilityRequirement::new(OperationId::new("model.generate")?),
+            "actions":{"automatic_repair":true}
+        }))?)
+    }
+
+    fn step(name: &str, access: &str, after: &[&str]) -> Value {
+        json!({"name":name, "after":after, "use":access,
+            "instructions":"Describe the result", "done_when":"the totals match"})
+    }
+
+    #[test]
+    fn malformed_or_open_plans_cannot_produce_a_partial_batch() -> TestResult {
+        let source = planner()?;
+        let a = step("a", "answer", &[]);
+        let mut extra = a.clone();
+        extra
+            .as_object_mut()
+            .ok_or("missing step")?
+            .insert("tools".into(), json!([]));
+        let mut blank = a.clone();
+        *blank.get_mut("done_when").ok_or("missing criterion")? = json!(" ");
+        let mut too_long = a.clone();
+        *too_long
+            .get_mut("instructions")
+            .ok_or("missing instructions")? =
+            json!("x".repeat(milkdrift_blueprint::MAX_TASK_TEXT_BYTES));
+        for bad in [
+            json!({"steps":[]}),
+            json!({"steps":[a,a]}),
+            json!({"steps":[a,extra]}),
+            json!({"steps":[blank]}),
+            json!({"steps":[too_long]}),
+            json!({"steps":[a],"question":"Continue?"}),
+            json!({"question":" "}),
+            json!({"steps":[a],"expected_generation":2}),
+            json!({"steps":[step("a","answer",&["b"]),step("b","answer",&["a"])]}),
+            json!({"steps":[a,step("b","answer",&["a","a"])]}),
+            json!({"steps":[a,step("b","answer",&["outside"])]}),
+            json!({"steps":[step("a","answer",&["a"])]}),
+            json!({"steps":[step("a","project",&[])]}),
+            json!({"steps":[step("a","check",&[])]}),
+            json!({"steps":[step("a","unknown",&[])]}),
+            json!({"steps":[step("instructions","answer",&[])]}),
+            json!({"steps":(0..=MAX_TASK_BATCH_ACTIONS).map(|i|step(&i.to_string(),"answer",&[])).collect::<Vec<_>>()}),
+        ] {
+            assert!(changes(&source, bad.clone()).is_err(), "{bad}");
+        }
+        assert_eq!(
+            changes(&source, json!({"question":"Which folder?"}))?,
+            vec![TaskChange::Wait {
+                question: "Which folder?".into()
+            }]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn same_preserves_narrower_paths_while_project_cannot_widen_them() -> TestResult {
+        let mut source = planner()?;
+        let folder = |path: std::path::PathBuf| TaskProjectFolder {
+            requested: path.display().to_string(),
+            physical: path.display().to_string(),
+            identity: "folder".into(),
+        };
+        let root = std::env::current_dir()?;
+        let scope = folder(root.join("notes"));
+        source.paths.push(TaskPathAccess {
+            path: scope.requested.clone(),
+            write: false,
+        });
+        source.tools.push(TaskTool::ReadFile);
+        source.execution = TaskExecution::Bound {
+            binding: TaskProjectBinding {
+                paths: source.paths.clone(),
+                scopes: vec![scope],
+                project_id: "work".into(),
+                generation: 7,
+                folder: folder(root),
+                settings: ProjectSettings {
+                    environment: ProjectEnvironment::Host,
+                    allow_changes: false,
+                },
+                access: TaskProjectAccess::Read,
+                tools: source.tools.clone(),
+            },
+        };
+        source.validate()?;
+        for access in ["project", "check"] {
+            assert!(changes(&source, json!({"steps":[step("a",access,&[])]})).is_err());
+        }
+        let plan = changes(
+            &source,
+            json!({"steps":[step("reader","same",&[]),step("writer","answer",&["reader"])]}),
+        )?;
+        let [
+            TaskChange::Add {
+                definition: reader, ..
+            },
+            TaskChange::Add {
+                definition: writer, ..
+            },
+        ] = plan.as_slice()
+        else {
+            return Err("missing workers".into());
+        };
+        assert_eq!(reader.paths, source.paths);
+        assert!(matches!(&reader.execution, TaskExecution::Explicit {
+            expected_generation:7, access:TaskProjectAccess::Read, tools, ..
+        } if *tools == source.tools));
+        assert!(writer.paths.is_empty() && writer.tools.is_empty());
+        assert!(matches!(&writer.execution, TaskExecution::Explicit {
+            expected_generation:7, access:TaskProjectAccess::None, tools, ..
+        } if tools.is_empty()));
+        Ok(())
+    }
+}

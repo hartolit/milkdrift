@@ -501,6 +501,13 @@ gives both planner examples and the host the same exact opt-in type.
 the accepted declaration through preparation and renewed entry authority. The
 host uses its media type and byte allowance to decide whether to retain text.
 An older start without the optional field cannot opt into text by resuming.
+
+`ExecutionDispatch::SUCCESSFUL_COMMAND` names the opt-in success receipt
+used by control and the host. `successful_command()` carries the frozen
+declaration through renewed entry. Only the host sees the actual final
+process outcome. `ModelResponseSource::expects_plan()` lets control
+distinguish a saved request for named steps from an earlier planner's
+edit schema without reading the current workflow to infer its intent.
 The declaration grants no tool access. Result readers use existing artifact
 permissions and named outputs.
 

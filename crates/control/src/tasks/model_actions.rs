@@ -17,8 +17,10 @@ use milkdrift_runtime::{
 use serde::Deserialize;
 use serde_json::Value;
 
+mod plan;
+
 enum Proposal {
-    Actions(TaskBatch),
+    Actions(TaskBatch, Option<Value>),
     Assessment(AssessmentProposal),
     Method(AssessmentProposal, usize, Value),
 }
@@ -122,8 +124,15 @@ impl Proposal {
                 ));
             }
             Self::Assessment(serde_json::from_value(value)?)
+        } else if value.get("steps").is_some() || value.get("question").is_some() {
+            if !record.expects_plan()? {
+                return Err(invalid(
+                    "This planner needs edits against its current snapshot.",
+                ));
+            }
+            Self::Actions(plan::expand(record, value.clone())?, Some(value))
         } else {
-            Self::Actions(serde_json::from_value(value)?)
+            Self::Actions(serde_json::from_value(value)?, None)
         })
     }
 }
@@ -272,7 +281,7 @@ impl TaskControlService {
         let result = self.response_context(record).and_then(|context| {
             if !record.assessment && record.admission.status == ModelAdmissionStatus::Rejected {
                 let batch = Self::feedback_batch(record)?;
-                return self.admit_actions(&context, record, batch, true);
+                return self.admit_actions(&context, record, batch, true, None);
             }
             let Some(response) = self.read_response(&context, record)? else {
                 let message = "action-enabled task did not publish a canonical model_response";
@@ -300,7 +309,9 @@ impl TaskControlService {
                 }
             })?;
             match proposal {
-                Proposal::Actions(batch) => self.admit_actions(&context, record, batch, false),
+                Proposal::Actions(batch, original) => {
+                    self.admit_actions(&context, record, batch, false, original)
+                }
                 Proposal::Method(mut proposal, choice, original) => {
                     let catalog = self
                         .methods
@@ -401,10 +412,36 @@ impl TaskControlService {
         record: &ModelResponseSource,
         mut batch: TaskBatch,
         repair: bool,
+        plan: Option<Value>,
     ) -> Result<(), ControlError> {
         self.authorize_batch(context, record, &batch)?;
-        let original = serde_json::to_value(&batch)?;
+        // A provider can ignore the requested schema and send a typed
+        // batch. Saving a plan as input alone must not settle a new goal.
+        if !repair
+            && plan.is_none()
+            && record.expects_plan()?
+            && !batch.changes.iter().any(|change| match change {
+                TaskChange::Add { definition, .. } => definition.required,
+                TaskChange::Wait { .. } => true,
+                _ => false,
+            })
+        {
+            return Err(invalid(
+                "The proposal created no required work. Add a worker or ask a question.",
+            ));
+        }
+        let original = match plan {
+            Some(request) => request,
+            None => serde_json::to_value(&batch)?,
+        };
         self.resolve_project_batch(context, &record.id, record.generation, &mut batch, repair)?;
+        if original.get("steps").is_some() && batch.changes.iter().any(|change| {
+            matches!(change, TaskChange::Add { definition, .. }
+                if definition.outputs.contains_key(milkdrift_runtime::ExecutionDispatch::SUCCESSFUL_COMMAND)
+                && !definition.tools.iter().any(|tool| matches!(tool, milkdrift_blueprint::TaskTool::Process { .. })))
+        }) {
+            return Err(invalid("A check step needs a project with a process tool. Choose project for file-only work."));
+        }
         self.runtime.admit_resolved_model_batch(
             context.actor().as_str(),
             &record.id,

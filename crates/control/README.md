@@ -58,6 +58,11 @@ After checking for an exact replay, control reads only the task outputs and corr
 inputs referenced by the proposed changes. Those reads share one generation. A batch
 with no such references goes straight to runtime for admission.
 
+For [one goal](../../docs/reference/control-api.md#planning-a-single-goal)
+control turns the model's named steps into ordinary task definitions.
+It preserves the submitted plan for replay. It selects versions from the
+frozen start, then checks the project and source permissions again.
+
 Before scheduler polling, the daemon calls `process_model_admissions` on a bounded workflow page.
 For each due review, Control rechecks the workflow grant and permission to read the selected
 sources. Runtime admits the ordinary review task. When it settles, Control checks the grant

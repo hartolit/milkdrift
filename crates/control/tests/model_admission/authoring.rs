@@ -64,7 +64,17 @@ fn later_planner_guidance_follows_the_selected_retry_policy() -> TestResult {
     for automatic_repair in [false, true] {
         let root = tempfile::tempdir()?;
         let fixture = Fixture::open(root.path())?;
-        let (_, _, dispatch, definition) = fixture.start(automatic_repair)?;
+        let (_, _, dispatch, definition) = fixture.start_with_inputs(
+            automatic_repair,
+            std::collections::BTreeMap::from([(
+                "brief".into(),
+                super::TaskInputBinding::Inline {
+                    value: super::TaskInputValue::Text {
+                        text: "A named input".into(),
+                    },
+                },
+            )]),
+        )?;
         let request = model_request(&dispatch)?;
         let [_, context] = request.body().messages() else {
             return Err("missing planner message".into());
@@ -132,6 +142,7 @@ fn copied_workers_do_the_work_and_a_later_planner_sees_only_its_dependency() -> 
         "tasks":[{"alias":"plan","definition":{
             "title":"Private ancestor","description":"Details only for the first planner",
             "instructions":"Write a report and have a second planner review it.",
+            "inputs":{"brief":{"kind":"inline","value":{"kind":"text","text":"Review the evidence."}}},
             "capability":capability,"actions":{"automatic_repair":true},
             "outputs":{"model_response":{"max_bytes":32768}}
         }}]
