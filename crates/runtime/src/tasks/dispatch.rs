@@ -91,6 +91,12 @@ pub(super) fn check(
                 .get(ExecutionDispatch::COMMAND_RESULTS)
                 != Some(output)
         })
+        || dispatch.successful_command().is_some_and(|output| {
+            task.definition
+                .outputs
+                .get(ExecutionDispatch::SUCCESSFUL_COMMAND)
+                != Some(output)
+        })
         || dispatch.revision()
             != &admission::revision_identity(&serde_json::to_vec(&task.definition)?)?
         || dispatch.execution().as_str() != format!("execution_{}", task.id)
@@ -233,7 +239,9 @@ fn check_authority(
 
 // The planner's second message describes the graph at start. Later edits can
 // make that graph impossible to recover from the current task rows.
-fn saved_context(request: &InvocationRequest) -> Result<(Message, StructuredOutput), RuntimeError> {
+pub(super) fn saved_context(
+    request: &InvocationRequest,
+) -> Result<(Message, StructuredOutput), RuntimeError> {
     let missing = || history("missing or malformed planner context");
     let input = request
         .inputs()

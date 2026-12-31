@@ -217,7 +217,31 @@ impl<'a> LoopReports<'a> {
         })
         .map_err(adapter_error)
     }
+    fn command_output(
+        &self,
+        name: &str,
+        media: &str,
+        bytes: &[u8],
+    ) -> Result<ArtifactReference, AdapterError> {
+        let reference = self
+            .data
+            .publish_bytes(self.context, self.request, name, media, bytes, limits())
+            .map_err(adapter_error)?;
+        self.emit(InvocationEventKind::Output {
+            name: name.into(),
+            reference: reference.clone(),
+        })?;
+        Ok(reference)
+    }
+
     pub(super) fn finish(&self, observed: ObservedRound) -> Result<(), AdapterError> {
+        if self.context.successful_command.is_some()
+            && observed.outputs.contains_key(commands::SUCCESS)
+        {
+            return Err(AdapterError::external_failure(
+                "provider tried to supply a reserved command receipt",
+            ));
+        }
         for (name, reference) in &observed.outputs {
             self.emit(InvocationEventKind::Output {
                 name: name.clone(),
@@ -237,23 +261,20 @@ impl<'a> LoopReports<'a> {
                 .command_results
                 .as_ref()
                 .map(|output| output.max_bytes);
-            let bytes = self.commands.encode(allowance)?;
-            let reference = self
-                .data
-                .publish_bytes(
-                    self.context,
-                    self.request,
-                    commands::NAME,
-                    commands::MEDIA,
-                    &bytes,
-                    limits(),
-                )
-                .map_err(adapter_error)?;
-            self.emit(InvocationEventKind::Output {
-                name: commands::NAME.into(),
-                reference: reference.clone(),
-            })?;
-            outputs.push(reference);
+            outputs.push(self.command_output(
+                commands::NAME,
+                commands::MEDIA,
+                &self.commands.encode(allowance)?,
+            )?);
+            if self.context.successful_command.is_some()
+                && let Some(row) = self.commands.last_success()
+            {
+                outputs.push(self.command_output(
+                    commands::SUCCESS,
+                    commands::SUCCESS_MEDIA,
+                    &serde_json::to_vec(row).map_err(adapter_error)?,
+                )?);
+            }
         }
         if matches!(
             observed.terminal.status(),
@@ -482,7 +503,8 @@ pub(super) fn reserve(
         .ok_or_else(|| rejected("model-loop duration overflow"))?;
     let bytes = multiplied(amount(model.artifact_bytes())?, models)?
         .checked_add(multiplied(process_bytes, calls)?)
-        .and_then(|bytes| bytes.checked_add(2_097_152))
+        // Host publications, including the opt-in receipt, share the task limit.
+        .and_then(|bytes| bytes.checked_add(milkdrift_blueprint::MAX_TASK_OUTPUT_BYTES))
         .ok_or_else(|| rejected("model-loop artifact bound overflow"))?;
     Ok(InvocationAdmissionEnvelope::new(
         model.unit(),

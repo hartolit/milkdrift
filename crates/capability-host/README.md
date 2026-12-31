@@ -65,6 +65,11 @@ normal settlement. To include a bounded excerpt from the last process, declare
 [command results](../../docs/reference/control-api.md#command-results) with the
 documented media type. Check what that program prints before sharing its result.
 
+A worker that requires `successful_command` also needs a successful final
+process call. The host takes the status from its own observations. Earlier
+successes cannot hide a later failure. The small receipt contains no command
+text and gives no verdict on the worker's instructions.
+
 An overlapping writer blocks readers and writers, including callers using symlink aliases.
 Workflow tasks wait and retry the frozen start through bounded scheduling. Direct and peer
 invocations refuse contention before entry. Claims survive host loss and uncertain results.

@@ -312,15 +312,19 @@ fn authority_revoked_after_model_response_prevents_the_requested_file_effect() -
 }
 
 fn command_results(fixture: &ModelFixture) -> TestResult<Value> {
+    published_json(
+        fixture,
+        milkdrift_runtime::ExecutionDispatch::COMMAND_RESULTS,
+    )
+}
+
+fn published_json(fixture: &ModelFixture, name: &str) -> TestResult<Value> {
     use milkdrift_authority::ActorRef;
     use milkdrift_persistence::{
         ArtifactReadAuthority, ArtifactReadRequest, ArtifactStore, EvidenceId,
     };
     let result = fixture.state()?.result.ok_or("no result")?;
-    let output = result
-        .outputs
-        .get("command_results")
-        .ok_or("missing command outcomes")?;
+    let output = result.outputs.get(name).ok_or("missing publication")?;
     assert!(result.terminal.outputs().contains(output));
     let metadata = fixture
         .store
@@ -340,30 +344,62 @@ fn command_results(fixture: &ModelFixture) -> TestResult<Value> {
     Ok(serde_json::from_slice(&chunk.bytes)?)
 }
 
+fn command_trial(ran: bool, require_success: bool) -> TestResult<ModelFixture> {
+    let mut responses = Vec::new();
+    if ran {
+        responses.push(tool("process_0", json!({"inputs":{}})));
+    }
+    responses.push(
+        super::effect_stages::complete_response()
+            .replace("complete", "I ran process_0 and all tests passed"),
+    );
+    let (address, server) = sequence(responses, None)?;
+    let fixture = ModelFixture::with_task(
+        endpoint(&address)?,
+        "Check the project.",
+        Arc::new(Allow),
+        Arc::new(NoFaults),
+        vec![process_tool()?],
+        vec![],
+        |request| {
+            if require_success {
+                let task = request.tasks.first_mut().ok_or("missing task")?;
+                task.definition.outputs.insert(
+                    milkdrift_runtime::ExecutionDispatch::SUCCESSFUL_COMMAND.into(),
+                    milkdrift_blueprint::TaskOutputDeclaration {
+                        max_bytes: 128,
+                        required: true,
+                        media_type: Some("application/json".into()),
+                    },
+                );
+            }
+            Ok(())
+        },
+    )?;
+    let dispatch = fixture.runtime.tick(1)?.pop().ok_or("missing start")?;
+    assert!(dispatch.command_results().is_none());
+    assert_eq!(dispatch.successful_command().is_some(), require_success);
+    fixture.runtime.execute(dispatch)?;
+    server.join().map_err(|_| "fixture server panicked")??;
+    Ok(fixture)
+}
+
 #[test]
 fn command_receipts_distinguish_prose_from_process_calls_and_limit_disclosure() -> TestResult {
     for ran in [false, true] {
-        let mut responses = Vec::new();
-        if ran {
-            responses.push(tool("process_0", json!({"inputs":{}})));
-        }
-        responses.push(
-            super::effect_stages::complete_response()
-                .replace("complete", "I ran process_0 and all tests passed"),
+        let fixture = command_trial(ran, false)?;
+        assert_eq!(
+            fixture.state()?.state,
+            milkdrift_runtime::TaskState::Completed
         );
-        let (address, server) = sequence(responses, None)?;
-        let fixture = ModelFixture::with_tools(
-            endpoint(&address)?,
-            "Report status.",
-            Arc::new(Allow),
-            Arc::new(NoFaults),
-            vec![process_tool()?],
-            vec![],
-        )?;
-        let dispatch = fixture.runtime.tick(1)?.pop().ok_or("missing start")?;
-        assert!(dispatch.command_results().is_none());
-        fixture.runtime.execute(dispatch)?;
-        server.join().map_err(|_| "fixture server panicked")??;
+        assert!(
+            !fixture
+                .state()?
+                .result
+                .ok_or("no result")?
+                .outputs
+                .contains_key(milkdrift_runtime::ExecutionDispatch::SUCCESSFUL_COMMAND)
+        );
         let record = command_results(&fixture)?;
         assert_eq!(record.get("last_output"), Some(&json!({})));
         let expected = if ran {
@@ -372,6 +408,47 @@ fn command_receipts_distinguish_prose_from_process_calls_and_limit_disclosure() 
             json!([])
         };
         assert_eq!(record.get("commands"), Some(&expected));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_required_command_receipt_distinguishes_success_from_a_model_claim() -> TestResult {
+    use milkdrift_runtime::{ExecutionDispatch, TaskState};
+
+    for ran in [false, true] {
+        let fixture = command_trial(ran, true)?;
+        let task = fixture.state()?;
+        let report = command_results(&fixture)?;
+        let result = task.result.ok_or("no observed result")?;
+        assert_eq!(
+            result.terminal.status(),
+            milkdrift_capability::TerminalStatus::Success
+        );
+        assert_eq!(report.get("last_output"), Some(&json!({})));
+        if ran {
+            assert_eq!(task.state, TaskState::Completed);
+            let receipt = published_json(&fixture, ExecutionDispatch::SUCCESSFUL_COMMAND)?;
+            assert_eq!(receipt, json!({"call":1,"tool":0,"status":"success"}));
+            assert_eq!(report.pointer("/commands/0"), Some(&receipt));
+            assert_ne!(
+                result.outputs.get(ExecutionDispatch::SUCCESSFUL_COMMAND),
+                result.outputs.get(ExecutionDispatch::COMMAND_RESULTS),
+            );
+        } else {
+            assert_eq!(task.state, TaskState::Failed);
+            assert!(
+                task.reason
+                    .as_deref()
+                    .is_some_and(|reason| reason.contains(ExecutionDispatch::SUCCESSFUL_COMMAND))
+            );
+            assert!(
+                !result
+                    .outputs
+                    .contains_key(ExecutionDispatch::SUCCESSFUL_COMMAND)
+            );
+            assert_eq!(report.get("commands"), Some(&json!([])));
+        }
     }
     Ok(())
 }

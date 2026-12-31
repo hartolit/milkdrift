@@ -64,6 +64,7 @@ pub struct AdapterExecutionContext {
     pub(crate) task_paths: Vec<milkdrift_blueprint::TaskPathAccess>,
     pub(crate) task_tools: Vec<milkdrift_blueprint::TaskTool>,
     pub(crate) command_results: Option<milkdrift_blueprint::TaskOutputDeclaration>,
+    pub(crate) successful_command: Option<milkdrift_blueprint::TaskOutputDeclaration>,
     pub(crate) maximum_tool_calls: u32,
     pub(crate) task_publication_invocation: Option<milkdrift_capability::InvocationId>,
     selection: AdapterInputSelection,
@@ -111,6 +112,7 @@ impl AdapterExecutionContext {
             task_paths: Vec::new(),
             task_tools: Vec::new(),
             command_results: None,
+            successful_command: None,
             maximum_tool_calls: 0,
             task_publication_invocation: None,
             selection: AdapterInputSelection::Direct(selection),
@@ -165,6 +167,7 @@ impl AdapterExecutionContext {
         context.task_paths = dispatch.native_path_claims().to_vec();
         context.task_tools = dispatch.task_tools().to_vec();
         context.command_results = dispatch.command_results().cloned();
+        context.successful_command = dispatch.successful_command().cloned();
         context.project_binding = dispatch.project_binding().cloned();
         if let Some(binding) = &context.project_binding
             && (!dispatch.is_task()

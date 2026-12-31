@@ -380,6 +380,8 @@ pub struct ExecutionDispatch {
     task_tools: Vec<milkdrift_blueprint::TaskTool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     command_results: Option<milkdrift_blueprint::TaskOutputDeclaration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    successful_command: Option<milkdrift_blueprint::TaskOutputDeclaration>,
     #[serde(default)]
     maximum_tool_calls: u32,
     run: RunId,
@@ -426,6 +428,7 @@ impl ExecutionDispatch {
             native_path_claims: Vec::new(),
             task_tools: Vec::new(),
             command_results: None,
+            successful_command: None,
             maximum_tool_calls: 0,
             run,
             revision,
@@ -486,6 +489,9 @@ impl ExecutionDispatch {
             dispatch.native_path_claims = self.native_path_claims.clone();
             dispatch.task_tools = self.task_tools.clone();
             dispatch.command_results.clone_from(&self.command_results);
+            dispatch
+                .successful_command
+                .clone_from(&self.successful_command);
             dispatch.maximum_tool_calls = self.maximum_tool_calls;
             dispatch.project_binding = self.project_binding.clone();
             dispatch
@@ -556,11 +562,15 @@ impl ExecutionDispatch {
     /// into sharing text from its last command alongside the call statuses.
     pub const COMMAND_RESULTS_MEDIA: &str = "application/vnd.milkdrift.command-results.v1+json";
 
+    /// Only a successful last process call can supply this optional host output.
+    pub const SUCCESSFUL_COMMAND: &str = "successful_command";
+
     pub(crate) fn with_command_results(
         mut self,
         definition: &milkdrift_blueprint::TaskDefinition,
     ) -> Self {
         self.command_results = definition.outputs.get(Self::COMMAND_RESULTS).cloned();
+        self.successful_command = definition.outputs.get(Self::SUCCESSFUL_COMMAND).cloned();
         self
     }
 
@@ -569,6 +579,13 @@ impl ExecutionDispatch {
     #[must_use]
     pub const fn command_results(&self) -> Option<&milkdrift_blueprint::TaskOutputDeclaration> {
         self.command_results.as_ref()
+    }
+
+    /// The frozen request for a success receipt. Renewing entry must never
+    /// opt an older start into publishing a new result.
+    #[must_use]
+    pub const fn successful_command(&self) -> Option<&milkdrift_blueprint::TaskOutputDeclaration> {
+        self.successful_command.as_ref()
     }
 
     /// Retains the accepted native folder and environment through preparation and entry.

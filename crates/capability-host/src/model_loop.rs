@@ -26,7 +26,9 @@ use std::{
 
 mod commands;
 mod files;
+mod process;
 mod reporting;
+use process::{process_definition, process_request};
 use reporting::{LoopReports, RoundReports};
 
 const STEP_BLOCKED: &str = "The workflow held or refused the next step. This partial conversation ended before that call and will not restart automatically.";
@@ -99,6 +101,25 @@ impl ModelToolLoopAdapter {
             clock,
             active: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    fn needs_loop(invocation: &AdapterInvocation<'_>) -> Result<bool, AdapterError> {
+        let Some(context) = invocation.context() else {
+            return Ok(false);
+        };
+        if let Some(output) = &context.successful_command {
+            if !context
+                .task_tools
+                .iter()
+                .any(|tool| matches!(tool, TaskTool::Process { .. }))
+            {
+                return Err(rejected(
+                    "Successful command evidence requires a process tool",
+                ));
+            }
+            commands::validate_success(output)?;
+        }
+        Ok(!context.task_tools.is_empty())
     }
 
     fn prepare_loop(
@@ -707,10 +728,7 @@ impl CapabilityAdapter for ModelToolLoopAdapter {
         self: Arc<Self>,
         invocation: &AdapterInvocation<'_>,
     ) -> Result<PreparedAdapterExecution, AdapterError> {
-        if invocation
-            .context()
-            .is_none_or(|context| context.task_tools.is_empty())
-        {
+        if !Self::needs_loop(invocation)? {
             return self.model.clone().prepare(invocation);
         }
         let (envelope, prepared) = self.prepare_loop(invocation)?;
@@ -724,10 +742,7 @@ impl CapabilityAdapter for ModelToolLoopAdapter {
         invocation: &AdapterInvocation<'_>,
         reporter: &dyn AdapterReporter,
     ) -> Result<(), AdapterError> {
-        if invocation
-            .context()
-            .is_none_or(|context| context.task_tools.is_empty())
-        {
+        if !Self::needs_loop(invocation)? {
             return self.model.execute(invocation, reporter);
         }
         let (_, prepared) = self.prepare_loop(invocation)?;
@@ -890,107 +905,6 @@ fn model_request(
         request.idempotency_key().cloned(),
         inputs,
         extensions,
-    )
-    .map_err(adapter_error)
-}
-fn process_definition(
-    name: &str,
-    context: &AdapterExecutionContext,
-    snapshot: &milkdrift_capability::ResolvedCapabilitySnapshot,
-) -> Result<ToolDefinition, AdapterError> {
-    let capability = snapshot.capability();
-    let (description, inputs) = if let Some(binding) = context.project_binding().filter(|binding| {
-        matches!(
-            binding.settings.environment,
-            milkdrift_blueprint::ProjectEnvironment::Podman { .. }
-        )
-    }) {
-        let access = if binding.access == milkdrift_blueprint::TaskProjectAccess::Write {
-            "writable"
-        } else {
-            "read-only"
-        };
-        (
-            format!(
-                "Run a command in Podman worker {capability} with the {access} project. The working directory is fixed at /project. Omit cwd. Supply inputs.command.argv starting with the absolute path of the executable in the container."
-            ),
-            worker_inputs(),
-        )
-    } else {
-        (
-            format!(
-                "Run configured process {capability} using named JSON inputs. Its operator profile controls executable and arguments."
-            ),
-            serde_json::json!({"type":"object"}),
-        )
-    };
-    ToolDefinition::new(
-        name,
-        description,
-        BoundedJson::new(serde_json::json!({
-            "type":"object", "properties":{"inputs": inputs},
-            "required":["inputs"], "additionalProperties":false
-        }))
-        .map_err(adapter_error)?,
-    )
-    .map_err(adapter_error)
-}
-
-// Describe the worker's typed command. The registered worker still parses the
-// actual request and enforces the project binding before process entry.
-fn worker_inputs() -> serde_json::Value {
-    serde_json::json!({
-        "type":"object", "required":["command"], "additionalProperties": false,
-        "properties":{"command":{
-            "type":"object", "required":["argv"], "additionalProperties": false,
-            "properties":{
-                "argv":{"type":"array","minItems":1,"items":{"type":"string"}},
-                "stdout_artifact":{"type":"boolean"}
-            }
-        }}
-    })
-}
-
-#[test]
-fn worker_tool_describes_the_closed_command_without_a_working_directory() {
-    let inputs = worker_inputs();
-    assert_eq!(
-        inputs.get("additionalProperties"),
-        Some(&serde_json::json!(false))
-    );
-    let command = inputs.pointer("/properties/command");
-    assert_eq!(
-        command.and_then(|c| c.get("additionalProperties")),
-        Some(&serde_json::json!(false))
-    );
-    assert_eq!(
-        command.and_then(|c| c.get("required")),
-        Some(&serde_json::json!(["argv"]))
-    );
-    assert_eq!(
-        command
-            .and_then(|c| c.get("properties"))
-            .and_then(serde_json::Value::as_object)
-            .map(|fields| fields.keys().map(String::as_str).collect::<Vec<_>>()),
-        Some(vec!["argv", "stdout_artifact"])
-    );
-}
-
-fn process_request(
-    parent: &InvocationRequest,
-    snapshot: &milkdrift_capability::ResolvedCapabilitySnapshot,
-    call: u32,
-    inputs: Vec<InputReference>,
-) -> Result<InvocationRequest, AdapterError> {
-    InvocationRequest::new(
-        milkdrift_persistence::managed::task_tool_invocation(parent.invocation(), call)
-            .map_err(adapter_error)?,
-        snapshot.capability().clone(),
-        snapshot.operation().clone(),
-        snapshot.provider_profile().cloned(),
-        None,
-        inputs,
-        BTreeMap::new(),
     )
     .map_err(adapter_error)
 }

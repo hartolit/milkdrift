@@ -9,6 +9,9 @@ use std::collections::BTreeMap;
 pub(super) const NAME: &str = ExecutionDispatch::COMMAND_RESULTS;
 pub(super) const MEDIA: &str = ExecutionDispatch::COMMAND_RESULTS_MEDIA;
 pub(super) const MAX_BYTES: u64 = 8192;
+pub(super) const SUCCESS: &str = ExecutionDispatch::SUCCESSFUL_COMMAND;
+pub(super) const SUCCESS_MEDIA: &str = "application/json";
+const SUCCESS_BYTES: u64 = 128;
 
 pub(super) fn port() -> crate::TaskAuthoringPort {
     crate::TaskAuthoringPort {
@@ -19,6 +22,22 @@ pub(super) fn port() -> crate::TaskAuthoringPort {
         media_type: Some(MEDIA.into()),
         max_bytes: MAX_BYTES,
     }
+}
+
+pub(super) fn validate_success(
+    output: &milkdrift_blueprint::TaskOutputDeclaration,
+) -> Result<(), AdapterError> {
+    if output.max_bytes < SUCCESS_BYTES
+        || output
+            .media_type
+            .as_deref()
+            .is_some_and(|media| media != SUCCESS_MEDIA)
+    {
+        return Err(rejected(
+            "Successful command evidence needs at least 128 bytes and the application/json media type",
+        ));
+    }
+    Ok(())
 }
 
 // Sixteen status rows always fit in 2 KiB. Reserve those rows ahead of
@@ -47,6 +66,14 @@ pub(super) struct Commands {
 }
 
 impl Commands {
+    // A previous success cannot satisfy a later failed check. Only the
+    // host's final process observation can supply this required output.
+    pub(super) fn last_success(&self) -> Option<&Value> {
+        self.rows
+            .last()
+            .filter(|row| row.get("status") == Some(&json!(TerminalStatus::Success)))
+    }
+
     pub(super) fn observe(
         &mut self,
         call: u32,
@@ -180,6 +207,34 @@ mod tests {
     }
 
     #[test]
+    fn only_a_successful_last_process_supplies_the_receipt()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut commands = Commands::default();
+        assert!(commands.last_success().is_none());
+        for status in [
+            TerminalStatus::Failure,
+            TerminalStatus::Cancelled,
+            TerminalStatus::Rejected,
+            TerminalStatus::Uncertain,
+        ] {
+            commands.observe(1, 0, TerminalStatus::Success, &BTreeMap::new(), false);
+            assert!(commands.last_success().is_some());
+            commands.observe(2, 0, status, &BTreeMap::new(), false);
+            assert!(commands.last_success().is_none());
+        }
+        commands.observe(
+            u32::MAX,
+            u32::MAX,
+            TerminalStatus::Success,
+            &BTreeMap::new(),
+            false,
+        );
+        let receipt = commands.last_success().ok_or("missing successful retry")?;
+        assert!(u64::try_from(serde_json::to_vec(receipt)?.len())? <= SUCCESS_BYTES);
+        Ok(())
+    }
+
+    #[test]
     fn reject_insufficient_space_and_wrong_output_type_before_entry() {
         let mut output = TaskOutputDeclaration {
             required: false,
@@ -191,5 +246,11 @@ mod tests {
         assert!(validate(Some(&output)).is_ok());
         output.media_type = Some("text/plain".into());
         assert!(validate(Some(&output)).is_err());
+        assert!(validate_success(&output).is_err());
+        output.media_type = Some(SUCCESS_MEDIA.into());
+        output.max_bytes = SUCCESS_BYTES - 1;
+        assert!(validate_success(&output).is_err());
+        output.max_bytes = SUCCESS_BYTES;
+        assert!(validate_success(&output).is_ok());
     }
 }
