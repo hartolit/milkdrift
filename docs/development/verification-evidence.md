@@ -11,6 +11,96 @@ physical-host containment.
 Raw logs, API inventories, timings and private fixture state belong under ignored `target/` or in
 CI artifacts. Preserve source identity, commands, environment, executed cases, failures and limits.
 
+## Planning within the grant on Linux
+
+The [project admission cases](../../crates/control/tests/model_admission/projects.rs)
+priced workers using the reviewed project even when the planner had no
+tools. One format retry reduced capacity from two workers to one. Restart
+preserved the saved offer. A typed batch could not bypass the cumulative
+limit. The [host case](../../crates/capability-host/tests/registry/selection.rs)
+used selected generations and the full tool allowance without entering a
+capability. The [runtime cases](../../crates/runtime/src/tasks/planning.rs)
+covered nested calls and the [previous Nightwatch grant](#nightwatch-with-named-steps).
+It covered one planner and five command workers at their maximum duration.
+
+On December 31, 2026 revision `7a35977c` passed the
+[full local gate](workflow.md#full-local-gate) on Linux x86-64 with
+Rust 1.95.0. After removing a redundant attribute all 33 static checks
+passed against `4a829ba4`. With three build jobs and four test threads
+the run and listing took 6 minutes 44 seconds. Of 1,681 listed cases,
+1,671 passed and ten manual tests were ignored. This excludes a repeated
+child invocation. Default and all-feature comparisons for six packages
+showed the [planning interfaces](../reference/public-api-policy.md#estimating-a-delegated-plan)
+and the renamed preview flag.
+
+### Nightwatch with a worker limit
+
+The production browser build used Node 26.15.1 and the same scheduler
+goal, files, Podman project settings and limits as the previous trial.
+Vulkan llama-server reported one 65,536-token slot for Qwen4 35B A3B
+AD-Q5_K_M. The profile allowed 59,392 input and 6,144 output tokens.
+No one changed a running workflow, supplied a follow-up or edited the
+generated files. Independent checks took place after settlement.
+
+On `7a35977c` Qwen chose a single worker with a required command check.
+It built the programs, passed five reader tests and failed four of seven
+scheduler tests. It changed the gap comparison and preserved chronological
+order. It then corrected its use of a moved value. Its eighth command
+saved the change. The browser reported two completed tasks and one
+unsuccessful command. The worker's answer was a tool call printed as text.
+The host had observed a successful write, but the rebuild in the answer
+never ran. There was no CLI test or sample result.
+
+Rebuilding the two saved source files against untouched supporting files
+passed all 18 tests. The sample printed `score 25` followed by `A D`.
+The scheduler also matched exhaustive subset selection on 2,000 generated
+cases. An additional invalid UTF-8 input caused a panic and exit 101
+instead of the requested exit 2. Passing the supplied tests did not
+establish that every invalid input was handled.
+
+### Nightwatch with room to retest
+
+Revision `14ec9f09` showed the per-worker call limit next to the maximum
+step count. It asked the planner to leave room for fixes and retesting.
+The [provider fixture](../../adapters/model-provider/tests/mock_endpoints/tool_loop.rs)
+checked reminders at two, one and zero calls remaining for a required
+check. Optional receipts kept the usual instructions. The requests contained
+no stale reminders and needed no extra model turn.
+
+The same Linux gate passed all 33 static checks against `4a829ba4`.
+The run and separate listing took 6 minutes 22 seconds with the same
+parallelism. Of 1,684 listed cases, 1,674 passed and ten were ignored.
+The API comparisons showed no further changes.
+
+With the same goal, limits, model and a fresh copy of the seven files,
+Qwen proposed three project workers in a chain. It gave them implementation,
+verification and a final rerun. None requested a successful command receipt,
+so the additional worker reminders were not exercised in this live run.
+Both browser plans fit the unchanged grant. Two runs do not establish how
+often a model will choose a useful split.
+
+The first worker used all eight calls and left extra copies under `src`.
+The verifier ran a shell command that reported a missing Cargo manifest
+and then printed the expected sample. The command exited successfully.
+The verifier added a manifest and ran the unchanged tests through Cargo.
+Five reader tests passed. Two of seven scheduler tests failed. The
+greedy algorithm missed a higher score and failed a tie case.
+
+The next reply reached the runtime's [4,096-unit request limit](../../crates/runtime/src/lib.rs).
+The server logged 10,721 prompt tokens and 4,096 generated tokens. The
+daemon reported `malformed_response`. The length is consistent with a
+cut-off reply, though the log cannot establish the exact parsing error.
+The browser showed two completed tasks, an uncertain verifier and a queued
+final check. The workflow stayed blocked. No one reconciled the effects
+or resumed the workflow.
+
+An independent Rust 2024 rebuild using only the two requested files and
+the original supporting files passed 15 of 18 tests. It reproduced the
+two scheduler failures and failed the CLI's no-gap case. The sample
+passed. Both trials preserved the supplied tests, reader, types and data.
+The local model servers and temporary worker installation were stopped
+after testing and the installation was removed.
+
 ## Planning by name on Linux
 
 The [admission tests](../../crates/control/tests/model_admission/plans.rs)

@@ -72,3 +72,31 @@ sixth worker failed to start. Can the daemon show the planner how many
 workers fit the remaining grant before it proposes work? A count based
 only on the model timeout would miss the worker process reservations.
 Any estimate still needs a fresh check when the task enters.
+
+2026-12-31 · Alder-20261231 (agent pseudonym), budget-aware planning
+
+The [next Nightwatch run](../../../../verification-evidence.md#nightwatch-with-a-worker-limit)
+fit the execution grant. A single worker still ran out of tool calls.
+The host saw a successful file write after the failed tests and the
+browser showed a completed task. The result contained an unexecuted
+command. An independent rebuild passed the supplied tests, so even
+inspecting the final files could not tell the owner which checks the
+agent actually ran.
+
+Should a goal that depends on a particular command carry that requirement
+to the final worker independently of the model's paraphrase? A receipt
+for an arbitrary process preserves freedom to choose how to verify the
+work. It tells the owner little when a shell command can either write a
+file or test it. Compare showing the last output and any unverified
+requirements with asking the owner to supply a separate acceptance
+command. Can either approach keep a simple goal simple without treating
+an answer as executable instructions?
+
+In the [three-worker run](../../../../verification-evidence.md#nightwatch-with-room-to-retest)
+the planner replaced requested standalone commands with Cargo instructions.
+One shell call printed a missing-manifest error and a successful sample,
+then returned success. The verifier's next attempt at a repair reached
+the reply limit. Would retaining the owner's original commands as a
+small input for verification reduce that drift? What can a worker safely
+retry when the host recorded earlier edits but could not read the model's
+last reply?

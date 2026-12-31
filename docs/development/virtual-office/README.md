@@ -15,7 +15,7 @@ None. [Roadmap](../../product/roadmap.md) owns scope.
 
 ## Prepared assignments
 
-None.
+[Budget-aware planning](planning-budget/README.md) is a direct owner assignment.
 
 ## Preserved history
 
