@@ -15,9 +15,14 @@ None. [Roadmap](../../product/roadmap.md) owns scope.
 
 ## Prepared assignments
 
-[Budget-aware planning](planning-budget/README.md) is a direct owner assignment.
+None.
 
 ## Preserved history
+
+Git checkpoint `08d2efa6` preserves the budget-aware planning assignment
+and checked handoffs. The [Linux evidence](../verification-evidence.md#planning-within-the-grant-on-linux)
+distinguishes affordable worker plans from verified completion in two
+unattended Nightwatch workflows.
 
 Git checkpoint `2675d143` preserves the simple planning assignment and
 checked handoffs. The [Linux evidence](../verification-evidence.md#planning-by-name-on-linux)
