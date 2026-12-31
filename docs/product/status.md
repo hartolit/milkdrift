@@ -74,7 +74,9 @@ and [**Delegate this workflow**](../../apps/web/README.md#start-with-a-goal)
 let the model split a goal into connected tasks. For [one goal without
 attachments](../reference/control-api.md#planning-a-single-goal) the planner
 can select the project, name dependencies and give each worker a completion
-criterion. A command check requires a successful final process call.
+criterion. The daemon limits the plan using remaining task slots and
+known worker costs, including project tools. Unknown costs or time spent
+after planning can still prevent a start. A command check requires a successful final process call.
 Text criteria still depend on the worker's judgment. Accepted work runs within
 the existing grant and limits. Both choices enable format retries and the
 browser lets the owner turn them off. Ongoing assessment needs a separate grant.

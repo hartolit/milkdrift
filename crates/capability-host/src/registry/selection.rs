@@ -357,8 +357,7 @@ impl CapabilityHost {
                 || generation.pending_limit.is_some_and(|limit| {
                     generation.active.saturating_add(generation.pending) >= limit
                 });
-            if busy && !(authority.is_method_preview() && requirement.exact_capability().is_some())
-            {
+            if busy && !(authority.is_preview() && requirement.exact_capability().is_some()) {
                 continue;
             }
             capacity_match = true;

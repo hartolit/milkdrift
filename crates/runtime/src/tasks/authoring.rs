@@ -1,6 +1,6 @@
 //! Prepare the second message of a planner start. A saved start carries
 //! the exact message and schema, even when future examples change.
-use super::{TaskRecord, TaskState, WorkflowRecord};
+use super::{TaskRecord, TaskRuntime, TaskState, WorkflowRecord, planning};
 use crate::RuntimeError;
 use milkdrift_blueprint::{
     MAX_TASK_BATCH_ACTIONS, MAX_TASK_TEXT_BYTES, TaskExecution, TaskId, TaskProjectAccess,
@@ -58,6 +58,7 @@ impl Planner {
 }
 
 pub(super) fn context(
+    runtime: &TaskRuntime,
     workflow: &WorkflowRecord,
     task: &TaskRecord,
 ) -> Result<(String, StructuredOutput), RuntimeError> {
@@ -92,7 +93,10 @@ pub(super) fn context(
             )
         });
     if workflow.finish_when_settled && (initial || retry) {
-        return goal_plan(workflow, task);
+        return goal_plan(
+            planning::options(runtime, workflow, task)?,
+            workflow.limits.tool_calls_per_task,
+        );
     }
     // A direct dependency does not make its own predecessors visible.
     let selected = |id: &TaskId| {
@@ -176,14 +180,17 @@ impl super::ModelResponseSource {
     /// # Errors
     /// Refuses a missing or malformed frozen planner request.
     pub fn expects_plan(&self) -> Result<bool, RuntimeError> {
-        let start = self
-            .task
-            .frozen
-            .as_ref()
-            .ok_or_else(|| invalid("planner start missing"))?;
-        let (_, schema) = super::dispatch::saved_context(start.dispatch.request())?;
-        Ok(schema.name() == PLAN)
+        Ok(plan_schema(&self.task)?.is_some())
     }
+}
+
+pub(super) fn plan_schema(task: &TaskRecord) -> Result<Option<StructuredOutput>, RuntimeError> {
+    let start = task
+        .frozen
+        .as_ref()
+        .ok_or_else(|| invalid("planner start missing"))?;
+    let (_, schema) = super::dispatch::saved_context(start.dispatch.request())?;
+    Ok((schema.name() == PLAN).then_some(schema))
 }
 
 fn proposal(
@@ -197,49 +204,63 @@ fn proposal(
 }
 
 fn goal_plan(
-    workflow: &WorkflowRecord,
-    task: &TaskRecord,
+    options: planning::Options,
+    tool_calls: u32,
 ) -> Result<(String, StructuredOutput), RuntimeError> {
-    let remaining = workflow
-        .limits
-        .tasks
-        .saturating_sub(workflow.admitted_tasks);
-    let limit = remaining.min(MAX_TASK_BATCH_ACTIONS as u64);
+    let planning::Options {
+        limit,
+        access,
+        uncertain,
+        tools_exhausted,
+    } = options;
     let question = json!({"type":"object","additionalProperties":false,"required":["question"],
         "properties":{"question":{"type":"string"}}});
     if limit == 0 {
         return proposal(
             PLAN,
-            "No worker slots remain. Return a question asking the owner how to proceed.".into(),
+            "No worker fits the remaining workflow limits. Return a question asking the owner how to proceed.".into(),
             question,
         );
     }
-    let mut access = vec!["answer"];
     let mut text = format!(
-        "Create the work needed to finish this goal. Return one JSON object with steps (1 to {limit}). Each runs on this model, with up to {} tool calls. The workflow ends after all steps succeed. Give each a short unique name using letters, digits or underscores. Use after for the names of steps that must succeed first. Their answers become inputs. Other steps can run independently.\n\
-         Each worker sees only its own instructions, done_when and those answers. Include concrete requirements, keep it short and let workers do the work. Use answer for text without tools.",
-        workflow.limits.tool_calls_per_task
+        "Create the work needed to finish this goal. Return one JSON object with steps (1 to {limit}). Use fewer steps when possible. Each runs on this model. The workflow ends after all steps succeed. Give each a short unique name using letters, digits or underscores. Use after for the names of steps that must succeed first. Their answers become inputs. Other steps can run independently.\n\
+         Each worker sees only its own instructions, done_when and those answers. Include concrete requirements. Keep it short. Refer to files by path and keep entire files out of the plan."
     );
-    if !task.definition.tools.is_empty() {
-        access.push("same");
+    if uncertain {
+        text.push_str(" Some costs are unknown.");
+    }
+    if access.contains(&"answer") {
+        text.push_str(" Use answer for text without tools.");
+    }
+    if access == ["answer"] {
+        if tools_exhausted {
+            text.push_str(" Project work exceeds the remaining allowance. If tools are needed, ask the owner for more allowance.");
+        }
+    } else {
+        text.push_str(&format!(" Workers with tools have up to {tool_calls} calls each. Combine related checks, fixes and retests where practical."));
+    }
+    if access.contains(&"same") {
         text.push_str(" Use same to keep the planner's tools and access.");
     }
-    let project = task.definition.execution.binding().is_some_and(|binding| {
-        binding
-            .paths
-            .iter()
-            .all(|path| path.path == binding.folder.requested)
-    });
+    let project = access.contains(&"project");
+    let check = access.contains(&"check");
     if project {
-        access.extend(["project", "check"]);
-        text.push_str(" Repeat the owner's file restrictions and supplied commands verbatim in each relevant step. Never guess command syntax or ask the owner to paste project files. Have workers inspect the project to find missing details. Use project for file work. For tests or commands use check only when the project provides a process tool. It has the same project access and requires the final command to succeed.");
+        text.push_str(" Repeat the owner's file restrictions and supplied commands verbatim in each relevant step. Never guess command syntax or ask the owner to paste project files. Have workers inspect the project to find missing details. Use project for file work.");
     }
-    text.push_str("\nAsk a question only for a decision that requires the owner. Otherwise return a complete plan. Choose steps that fit the goal.\n");
-    let example = if project && limit > 1 {
+    if check {
+        text.push_str(" For tests or commands use check only when the project provides a process tool. It has the same project access and requires the final command to succeed.");
+    }
+    text.push_str("\nAsk a question only for a decision that requires the owner. Otherwise return a complete plan.\n");
+    let example = if check && limit > 1 {
         text.push_str("Example for a project with a process tool\n");
         r#"{"steps":[{"after":[],"done_when":"Changes saved","instructions":"Edit only the requested files","name":"edit","use":"project"},{"after":["edit"],"done_when":"All tests pass","instructions":"Run tests, fix failures and retest","name":"verify","use":"check"}]}"#
+    } else if check {
+        text.push_str("Example for a project with a process tool\n");
+        r#"{"steps":[{"after":[],"done_when":"Changes saved and tests pass","instructions":"Edit only the requested files, run tests, fix failures and retest","name":"verify","use":"check"}]}"#
     } else if project {
         r#"{"steps":[{"after":[],"done_when":"Changes saved","instructions":"Edit only the requested files","name":"edit","use":"project"}]}"#
+    } else if !access.contains(&"answer") {
+        r#"{"steps":[{"after":[],"done_when":"The findings cite the evidence","instructions":"Explain the findings","name":"report","use":"same"}]}"#
     } else {
         r#"{"steps":[{"after":[],"done_when":"The findings cite the evidence","instructions":"Explain the findings","name":"report","use":"answer"}]}"#
     };
@@ -254,6 +275,32 @@ fn goal_plan(
     let schema = json!({"oneOf":[{"type":"object","additionalProperties":false,"required":["steps"],
             "properties":{"steps":{"type":"array","minItems":1,"maxItems":limit,"items":step}}},question]});
     proposal(PLAN, text, schema)
+}
+
+#[test]
+fn a_single_step_example_fits_the_frozen_choices() -> Result<(), Box<dyn std::error::Error>> {
+    let options = planning::Options {
+        limit: 1,
+        access: vec!["answer", "project", "check"],
+        uncertain: false,
+        tools_exhausted: false,
+    };
+    let (text, schema) = goal_plan(options, 8)?;
+    let example: Value = serde_json::from_str(text.lines().last().ok_or("missing example")?)?;
+    let steps = schema
+        .schema()
+        .value()
+        .pointer("/oneOf/0/properties/steps")
+        .ok_or("missing steps")?;
+    assert_eq!(steps.get("maxItems"), Some(&json!(1)));
+    assert_eq!(
+        steps.pointer("/items/properties/after/maxItems"),
+        Some(&json!(0))
+    );
+    assert_eq!(example.pointer("/steps/0/use"), Some(&json!("check")));
+    assert_eq!(example.pointer("/steps/0/after"), Some(&json!([])));
+    assert!(example.pointer("/steps/1").is_none());
+    Ok(())
 }
 
 pub(super) fn append_command_example(text: &mut String) {

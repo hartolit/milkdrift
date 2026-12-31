@@ -463,9 +463,9 @@ fn multiplied(value: u64, count: u64) -> Result<u64, AdapterError> {
         .checked_mul(count)
         .ok_or_else(|| rejected("model-loop reservation overflow"))
 }
-pub(super) fn reserve(
+pub(crate) fn reserve<'a>(
     model: &InvocationAdmissionEnvelope,
-    processes: &[&InvocationAdmissionEnvelope],
+    processes: impl Iterator<Item = &'a InvocationAdmissionEnvelope>,
     maximum_calls: u32,
 ) -> Result<InvocationAdmissionEnvelope, AdapterError> {
     let calls = u64::from(maximum_calls);
@@ -474,6 +474,7 @@ pub(super) fn reserve(
         .ok_or_else(|| rejected("model round overflow"))?;
     let mut process_duration = 0_u64;
     let mut process_bytes = 0_u64;
+    let mut process_calls = 0;
     for process in processes {
         if amount(process.input_units())? != 0
             || amount(process.output_units())? != 0
@@ -484,6 +485,7 @@ pub(super) fn reserve(
                 "process tools require ordinary unbilled process envelopes",
             ));
         }
+        process_calls = calls;
         process_duration = process_duration.max(amount(process.execution_duration_ms())?);
         process_bytes = process_bytes.max(amount(process.artifact_bytes())?);
     }
@@ -514,8 +516,5 @@ pub(super) fn reserve(
         cost,
     )
     .with_execution_duration_ms(AdmissionBound::Bounded(duration))
-    .with_nested_invocations(InvocationCounts::new(
-        if processes.is_empty() { 0 } else { calls },
-        calls,
-    )))
+    .with_nested_invocations(InvocationCounts::new(process_calls, calls)))
 }

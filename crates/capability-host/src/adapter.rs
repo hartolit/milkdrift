@@ -267,6 +267,13 @@ pub trait CapabilityAdapter: Send + Sync + 'static {
         None
     }
 
+    /// Upper bound for one model request or process call, using configuration alone.
+    /// `attached` means the process would mount the project. Return `None` if the
+    /// bound depends on task inputs. Planning never claims resources or authorizes entry.
+    fn planning_envelope(&self, _attached: bool) -> Option<InvocationAdmissionEnvelope> {
+        None
+    }
+
     /// Whether this adapter implements independent, explicitly selected inputs.
     /// Workflow-only adapters remain absent from the independent invocation catalog.
     fn accepts_direct_inputs(&self) -> bool {

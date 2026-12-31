@@ -194,12 +194,42 @@ fn execution_duration_ms(task_timeout_ms: u64, attached: bool) -> Option<u64> {
         .checked_add(command::attempt_duration_ms(task_timeout_ms)?)
 }
 
+fn worker_envelope(
+    setup: &ApprovedSetup,
+    attached: bool,
+    stdout_artifact: bool,
+) -> Result<InvocationAdmissionEnvelope, AdapterError> {
+    let d = units::deployment(setup).map_err(adapter_failure)?;
+    let duration = execution_duration_ms(d.recipe.task_timeout_ms, attached)
+        .ok_or_else(|| AdapterError::rejected("worker attempt duration bound overflow"))?;
+    Ok(InvocationAdmissionEnvelope::new(
+        AdmissionUnit::Unknown,
+        AdmissionBound::NotApplicable,
+        AdmissionBound::NotApplicable,
+        AdmissionBound::Bounded(
+            output_artifact_limit(d.recipe.output_bytes)
+                .map_err(adapter_failure)?
+                .checked_add(if stdout_artifact {
+                    d.recipe.output_bytes
+                } else {
+                    0
+                })
+                .ok_or_else(|| AdapterError::rejected("combined worker artifact bound overflow"))?,
+        ),
+        AdmissionBound::NotApplicable,
+    )
+    .with_execution_duration_ms(AdmissionBound::Bounded(duration)))
+}
+
 impl CapabilityAdapter for ManagedWorkerAdapter {
     fn task_authoring(&self) -> BTreeMap<OperationId, TaskAuthoringContract> {
         self.authoring.clone()
     }
     fn accepts_direct_inputs(&self) -> bool {
         true
+    }
+    fn planning_envelope(&self, attached: bool) -> Option<InvocationAdmissionEnvelope> {
+        worker_envelope(&self.setup, attached, true).ok()
     }
     fn admission_envelope(
         &self,
@@ -210,28 +240,7 @@ impl CapabilityAdapter for ManagedWorkerAdapter {
         let catalog = invocation.request().inputs().is_empty();
         let stdout_artifact = catalog || parse(invocation)?.stdout_artifact;
         let attached = self.project_root(invocation)?.is_some();
-        let d = units::deployment(&self.setup).map_err(adapter_failure)?;
-        let duration = execution_duration_ms(d.recipe.task_timeout_ms, attached)
-            .ok_or_else(|| AdapterError::rejected("worker attempt duration bound overflow"))?;
-        Ok(InvocationAdmissionEnvelope::new(
-            AdmissionUnit::Unknown,
-            AdmissionBound::NotApplicable,
-            AdmissionBound::NotApplicable,
-            AdmissionBound::Bounded(
-                output_artifact_limit(d.recipe.output_bytes)
-                    .map_err(adapter_failure)?
-                    .checked_add(if stdout_artifact {
-                        d.recipe.output_bytes
-                    } else {
-                        0
-                    })
-                    .ok_or_else(|| {
-                        AdapterError::rejected("combined worker artifact bound overflow")
-                    })?,
-            ),
-            AdmissionBound::NotApplicable,
-        )
-        .with_execution_duration_ms(AdmissionBound::Bounded(duration)))
+        worker_envelope(&self.setup, attached, stdout_artifact)
     }
     fn authority_requirements(&self) -> CapabilityExecutionRequirements {
         let mut requirements = CapabilityExecutionRequirements::default();

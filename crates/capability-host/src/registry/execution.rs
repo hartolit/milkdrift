@@ -5,9 +5,10 @@ use std::{
 
 use milkdrift_authority::{AuthorityEvaluator, CapabilityAuthorityScope};
 use milkdrift_capability::{
-    CancellationAcknowledgement, CancellationRequest, CapabilityDescriptor, CapabilityId,
-    CapabilityObservation, CapabilityRequirement, InvocationEvent, InvocationId, InvocationRequest,
-    OperationId, ResolvedCapabilitySnapshot, SideEffectClass,
+    CancellationAcknowledgement, CancellationRequest, CapabilityCategory, CapabilityDescriptor,
+    CapabilityId, CapabilityObservation, CapabilityRequirement, InvocationAdmissionEnvelope,
+    InvocationEvent, InvocationId, InvocationRequest, OperationId, ResolvedCapabilitySnapshot,
+    SideEffectClass,
 };
 use milkdrift_runtime::{
     CapabilityResolutionContext, ExecutionDispatch, ExecutionReporter, ExecutorError,
@@ -435,6 +436,35 @@ impl CapabilityHost {
 }
 
 impl TaskExecutor for CapabilityHost {
+    fn model_budget(
+        &self,
+        model: &ResolvedCapabilitySnapshot,
+        processes: &[ResolvedCapabilitySnapshot],
+        maximum_calls: u32,
+        attached: bool,
+    ) -> Option<InvocationAdmissionEnvelope> {
+        if model.category() != &CapabilityCategory::Model
+            || maximum_calls > milkdrift_runtime::StepAccount::MAX_TOOL_CALLS
+            || (maximum_calls == 0 && !processes.is_empty())
+            || processes.len() > 32
+            || processes
+                .iter()
+                .any(|tool| tool.category() != &CapabilityCategory::Process)
+        {
+            return None;
+        }
+        let quote = |snapshot: &ResolvedCapabilitySnapshot| {
+            let adapter = self.loop_adapter(snapshot).ok()?;
+            lifecycle_call(|| Ok(adapter.planning_envelope(attached))).ok()?
+        };
+        let model = quote(model)?;
+        if maximum_calls == 0 {
+            return Some(model);
+        }
+        let processes = processes.iter().map(quote).collect::<Option<Vec<_>>>()?;
+        crate::model_loop::reserve(&model, processes.iter(), maximum_calls).ok()
+    }
+
     fn pin_project_paths(
         &self,
         binding: &milkdrift_blueprint::TaskProjectBinding,

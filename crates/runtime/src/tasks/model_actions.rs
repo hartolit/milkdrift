@@ -271,20 +271,6 @@ impl TaskRuntime {
         .ok_or_else(|| invalid("admission workflow disappeared"))
     }
 
-    pub(super) fn validate_future_definition(
-        &self,
-        record: &WorkflowRecord,
-        definition: &milkdrift_blueprint::TaskDefinition,
-    ) -> Result<(), RuntimeError> {
-        self.check_selection(
-            &record.execution_authority,
-            record.steering.as_ref(),
-            definition,
-            false,
-        )
-        .map(|_| ())
-    }
-
     /// Check the task against a prospective start grant without reserving or starting work.
     ///
     /// # Errors
@@ -334,89 +320,7 @@ impl TaskRuntime {
             definition,
             preview,
         )
-    }
-
-    fn check_selection(
-        &self,
-        basis: &ExecutionAuthorityBasis,
-        steering: Option<&super::Steering>,
-        definition: &milkdrift_blueprint::TaskDefinition,
-        method_preview: bool,
-    ) -> Result<(u64, Vec<String>), RuntimeError> {
-        definition.validate().map_err(invalid)?;
-        if matches!(
-            definition.execution,
-            milkdrift_blueprint::TaskExecution::Project { .. }
-                | milkdrift_blueprint::TaskExecution::Explicit { .. }
-        ) {
-            return Err(invalid(
-                "project choices must be resolved by shared control admission",
-            ));
-        }
-        let context = crate::CapabilityResolutionContext::new(
-            basis.clone(),
-            super::admission::revision_identity(&serde_json::to_vec(definition)?)?,
-            milkdrift_blueprint::NodeId::new("future-admission").map_err(invalid)?,
-            milkdrift_persistence::NodeExecutionId::new("future-admission").map_err(invalid)?,
-            milkdrift_persistence::AttemptId::new("future-admission").map_err(invalid)?,
-        )
-        .with_project_binding(definition.execution.binding().cloned())
-        .with_filesystem(super::scheduling::filesystem(definition)?);
-        let context = if method_preview {
-            context.for_method_preview()
-        } else {
-            context
-        };
-        let resolved = self.executor.resolve_authorized(
-            &definition.capability,
-            &context,
-            self.authority.as_ref(),
-            self.clock.now()?.get(),
-        )?;
-        if let Some(direction) = steering {
-            direction
-                .check_executor(resolved.snapshot())
-                .map_err(invalid)?;
-        }
-        if !definition.tools.is_empty()
-            && resolved.descriptor().category() != &milkdrift_capability::CapabilityCategory::Model
-        {
-            return Err(invalid(
-                "only model task capabilities may select a model/tool catalog",
-            ));
-        }
-        if definition.actions.is_some()
-            && resolved.descriptor().category() != &milkdrift_capability::CapabilityCategory::Model
-        {
-            return Err(invalid(
-                "only model task capabilities may publish structured actions or request automatic feedback",
-            ));
-        }
-        let mut digests = vec![resolved.snapshot().digest().to_owned()];
-        for tool in &definition.tools {
-            if let milkdrift_blueprint::TaskTool::Process { capability } = tool {
-                let tool = self.executor.resolve_authorized(
-                    capability,
-                    &context,
-                    self.authority.as_ref(),
-                    self.clock.now()?.get(),
-                )?;
-                digests.push(tool.snapshot().digest().to_owned());
-                if let Some(direction) = steering {
-                    direction
-                        .check_executor(tool.snapshot())
-                        .map_err(|reason| invalid(format!("process tool: {reason}")))?;
-                }
-                if tool.descriptor().category()
-                    != &milkdrift_capability::CapabilityCategory::Process
-                {
-                    return Err(invalid(
-                        "process tools must select an ordinary process capability",
-                    ));
-                }
-            }
-        }
-        Ok((resolved.snapshot().descriptor_revision(), digests))
+        .map(|selection| selection.effects())
     }
 
     /// Exercise admission in fixtures where project defaults cannot change the batch.

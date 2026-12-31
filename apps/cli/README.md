@@ -105,6 +105,8 @@ by the workflow grant, even when the planner itself has no tools.
 Use [project preview](#work-in-a-project) to check the first task's access.
 For [one goal without attachments](../../docs/reference/control-api.md#planning-a-single-goal),
 the model can name steps and dependencies without copying project settings.
+The daemon limits the step count using available slots and known worker
+costs. A format retry spends part of that same allowance.
 If you need tests, include the expected result in the goal and inspect what ran.
 
 Use `workflow show WORKFLOW_ID` to see proposals, waits and task IDs, then

@@ -1,6 +1,101 @@
 use super::*;
 
 #[test]
+fn model_budget_uses_selected_generation_and_full_tool_reservation_without_entry() -> TestResult {
+    use milkdrift_capability::{
+        AdmissionBound, AdmissionUnit, CapabilityCategory, InvocationCounts,
+    };
+    use milkdrift_capability_host::{ModelToolLoopAdapter, StoreInvocationDataAccess};
+    use milkdrift_persistence::ArtifactReadAuthority;
+    use milkdrift_redb_store::RedbStore;
+    use milkdrift_runtime::TaskExecutor;
+
+    let host = host(BTreeMap::new(), 2)?;
+    let model = placed_descriptor("model", "local", Locality::Local, None)?;
+    let operation = OperationId::new("model.generate")?;
+    let selected = ResolvedCapabilitySnapshot::from_descriptor(&model, &operation)?;
+    let maximum = InvocationAdmissionEnvelope::new(
+        AdmissionUnit::ModelTokens,
+        AdmissionBound::Bounded(8_192),
+        AdmissionBound::Bounded(4_096),
+        AdmissionBound::Bounded(65_536),
+        AdmissionBound::NotApplicable,
+    )
+    .with_execution_duration_ms(AdmissionBound::Bounded(360_000));
+    let provider = Arc::new(FakeAdapter::new(model.identity().clone()));
+    let root = tempfile::tempdir()?;
+    let data = StoreInvocationDataAccess::new(
+        Arc::new(RedbStore::open(root.path().join("store"))?),
+        root.path().join("temporary"),
+        ArtifactReadAuthority::PublicOnly,
+    )?;
+    let adapter = ModelToolLoopAdapter::new(
+        model.clone(),
+        provider.clone(),
+        maximum.clone(),
+        host.clone(),
+        Arc::new(data),
+        Arc::new(GrantSetEvaluator::new(
+            PolicyId::new("planning")?,
+            1,
+            [],
+            BTreeMap::new(),
+        )?),
+        Arc::new(|| Err(AdapterError::rejected("planning must not enter the loop"))),
+    );
+    host.register(model.clone(), Arc::new(adapter), None)?;
+    assert_eq!(host.model_budget(&selected, &[], 0, false), Some(maximum));
+    let files = host
+        .model_budget(&selected, &[], 8, true)
+        .ok_or("missing file budget")?;
+    assert_eq!(files.execution_duration_ms().bounded(), Some(&3_240_000));
+    assert_eq!(
+        files.nested_invocations(),
+        Some(InvocationCounts::new(0, 8))
+    );
+
+    let process = DescriptorBuilder::new(
+        CapabilityId::new("process")?,
+        1,
+        CapabilityCategory::Process,
+        AdmissionConstraints::new(1, 0)?,
+        Locality::Local,
+    )
+    .operations(model.operations().clone())
+    .build()?;
+    let tools = [ResolvedCapabilitySnapshot::from_descriptor(
+        &process, &operation,
+    )?];
+    assert!(host.model_budget(&selected, &tools, 8, true).is_none());
+    let mut process_adapter = FakeAdapter::new(process.identity().clone());
+    process_adapter.planning = Some(|attached| {
+        InvocationAdmissionEnvelope::not_applicable().with_execution_duration_ms(
+            AdmissionBound::Bounded(if attached { 782_255 } else { 736_240 }),
+        )
+    });
+    let process_adapter = Arc::new(process_adapter);
+    host.register(process, process_adapter.clone(), None)?;
+    let worker = host
+        .model_budget(&selected, &tools, 8, true)
+        .ok_or("missing worker budget")?;
+    assert_eq!(worker.execution_duration_ms().bounded(), Some(&9_498_040));
+    assert_eq!(worker.input_units().bounded(), Some(&(9 * 8_192)));
+    assert_eq!(worker.output_units().bounded(), Some(&(9 * 4_096)));
+    assert_eq!(
+        worker.nested_invocations(),
+        Some(InvocationCounts::new(8, 8))
+    );
+    assert!(host.model_budget(&selected, &tools, 0, true).is_none());
+    assert!(host.model_budget(&selected, &tools, 17, true).is_none());
+    assert_eq!(provider.execute_count.load(Ordering::SeqCst), 0);
+    assert_eq!(process_adapter.execute_count.load(Ordering::SeqCst), 0);
+    host.begin_drain(model.identity(), model.descriptor_revision())?;
+    host.finish_drain(model.identity(), model.descriptor_revision())?;
+    assert!(host.model_budget(&selected, &[], 0, false).is_none());
+    Ok(())
+}
+
+#[test]
 fn resolution_is_stable_policy_constrained_and_health_aware() -> TestResult {
     let a = descriptor("cap-a", 1, "profile-a", 2)?;
     let b = descriptor("cap-b", 1, "profile-b", 2)?;

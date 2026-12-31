@@ -461,6 +461,19 @@ impl LocalProcessAdapter {
 }
 
 impl LocalProcessAdapter {
+    fn attempt_envelope(&self) -> Result<InvocationAdmissionEnvelope, AdapterError> {
+        let duration = monitor::admission_duration_ms(&self.profile)
+            .ok_or_else(|| AdapterError::rejected("process attempt duration bound overflow"))?;
+        Ok(InvocationAdmissionEnvelope::new(
+            milkdrift_capability::AdmissionUnit::Unknown,
+            AdmissionBound::NotApplicable,
+            AdmissionBound::NotApplicable,
+            AdmissionBound::Bounded(self.profile.limits.max_total_output_bytes),
+            AdmissionBound::NotApplicable,
+        )
+        .with_execution_duration_ms(AdmissionBound::Bounded(duration)))
+    }
+
     fn project_directory(
         &self,
         context: &milkdrift_capability_host::AdapterExecutionContext,
@@ -538,20 +551,15 @@ impl CapabilityAdapter for LocalProcessAdapter {
         self.authority_requirements.clone()
     }
 
+    fn planning_envelope(&self, _attached: bool) -> Option<InvocationAdmissionEnvelope> {
+        self.attempt_envelope().ok()
+    }
+
     fn admission_envelope(
         &self,
         _invocation: &AdapterInvocation<'_>,
     ) -> Result<InvocationAdmissionEnvelope, AdapterError> {
-        let duration = monitor::admission_duration_ms(&self.profile)
-            .ok_or_else(|| AdapterError::rejected("process attempt duration bound overflow"))?;
-        Ok(InvocationAdmissionEnvelope::new(
-            milkdrift_capability::AdmissionUnit::Unknown,
-            AdmissionBound::NotApplicable,
-            AdmissionBound::NotApplicable,
-            AdmissionBound::Bounded(self.profile.limits.max_total_output_bytes),
-            AdmissionBound::NotApplicable,
-        )
-        .with_execution_duration_ms(AdmissionBound::Bounded(duration)))
+        self.attempt_envelope()
     }
 
     fn start(&self) -> Result<(), AdapterError> {

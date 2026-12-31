@@ -1,8 +1,9 @@
 //! A project association applies to subsequent proposals, including replies from earlier planners.
 use super::{
-    Fixture, ModelAdmissionStatus, TaskBatch, TaskChange, TaskDefinition, TaskId, TestResult,
-    WorkflowId, actor,
+    Fixture, FixtureGrant, ModelAdmissionStatus, TaskBatch, TaskChange, TaskDefinition, TaskId,
+    TestResult, WorkflowCreate, WorkflowId, actor,
 };
+use milkdrift_authority::{AccessMode, FilesystemScope};
 use milkdrift_blueprint::{
     ProjectEnvironment, ProjectSettings, TaskExecution, TaskInputValue, TaskPathAccess,
     TaskProjectAccess, TaskTool,
@@ -11,6 +12,7 @@ use milkdrift_persistence::{
     DaemonDisplayName, ProjectMutation, ProjectOperation, ProjectRecord, ProjectStore,
     WorkflowReader,
 };
+use serde_json::json;
 use std::path::Path;
 
 fn request(
@@ -64,11 +66,299 @@ fn attach(fixture: &Fixture, root: &Path, workflow: &WorkflowId) -> TestResult<P
     Ok(project)
 }
 
+fn project_grant(root: &Path) -> TestResult<FixtureGrant> {
+    Ok(FixtureGrant {
+        paths: vec![FilesystemScope::from_canonical_host_path(
+            root,
+            [AccessMode::Read, AccessMode::Write].into(),
+        )?],
+        ..Default::default()
+    })
+}
+
+fn delegate_project(
+    fixture: &Fixture,
+    project: &ProjectRecord,
+    automatic_repair: bool,
+) -> TestResult<WorkflowId> {
+    let mut definition = without_files(serde_json::from_value(json!({
+        "title":"Plan","instructions":"Inspect the project and report.",
+        "capability":super::CapabilityRequirement::new(super::OperationId::new("model.generate")?)
+    }))?);
+    definition.actions = Some(super::TaskActionPolicy { automatic_repair });
+    let mut request: WorkflowCreate = serde_json::from_value(json!({
+        "project_id":project.id,"title":"Project plan",
+        "tasks":[{"alias":"plan","definition":definition}]
+    }))?;
+    request.limits.tool_calls_per_task = 2;
+    Ok(fixture
+        .control
+        .create(&actor()?, "delegate", request)?
+        .workflow)
+}
+
+fn quoted_fixture(
+    database: &Path,
+    folder: &Path,
+    duration_ms: u64,
+    instance: &str,
+) -> TestResult<Fixture> {
+    Fixture::with_grant(
+        database,
+        super::Arc::new(super::SystemBoundaryClock),
+        super::RedbStoreConfig::new(database),
+        instance,
+        FixtureGrant {
+            duration_ms: Some(duration_ms),
+            ..project_grant(&folder.canonicalize()?)?
+        },
+    )
+}
+
+fn quoted_plan(
+    database: &Path,
+    folder: &Path,
+    duration_ms: u64,
+    automatic_repair: bool,
+) -> TestResult<(Fixture, WorkflowId, super::ExecutionDispatch)> {
+    let root = folder.canonicalize()?;
+    let fixture = quoted_fixture(database, &root, duration_ms, "quoted")?;
+    let project = register(&fixture, &root)?;
+    let workflow = delegate_project(&fixture, &project, automatic_repair)?;
+    let dispatch = fixture.runtime.tick(1)?.pop().ok_or("missing planner")?;
+    assert!(dispatch.task_tools().is_empty());
+    Ok((fixture, workflow, dispatch))
+}
+
+fn check_offer(
+    dispatch: &super::ExecutionDispatch,
+    limit: u64,
+    choices: serde_json::Value,
+) -> TestResult {
+    let request = super::authoring::model_request(dispatch)?;
+    let schema = request
+        .body()
+        .structured_output()
+        .ok_or("missing plan")?
+        .schema()
+        .value();
+    if limit == 0 {
+        assert_eq!(schema.get("required"), Some(&json!(["question"])));
+        assert!(schema.pointer("/properties/steps").is_none());
+    } else {
+        let steps = schema
+            .pointer("/oneOf/0/properties/steps")
+            .ok_or("missing steps")?;
+        assert_eq!(steps.get("maxItems"), Some(&json!(limit)));
+        assert_eq!(steps.pointer("/items/properties/use/enum"), Some(&choices));
+    }
+    Ok(())
+}
+
+#[test]
+fn worker_estimate_requires_the_same_registered_folder_and_reviewed_version() -> TestResult {
+    let database = tempfile::tempdir()?;
+    let folder = tempfile::tempdir()?;
+    let fixture = Fixture::open(database.path())?;
+    let project = register(&fixture, folder.path())?;
+    let workflow = delegate_project(&fixture, &project, true)?;
+    let record = fixture
+        .runtime
+        .workflow(&workflow)?
+        .ok_or("missing workflow")?;
+    let planner = &record
+        .tasks
+        .values()
+        .next()
+        .ok_or("missing planner")?
+        .definition;
+    let estimate = super::TaskControlService::planning_project(fixture.store.clone());
+    let worker = estimate(&workflow, planner).ok_or("missing worker estimate")?;
+    assert!(worker.actions.is_none() && planner.tools.is_empty());
+    assert_eq!(worker.tools, [TaskTool::ReadFile, TaskTool::WriteFile]);
+    for different_project in [false, true] {
+        let mut other = planner.clone();
+        let TaskExecution::Bound { binding } = &mut other.execution else {
+            return Err("unbound planner".into());
+        };
+        if different_project {
+            binding.project_id.push_str("-other");
+        } else {
+            binding.folder.identity.push_str("-other");
+        }
+        assert!(estimate(&workflow, &other).is_none());
+    }
+    change_settings(&fixture, project)?;
+    assert!(estimate(&workflow, planner).is_none());
+    Ok(())
+}
+
+#[test]
+fn plan_counts_the_current_turn_and_prices_project_workers_with_their_own_tools() -> TestResult {
+    // The planner needs one turn. A worker using the project can take three
+    // turns, including one after each of its two allowed calls.
+    for (duration, limit, choices) in [
+        (1_000, 0, json!([])),
+        (3_999, 2, json!(["answer"])),
+        (4_000, 1, json!(["answer", "project"])),
+        (6_999, 1, json!(["answer", "project"])),
+        (7_000, 2, json!(["answer", "project"])),
+    ] {
+        let database = tempfile::tempdir()?;
+        let folder = tempfile::tempdir()?;
+        let (fixture, workflow, dispatch) =
+            quoted_plan(database.path(), folder.path(), duration, false)?;
+        check_offer(&dispatch, limit, choices)?;
+
+        // Two answers would fit at 6,999 ms. The frozen schema nevertheless
+        // permits only one step, even if the provider ignores that constraint.
+        let mode = if duration == 6_999 {
+            "answer"
+        } else {
+            "project"
+        };
+        let planner = TaskId::new(dispatch.node().as_str())?;
+        fixture.respond(
+            dispatch,
+            "Plan",
+            Some(json!({"steps":[
+                {"after":[],"name":"inspect","use":mode,
+                 "instructions":"Inspect the project.","done_when":"The result is known."},
+                {"after":["inspect"],"name":"report","use":mode,
+                 "instructions":"Save the result.","done_when":"A report is available."}
+            ]})),
+        )?;
+        fixture.process()?;
+        fixture.process()?;
+        let record = fixture
+            .runtime
+            .workflow(&workflow)?
+            .ok_or("missing workflow")?;
+        let decision = record.admissions.get(&planner).ok_or("missing decision")?;
+        assert_eq!(record.committed_allowance.duration_ms, Some(1_000));
+        if duration != 7_000 {
+            assert_eq!(
+                decision.status,
+                ModelAdmissionStatus::Rejected,
+                "{decision:?}"
+            );
+            assert!(decision.aliases.is_empty() && !decision.repair_allowed);
+            assert_eq!(record.tasks.len(), 1);
+            assert!(fixture.runtime.tick(1)?.is_empty());
+            continue;
+        }
+        assert_eq!(
+            decision.status,
+            ModelAdmissionStatus::Accepted,
+            "{decision:?}"
+        );
+        assert_eq!(decision.aliases.len(), 2);
+        for id in decision.aliases.values() {
+            let worker = record.tasks.get(id).ok_or("worker missing")?;
+            assert!(worker.definition.tools.contains(&TaskTool::WriteFile));
+            assert!(worker.frozen.is_none());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn retry_counts_prior_spending_and_redispatches_the_frozen_offer() -> TestResult {
+    let database = tempfile::tempdir()?;
+    let folder = tempfile::tempdir()?;
+    let (fixture, workflow, dispatch) = quoted_plan(database.path(), folder.path(), 7_000, true)?;
+    check_offer(&dispatch, 2, json!(["answer", "project"]))?;
+    fixture.respond(dispatch, "Rejected", Some(json!({"steps":[]})))?;
+    fixture.process()?;
+    fixture.process()?;
+    let retry = fixture.runtime.tick(1)?.pop().ok_or("missing retry")?;
+    check_offer(&retry, 1, json!(["answer", "project"]))?;
+    drop(fixture);
+
+    let fixture = quoted_fixture(database.path(), folder.path(), 7_000, "recovered")?;
+    fixture.runtime.recover()?;
+    let recovered = fixture.runtime.tick(1)?.pop().ok_or("missing redispatch")?;
+    assert_eq!(recovered, retry);
+    let planner = TaskId::new(recovered.node().as_str())?;
+    fixture.respond(
+        recovered,
+        "Corrected",
+        Some(json!({"steps":[
+            {"after":[],"name":"inspect","use":"project",
+             "instructions":"Inspect the project.","done_when":"The result is known."}
+        ]})),
+    )?;
+    fixture.process()?;
+    let record = fixture
+        .runtime
+        .workflow(&workflow)?
+        .ok_or("missing workflow")?;
+    let decision = record.admissions.get(&planner).ok_or("missing decision")?;
+    assert_eq!(
+        decision.status,
+        ModelAdmissionStatus::Accepted,
+        "{decision:?}"
+    );
+    assert_eq!(record.tasks.len(), 3);
+    assert_eq!(record.committed_allowance.duration_ms, Some(2_000));
+    Ok(())
+}
+
+#[test]
+fn typed_workers_cannot_bypass_the_budget_or_trigger_a_format_retry() -> TestResult {
+    let database = tempfile::tempdir()?;
+    let folder = tempfile::tempdir()?;
+    let (fixture, workflow, dispatch) = quoted_plan(database.path(), folder.path(), 6_999, true)?;
+    let planner = TaskId::new(dispatch.node().as_str())?;
+    let mut definition: TaskDefinition = serde_json::from_value(json!({
+        "title":"Inspect","instructions":"Inspect the project.",
+        "capability":super::CapabilityRequirement::new(super::OperationId::new("model.generate")?)
+    }))?;
+    definition.execution = TaskExecution::Project {
+        expected_generation: 1,
+    };
+    let batch = TaskBatch {
+        expected_generation: fixture.generation(&workflow, &planner)?,
+        changes: vec![
+            TaskChange::Add {
+                alias: TaskId::new("inspect")?,
+                definition: definition.clone(),
+            },
+            TaskChange::Add {
+                alias: TaskId::new("report")?,
+                definition,
+            },
+        ],
+    };
+    fixture.respond(dispatch, "Plan", Some(serde_json::to_value(batch)?))?;
+    fixture.process()?;
+    fixture.process()?;
+    let record = fixture
+        .runtime
+        .workflow(&workflow)?
+        .ok_or("missing workflow")?;
+    let decision = record.admissions.get(&planner).ok_or("missing decision")?;
+    assert_eq!(
+        decision.status,
+        ModelAdmissionStatus::Rejected,
+        "{decision:?}"
+    );
+    assert!(
+        decision
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("duration")),
+        "{decision:?}"
+    );
+    assert!(decision.aliases.is_empty() && !decision.repair_allowed);
+    assert_eq!(record.tasks.len(), 1);
+    assert_eq!(record.committed_allowance.duration_ms, Some(1_000));
+    assert!(fixture.runtime.tick(1)?.is_empty());
+    Ok(())
+}
+
 #[test]
 fn plan_uses_reviewed_defaults_and_refuses_stale_or_unavailable_project_access() -> TestResult {
-    use milkdrift_authority::{AccessMode, FilesystemScope};
-    use serde_json::json;
-
     for (mode, stale, authorized) in [
         ("project", false, true),
         ("project", true, true),
@@ -78,13 +368,11 @@ fn plan_uses_reviewed_defaults_and_refuses_stale_or_unavailable_project_access()
         let database = tempfile::tempdir()?;
         let folder = tempfile::tempdir()?;
         let root = folder.path().canonicalize()?;
-        let mut grant = super::FixtureGrant::default();
-        if authorized {
-            grant.paths.push(FilesystemScope::from_canonical_host_path(
-                &root,
-                [AccessMode::Read, AccessMode::Write].into(),
-            )?);
-        }
+        let grant = if authorized {
+            project_grant(&root)?
+        } else {
+            FixtureGrant::default()
+        };
         let fixture = Fixture::with_grant(
             database.path(),
             super::Arc::new(super::SystemBoundaryClock),
@@ -93,21 +381,7 @@ fn plan_uses_reviewed_defaults_and_refuses_stale_or_unavailable_project_access()
             grant,
         )?;
         let project = register(&fixture, &root)?;
-        let mut definition = without_files(serde_json::from_value(json!({
-            "title":"Plan","instructions":"Inspect the project and report.",
-            "capability":super::CapabilityRequirement::new(super::OperationId::new("model.generate")?)
-        }))?);
-        definition.actions = Some(super::TaskActionPolicy {
-            automatic_repair: true,
-        });
-        let request = serde_json::from_value(json!({
-            "project_id":project.id,"title":"Project plan",
-            "tasks":[{"alias":"plan","definition":definition}]
-        }))?;
-        let workflow = fixture
-            .control
-            .create(&actor()?, "delegate", request)?
-            .workflow;
+        let workflow = delegate_project(&fixture, &project, true)?;
         let dispatch = fixture.runtime.tick(1)?.pop().ok_or("missing planner")?;
         let request = super::authoring::model_request(&dispatch)?;
         let context = request
@@ -440,8 +714,6 @@ fn automatic_project_refusals_leave_the_planner_and_other_changes_untouched() ->
 
 #[test]
 fn malformed_project_proposals_get_only_matching_format_hints_after_restart() -> TestResult {
-    use serde_json::json;
-
     for recognized in [true, false] {
         let database = tempfile::tempdir()?;
         let fixture = Fixture::open(database.path())?;

@@ -94,6 +94,14 @@ fn registration_binds_bytes_profile_policy_trust_and_attempt_provenance() -> Tes
     let first_envelope = adapter.admission_envelope(&invocation)?;
     let second_envelope = adapter.admission_envelope(&invocation)?;
     assert_eq!(first_envelope, second_envelope);
+    assert_eq!(
+        adapter.planning_envelope(false).as_ref(),
+        Some(&first_envelope)
+    );
+    assert_eq!(
+        adapter.planning_envelope(true).as_ref(),
+        Some(&first_envelope)
+    );
     assert!(matches!(
         first_envelope.input_units(),
         AdmissionBound::NotApplicable

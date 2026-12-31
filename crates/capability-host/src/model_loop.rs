@@ -29,6 +29,7 @@ mod files;
 mod process;
 mod reporting;
 use process::{process_definition, process_request};
+pub(crate) use reporting::reserve;
 use reporting::{LoopReports, RoundReports};
 
 const STEP_BLOCKED: &str = "The workflow held or refused the next step. This partial conversation ended before that call and will not restart automatically.";
@@ -217,12 +218,9 @@ impl ModelToolLoopAdapter {
                 &request,
                 &selected_context,
             ))?;
-        let envelope = reporting::reserve(
+        let envelope = reserve(
             &self.maximum_model,
-            &processes
-                .iter()
-                .map(|tool| &tool.maximum)
-                .collect::<Vec<_>>(),
+            processes.iter().map(|tool| &tool.maximum),
             context.maximum_tool_calls,
         )?;
         reporting::fits(prepared.envelope(), &self.maximum_model)?;
@@ -651,6 +649,10 @@ impl ModelToolLoopAdapter {
 }
 
 impl CapabilityAdapter for ModelToolLoopAdapter {
+    fn planning_envelope(&self, _attached: bool) -> Option<InvocationAdmissionEnvelope> {
+        Some(self.maximum_model.clone())
+    }
+
     fn native_write_directories(
         &self,
         invocation: &AdapterInvocation<'_>,

@@ -181,6 +181,13 @@ fn fail(error: impl std::fmt::Display) -> AdapterError {
 }
 
 impl CapabilityAdapter for ManagedModelAdapter {
+    fn planning_envelope(
+        &self,
+        _attached: bool,
+    ) -> Option<milkdrift_capability::InvocationAdmissionEnvelope> {
+        self.inner.maximum_admission_envelope().ok()
+    }
+
     fn accepts_direct_inputs(&self) -> bool {
         true
     }

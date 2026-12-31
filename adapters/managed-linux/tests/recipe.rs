@@ -272,7 +272,7 @@ fn attached_model_profile_retains_exact_service_dependency_and_never_owns_endpoi
         model.ownership,
         milkdrift_capability::managed::ResourceOwnership::Attached
     );
-    for descriptor in setup.capabilities {
+    for descriptor in &setup.capabilities {
         assert!(
             descriptor
                 .extensions()
@@ -280,6 +280,55 @@ fn attached_model_profile_retains_exact_service_dependency_and_never_owns_endpoi
                 .any(|k| k.as_str() == MANAGED_BINDING_EXTENSION)
         );
     }
+    check_planning_bounds(root.path(), platform, setup)?;
+    Ok(())
+}
+
+fn check_planning_bounds(
+    root: &Path,
+    platform: LinuxManagedPlatform,
+    setup: milkdrift_persistence::managed::ApprovedSetup,
+) -> Result {
+    use milkdrift_capability_host::{
+        CapabilityAdapter, InMemorySecretResolver, StoreInvocationDataAccess,
+    };
+    use milkdrift_managed_linux::{ManagedModelAdapter, ManagedWorkerAdapter};
+    use milkdrift_persistence::ArtifactReadAuthority;
+    use milkdrift_redb_store::RedbStore;
+    use std::sync::Arc;
+
+    let platform = Arc::new(platform);
+    let store = Arc::new(RedbStore::open(root.join("store"))?);
+    let data = Arc::new(StoreInvocationDataAccess::new(
+        store.clone(),
+        root.join("temporary"),
+        ArtifactReadAuthority::PublicOnly,
+    )?);
+    let worker =
+        ManagedWorkerAdapter::new(platform.clone(), store.clone(), setup.clone(), data.clone())?;
+    let model = ManagedModelAdapter::new(
+        platform,
+        store,
+        setup,
+        Arc::new(InMemorySecretResolver::new()),
+        data,
+    )?;
+    let single = model
+        .planning_envelope(false)
+        .ok_or("missing model bound")?;
+    assert_eq!(single.execution_duration_ms().bounded(), Some(&3_000));
+    assert_eq!(single.input_units().bounded(), Some(&8_192));
+    assert_eq!(single.output_units().bounded(), Some(&4_096));
+
+    let isolated = worker
+        .planning_envelope(false)
+        .ok_or("missing worker bound")?;
+    let attached = worker
+        .planning_envelope(true)
+        .ok_or("missing project bound")?;
+    assert_eq!(isolated.execution_duration_ms().bounded(), Some(&721_240));
+    assert_eq!(attached.execution_duration_ms().bounded(), Some(&767_255));
+    assert_eq!(isolated.artifact_bytes(), attached.artifact_bytes());
     Ok(())
 }
 

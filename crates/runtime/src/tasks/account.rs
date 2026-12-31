@@ -53,6 +53,60 @@ pub(super) fn reserve(
     let artifact_limit = dispatch
         .task_output_bytes()
         .ok_or_else(|| denied("task artifact ceiling is absent"))?;
+    let (reservation, currency) = accumulate(
+        workflow.allowance,
+        workflow.committed_allowance,
+        workflow.spending_currency.as_deref(),
+        envelope,
+        charge_duration(dispatch, duration_maximum_ms),
+        artifact_limit,
+    )?;
+    let concurrent = workflow
+        .tasks
+        .values()
+        .filter(|task| {
+            task.frozen.as_ref().is_some_and(|start| start.entered) && !task.state.is_settled()
+        })
+        .count();
+    let concurrent = u32::try_from(concurrent)
+        .ok()
+        .and_then(|count| count.checked_add(1))
+        .ok_or_else(|| denied("concurrency reservation overflow"))?;
+    if workflow
+        .allowance
+        .concurrency
+        .is_none_or(|maximum| concurrent > maximum)
+    {
+        return Err(denied(
+            "concurrent external execution allowance exhausted or absent",
+        ));
+    }
+    // Old starts cannot borrow a later grant's increase, even when both
+    // grants remain valid. Compare the whole account, including this entry.
+    if dispatch.execution_authority() != &workflow.execution_authority
+        && !(AuthorityBudget {
+            concurrency: Some(concurrent),
+            ..reservation
+        })
+        .fits_within(dispatch.resolution_authorization().evaluated_budget())
+    {
+        return Err(denied(
+            "the frozen execution grant cannot cover cumulative spending",
+        ));
+    }
+    Ok((reservation, currency))
+}
+
+// Planning can try a sequence of charges without reserving it or
+// assuming those workers will run concurrently.
+pub(super) fn accumulate(
+    ceiling: AuthorityBudget,
+    prior: AuthorityBudget,
+    spending_currency: Option<&str>,
+    envelope: &InvocationAdmissionEnvelope,
+    duration_ms: u64,
+    artifact_limit: u64,
+) -> Result<(AuthorityBudget, Option<String>), RuntimeError> {
     let artifact_bytes = match envelope.artifact_bytes() {
         AdmissionBound::Bounded(value) => (*value).min(artifact_limit),
         AdmissionBound::NotApplicable => 0,
@@ -62,18 +116,14 @@ pub(super) fn reserve(
         .checked_add(bounded(envelope.output_units(), "output units")?)
         .ok_or_else(|| denied("unit reservation overflow"))?;
     let (cost_minor, currency) = match envelope.monetary_cost() {
-        AdmissionBound::NotApplicable => (0, workflow.spending_currency.clone()),
+        AdmissionBound::NotApplicable => (0, spending_currency.map(str::to_owned)),
         AdmissionBound::Unknown => {
             return Err(denied(
                 "external monetary allowance has no enforceable bound",
             ));
         }
         AdmissionBound::Bounded(value) => {
-            if workflow
-                .spending_currency
-                .as_deref()
-                .is_some_and(|currency| currency != value.currency())
-            {
+            if spending_currency.is_some_and(|currency| currency != value.currency()) {
                 return Err(denied("workflow spending account cannot mix currencies"));
             }
             let minor = value
@@ -93,8 +143,6 @@ pub(super) fn reserve(
                 .and_then(|value| value.checked_add(1))
         })
         .ok_or_else(|| denied("invocation reservation overflow"))?;
-    let prior = workflow.committed_allowance;
-    let ceiling = workflow.allowance;
     let reservation = AuthorityBudget {
         invocations: add(
             prior.invocations,
@@ -117,44 +165,12 @@ pub(super) fn reserve(
         )?,
         duration_ms: add(
             prior.duration_ms,
-            charge_duration(dispatch, duration_maximum_ms),
+            duration_ms,
             ceiling.duration_ms,
             "execution duration",
         )?,
         concurrency: None,
     };
-    let concurrent = workflow
-        .tasks
-        .values()
-        .filter(|task| {
-            task.frozen.as_ref().is_some_and(|start| start.entered) && !task.state.is_settled()
-        })
-        .count();
-    let concurrent = u32::try_from(concurrent)
-        .ok()
-        .and_then(|count| count.checked_add(1))
-        .ok_or_else(|| denied("concurrency reservation overflow"))?;
-    if ceiling
-        .concurrency
-        .is_none_or(|maximum| concurrent > maximum)
-    {
-        return Err(denied(
-            "concurrent external execution allowance exhausted or absent",
-        ));
-    }
-    // Old starts cannot borrow a later grant's increase, even when both
-    // grants remain valid. Compare the whole account, including this entry.
-    if dispatch.execution_authority() != &workflow.execution_authority
-        && !(AuthorityBudget {
-            concurrency: Some(concurrent),
-            ..reservation
-        })
-        .fits_within(dispatch.resolution_authorization().evaluated_budget())
-    {
-        return Err(denied(
-            "the frozen execution grant cannot cover cumulative spending",
-        ));
-    }
     Ok((reservation, currency))
 }
 

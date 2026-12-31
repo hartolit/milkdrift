@@ -270,6 +270,12 @@ IDs and receipt commit together. Exact replay cannot add the
 children again. The authoring generation changes with edits and starts; the source task's own progress
 reports do not invalidate its snapshot. A competing edit/start requires a refreshed proposal.
 
+[Planning](src/tasks/planning.rs) tries the planner and future workers
+against a copy of the account. The request keeps the affordable step count
+and access choices across restarts. A fresh retry sees the cost of earlier
+attempts. Admission checks known costs for the actual selection again.
+Only entry can reserve resources.
+
 [Planner context](src/tasks/authoring.rs) for edits follows the task's direct connections.
 The example keeps the selected executor and the scope of any tools but starts
 with a worker. A planner must explicitly ask a later task to propose changes.

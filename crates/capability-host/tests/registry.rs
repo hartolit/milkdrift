@@ -101,6 +101,7 @@ struct AdapterControl {
 
 struct FakeAdapter {
     capability: CapabilityId,
+    planning: Option<fn(bool) -> InvocationAdmissionEnvelope>,
     execute_count: AtomicUsize,
     cancel_count: AtomicUsize,
     panic_execute: AtomicBool,
@@ -114,6 +115,7 @@ impl FakeAdapter {
     fn new(capability: CapabilityId) -> Self {
         Self {
             capability,
+            planning: None,
             execute_count: AtomicUsize::new(0),
             cancel_count: AtomicUsize::new(0),
             panic_execute: AtomicBool::new(false),
@@ -143,6 +145,10 @@ impl FakeAdapter {
 }
 
 impl CapabilityAdapter for FakeAdapter {
+    fn planning_envelope(&self, attached: bool) -> Option<InvocationAdmissionEnvelope> {
+        self.planning.map(|quote| quote(attached))
+    }
+
     fn admission_envelope(
         &self,
         _invocation: &AdapterInvocation<'_>,

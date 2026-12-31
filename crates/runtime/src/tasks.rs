@@ -22,6 +22,8 @@ mod inputs;
 mod legacy;
 mod model_actions;
 mod peer;
+mod plan_selection;
+mod planning;
 pub use peer::{
     MAX_PEER_PROOF_BYTES, MAX_PEER_PROOF_EVENTS, PeerBinding, PeerLookup, PeerObservationProof,
     PeerRecovery, PeerResolution,
@@ -557,9 +559,12 @@ impl WorkflowRecord {
     }
 }
 
+type PlanningProject = dyn Fn(&WorkflowId, &TaskDefinition) -> Option<TaskDefinition> + Send + Sync;
+
 /// One ordinary scheduler. The daemon supplies bounded workers; this service owns no thread.
 pub struct TaskRuntime {
     store: Arc<dyn WorkflowStore>,
+    planning_project: Option<Box<PlanningProject>>,
     executor: Arc<dyn TaskExecutor>,
     authority: Arc<dyn AuthorityEvaluator>,
     clock: Arc<dyn BoundaryClock>,
@@ -616,6 +621,7 @@ impl TaskRuntime {
     ) -> Self {
         Self {
             store,
+            planning_project: None,
             executor,
             authority,
             clock,
@@ -631,6 +637,18 @@ impl TaskRuntime {
             resources_released: std::sync::atomic::AtomicBool::new(false),
             admission_closed: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Ask the project owner which tools a worker would inherit from the
+    /// planner's reviewed project. The answer only informs the estimate.
+    /// Actual proposals still need ordinary project admission.
+    #[must_use]
+    pub fn with_planning_project(
+        mut self,
+        resolve: impl Fn(&WorkflowId, &TaskDefinition) -> Option<TaskDefinition> + Send + Sync + 'static,
+    ) -> Self {
+        self.planning_project = Some(Box::new(resolve));
+        self
     }
 
     /// Bounds dispatched and unresolved starts across all workflows on this daemon.

@@ -318,7 +318,7 @@ impl TaskRuntime {
         };
         for task in record.tasks.values() {
             guard_project_settings(&mut record.admission_project_guard, &task.definition)?;
-            self.validate_future_definition(&record, &task.definition)?;
+            self.validate_future_definition(&record, &task.definition, None)?;
         }
         if request.project_id.as_ref() != record.admission_project_guard.as_ref().map(|(id, _)| id)
         {
@@ -524,6 +524,7 @@ impl TaskRuntime {
                 }
             },
         };
+        let mut forecast = None;
         if let Some(activation) = origin.method() {
             method::check(&record, activation, &batch)?;
         }
@@ -536,6 +537,15 @@ impl TaskRuntime {
                 ));
             }
             super::model_actions::check_admission(&record, source, &batch, repair)?;
+            // Typed replies and format retries spend the same grant as
+            // named plans. Replay has already returned the original receipt.
+            let planner = record
+                .tasks
+                .get(source)
+                .ok_or_else(|| invalid("missing planner"))?;
+            if super::authoring::plan_schema(planner)?.is_some() {
+                forecast = Some(super::planning::Forecast::new(&record));
+            }
         } else {
             // Progress and redispatch do not change a pause or stop decision.
             // Renewal must still name the generation of the observed spending.
@@ -660,7 +670,7 @@ impl TaskRuntime {
                 }
                 TaskChange::Add { alias, definition } => {
                     guard_project_settings(&mut record.admission_project_guard, &definition)?;
-                    self.validate_future_definition(&record, &definition)?;
+                    self.validate_future_definition(&record, &definition, forecast.as_mut())?;
                     let definition = remap_definition(definition, &aliases, &record.tasks)?;
                     let id = aliases
                         .get(&alias)
@@ -709,7 +719,7 @@ impl TaskRuntime {
                     {
                         guard_project_settings(&mut record.admission_project_guard, &definition)?;
                     }
-                    self.validate_future_definition(&record, &definition)?;
+                    self.validate_future_definition(&record, &definition, forecast.as_mut())?;
                     let definition = remap_definition(definition, &aliases, &record.tasks)?;
                     reviewed.push(task.clone());
                     let version = record.steering.as_ref().map(|s| s.version);

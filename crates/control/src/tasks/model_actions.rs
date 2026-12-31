@@ -125,7 +125,9 @@ impl Proposal {
             }
             Self::Assessment(serde_json::from_value(value)?)
         } else if value.get("steps").is_some() || value.get("question").is_some() {
-            if !record.expects_plan()? {
+            if let Some(steps) = value.get("steps").and_then(Value::as_array) {
+                record.check_plan_steps(steps)?;
+            } else if !record.expects_plan()? {
                 return Err(invalid(
                     "This planner needs edits against its current snapshot.",
                 ));

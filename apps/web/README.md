@@ -25,6 +25,8 @@ models, set the planner's **Task access** to **No project folder or tools**.
 Choose the project and describe the outcome. Workers can inspect the
 files using project defaults. For a [single goal without attachments](../../docs/reference/control-api.md#planning-a-single-goal)
 the model names the workers, the answers each one needs and what to check.
+Milkdrift tells it how many workers fit the remaining limits. Allowing
+more tool calls per worker can leave room for fewer workers.
 It can request a command check when the project can run programs. Check the
 results to see which tests ran. A successful command alone cannot tell you.
 

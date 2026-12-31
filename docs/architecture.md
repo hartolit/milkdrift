@@ -308,7 +308,16 @@ It resolves the actual inputs before freezing a new start. A planner starting
 [one goal](reference/control-api.md#planning-a-single-goal) can name workers
 and their direct predecessors. Control expands those choices into required
 tasks with success dependencies and named answers. The frozen selection
-supplies the capability and reviewed project generation. A planner editing work
+supplies the capability and reviewed project generation.
+[Planning](../crates/runtime/src/tasks/planning.rs) asks control for the
+reviewed project defaults and the host for the cost of the selected model
+and tools. Runtime applies the same cumulative account rules used at entry
+to a private copy. It checks each worker against the live clock separately
+because the clock measures elapsed time. The saved request carries the
+resulting step limit and access choices. Admission checks the proposed
+workers together without preparing tools or spending the grant.
+
+A planner editing work
 sees its own task, direct dependencies and correction target, with an omitted count.
 The [authoring message](../crates/runtime/src/tasks/authoring.rs) describes
 the accepted start. It leaves out the predecessors of those dependencies.

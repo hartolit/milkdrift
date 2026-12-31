@@ -424,6 +424,9 @@ impl Owner {
                                 .map_err(|error| error.to_string())?,
                         ),
                     )
+                    .with_planning_project(milkdrift_control::TaskControlService::planning_project(
+                        store.clone(),
+                    ))
                     .with_wake(wake.clone())
                     .with_maximum_active_tasks(runtime_plan.global_concurrency)
                     .map_err(|error| error.to_string())?,

@@ -93,7 +93,7 @@ fn plan_survives_restart_and_passes_only_direct_answers_before_completion() -> T
     let plan = json!({"steps":[
         draft(),
         {"after":["draft"],"done_when":"The totals match.","instructions":"Check the totals.",
-            "name":"review","use":"same"},
+            "name":"review","use":"answer"},
         {"after":["review"],"done_when":"The verdict is clear.","instructions":"Explain the verdict.",
             "name":"publish","use":"answer"}
     ]});
@@ -249,6 +249,8 @@ fn question_waits_and_an_invalid_plan_admits_no_partial_work() -> TestResult {
             "instructions":"Publish the report.","done_when":"A report is available."}]}),
         json!({"steps":[draft(),{"after":[],"name":"inspect","use":"project",
             "instructions":"Read the notes.","done_when":"A summary is available."}]}),
+        json!({"steps":[draft(),{"after":[],"name":"inspect","use":"same",
+            "instructions":"Use the planner's tools.","done_when":"A summary is available."}]}),
     ] {
         let asks = proposal.get("steps").is_none();
         let root = tempfile::tempdir()?;

@@ -27,9 +27,10 @@ use milkdrift_blueprint::{
     TaskInputValue, TaskTool, WorkflowCreate, WorkflowId,
 };
 use milkdrift_capability::{
-    BoundedJson, CancellationAcknowledgement, CancellationRequest, CapabilityDescriptorDocument,
-    CapabilityRequirement, InvocationAdmissionEnvelope, InvocationEvent, InvocationEventKind,
-    InvocationFailure, InvocationTerminal, OperationId, SideEffectClass, TerminalStatus,
+    AdmissionBound, BoundedJson, CancellationAcknowledgement, CancellationRequest,
+    CapabilityDescriptorDocument, CapabilityRequirement, InvocationAdmissionEnvelope,
+    InvocationEvent, InvocationEventKind, InvocationFailure, InvocationTerminal, OperationId,
+    ResolvedCapabilitySnapshot, SideEffectClass, TerminalStatus,
 };
 use milkdrift_capability_host::{
     AdapterExecutionContext, CapabilityHost, CapabilitySelectionPolicy, HostConfig,
@@ -74,6 +75,7 @@ impl AuthorityEvaluator for Scoped {
 struct FixtureGrant {
     paths: Vec<milkdrift_authority::FilesystemScope>,
     invocations: u64,
+    duration_ms: Option<u64>,
 }
 
 impl Default for FixtureGrant {
@@ -81,6 +83,7 @@ impl Default for FixtureGrant {
         Self {
             paths: Vec::new(),
             invocations: 128,
+            duration_ms: None,
         }
     }
 }
@@ -107,6 +110,7 @@ impl AuthorityEvaluator for FixtureGrant {
             }],
             AuthorityBudget {
                 invocations: Some(self.invocations),
+                duration_ms: self.duration_ms,
                 artifact_bytes: Some(16_777_216),
                 concurrency: Some(64),
                 ..AuthorityBudget::default()
@@ -140,6 +144,7 @@ impl FaultInjector for Fault {
 
 struct ResponseExecutor {
     resolver: DeterministicExecutor,
+    quote_duration: bool,
     native: CapabilityHost,
     data: Arc<StoreInvocationDataAccess>,
     response: Mutex<Option<ModelResponse>>,
@@ -150,6 +155,21 @@ struct ResponseExecutor {
     after_entry: Mutex<Option<AfterEntry>>,
 }
 impl TaskExecutor for ResponseExecutor {
+    fn model_budget(
+        &self,
+        _model: &ResolvedCapabilitySnapshot,
+        _processes: &[ResolvedCapabilitySnapshot],
+        maximum_calls: u32,
+        _attached: bool,
+    ) -> Option<InvocationAdmissionEnvelope> {
+        self.quote_duration.then(|| {
+            // One second per provider turn, including the first request.
+            let maximum_ms = (u64::from(maximum_calls) + 1) * 1_000;
+            InvocationAdmissionEnvelope::not_applicable()
+                .with_execution_duration_ms(AdmissionBound::Bounded(maximum_ms))
+        })
+    }
+
     fn pin_project_paths(
         &self,
         binding: &milkdrift_blueprint::TaskProjectBinding,
@@ -179,9 +199,22 @@ impl TaskExecutor for ResponseExecutor {
             .map_err(|_| ExecutorError::BoundaryBeforeEntry("fixture lock unavailable".into()))?
             .clone()
             .ok_or_else(|| ExecutorError::BoundaryBeforeEntry("fixture response absent".into()))?;
+        let calls = if dispatch.task_tools().is_empty() {
+            0
+        } else {
+            dispatch.maximum_tool_calls()
+        };
+        let envelope = self
+            .model_budget(
+                dispatch.resolution(),
+                &[],
+                calls,
+                dispatch.project_binding().is_some(),
+            )
+            .unwrap_or_else(InvocationAdmissionEnvelope::not_applicable);
         Ok(PreparedExecution::new(
             dispatch,
-            InvocationAdmissionEnvelope::not_applicable(),
+            envelope,
             move |dispatch, reporter| {
                 let after_entry = self
                     .after_entry
@@ -360,6 +393,7 @@ impl Fixture {
         let executor = Arc::new(ResponseExecutor {
             native,
             resolver: DeterministicExecutor::new(descriptor.body().clone()),
+            quote_duration: grant.duration_ms.is_some(),
             data: Arc::new(StoreInvocationDataAccess::new(
                 store.clone(),
                 path.join("materialized"),
@@ -384,6 +418,7 @@ impl Fixture {
                 clock.clone(),
                 Arc::new(SequentialIdGenerator::new(instance, 1)?),
             )
+            .with_planning_project(TaskControlService::planning_project(store.clone()))
             .with_maximum_active_tasks(64)?,
         );
         let control = Arc::new(

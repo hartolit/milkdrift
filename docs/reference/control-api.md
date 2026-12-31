@@ -763,6 +763,21 @@ the draft's answer. It cannot see the earlier steps that supplied the draft.
 Every dependency must refer to this plan. The daemon rejects the whole
 proposal if it finds a cycle, a repeated name or an incomplete step.
 
+The request gives the model a maximum step count and a choice of access
+modes. The daemon counts the planner itself and earlier attempts against
+the grant. For each access mode it estimates how many workers fit at the
+configured maximum cost. It drops modes that cannot fit once and uses the
+smallest remaining count, capped by free task slots. A plan mixing text
+and commands can therefore have room to spare. If no worker fits, the
+request allows only a question. Unknown costs are flagged in the request
+and can still stop a worker at execution.
+
+The daemon checks named steps against the saved request even when the
+endpoint ignores its schema. It checks known costs again for the actual
+workers before admitting the batch. A format retry gets a new estimate.
+An estimate reserves nothing. Time can elapse and other work can spend
+the grant before a worker starts.
+
 The planner can request the selected project's tools even if it has no
 folder access itself. A narrower directory selection cannot expand to the
 whole folder through this shortcut. Control uses the workflow and project

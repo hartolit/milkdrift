@@ -200,7 +200,7 @@ impl ResolvedCapability {
 /// Frozen run authority plus exact scheduling coordinates supplied to candidate resolution.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CapabilityResolutionContext {
-    method_preview: bool,
+    preview: bool,
     project_binding: Option<milkdrift_blueprint::TaskProjectBinding>,
     basis: ExecutionAuthorityBasis,
     revision: RevisionId,
@@ -221,7 +221,7 @@ impl CapabilityResolutionContext {
         attempt: AttemptId,
     ) -> Self {
         Self {
-            method_preview: false,
+            preview: false,
             project_binding: None,
             basis,
             revision,
@@ -232,17 +232,17 @@ impl CapabilityResolutionContext {
         }
     }
 
-    pub(crate) fn for_method_preview(mut self) -> Self {
-        self.method_preview = true;
+    pub(crate) fn for_preview(mut self) -> Self {
+        self.preview = true;
         self
     }
 
-    /// True only when checking the effects of a waiting method reference.
-    /// The host may inspect a busy, explicitly named generation for this
-    /// review. Activation, scheduling and entry still require capacity.
+    /// True for a method preview or a plan estimate. The host may inspect
+    /// a busy, explicitly named generation. Admission and entry still
+    /// require the ordinary capacity checks.
     #[must_use]
-    pub const fn is_method_preview(&self) -> bool {
-        self.method_preview
+    pub const fn is_preview(&self) -> bool {
+        self.preview
     }
 
     pub(crate) fn with_filesystem(
@@ -873,6 +873,19 @@ impl<'a> PreparedExecution<'a> {
 /// and distinguish failure before entry from loss of an outcome after entry. They must
 /// not append run events, retry effects independently, or substitute a newer generation.
 pub trait TaskExecutor: Send + Sync {
+    /// Estimate one worker from its authorized selection without preparing
+    /// an invocation or acquiring an execution permit. Zero calls means a
+    /// single model request. A missing quote leaves capacity unknown.
+    fn model_budget(
+        &self,
+        _model: &ResolvedCapabilitySnapshot,
+        _processes: &[ResolvedCapabilitySnapshot],
+        _maximum_calls: u32,
+        _attached: bool,
+    ) -> Option<InvocationAdmissionEnvelope> {
+        None
+    }
+
     /// Captures effective project scopes using the execution host's native identity owner.
     ///
     /// # Errors

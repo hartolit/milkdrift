@@ -136,6 +136,14 @@ The host still refuses calls beyond the limit. The maximum is 16 calls.
 Larger task policy values refuse preparation because the complete conversation must fit the
 task owner's finite durable observation allowance.
 
+When planning future tasks, the host can estimate a worker from the selected
+model and process configurations. Adapters return their largest single call
+through `planning_envelope`. A project mount adds a Podman inspection. The host
+uses the same calculation as tool preparation, or just the model ceiling for
+a task without tools. If any selected adapter lacks a bound, the estimate
+is unavailable. Planning leaves permits and budgets untouched. Preparation
+still checks the actual request before entry.
+
 For a Podman project, the model sees the worker's closed command schema.
 The working directory is fixed at `/project`. Pass `inputs.command.argv` and
 optionally `inputs.command.stdout_artifact`. An extra field such as `cwd`

@@ -200,9 +200,9 @@ Frozen dispatch tool fields carry explicit permissions into that host boundary, 
 `TaskRuntime::method_effects` checks the consumer decision and the workflow's
 execution grant together. When a named executor is busy, control can repeat
 these checks in preview mode to describe a waiting use. The capability host
-reads `CapabilityResolutionContext::is_method_preview` to distinguish that
-lookup from a request for immediate capacity. Only runtime sets the flag.
-The host issues no permit for a preview. Activation uses the ordinary checks.
+reads `CapabilityResolutionContext::is_preview` for both this lookup and
+worker estimates. Only runtime sets the flag. The host issues no permit
+for either preview. Activation uses the ordinary checks.
 
 For remote task execution, the host and runtime reporting traits carry a
 `PeerBinding` before input transfer. Runtime issues a `PeerLookup` for one
@@ -491,6 +491,22 @@ project root to the adapter. The daemon selects its own executable for the
 managed Linux pin helper. This entry point exists for the isolated process
 that prepares a single container start. It grants no resource administration
 operation through the public task protocol.
+
+## Estimating a delegated plan
+
+These are workspace contracts. The daemon passes
+`TaskControlService::planning_project` to `TaskRuntime::with_planning_project`
+so runtime can estimate a worker using the reviewed project generation.
+Control calls `ModelResponseSource::check_plan_steps` to enforce the saved
+step limit and access choices before expanding named steps.
+
+Runtime calls `TaskExecutor::model_budget` on selected capability snapshots.
+The host combines `CapabilityAdapter::planning_envelope` values using its
+normal tool loop calculation. Implementations must use configured bounds
+without preparing work or entering a capability. Return `None` if an
+estimate is unavailable. Runtime still checks every entry. The preview
+flag now covers both methods and estimates, so host consumers use
+`is_preview` in place of `is_method_preview`.
 
 ## Command results in a model task
 

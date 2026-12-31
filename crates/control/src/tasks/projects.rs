@@ -4,13 +4,39 @@ use super::TaskControlService;
 use crate::{ActorAuthorityContext, ControlError};
 use milkdrift_blueprint::{
     ProjectEnvironment, TaskBatch, TaskChange, TaskDefinition, TaskExecution, TaskPathAccess,
-    TaskProjectAccess, TaskProjectBinding, TaskProjectFolder, TaskTool,
+    TaskProjectAccess, TaskProjectBinding, TaskProjectFolder, TaskTool, WorkflowId,
 };
 use milkdrift_capability::{CapabilityId, CapabilityRequirement, OperationId};
-use milkdrift_persistence::ProjectRecord;
+use milkdrift_persistence::{ProjectRecord, ProjectStore};
 use milkdrift_runtime::TaskSelection;
+use std::sync::Arc;
 
 impl TaskControlService {
+    /// Look up the worker tools for a planner that may itself have no tools.
+    /// Only the reviewed project can inform the estimate. Paths and authority
+    /// must still be checked when the proposed tasks are admitted.
+    pub fn planning_project(
+        store: Arc<dyn ProjectStore>,
+    ) -> impl Fn(&WorkflowId, &TaskDefinition) -> Option<TaskDefinition> + Send + Sync + 'static
+    {
+        move |workflow, planner| {
+            let binding = planner.execution.binding()?;
+            let project = store.project_for_workflow(workflow).ok()??;
+            if project.id != binding.project_id || project.generation != binding.generation {
+                return None;
+            }
+            let mut worker = planner.clone();
+            worker.actions = None;
+            worker.paths.clear();
+            worker.tools.clear();
+            worker.execution = TaskExecution::Project {
+                expected_generation: binding.generation,
+            };
+            resolve_definition(&mut worker, Some(&project), None).ok()?;
+            (worker.execution.binding()?.folder == binding.folder).then_some(worker)
+        }
+    }
+
     /// Resolve a prospective selection without reserving work or accepting a command.
     ///
     /// # Errors
@@ -66,7 +92,7 @@ impl TaskControlService {
     pub(super) fn resolve_project_batch(
         &self,
         context: &ActorAuthorityContext,
-        workflow: &milkdrift_blueprint::WorkflowId,
+        workflow: &WorkflowId,
         generation: u64,
         batch: &mut TaskBatch,
         feedback: bool,
