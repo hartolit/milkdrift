@@ -15,7 +15,7 @@ None. [Roadmap](../../product/roadmap.md) owns scope.
 
 ## Prepared assignments
 
-None.
+The [delegated work assignment](delegated-work/README.md) has passed verification.
 
 ## Preserved history
 

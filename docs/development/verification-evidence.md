@@ -11,6 +11,60 @@ physical-host containment.
 Raw logs, API inventories, timings and private fixture state belong under ignored `target/` or in
 CI artifacts. Preserve source identity, commands, environment, executed cases, failures and limits.
 
+## Delegating one goal on Linux
+
+The [CLI](../../apps/cli/README.md#delegate-a-workflow) and
+[browser](../../apps/web/README.md#start-with-a-goal) used independent
+daemons with the same controlled Rust provider. Each started one workflow
+with a goal and brief. Three proposals led to eight retained tasks.
+Two research tasks overlapped. A failed task stayed visible after a
+successful correction supplied the final report. The browser issued
+one start and no follow-up edits. Repeating the CLI command returned
+the same receipt. An unsupported model was refused before submission.
+The fixture supplies the decisions, so this checks execution and recovery
+without measuring a local model’s planning ability.
+
+[Control tests](../../crates/control/tests/model_admission/authoring.rs)
+also exercised a goal without attachments. A second planner read a
+worker’s named output without seeing its predecessor’s ID. The last
+worker settled the workflow without an explicit finish action. The
+[revision tests](../../crates/control/tests/model_admission/assessment/revisions.rs)
+checked that a selected result still pointed to the exact frozen artifact.
+
+We compared UTF-8 bytes against `2aa4e740` with the same fixture inputs.
+The first two rows include the schema in the serialized invocation inputs.
+The other rows isolate different costs and cannot be added to them.
+
+| Controlled measurement | Before | After |
+| --- | ---: | ---: |
+| Ordinary planner, no attachments | 2,970 | 2,769 |
+| Review with one selected source | 9,600 | 8,749 |
+| Review instructions with a selected replacement | 3,594 | 1,991 |
+| HTTP request body with one text artifact | 1,453 | 1,238 |
+
+These are byte counts. Token use depends on the endpoint. The adapter
+still reads and verifies the selected content. A review that cannot
+fit required evidence still needs a narrower selection.
+
+The December 31, 2026 run used the code committed as `b838ac7c`,
+Rust 1.95.0, Node 26.15.1 and Playwright 1.64.0. All 33 static checks
+passed. The default and all-feature public API inventories for runtime
+and model-provider matched the base. Frontend type checks, lint, build
+and 370 unit tests passed. Chromium passed 44 connected cases and four
+ongoing reviews. A first run exposed a race between refresh and live
+progress. After the fix, the second editor retained its draft, saw
+that the task had started and sent no second edit.
+
+One daemon missed the five-second readiness limit before a peer test
+connected during concurrent browser and workspace checks. That case
+passed alone. With the browser fixtures stopped and two test threads,
+the [workspace gate](workflow.md#full-local-gate) passed 1,638 automatic
+cases. Test names matched all 1,648 discovered cases after accounting
+for the repeated credential check in a child process. Ten manual cases
+remained skipped. The quiet test run took 7 minutes 43 seconds. Allow
+separate time for the daemon tests on this host. Private logs are in
+`target/delegate-2GZJZfDy/`.
+
 ## Review authority and recovery on Linux
 
 On December 27, 2026 we tested clean `b8449ee8` on Arch Linux with
