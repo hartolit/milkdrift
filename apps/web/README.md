@@ -27,8 +27,9 @@ files using project defaults. For a [single goal without attachments](../../docs
 the model names the workers, the answers each one needs and what to check.
 Milkdrift tells it how many workers fit the remaining limits. Allowing
 more tool calls per worker can leave room for fewer workers.
-It can request a command check when the project can run programs. Check the
-results to see which tests ran. A successful command alone cannot tell you.
+It can request a command check when the project can run programs. Look for
+test output after the last edit. A successful command might only have saved
+a file. A command printed in the answer is no proof that it ran.
 
 Delegation turns on **Retry proposals with an invalid format**. Clear it to
 review malformed proposals yourself. A retry uses the same model, tools and

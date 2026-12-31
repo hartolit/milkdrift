@@ -207,6 +207,7 @@ impl ModelToolLoopAdapter {
             task.messages().to_vec(),
             &definitions,
             context.maximum_tool_calls,
+            context,
         )?;
         let request = model_request(invocation.request(), task)?;
         let selected_context = context.for_model_request(&request).map_err(adapter_error)?;
@@ -450,7 +451,13 @@ impl ModelToolLoopAdapter {
                 );
             }
             let remaining = prepared_loop.maximum_calls.saturating_sub(calls);
-            let next_task = task_with(&task, messages, &prepared_loop.definitions, remaining)?;
+            let next_task = task_with(
+                &task,
+                messages,
+                &prepared_loop.definitions,
+                remaining,
+                context,
+            )?;
             request = model_request(invocation.request(), next_task)?;
             let selected_context = context.for_model_request(&request).map_err(adapter_error)?;
             prepared = match self.model.clone().prepare(&AdapterInvocation::with_context(
@@ -815,10 +822,15 @@ fn task_with(
     mut messages: Vec<Message>,
     definitions: &[ToolDefinition],
     remaining: u32,
+    context: &AdapterExecutionContext,
 ) -> Result<ModelTaskRequest, AdapterError> {
     // Always start with the original descriptions. Tool results remain exact,
     // and after the last allowed call the model can still report what happened.
     let mut tools = Vec::new();
+    let check = context
+        .successful_command
+        .as_ref()
+        .is_some_and(|output| output.required);
     if remaining == 0 {
         // Put the request-scoped notice alongside the task, before tool
         // history. A new user turn after a tool result breaks alternating
@@ -827,13 +839,38 @@ fn task_with(
             .iter()
             .take_while(|message| message.role() == MessageRole::User)
             .count();
-        messages.insert(position, Message::new(MessageRole::User,vec![ContentPart::Text {
-            text:"Milkdrift tool limit reached. No tool calls remain. Return your final answer using the observed results. State what is still unverified or blocked. Commands in your answer will not run.".into(),
-        }],None).map_err(adapter_error)?);
+        let notice = if check {
+            "No tool calls remain. Answer in plain text without tool markup. Report which checks ran after your last edit and what remains unverified. Commands in your answer will not run."
+        } else {
+            "Milkdrift tool limit reached. No tool calls remain. Return your final answer using the observed results. State what is still unverified or blocked. Commands in your answer will not run."
+        };
+        messages.insert(
+            position,
+            Message::new(
+                MessageRole::User,
+                vec![ContentPart::Text {
+                    text: notice.into(),
+                }],
+                None,
+            )
+            .map_err(adapter_error)?,
+        );
     } else {
-        for tool in definitions {
+        // Show the shared reminder once, alongside the first process tool.
+        let process = context
+            .task_tools
+            .iter()
+            .position(|tool| matches!(tool, TaskTool::Process { .. }));
+        for (index, tool) in definitions.iter().enumerate() {
+            let reminder = match (check && process == Some(index), remaining) {
+                (true, 2) => " Save one call to run the requested check after any edits.",
+                (true, 1) => {
+                    " Last call. Run the requested check now if still unverified. If you also edit, run the check last and preserve its exit status."
+                }
+                _ => "",
+            };
             let description = format!(
-                "{} Remaining calls across all tools in this task: {remaining}.",
+                "{} Remaining calls across all tools in this task: {remaining}.{reminder}",
                 tool.description()
             );
             tools.push(

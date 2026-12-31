@@ -46,7 +46,7 @@ tool limits before starting another task. Elapsed workflow time alone cannot tel
 the next task will fit.
 
 For a [delegated goal](../reference/control-api.md#planning-a-single-goal),
-the daemon now includes the planner and earlier attempts when it estimates
+the daemon includes the planner and earlier attempts when it estimates
 how many workers the model can request. With eight tool
 calls, a worker that runs commands can reserve nine model requests
 **and** eight process calls at their configured maxima. A workflow with

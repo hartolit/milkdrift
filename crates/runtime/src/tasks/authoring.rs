@@ -222,22 +222,32 @@ fn goal_plan(
             question,
         );
     }
+    let count = if limit == 1 {
+        "one step".to_owned()
+    } else {
+        format!("1 to {limit} steps")
+    };
     let mut text = format!(
-        "Create the work needed to finish this goal. Return one JSON object with steps (1 to {limit}). Use fewer steps when possible. Each runs on this model. The workflow ends after all steps succeed. Give each a short unique name using letters, digits or underscores. Use after for the names of steps that must succeed first. Their answers become inputs. Other steps can run independently.\n\
-         Each worker sees only its own instructions, done_when and those answers. Include concrete requirements. Keep it short. Refer to files by path and keep entire files out of the plan."
+        "Plan the work needed to finish this goal. Return one JSON object with {count} in the steps array. Each step gets its own worker on this model."
     );
+    if access != ["answer"] {
+        text.push_str(&format!(" The tool call limit is {tool_calls} per worker. Count calls for inspection and edits. Leave room to check the result, fix failures and retest after the last change."));
+        if limit > 1 {
+            text.push_str(" Split work across steps if one worker might run out of calls. Each new worker gets a fresh call limit.");
+        }
+    }
     if uncertain {
         text.push_str(" Some costs are unknown.");
     }
+    text.push_str(
+        "\nThe workflow ends after all steps succeed. Give each a short unique name using letters, digits or underscores. Use after for the names of steps that must succeed first. Their answers become inputs. Other steps can run independently.\n\
+         Each worker sees only its own instructions, done_when and those answers. Include concrete requirements. Keep it short. Refer to files by path and keep entire files out of the plan."
+    );
     if access.contains(&"answer") {
         text.push_str(" Use answer for text without tools.");
     }
-    if access == ["answer"] {
-        if tools_exhausted {
-            text.push_str(" Project work exceeds the remaining allowance. If tools are needed, ask the owner for more allowance.");
-        }
-    } else {
-        text.push_str(&format!(" Workers with tools have up to {tool_calls} calls each. Combine related checks, fixes and retests where practical."));
+    if access == ["answer"] && tools_exhausted {
+        text.push_str(" Project work exceeds the remaining allowance. If tools are needed, ask the owner for more allowance.");
     }
     if access.contains(&"same") {
         text.push_str(" Use same to keep the planner's tools and access.");
@@ -286,6 +296,11 @@ fn a_single_step_example_fits_the_frozen_choices() -> Result<(), Box<dyn std::er
         tools_exhausted: false,
     };
     let (text, schema) = goal_plan(options, 8)?;
+    let limits = text.lines().next().ok_or("missing limits")?;
+    assert!(limits.contains("one step"));
+    assert!(limits.contains("tool call limit is 8 per worker"));
+    assert!(limits.contains("retest after the last change"));
+    assert!(!text.contains("Split work across steps"));
     let example: Value = serde_json::from_str(text.lines().last().ok_or("missing example")?)?;
     let steps = schema
         .schema()
@@ -300,6 +315,45 @@ fn a_single_step_example_fits_the_frozen_choices() -> Result<(), Box<dyn std::er
     assert_eq!(example.pointer("/steps/0/use"), Some(&json!("check")));
     assert_eq!(example.pointer("/steps/0/after"), Some(&json!([])));
     assert!(example.pointer("/steps/1").is_none());
+    Ok(())
+}
+
+#[test]
+fn plan_distinguishes_step_capacity_from_each_workers_calls() -> Result<(), crate::RuntimeError> {
+    let options = planning::Options {
+        limit: 5,
+        access: vec!["answer", "project", "check"],
+        uncertain: false,
+        tools_exhausted: false,
+    };
+    let (text, schema) = goal_plan(options, 8)?;
+    let limits = text.lines().next().unwrap_or_default();
+    assert!(limits.contains("1 to 5 steps"));
+    assert!(limits.contains("tool call limit is 8 per worker"));
+    assert!(limits.contains("fix failures and retest"));
+    assert!(limits.contains("Split work across steps"));
+    assert_eq!(
+        schema
+            .schema()
+            .value()
+            .pointer("/oneOf/0/properties/steps/maxItems"),
+        Some(&json!(5))
+    );
+    Ok(())
+}
+
+#[test]
+fn text_only_plans_do_not_offer_tool_calls() -> Result<(), crate::RuntimeError> {
+    let options = planning::Options {
+        limit: 3,
+        access: vec!["answer"],
+        uncertain: false,
+        tools_exhausted: true,
+    };
+    let (text, _) = goal_plan(options, 8)?;
+    assert!(text.contains("1 to 3 steps"));
+    assert!(text.contains("Use answer for text without tools"));
+    assert!(!text.contains("tool call limit"));
     Ok(())
 }
 

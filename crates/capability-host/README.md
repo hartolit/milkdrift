@@ -127,6 +127,9 @@ runtime alone creates or schedules tasks. A task without tools keeps the ordinar
 path. A task with tools reserves the complete maximum conversation before its first request, using
 the provider's profile-wide token/charge ceilings and the configured process tools' enforceable
 duration/output bounds. Tool descriptions show how many calls remain across all tools.
+When the task requires a successful command, the last two calls include
+a reminder to check the work after editing. A successful command can be
+a file write, so confirm which checks actually ran in the command output.
 After the last call, the host withdraws the tools. It puts a final answer
 reminder alongside the task before the tool history so a chat template
 can alternate roles. The reminder asks what remains unverified.

@@ -765,7 +765,9 @@ proposal if it finds a cycle, a repeated name or an incomplete step.
 
 The request gives the model a maximum step count and a choice of access
 modes. The daemon counts the planner itself and earlier attempts against
-the grant. For each access mode it estimates how many workers fit at the
+the grant. Each worker has its own tool call limit. The planner sees that
+limit alongside the step count so it can leave room to check and retest.
+For each access mode the daemon estimates how many workers fit at the
 configured maximum cost. It drops modes that cannot fit once and uses the
 smallest remaining count, capped by free task slots. A plan mixing text
 and commands can therefore have room to spare. If no worker fits, the

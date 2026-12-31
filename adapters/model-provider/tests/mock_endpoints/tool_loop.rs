@@ -344,6 +344,14 @@ fn published_json(fixture: &ModelFixture, name: &str) -> TestResult<Value> {
     Ok(serde_json::from_slice(&chunk.bytes)?)
 }
 
+fn command_receipt(required: bool) -> milkdrift_blueprint::TaskOutputDeclaration {
+    milkdrift_blueprint::TaskOutputDeclaration {
+        max_bytes: 128,
+        required,
+        media_type: Some("application/json".into()),
+    }
+}
+
 fn command_trial(ran: bool, require_success: bool) -> TestResult<ModelFixture> {
     let mut responses = Vec::new();
     if ran {
@@ -366,11 +374,7 @@ fn command_trial(ran: bool, require_success: bool) -> TestResult<ModelFixture> {
                 let task = request.tasks.first_mut().ok_or("missing task")?;
                 task.definition.outputs.insert(
                     milkdrift_runtime::ExecutionDispatch::SUCCESSFUL_COMMAND.into(),
-                    milkdrift_blueprint::TaskOutputDeclaration {
-                        max_bytes: 128,
-                        required: true,
-                        media_type: Some("application/json".into()),
-                    },
+                    command_receipt(true),
                 );
             }
             Ok(())
@@ -382,6 +386,82 @@ fn command_trial(ran: bool, require_success: bool) -> TestResult<ModelFixture> {
     fixture.runtime.execute(dispatch)?;
     server.join().map_err(|_| "fixture server panicked")??;
     Ok(fixture)
+}
+
+#[test]
+fn check_reminders_follow_the_remaining_calls_only_for_required_receipts() -> TestResult {
+    use milkdrift_runtime::{ExecutionDispatch, TaskState};
+
+    for required in [true, false] {
+        let (address, server) = sequence(
+            vec![
+                tool("process_0", json!({"inputs":{}})),
+                tool("process_0", json!({"inputs":{}})),
+                super::effect_stages::complete_response(),
+            ],
+            None,
+        )?;
+        let fixture = ModelFixture::with_task(
+            endpoint(&address)?,
+            "Check the project.",
+            Arc::new(Allow),
+            Arc::new(NoFaults),
+            vec![process_tool()?],
+            vec![],
+            |request| {
+                request.limits.tool_calls_per_task = 2;
+                let task = request.tasks.first_mut().ok_or("missing task")?;
+                task.definition.outputs.insert(
+                    ExecutionDispatch::SUCCESSFUL_COMMAND.into(),
+                    command_receipt(required),
+                );
+                Ok(())
+            },
+        )?;
+        let dispatch = fixture.runtime.tick(1)?.pop().ok_or("missing start")?;
+        fixture.runtime.execute(dispatch)?;
+        assert_eq!(fixture.state()?.state, TaskState::Completed);
+        let requests = server.join().map_err(|_| "fixture server panicked")??;
+        assert_eq!(requests.len(), 3);
+        for (request, remaining) in requests.iter().zip([2, 1, 0]) {
+            let body = request.split_once("\r\n\r\n").ok_or("missing body")?.1;
+            for (calls, hint) in [
+                (2, "Save one call"),
+                (1, "Run the requested check now"),
+                (0, "plain text without tool markup"),
+            ] {
+                assert_eq!(
+                    body.matches(hint).count(),
+                    usize::from(required && calls == remaining)
+                );
+            }
+            let wire: Value = serde_json::from_str(body)?;
+            if remaining == 0 {
+                assert!(wire.get("tools").is_none());
+                let user = wire
+                    .pointer("/messages/1/content")
+                    .ok_or("missing task")?
+                    .to_string();
+                assert!(user.contains("No tool calls remain"));
+                assert_eq!(user.contains("what remains unverified"), required);
+                assert_eq!(user.contains("using the observed results"), !required);
+                assert_eq!(wire.pointer("/messages/5/role"), Some(&json!("tool")));
+            } else {
+                let description = wire
+                    .pointer("/tools/0/function/description")
+                    .and_then(Value::as_str)
+                    .ok_or("missing process description")?;
+                assert!(
+                    description.contains(&format!("across all tools in this task: {remaining}."))
+                );
+                assert_eq!(
+                    description.contains("preserve its exit status"),
+                    required && remaining == 1
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 #[test]
