@@ -10,17 +10,7 @@ use milkdrift_persistence::{PersistenceError, TimestampMillis};
 use milkdrift_runtime::{BoundaryClock, ManualClock};
 
 pub(super) fn schema_for(dispatch: &super::ExecutionDispatch) -> TestResult<serde_json::Value> {
-    let input = dispatch
-        .request()
-        .inputs()
-        .iter()
-        .find(|input| input.name() == milkdrift_model::MODEL_TASK_INPUT_NAME)
-        .ok_or("missing review input")?;
-    let milkdrift_capability::InvocationValueReference::Inline { value } = input.value() else {
-        return Err("expected inline review request".into());
-    };
-    let request =
-        milkdrift_model::ModelTaskRequestDocument::from_json(&serde_json::to_vec(value.value())?)?;
+    let request = super::super::authoring::model_request(dispatch)?;
     let schema = request
         .body()
         .structured_output()

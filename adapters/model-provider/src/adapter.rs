@@ -544,8 +544,12 @@ impl ModelEndpointAdapter {
                 }
                 InvocationValueReference::Inline { .. } => "application/json",
             };
-            let label = serde_json::to_string(&json!({"input":input.name(),"source":input.value(),"content_digest":ContentDigest::for_bytes(&bytes)}))
-                .map_err(|_| AdapterError::rejected("input provenance encoding failed"))?;
+            // The verified system selection already identifies each source
+            // by name. Repeating the value here can duplicate the entire input.
+            let label = serde_json::to_string(
+                &json!({"input":input.name(),"content_digest":ContentDigest::for_bytes(&bytes)}),
+            )
+            .map_err(|_| AdapterError::rejected("input provenance encoding failed"))?;
             if media_type.starts_with("text/")
                 || media_type == "application/json"
                 || media_type.ends_with("+json")

@@ -43,6 +43,9 @@ native file operations. A conditional output connector alone cannot enable propo
 The adapter verifies that the frozen selection matches the exact invocation request, reads selected
 content through the host data port, and verifies artifact size and digest. Both mappings inject the
 selection's provenance as system context and label additional named evidence as untrusted data.
+Each label gives the input name and content digest. Look up the name in the
+selection for the exact artifact reference or the inline value's size and
+digest. This avoids repeating a whole inline value in its own label.
 The model request itself is not appended again as an evidence message. Nested artifact reads must
 belong to the same selection. `SystemRole` must therefore be advertised even when the task's own
 messages contain only a user role.

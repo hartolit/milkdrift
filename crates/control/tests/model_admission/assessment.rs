@@ -10,6 +10,8 @@ mod methods;
 mod operations;
 #[path = "assessment/outcomes.rs"]
 mod outcomes;
+#[path = "assessment/revisions.rs"]
+mod revisions;
 #[path = "assessment/scope.rs"]
 mod scope;
 use super::{
@@ -1322,6 +1324,35 @@ fn a_failed_measurement_can_be_corrected_but_replacing_a_future_input_is_explici
             reference: replacement.clone()
         }
     );
+    for (selected, other, field) in [
+        (&correction, &original, "corrective_of"),
+        (&original, &correction, "adopted"),
+    ] {
+        guide(
+            &fixture.control,
+            &check.id,
+            field,
+            WorkflowDecision::Assess {
+                check: "objective".into(),
+                reviewer: MODEL.into(),
+                sources: vec![selected.clone()],
+                round_limit: 5,
+                stall_limit: 4,
+                reason: "Check one result in isolation".into(),
+            },
+        )?;
+        let request = fixture
+            .runtime
+            .next_assessment(&check.id)?
+            .ok_or("missing narrow review")?;
+        let [TaskChange::Add { definition, .. }] = request.batch.changes.as_slice() else {
+            return Err("expected one assessment".into());
+        };
+        let row = grants::observation(&definition.instructions, selected)?
+            .ok_or("missing selected task")?;
+        assert_eq!(row.get(field), Some(&json!({"outside_review":true})));
+        assert!(!definition.instructions.contains(other.as_str()));
+    }
     Ok(())
 }
 

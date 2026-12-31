@@ -267,6 +267,13 @@ transaction. Source linkage, allocated IDs and receipt commit together. Exact re
 children again. The authoring generation changes with edits and starts; the source task's own progress
 reports do not invalidate its snapshot. A competing edit/start requires a refreshed proposal.
 
+[Planner context](src/tasks/authoring.rs) follows the task's direct connections.
+The example keeps the selected executor and the scope of any tools but starts
+with a worker. A planner must explicitly ask a later task to propose changes.
+The example leaves out the planner's description, inputs and output obligations.
+An assessment gets a separate answer-only example. Neither path asks another
+model to summarize history. Saved starts replay their original messages and schema.
+
 The offline projection marks planners present at conversion. Automatic admission and repair
 skip their responses, including replies that arrive later. The runtime checks this again
 before changing an admission. Once the source settles, an authorized editor can select work

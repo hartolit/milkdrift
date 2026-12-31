@@ -306,11 +306,18 @@ commands cannot change the dependency graph. Scheduling reads the selected
 tasks and their direct sources.
 It resolves the actual inputs before freezing a new start. An ordinary planner
 sees its own task, direct dependencies and correction target, with an omitted count.
+The [authoring message](../crates/runtime/src/tasks/authoring.rs) describes
+the accepted start. It leaves out the predecessors of those dependencies.
+The planner gets a worker example and the number of tasks and proposals left
+at that start. Admission checks current limits again.
 When both the original settlement and a linked correction's output are explicit
 inputs, the index supplies the IDs and versions of queued consumers blocked on
 that publication. Their instructions, other inputs and results stay private.
 For [ongoing assessment](reference/control-api.md#ongoing-assessment), runtime
-tracks the observations selected for each check. Control rechecks the grant
+tracks the observations selected for each check. Each observation names
+the input that carries its result. The model adapter supplies the verified
+artifact reference once in the frozen selection. A short label connects
+the result to that selection. Control rechecks the grant
 and publications before a review starts and before its recommendation can
 change work. The workflow retains one outstanding review and any newer wake.
 Its decision and any approved edits share the ordinary receipt transaction.

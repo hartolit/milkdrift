@@ -1,6 +1,8 @@
 //! Immutable model bytes are consumed by production control, including refusal and replay.
 #[path = "model_admission/assessment.rs"]
 mod assessment;
+#[path = "model_admission/authoring.rs"]
+mod authoring;
 #[path = "model_admission/capacity.rs"]
 mod capacity;
 #[path = "model_admission/grant.rs"]

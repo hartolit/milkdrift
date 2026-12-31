@@ -444,7 +444,7 @@ impl TaskRuntime {
             .clone();
         let invocation = InvocationId::new(self.ids.next("invocation")?).map_err(invalid)?;
         let request = invocation_request(task, inputs, resolved.snapshot(), invocation, || {
-            let (snapshot, schema) = super::model_actions::authoring_context(workflow, task)?;
+            let (snapshot, schema) = super::authoring::context(workflow, task)?;
             let message = Message::new(
                 MessageRole::User,
                 vec![ContentPart::Text { text: snapshot }],

@@ -3,6 +3,7 @@
 mod account;
 mod admission;
 mod assessment;
+mod authoring;
 mod cancellation;
 mod capacity;
 mod decisions;

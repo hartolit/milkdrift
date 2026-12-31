@@ -605,6 +605,10 @@ direct work manually.
 
 A review freezes up to 32 observations and a bounded manifest with named
 inputs, relevant dissent, constraints, permissions and an omission count.
+In a new review, each observation maps output names to frozen input names
+in `output_inputs`. A separate `outcome_input` names a settled outcome when
+one was supplied. Use those names to find the evidence. A link to a correction
+or original outside the review says `{"outside_review":true}` and withholds its ID.
 Missing required evidence or excess context parks that check. A running
 task can still be preparing. The observation's `entered` flag becomes true
 when the daemon commits intent to invoke the external capability. This
@@ -737,7 +741,12 @@ by its producer, including optional outputs. A required-success binding cannot c
 producer's partial output merely because a sibling binding accepts its settled outcome.
 
 Set a model task's `actions` to `{"automatic_repair":false}` to enable structured future-work
-proposals. The daemon supplies a bounded authoring snapshot and requests a canonical `TaskBatch`.
+proposals or use `{"automatic_repair":true}` to allow a [format retry](#correcting-a-proposal).
+The daemon supplies a bounded authoring snapshot and requests a canonical `TaskBatch`.
+Start with `definition_example` to add a worker. Give it its own instructions.
+The example has `actions: null`. To have a later task plan again, explicitly
+give that task an action policy. Pass needed results through named inputs.
+Ordering a task after another task alone supplies no content.
 The model can request a wait. Only an authorized direct command can release the hold.
 Plain result text never becomes commands. The immutable response and pending admission are retained
 before control processes it. Accepted changes, source linkage and alias receipt commit together.

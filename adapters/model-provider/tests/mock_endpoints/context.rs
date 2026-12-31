@@ -63,16 +63,54 @@ fn explicit_artifact_bytes_are_sent_with_identity_and_provider_result_is_publish
         super::uncertainty::ordinary_task(false)?,
         data.clone(),
         Arc::new(InMemorySecretResolver::new()),
-        vec![InputReference::new(
-            "project",
-            InvocationValueReference::Artifact {
-                reference: evidence.clone(),
-            },
-        )?],
+        vec![
+            InputReference::new(
+                "project",
+                InvocationValueReference::Artifact {
+                    reference: evidence.clone(),
+                },
+            )?,
+            InputReference::new(
+                "notes",
+                InvocationValueReference::Inline {
+                    value: BoundedJson::new(json!({"brief":"A unique inline instruction"}))?,
+                },
+            )?,
+        ],
     )?;
     let wire = server.join().map_err(|_| "server panicked")??;
-    assert!(wire.contains("meaningful-project"));
-    assert!(wire.contains(evidence.digest()));
+    assert_eq!(wire.matches("meaningful-project").count(), 1);
+    assert_eq!(wire.matches("A unique inline instruction").count(), 1);
+    assert_eq!(wire.matches(evidence.identity()).count(), 1);
+    let body: Value = serde_json::from_str(wire.split_once("\r\n\r\n").ok_or("no HTTP body")?.1)?;
+    let selection = body
+        .pointer("/messages/0/content/0/text")
+        .and_then(Value::as_str)
+        .ok_or("missing selection")?;
+    assert!(selection.contains(evidence.identity()) && selection.contains(evidence.digest()));
+    let parts = body
+        .pointer("/messages/1/content")
+        .and_then(Value::as_array)
+        .ok_or("missing evidence")?;
+    for (name, marker) in [
+        ("project", "meaningful-project"),
+        ("notes", "A unique inline instruction"),
+    ] {
+        let part = parts
+            .iter()
+            .filter_map(|part| part.get("text")?.as_str())
+            .find(|s| s.contains(marker))
+            .ok_or("missing named content")?;
+        let header = part
+            .lines()
+            .next()
+            .and_then(|line| line.strip_prefix("BEGIN MILKDRIFT EVIDENCE "))
+            .ok_or("missing evidence label")?;
+        let label: Value = serde_json::from_str(header)?;
+        assert_eq!(label.get("input"), Some(&json!(name)));
+        assert!(label.get("content_digest").is_some());
+        assert!(label.get("source").is_none());
+    }
     assert_eq!(
         events
             .last()

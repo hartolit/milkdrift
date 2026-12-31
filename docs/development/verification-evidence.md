@@ -24,7 +24,7 @@ timings. Office updates used a separate checkout.
 
 | Question | Observed on the integrated revision |
 | --- | --- |
-| Can a reviewer revise the owner's replacement or acquire its publication? | [Control and redb](../../crates/control/tests/model_admission/assessment/operations.rs) covered uninterrupted and extended grants, stale replies and restart. An unselected replacement left the old scope. Selecting the publication explicitly made it available. An unchanged blocked reader could still be revised. A reservation alone could not prove an older revision was commissioned. |
+| Can a reviewer revise the owner's replacement or acquire its publication? | [Control and redb](../../crates/control/tests/model_admission/assessment/revisions.rs) covered uninterrupted and extended grants, stale replies and restart. An unselected replacement left the old scope. Selecting the publication explicitly made it available. An unchanged blocked reader could still be revised. A reservation alone could not prove an older revision was commissioned. |
 | Can editing a check restore spent rounds? | [Grant cases](../../crates/control/tests/model_admission/assessment/grants.rs) changed name and verdict together and in either order. The same one-round ceiling refused all three. A further probe spent another round and restored the old verdict. The first implementation refunded that round. The maintained test now keeps both. Adding an independent check separately kept its own balance. |
 | What does withdrawal stop? | The [Control test](../../crates/control/tests/model_admission/assessment.rs) compared preview and acceptance for queued, frozen and entered reviewers. The first two requested a stop despite continued direction membership. The third could settle. A separate Rust fixture varied grant ID, revision, digest and revocation one at a time. Every mismatch prevented funding under the old claim. The scoped owner could still withdraw. |
 | Can inconsistent comparison records be accepted? | [Storage tests](../../adapters/redb-store/tests/task_workflows/decisions.rs) refused malformed digests, mismatched pending coordinates, unresolved freeze and entries without proof. They accepted enrollment with an open attempt and manual entry. A matched storage envelope with excess comparisons failed offline checking. The count bounds possible attempts. Runtime still compares the effective inputs. |
@@ -268,7 +268,7 @@ absent. Storage derives releases from the change in protections.
 
 ### Keeping a reader through a change
 
-The [Control tests](../../crates/control/tests/model_admission/assessment/operations.rs)
+The [Control tests](../../crates/control/tests/model_admission/assessment/revisions.rs)
 distinguished a newly proposed reader from one already waiting when
 its producer settled without the required output (F4). The former
 was refused. Extending an active review or amending its approver kept
