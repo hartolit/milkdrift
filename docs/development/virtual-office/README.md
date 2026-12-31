@@ -15,9 +15,14 @@ None. [Roadmap](../../product/roadmap.md) owns scope.
 
 ## Prepared assignments
 
-[Adaptive context](adaptive-context/README.md) is a direct owner assignment.
+None.
 
 ## Preserved history
+
+Git checkpoint `fa2bef83` preserves the adaptive context assignment and
+checked handoffs. The [Linux evidence](../verification-evidence.md#adaptive-context-on-linux)
+covers request limits, retained command output and Qwen’s unattended
+Nightwatch attempts.
 
 Git checkpoint `d14fa5f9` preserves the delegated work assignment and checked
 handoffs. The [Linux evidence](../verification-evidence.md#delegating-one-goal-on-linux)
