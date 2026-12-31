@@ -232,14 +232,18 @@ fn goal_plan(
     });
     if project {
         access.extend(["project", "check"]);
-        text.push_str(" Project workers can read files, discover formats and inspect tests themselves. Delegate those details. Never ask the owner to paste files available in the project. Use project for folder work. Use check for running commands or tests when the project provides a process tool. It has the same project access and requires the final command to succeed. Include fixes and retesting.");
+        text.push_str(" Repeat the owner's file restrictions and supplied commands verbatim in each relevant step. Never guess command syntax or ask the owner to paste project files. Have workers inspect the project to find missing details. Use project for file work. For tests or commands use check only when the project provides a process tool. It has the same project access and requires the final command to succeed.");
     }
-    text.push_str("\nOnly return a question for a decision that requires the owner. Otherwise return your complete plan in this form:\n");
-    text.push_str(if project {
-        r#"{"steps":[{"after":[],"done_when":"The requested change is implemented and verified","instructions":"Read the project, implement the change, run the checks and fix errors","name":"implement","use":"project"}]}"#
+    text.push_str("\nAsk a question only for a decision that requires the owner. Otherwise return a complete plan. Choose steps that fit the goal.\n");
+    let example = if project && limit > 1 {
+        text.push_str("Example for a project with a process tool\n");
+        r#"{"steps":[{"after":[],"done_when":"Changes saved","instructions":"Edit only the requested files","name":"edit","use":"project"},{"after":["edit"],"done_when":"All tests pass","instructions":"Run tests, fix failures and retest","name":"verify","use":"check"}]}"#
+    } else if project {
+        r#"{"steps":[{"after":[],"done_when":"Changes saved","instructions":"Edit only the requested files","name":"edit","use":"project"}]}"#
     } else {
         r#"{"steps":[{"after":[],"done_when":"The findings cite the evidence","instructions":"Explain the findings","name":"report","use":"answer"}]}"#
-    });
+    };
+    text.push_str(example);
     let step = json!({"type":"object","additionalProperties":false,
     "required":["after","done_when","instructions","name","use"],
     "properties":{

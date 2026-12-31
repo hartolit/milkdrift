@@ -121,6 +121,15 @@ fn plan_uses_reviewed_defaults_and_refuses_stale_or_unavailable_project_access()
         let example: serde_json::Value =
             serde_json::from_str(text.lines().last().ok_or("missing example")?)?;
         assert_eq!(example.pointer("/steps/0/use"), Some(&json!("project")));
+        assert_eq!(example.pointer("/steps/0/after"), Some(&json!([])));
+        let first = example
+            .pointer("/steps/0/name")
+            .ok_or("missing step name")?;
+        assert_eq!(example.pointer("/steps/1/after"), Some(&json!([first])));
+        assert_eq!(example.pointer("/steps/1/use"), Some(&json!("check")));
+        assert!(text.contains("file restrictions and supplied commands verbatim"));
+        assert!(text.contains("Never guess command syntax"));
+        assert!(text.contains("only when the project provides a process tool"));
         assert!(!text.contains("expected_generation"));
         let schema = request
             .body()
