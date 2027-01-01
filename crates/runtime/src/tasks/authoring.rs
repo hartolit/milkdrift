@@ -3,7 +3,8 @@
 use super::{TaskRecord, TaskRuntime, TaskState, WorkflowRecord, planning};
 use crate::RuntimeError;
 use milkdrift_blueprint::{
-    MAX_TASK_BATCH_ACTIONS, MAX_TASK_TEXT_BYTES, TaskExecution, TaskId, TaskProjectAccess,
+    MAX_TASK_BATCH_ACTIONS, MAX_TASK_TEXT_BYTES, TaskExecution, TaskId, TaskInputBinding,
+    TaskInputValue, TaskProjectAccess,
 };
 use milkdrift_capability::BoundedJson;
 use milkdrift_model::StructuredOutput;
@@ -57,6 +58,53 @@ impl Planner {
     }
 }
 
+// A retry has one direct source in the scheduler's budgeted selection.
+// Check the frozen request, goal and response, never a count of rejections
+// or the names of caller-supplied artifacts in unrelated branches.
+fn retries_plan(workflow: &WorkflowRecord, task: &TaskRecord) -> Result<bool, RuntimeError> {
+    let definition = &task.definition;
+    if task.version != 1 || definition.required || definition.dependencies.len() != 1 {
+        return Ok(false);
+    }
+    let Some(TaskInputBinding::Inline {
+        value: TaskInputValue::Text { text: goal },
+    }) = definition.inputs.get("owner_goal")
+    else {
+        return Ok(false);
+    };
+    let Some(source) = definition
+        .dependencies
+        .first()
+        .and_then(|id| workflow.tasks.get(id))
+        .filter(|parent| {
+            parent.state == TaskState::Completed
+                && parent
+                    .definition
+                    .actions
+                    .as_ref()
+                    .is_some_and(|policy| policy.automatic_repair)
+        })
+    else {
+        return Ok(false);
+    };
+    let same_goal = if source.definition.inputs.is_empty() {
+        goal == &source.definition.instructions
+    } else {
+        source.definition.inputs.get("owner_goal") == definition.inputs.get("owner_goal")
+    };
+    let response = source
+        .effective_result()
+        .and_then(|result| result.outputs.get("model_response"));
+    let same_response = match definition.inputs.get("rejected_response") {
+        Some(TaskInputBinding::Inline {
+            value: TaskInputValue::Artifact { reference },
+        }) => definition.inputs.len() == 2 && response == Some(reference),
+        None => definition.inputs.len() == 1 && response.is_none(),
+        _ => false,
+    };
+    Ok(same_goal && same_response && plan_schema(source)?.is_some())
+}
+
 pub(super) fn context(
     runtime: &TaskRuntime,
     workflow: &WorkflowRecord,
@@ -73,26 +121,7 @@ pub(super) fn context(
     // A single goal needs no task addresses or source wiring. Keep the
     // full edit language for work with named inputs or earlier workers.
     let initial = task_count == 1 && task.definition.inputs.is_empty();
-    // Each repair adds one response artifact and keeps all earlier
-    // inputs. A user-supplied name with the same prefix is still an input.
-    let inputs = &task.definition.inputs;
-    let retry = !inputs.is_empty()
-        && task_count.checked_sub(1) == Some(workflow.rejected_responses)
-        && u32::try_from(inputs.len()).ok() == Some(workflow.rejected_responses)
-        && (0..inputs.len()).all(|index| {
-            let key = if index == 0 {
-                "rejected_response".to_owned()
-            } else {
-                format!("rejected_response_{index}")
-            };
-            matches!(
-                inputs.get(&key),
-                Some(milkdrift_blueprint::TaskInputBinding::Inline {
-                    value: milkdrift_blueprint::TaskInputValue::Artifact { .. }
-                })
-            )
-        });
-    if workflow.finish_when_settled && (initial || retry) {
+    if workflow.finish_when_settled && (initial || retries_plan(workflow, task)?) {
         return goal_plan(
             planning::options(runtime, workflow, task)?,
             workflow.limits.tool_calls_per_task,
@@ -241,7 +270,7 @@ fn goal_plan(
     }
     text.push_str(
         "\nThe workflow ends after all steps succeed. Give each a short unique name using letters, digits or underscores. Use after for the names of steps that must succeed first. Their answers become inputs. Other steps can run independently.\n\
-         Each worker sees only its own instructions, done_when and those answers. Include concrete requirements. Keep it short. Refer to files by path and keep entire files out of the plan."
+         Each worker receives the original goal as owner_goal, its own instructions, done_when and those answers. Reserve owner_goal for that input. Keep steps short. Refer to files by path and keep entire files out of the plan."
     );
     if access.contains(&"answer") {
         text.push_str(" Use answer for text without tools.");
@@ -255,7 +284,7 @@ fn goal_plan(
     let project = access.contains(&"project");
     let check = access.contains(&"check");
     if project {
-        text.push_str(" Repeat the owner's file restrictions and supplied commands verbatim in each relevant step. Never guess command syntax or ask the owner to paste project files. Have workers inspect the project to find missing details. Use project for file work.");
+        text.push_str(" Workers can read the owner's restrictions and commands directly. Never guess command syntax or ask the owner to paste project files. Have workers inspect the project to find missing details. Use project for file work.");
     }
     if check {
         text.push_str(" For tests or commands use check only when the project provides a process tool. It has the same project access and requires the final command to succeed.");

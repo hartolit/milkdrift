@@ -182,6 +182,12 @@ impl TaskExecutor for ResponseExecutor {
         requirement: &CapabilityRequirement,
         now: u64,
     ) -> Result<ResolvedCapability, ExecutorError> {
+        #[cfg(unix)]
+        if requirement.operation().as_str() == "workspace.execute" {
+            return projects::worker_resolver()
+                .map_err(|error| ExecutorError::BoundaryBeforeEntry(error.to_string()))?
+                .resolve(requirement, now);
+        }
         self.resolver.resolve(requirement, now)
     }
     fn prepare_exact_entry<'a>(
@@ -1367,6 +1373,41 @@ fn feedback_preserves_colliding_frozen_inputs_and_refuses_full_input_capacity() 
                     .ok_or("missing edit schema")?
                     .name(),
                 "milkdrift_task_batch"
+            );
+            fixture.respond(retry, "Second malformed response", None)?;
+            fixture.process()?;
+            fixture.process()?;
+            let second = fixture
+                .runtime
+                .tick(1)?
+                .pop()
+                .ok_or("missing second retry")?;
+            let next = fixture
+                .runtime
+                .workflow(&workflow)?
+                .ok_or("missing workflow")?;
+            let task = next
+                .tasks
+                .get(&TaskId::new(second.node().as_str())?)
+                .ok_or("missing retry task")?;
+            assert_eq!(task.definition.inputs.len(), 3);
+            for name in ["rejected_response", "rejected_response_1"] {
+                assert_eq!(
+                    task.definition.inputs.get(name),
+                    feedback.definition.inputs.get(name)
+                );
+            }
+            assert_eq!(
+                task.definition.inputs.get("rejected_response_2"),
+                Some(&TaskInputBinding::Inline {
+                    value: TaskInputValue::Artifact {
+                        reference: next
+                            .admissions
+                            .get(&feedback.id)
+                            .and_then(|entry| entry.response.clone())
+                            .ok_or("missing latest response")?
+                    }
+                })
             );
         }
     }

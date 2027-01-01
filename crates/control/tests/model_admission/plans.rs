@@ -17,23 +17,74 @@ fn draft() -> Value {
 }
 
 #[test]
-fn rejected_plan_keeps_compact_steps_on_the_next_attempt() -> TestResult {
+fn rejected_plan_keeps_goal_and_only_latest_response_across_attempts() -> TestResult {
     let root = tempfile::tempdir()?;
     let fixture = Fixture::open(root.path())?;
-    let (_, _, dispatch, _) = fixture.start(true)?;
-    fixture.respond(dispatch, "Rejected", Some(json!({"steps":[]})))?;
+    let (workflow, _, mut dispatch, original) = fixture.start(true)?;
+    for (malformed, hint) in [
+        (json!({"steps":[]}), "at least one step"),
+        (
+            json!({"steps":[{"use":"untrusted mode"}]}),
+            "only the access choices",
+        ),
+    ] {
+        let parent = TaskId::new(dispatch.node().as_str())?;
+        fixture.respond(dispatch, "Rejected", Some(malformed))?;
+        fixture.process()?;
+        fixture.process()?;
+        dispatch = fixture.runtime.tick(1)?.pop().ok_or("missing retry")?;
+        let request = model_request(&dispatch)?;
+        assert_eq!(
+            request
+                .body()
+                .structured_output()
+                .ok_or("missing plan")?
+                .name(),
+            "milkdrift_plan"
+        );
+        let prompt = serde_json::to_string(&request)?;
+        assert!(prompt.contains(hint));
+        assert!(!prompt.contains("untrusted mode"));
+        assert_eq!(prompt.matches(&original.instructions).count(), 1);
+        let record = fixture
+            .runtime
+            .workflow(&workflow)?
+            .ok_or("missing workflow")?;
+        let retry = record
+            .tasks
+            .get(&TaskId::new(dispatch.node().as_str())?)
+            .ok_or("missing retry")?;
+        let inputs = &retry.frozen.as_ref().ok_or("missing start")?.inputs;
+        assert_eq!(retry.definition.dependencies.len(), 1);
+        assert_eq!(
+            retry.definition.dependency_predicates.get(&parent),
+            Some(&DependencyPredicate::Success)
+        );
+        assert_eq!(inputs.len(), 2);
+        assert_eq!(
+            inputs.get("owner_goal"),
+            Some(&TaskInputValue::Text {
+                text: original.instructions.clone()
+            })
+        );
+        assert_eq!(
+            inputs.get("rejected_response"),
+            Some(&TaskInputValue::Artifact {
+                reference: record
+                    .admissions
+                    .get(&parent)
+                    .and_then(|entry| entry.response.clone())
+                    .ok_or("missing response")?
+            })
+        );
+    }
+    fixture.respond(dispatch, "Corrected", Some(json!({"steps":[draft()]})))?;
     fixture.process()?;
-    fixture.process()?;
-    let retry = fixture.runtime.tick(1)?.pop().ok_or("missing retry")?;
-    let request = model_request(&retry)?;
-    assert_eq!(
-        request
-            .body()
-            .structured_output()
-            .ok_or("missing plan")?
-            .name(),
-        "milkdrift_plan"
-    );
+    let worker = fixture.runtime.tick(1)?.pop().ok_or("missing worker")?;
+    let prompt = serde_json::to_string(&model_request(&worker)?)?;
+    assert_eq!(prompt.matches(&original.instructions).count(), 1);
+    assert!(!prompt.contains("rejected_response"));
+    assert!(!prompt.contains("Correct the plan"));
     Ok(())
 }
 
@@ -163,7 +214,21 @@ fn plan_survives_restart_and_passes_only_direct_answers_before_completion() -> T
                 .is_none()
         );
         let count = usize::from(previous.is_some());
-        assert_eq!(worker.inputs.len(), count);
+        assert_eq!(worker.inputs.len(), count + 1);
+        assert_eq!(
+            worker.inputs.get("owner_goal"),
+            Some(&TaskInputBinding::Inline {
+                value: TaskInputValue::Text {
+                    text: source.instructions.clone()
+                }
+            })
+        );
+        assert_eq!(
+            serde_json::to_string(&model_request(&dispatch)?)?
+                .matches(&source.instructions)
+                .count(),
+            1
+        );
         assert_eq!(worker.dependencies.len(), count);
         if let Some((alias, producer, reference)) = previous {
             assert_eq!(

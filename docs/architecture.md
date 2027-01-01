@@ -50,6 +50,7 @@ an alternate graph scheduler.
 | `control-client`, CLI and Svelte | Transport, presentation, request recovery and explicit client selection. |
 | Daemon | Configuration, authenticated owner queue, serving, health and shutdown composition. |
 | `tools/evidence` | Rust fixtures and actual-binary observations; no production dependency imports it. |
+| `tools/project-worker` | Optional Rust executable in a Podman image. It reads or edits the mounted project and starts the image's fixed checker. |
 
 Dependencies point toward semantic contracts. Adapters do not decide workflow readiness, clients
 do not schedule continuation, and views do not own durable facts. Rust owns backend executables,
@@ -316,6 +317,17 @@ to a private copy. It checks each worker against the live clock separately
 because the clock measures elapsed time. The saved request carries the
 resulting step limit and access choices. Admission checks the proposed
 workers together without preparing tools or spending the grant.
+
+Control puts the original goal on each named worker and binds only the
+answers of its direct dependencies. A format retry uses the previous
+planner's saved response. The runtime checks that link against the
+selected predecessor before offering another compact plan.
+
+An owner can also give a model [a checked task](reference/control-api.md#project-checks)
+directly. The host offers a smaller set of calls on the selected worker.
+The image supplies the project operations and decides what its check tests.
+The host retains the worker's result and returns diagnostic text to the
+model within the same task. The image has no workflow authority.
 
 A planner editing work
 sees its own task, direct dependencies and correction target, with an omitted count.

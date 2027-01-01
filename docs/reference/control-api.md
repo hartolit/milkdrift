@@ -752,14 +752,16 @@ is a required worker on the planner's model.
 
 | Step field | What the worker receives |
 | --- | --- |
-| `name` | A short local name. Use a unique word such as `draft`. |
+| `name` | A short local name. Use a unique word such as `draft`. The name `owner_goal` is reserved for the original goal. |
 | `after` | A list of names in this plan. Each must succeed first. Its answer arrives under that name. An empty list means no predecessors. |
-| `instructions` | The work to perform. Include the relevant constraints from the goal. |
+| `instructions` | The work for this step. Each worker also receives the planner's original instructions unchanged as the text input `owner_goal`. |
 | `done_when` | A concrete condition to check and report. Every worker must return answer text, up to 65,536 bytes. |
 | `use` | `answer` needs no tools. `same` keeps the planner's tools and access. `project` requests project defaults. `check` also requires a successful final process call. |
 
 For example, a step named `review` with `after` set to `["draft"]` receives
-the draft's answer. It cannot see the earlier steps that supplied the draft.
+the goal and the draft's answer. It cannot see the earlier steps that supplied the draft.
+The goal counts toward the worker's input limit. Shorten an oversized
+step instead of repeating the goal.
 Every dependency must refer to this plan. The daemon rejects the whole
 proposal if it finds a cycle, a repeated name or an incomplete step.
 
@@ -813,6 +815,33 @@ The canonical response is named `model_response`, with media type
 `final_text`; an action task that requires a named result should declare `model_response` instead.
 Ordinary text responses may separately publish `final_text` with media type `text/plain`.
 
+### Project checks
+
+For a model task using one writable Podman project worker, declare a
+required output named `project_check` with media type
+`application/vnd.milkdrift.project-check.v1+json` and at least 1,024 bytes.
+Use a model advertising this optional output and a
+[prepared worker image](../../tools/project-worker/README.md). Proposal
+permissions and `successful_command` are incompatible with this output.
+The separate `command_results` excerpt is still optional.
+
+The host offers `inspect_project`, `read_file`, `apply_patch`,
+`inspect_changes` and `run_checks` on the same approved worker. Every
+call uses one tool slot. Keep the final slot for checking. A plain answer
+or spending the penultimate slot without a check triggers the check
+automatically. A batch that would spend the last slot on other work or
+edit after a check is refused before its first effect. A failed check
+returns diagnostics while enough calls remain to edit and retest.
+Uncertain effects stop the loop.
+
+Success requires the installed checker to exit successfully and the
+model task to finish. The host publishes a JSON object with
+`schema_version` 1, `status` set to `passed`, the one-based `call`
+and the worker artifact reference in `result`. The check applies to that
+invocation. A later change to the directory can invalidate the result.
+Inspect the operator's checker to understand coverage. Project contents
+and check diagnostics go to the selected model.
+
 ### Command results
 
 A `check` step requires the host's `successful_command` output. The host
@@ -856,8 +885,14 @@ response field in the prompt. The source bindings and artifacts stay intact.
 Human edits and task starts invalidate stale model snapshots. Progress reports do not invalidate the
 source task's own snapshot. Invalid/conflicted output retains a bounded decision reason. With
 `automatic_repair:true`, control can admit a format correction for malformed output while its
-original basis is current. The task keeps the same capability, tools and account. It receives
-the rejected response as data and new instructions to correct the format.
+original basis is current. The task keeps the same capability, tools and account.
+For a single goal, the correction depends on the preceding planner and receives
+the original `owner_goal` with only the latest rejected response as data.
+The daemon checks the source's saved plan format before asking for another plan.
+Named steps receive the original goal and their direct answers without the
+rejected replies or correction instructions. Earlier proposals remain inspectable.
+For a typed batch, the correction preserves caller inputs even when they
+share a name with the rejected response.
 For a malformed input binding, worker alias, edit target or project selection, the
 daemon can include a fixed hint about the expected fields. It never
 copies arbitrary decoder diagnostics into instructions. At the rejection

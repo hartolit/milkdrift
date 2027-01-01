@@ -5,8 +5,8 @@ use super::invalid;
 use crate::ControlError;
 use milkdrift_blueprint::{
     DependencyPredicate, MAX_TASK_BATCH_ACTIONS, ProjectEnvironment, ProjectSettings, TaskBatch,
-    TaskChange, TaskDefinition, TaskExecution, TaskId, TaskInputBinding, TaskOutputDeclaration,
-    TaskProjectAccess, WorkflowLimits, validate_task_set,
+    TaskChange, TaskDefinition, TaskExecution, TaskId, TaskInputBinding, TaskInputValue,
+    TaskOutputDeclaration, TaskProjectAccess, WorkflowLimits, validate_task_set,
 };
 use milkdrift_runtime::{ExecutionDispatch, ModelResponseSource};
 use serde::Deserialize;
@@ -87,12 +87,26 @@ fn changes(source: &TaskDefinition, value: Value) -> Result<Vec<TaskChange>, Con
         .collect()
 }
 
+// Compact plans start without caller bindings. After format feedback the
+// original instructions travel as data, separate from the repair prompt.
+// Older saved retries had only response artifacts and no recoverable goal.
+pub(super) fn goal(source: &TaskDefinition) -> Option<TaskInputBinding> {
+    if source.inputs.is_empty() {
+        return Some(TaskInputBinding::Inline {
+            value: TaskInputValue::Text {
+                text: source.instructions.clone(),
+            },
+        });
+    }
+    source.inputs.get("owner_goal").cloned()
+}
+
 fn worker(source: &TaskDefinition, step: Step) -> Result<TaskDefinition, ControlError> {
     let name = step.name.as_str();
     if name.contains(':')
         || matches!(
             name,
-            "instructions" | milkdrift_model::MODEL_TASK_INPUT_NAME
+            "instructions" | "owner_goal" | milkdrift_model::MODEL_TASK_INPUT_NAME
         )
     {
         return Err(invalid("Choose a step name that can also label an input."));
@@ -161,6 +175,17 @@ fn worker(source: &TaskDefinition, step: Step) -> Result<TaskDefinition, Control
         paths: Vec::new(),
         tools: Vec::new(),
     };
+    if let Some(goal) = goal(source) {
+        definition.inputs.insert("owner_goal".into(), goal);
+        definition.instructions.push_str(
+            " Do only this step. Follow the requirements and restrictions in owner_goal.",
+        );
+        // Check before admission so an oversized handoff gets a format
+        // hint while the planner can still shorten its step.
+        definition
+            .validate_supplied_inputs(&BTreeMap::new())
+            .map_err(|_| invalid(super::SIZE_HINT))?;
+    }
     let binding = source.execution.binding();
     match step.access.as_str() {
         "project" | "check" => {
@@ -237,6 +262,27 @@ mod tests {
     }
 
     #[test]
+    fn oversized_goal_and_step_fail_together_without_shortening_the_goal() -> TestResult {
+        let mut source = planner()?;
+        source.instructions = "é".repeat(milkdrift_blueprint::MAX_TASK_TEXT_BYTES / 2);
+        let mut long = step("draft", "answer", &[]);
+        *long.get_mut("instructions").ok_or("missing instructions")? = json!("x".repeat(8192));
+        let error = changes(&source, json!({"steps":[long]}))
+            .err()
+            .ok_or("oversized step accepted")?;
+        assert!(error.to_string().contains(super::super::SIZE_HINT));
+        let plan = changes(&source, json!({"steps":[step("draft","answer",&[])]}))?;
+        let [TaskChange::Add { definition, .. }] = plan.as_slice() else {
+            return Err("missing worker".into());
+        };
+        assert_eq!(
+            definition.inputs.get("owner_goal"),
+            super::goal(&source).as_ref()
+        );
+        Ok(())
+    }
+
+    #[test]
     fn malformed_or_open_plans_cannot_produce_a_partial_batch() -> TestResult {
         let source = planner()?;
         let a = step("a", "answer", &[]);
@@ -269,6 +315,7 @@ mod tests {
             json!({"steps":[step("a","check",&[])]}),
             json!({"steps":[step("a","unknown",&[])]}),
             json!({"steps":[step("instructions","answer",&[])]}),
+            json!({"steps":[step("owner_goal","answer",&[])]}),
             json!({"steps":(0..=MAX_TASK_BATCH_ACTIONS).map(|i|step(&i.to_string(),"answer",&[])).collect::<Vec<_>>()}),
         ] {
             assert!(changes(&source, bad.clone()).is_err(), "{bad}");
