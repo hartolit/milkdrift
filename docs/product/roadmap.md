@@ -6,7 +6,9 @@ record the eight corrections and repeated Sprint 4 qualification.
 
 ## Current sprint
 
-Sprint 4 is closed. No successor sprint is authorized.
+Sprint 4 is closed. The owner authorized [three bounded work areas](../development/virtual-office/verified-work/README.md)
+for autonomous verification, more efficient local model work and
+consolidation with repeatable evaluation. Stop at their integrated review.
 
 ## Scope
 

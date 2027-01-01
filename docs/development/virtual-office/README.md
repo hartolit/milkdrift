@@ -11,7 +11,8 @@ The [first-workflow handoff](handoff.md) preserves earlier observations.
 
 ## Current sprints
 
-None. [Roadmap](../../product/roadmap.md) owns scope.
+[Verified work](verified-work/README.md) implements the owner's three
+assignments. [Roadmap](../../product/roadmap.md) owns scope.
 
 ## Prepared assignments
 
