@@ -90,6 +90,16 @@ under explicit policy. The capability host supports bounded model/file/process t
 authority checks at entry. Workflow admission, concurrency, execution time and corrective lineages
 have cumulative limits. Completion requires an explicit finish condition and satisfied work.
 
+For a writable Podman project, an owner can choose **Run project checks**
+or [`--check-project`](../../apps/cli/README.md#require-a-project-check).
+This gives one model task the goal directly. Its image must include the
+[project tools and checker](../../tools/project-worker/README.md). The model
+can inspect files, edit and retest within the call limit. A required
+[check result](../reference/control-api.md#project-checks) records which
+worker result passed. It covers only the checks supplied by the operator.
+Delegating a plan remains a separate choice. Each named worker now gets
+the owner's original goal alongside its step and directly requested answers.
+
 Exact request replay and changed-request conflicts survive restart. An authorized client can
 also check the original JSON and destination against a receipt without resubmitting work.
 The current grant must allow inspection of the saved workflow before the daemon

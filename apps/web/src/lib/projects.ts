@@ -63,6 +63,23 @@ export function sameTools(left: TaskToolDto[], right: TaskToolDto[]) {
   });
 }
 
+// Defaults are still a request. Preview must resolve them to the same
+// writable worker that is available for this project and model.
+export function writableWorker(selection: TaskExecutionDto | undefined, project: ProjectDto | undefined, catalog: ProjectCatalog) {
+  if (!project?.settings.allow_changes || project.availability !== 'available' || catalog.environmentError) return false;
+  if (selection?.kind !== 'project' && selection?.kind !== 'explicit' && selection?.kind !== 'bound') return false;
+  if (selection.kind === 'bound') {
+    if (selection.binding.project_id !== project.id || selection.binding.generation !== project.generation) return false;
+  } else if (selection.expected_generation !== project.generation) return false;
+  const resolved = selection.kind === 'bound' ? selection.binding : selection.kind === 'explicit' ? selection : undefined;
+  const { environment, allow_changes } = resolved?.settings ?? project.settings;
+  if (environment.kind !== 'podman' || !allow_changes) return false;
+  if (resolved && (resolved.access !== 'write' || !sameTools(resolved.tools, [{
+    kind: 'process', capability: { id: environment.capability, operation: environment.operation },
+  }]))) return false;
+  return catalog.environments.some(item => item.available && environmentKey(item.environment) === environmentKey(environment));
+}
+
 // A direct command has no model tools. A model receives just the selected worker.
 export function workerChoices(offers: ProjectEnvironmentChoiceDto[], project: ProjectDto, executor?: TaskCapabilityAuthoringDto) {
   const modes = project.settings.allow_changes ? ['read', 'write'] as const : ['read'] as const;

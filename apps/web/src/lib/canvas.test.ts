@@ -1,9 +1,38 @@
 import { describe, expect, it } from 'vitest';
 import { addCanvasTask, addSource, cacheTask, capabilityKey, chooseCapability, connectBinding, createCanvas, freezeCanvas, projectGraph, releaseDraftPosition, removeConnection, reviseTask, sourceBinding, stageChange, synchronizeDependencies, updateDefinition, updateInstructions, updateSource } from './canvas';
 
-import { acceptedTask, session, workflow } from './canvas.test-fixtures';
+import { acceptedTask, checkPort, session, workflow } from './canvas.test-fixtures';
+import { outputPlan } from './canvas';
 
 describe('bounded canvas authoring', () => {
+  it('reserves the check allowance and rechecks the fresh model before submitting', () => {
+    const configured = session();
+    const model = configured.authoring[0];
+    model.outputs.push({ ...checkPort });
+    configured.task_output_limit_bytes = 1600;
+    const canvas = createCanvas(configured, { kind: 'new', projectId: 'project' });
+    const task = addCanvasTask(canvas, configured, undefined, { kind: 'project', expected_generation: 1 });
+    updateInstructions(canvas, task, 'Verify the report');
+    expect(outputPlan(configured, task.definition, 'project_check')).toBeNull();
+    task.definition.outputs.project_check = { required: true, media_type: checkPort.media_type, max_bytes: 1024 };
+    expect(outputPlan(configured, task.definition, 'model_response')).toMatchObject({
+      project_check: { required: true, max_bytes: 1024 }, model_response: { max_bytes: 576 },
+    });
+    expect(() => freezeCanvas(canvas, configured)).not.toThrow();
+    task.definition.actions = { automatic_repair: true };
+    expect(() => freezeCanvas(canvas, configured)).toThrow(/delegation/);
+    task.definition.actions = null;
+    configured.task_output_limit_bytes = 512;
+    expect(() => freezeCanvas(canvas, configured)).toThrow(/no room/);
+    configured.task_output_limit_bytes = 1600;
+    model.outputs.pop();
+    for (const change of [{ required: true }, { media_type: 'text/plain' }, { max_bytes: 512 }]) {
+      model.outputs.push({ ...checkPort, ...change });
+      expect(() => freezeCanvas(canvas, configured)).toThrow(/supports project checks/);
+      model.outputs.pop();
+    }
+    expect(() => freezeCanvas(canvas, configured)).toThrow(/supports project checks/);
+  });
   it('names the specific method copy a task is waiting for and preserves unknown reasons', () => {
     const canvas = createCanvas(session(), { kind: 'existing', workflowId: 'workflow-a', title: 'Workflow', generation: 1 });
     const copies = ['Parsing', 'Balances'].map(purpose => {

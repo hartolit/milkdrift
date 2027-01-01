@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { acceptedTask } from './canvas.test-fixtures';
+import { acceptedTask, checkPort } from './canvas.test-fixtures';
 import { commandResults, hasCommandTool } from './command-results';
 
 function published(commands: unknown[], last_output = {}) {
@@ -22,6 +22,26 @@ function published(commands: unknown[], last_output = {}) {
 }
 
 describe('command outcomes', () => {
+  it('only labels completed tasks verified with a readable, retained host check receipt', () => {
+    const task = acceptedTask();
+    task.state = 'completed';
+    const check = { available: true, artifact_id: 'check', media_type: checkPort.media_type, bytes: 42 };
+    task.result = { text: 'Verified · Project checks passed', text_unavailable: false, text_truncated: false,
+      outputs: { project_check: check }, artifacts: ['check'], digest: 'digest', input_digests: {}, follow_up_output: null };
+    expect(commandResults(task)).toBeUndefined();
+    task.definition.outputs.project_check = { required: true, media_type: checkPort.media_type, max_bytes: 1024 };
+    expect(commandResults(task)).toMatchObject({ label: 'Verified · Project checks passed', warning: false });
+    const warning = { label: 'Project checks not confirmed', warning: true };
+    expect(commandResults({ ...task, result_restricted: true })).toMatchObject(warning);
+    expect(commandResults({ ...task, result: null, state: 'failed' })).toMatchObject(warning);
+    expect(commandResults({ ...task, state: 'queued', reason: 'Missing input' })).toMatchObject(warning);
+    expect(commandResults({ ...task, state: 'uncertain' })).toMatchObject(warning);
+    expect(commandResults({ ...task, result: { ...task.result, artifacts: [] } })).toMatchObject(warning);
+    expect(commandResults({ ...task, result: { ...task.result, outputs: {} } })).toMatchObject(warning);
+    for (const change of [{ available: false }, { artifact_id: null }, { media_type: 'application/json' }, { bytes: 0 }, { bytes: 1025 }]) {
+      expect(commandResults({ ...task, result: { ...task.result, outputs: { project_check: { ...check, ...change } } } })).toMatchObject(warning);
+    }
+  });
   const failure = { call: 1, tool: 0, status: 'failure' };
   const success = { call: 2, tool: 0, status: 'success' };
   it('distinguishes an answer without tool access from a model choosing not to run a command', () => {

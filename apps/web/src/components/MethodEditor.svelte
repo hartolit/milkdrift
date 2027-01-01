@@ -263,7 +263,7 @@
 {#each template.tasks as task, index (task.alias)}
   {@const definition = task.definition}
   {@const choice = authoring(session, definition.capability)}
-  {@const availableOutputs = choice?.outputs.filter(port => !Object.hasOwn(definition.outputs, port.name)
+  {@const availableOutputs = choice?.outputs.filter(port => port.name !== 'project_check' && !Object.hasOwn(definition.outputs, port.name)
       && (port.name !== 'command_results' || hasCommandTool(definition, project))) ?? []}
   {@const standalone = !definition.execution || definition.execution.kind === 'standalone'}
   {@const applied = Object.hasOwn(template.apply_instructions, task.alias) ? template.apply_instructions[task.alias] : []}

@@ -1,4 +1,28 @@
-import type { ProjectDto, TaskDefinitionDto, TaskReadDto, TaskResultDto } from './protocol.generated';
+import type { ProjectDto, TaskCapabilityAuthoringDto, TaskDefinitionDto, TaskReadDto, TaskResultDto } from './protocol.generated';
+
+const checkMedia = 'application/vnd.milkdrift.project-check.v1+json';
+const checkBytes = 1024;
+
+// The daemon offers an optional port. Only the explicit choice to run
+// checks turns it into a requirement for this particular task.
+export function projectCheckOutput(contract?: TaskCapabilityAuthoringDto) {
+  const port = contract?.outputs.find(output => output.name === 'project_check');
+  if (contract?.category === 'model' && contract.supports_tools && port?.required === false
+      && port.media_type === checkMedia && port.max_bytes >= checkBytes)
+    return { required: true, media_type: port.media_type, max_bytes: checkBytes };
+}
+
+export function projectCheckIssue(definition: TaskDefinitionDto, contract: TaskCapabilityAuthoringDto | undefined, limit: number) {
+  const choice = projectCheckOutput(contract);
+  if (!choice) return 'Choose a model that supports project checks or turn off “Run project checks”.';
+  if (definition.actions) return 'Turn off delegation or follow-up proposals to run checks directly on this task.';
+  if (definition.outputs.successful_command) return 'This task already requires a successful command. Choose a separate task for project checks.';
+  const check = definition.outputs.project_check;
+  if (check && (!check.required || check.media_type !== choice.media_type || check.max_bytes !== choice.max_bytes))
+    return 'The project check result changed. Turn “Run project checks” off and on to review it again.';
+  const others = Object.entries(definition.outputs).reduce((total, [name, output]) => name === 'project_check' ? total : total + output.max_bytes, 0);
+  if (others + choice.max_bytes > limit) return 'There is no room for project checks. Remove an unused output or connection first.';
+}
 
 export function hasCommandTool(definition: TaskDefinitionDto, project?: ProjectDto) {
   const selection = definition.execution;
@@ -52,6 +76,20 @@ function excerpt(name: string, value: unknown) {
 }
 
 export function commandResults(task: TaskReadDto) {
+  const commands = commandReport(task);
+  const required = task.definition.outputs.project_check;
+  if (!required) return commands;
+  const check = task.result?.outputs.project_check;
+  const verified = task.state === 'completed' && !task.result_restricted && task.definition.capability.operation === 'model.generate'
+    && required.required && required.media_type === checkMedia && required.max_bytes >= checkBytes
+    && check?.available && check.media_type === checkMedia && check.bytes > 0 && check.bytes <= required.max_bytes
+    && check.artifact_id && task.result?.artifacts.includes(check.artifact_id);
+  const pending = task.state === 'running' || task.state === 'queued' && !task.reason;
+  const label = verified ? 'Verified · Project checks passed' : pending ? 'Project checks required' : 'Project checks not confirmed';
+  return { label, warning: !verified && !pending, output: commands?.output ?? '' };
+}
+
+function commandReport(task: TaskReadDto) {
   if (!task.result || task.result_restricted || !task.result.outputs.model_response) return;
   const selection = task.definition.execution;
   if (selection?.kind === 'bound' && selection.binding.access === 'none' && !selection.binding.tools.length

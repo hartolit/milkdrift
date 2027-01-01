@@ -1,6 +1,11 @@
 import type { TaskCapabilityAuthoringDto, TaskReadDto, TaskSessionDto, WorkflowReadDto } from './protocol.generated';
 import { addCanvasTask, createCanvas, updateInstructions } from './canvas';
 
+export const checkPort = {
+  name: 'project_check', label: 'Run project checks', required: false,
+  media_type: 'application/vnd.milkdrift.project-check.v1+json', max_bytes: 1024,
+};
+
 export function delayedRead<T>() {
   let resolve!: (value: T) => void, reject!: (error: Error) => void;
   const promise = new Promise<T>((success, failure) => { resolve = success; reject = failure; });

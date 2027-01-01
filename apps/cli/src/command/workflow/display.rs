@@ -493,11 +493,15 @@ pub(super) fn capabilities(
         if let Some(model) = contract.filter(|item| item.category == "model") {
             let available = |enabled| if enabled { "available" } else { "unavailable" };
             line(format_args!(
-                "    Task proposals {} · ongoing review {} · process tools {} · project files {}",
+                "    Task proposals {} · ongoing review {}",
                 available(model.supports_actions),
                 available(model.supports_assessment),
+            ))?;
+            line(format_args!(
+                "    Process tools {} · project files {} · project checks {}",
                 available(model.supports_tools),
                 available(model.supports_file_tools),
+                available(super::start::project_check(model).is_some()),
             ))?;
         }
     }

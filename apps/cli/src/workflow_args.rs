@@ -18,6 +18,10 @@ pub(crate) struct StartArgs {
     /// This also authorizes automatic retries to correct proposal formatting within workflow limits.
     #[arg(long)]
     pub(crate) delegate: bool,
+    /// Require the worker's project check to pass before this task can succeed.
+    /// Choose a writable Podman project and a model that supports project checks.
+    #[arg(long, requires = "project", conflicts_with = "delegate")]
+    pub(crate) check_project: bool,
     /// Include bounded UTF-8 file contents as a text input (use - for stdin).
     #[arg(long)]
     pub(crate) text_file: Option<PathBuf>,

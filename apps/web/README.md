@@ -163,6 +163,20 @@ allows real changes on the daemon. To use a worker for just one task, choose its
 or writable entry under **Task access**. A read-only project offers only the read-only entry.
 The [managed installation guide](../../docs/operations/managed-linux.md) explains operator setup.
 
+For one task that must pass the project’s tests, select a model that supports
+project checks and choose a writable Podman worker under **Task access**.
+Select **Run project checks**, then **Review project access**. The worker image
+needs the [project helper and a check program](../../tools/project-worker/README.md).
+The model works directly on your instructions. It can edit files and retry failed
+checks within the task limits. A passing check ends editing. To let this task
+plan follow-up work instead, turn off **Run project checks** before enabling
+delegation or proposals.
+
+**Verified · Project checks passed** means the task completed and the daemon
+has a readable receipt for the installed checks. Those checks only cover what
+the image’s check program tests. If the task stops or fails, inspect the task
+reason and the files before trying again. Earlier edits can remain in the folder.
+
 For a direct command, select that worker under **Model or agent**. In **Worker command**,
 enter an absolute path available in its image, such as `/usr/bin/pwd`, followed by each
 argument on its own line. The worker runs the program directly. Standalone commands use

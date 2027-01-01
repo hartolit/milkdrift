@@ -3,7 +3,7 @@
   import { authoring, capabilityKey, deriveTaskTitle, type CanvasState } from '../lib/canvas';
   import { effectLabel } from '../lib/review';
   import { hasWorkerCommand } from '../lib/task-input';
-  import { environmentKey, sameTools, type ProjectCatalog } from '../lib/projects';
+  import { environmentKey, sameTools, writableWorker, type ProjectCatalog } from '../lib/projects';
   import type { InputBinding, ProjectDto, ProjectPreviewRequest, TaskDefinitionDto, TaskSessionDto } from '../lib/protocol.generated';
   import { DaemonClient, DaemonError } from '../lib/transport';
   import ExecutionDetails from './ExecutionDetails.svelte';
@@ -96,6 +96,8 @@
         const resolved = await client.request<TaskDefinitionDto>('/v1/project-preview', proposed, signal);
         if (signal.aborted) return;
         const execution = resolved.execution;
+        const requestedCheck = definition.outputs.project_check;
+        const confirmedCheck = resolved.outputs.project_check;
         if (execution?.kind !== 'bound' || execution.binding.project_id !== project_id
           || execution.binding.generation !== selection.expected_generation
           || environmentKey(settings.environment) !== environmentKey(execution.binding.settings.environment)
@@ -103,6 +105,10 @@
           || !settings.allow_changes && execution.binding.access === 'write'
           || selection.kind === 'explicit' && selection.access !== execution.binding.access
           || selection.kind === 'explicit' && !sameTools(selection.tools, execution.binding.tools)
+          || requestedCheck?.required !== confirmedCheck?.required
+          || requestedCheck?.media_type !== confirmedCheck?.media_type
+          || requestedCheck?.max_bytes !== confirmedCheck?.max_bytes
+          || requestedCheck && !writableWorker(execution, project, projects)
           || resolved.actions?.automatic_repair !== definition.actions?.automatic_repair
           || capabilityKey(resolved.capability) !== capabilityKey(definition.capability)
           || resolved.authoring_generation !== definition.authoring_generation) {
@@ -149,6 +155,9 @@
         {/each}
       </ul>
       <ExecutionDetails {definition} {session} preview={!!preview} />
+      {#if definition.outputs.project_check}
+        <p class="notice">Project checks must pass. The model can edit files and retry within the task limits.</p>
+      {/if}
       {#if definition.actions}
         <p class="notice warning">The daemon can act on this model’s proposals automatically, including stopping tasks or finishing the workflow.
           {definition.actions.automatic_repair ? 'Automatic format retries are on.' : 'Automatic format retries are off.'}

@@ -14,7 +14,7 @@
   import MethodOrigin from './MethodOrigin.svelte';
   import OutputDownloads from './OutputDownloads.svelte';
   import CommandResults from './CommandResults.svelte';
-  import { hasCommandTool } from '../lib/command-results';
+  import { hasCommandTool, projectCheckIssue, projectCheckOutput } from '../lib/command-results';
   import PeerRecovery from './PeerRecovery.svelte';
   import { canStartReview, canGuide, decisionLabels } from '../lib/review';
   import WorkflowSpending, { confirmsRenewal } from './WorkflowSpending.svelte';
@@ -26,7 +26,7 @@
   import WorkerCommand from './WorkerCommand.svelte';
   import ExecutionDetails from './ExecutionDetails.svelte';
   import ProjectReview from './ProjectReview.svelte';
-  import { accessLabel, emptyCatalog, projectAccess, selectProject, type ProjectCatalog } from '../lib/projects';
+  import { accessLabel, emptyCatalog, projectAccess, selectProject, writableWorker, type ProjectCatalog } from '../lib/projects';
   import '../canvas.css';
 
   let { canvas = $bindable(), workflow, session, client, preferredCapability, onaccepted, onreviewed, onrefresh, onpage, onerror, oncapabilitychoice, onmodels, ondiscard,
@@ -75,6 +75,16 @@
   let selectedEdges = $derived(graph.edges.filter((edge) => edge.target === canvas.selected));
   let sourceEdges = $derived(graph.edges.filter((edge) => edge.source === canvas.selected));
   let contract = $derived(draftTask ? authoring(session, draftTask.definition.capability) : selectedTask ? authoring(session, selectedTask.definition.capability) : undefined);
+  const checkChoice = $derived(projectCheckOutput(contract));
+  const checkHelp = $props.id();
+  function checkIssue(task: CanvasTask) {
+    const model = authoring(session, task.definition.capability);
+    if (!model || model.generation !== task.contractGeneration)
+      return 'The model changed. Reselect it and review project checks before submitting.';
+    if (!writableWorker(task.definition.execution, project, catalog))
+      return 'Project checks need read and write access to an available Podman worker. Review Task access or turn off “Run project checks”.';
+    return projectCheckIssue(task.definition, model, session.task_output_limit_bytes);
+  }
   let connection = $state<{ source: string; target: string; output: string; slot: string; outcome: boolean; optional: boolean; order: boolean } | null>(null);
   let edge = $state<GraphEdge | null>(null);
   const reviewing = $derived(!!review && canvas.inspector && canvas.selected === review.selected && !connection && !edge);
@@ -415,10 +425,23 @@
     const draft = canvas.tasks.find((task) => task.id === id);
     const actual = canvas.details.find((task) => task.id === id);
     const metadata = authoring(session, draft?.definition.capability ?? actual?.definition.capability ?? { id: '', operation: '' });
-    if (draft?.version === null) return metadata?.outputs.filter(port => port.name !== 'command_results' || hasCommandTool(draft.definition, project)) ?? [];
-    const declarations = actual?.definition.outputs ?? {};
+    if (draft?.version === null) return metadata?.outputs.flatMap(port => {
+      if (port.name === 'project_check') return draft.definition.outputs.project_check && !checkIssue(draft) ? [{ ...port, label: 'Project check receipt', required: true }] : [];
+      return port.name !== 'command_results' || hasCommandTool(draft.definition, project) ? [port] : [];
+    }) ?? [];
+    const declarations = draft?.definition.outputs ?? actual?.definition.outputs ?? {};
     const published = actual?.result?.outputs ?? {};
-    return [...new Set([...Object.keys(declarations), ...Object.keys(published)])].map((name) => ({ name, label: `${metadata?.outputs.find((port) => port.name === name)?.label ?? name.replaceAll('_', ' ')}${actual?.result && !published[name] ? ' · Not published' : ''}`, required: declarations[name]?.required ?? true, media_type: declarations[name]?.media_type ?? published[name]?.media_type ?? null, max_bytes: declarations[name]?.max_bytes ?? session.task_output_limit_bytes, available: actual?.result_restricted ? false : published[name]?.available ?? (declarations[name]?.required === false || !actual?.result) }));
+    return [...new Set([...Object.keys(declarations), ...Object.keys(published)])].map(name => {
+      const label = name === 'project_check' ? 'Project check receipt'
+        : metadata?.outputs.find(port => port.name === name)?.label ?? name.replaceAll('_', ' ');
+      return {
+        name, label: actual?.result && !published[name] ? `${label} · Not published` : label,
+        required: declarations[name]?.required ?? true,
+        media_type: declarations[name]?.media_type ?? published[name]?.media_type ?? null,
+        max_bytes: declarations[name]?.max_bytes ?? session.task_output_limit_bytes,
+        available: actual?.result_restricted ? false : published[name]?.available ?? (declarations[name]?.required === false || !actual?.result),
+      };
+    });
   }
 
   const connectionPorts = $derived(connection ? sourcePorts(connection.source) : []);
@@ -437,6 +460,18 @@
       }
       outputs.command_results = proposed;
     } else delete outputs.command_results;
+    updateDefinition(canvas, task, { ...task.definition, outputs });
+  }
+
+  function setProjectChecks(task: CanvasTask, input: HTMLInputElement) {
+    const outputs = { ...task.definition.outputs };
+    const enable = input.checked;
+    input.checked = !!outputs.project_check;
+    if (enable) {
+      const issue = checkIssue(task);
+      if (issue || !checkChoice) throw new Error(issue ?? 'Refresh the model choices before running project checks.');
+      outputs.project_check = checkChoice;
+    } else delete outputs.project_check;
     updateDefinition(canvas, task, { ...task.definition, outputs });
   }
 
@@ -473,6 +508,7 @@
     if (!metadata) return;
     const outputs = { ...task.definition.outputs };
     for (const name of Object.keys(outputs)) {
+      if (name === 'project_check') continue;
       const used = canvas.tasks.some((consumer) => Object.values(consumer.definition.inputs).some((input) => input.kind === 'task_output' && input.task === task.id && input.output === name));
       if (!used && !metadata.outputs.some((port) => port.name === name)) delete outputs[name];
     }
@@ -503,7 +539,7 @@
         else {
           const port = sourcePorts(connection.source).find((item) => item.name === connection!.output);
           if (!port || 'available' in port && !port.available) throw new Error('Choose an available, real result from this task.');
-          binding = { kind: 'task_output', task: connection.source, output: port.name, optional: connection.optional };
+          binding = { kind: 'task_output', task: connection.source, output: port.name, optional: !port.required && connection.optional };
           producer = canvas.tasks.find((item) => item.id === connection!.source && item.version === null);
           if (producer) { allocated = draftOutputPlan(producer.id, port.name); if (!allocated) throw new Error('The result allowance is unavailable or an earlier connection no longer matches this agent. Refresh Models & agents and reconnect its results.'); }
         }
@@ -572,6 +608,16 @@
     if (mode !== 'send' && !current.pending) return;
     const control = pendingControl;
     if (mode !== 'receipt' && !canSend(control)) return;
+    if (!current.pending) {
+      for (const task of current.tasks) {
+        const issue = task.definition.outputs.project_check && checkIssue(task);
+        if (issue) {
+          select(task.id);
+          current.error = issue;
+          return;
+        }
+      }
+    }
     if (!current.pending && workflow?.review?.direction) {
       const proposed = current.tasks.find(task => task.definition.actions);
       if (proposed) {
@@ -798,7 +844,7 @@
         if (task.version === null && binding?.kind === 'inline' && edge.source.startsWith('inline:')) delete canvas.positions[edge.source];
       }
       else { task.explicitDependencies = task.explicitDependencies.filter((id) => id !== edge!.source); synchronizeDependencies(task); }
-      if (binding?.kind === 'task_output') {
+      if (binding?.kind === 'task_output' && binding.output !== 'project_check') {
         const producer = canvas.tasks.find((item) => item.id === binding.task && item.version === null);
         if (producer && !canvas.tasks.some((item) => Object.values(item.definition.inputs).some((input) => input.kind === 'task_output' && input.task === producer.id && input.output === binding.output))) {
           const outputs = { ...producer.definition.outputs }; delete outputs[binding.output]; producer.definition.outputs = outputs;
@@ -1096,6 +1142,20 @@
               {:else if projectId}
                 <p class="notice warning">Project unavailable. <button type="button" onclick={() => onprojectpage()}>Refresh project choices</button></p>
               {/if}
+              {#if draftTask.definition.outputs.project_check || checkChoice && writableWorker(draftTask.definition.execution, project, catalog)}
+                {@const checked = !!draftTask.definition.outputs.project_check}
+                {@const issue = checkIssue(draftTask)}
+                {@const linked = sourceEdges.some(edge => edge.binding?.kind === 'task_output' && edge.binding.output === 'project_check')}
+                <label class="checkbox-label"><input type="checkbox" {checked} disabled={linked || !checked && !!issue} aria-describedby={checkHelp}
+                  onchange={event => attempt(() => setProjectChecks(draftTask!, event.currentTarget))} /> Run project checks</label>
+                <p id={checkHelp} class:field-hint={!checked || !issue} class:notice={checked && !!issue} class:warning={checked && !!issue} aria-live="polite">
+                  {#if issue}{issue}
+                  {:else}The model works on this task directly and can fix failed checks within the task limits.
+                    The worker image needs the Milkdrift project helper and a check program.
+                  {/if}
+                  {#if linked}Disconnect this result before turning checks off.{/if}
+                </p>
+              {/if}
               {#if canvas.target.kind === 'new' && contract?.category === 'model' && contract.supports_tools}
                 {@const policy = canvas.limits ?? session.limits}
                 <button type="button" class="text-action" onclick={() => select('workflow')}>Task limits · {policy.concurrent_tasks ?? '—'} at once · {policy.tool_calls_per_task ?? '—'} tool calls per task</button>
@@ -1180,6 +1240,7 @@
             <p class="task-instructions">{selectedTask.definition.instructions.slice(0, 700)}</p>
             {#if selectedTask.definition.instructions.length > 700}<details><summary>All instructions</summary><pre>{selectedTask.definition.instructions}</pre></details>{/if}
           {/if}
+          <CommandResults task={selectedTask} />
           {#if selectedTask.result && result}
             {@const hasText = !selectedTask.result.text_unavailable && !!result.text}
             {@const outputs = selectedTask.result.outputs}
@@ -1187,10 +1248,9 @@
             {@const limitNotice = modelLimitNotice(selectedTask.result, result)}
             {@const noAnswer = limitNotice && !outputs.final_text}
             {#if limitNotice}<p class="notice warning">{limitNotice}</p>{/if}
-            <CommandResults task={selectedTask} />
             {#if worker && selectedTask.definition.execution?.kind === 'bound'}
               <p class="field-hint">Selected Podman worker · {worker.capability} · generation {worker.generation} · {accessLabel(worker.access)} at <code>{worker.directory}</code> on {session.daemon_name}.
-                {#if selectedTask.definition.execution.binding.tools.length}The model could call this tool. Selection alone does not confirm a call.{/if}</p>
+                {#if selectedTask.definition.execution.binding.tools.length && !selectedTask.definition.outputs.project_check}The model could call this tool. Selection alone does not confirm a call.{/if}</p>
             {/if}
             {#if canReadSelected}
               <div class="input-actions">

@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, expect, it, vi } from 'vitest';
 import App from '../App.svelte';
-import { acceptedTask, delayedRead, session, worker, workerEnvironment, workerOffer, workflow } from '../lib/canvas.test-fixtures';
+import { acceptedTask, checkPort, delayedRead, session, worker, workerEnvironment, workerOffer, workflow } from '../lib/canvas.test-fixtures';
 import type { MethodCommandRequest, MethodDto, MethodPreviewDto, MethodQueuedDto, MethodReceiptDto, ProjectDto, TaskReadDto } from '../lib/protocol.generated';
 import { copy } from '../lib/canvas';
 import { DaemonClient, DaemonError } from '../lib/transport';
@@ -36,6 +36,7 @@ function receipt(request: MethodCommandRequest, id: string, generation = 1): Met
 
 async function connect(handle: (path: string, request: MethodCommandRequest) => unknown, canEdit = true, tasks: TaskReadDto[] = [], project?: ProjectDto, withReview = false) {
   const grant = { ...session(), can_use_methods: true, can_edit_methods: canEdit, can_inspect_projects: !!project };
+  grant.authoring[0].outputs.push(checkPort);
   const existing = workflow(tasks);
   if (withReview) existing.review = {
     can_assess: true, can_withdraw_assessment: false, can_steer: true, can_attest: true, can_amend: true, is_owner: true,
@@ -99,6 +100,8 @@ it('keeps an explicit worker selection visible while editing a method outside a 
   await change('Saved method', calibration.id);
   await screen.findByText(/Project generation 4 · Read & write · Podman worker/);
   await click('Edit method');
+  expect(screen.queryByRole('option', { name: checkPort.label })).toBeNull();
+  expect(screen.queryByLabelText('Run project checks')).toBeNull();
   expect(screen.getByText('/project')).toBeTruthy();
   expect(screen.getByText(/Tool · managed.lab.worker · workspace.execute/)).toBeTruthy();
   expect(screen.queryByLabelText('Task access')).toBeNull();

@@ -178,6 +178,29 @@ The worker sees the entire directory at `/project`. Add `--allow-changes`
 only if you intend to allow edits to the real files. Review the returned
 project generation before starting a task.
 
+## Require a project check
+
+Use `workflow start --check-project` for one model task that must pass the
+worker's check to succeed. Choose a model with **project checks available**
+in `workflow capabilities`. The project needs a writable Podman worker
+with [project tools and a checker](../../tools/project-worker/README.md)
+installed in its image. Review what the checker tests before relying on
+the result. This example assumes project generation 2 and a model called
+`builder`.
+
+```sh
+milkdrift workflow start 'Fix the failing interval tests' --agent builder --project PROJECT_ID --project-generation 2 --check-project --preview
+milkdrift --command-id fix-intervals workflow start 'Fix the failing interval tests' --agent builder --project PROJECT_ID --project-generation 2 --check-project
+```
+
+Verify the preview shows the intended folder, write access and required
+check. The model can inspect files, edit and retry failing checks within
+its tool allowance. A passing check ends editing. The submission receipt
+confirms acceptance. Inspect `workflow show WORKFLOW_ID` for the outcome
+and `--json workflow result WORKFLOW_ID` for the `project_check` output.
+Use [delegation](#delegate-a-workflow) separately when the model should
+propose more tasks.
+
 ## Pause and return
 
 Use `milkdrift workflow pause WORKFLOW "Check the proposed direction"`. Run

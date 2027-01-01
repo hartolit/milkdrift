@@ -240,6 +240,22 @@ fn model_choices(supports_actions: bool) -> TestResult<Value> {
     Ok(available)
 }
 
+fn check_choices() -> TestResult<Value> {
+    let mut available = model_choices(true)?;
+    *available
+        .get_mut("can_inspect_projects")
+        .ok_or("projects")? = json!(true);
+    available
+        .pointer_mut("/authoring/0/outputs")
+        .and_then(Value::as_array_mut)
+        .ok_or("outputs")?
+        .push(json!({
+            "name":"project_check","label":"Run project checks","required":false,
+            "media_type":"application/vnd.milkdrift.project-check.v1+json","max_bytes":1024
+        }));
+    Ok(available)
+}
+
 fn follow_up_fixture(answer: &str) -> TestResult<(Value, Value)> {
     let available = model_choices(true)?;
     let model = available
@@ -263,7 +279,7 @@ fn follow_up_fixture(answer: &str) -> TestResult<(Value, Value)> {
 
 #[test]
 fn capabilities_distinguish_operation_effects_from_ongoing_review_support() -> TestResult {
-    let model = model_choices(true)?;
+    let model = check_choices()?;
     let server = Server::new(vec![
         negotiation(),
         response(model.clone()),
@@ -278,6 +294,7 @@ fn capabilities_distinguish_operation_effects_from_ongoing_review_support() -> T
         "requires allow_writes even without tools",
         "Task proposals available",
         "ongoing review unavailable",
+        "project checks available",
     ] {
         assert!(output.contains(hint), "{output}");
     }
@@ -675,13 +692,29 @@ fn delegated_project_preview_and_start_use_the_same_reviewed_defaults() -> TestR
     let preview = json!({
         "title":"Review","description":"","instructions":"Review",
         "capability":{"id":"model","operation":"model.generate"},"authoring_generation":3,
-        "inputs":{},"dependencies":[],"paths":[],"actions":{"automatic_repair":true},
+        "inputs":{},"dependencies":[],"paths":[],"actions":{"automatic_repair":true},"outputs":{},
         "execution":{"kind":"bound","binding":{
             "project_id":"notes","generation":7,"folder":folder,"access":"read",
             "settings":{"environment":{"kind":"host"},"allow_changes":false},
             "paths":[{"path":"/notes","write":false}],"scopes":[folder],"tools":[{"kind":"read_file"}]
         }}
     });
+    assert_preview_and_start(
+        available,
+        preview,
+        "--delegate",
+        ["Preview only", "Read only", "automatic format retries on"],
+    )
+}
+
+fn assert_preview_and_start(
+    available: Value,
+    preview: Value,
+    flag: &str,
+    hints: [&str; 3],
+) -> TestResult {
+    let actions = preview.get("actions").ok_or("actions")?.clone();
+    let outputs = preview.get("outputs").ok_or("outputs")?.clone();
     let mut proposed = None;
     let server = Server::with_request_hook(
         vec![
@@ -703,7 +736,8 @@ fn delegated_project_preview_and_start_use_the_same_reviewed_defaults() -> TestR
                     task.get("execution"),
                     Some(&json!({"kind":"project","expected_generation":7}))
                 );
-                assert_eq!(task.get("actions"), Some(&json!({"automatic_repair":true})));
+                assert_eq!(task.get("actions"), Some(&actions));
+                assert_eq!(task.get("outputs"), Some(&outputs));
                 assert_eq!(task.get("tools"), Some(&json!([])));
                 assert_eq!(task.get("paths"), Some(&json!([])));
                 proposed = Some(task.clone());
@@ -719,7 +753,7 @@ fn delegated_project_preview_and_start_use_the_same_reviewed_defaults() -> TestR
         "workflow",
         "start",
         "Review",
-        "--delegate",
+        flag,
         "--project",
         "notes",
         "--project-generation",
@@ -728,12 +762,87 @@ fn delegated_project_preview_and_start_use_the_same_reviewed_defaults() -> TestR
     ];
     let (exit, output, errors) = super::invoke_mode(&server.endpoint, &args, false, false)?;
     assert_eq!(exit, 0, "{errors}");
-    for hint in ["Preview only", "Read only", "automatic format retries on"] {
+    for hint in hints {
         assert!(output.contains(hint), "{output}");
     }
     assert_eq!(args.pop(), Some("--preview"));
     let (exit, records, _) = server.invoke(&args, false)?;
     assert_eq!(exit, 0, "{records:?}");
+    Ok(())
+}
+
+#[test]
+fn checked_start_and_preview_require_the_same_worker_result() -> TestResult {
+    let folder = json!({"requested":"/notes","physical":"/notes","identity":"fixture"});
+    let outputs = json!({"project_check":{
+        "required":true,"media_type":"application/vnd.milkdrift.project-check.v1+json","max_bytes":1024
+    }});
+    let preview = json!({
+        "title":"Review","description":"","instructions":"Review",
+        "capability":{"id":"model","operation":"model.generate"},"authoring_generation":3,
+        "inputs":{},"dependencies":[],"paths":[],"outputs":outputs,"actions":null,
+        "execution":{"kind":"bound","binding":{
+            "project_id":"notes","generation":7,"folder":folder,"access":"write",
+            "settings":{"environment":{"kind":"podman","capability":"worker",
+                "operation":"workspace.execute","generation":1},"allow_changes":true},
+            "paths":[{"path":"/notes","write":true}],"scopes":[folder],
+            "tools":[{"kind":"process","capability":{"id":"worker","operation":"workspace.execute"}}]
+        }}
+    });
+    assert_preview_and_start(
+        check_choices()?,
+        preview,
+        "--check-project",
+        [
+            "project check must pass",
+            "Rootless Podman",
+            "Read and write",
+        ],
+    )
+}
+
+#[test]
+fn checked_start_refuses_incompatible_models_before_reading_input_or_submitting() -> TestResult {
+    for (field, value) in [
+        ("category", json!("process")),
+        ("supports_tools", json!(false)),
+        ("outputs/1/name", json!("successful_command")),
+        ("outputs/1/required", json!(true)),
+        ("outputs/1/max_bytes", json!(1)),
+        ("outputs/1/media_type", json!("text/plain")),
+    ] {
+        let mut available = check_choices()?;
+        *available
+            .pointer_mut(&format!("/authoring/0/{field}"))
+            .ok_or("contract")? = value;
+        let server =
+            Server::with_request_hook(vec![negotiation(), response(available)], |index, _| {
+                assert!(index < 2, "unsupported check sent a request");
+                Ok(())
+            })?;
+        let args = [
+            "workflow",
+            "start",
+            "Repair",
+            "--check-project",
+            "--project",
+            "code",
+            "--project-generation",
+            "7",
+            "--text-file",
+            "-",
+        ];
+        let (exit, records, _) = server.invoke(&args, true)?;
+        assert_eq!(exit, 2, "{records:?}");
+        let detail = records
+            .first()
+            .and_then(|row| row.pointer("/error/detail"))
+            .and_then(Value::as_str)
+            .ok_or("missing guidance")?;
+        assert!(
+            detail.contains("workflow capabilities") && detail.contains("project checks available")
+        );
+    }
     Ok(())
 }
 
@@ -773,7 +882,7 @@ fn delegation_refuses_unsupported_executors_before_reading_input_or_submitting()
 }
 
 #[test]
-fn delegation_help_and_flag_errors_need_no_connection() -> TestResult {
+fn start_help_and_flag_errors_need_no_connection() -> TestResult {
     let mut server = Server::with_request_hook(vec![], |_, _| {
         Err(std::io::Error::other("parser contacted the daemon"))
     })?;
@@ -782,10 +891,21 @@ fn delegation_help_and_flag_errors_need_no_connection() -> TestResult {
     assert_eq!(exit, 0, "{errors}");
     let help = output.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(help.contains("--delegate"));
+    assert!(help.contains("--check-project"));
+    assert!(help.contains("writable Podman project"));
     assert!(
         help.contains("automatic retries to correct proposal formatting within workflow limits")
     );
     for (command, hint) in [
+        ("workflow start Repair --check-project", "--project"),
+        (
+            "workflow start Repair --check-project --project code",
+            "--project-generation",
+        ),
+        (
+            "workflow start Repair --check-project --delegate --project code --project-generation 7",
+            "--delegate",
+        ),
         ("workflow start Review --delegate --preview", "--project"),
         (
             "workflow start Review --delegate --project notes",

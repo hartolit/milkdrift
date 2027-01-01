@@ -1,4 +1,4 @@
-import { commandResults } from './command-results';
+import { commandResults, projectCheckIssue } from './command-results';
 import { heldLabel, modelLimitNotice, readableReason, reviewDecisionLabel, resultPreview, stateLabel, timeLabel } from './presentation';
 import type { DecisionDraft } from './review';
 import { methodInputLabel, type MethodUseDraft } from './methods';
@@ -122,9 +122,16 @@ export function outputPlan(session: TaskSessionDto, definition: TaskDefinitionDt
   const metadata = authoring(session, definition.capability);
   const names = [...new Set([...Object.keys(definition.outputs), name])];
   if (!metadata || !session.task_output_limit_bytes) return null;
-  const share = Math.floor(session.task_output_limit_bytes / names.length);
+  // Connecting results cannot opt in or shrink a required check receipt.
+  const check = definition.outputs.project_check;
+  if (check && projectCheckIssue(definition, metadata, session.task_output_limit_bytes)) return null;
+  if (name === 'project_check') return check ? copy(definition.outputs) : null;
+  const remaining = session.task_output_limit_bytes - (check?.max_bytes ?? 0);
+  const count = names.length - Number(!!check);
+  const share = Math.floor(remaining / count);
   if (share < 1 || names.some((key) => !metadata.outputs.some((port) => port.name === key))) return null;
   return Object.fromEntries(names.map((key) => {
+    if (key === 'project_check') return [key, { ...check }];
     const port = metadata.outputs.find((item) => item.name === key)!;
     return [key, { required: definition.outputs[key]?.required ?? port.required, media_type: port.media_type, max_bytes: Math.min(share, port.max_bytes, definition.outputs[key]?.max_bytes ?? port.max_bytes) }];
   }));
@@ -254,6 +261,10 @@ export function freezeCanvas(canvas: CanvasState, session: TaskSessionDto): NonN
     const contract = authoring(session, task.definition.capability);
     if (!session.capabilities.some((item) => capabilityKey(item) === capabilityKey(task.definition.capability))) throw new Error(`Choose a model or agent for ${task.definition.title || 'the new task'}.`);
     if (!contract || task.contractGeneration !== null && task.contractGeneration !== contract.generation) throw new Error(`The model or agent for ${task.definition.title || 'this task'} changed. Reselect it and review its inputs before submitting.`);
+    if (task.definition.outputs.project_check) {
+      const issue = projectCheckIssue(task.definition, contract, session.task_output_limit_bytes);
+      if (issue) throw new Error(issue);
+    }
     if (task.definition.actions && !contract.supports_actions) throw new Error('This model cannot propose tasks. Turn off follow-up proposals or choose a model that supports them.');
     if (task.definition.tools.some((tool) => tool.kind === 'process' ? !contract.supports_tools : !contract.supports_file_tools)) throw new Error('This model or host cannot use the selected tools. Remove them or change the selection.');
     for (const input of contract.inputs) if (input.required && !(input.name in task.definition.inputs)) throw new Error(`${task.definition.title || 'This task'} needs ${input.label}. Use Add input or connect a source before starting.`);

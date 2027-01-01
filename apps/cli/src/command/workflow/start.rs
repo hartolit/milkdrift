@@ -1,9 +1,10 @@
 //! Start with one task. Only an explicit delegation lets its response propose more work.
 use crate::{error::CliError, session::CliSession, workflow_args::StartArgs};
+use milkdrift_capability::{PROJECT_CHECK, PROJECT_CHECK_BYTES, PROJECT_CHECK_MEDIA};
 use milkdrift_control_protocol::tasks::{
     ChangeWorkflowRequest, CreateWorkflowRequest, DependencyPredicateDto, InputBinding, InputValue,
     NewTaskDto, TaskActionPolicyDto, TaskCapabilityAuthoringDto, TaskChangeDto, TaskDefinitionDto,
-    TaskSessionDto, TaskStateDto,
+    TaskOutputDeclarationDto, TaskOutputPortDto, TaskSessionDto, TaskStateDto,
 };
 use std::{collections::BTreeMap, path::Path};
 
@@ -11,6 +12,19 @@ pub(super) async fn execute(session: &CliSession, args: &StartArgs) -> Result<()
     let (client, choices) = super::pinned_session(session).await?;
     let contract = select(&choices, args.agent.as_deref())?;
     let mut definition = definition(contract, &args.instructions)?;
+    if args.check_project {
+        let port = project_check(contract).ok_or(CliError::Guidance(
+            "Run workflow capabilities and choose a model with project checks available using --agent.",
+        ))?;
+        definition.outputs.insert(
+            port.name.clone(),
+            TaskOutputDeclarationDto {
+                required: true,
+                media_type: port.media_type.clone(),
+                max_bytes: port.max_bytes,
+            },
+        );
+    }
     if args.delegate {
         if contract.category != "model" || !contract.supports_actions {
             return Err(CliError::Guidance(
@@ -72,6 +86,18 @@ pub(super) async fn execute(session: &CliSession, args: &StartArgs) -> Result<()
         "workflow.start",
         &client.create_workflow(&request).await?,
     )
+}
+
+pub(super) fn project_check(contract: &TaskCapabilityAuthoringDto) -> Option<&TaskOutputPortDto> {
+    if contract.category != "model" || !contract.supports_tools {
+        return None;
+    }
+    contract.outputs.iter().find(|port| {
+        port.name == PROJECT_CHECK
+            && !port.required
+            && port.media_type.as_deref() == Some(PROJECT_CHECK_MEDIA)
+            && port.max_bytes == PROJECT_CHECK_BYTES
+    })
 }
 
 pub(super) async fn follow_up(

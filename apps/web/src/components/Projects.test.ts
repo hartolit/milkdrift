@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, expect, it, vi } from 'vitest';
 import App from '../App.svelte';
-import { acceptedTask, delayedRead, session, worker, workerEnvironment, workerOffer, workflow } from '../lib/canvas.test-fixtures';
+import { acceptedTask, checkPort, delayedRead, session, worker, workerEnvironment, workerOffer, workflow } from '../lib/canvas.test-fixtures';
 import type { CreateWorkflowRequest, ProjectCommandRequest, ProjectDto, ProjectPreviewRequest, TaskDefinitionDto, TaskSessionDto } from '../lib/protocol.generated';
 import { DaemonClient, DaemonError } from '../lib/transport';
 
@@ -57,6 +57,154 @@ async function newProjectTask() {
   await input('What should this task do?', title);
   await change('Workflow project', project.id);
 }
+
+const workerProject = { ...project, settings: { environment: workerEnvironment, allow_changes: true } };
+
+function workerPreview(body: unknown) {
+  const { definition } = body as ProjectPreviewRequest;
+  const { execution } = resolved(definition);
+  if (execution?.kind !== 'bound') throw new Error('Missing fixture binding');
+  const tools = [{ kind: 'process' as const, capability: worker.capability }];
+  return { ...definition, paths: execution.binding.paths, tools, execution: { kind: 'bound' as const,
+    binding: { ...execution.binding, settings: workerProject.settings, tools } } };
+}
+
+it('runs checks directly by request, keeps the goal and refuses a preview missing the check', async () => {
+  const model = session().authoring[0];
+  model.outputs.push(checkPort);
+  let mismatch = true;
+  const { request } = await connect((path, body) => {
+    if (path.startsWith('/v1/projects?')) return { items: [workerProject], next_cursor: null };
+    if (path === '/v1/project-environments') return { items: [workerOffer] };
+    if (path === '/v1/project-preview') {
+      const preview = workerPreview(body);
+      if (mismatch) preview.outputs = {};
+      return preview;
+    }
+    if (path === '/v1/workflows') throw new Error('Lost reply');
+  }, { authoring: [model] });
+  await newProjectTask();
+  const checks = () => screen.getByRole('checkbox', { name: 'Run project checks' });
+  const delegate = () => screen.getByLabelText('Delegate this workflow');
+  expect(checks()).toHaveProperty('checked', false);
+  await fireEvent.click(delegate());
+  expect(checks()).toHaveProperty('disabled', true);
+  await fireEvent.click(delegate());
+  await fireEvent.click(checks());
+  expect(delegate()).toHaveProperty('disabled', true);
+  expect(checks()).toHaveProperty('checked', true);
+  expect(screen.getByText(/worker image needs the Milkdrift project helper/)).toBeTruthy();
+  await click('Review project access');
+  await screen.findByText(/did not confirm the requested project/);
+  expect(screen.queryByRole('button', { name: 'Start workflow' })).toBeNull();
+  await click('Back to draft');
+  expect(checks()).toHaveProperty('checked', true);
+  mismatch = false;
+  await click('Review project access');
+  await screen.findByText(/Project checks must pass/);
+  await click('Start workflow');
+  await screen.findByRole('button', { name: 'Replay exact submission' });
+  const requestBody = request.mock.calls.find(([path]) => path === '/v1/workflows')![1] as CreateWorkflowRequest;
+  expect(requestBody.tasks).toHaveLength(1);
+  expect(requestBody.tasks[0].definition).toMatchObject({
+    instructions: title, actions: null, execution: selection, inputs: {}, tools: [],
+    outputs: { project_check: { required: true, media_type: 'application/vnd.milkdrift.project-check.v1+json', max_bytes: 1024 } },
+  });
+});
+
+it('keeps checks visible through incompatible access or model changes and permits explicit recovery', async () => {
+  const model = session().authoring[0];
+  model.outputs.push(checkPort);
+  const other = { ...model, capability: { ...model.capability, id: 'plain' }, label: 'Plain model', supports_tools: false };
+  const { request } = await connect((path, body) => {
+    if (path === '/v1/project-environments') return { items: [workerOffer] };
+    if (path === '/v1/project-preview') return workerPreview(body);
+  }, { authoring: [model, other], capabilities: [model.capability, other.capability] });
+  await newProjectTask();
+  await selectOption('Model or agent', /Research model/);
+  expect(screen.queryByLabelText('Run project checks')).toBeNull();
+  await selectOption('Task access', /Read only · Podman worker/);
+  expect(screen.queryByLabelText('Run project checks')).toBeNull();
+  await selectOption('Task access', /Read & write · Podman worker/);
+  await fireEvent.click(screen.getByLabelText('Run project checks'));
+  await selectOption('Model or agent', /Plain model/);
+  expect(screen.getByLabelText('Run project checks')).toHaveProperty('checked', true);
+  await click('Review project access');
+  expect(screen.getByRole('alert').textContent).toContain('Choose a model');
+  await selectOption('Model or agent', /Research model/);
+  await change('Task access', 'none');
+  await click('Review project access');
+  expect(screen.getByRole('alert').textContent).toContain('read and write');
+  expect(request.mock.calls.some(([path]) => path === '/v1/project-preview')).toBe(false);
+  await selectOption('Task access', /Read & write · Podman worker/);
+  expect(screen.getByLabelText('Run project checks')).toHaveProperty('checked', true);
+  await fireEvent.click(screen.getByLabelText('Run project checks'));
+  await click('Review project access');
+  await screen.findByRole('button', { name: 'Start workflow' });
+  const preview = request.mock.calls.find(([path]) => path === '/v1/project-preview')![1] as ProjectPreviewRequest;
+  expect(preview.definition.outputs).toEqual({});
+  expect(preview.definition.instructions).toBe(title);
+});
+
+it('cannot start checks by connecting results or stop them by removing the last connection', async () => {
+  const model = session().authoring[0];
+  model.outputs.push(checkPort);
+  const { request } = await connect((path, body) => {
+    if (path.startsWith('/v1/projects?')) return { items: [workerProject], next_cursor: null };
+    if (path === '/v1/project-environments') return { items: [workerOffer] };
+    if (path === '/v1/project-preview') return workerPreview(body);
+  }, { authoring: [model] });
+  await newProjectTask();
+  await click('New task');
+  await input('What should this task do?', 'Review measurements');
+  await click(`Connect from ${title}`);
+  expect(screen.queryByRole('option', { name: /project check/i })).toBeNull();
+  await click(`${title} · Unsaved changes`);
+  await fireEvent.click(screen.getByLabelText('Run project checks'));
+  await click(`Connect from ${title}`);
+  await selectOption('Destination task', /Review measurements/);
+  await change('Result to use', 'final_text');
+  await fireEvent.click(screen.getByLabelText('Continue if this optional result is absent'));
+  await selectOption('Result to use', /Project check receipt/);
+  expect(screen.queryByLabelText('Continue if this optional result is absent')).toBeNull();
+  await click('Connect');
+  await click(`${title} · Unsaved changes`);
+  expect(screen.getByLabelText('Run project checks')).toHaveProperty('disabled', true);
+  await click('Review measurements · Unsaved changes');
+  await fireEvent.click(screen.getByText('Required result'));
+  await click('Remove connection');
+  await click(`${title} · Unsaved changes`);
+  expect(screen.getByLabelText('Run project checks')).toHaveProperty('disabled', false);
+  expect(screen.getByLabelText('Run project checks')).toHaveProperty('checked', true);
+  await click('Review project access');
+  await screen.findByRole('button', { name: 'Start workflow' });
+  const previews = request.mock.calls.filter(([path]) => path === '/v1/project-preview').map(([, body]) => (body as ProjectPreviewRequest).definition);
+  expect(previews[0].outputs.project_check).toMatchObject({ required: true, max_bytes: 1024 });
+  expect(previews[1].outputs).toEqual({});
+});
+
+it('retains the request when a worker disappears and offers a way back to ordinary work', async () => {
+  const model = session().authoring[0];
+  model.outputs.push(checkPort);
+  let available = true;
+  const { request, refresh } = await connect(path => {
+    if (path.startsWith('/v1/projects?')) return { items: [workerProject], next_cursor: null };
+    if (path === '/v1/project-environments') return { items: available ? [workerOffer] : [] };
+  }, { authoring: [model] });
+  await newProjectTask();
+  await fireEvent.click(screen.getByLabelText('Run project checks'));
+  available = false;
+  await refresh();
+  await screen.findByText(/This worker generation or access mode is unavailable/);
+  await click('Review project access');
+  expect(screen.getByRole('alert').textContent).toContain('read and write');
+  expect(screen.getByLabelText('Run project checks')).toHaveProperty('checked', true);
+  expect(request.mock.calls.some(([path]) => path === '/v1/project-preview')).toBe(false);
+  await fireEvent.click(screen.getByLabelText('Run project checks'));
+  expect(screen.queryByLabelText('Run project checks')).toBeNull();
+  expect(screen.getByLabelText('Delegate this workflow')).toHaveProperty('disabled', false);
+  expect(screen.getByLabelText('What should this task do?')).toHaveProperty('value', title);
+});
 
 it('starts a draft from a saved project and still requires a review before sending it', async () => {
   const { request } = await connect((path, body) => {

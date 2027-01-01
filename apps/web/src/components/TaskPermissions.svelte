@@ -10,6 +10,7 @@
   const contract = $derived(authoring(session, definition.capability));
   const canPropose = $derived(contract?.supports_actions === true && !steered);
   const offerDelegation = $derived(firstTask && canPropose);
+  const checking = $derived(!!definition.outputs.project_check);
   const help = $props.id();
   const processes = $derived(session.authoring.filter(item => item.category === 'process'));
   const canAddProcess = $derived(contract?.supports_tools && processes.length > 0);
@@ -32,7 +33,7 @@
       }
       if (!summary.length) summary.push(offerDelegation ? 'No tools for this task' : 'No tools');
     }
-    if (offerDelegation) return summary.join(' · ');
+    if (offerDelegation || checking) return summary.join(' · ');
     if (!definition.actions) summary.push(steered ? 'No task proposals' : 'Manual follow-up only');
     else if (!canPropose) summary.push('Proposals unavailable');
     else {
@@ -74,13 +75,15 @@
 
 {#snippet proposals()}
   <label class="checkbox-label proposal-choice">
-    <input type="checkbox" checked={definition.actions !== null} aria-describedby={canPropose ? help : undefined}
+    <input type="checkbox" checked={definition.actions !== null} disabled={checking && !definition.actions} aria-describedby={canPropose ? help : undefined}
       onchange={(event) => change((next) => { next.actions = event.currentTarget.checked ? { automatic_repair: offerDelegation } : null; })} />
     {offerDelegation ? 'Delegate this workflow' : 'Let this model propose follow-up tasks'}
   </label>
   {#if canPropose}
     <p class="field-hint" id={help} aria-live="polite">
-      {#if offerDelegation && !definition.actions}
+      {#if checking}
+        Turn off “Run project checks” to let this model plan follow-up tasks.
+      {:else if offerDelegation && !definition.actions}
         Leave off for one task. When you delegate, the model plans the work and the daemon runs accepted tasks automatically.
       {:else}
         Within the workflow’s permissions and limits, the daemon can add or change tasks, request stops and finish without asking again.

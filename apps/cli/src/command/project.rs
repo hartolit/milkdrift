@@ -138,6 +138,15 @@ pub(super) fn preview(
             "Task proposals enabled · automatic format retries {retries}"
         ))?;
     }
+    if definition
+        .outputs
+        .get(milkdrift_capability::PROJECT_CHECK)
+        .is_some_and(|port| port.required)
+    {
+        line(format_args!(
+            "The worker's project check must pass for this task to succeed."
+        ))?;
+    }
     let location = match &binding.settings.environment {
         ProjectEnvironmentDto::Host => "Host file tools".to_owned(),
         ProjectEnvironmentDto::Podman {
