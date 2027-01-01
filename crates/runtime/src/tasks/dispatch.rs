@@ -85,6 +85,7 @@ pub(super) fn check(
         || dispatch.native_path_claims() != task.definition.paths
         || dispatch.project_binding() != task.definition.execution.binding()
         || dispatch.task_tools() != task.definition.tools
+        || dispatch.project_check() != ExecutionDispatch::requires_project_check(&task.definition)
         || dispatch.command_results().is_some_and(|output| {
             task.definition
                 .outputs

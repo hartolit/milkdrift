@@ -510,6 +510,18 @@ flag now covers both methods and estimates, so host consumers use
 
 ## Command results in a model task
 
+The CLI, runtime and capability host share the capability package's
+`PROJECT_CHECK`, `PROJECT_CHECK_MEDIA` and `PROJECT_CHECK_BYTES` for
+the name, type and minimum size of a [project check](control-api.md#project-checks).
+`ExecutionDispatch::project_check()` carries this selection across entry
+and renewal. Earlier frozen starts omit it and retain the ordinary tools.
+The image helper and benchmark case readers are private executables.
+
+The three result acceptance constants have no supported reader or adapter
+consumer. The [retired evaluator](../guides/result-acceptance.md) supplies
+no operation today. Removing the Rust names changes no stored result
+or ordinary configured operation.
+
 `ExecutionDispatch::COMMAND_RESULTS` names the output shared by the scheduler,
 assessment input builder and host. `ExecutionDispatch::COMMAND_RESULTS_MEDIA`
 gives both planner examples and the host the same exact opt-in type.

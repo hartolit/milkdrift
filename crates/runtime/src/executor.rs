@@ -382,6 +382,8 @@ pub struct ExecutionDispatch {
     command_results: Option<milkdrift_blueprint::TaskOutputDeclaration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     successful_command: Option<milkdrift_blueprint::TaskOutputDeclaration>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    project_check: bool,
     #[serde(default)]
     maximum_tool_calls: u32,
     run: RunId,
@@ -429,6 +431,7 @@ impl ExecutionDispatch {
             task_tools: Vec::new(),
             command_results: None,
             successful_command: None,
+            project_check: false,
             maximum_tool_calls: 0,
             run,
             revision,
@@ -492,6 +495,7 @@ impl ExecutionDispatch {
             dispatch
                 .successful_command
                 .clone_from(&self.successful_command);
+            dispatch.project_check = self.project_check;
             dispatch.maximum_tool_calls = self.maximum_tool_calls;
             dispatch.project_binding = self.project_binding.clone();
             dispatch
@@ -565,12 +569,33 @@ impl ExecutionDispatch {
     /// Only a successful last process call can supply this optional host output.
     pub const SUCCESSFUL_COMMAND: &str = "successful_command";
 
+    /// The original task opted in to working against the installed project checks.
+    #[must_use]
+    pub const fn project_check(&self) -> bool {
+        self.project_check
+    }
+
+    // A name alone on a previously admitted task must never trigger a
+    // checker. Only the exact required output opts a new start into it.
+    pub(crate) fn requires_project_check(definition: &milkdrift_blueprint::TaskDefinition) -> bool {
+        definition
+            .outputs
+            .get(milkdrift_capability::PROJECT_CHECK)
+            .is_some_and(|output| {
+                output.required
+                    && output.media_type.as_deref()
+                        == Some(milkdrift_capability::PROJECT_CHECK_MEDIA)
+                    && output.max_bytes >= milkdrift_capability::PROJECT_CHECK_BYTES
+            })
+    }
+
     pub(crate) fn with_command_results(
         mut self,
         definition: &milkdrift_blueprint::TaskDefinition,
     ) -> Self {
         self.command_results = definition.outputs.get(Self::COMMAND_RESULTS).cloned();
         self.successful_command = definition.outputs.get(Self::SUCCESSFUL_COMMAND).cloned();
+        self.project_check = Self::requires_project_check(definition);
         self
     }
 

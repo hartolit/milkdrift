@@ -147,7 +147,17 @@ a task without tools. If any selected adapter lacks a bound, the estimate
 is unavailable. Planning leaves permits and budgets untouched. Preparation
 still checks the actual request before entry.
 
-For a Podman project, the model sees the worker's closed command schema.
+For a task requiring a [project check](../../docs/reference/control-api.md#project-checks),
+the host maps each named edit, read or check to a fixed argument list
+for the [image helper](../../tools/project-worker/README.md). The host
+checks each process entry and reserves the final tool call for verification.
+It sends compact worker output back to the model and keeps raw observations
+as evidence. If the inline request fills up, the host drops complete
+earlier exchanges with a notice. The original messages and latest
+exchange must fit. A passing check closes the tool catalog for the final answer.
+Only the host can supply that task's check receipt.
+
+For other Podman projects, the model sees the worker's closed command schema.
 The working directory is fixed at `/project`. Pass `inputs.command.argv` and
 optionally `inputs.command.stdout_artifact`. An extra field such as `cwd`
 causes the worker to reject the request before execution.

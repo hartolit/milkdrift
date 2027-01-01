@@ -5,15 +5,39 @@ use super::{
 };
 use milkdrift_authority::{AccessMode, FilesystemScope};
 use milkdrift_blueprint::{
-    ProjectEnvironment, ProjectSettings, TaskExecution, TaskInputValue, TaskPathAccess,
-    TaskProjectAccess, TaskTool,
+    ProjectEnvironment, ProjectSettings, TaskExecution, TaskInputValue, TaskOutputDeclaration,
+    TaskPathAccess, TaskProjectAccess, TaskTool,
 };
+use milkdrift_capability::{PROJECT_CHECK, PROJECT_CHECK_BYTES, PROJECT_CHECK_MEDIA};
 use milkdrift_persistence::{
-    DaemonDisplayName, ProjectMutation, ProjectOperation, ProjectRecord, ProjectStore,
-    WorkflowReader,
+    DaemonDisplayName, NativePathClaim, NativePathClaimStore, ProjectMutation, ProjectOperation,
+    ProjectRecord, ProjectStore, WorkflowReader,
 };
 use serde_json::json;
 use std::path::Path;
+
+const WORKER: &str = "managed.fixture.worker";
+
+// Only resolve the project process. The model fixture publishes its own
+// response, so a required check cannot succeed on the strength of text.
+pub(super) fn worker_resolver() -> TestResult<super::DeterministicExecutor> {
+    let mut value: serde_json::Value = serde_json::from_slice(include_bytes!(
+        "../../../capability/tests/fixtures/descriptor-v1.json"
+    ))?;
+    let descriptor = value.get_mut("descriptor").ok_or("missing descriptor")?;
+    *descriptor.get_mut("category").ok_or("missing category")? = json!({"type":"process"});
+    *descriptor.get_mut("identity").ok_or("missing identity")? = json!(WORKER);
+    let operations = descriptor
+        .get_mut("operations")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or("missing operations")?;
+    let operation = operations
+        .remove("model.generate")
+        .ok_or("missing operation")?;
+    operations.insert("workspace.execute".into(), operation);
+    let document = super::CapabilityDescriptorDocument::from_json(&serde_json::to_vec(&value)?)?;
+    Ok(super::DeterministicExecutor::new(document.body().clone()))
+}
 
 fn request(
     key: &str,
@@ -32,13 +56,21 @@ fn request(
 }
 
 fn register(fixture: &Fixture, root: &Path) -> TestResult<ProjectRecord> {
+    register_environment(fixture, root, ProjectEnvironment::Host)
+}
+
+fn register_environment(
+    fixture: &Fixture,
+    root: &Path,
+    environment: ProjectEnvironment,
+) -> TestResult<ProjectRecord> {
     let project = ProjectRecord {
         id: "project:future".into(),
         name: DaemonDisplayName::new("Follow-up work")?,
         generation: 1,
         folder: milkdrift_capability_host::capture_native_project_root(root, true)?,
         settings: ProjectSettings {
-            environment: ProjectEnvironment::Host,
+            environment,
             allow_changes: true,
         },
     };
@@ -152,6 +184,131 @@ fn check_offer(
         assert_eq!(steps.get("maxItems"), Some(&json!(limit)));
         assert_eq!(steps.pointer("/items/properties/use/enum"), Some(&choices));
     }
+    Ok(())
+}
+
+#[test]
+fn project_check_needs_a_writable_worker_and_cannot_pass_on_model_text() -> TestResult {
+    let database = tempfile::tempdir()?;
+    let folder = tempfile::tempdir()?;
+    let root = folder.path().canonicalize()?;
+    let fixture = Fixture::with_grant(
+        database.path(),
+        super::Arc::new(super::SystemBoundaryClock),
+        super::RedbStoreConfig::new(database.path()),
+        "project-check",
+        project_grant(&root)?,
+    )?;
+    let project = register_environment(
+        &fixture,
+        &root,
+        ProjectEnvironment::Podman {
+            capability: WORKER.into(),
+            operation: "workspace.execute".into(),
+            generation: 1,
+        },
+    )?;
+    let mut checked: TaskDefinition = serde_json::from_value(json!({
+        "title":"Verify the result", "instructions":"Run the supplied project check.",
+        "capability":super::CapabilityRequirement::new(super::OperationId::new("model.generate")?)
+    }))?;
+    checked.execution = TaskExecution::Project {
+        expected_generation: project.generation,
+    };
+    let ordinary = without_files(checked.clone());
+    checked.outputs.insert(
+        PROJECT_CHECK.into(),
+        TaskOutputDeclaration {
+            required: true,
+            media_type: Some(PROJECT_CHECK_MEDIA.into()),
+            max_bytes: PROJECT_CHECK_BYTES,
+        },
+    );
+    let create = |worker: &TaskDefinition| -> TestResult<WorkflowCreate> {
+        Ok(serde_json::from_value(json!({
+            "title":"Verified work","project_id":project.id,
+            "tasks":[{"alias":"ordinary","definition":ordinary},{"alias":"verify","definition":worker}]
+        }))?)
+    };
+    for mode in [
+        "optional",
+        "wrong_media",
+        "too_small",
+        "planner",
+        "extra_command",
+        "no_access",
+    ] {
+        let mut bad = checked.clone();
+        let output = bad.outputs.get_mut(PROJECT_CHECK).ok_or("missing output")?;
+        match mode {
+            "optional" => output.required = false,
+            "wrong_media" => output.media_type = Some("text/plain".into()),
+            "too_small" => output.max_bytes = PROJECT_CHECK_BYTES - 1,
+            "planner" => {
+                bad.actions = Some(super::TaskActionPolicy {
+                    automatic_repair: false,
+                })
+            }
+            "extra_command" => {
+                bad.outputs.insert(
+                    super::ExecutionDispatch::SUCCESSFUL_COMMAND.into(),
+                    TaskOutputDeclaration {
+                        required: true,
+                        media_type: Some("application/json".into()),
+                        max_bytes: 128,
+                    },
+                );
+            }
+            _ => bad = without_files(bad),
+        }
+        let error = fixture
+            .control
+            .create(&actor()?, mode, create(&bad)?)
+            .err()
+            .ok_or("invalid check accepted")?;
+        assert!(
+            error.to_string().contains("Project checks require"),
+            "{mode}: {error}"
+        );
+    }
+    let receipt = fixture
+        .control
+        .create(&actor()?, "verified", create(&checked)?)?;
+    let mut starts = fixture.runtime.tick(2)?;
+    assert_eq!(starts.len(), 2);
+    let position = starts
+        .iter()
+        .position(super::ExecutionDispatch::project_check)
+        .ok_or("missing project check")?;
+    let verify = starts.swap_remove(position);
+    let ordinary = starts.pop().ok_or("missing ordinary worker")?;
+    assert!(!ordinary.project_check());
+    assert!(ordinary.task_tools().is_empty());
+    assert!(matches!(verify.task_tools(), [TaskTool::Process { .. }]));
+    let id = TaskId::new(verify.node().as_str())?;
+    fixture.respond(ordinary, "Ordinary answer", None)?;
+    // The test executor replaces the host that would normally claim this
+    // project's pinned root before permitting a Podman task to enter.
+    let owner = verify.attempt().as_str().to_owned();
+    fixture.store.claim_native_paths(&NativePathClaim {
+        owner: owner.clone(),
+        roots: vec![project.folder],
+    })?;
+    fixture.respond(verify, "The project passed all checks.", None)?;
+    fixture.store.release_native_paths(&owner)?;
+    let record = fixture
+        .runtime
+        .workflow(&receipt.workflow)?
+        .ok_or("missing workflow")?;
+    let failed = record.tasks.get(&id).ok_or("missing task")?;
+    assert_eq!(failed.state, milkdrift_runtime::TaskState::Failed);
+    assert!(
+        failed
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains(PROJECT_CHECK))
+    );
+    assert_eq!(record.state, milkdrift_runtime::WorkflowState::Blocked);
     Ok(())
 }
 
@@ -401,7 +558,8 @@ fn plan_uses_reviewed_defaults_and_refuses_stale_or_unavailable_project_access()
             .ok_or("missing step name")?;
         assert_eq!(example.pointer("/steps/1/after"), Some(&json!([first])));
         assert_eq!(example.pointer("/steps/1/use"), Some(&json!("check")));
-        assert!(text.contains("file restrictions and supplied commands verbatim"));
+        assert!(text.contains("original goal as owner_goal"));
+        assert!(!text.contains("Repeat the owner"));
         assert!(text.contains("Never guess command syntax"));
         assert!(text.contains("only when the project provides a process tool"));
         assert!(!text.contains("expected_generation"));

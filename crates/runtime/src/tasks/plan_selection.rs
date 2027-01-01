@@ -154,6 +154,7 @@ impl TaskRuntime {
         preview: bool,
     ) -> Result<Selection, RuntimeError> {
         definition.validate().map_err(invalid)?;
+        check_project_verification(definition)?;
         if matches!(
             definition.execution,
             milkdrift_blueprint::TaskExecution::Project { .. }
@@ -231,6 +232,39 @@ impl TaskRuntime {
             processes,
         })
     }
+}
+
+// This choice grants no tools. Only an existing Podman selection can run
+// the checker installed in that image, alongside its normal project claim.
+fn check_project_verification(definition: &TaskDefinition) -> Result<(), RuntimeError> {
+    use crate::ExecutionDispatch;
+    use milkdrift_blueprint::{TaskProjectAccess, TaskTool};
+
+    if !definition
+        .outputs
+        .contains_key(milkdrift_capability::PROJECT_CHECK)
+    {
+        return Ok(());
+    }
+    if !ExecutionDispatch::requires_project_check(definition)
+        || definition.actions.is_some()
+        || definition
+            .outputs
+            .contains_key(ExecutionDispatch::SUCCESSFUL_COMMAND)
+        || !matches!(definition.tools.as_slice(), [TaskTool::Process { .. }])
+        || !definition.execution.binding().is_some_and(|binding| {
+            binding.access == TaskProjectAccess::Write
+                && matches!(
+                    binding.settings.environment,
+                    ProjectEnvironment::Podman { .. }
+                )
+        })
+    {
+        return Err(invalid(
+            "Project checks require a writable Podman project, its single worker tool and a required project check result on a model task without proposal permissions.",
+        ));
+    }
+    Ok(())
 }
 
 fn invalid(message: impl std::fmt::Display) -> RuntimeError {

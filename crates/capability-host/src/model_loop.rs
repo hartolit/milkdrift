@@ -27,6 +27,7 @@ use std::{
 mod commands;
 mod files;
 mod process;
+mod project;
 mod reporting;
 use process::{process_definition, process_request};
 pub(crate) use reporting::reserve;
@@ -108,6 +109,21 @@ impl ModelToolLoopAdapter {
         let Some(context) = invocation.context() else {
             return Ok(false);
         };
+        if context.project_check
+            && (context.successful_command.is_some()
+                || !matches!(context.task_tools.as_slice(), [TaskTool::Process { .. }])
+                || !context.project_binding().is_some_and(|binding| {
+                    binding.access == milkdrift_blueprint::TaskProjectAccess::Write
+                        && matches!(
+                            binding.settings.environment,
+                            milkdrift_blueprint::ProjectEnvironment::Podman { .. }
+                        )
+                }))
+        {
+            return Err(rejected(
+                "Project checks require one writable Podman project worker",
+            ));
+        }
         if let Some(output) = &context.successful_command {
             if !context
                 .task_tools
@@ -202,6 +218,12 @@ impl ModelToolLoopAdapter {
         if !processes.is_empty() {
             commands::validate(context.command_results.as_ref())?;
         }
+        if context.project_check {
+            if task.structured_output().is_some() {
+                return Err(rejected("Project checks require a plain model task"));
+            }
+            definitions = project::tools()?;
+        }
         task = task_with(
             &task,
             task.messages().to_vec(),
@@ -283,6 +305,7 @@ impl ModelToolLoopAdapter {
         let mut reports =
             LoopReports::new(invocation.request(), context, reporter, self.data.as_ref());
         let mut calls = 0_u32;
+        let mut project = project::Session::default();
         loop {
             if stopped.load(Ordering::SeqCst) {
                 return reports.cancelled();
@@ -319,7 +342,7 @@ impl ModelToolLoopAdapter {
             let observed = round.finish()?;
             reports.observe(&observed.terminal, true)?;
             if observed.terminal.status() != TerminalStatus::Success {
-                return reports.finish(observed);
+                return reports.finish(observed, None);
             }
             let reference = observed.outputs.get("model_response").ok_or_else(|| {
                 AdapterError::response_observed_failure(
@@ -331,133 +354,185 @@ impl ModelToolLoopAdapter {
                 .map_err(adapter_error)?
                 .body()
                 .clone();
-            if response.tool_calls().is_empty() {
-                return reports.finish(observed);
-            }
-            let additional = u32::try_from(response.tool_calls().len()).map_err(adapter_error)?;
-            if calls
-                .checked_add(additional)
-                .is_none_or(|count| count > prepared_loop.maximum_calls)
-            {
-                return reports
-                    .failure("model requested more tool calls than the frozen task allowance");
-            }
             let task = read_task(self.data.as_ref(), &selected_context, &request)?;
-            let mut messages = task.messages().to_vec();
-            messages.push(
-                Message::new(
-                    MessageRole::Assistant,
-                    vec![ContentPart::Text {
-                        text: response.text().to_owned(),
-                    }],
-                    None,
-                )
-                .and_then(|message| message.with_tool_calls(response.tool_calls().to_vec()))
-                .map_err(adapter_error)?,
-            );
-            for call in response.tool_calls() {
-                if stopped.load(Ordering::SeqCst) {
-                    return reports.cancelled();
-                }
-                let authority = match self.authorize(
-                    context,
-                    &self.descriptor,
-                    invocation.request().operation(),
-                    &self.model.authority_requirements(),
-                    "tool-loop",
-                ) {
-                    Ok(authority) => authority,
-                    Err(error) => return reports.failure(error.summary()),
+            let next_task = if context.project_check {
+                let [worker] = prepared_loop.processes.as_slice() else {
+                    return reports.failure("Missing project worker");
                 };
-                calls = calls
-                    .checked_add(1)
-                    .ok_or_else(|| rejected("tool count overflow"))?;
-                let feedback = match call.name() {
-                    "read_file" | "write_file" => {
-                        let (tool, kind) = if call.name() == "read_file" {
-                            (TaskTool::ReadFile, StepKind::ReadFile)
-                        } else {
-                            (TaskTool::WriteFile, StepKind::WriteFile)
-                        };
-                        if !context.task_tools.contains(&tool) {
-                            return reports.failure("file tool outside the admitted catalog");
+                let next = project.advance(
+                    &response,
+                    task.messages().to_vec(),
+                    prepared_loop.maximum_calls,
+                    |number, args, call| {
+                        if stopped.load(Ordering::SeqCst) {
+                            return Err(rejected("Project task stopped"));
                         }
-                        let roots = self.host.model_path_roots(context)?;
-                        let args = call.arguments().value();
-                        if !reports.enter(
-                            kind,
-                            invocation.resolution(),
-                            &serde_json::to_vec(args).map_err(adapter_error)?,
-                            &InvocationAdmissionEnvelope::not_applicable(),
-                            &authority,
-                        )? {
-                            return reports.failure(STEP_BLOCKED);
-                        }
-                        if kind == StepKind::ReadFile {
-                            files::read(&roots, args)
-                        } else {
-                            files::write(&roots, args)
-                        }
-                    }
-                    name => match prepared_loop
-                        .processes
-                        .iter()
-                        .find(|tool| tool.name == name)
-                    {
-                        Some(tool) => self.process(
-                            invocation,
+                        self.authorize(
                             context,
-                            tool,
-                            call.arguments().value(),
-                            calls,
-                            &mut reports,
-                        ),
-                        None => {
-                            return reports
-                                .failure("model selected a tool outside the admitted catalog");
+                            &self.descriptor,
+                            invocation.request().operation(),
+                            &self.model.authority_requirements(),
+                            "tool-loop",
+                        )?;
+                        let feedback =
+                            self.process(invocation, context, worker, args, number, &mut reports)?;
+                        if let Some(call) = call {
+                            reports.tool(call, &feedback)?;
                         }
+                        Ok(feedback)
                     },
-                };
-                let feedback = match feedback {
-                    Ok(value) => value,
+                );
+                match next {
+                    Ok(project::Next::Done) => {
+                        return reports.finish(observed, project.receipt.as_ref());
+                    }
+                    Ok(project::Next::Continue(messages)) => project::request(
+                        &task,
+                        messages,
+                        project.original_messages,
+                        if project.receipt.is_some() {
+                            &[]
+                        } else {
+                            &prepared_loop.definitions
+                        },
+                    )?,
                     Err(error) if error.kind() == crate::AdapterFailureKind::ExternalFailure => {
                         return Err(error);
                     }
+                    Err(_) if stopped.load(Ordering::SeqCst) => return reports.cancelled(),
                     Err(error) => return reports.failure(error.summary()),
-                };
-                let feedback = if call.name() == "write_file" {
-                    let text = call
-                        .arguments()
-                        .value()
-                        .get("text")
-                        .and_then(serde_json::Value::as_str)
-                        .ok_or_else(|| rejected("validated file content disappeared"))?;
-                    let reference = reports.file(calls, text)?;
-                    serde_json::to_string(&serde_json::json!({"written":serde_json::from_str::<serde_json::Value>(&feedback).map_err(adapter_error)?,"output":format!("file_{calls}"),"reference":reference})).map_err(adapter_error)?
-                } else {
-                    feedback
-                };
-                if feedback.len() as u64 > FEEDBACK_BYTES {
-                    return reports.failure("tool result exceeds the bounded feedback ceiling");
                 }
-                reports.tool(call, &feedback)?;
+            } else {
+                if response.tool_calls().is_empty() {
+                    return reports.finish(observed, None);
+                }
+                let additional =
+                    u32::try_from(response.tool_calls().len()).map_err(adapter_error)?;
+                if calls
+                    .checked_add(additional)
+                    .is_none_or(|count| count > prepared_loop.maximum_calls)
+                {
+                    return reports
+                        .failure("model requested more tool calls than the frozen task allowance");
+                }
+                let mut messages = task.messages().to_vec();
                 messages.push(
                     Message::new(
-                        MessageRole::ToolResult,
-                        vec![ContentPart::Text { text: feedback }],
-                        Some(call.id().to_owned()),
+                        MessageRole::Assistant,
+                        vec![ContentPart::Text {
+                            text: response.text().to_owned(),
+                        }],
+                        None,
                     )
+                    .and_then(|message| message.with_tool_calls(response.tool_calls().to_vec()))
                     .map_err(adapter_error)?,
                 );
-            }
-            let remaining = prepared_loop.maximum_calls.saturating_sub(calls);
-            let next_task = task_with(
-                &task,
-                messages,
-                &prepared_loop.definitions,
-                remaining,
-                context,
-            )?;
+                for call in response.tool_calls() {
+                    if stopped.load(Ordering::SeqCst) {
+                        return reports.cancelled();
+                    }
+                    let authority = match self.authorize(
+                        context,
+                        &self.descriptor,
+                        invocation.request().operation(),
+                        &self.model.authority_requirements(),
+                        "tool-loop",
+                    ) {
+                        Ok(authority) => authority,
+                        Err(error) => return reports.failure(error.summary()),
+                    };
+                    calls = calls
+                        .checked_add(1)
+                        .ok_or_else(|| rejected("tool count overflow"))?;
+                    let feedback = match call.name() {
+                        "read_file" | "write_file" => {
+                            let (tool, kind) = if call.name() == "read_file" {
+                                (TaskTool::ReadFile, StepKind::ReadFile)
+                            } else {
+                                (TaskTool::WriteFile, StepKind::WriteFile)
+                            };
+                            if !context.task_tools.contains(&tool) {
+                                return reports.failure("file tool outside the admitted catalog");
+                            }
+                            let roots = self.host.model_path_roots(context)?;
+                            let args = call.arguments().value();
+                            if !reports.enter(
+                                kind,
+                                invocation.resolution(),
+                                &serde_json::to_vec(args).map_err(adapter_error)?,
+                                &InvocationAdmissionEnvelope::not_applicable(),
+                                &authority,
+                            )? {
+                                return reports.failure(STEP_BLOCKED);
+                            }
+                            if kind == StepKind::ReadFile {
+                                files::read(&roots, args)
+                            } else {
+                                files::write(&roots, args)
+                            }
+                        }
+                        name => match prepared_loop
+                            .processes
+                            .iter()
+                            .find(|tool| tool.name == name)
+                        {
+                            Some(tool) => self.process(
+                                invocation,
+                                context,
+                                tool,
+                                call.arguments().value(),
+                                calls,
+                                &mut reports,
+                            ),
+                            None => {
+                                return reports
+                                    .failure("model selected a tool outside the admitted catalog");
+                            }
+                        },
+                    };
+                    let feedback = match feedback {
+                        Ok(value) => value,
+                        Err(error)
+                            if error.kind() == crate::AdapterFailureKind::ExternalFailure =>
+                        {
+                            return Err(error);
+                        }
+                        Err(error) => return reports.failure(error.summary()),
+                    };
+                    let feedback = if call.name() == "write_file" {
+                        let text = call
+                            .arguments()
+                            .value()
+                            .get("text")
+                            .and_then(serde_json::Value::as_str)
+                            .ok_or_else(|| rejected("validated file content disappeared"))?;
+                        let reference = reports.file(calls, text)?;
+                        serde_json::to_string(&serde_json::json!({"written":serde_json::from_str::<serde_json::Value>(&feedback).map_err(adapter_error)?,"output":format!("file_{calls}"),"reference":reference})).map_err(adapter_error)?
+                    } else {
+                        feedback
+                    };
+                    if feedback.len() as u64 > FEEDBACK_BYTES {
+                        return reports.failure("tool result exceeds the bounded feedback ceiling");
+                    }
+                    reports.tool(call, &feedback)?;
+                    messages.push(
+                        Message::new(
+                            MessageRole::ToolResult,
+                            vec![ContentPart::Text { text: feedback }],
+                            Some(call.id().to_owned()),
+                        )
+                        .map_err(adapter_error)?,
+                    );
+                }
+                let remaining = prepared_loop.maximum_calls.saturating_sub(calls);
+                task_with(
+                    &task,
+                    messages,
+                    &prepared_loop.definitions,
+                    remaining,
+                    context,
+                )?
+            };
             request = model_request(invocation.request(), next_task)?;
             let selected_context = context.for_model_request(&request).map_err(adapter_error)?;
             prepared = match self.model.clone().prepare(&AdapterInvocation::with_context(
@@ -524,135 +599,6 @@ impl ModelToolLoopAdapter {
         }
         Ok(request)
     }
-
-    fn process(
-        &self,
-        invocation: &AdapterInvocation<'_>,
-        context: &AdapterExecutionContext,
-        tool: &ProcessTool,
-        arguments: &serde_json::Value,
-        call: u32,
-        reports: &mut LoopReports<'_>,
-    ) -> Result<String, AdapterError> {
-        let object = arguments
-            .as_object()
-            .filter(|object| object.len() == 1)
-            .ok_or_else(|| rejected("process tool requires exactly an inputs object"))?;
-        let inputs = object
-            .get("inputs")
-            .and_then(serde_json::Value::as_object)
-            .ok_or_else(|| rejected("process tool inputs must be a named object"))?
-            .iter()
-            .map(|(name, value)| {
-                InputReference::new(
-                    name,
-                    InvocationValueReference::Inline {
-                        value: BoundedJson::new(value.clone()).map_err(adapter_error)?,
-                    },
-                )
-                .map_err(adapter_error)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let request =
-            process_request(invocation.request(), tool.resolved.snapshot(), call, inputs)?;
-        let selected_context = context.for_model_request(&request).map_err(adapter_error)?;
-        self.host
-            .verify_process_tool_claims(tool.resolved.snapshot(), &request, &selected_context)
-            .map_err(adapter_error)?;
-        let prepared = self
-            .host
-            .prepare_invocation(tool.resolved.snapshot(), &request, Some(&selected_context))
-            .map_err(adapter_error)?;
-        reporting::fits(prepared.envelope(), &tool.maximum)?;
-        let adapter = self.host.loop_adapter(tool.resolved.snapshot())?;
-        let authority = self.authorize(
-            context,
-            tool.resolved.descriptor(),
-            request.operation(),
-            &adapter.authority_requirements(),
-            "process-tool",
-        )?;
-        if !reports.enter(
-            StepKind::Process { index: tool.index },
-            tool.resolved.snapshot(),
-            &serde_json::to_vec(&request).map_err(adapter_error)?,
-            prepared.envelope(),
-            &authority,
-        )? {
-            return Err(rejected(STEP_BLOCKED));
-        }
-        // The committed step may already hold a managed installation.
-        // A refusal from here cannot stand in for proof that it stopped.
-        {
-            let mut active = self.active.lock().map_err(|_| {
-                AdapterError::external_failure("model loop owner unavailable after tool entry")
-            })?;
-            let owner = active
-                .get_mut(invocation.request().invocation())
-                .ok_or_else(|| {
-                    AdapterError::external_failure("active model loop disappeared after tool entry")
-                })?;
-            if owner.stopped.load(Ordering::SeqCst) {
-                return Err(AdapterError::external_failure(
-                    "model loop stopped after tool entry",
-                ));
-            }
-            owner.process = Some(request.invocation().clone());
-        }
-        let round = RoundReports::new(reports, &request, &selected_context);
-        self.host
-            .verify_process_tool_claims(tool.resolved.snapshot(), &request, &selected_context)
-            .map_err(|error| AdapterError::external_failure(error.to_string()))?;
-        prepared
-            .enter(Some(&selected_context), &round)
-            .map_err(|error| AdapterError::external_failure(error.to_string()))?;
-        self.active
-            .lock()
-            .map_err(|_| rejected("model loop owner unavailable"))?
-            .get_mut(invocation.request().invocation())
-            .ok_or_else(|| rejected("active model loop disappeared"))?
-            .process = None;
-        let observed = round.finish()?;
-        reports.observe(&observed.terminal, false)?;
-        if observed.terminal.status() == TerminalStatus::Uncertain {
-            return Err(AdapterError::external_failure(
-                "process tool outcome remains uncertain",
-            ));
-        }
-        let mut outputs = BTreeMap::new();
-        for (name, reference) in &observed.outputs {
-            let content = if reference
-                .size_bytes()
-                .is_some_and(|bytes| bytes <= FEEDBACK_BYTES)
-            {
-                String::from_utf8(read_output(
-                    self.data.as_ref(),
-                    context,
-                    &request,
-                    reference,
-                )?)
-                .ok()
-            } else {
-                None
-            };
-            outputs.insert(
-                name.as_str(),
-                serde_json::json!({"reference": reference, "text": content}),
-            );
-        }
-        reports.commands.observe(
-            call,
-            tool.index,
-            observed.terminal.status(),
-            &outputs,
-            context
-                .command_results
-                .as_ref()
-                .and_then(|output| output.media_type.as_deref())
-                == Some(commands::MEDIA),
-        );
-        serde_json::to_string(&serde_json::json!({"status": observed.terminal.status(), "failure": observed.terminal.failure(), "outputs": outputs})).map_err(adapter_error)
-    }
 }
 
 impl CapabilityAdapter for ModelToolLoopAdapter {
@@ -716,6 +662,7 @@ impl CapabilityAdapter for ModelToolLoopAdapter {
             contract.supports_file_tools = cfg!(target_os = "linux") && contract.supports_tools;
             if contract.supports_tools {
                 contract.outputs.push(commands::port());
+                contract.outputs.push(project::port());
             }
         }
         operations
@@ -824,6 +771,11 @@ fn task_with(
     remaining: u32,
     context: &AdapterExecutionContext,
 ) -> Result<ModelTaskRequest, AdapterError> {
+    if context.project_check {
+        messages.push(project::instructions(remaining)?);
+        let original = messages.len();
+        return project::request(task, messages, original, definitions);
+    }
     // Always start with the original descriptions. Tool results remain exact,
     // and after the last allowed call the model can still report what happened.
     let mut tools = Vec::new();

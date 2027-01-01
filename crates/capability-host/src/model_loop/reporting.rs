@@ -234,13 +234,41 @@ impl<'a> LoopReports<'a> {
         Ok(reference)
     }
 
-    pub(super) fn finish(&self, observed: ObservedRound) -> Result<(), AdapterError> {
-        if self.context.successful_command.is_some()
-            && observed.outputs.contains_key(commands::SUCCESS)
+    pub(super) fn finish(
+        &self,
+        observed: ObservedRound,
+        check: Option<&serde_json::Value>,
+    ) -> Result<(), AdapterError> {
+        if (self.context.project_check
+            && observed
+                .outputs
+                .contains_key(milkdrift_capability::PROJECT_CHECK))
+            || (self.context.successful_command.is_some()
+                && observed.outputs.contains_key(commands::SUCCESS))
         {
             return Err(AdapterError::external_failure(
                 "provider tried to supply a reserved command receipt",
             ));
+        }
+        let mut outputs = observed.terminal.outputs().to_vec();
+        if self.context.project_check && observed.terminal.status() == TerminalStatus::Success {
+            let Some(receipt) = check.filter(|check| {
+                self.commands
+                    .last_success()
+                    .is_some_and(|row| row.get("call") == check.get("call"))
+            }) else {
+                return self
+                    .failure("The installed project checks did not pass after the last edit.");
+            };
+            let bytes = serde_json::to_vec(receipt).map_err(adapter_error)?;
+            if bytes.len() as u64 > milkdrift_capability::PROJECT_CHECK_BYTES {
+                return self.failure("Project check result exceeds its output limit");
+            }
+            outputs.push(self.command_output(
+                milkdrift_capability::PROJECT_CHECK,
+                milkdrift_capability::PROJECT_CHECK_MEDIA,
+                &bytes,
+            )?);
         }
         for (name, reference) in &observed.outputs {
             self.emit(InvocationEventKind::Output {
@@ -248,7 +276,6 @@ impl<'a> LoopReports<'a> {
                 reference: reference.clone(),
             })?;
         }
-        let mut outputs = observed.terminal.outputs().to_vec();
         if observed.terminal.status() == TerminalStatus::Success
             && self
                 .context
