@@ -47,6 +47,17 @@ cases and the CLI suites passed in focused runs. All 376 web tests,
 type checking, lint and build passed. No live model was involved in these.
 The pinned image rejected a clean starter and passed a corrected control.
 The initial static run found formatting and an oversized source file.
-Both were addressed before the final build. Next complete the integrated
-gate, API comparison and trials. Private evidence is in
-`target/verified-Mhp52lFj`.
+Both were addressed before the final build.
+
+The [integrated evidence](../../verification-evidence.md#checked-project-work-on-linux)
+records the full gate on the original and revised implementations,
+the API comparison, browser and CLI coverage, controls and live outcomes.
+The final diagnostics at `4a24db69` were checked again in a clean image.
+The browser suite used real daemons with controlled models. The interactive
+browser host was unavailable for a live checked task. Private evidence is
+in `target/verified-Mhp52lFj`.
+
+The performance target remains open at one independently verified pass
+out of five. A separate delegated result passed after independent checking.
+The assignment stops at review. Keep the two paths separate in the
+evidence. The coordinator owns this handoff pending a scope decision.

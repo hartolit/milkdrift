@@ -6,9 +6,11 @@ record the eight corrections and repeated Sprint 4 qualification.
 
 ## Current sprint
 
-Sprint 4 is closed. The owner authorized [three bounded work areas](../development/virtual-office/verified-work/README.md)
-for autonomous verification, more efficient local model work and
-consolidation with repeatable evaluation. Stop at their integrated review.
+The [three assignments](../development/virtual-office/verified-work/README.md)
+have reached integrated review. The [Nightwatch result](../development/verification-evidence.md#nightwatch-with-a-reserved-check)
+leaves the reliability target open. The next decision is whether to
+carry an owner's required project check through delegation. No successor
+is scheduled.
 
 ## Scope
 

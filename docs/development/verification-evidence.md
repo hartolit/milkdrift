@@ -11,6 +11,140 @@ physical-host containment.
 Raw logs, API inventories, timings and private fixture state belong under ignored `target/` or in
 CI artifacts. Preserve source identity, commands, environment, executed cases, failures and limits.
 
+## Checked project work on Linux
+
+The [benchmark](../../tools/evidence/examples/agent-bench/README.md)
+embeds the original tests. All six starter projects failed and six
+separately prepared controls passed. For Nightwatch a copy from an earlier
+trial passed the 18 supplied tests and sample but failed invalid UTF-8.
+The corrected control also passed that case and the 2,000 comparisons
+with exhaustive search. The checker ran again in a separate container
+with a read-only project, no network and the same CPU, memory, process
+and scratch limits. Candidate code runs in the container. This tests
+ordinary mistakes and assumes a trusted worker image.
+
+On January 1, 2027 the integrated build at `978b2f2f` passed 33 static
+checks against `283a3039` and the [workspace gate](workflow.md#full-local-gate)
+on Linux x86-64, Rust 1.95.0. With three build jobs and four test threads
+the run and listing took 6 minutes 25 seconds. Of 1,700 listed cases,
+1,690 passed and ten manual tests were ignored. This excludes a repeated
+child invocation. Six additional example tests passed. Default and
+all-feature inventories across six packages showed the
+[project check selection and retired exports](../reference/public-api-policy.md#command-results-in-a-model-task).
+
+The production web build, type checks, lint and 376 unit tests passed.
+With the connected canvas fixture and two real daemons, 51 Chromium
+scenarios passed in `connected-task.spec.ts` and `z-canvas-seeds.spec.ts`.
+Those scenarios use controlled capabilities. Component tests covered
+choosing a checked task, changed access, a mismatched preview and restricted
+results. The interactive browser host was unavailable. The live trials
+below used the CLI and the production daemon. A stale project version and
+an incompatible executor were refused before creation. The corrected
+preview showed the required output and started no workflow.
+
+### Nightwatch with a reserved check
+
+Five fresh copies of the same seven files used the same objective,
+the same image and one writable Podman worker. The CLI submitted
+one checked task with eight tool calls through `workflow create`.
+The workflow allowed 12 tasks, one at once, six model batches and
+12,000,000 ms of active time. The tool budget includes automatic checks.
+These runs measure direct execution. They do not measure creation of
+a task graph. Nobody edited the work or sent further instructions.
+
+Vulkan llama-server used Qwen4 35B A3B AD-Q5_K_M with one 65,536-token
+slot, temperature 1, top-p 0.95, top-k 20 and min-p 0. The profile sent
+`reasoning_effort` set to `none`. The table sums reported input and
+output tokens across the replies, including repeated context. Time is
+the daemon's active execution time rounded to seconds.
+
+| Trial | Seconds | Replies | Input | Output | Tool calls | Independent result |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 1 | 273 | 7 | 35,856 | 2,796 | 7 | Five scheduler tests failed after a repair. |
+| 2 | 283 | 7 | 38,973 | 2,808 | 8 | An equal score selected two observations over one. |
+| 3 | 255 | 7 | 34,803 | 2,606 | 7 | The repair left two failures in gap handling. |
+| 4 | 280 | 8 | 47,913 | 2,163 | 8 | All tests, sample, invalid input and exhaustive comparisons passed. |
+| 5 | 302 | 7 | 40,755 | 3,060 | 8 | Four refused edits left the original starter unchanged. |
+
+The host blocked all four failures. Trial 4 failed a check, changed the
+scheduler on the seventh call and received the host's automatic eighth
+check. Its required receipt points to that worker result. Independent
+verification agreed. **One of five** met the target conditions.
+The target of four passes remains unmet. The earlier trials used other
+instructions, tools and acceptance checks, so these counts cannot
+establish a change in model quality.
+
+A separate sixth copy used the same server and limits with the profile's
+effort override removed. The adapter marked omitted reasoning on three
+responses. One reply stopped at 4,096 generated tokens. The run used
+29,931 reported input and 7,485 output tokens in 502 seconds. It created
+`main.rs` but left the original scheduler unchanged. Both checks failed.
+One comparison cannot establish an effect of reasoning on reliability.
+
+The fifth and sixth copies exposed a specific editing problem. Qwen put
+the whole old file in the revision field. The initial error described a
+stale revision even when the value had the wrong format. At `4a24db69`
+the tool describes the 16 hexadecimal digits, the worker distinguishes
+invalid format, stale edits and attempted recreation, and the checker
+puts the failing assertion before the list of tests. These changes came
+after the five scored trials. The revised image still rejected the
+unchanged starter and passed the independent control.
+
+### A delegated Nightwatch plan
+
+The final Rust revision `4a24db69` repeated all 33 static checks and
+the full workspace gate. The run and listing took 5 minutes 33 seconds,
+with 1,690 passes and the same ten manual cases ignored. The six checker
+cases, seven worker tests and five focused host cases also passed.
+
+A separate CLI trial with that daemon restored the original Qwen profile.
+The owner supplied the same project and limits and described how to
+invoke the installed checker. The planner had no direct file access.
+Its first proposal created an implementation step using `project` and a
+dependent verifier using `check`. The two workers used eight process calls
+each. The implementation worker's final request used 14,020 input tokens.
+The verifier started with 2,086. The daemon accepted the plan and all
+three tasks completed unattended in 1,148 seconds of active execution.
+The 19 replies reported 155,080 input and 11,284 output tokens in total.
+
+The verifier ran the installed check, encountered failures and edited
+the scheduler again. A shell invocation could return success even when
+an earlier command in it failed. The last task met its
+[`successful_command` condition](../reference/control-api.md#command-results).
+It had no `project_check` receipt for the final files. A separate read-only
+run passed all 18 supplied tests, the sample, invalid UTF-8 and 2,000
+schedule comparisons. Only `planner.rs` and `main.rs` changed. This
+demonstrates one successful finite plan. Continuous assessment was off.
+
+The intermediate worker image used here included the revised checker
+and an older edit helper because the source directory had been copied
+into an existing build directory. A further direct trial on that image
+was interrupted when swap filled and available memory fell to 1.4 GiB.
+The endpoint was stopped. The daemon recorded failure and the independent
+build failed. Neither trial counts toward the five direct trials.
+
+### Two fresh checks with the final image
+
+A clean build matched both source directories. The installed helper
+gave distinct diagnostics for creation over an existing file, source
+text in the revision field and a stale revision. All three refusals
+preserved the original directory. The starter and corrected controls
+failed and passed respectively. The two comparisons used one model
+at a time, the same sampling parameters, one 65,536-token slot and
+`--cache-ram 0` to disable the extra server prompt cache. They used
+the eight-call checked task and set effort to `none`.
+
+| Model | Seconds | Input | Output | Outcome |
+| --- | ---: | ---: | ---: | --- |
+| Qwen4 35B A3B AD-Q5_K_M | 230 | 29,253 | 1,918 | Two scheduler tests still failed after repair. The status identified subtraction overflow and the line. |
+| Ornith 1.5 35B A3B Q4_K_M | 58 | 7,564 | 224 | The model looked under nonexistent source and test directories. It left the starter unchanged. |
+
+Both workflows blocked and both independent checks failed. These isolated
+observations cannot rank the models or establish a safe memory ceiling.
+The local model cache had no Mistral weights. No new weights were
+installed. All three disposable managed installations reached removed
+state and the fixture daemons and inference servers stopped.
+
 ## Planning within the grant on Linux
 
 The [project admission cases](../../crates/control/tests/model_admission/projects.rs)

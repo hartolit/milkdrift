@@ -100,6 +100,12 @@ worker result passed. It covers only the checks supplied by the operator.
 Delegating a plan remains a separate choice. Each named worker now gets
 the owner's original goal alongside its step and directly requested answers.
 
+In the [Nightwatch trials](../development/verification-evidence.md#nightwatch-with-a-reserved-check)
+one of five direct runs passed. The host blocked the other four. A
+separate delegated plan produced a passing project. An independent
+rebuild established that result. A planner's `check` step can still end
+on a successful command without certifying the final project.
+
 Exact request replay and changed-request conflicts survive restart. An authorized client can
 also check the original JSON and destination against a receipt without resubmitting work.
 The current grant must allow inspection of the saved workflow before the daemon
