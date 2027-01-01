@@ -10,7 +10,7 @@ use super::{
 
 fn internal_edges(owner: &str) -> Option<&'static str> {
     Some(match owner.strip_prefix("milkdrift-")? {
-        "contracts" => "",
+        "contracts" | "project" => "",
         "capability" | "control-protocol" => "contracts",
         "blueprint" | "model" | "workspace" => "capability contracts",
         "authority" => "blueprint capability contracts workspace",

@@ -1342,6 +1342,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "milkdrift-project"
+version = "0.1.0"
+
+[[package]]
 name = "milkdrift-redb-store"
 version = "0.1.0"
 dependencies = [

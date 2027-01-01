@@ -5,6 +5,7 @@ observations support the claim being made. Product crates never depend on the ev
 
 | Tool | Purpose |
 | --- | --- |
+| [`agent-bench`](examples/agent-bench/README.md) | Prepare fresh Rust projects and independently check a local agent's changes against the original requirements. |
 | `strict-checks` | Compiler, Clippy, feature, dependency, repository and redacted secret checks with retained command status. It runs no product scenarios. |
 | `connected-tasks` | Isolated production daemons, a trusted Cargo report process and controlled model endpoint. `serve` supports browser journeys and an optional delivery comparison. `check` runs a finite CLI and restart scenario and verifies cleanup. |
 | `compare-delivery` | Check two clients' delivery traces against the same accepted edit on each of two store fixtures. |

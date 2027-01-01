@@ -23,6 +23,7 @@ members = [
     "apps/cli",
     "apps/daemon",
     "tools/evidence",
+    "tools/project-worker",
 ]
 
 [workspace.package]
