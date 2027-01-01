@@ -62,7 +62,15 @@ fn patches_refuse_missing_overlapping_and_stale_edits() -> io::Result<()> {
         run(root, base, &["patch", "source", "", text])?;
         let tag = revision(text);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o740))?;
-        for old in ["", "aa", "missing", "aaa\n"] {
+        let collision = run(root, base, &["patch", "source", "", "wrong"])
+            .err()
+            .ok_or_else(|| io::Error::other("Recreated existing file"))?;
+        assert!(collision.to_string().contains("already exists"));
+        let malformed = run(root, base, &["replace", "source", text, "wrong"])
+            .err()
+            .ok_or_else(|| io::Error::other("Accepted file contents as a revision"))?;
+        assert!(malformed.to_string().contains("replacement text in new"));
+        for old in ["aa", "missing", "aaa\n"] {
             assert!(run(root, base, &["patch", "source", old, "wrong"]).is_err());
         }
         assert_eq!(fs::read_to_string(&path)?, text);
@@ -71,7 +79,10 @@ fn patches_refuse_missing_overlapping_and_stale_edits() -> io::Result<()> {
             base,
             &["patch", "source", "fn run() {}", "fn run() { loop {} }"],
         )?;
-        assert!(run(root, base, &["replace", "source", &tag, "stale"]).is_err());
+        let stale = run(root, base, &["replace", "source", &tag, "stale"])
+            .err()
+            .ok_or_else(|| io::Error::other("Accepted stale revision"))?;
+        assert!(stale.to_string().contains("Stale revision"));
         let next = fs::read_to_string(&path)?;
         assert_eq!(next, "aaa\r\nfn run() { loop {} }\r\n");
         run(

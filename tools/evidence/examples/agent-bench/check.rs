@@ -44,7 +44,7 @@ pub(super) fn run(case: &str, directory: &Path) -> io::Result<()> {
 
 fn suite(directory: &Path, source: &str, expected: usize) -> io::Result<()> {
     compile(directory, source, "run-tests", true)?;
-    let output = execute(directory, "./run-tests", &["--test-threads=1"], &[])?;
+    let mut output = execute(directory, "./run-tests", &["--test-threads=1"], &[])?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let summary = stdout
         .lines()
@@ -53,6 +53,11 @@ fn suite(directory: &Path, source: &str, expected: usize) -> io::Result<()> {
         .and_then(|line| line.split_whitespace().nth(3))
         .and_then(|count| count.parse::<usize>().ok());
     if !output.status.success() || passed.is_none_or(|value| value < expected) {
+        // A short status excerpt should show the assertion and values.
+        // The list of successful tests can fill that space by itself.
+        if let Some((_, failures)) = stdout.split_once("\nfailures:\n\n") {
+            output.stdout = failures.as_bytes().to_vec();
+        }
         return Err(failed(source, &output));
     }
     writeln!(

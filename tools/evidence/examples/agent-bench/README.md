@@ -41,6 +41,8 @@ final directory independently in a fresh container with a read-only project
 mount. Run `/usr/local/bin/milkdrift-check check nightwatch` there to select
 the case explicitly. Save its exit status and diagnostics. A missing check,
 a timeout and a model's account of passing tests cannot establish success.
+On a test failure the checker puts the failing assertion ahead of the
+test list so a short status message can include the actual and expected values.
 
 **The checker compiles and executes candidate code.** Use disposable
 workers without network, secrets or other project mounts. Enforce memory,

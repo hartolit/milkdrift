@@ -127,7 +127,13 @@ impl Entry {
                 }
                 fs::rename(&temp, &self.path)
             } else {
-                fs::hard_link(&temp, &self.path)
+                fs::hard_link(&temp, &self.path).map_err(|error| {
+                    if error.kind() == io::ErrorKind::AlreadyExists {
+                        Error::other("File already exists. Supply its revision for a whole-file replacement or old text for a single edit.")
+                    } else {
+                        error
+                    }
+                })
             }
         })();
         if result.is_err() || before.is_none() {
@@ -175,6 +181,15 @@ pub(super) fn edit(root: &Path, path: &str, edit: Edit<'_>, new: &str) -> io::Re
             original.replacen(old, new, 1)
         }
         Edit::Replace(expected) => {
+            if expected.len() != 16
+                || !expected
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            {
+                return Err(Error::other(
+                    "Invalid revision. Copy just the 16 lowercase hex digits after rev in the file header. Put replacement text in new.",
+                ));
+            }
             if revision(original) != expected {
                 return Err(Error::other(
                     "Stale revision. Read the current file before replacing it.",

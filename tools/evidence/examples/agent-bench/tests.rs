@@ -70,6 +70,11 @@ fn original_nightwatch_reports_a_specific_scheduler_failure() -> io::Result<()> 
         let detail = error.to_string();
         assert!(detail.contains("planner_tests.rs"), "{detail}");
         assert!(detail.contains("beats_greedy"), "{detail}");
+        let preview = detail.chars().take(240).collect::<String>();
+        assert!(
+            preview.contains("left:") && preview.contains("right:"),
+            "{preview}"
+        );
         Ok(())
     })
 }

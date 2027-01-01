@@ -28,7 +28,7 @@ provide a short, unique piece of the original text to change just that part.
 | `inspect [PATH ...]` | List the project and show up to eight named files. Missing selections are labelled. |
 | `read PATH [FIRST [COUNT]]` | Read a range starting at line 1 by default, up to 160 lines unless a count is supplied. Use `@name` for the first line containing that identifier, including comments and uses. |
 | `patch PATH OLD NEW` | Replace one exact, unique occurrence. Line endings count. An empty OLD creates a missing file only. |
-| `replace PATH REV NEW` | Replace an existing file after comparing the 16-character revision from a read in this image. Read again if it changed. |
+| `replace PATH REV NEW` | Copy only the 16 lowercase hexadecimal digits following `rev` into REV. Put the complete file text in NEW. Read again if the revision is stale. |
 | `changes` | Compare names and file bytes with the image baseline. A, M and D indicate additions, modifications and deletions. |
 | `check` | Run the image checker, returning its exit code and up to 4 KiB each of standard output and error. |
 

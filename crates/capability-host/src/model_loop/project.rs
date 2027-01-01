@@ -40,8 +40,12 @@ pub(super) fn tools() -> Result<Vec<ToolDefinition>, AdapterError> {
         ),
         (
             "apply_patch",
-            "Replace unique literal old text with new. For a whole existing file supply revision from the read instead of old. Omit both to create a missing file.",
-            json!({"path":text,"old":text,"revision":text,"new":text}),
+            "Put replacement text in new. For a whole existing file copy its 16-digit hex rev into revision. For one unique edit supply old instead. Omit both only for a new file.",
+            json!({
+                "path":text, "old":text,
+                "revision":{"type":"string","pattern":"^[0-9a-f]{16}$","description":"The rev token from inspect_project or read_file."},
+                "new":{"type":"string","description":"The replacement file or snippet."}
+            }),
             vec!["path","new"],
         ),
         ("inspect_changes", "List files changed since the image baseline.", json!({}), vec![]),
