@@ -9,26 +9,49 @@ use milkdrift_peer_protocol::{
     DirectInvocationDraft, InvocationAcceptance, InvocationLookup, PeerRequestId,
 };
 use serde_json::{Value, json};
-struct ModelFixture {
-    address: SocketAddr,
-    requests: Arc<std::sync::Mutex<Vec<Value>>>,
+
+pub(super) struct ModelFixture {
+    pub(super) address: SocketAddr,
+    pub(super) requests: Arc<std::sync::Mutex<Vec<Value>>>,
     task: JoinHandle<std::io::Result<()>>,
 }
 impl ModelFixture {
     async fn start() -> TestResult<Self> {
-        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let app=axum::Router::new().route("/v1/chat/completions",axum::routing::post(
-            |axum::extract::State(requests):axum::extract::State<Arc<std::sync::Mutex<Vec<Value>>>>,axum::Json(body):axum::Json<Value>| async move {
-                let text=body.to_string();
-                if text.contains("Unsupported response fixture") {
-                    return Ok(axum::Json(json!({"choices":[{"message":{"content":"unusable","reasoning_content":42},"finish_reason":"stop"}]})));
-                }
-                let project=if text.contains("Harbor Host 1.4") {"Harbor"} else {"Lantern"};
-                let report=json!({"project":project,"summary":format!("{project} release notes from the supplied brief and captured project file"),"captured_file":text.contains("captured Cargo evidence"),"request_bytes":text.len()}).to_string();
-                requests.lock().map_err(|_|axum::http::StatusCode::INTERNAL_SERVER_ERROR)?.push(body);
-                Ok::<_,axum::http::StatusCode>(axum::Json(json!({"id":"controlled","model":"controlled-writer","choices":[{"index":0,"message":{"role":"assistant","content":report},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":10,"total_tokens":30}})))
+        Self::serve(|body| {
+            let text = body.to_string();
+            if text.contains("Unsupported response fixture") {
+                return json!({"message":{"content":"unusable","reasoning_content":42},"finish_reason":"stop"});
             }
-        )).with_state(requests.clone());
+            let project = if text.contains("Harbor Host 1.4") { "Harbor" } else { "Lantern" };
+            let report = json!({
+                "project":project,
+                "summary":format!("{project} release notes from the supplied brief and captured project file"),
+                "captured_file":text.contains("captured Cargo evidence"),
+                "request_bytes":text.len()
+            });
+            answer(&report.to_string())
+        }).await
+    }
+
+    pub(super) async fn serve(
+        respond: impl Fn(&Value) -> Value + Send + Sync + Clone + 'static,
+    ) -> TestResult<Self> {
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured = requests.clone();
+        let app = axum::Router::new().route(
+            "/v1/chat/completions",
+            axum::routing::post(move |axum::Json(body): axum::Json<Value>| async move {
+                let response = json!({
+                    "id":"controlled","model":body.get("model"),"choices":[respond(&body)],
+                    "usage":{"prompt_tokens":20,"completion_tokens":10,"total_tokens":30}
+                });
+                captured
+                    .lock()
+                    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?
+                    .push(body);
+                Ok::<_, axum::http::StatusCode>(axum::Json(response))
+            }),
+        );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?;
         let task = tokio::spawn(async move { axum::serve(listener, app).await });
@@ -39,6 +62,11 @@ impl ModelFixture {
         })
     }
 }
+
+pub(super) fn answer(text: &str) -> Value {
+    json!({"index":0,"message":{"role":"assistant","content":text},"finish_reason":"stop"})
+}
+
 impl Drop for ModelFixture {
     fn drop(&mut self) {
         self.task.abort();
@@ -500,23 +528,30 @@ async fn direct_model_refuses_old_sessions_and_generic_parts_before_acceptance_a
     assert_eq!(model.requests.lock().map_err(|_| "fixture lock")?.len(), 2);
     daemon.stop().await
 }
-pub(super) fn configuration_with_model(
+pub(super) fn model_profile(
     directory: &TempDir,
     address: std::net::SocketAddr,
     concurrency: u32,
-) -> TestResult<DaemonConfig> {
+    profile_id: &str,
+    model: &str,
+    tools: bool,
+) -> TestResult<std::path::PathBuf> {
     use milkdrift_model_provider::{
         AuthMode, BillingTerms, EndpointLimits, EndpointProfile, ModelFeature, ModelTokenLimits,
         ProviderProtocol, ProxyPolicy, RedirectPolicy, TlsPolicy,
     };
+    let mut features = std::collections::BTreeSet::from([ModelFeature::SystemRole]);
+    if tools {
+        features.insert(ModelFeature::Tools);
+    }
     let profile = EndpointProfile::new(
-        milkdrift_capability::ProviderProfileRef::new("writing-profile")?,
+        milkdrift_capability::ProviderProfileRef::new(profile_id)?,
         1,
         ProviderProtocol::OpenAiCompatible {
             path: "v1/chat/completions".into(),
         },
         format!("http://{address}"),
-        "controlled-writer",
+        model,
         AuthMode::NoAuth,
         EndpointLimits {
             connect_timeout_ms: 1000,
@@ -533,7 +568,7 @@ pub(super) fn configuration_with_model(
         RedirectPolicy::Deny,
         TlsPolicy::WebPkiRoots,
         ProxyPolicy::Disabled,
-        std::collections::BTreeSet::from([ModelFeature::SystemRole]),
+        features,
         concurrency,
         true,
         std::collections::BTreeSet::from(["127.0.0.1".into()]),
@@ -551,8 +586,24 @@ pub(super) fn configuration_with_model(
             source: "controlled loopback fixture with bounded encoded input".into(),
         },
     )?;
-    let path = directory.path().join("model.json");
+    let path = directory.path().join(format!("{profile_id}.json"));
     fs::write(&path, profile.to_canonical_json()?)?;
+    Ok(path)
+}
+
+pub(super) fn configuration_with_model(
+    directory: &TempDir,
+    address: std::net::SocketAddr,
+    concurrency: u32,
+) -> TestResult<DaemonConfig> {
+    let path = model_profile(
+        directory,
+        address,
+        concurrency,
+        "writing-profile",
+        "controlled-writer",
+        false,
+    )?;
     let mut config = configuration_document_with_process_profiles(directory, 64, vec![])?;
     config
         .actors

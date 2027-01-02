@@ -29,7 +29,24 @@ Follow [orchestration](../../practices/orchestration.md),
 Shared checkout. The coordinator owns Cargo jobs and commits. Evidence
 goes under `target/tool-context-dmYADmcR`.
 
-- Provider owner and host owner start from the previous trial. Confirm
-  focused test names with the coordinator before returning edits.
+- The provider owner returned the history reduction in `adapters/model-provider`.
+  The coordinator confirmed four unit cases and twelve mock tool loops in
+  `provider1.log`, including a 331-byte deficit and a one-byte refusal.
+- The host owner returned build selection in `crates/capability-host`.
+  The coordinator confirmed 24 model loop tests in `host1.log`. With
+  the last mixed catalog case all 25 passed in `host2.log`. Five
+  planner guidance cases passed in `planner.log`.
 - Reviewer identified per-task model selection and a single-model compact
-  plan. Coordinator checks the actual two-task path and fixtures next.
+  plan. Coordinator confirmed both in the control reader. The new
+  two-endpoint test in `apps/daemon/tests/control_plane/model` omitted
+  the success predicate in `model1.log`. Corrected. The retry in
+  `model2.log` overlapped the host edits. The ordinary pair passed
+  in `model3.log`. Moved to `methods/handoff.rs`, the same steps passed
+  again with a second log through a saved method in `model4.log`.
+  The combined model, method and direction suites passed all 23 cases
+  in `models2.log`. The coordinator compared default and all-feature
+  public surfaces for the provider, host and runtime to `456f5114`.
+  The six reports have no differences in `api.diff`.
+- Coordinator integrated the provider at `7d95a345` and the host and
+  planner at `f782930c`. Next check the integrated revision with
+  `cargo strict-checks` and the full workspace tests and listing.

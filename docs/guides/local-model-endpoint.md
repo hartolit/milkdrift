@@ -116,6 +116,39 @@ Check the edited daemon configuration, then restart the daemon with it using the
 [daemon procedure](../operations/daemon.md#configuration-and-startup). Profile changes
 use a new generation. Tasks that have started keep their original selection.
 
+## Reuse a tool helper and a second model
+
+Suppose one computer serves a small model that can read a test log and
+another serves a larger model that can suggest a fix. Register each
+endpoint on the owning daemon with its own profile and capability.
+Authorize both destinations for the data they will receive. Files stay
+on the tool host, but a model receives the contents returned by its
+tools. Its answer can repeat them.
+
+For an ordinary Linux project workflow, save a [method](../reference/control-api.md#shared-methods)
+with two tasks. This needs permission to edit methods. A person with
+permission to use the saved method can run it under their own grant.
+
+1. Add a text parameter for the log path. Choose the tool-capable model
+   for the first task and **Read files only · Host**. Connect the parameter.
+   Ask for the first failing assertion, the file and the line. The path
+   tells the model where to look. Limit access separately to the folder
+   it needs.
+2. Select the second model for the next task and **No project folder or
+   tools**. Connect the first task's `final_text` as its finding. Ask what
+   to check next. That connection waits for success. The second model
+   receives the answer without the first model's tool history.
+3. Preview the method in the project workflow and check both models and
+   their access. Queue the use. For the next log, reuse the method with
+   the new path. Review changed project settings or executors before
+   using a saved selection again.
+
+Each task has its own request allowance and spends from the same
+workflow grant. A fixed command can run directly without a helper.
+The [single-goal planner](../reference/control-api.md#planning-a-single-goal)
+still uses its own model for every step. Methods cannot add tasks to a
+delegated plan with a required final project check.
+
 ## Transport and unsupported features
 
 Use HTTPS for remote providers. Plain HTTP requires explicit loopback development

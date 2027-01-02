@@ -3,6 +3,9 @@
 mod authority;
 #[path = "methods/capacity.rs"]
 mod capacity;
+#[cfg(target_os = "linux")]
+#[path = "methods/handoff.rs"]
+mod handoff;
 #[path = "methods/model.rs"]
 mod model;
 
@@ -119,13 +122,13 @@ fn connect(task: &mut NewTaskDto, input: &str, source: &MethodExportDto) {
     );
 }
 
-async fn model_definition(api: &ControlClient) -> TestResult<TaskDefinitionDto> {
+async fn model_definition(api: &ControlClient, capability: &str) -> TestResult<TaskDefinitionDto> {
     let contract = api
         .task_session()
         .await?
         .authoring
         .into_iter()
-        .find(|entry| entry.capability.id == "writing-model")
+        .find(|entry| entry.capability.id == capability)
         .ok_or("model unavailable")?;
     let port = contract
         .outputs
@@ -174,7 +177,7 @@ async fn publish(api: &ControlClient, request: &MethodCommandRequest) -> TestRes
 
 impl Comparison {
     async fn create(owner: &ControlClient, workflow_owner: &ControlClient) -> TestResult<Self> {
-        let base = model_definition(owner).await?;
+        let base = model_definition(owner, "writing-model").await?;
         let mut incident = task(&base, "incident", "Confirm the incident");
         incident
             .definition
@@ -397,7 +400,7 @@ async fn follow_from_fresh_client(api: &ControlClient) -> TestResult {
     assert_eq!(api.task(workflow, &completed.id).await?, review);
 
     let mut follow = task(
-        &model_definition(api).await?,
+        &model_definition(api, "writing-model").await?,
         "explain",
         "Explain the comparison",
     );
@@ -854,7 +857,7 @@ async fn another_workflow_releasing_the_last_executor_permit_unblocks_the_automa
 
     let mut other = create_request("other-workflow", false);
     other.tasks = vec![task(
-        &model_definition(&daemon.client).await?,
+        &model_definition(&daemon.client, "writing-model").await?,
         "blocker",
         "Confirm the incident",
     )];

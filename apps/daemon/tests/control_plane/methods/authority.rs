@@ -137,7 +137,7 @@ async fn changed_direction_requires_a_fresh_review_even_when_the_same_executor_i
     let selection = &case.selection;
     let workflow = &selection.workflow_id;
     let queued = case.queue(&user, "before-direction").await?;
-    let model = model_definition(owner).await?;
+    let model = model_definition(owner, "writing-model").await?;
     let enrollment = DirectionPreviewRequest {
         expected_generation: owner.workflow(workflow).await?.generation,
         decision: WorkflowDecisionDto::Enroll {
