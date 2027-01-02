@@ -20,7 +20,7 @@ version and redb format below.
 | Daemon configuration | 14 | Existing version-14 files remain valid; optional `name` seeds absent metadata and defaults to `Milkdrift`. |
 | CLI JSON output | 2 | Exact owning reader; incompatible input refused. |
 | Managed resource request / inventory | 3 | Editing transfers have no reader. A held editor keeps the full mutation set and the literal null parent. |
-| External control / authenticated cursor | 3.24 / 2 | Exact negotiation. Earlier workflow request formats are available only for receipt comparison. |
+| External control / authenticated cursor | 3.25 / 2 | Exact negotiation. Earlier workflow request formats are available only for receipt comparison. |
 | Peer protocol and catalog messages | 1.6 | Exact owning reader; incompatible input refused. |
 
 The daemon refuses earlier formats, including project branch stores. The offline staging
@@ -248,6 +248,13 @@ mismatch code; daemon and clients upgrade together. Grant schema 5 is unchanged,
 `RenameDaemon` changes the Controller preset's grant content. Existing immutable grant claims are
 not rewritten by store adoption. Follow the [authority upgrade guidance](../operations/daemon.md#configuration-and-startup)
 before changing configured grant revisions or continuing work with an older frozen claim.
+
+Control 3.25 lets a single planner carry the owner's
+[required project check](control-api.md#require-the-final-project-check)
+into the final worker. Workflow reads identify that requirement and
+whether planning ended without workers. Upgrade clients and daemon
+together before using this option. Older readers reject the new fields.
+Existing requests without the option keep their original representation.
 
 Control 3.24 identifies the first readable task or result matching a workflow
 search. The session reports each operation’s external effects, whether direction

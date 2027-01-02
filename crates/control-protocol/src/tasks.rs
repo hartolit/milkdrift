@@ -572,7 +572,7 @@ impl WorkflowReceiptQuery {
     /// the sending client's version, which was absent from historical request bytes.
     #[must_use]
     pub fn supported(&self) -> bool {
-        self.major == 3 && matches!(self.minor, 1..=3 | 7..=24)
+        self.major == 3 && matches!(self.minor, 1..=3 | 7..=25)
     }
 }
 

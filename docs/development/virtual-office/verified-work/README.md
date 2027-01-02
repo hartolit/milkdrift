@@ -84,7 +84,7 @@ Start from `011e8448`. Follow the linked practices above and
    with one 65,536-token slot and no extra server prompt cache. Keep heavy
    builds separate from inference.
 
-**Current handoffs.** Changes are in the shared checkout. Logs live under
+**Current handoffs.** The combined revision is `459f4d2b`. Logs live under
 `target/delegation-G599C6cD`.
 
 - Runtime and control returned the checked planner, worker and page
@@ -95,12 +95,20 @@ Start from `011e8448`. Follow the linked practices above and
   through the CLI against the disposable daemon.
 - Clients report 94 CLI and 388 web tests passed with both workflow
   fields, correction redirects, lint, type checks and production build.
-  Run the Chromium journeys on the integrated binaries.
+  The coordinator confirmed all 51 Chromium journeys with the integrated
+  binaries in `browser-suite.log`. Both fixture daemons are stopped.
 - The coordinator confirmed protocol, blueprint and runtime unit tests.
   The first static run overlapped the new read field and flagged indexing
   and module size. The five correction and 30 repository cases passed
   after separating receipt handling and grouping the adoption tests.
-  Rebuild, compare the final APIs and rerun static checks after integration.
-  Run the workspace, browser suites and Nightwatch before acceptance.
-  The interactive browser host is unavailable. Use the same daemon
-  through the CLI if it remains unavailable.
+  The coordinator reviewed both final API inventories and confirmed
+  all 33 static checks in `strict2`, 1,708 passing cases and ten ignored
+  from 1,718 listed in `gate.log` and `gate-list.log`. Both Nightwatch
+  controls produced the expected results. The interactive browser host
+  was unavailable. The coordinator submitted one CLI request, verified
+  unattended completion and checked the final folder independently
+  (`check1.log`). After restart the check result and receipt were readable.
+- **Coordinator return.** The new read fields require coordinated protocol
+  negotiation. Move to Control 3.25. Verify the same exact receipt and
+  retained check across the change. Rerun the web, static, browser and
+  workspace gates before closure.
