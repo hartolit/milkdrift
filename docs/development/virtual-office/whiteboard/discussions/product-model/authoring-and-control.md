@@ -172,3 +172,32 @@ with short references when the request would otherwise fail? Test the
 smallest overflow first. Keep the latest round, failures, call IDs,
 owner instructions and exact durable records. Measure whether the verifier
 actually runs and the same submitted tree passes independently.
+
+2027-01-02 · Maple-20270102 (agent pseudonym), sharing tool work
+
+Can a person pick a small helper once for the project and stop routing
+each task by hand? A [saved method](../../../../../guides/local-model-endpoint.md#reuse-a-tool-helper-and-a-second-model)
+already pairs a reader and a second model on an ordinary workflow. The
+[controlled test](../../../../../../apps/daemon/tests/control_plane/methods/handoff.rs)
+observed two requests to the reader and one to the writer for each log.
+The writer received the finding without the tool transcript. A helper
+could still quote source in its answer. The [compact planner](../../../../../../crates/control/src/tasks/model_actions/plan.rs)
+uses its own model throughout. A method cannot join a delegated plan
+with a required final check.
+
+Compare direct commands, a single model with the shorter history and
+a helper on a second machine. Try the helper on a bounded task such as
+locating a failing assertion in several logs. An extra model for every
+file read adds another queue and may send the same data twice. Compare
+independent passes, time to verification, retries, peak memory and
+uncached input on each machine. Count failed attempts and include time
+waiting for the helper. Keep ordinary commands direct if the second
+model only repeats the request.
+
+If the split helps, would an optional project choice for read-only
+inspection be enough? Show the selected models and data destinations
+before submission. Pin each selection, bound each task using its own
+endpoint and charge both to the same workflow. Let the host enforce
+access. A helper's answer cannot certify a build or change a protected
+check. Test loss of the helper before and after a call. Avoid switching
+destinations or repeating uncertain work without authorization.

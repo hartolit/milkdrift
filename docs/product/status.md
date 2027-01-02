@@ -82,10 +82,17 @@ the existing grant and limits. Both choices enable format retries and the
 browser lets the owner turn them off. Ongoing assessment needs a separate grant.
 Fresh clients can discover the workflow and read its results. Both the CLI and the browser
 can add a model task using a completed answer as its input. The daemon chooses the
-named answer for both clients after checking access. Configured external processes and
-models perform tasks. Opted-in model responses can propose typed
-future batches; control admits them through the ordinary transaction with durable response linkage
-and exact receipts. Invalid proposals remain inspectable and wait, or create a bounded feedback task
+named answer for both clients after checking access.
+
+An ordinary project workflow can [pair a tool helper with a second model](../guides/local-model-endpoint.md#reuse-a-tool-helper-and-a-second-model).
+A saved method can repeat those choices with new inputs. Each model
+receives the evidence selected for its task. There is no project-wide
+tool model setting. The single-goal planner uses its own model for each step.
+
+Configured external processes and models perform tasks. Authorized models can
+propose future work. Control checks the proposal through the ordinary admission
+path and records the original response and exact receipt. Invalid proposals
+remain inspectable and wait, or create a bounded feedback task
 under explicit policy. The capability host supports bounded model/file/process tool calls with
 authority checks at entry. Workflow admission, concurrency, execution time and corrective lineages
 have cumulative limits. Completion requires an explicit finish condition and satisfied work.
@@ -116,8 +123,9 @@ but could not remove that file. A clean copy of the source passed
 independently. The submitted project failed.
 
 An operator can now enable [temporary builds](../../tools/project-worker/README.md)
-on a compatible Podman image. A command can build and run tests in a
-copy while the original stays read-only for that call. A verifier can
+on a compatible Podman image. A model with ordinary command access can
+choose a separate build tool. It can compile and test in one copy while
+the original stays read-only for that call. A verifier can
 check the existing project first and retain a short failure excerpt
 when earlier messages leave its context. In the [third delegated run](../development/verification-evidence.md#nightwatch-after-temporary-builds),
 Qwen made its own copies, corrected a compiler error and left a project

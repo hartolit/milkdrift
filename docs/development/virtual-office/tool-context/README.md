@@ -54,5 +54,11 @@ goes under `target/tool-context-dmYADmcR`.
   options. The coordinator reproduced this in `sibling-red.log` and
   tightened model inputs for both attached worker versions.
   In `focused2.log`, 26 host cases, four history cases, twelve model
-  tool loops and focused Clippy passed. Next repeat the six API
-  comparisons and run `strict2`, workspace tests and listing.
+  tool loops and focused Clippy passed. At `cedbc3db`, the six API
+  comparisons again had no differences in `api2.diff` and all 33
+  static checks passed in `strict2`. In `gate.log` 1,742 passed and
+  ten manual cases were ignored. The coordinator compared test names
+  with `gate-list.log`, counting the nested environment test once.
+  All 1,752 matched. No physical two-machine test or new model trial
+  was run. Eight repository and two CLI documentation cases passed
+  in `docs.log`. Archive this assignment and recheck the final links.

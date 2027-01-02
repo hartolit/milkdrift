@@ -11,6 +11,60 @@ physical-host containment.
 Raw logs, API inventories, timings and private fixture state belong under ignored `target/` or in
 CI artifacts. Preserve source identity, commands, environment, executed cases, failures and limits.
 
+## Tool selection and command history on Linux
+
+On January 2, 2027, revision `cedbc3db` passed the 33 static checks
+against `456f5114` and the [workspace gate](workflow.md#full-local-gate).
+An earlier run at `6451c9a3` failed Clippy on two JSON comparisons.
+The retry included those fixes and a regression for misplaced worker
+options. Both default and all-feature public API inventories matched
+the base for the capability host, model provider and runtime.
+
+Of 1,752 listed cases, 1,742 passed and ten manual cases were ignored.
+The count excludes the nested process used by the [environment test](../../adapters/local-secret/src/lib.rs).
+Testing and listing took 6 minutes 47 seconds on Linux x86-64 with
+Rust 1.95.0, three build jobs and four test threads.
+
+### Fitting earlier commands
+
+The [earlier Nightwatch refusal](#nightwatch-after-temporary-builds)
+was 331 bytes over budget. A [controlled process loop](../../adapters/model-provider/tests/mock_endpoints/tool_loop.rs)
+created the same shortfall using two real process calls and a loopback
+model endpoint. The adapter replaced older verified output and then
+the first command's arguments in the outgoing request. The latest
+command and result stayed intact. The reduced request fit exactly
+at its measured size. One byte less caused a local refusal after four
+recorded entries, before a third request reached the endpoint.
+
+The [history tests](../../adapters/model-provider/src/adapter/tool_history/tests.rs)
+cover mixed calls, repeated IDs across turns, invalid references, missing
+output and failed commands. The [build tests](../../crates/capability-host/src/model_loop/process/tests/build.rs)
+compare the resulting worker request, task index and call allowance.
+For a worker with temporary builds enabled the model can select a build
+using just an argument list. A separate [project check](../../crates/capability-host/src/model_loop/project/tests.rs)
+retains its fixed actions. The build tests stop at request construction.
+The [installed commands](#installed-command-checks) ran on the earlier
+revision. No new Nightwatch attempt established model adoption or completion.
+
+### A tool helper and a second model
+
+A [Linux daemon test](../../apps/daemon/tests/control_plane/methods/handoff.rs)
+registered two controlled HTTP endpoints. Assigning the text-only
+model to the file task failed before either endpoint received a request.
+With the intended selections, the first model requested one read from
+a read-only project. Its next turn received the failing assertion.
+The second model received the first task's `final_text` as its sole bound
+input. The test matched artifact identity and found no raw log, call
+ID or tool list in the second model's request.
+
+The same account saved both tasks and their connection as a method.
+A second log in the same workflow produced a different finding with
+the same two requests to the reader and one to the writer. This checks
+[reusable task selection](../guides/local-model-endpoint.md#reuse-a-tool-helper-and-a-second-model).
+Both endpoints returned scripted responses on one machine. The test
+cannot measure model quality, latency or savings from a smaller model
+on another computer.
+
 ## Temporary builds and recovery on Linux
 
 On January 2, 2027, revision `05500dda` passed 33 static checks against
