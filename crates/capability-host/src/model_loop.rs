@@ -15,7 +15,7 @@ use milkdrift_model::{
     ContentPart, MODEL_TASK_INPUT_NAME, Message, MessageRole, ModelResponseDocument,
     ModelTaskRequest, ModelTaskRequestDocument, ToolDefinition,
 };
-use milkdrift_runtime::{CapabilityResolutionContext, ResolvedCapability, StepKind, TaskExecutor};
+use milkdrift_runtime::{CapabilityResolutionContext, StepKind, TaskExecutor};
 use std::{
     collections::BTreeMap,
     sync::{
@@ -29,7 +29,7 @@ mod files;
 mod process;
 mod project;
 mod reporting;
-use process::{process_definition, process_request};
+use process::{ProcessTool, process_request};
 pub(crate) use reporting::reserve;
 use reporting::{LoopReports, RoundReports};
 
@@ -66,12 +66,6 @@ pub struct ModelToolLoopAdapter {
     active: Mutex<BTreeMap<InvocationId, ActiveLoop>>,
 }
 
-struct ProcessTool {
-    name: String,
-    index: u32,
-    resolved: ResolvedCapability,
-    maximum: InvocationAdmissionEnvelope,
-}
 struct PreparedLoop {
     request: InvocationRequest,
     prepared: PreparedAdapterExecution,
@@ -183,12 +177,12 @@ impl ModelToolLoopAdapter {
                             "process tools must resolve to an ordinary process capability",
                         ));
                     }
-                    let name = format!("process_{index}");
+                    let index = u32::try_from(index).map_err(adapter_error)?;
                     let adapter = self.host.loop_adapter(resolved.snapshot())?;
                     let request = process_request(
                         invocation.request(),
                         resolved.snapshot(),
-                        u32::try_from(index).map_err(adapter_error)?,
+                        index,
                         Vec::new(),
                     )?;
                     let selected_context =
@@ -205,18 +199,13 @@ impl ModelToolLoopAdapter {
                         &request,
                         &selected_context,
                     ))?;
-                    definitions.push(process_definition(
-                        &name,
+                    processes.push(ProcessTool::prepare(
+                        index,
                         context,
-                        resolved.snapshot(),
-                        index == 0,
-                    )?);
-                    processes.push(ProcessTool {
-                        name,
-                        index: u32::try_from(index).map_err(adapter_error)?,
                         resolved,
                         maximum,
-                    });
+                        &mut definitions,
+                    )?);
                 }
             }
         }
@@ -379,8 +368,15 @@ impl ModelToolLoopAdapter {
                             &self.model.authority_requirements(),
                             "tool-loop",
                         )?;
-                        let feedback =
-                            self.process(invocation, context, worker, args, number, &mut reports)?;
+                        let command = worker.request(invocation.request(), number, args)?;
+                        let feedback = self.process(
+                            invocation,
+                            context,
+                            worker,
+                            &command,
+                            number,
+                            &mut reports,
+                        )?;
                         if let Some(call) = call {
                             reports.tool(call, &feedback)?;
                         }
@@ -478,24 +474,15 @@ impl ModelToolLoopAdapter {
                                 files::write(&roots, args)
                             }
                         }
-                        name => match prepared_loop
-                            .processes
-                            .iter()
-                            .find(|tool| tool.name == name)
-                        {
-                            Some(tool) => self.process(
-                                invocation,
-                                context,
-                                tool,
-                                call.arguments().value(),
-                                calls,
-                                &mut reports,
-                            ),
-                            None => {
-                                return reports
-                                    .failure("model selected a tool outside the admitted catalog");
-                            }
-                        },
+                        _ => process::select(
+                            &prepared_loop.processes,
+                            invocation.request(),
+                            calls,
+                            call,
+                        )
+                        .and_then(|(tool, command)| {
+                            self.process(invocation, context, tool, &command, calls, &mut reports)
+                        }),
                     };
                     let feedback = match feedback {
                         Ok(value) => value,

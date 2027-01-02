@@ -288,6 +288,7 @@ fn only_closed_project_commands_reach_the_image() -> TestResult {
     }
     for (name, args) in [
         ("process_0", json!({})),
+        ("build_0", json!({"argv":["/usr/bin/true"]})),
         (CHECK, json!({"argv":["other"]})),
         ("read_file", json!({"path":"a","line":0})),
         ("read_file", json!({"path":"a","symbol":"b","line":7})),
@@ -377,6 +378,10 @@ fn validates_the_whole_batch_and_preserves_uncertain_entry() -> TestResult {
     let first = ("inspect_project", json!({}));
     for actions in [
         vec![first.clone(), ("process_0", json!({}))],
+        vec![
+            first.clone(),
+            ("build_0", json!({"argv":["/usr/bin/true"]})),
+        ],
         vec![first.clone(); 3],
     ] {
         assert!(

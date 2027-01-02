@@ -1,8 +1,14 @@
 //! Describe the configured tool and bind each call to the parent invocation.
 use super::{
-    AdapterError, AdapterExecutionContext, BTreeMap, BoundedJson, InputReference,
-    InvocationRequest, Message, TaskTool, ToolDefinition, adapter_error, tool_result,
+    AdapterError, AdapterExecutionContext, AdapterInvocation, BTreeMap, BoundedJson,
+    FEEDBACK_BYTES, InputReference, InvocationAdmissionEnvelope, InvocationRequest,
+    InvocationValueReference, LoopReports, Message, ModelToolLoopAdapter, Ordering, RoundReports,
+    STEP_BLOCKED, StepKind, TaskTool, TerminalStatus, ToolDefinition, adapter_error, commands,
+    read_output, rejected, reporting, tool_result,
 };
+use milkdrift_model::ToolCall;
+use milkdrift_runtime::ResolvedCapability;
+use serde_json::{Value, json};
 
 const WORKER_EXAMPLE: &str = r#"{"inputs":{"command":{"argv":["/usr/bin/cat","file"]}}}"#;
 
@@ -110,88 +116,113 @@ pub(super) fn without_guidance(
     .map_err(adapter_error)
 }
 
-pub(super) fn process_definition(
-    name: &str,
-    context: &AdapterExecutionContext,
-    snapshot: &milkdrift_capability::ResolvedCapabilitySnapshot,
-    first: bool,
-) -> Result<ToolDefinition, AdapterError> {
-    let capability = snapshot.capability();
-    let (mut description, inputs) = if let Some(binding) =
-        context.project_binding().filter(|binding| {
-            matches!(
-                binding.settings.environment,
-                milkdrift_blueprint::ProjectEnvironment::Podman { .. }
-            )
-        }) {
-        let access = if binding.access == milkdrift_blueprint::TaskProjectAccess::Write {
-            "writable"
-        } else {
-            "read-only"
-        };
-        let temporary = crate::managed::temporary_builds(snapshot.operation_contract().input());
-        let mut description = format!(
-            "Run in Podman worker {capability}. The {access} project is at /project. Omit cwd. Start argv with an absolute executable path, for example {WORKER_EXAMPLE}. For shell syntax use [\"/bin/sh\",\"-c\",\"...\"] if installed."
-        );
-        if temporary {
-            description.push_str(
-                " For builds and tests set inputs.command.temporary=true. Build and run in one call using relative paths. The copy disappears afterwards. Save edits separately without temporary.",
+// Both names refer to the same admitted process. The task index, ceiling and
+// generation are independent of how many actions the model sees.
+pub(super) struct ProcessTool {
+    name: String,
+    build_name: Option<String>,
+    index: u32,
+    resolved: ResolvedCapability,
+    pub(super) maximum: InvocationAdmissionEnvelope,
+}
+
+impl ProcessTool {
+    pub(super) fn prepare(
+        index: u32,
+        context: &AdapterExecutionContext,
+        resolved: ResolvedCapability,
+        maximum: InvocationAdmissionEnvelope,
+        definitions: &mut Vec<ToolDefinition>,
+    ) -> Result<Self, AdapterError> {
+        let name = format!("process_{index}");
+        let snapshot = resolved.snapshot();
+        let capability = snapshot.capability();
+        let mut build_name = None;
+        let (mut description, inputs) = if let Some(binding) =
+            context.project_binding().filter(|binding| {
+                matches!(
+                    binding.settings.environment,
+                    milkdrift_blueprint::ProjectEnvironment::Podman { .. }
+                )
+            }) {
+            let access = if binding.access == milkdrift_blueprint::TaskProjectAccess::Write {
+                "writable"
+            } else {
+                "read-only"
+            };
+            let mut description = format!(
+                "Run in Podman worker {capability}. The {access} project is at /project. Omit cwd. Start argv with an absolute executable path, for example {WORKER_EXAMPLE}. For shell syntax use [\"/bin/sh\",\"-c\",\"...\"] if installed."
             );
+            if !context.project_check
+                && crate::managed::temporary_builds(snapshot.operation_contract().input())
+            {
+                let build = format!("build_{index}");
+                description.push_str(&format!(" Use {build} to build and test in a copy."));
+                build_name = Some(build);
+            }
+            (description, worker_inputs())
+        } else {
+            (
+                format!(
+                    "Run configured process {capability} using named JSON inputs. Its operator profile controls executable and arguments."
+                ),
+                serde_json::json!({"type":"object"}),
+            )
+        };
+        if index == 0 && only(context) {
+            let total = context.maximum_tool_calls;
+            description.push_str(&format!(" Total calls across all tools: {total}."));
+            if let Some(reminder) = check_reminder(check_required(context), total) {
+                description.push(' ');
+                description.push_str(reminder);
+            }
         }
-        (description, worker_inputs(temporary))
-    } else {
-        (
-            format!(
-                "Run configured process {capability} using named JSON inputs. Its operator profile controls executable and arguments."
-            ),
-            serde_json::json!({"type":"object"}),
-        )
-    };
-    if first && only(context) {
-        let total = context.maximum_tool_calls;
-        description.push_str(&format!(" Total calls across all tools: {total}."));
-        if let Some(reminder) = check_reminder(check_required(context), total) {
-            description.push(' ');
-            description.push_str(reminder);
+        definitions.push(
+            ToolDefinition::new(
+                &name,
+                description,
+                BoundedJson::new(json!({
+                    "type":"object", "properties":{"inputs": inputs},
+                    "required":["inputs"], "additionalProperties":false
+                }))
+                .map_err(adapter_error)?,
+            )
+            .map_err(adapter_error)?,
+        );
+        if let Some(build) = &build_name {
+            let schema = BoundedJson::new(json!({
+                "type":"object", "required":["argv"], "additionalProperties":false,
+                "properties":{"argv":argv_schema()}
+            }))
+            .map_err(adapter_error)?;
+            let description = "Build and test in a fresh project copy. Start argv with an absolute executable path. Use relative files and run all checks in this call. /project stays read-only. The copy is discarded.";
+            definitions
+                .push(ToolDefinition::new(build, description, schema).map_err(adapter_error)?);
         }
+        Ok(Self {
+            name,
+            build_name,
+            index,
+            resolved,
+            maximum,
+        })
     }
-    ToolDefinition::new(
-        name,
-        description,
-        BoundedJson::new(serde_json::json!({
-            "type":"object", "properties":{"inputs": inputs},
-            "required":["inputs"], "additionalProperties":false
-        }))
-        .map_err(adapter_error)?,
-    )
-    .map_err(adapter_error)
 }
 
 // Describe the worker's typed command. The registered worker still parses the
 // actual request and enforces the project binding before process entry.
-fn worker_inputs(temporary: bool) -> serde_json::Value {
-    let mut fields = serde_json::Map::from_iter([
-        (
-            "argv".into(),
-            serde_json::json!({"type":"array","minItems":1,"items":{"type":"string"}}),
-        ),
-        (
-            "stdout_artifact".into(),
-            serde_json::json!({"type":"boolean"}),
-        ),
-    ]);
-    if temporary {
-        fields.insert("temporary".into(), serde_json::json!({
-            "type":"boolean", "description":"Run in a fresh project copy. /project is read-only. No files are copied back."
-        }));
-    }
-    serde_json::json!({
+fn worker_inputs() -> Value {
+    json!({
         "type":"object", "required":["command"], "additionalProperties": false,
         "properties":{"command":{
             "type":"object", "required":["argv"], "additionalProperties": false,
-            "properties":fields
+            "properties":{"argv":argv_schema(), "stdout_artifact":{"type":"boolean"}}
         }}
     })
+}
+
+fn argv_schema() -> Value {
+    json!({"type":"array","minItems":1,"items":{"type":"string"}})
 }
 
 #[cfg(test)]
@@ -216,21 +247,51 @@ pub(super) fn process_request(
     .map_err(adapter_error)
 }
 
-use super::{
-    AdapterInvocation, FEEDBACK_BYTES, InvocationValueReference, LoopReports, ModelToolLoopAdapter,
-    Ordering, ProcessTool, RoundReports, STEP_BLOCKED, StepKind, TerminalStatus, commands,
-    read_output, rejected, reporting,
-};
-impl ModelToolLoopAdapter {
-    pub(super) fn process(
+pub(super) fn select<'a>(
+    processes: &'a [ProcessTool],
+    parent: &InvocationRequest,
+    number: u32,
+    call: &ToolCall,
+) -> Result<(&'a ProcessTool, InvocationRequest), AdapterError> {
+    let args = call.arguments().value();
+    for tool in processes {
+        if tool.name == call.name() {
+            if let Some(build) = &tool.build_name
+                && args
+                    .pointer("/inputs/command")
+                    .and_then(Value::as_object)
+                    .is_none_or(|command| command.contains_key("temporary"))
+            {
+                return Err(rejected(&format!(
+                    "Pass a command object without temporary. Use {build} for a temporary copy."
+                )));
+            }
+            return Ok((tool, tool.request(parent, number, args)?));
+        }
+        if tool.build_name.as_deref() == Some(call.name()) {
+            let argv = args
+                .as_object()
+                .filter(|fields| fields.len() == 1)
+                .and_then(|fields| fields.get("argv"))
+                .and_then(Value::as_array)
+                .filter(|argv| !argv.is_empty() && argv.iter().all(Value::is_string))
+                .ok_or_else(|| rejected("Build expects only argv, a nonempty array of strings"))?;
+            let command = json!({"inputs":{"command":{"argv":argv, "temporary":true}}});
+            return Ok((tool, tool.request(parent, number, &command)?));
+        }
+    }
+    Err(rejected(
+        "model selected a tool outside the admitted catalog",
+    ))
+}
+
+impl ProcessTool {
+    pub(super) fn request(
         &self,
-        invocation: &AdapterInvocation<'_>,
-        context: &AdapterExecutionContext,
-        tool: &ProcessTool,
-        arguments: &serde_json::Value,
+        parent: &InvocationRequest,
         call: u32,
-        reports: &mut LoopReports<'_>,
-    ) -> Result<String, AdapterError> {
+        arguments: &Value,
+    ) -> Result<InvocationRequest, AdapterError> {
         let object = arguments
             .as_object()
             .filter(|object| object.len() == 1)
@@ -250,15 +311,27 @@ impl ModelToolLoopAdapter {
                 .map_err(adapter_error)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let request =
-            process_request(invocation.request(), tool.resolved.snapshot(), call, inputs)?;
-        let selected_context = context.for_model_request(&request).map_err(adapter_error)?;
+        process_request(parent, self.resolved.snapshot(), call, inputs)
+    }
+}
+
+impl ModelToolLoopAdapter {
+    pub(super) fn process(
+        &self,
+        invocation: &AdapterInvocation<'_>,
+        context: &AdapterExecutionContext,
+        tool: &ProcessTool,
+        request: &InvocationRequest,
+        call: u32,
+        reports: &mut LoopReports<'_>,
+    ) -> Result<String, AdapterError> {
+        let selected_context = context.for_model_request(request).map_err(adapter_error)?;
         self.host
-            .verify_process_tool_claims(tool.resolved.snapshot(), &request, &selected_context)
+            .verify_process_tool_claims(tool.resolved.snapshot(), request, &selected_context)
             .map_err(adapter_error)?;
         let prepared = self
             .host
-            .prepare_invocation(tool.resolved.snapshot(), &request, Some(&selected_context))
+            .prepare_invocation(tool.resolved.snapshot(), request, Some(&selected_context))
             .map_err(adapter_error)?;
         reporting::fits(prepared.envelope(), &tool.maximum)?;
         let adapter = self.host.loop_adapter(tool.resolved.snapshot())?;
@@ -272,7 +345,7 @@ impl ModelToolLoopAdapter {
         if !reports.enter(
             StepKind::Process { index: tool.index },
             tool.resolved.snapshot(),
-            &serde_json::to_vec(&request).map_err(adapter_error)?,
+            &serde_json::to_vec(request).map_err(adapter_error)?,
             prepared.envelope(),
             &authority,
         )? {
@@ -296,9 +369,9 @@ impl ModelToolLoopAdapter {
             }
             owner.process = Some(request.invocation().clone());
         }
-        let round = RoundReports::new(reports, &request, &selected_context);
+        let round = RoundReports::new(reports, request, &selected_context);
         self.host
-            .verify_process_tool_claims(tool.resolved.snapshot(), &request, &selected_context)
+            .verify_process_tool_claims(tool.resolved.snapshot(), request, &selected_context)
             .map_err(|error| AdapterError::external_failure(error.to_string()))?;
         prepared
             .enter(Some(&selected_context), &round)
@@ -325,7 +398,7 @@ impl ModelToolLoopAdapter {
                 String::from_utf8(read_output(
                     self.data.as_ref(),
                     context,
-                    &request,
+                    request,
                     reference,
                 )?)
                 .ok()

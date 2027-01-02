@@ -1,5 +1,7 @@
 use super::*;
 
+mod build;
+
 #[test]
 fn a_full_inline_document_loses_only_host_added_guidance() -> Result<(), Box<dyn std::error::Error>>
 {
@@ -133,7 +135,7 @@ fn check_guidance_preserves_failures_in_the_current_turn_and_history()
 
 #[test]
 fn worker_tool_describes_the_closed_command_without_a_working_directory() {
-    let inputs = worker_inputs(false);
+    let inputs = worker_inputs();
     assert_eq!(
         inputs.get("additionalProperties"),
         Some(&serde_json::json!(false))
@@ -177,19 +179,7 @@ fn temporary_commands_require_the_approved_worker_input_contract()
         (worker_input_schema(true)?, true),
         (other, false),
     ] {
-        let inputs = worker_inputs(temporary_builds(&contract));
-        assert_eq!(
-            inputs.pointer("/properties/command/properties/temporary/type"),
-            expected.then_some(&json!("boolean")),
-        );
-        assert_eq!(
-            inputs.pointer("/properties/command/required"),
-            Some(&json!(["argv"]))
-        );
-        assert_eq!(
-            inputs.pointer("/properties/command/additionalProperties"),
-            Some(&json!(false))
-        );
+        assert_eq!(temporary_builds(&contract), expected);
     }
     Ok(())
 }

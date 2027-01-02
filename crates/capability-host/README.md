@@ -172,14 +172,19 @@ edits. The next check replaces it. The original messages and latest
 exchange must fit. A passing check closes the tool catalog for the final answer.
 Only the host can supply that task's check receipt.
 
-For other Podman projects, the model sees the worker's closed command schema.
+For other Podman projects, use `process_0` for commands in `/project`.
 Pass `inputs.command.argv` and optionally `inputs.command.stdout_artifact`.
-The command normally starts in `/project`. Only a worker approved for
-[temporary builds](../../tools/project-worker/README.md#build-without-leaving-files-in-the-project)
-offers `inputs.command.temporary`. Setting it to true runs one command
-in a fresh copy. Use relative paths for the build and its tests in that
-call. Save source changes separately. An extra field such as `cwd` causes
-the worker to reject the request before execution.
+Save source edits here if the project allows changes. A worker approved
+for [temporary builds](../../tools/project-worker/README.md#build-without-leaving-files-in-the-project)
+also offers `build_0`. It takes only `argv` and starts in a fresh copy.
+Build and run tests in one call using relative paths. The original stays
+read-only for the call and the copy disappears afterwards.
+
+The host sets `temporary` on the worker command for `build_0`. Supplying
+that field through `process_0` fails. A literal argument named `temporary`
+remains an argument. Both actions use the same process selection, call
+allowance and command result index. A successful build records a command
+outcome. Only the separate project check can certify the submitted files.
 
 For project tasks, both selection and preparation check the registered operation's tool support.
 A text-only model can run with an explicit empty tool list. Selecting process calls requires

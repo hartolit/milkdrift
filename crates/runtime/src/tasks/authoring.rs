@@ -297,13 +297,13 @@ fn goal_plan(
         text.push_str(" Use project for file work. Never guess command syntax or ask the owner to paste files. Workers can inspect as needed.");
         if limit > 1 {
             text.push_str(
-                " Keep handoffs between project workers brief unless more detail is required.",
+                " For handoffs between project workers, ask for paths, key findings and the first error. Skip full inventories unless required.",
             );
         }
     }
     if checked {
         if limit > 1 {
-            text.push_str(" Earlier workers can build in temporary copies when available. Keep build outputs out of the project unless requested.");
+            text.push_str(" Earlier workers can use the build tool for temporary copies when offered. Save source edits separately. Keep build outputs out of the project unless requested.");
         }
         text.push_str(" Include a final project worker. Use check for it and link it with after to every earlier project step, directly or through other steps. It can inspect, edit text and run the installed check with run_checks. It has no shell and cannot delete files. A passing check after the last edit is required.");
     } else if check {
@@ -356,6 +356,11 @@ fn checked_goals_show_the_final_workers_real_tools_or_only_a_question()
         assert!(text.contains("no shell"));
         assert!(text.contains("cannot delete files"));
         assert_eq!(text.contains("temporary copies"), limit > 1);
+        assert_eq!(text.contains("use the build tool"), limit > 1);
+        assert_eq!(
+            text.contains("Skip full inventories unless required"),
+            limit > 1
+        );
         assert!(!text.contains("final command"));
         let example: Value = serde_json::from_str(text.lines().last().ok_or("example")?)?;
         let steps = example
@@ -423,6 +428,7 @@ fn plan_distinguishes_step_capacity_from_each_workers_calls() -> Result<(), crat
     assert!(limits.contains("fix failures and retest"));
     assert!(limits.contains("Split work across steps"));
     assert!(text.contains("handoffs between project workers"));
+    assert!(text.contains("paths, key findings and the first error"));
     assert!(!text.contains("temporary copies"));
     assert_eq!(
         schema

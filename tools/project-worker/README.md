@@ -19,7 +19,9 @@ space under `/tmp`. Its verdict is only as good as the checks it implements.
 
 After installing a helper with `scratch` support in the image, the operator
 can enable `"temporary_builds": true` in the worker recipe. On an attached
-Podman project, set `temporary` on the worker command. This example builds
+Podman project, a model with ordinary command access can choose the build
+tool and pass just `argv`. The host sets `temporary` for that action.
+For a direct worker command, set the flag explicitly. This example builds
 a Rust program. Choose the executable path that matches the image.
 
 ```json
