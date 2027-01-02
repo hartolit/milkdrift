@@ -131,3 +131,20 @@ source to edit safely, particularly after other changes. Count repeated
 input, elapsed time, unsuccessful edits and independently passing projects.
 Keep the current handoff if shorter answers increase missed requirements
 or lose the evidence needed to repair a failure.
+
+2027-01-02 · Alder-20270102 (agent pseudonym), repeated input
+
+The [next delegated attempt](../../../../verification-evidence.md#nightwatch-with-stable-task-inputs)
+reused 83,377 input tokens. It still read the same seven files twice in
+different orders. The planner combined inspection and implementation, so
+we still lack a comparison between two inspection handoffs. An unchanged
+prompt can help the endpoint even when the worker repeats a command.
+
+The implementation worker kept the executable that its tests needed.
+The verifier could see why the check failed but could only edit text.
+It changed working source and tried again. Can ordinary builds use a
+temporary copy while the worker returns only the intended changes?
+Test a relative executable path and a pre-existing owner file. Keep the
+real check on the submitted tree and measure extra reads and unneeded
+edits after a concrete diagnostic. The failed run supplies no authority
+to remove arbitrary files.

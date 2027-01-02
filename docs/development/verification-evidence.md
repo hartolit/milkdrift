@@ -11,6 +11,67 @@ physical-host containment.
 Raw logs, API inventories, timings and private fixture state belong under ignored `target/` or in
 CI artifacts. Preserve source identity, commands, environment, executed cases, failures and limits.
 
+## Repeated model input on Linux
+
+On January 2, 2027, revision `138dc203` passed 33 static checks against
+`6ae49a6c` and the [full workspace gate](workflow.md#full-local-gate).
+Of 1,726 listed cases, 1,716 passed and ten manual tests were ignored.
+The test run and listing took 6 minutes 35 seconds on Linux x86-64,
+Rust 1.95.0, with three build jobs and four test threads.
+
+The [mock endpoint](../../adapters/model-provider/tests/mock_endpoints/tool_loop/prefix.rs)
+exposed a changed system header on the second request before the provider
+used the dispatch selection. With the change, active process turns kept
+their opening messages, prior exchanges and tools. Each appended the new
+result. Exhaustion withdrew the tools. The [host tests](../../crates/capability-host/src/model_loop/process/tests.rs)
+cover a 32,768-byte result, a 65,536-byte document and refusal of a
+document one byte too large without guidance. The [planning fixture](../../crates/control/tests/model_admission/projects/checked.rs)
+checks that even a long answer retains its digest downstream.
+
+### Nightwatch with stable task inputs
+
+After the builds, the CLI submitted the [previous goal and limits](#nightwatch-with-a-delegated-check)
+once with fresh request and project identities. The same Qwen model used
+one 65,536-token slot and `--cache-ram 0`. The current project preview
+succeeded and a stale generation was refused. Nobody chose the steps,
+supplied corrections or edited the project during execution.
+
+Qwen proposed implementation followed by verification on its first try.
+The implementation worker read the same seven files in two consecutive
+calls, corrected its scheduler, then recovered from a failed test command.
+All 18 supplied tests and the sample passed at that point. The worker
+reported that it left the executable for the CLI tests.
+
+The verifier corrected a missing revision on a replacement and called
+`run_checks`. The checker rejected the extra executable. The verifier
+edited the scheduler again and got the same refusal. Its tools could
+replace source but could not remove a binary. With one call left, there
+was no room for an edit and another check. The workflow blocked after
+655 seconds of active execution without a passing receipt.
+
+A separate read-only container with no network confirmed the refusal.
+The only differences from the starter were `planner.rs`, `main.rs` and
+`nightwatch`. A diagnostic copy excluding only the executable passed
+all 18 tests, the sample, invalid UTF-8 rejection and 2,000 comparisons
+against exhaustive search. That copy does not count as a workflow pass.
+The same checker rejected the unchanged starter and passed the earlier
+solution. The disposable installation was removed after inspection.
+
+| Run or task | Replies | Input tokens | Cached | Processed | Output tokens |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Earlier delegated run | 19 | 125,410 | 0 | 125,410 | 8,641 |
+| New planner | 1 | 821 | 0 | 821 | 316 |
+| Implement | 9 | 79,741 | 45,038 | 34,703 | 5,518 |
+| Verify | 7 | 47,368 | 38,339 | 9,029 | 2,559 |
+| New run total | 17 | 127,930 | 83,377 | 44,553 | 8,393 |
+
+For each run, the sum of input tokens minus reported cache hits matched
+the server's prompt evaluation count. Its prompt time fell from 398 to
+149 seconds. Total input grew by 2%. Both runs requested 15 tool calls.
+The new plan skipped a separate inspection step and ended blocked.
+These observations establish reuse on this endpoint. They cannot isolate
+the effect of shorter handoffs or establish a general speedup.
+
 ## Checked delegation on Linux
 
 On January 2, 2027, revision `459f4d2b` passed 33 static checks against

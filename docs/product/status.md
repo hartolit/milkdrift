@@ -109,8 +109,11 @@ rebuild established that result. Without an owner requirement, a planner's
 `check` step can still end on a successful command without certifying the final project.
 In [one trial with the requirement](../development/verification-evidence.md#nightwatch-with-a-delegated-check),
 Qwen planned the work, corrected a failed check and completed the goal
-unattended. An independent rebuild agreed. Reliability across repeated
-delegated runs remains unmeasured.
+unattended. An independent rebuild agreed. A [second delegated run](../development/verification-evidence.md#nightwatch-with-stable-task-inputs)
+reused most of its input through the endpoint cache but blocked on a
+leftover executable. The final verifier could edit source and run checks
+but could not remove that file. A clean copy of the source passed
+independently. The submitted project failed.
 
 Exact request replay and changed-request conflicts survive restart. An authorized client can
 also check the original JSON and destination against a receipt without resubmitting work.

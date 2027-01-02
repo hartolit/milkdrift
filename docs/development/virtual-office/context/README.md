@@ -39,4 +39,14 @@ under `target/context-igCJM2Jn`.
 - Fixture owner reproduced a changed system header on request two. With
   the dispatch header, all 45 mock endpoint tests passed.
 - Coordinator compared default and all-feature public surfaces. Only the
-  host exposes a new read. Next run the full gate and unattended trial.
+  host exposes a new read. Independent review found no remaining blocker.
+  At `138dc203`, all 33 static checks passed, then 1,716 of 1,726 listed
+  cases passed with ten manual cases ignored. The installed checker
+  rejected the starter and passed the earlier solution. The current
+  project preview succeeded and the stale one was refused.
+- The [unattended run](../../verification-evidence.md#nightwatch-with-stable-task-inputs)
+  processed 44,553 fresh tokens. The final check rejected an extra
+  executable twice. The original project failed independent verification
+  and a separate source-only copy passed. The lab was removed. Keep the
+  blocked result and the cleanup question on the whiteboard. No successor
+  is assigned.
