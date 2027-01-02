@@ -3,7 +3,7 @@
   import { authoring, capabilityKey, deriveTaskTitle, type CanvasState } from '../lib/canvas';
   import { effectLabel } from '../lib/review';
   import { hasWorkerCommand } from '../lib/task-input';
-  import { delegatedWorker, environmentKey, environmentLabel, sameTools, writableWorker, type ProjectCatalog } from '../lib/projects';
+  import { assistantKey, delegatedWorker, environmentKey, environmentLabel, sameTools, toolAssistants, writableWorker, type ProjectCatalog } from '../lib/projects';
   import type { InputBinding, ProjectDto, ProjectPreviewRequest, TaskDefinitionDto, TaskSessionDto } from '../lib/protocol.generated';
   import { DaemonClient, DaemonError } from '../lib/transport';
   import ExecutionDetails from './ExecutionDetails.svelte';
@@ -22,6 +22,12 @@
   const controller = new AbortController();
   const request = $derived(drawing.request);
   const tasks = $derived('tasks' in request ? request.tasks : request.changes.filter(change => change.kind === 'add' || change.kind === 'revise'));
+  const singleGoal = $derived('tasks' in request && request.finish_when_settled && request.tasks.length === 1
+    ? request.tasks[0].definition : undefined);
+  const canInspect = $derived(singleGoal?.actions && !Object.keys(singleGoal.inputs).length
+    && singleGoal.paths.every(path => path.path === project.folder));
+  const assistant = $derived(canInspect ? project.settings.tool_assistant : undefined);
+  const assistantChoice = $derived(assistant && toolAssistants(session).find(choice => choice.value === assistantKey(assistant)));
   // An upload is a copy, independent of access to the project folder. Use
   // the exact ID attached to each task, including copies reused in corrections.
   const fileNames = $derived.by(() => {
@@ -64,14 +70,20 @@
   const stale = $derived(tasks.some(({ definition: { execution } }) =>
     (execution?.kind === 'project' || execution?.kind === 'explicit') && execution.expected_generation !== project.generation));
   const unavailable = $derived.by(() => {
+    if (assistant && !assistantChoice) return project.can_manage
+      ? 'The tool assistant is unavailable. Choose a current model or turn it off in Projects.'
+      : 'The tool assistant is unavailable. Ask the project owner to update it or turn it off.';
     for (const { definition: { actions, execution } } of results) {
       if (execution?.kind !== 'bound') continue;
       if (actions?.require_project_check && !delegatedWorker(execution, project, projects))
-        return 'The project worker for the final checks is unavailable.';
+        return 'The project worker for the final checks is unavailable. Return to the draft to choose another environment.';
       const { environment } = execution.binding.settings;
       if (environment.kind !== 'podman') continue;
       const worker = projects.environments.find(item => environmentKey(item.environment) === environmentKey(environment));
-      if (!worker?.available) return projects.environmentError || worker?.reason || 'The selected Podman worker generation is unavailable.';
+      if (!worker?.available) {
+        const reason = projects.environmentError || worker?.reason || 'The selected Podman worker generation is unavailable.';
+        return reason + ' Return to the draft to choose another environment.';
+      }
     }
   });
 
@@ -98,6 +110,8 @@
         const resolved = await client.request<TaskDefinitionDto>('/v1/project-preview', proposed, signal);
         if (signal.aborted) return;
         const execution = resolved.execution;
+        if (canInspect && execution?.kind === 'bound' && assistantKey(execution.binding.settings.tool_assistant) !== assistantKey(assistant))
+          throw new Error('The reply did not confirm the project’s tool assistant. Refresh the project settings.');
         const requestedCheck = definition.outputs.project_check;
         const confirmedCheck = resolved.outputs.project_check;
         if (execution?.kind !== 'bound' || execution.binding.project_id !== project_id
@@ -139,7 +153,7 @@
 <p class="field-hint">{project.name} · {session.daemon_name}</p>
 {#if stale}<p class="notice warning">Project settings changed. Return to your draft to review the new settings.</p>
 {:else if error}<p class="notice error" role="alert">{error}{#if !busy} Return to the draft to change the selection.{/if}</p>
-{:else if unavailable}<p class="notice warning" role="alert">{unavailable} Return to the draft to choose another environment.</p>
+{:else if unavailable}<p class="notice warning" role="alert">{unavailable}</p>
 {:else if loading}<p role="status">Checking each new selection on {session.daemon_name}…</p>
 {:else}
   {#each tasks as task ('alias' in task ? task.alias : task.task)}
@@ -159,6 +173,11 @@
         {/each}
       </ul>
       <ExecutionDetails {definition} {session} preview={!!preview} />
+      {#if assistantChoice && preview}
+        <p class="notice warning">Tool assistant · <strong>{assistantChoice.label}</strong>. The planner can send it the goal and inspection instructions.
+          It can read files in <strong>{project.folder}</strong> directly on {session.daemon_name}{project.settings.environment.kind === 'podman' ? ', even with Podman' : ''}.
+          It cannot run commands, edit files or sign off on checks.</p>
+      {/if}
       {#if definition.outputs.project_check}
         <p class="notice">Project checks must pass. The model can edit files and retry within the task limits.</p>
       {:else if definition.actions?.require_project_check}

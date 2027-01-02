@@ -211,6 +211,11 @@ test('a project owner recovers registration and reviews current access with a se
   await expect(page.getByText('No Podman worker is offered for project folders on this connection.')).toBeVisible();
   await expect(page.getByRole('option', { name: /Podman worker/ })).toHaveCount(0);
   await selectFolder('spare');
+  const assistant = page.getByRole('combobox', { name: 'Tool assistant', exact: true });
+  await expect(assistant).toHaveValue('');
+  const reader = assistant.locator('option').filter({ hasText: config.planning_capability });
+  await assistant.selectOption({ label: await reader.innerText() });
+  await expect(page.getByText(/read the project folder directly/)).toBeVisible();
   let requests = 0;
   await page.route('**/v1/project-commands', async (route) => {
     if (route.request().method() !== 'POST') return route.continue();
@@ -224,6 +229,11 @@ test('a project owner recovers registration and reviews current access with a se
   await expect(page.getByText('Saved spare at generation 1.')).toBeVisible();
   expect(requests).toBe(1);
   await page.unroute('**/v1/project-commands');
+  await expect(assistant.locator('option:checked')).toContainText(config.planning_capability);
+  await assistant.selectOption('');
+  await button(page, 'Save project settings').click();
+  await expect(page.getByText('Saved spare at generation 2.')).toBeVisible();
+  await expect(assistant.locator('option:checked')).toHaveText('Off');
   await page.getByText('Unregister project', { exact: true }).click();
   await button(page, 'Unregister unused project').click();
   await expect(page.getByText(/Registration removed/)).toBeVisible();

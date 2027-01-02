@@ -1,4 +1,4 @@
-import type { ProjectCommandRequest, ProjectDto, ProjectEnvironmentChoiceDto, ProjectEnvironmentDto, ProjectPageDto, ProjectSettingsDto, TaskCapabilityAuthoringDto, TaskExecutionDto, TaskProjectAccessDto, TaskToolDto } from './protocol.generated';
+import type { ProjectCommandRequest, ProjectDto, ProjectEnvironmentChoiceDto, ProjectEnvironmentDto, ProjectPageDto, ProjectSettingsDto, ProjectToolAssistantDto, TaskCapabilityAuthoringDto, TaskExecutionDto, TaskProjectAccessDto, TaskSessionDto, TaskToolDto } from './protocol.generated';
 import { assertCapacity, assertEditable, copy, type CanvasState } from './canvas';
 
 export interface ProjectCatalog extends ProjectPageDto {
@@ -37,6 +37,19 @@ export function projectDraft(project?: ProjectDto): ProjectDraft {
 export function environmentKey(environment: ProjectEnvironmentDto) {
   return environment.kind === 'host' ? 'host'
     : JSON.stringify([environment.kind, environment.capability, environment.operation, environment.generation]);
+}
+
+export function assistantKey(assistant?: ProjectToolAssistantDto) {
+  return assistant ? JSON.stringify([assistant.capability, assistant.generation]) : '';
+}
+
+export function toolAssistants(session: TaskSessionDto) {
+  return session.authoring
+    .filter(model => model.category === 'model' && model.capability.operation === 'model.generate' && model.supports_file_tools)
+    .map(({ capability, generation, label }) => {
+      const setting = { capability: capability.id, generation };
+      return { setting, value: assistantKey(setting), label: label === capability.id ? label : `${label} · ${capability.id}` };
+    });
 }
 
 export function environmentLabel(environment: ProjectEnvironmentDto, label?: string) {

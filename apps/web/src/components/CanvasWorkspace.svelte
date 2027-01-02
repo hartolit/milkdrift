@@ -885,7 +885,10 @@
         draft.definition.required = false;
       if (project) {
         const binding = draft.definition.execution?.kind === 'bound' ? draft.definition.execution.binding : null;
-        draft.definition.execution = binding ? { kind: 'explicit', expected_generation: project.generation, settings: binding.settings, access: binding.access, tools: binding.tools }
+        draft.definition.execution = binding ? {
+          kind: 'explicit', expected_generation: project.generation, access: binding.access, tools: binding.tools,
+          settings: { environment: binding.settings.environment, allow_changes: binding.settings.allow_changes },
+        }
           : projectAccess(project.generation, 'none');
         if (!binding) {
           if (draft.definition.paths.length || draft.definition.tools.length)

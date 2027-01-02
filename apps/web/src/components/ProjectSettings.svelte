@@ -3,7 +3,7 @@
   import { SvelteURLSearchParams } from 'svelte/reactivity';
   import type { ProjectCommandDto, ProjectDirectoryPageDto, ProjectDto, ProjectReceiptDto, TaskSessionDto, WorkflowReadDto } from '../lib/protocol.generated';
   import { copy, type CanvasState } from '../lib/canvas';
-  import { environmentKey, environmentLabel, projectDraft, type ProjectCatalog, type ProjectDraft } from '../lib/projects';
+  import { assistantKey, environmentKey, environmentLabel, projectDraft, toolAssistants, type ProjectCatalog, type ProjectDraft } from '../lib/projects';
   import { DaemonClient, DaemonError } from '../lib/transport';
   import ProjectChooser from './ProjectChooser.svelte';
 
@@ -28,7 +28,19 @@
   const stale = $derived(!!project && draft.generation !== project.generation);
   const selected = $derived(draft.settings.environment);
   const environment = $derived(catalog.environments.find(choice => environmentKey(choice.environment) === environmentKey(selected)));
-  const canSave = $derived(!locked && !stale && environment?.available && (selected.kind !== 'process' || draft.settings.allow_changes));
+  const assistants = $derived(toolAssistants(session));
+  const assistant = $derived(draft.settings.tool_assistant);
+  const unavailableAssistant = $derived(assistant && !assistants.some(choice => choice.value === assistantKey(assistant)));
+  const canSave = $derived(!locked && !stale && !unavailableAssistant && environment?.available
+    && (selected.kind !== 'process' || draft.settings.allow_changes));
+
+  function chooseAssistant(value: string) {
+    const choice = assistants.find(item => item.value === value);
+    if (choice) draft.settings.tool_assistant = choice.setting;
+    else if (!value) delete draft.settings.tool_assistant;
+    else return;
+    draft.dirty = true;
+  }
 
   $effect(() => {
     if (project && !draft.dirty && !draft.pending && stale) draft = projectDraft(project);
@@ -84,6 +96,7 @@
       if (lifetime.signal.aborted || draft.pending !== request) return;
       if (receipt.request_id !== request.request_id || !receipt.project
         || 'project_id' in command && receipt.project.id !== command.project_id
+        || 'settings' in command && assistantKey(receipt.project.settings.tool_assistant) !== assistantKey(command.settings.tool_assistant)
         || receipt.workflow_id !== (command.kind === 'associate' ? command.workflow_id : null)) {
         throw new Error('The reply did not confirm this project request.');
       }
@@ -138,6 +151,9 @@
       <dt>Folder</dt><dd>{project.folder}</dd>
       <dt>Folder availability</dt><dd>{project.availability}</dd>
       <dt>Defaults</dt><dd>{environmentLabel(project.settings.environment)} · {project.settings.allow_changes ? 'Read & write' : 'Read only'} · project generation {project.generation}</dd>
+      {#if project.settings.tool_assistant}
+        <dt>Tool assistant</dt><dd>{project.settings.tool_assistant.capability} · generation {project.settings.tool_assistant.generation} · read only</dd>
+      {/if}
       {#if project.settings.environment.kind === 'podman'}<dt>Worker folder</dt><dd><code>/project</code> on {session.daemon_name}</dd>{/if}
     </dl>
     {#if session.can_create && session.can_inspect_workflows}
@@ -234,8 +250,28 @@
     {:else if !catalog.loading && !catalog.environmentError && !catalog.environments.some(item => item.environment.kind === 'podman')}
       <p class="field-hint">No Podman worker is offered for project folders on this connection.</p>
     {/if}
-    <p class="field-hint">New tasks can inherit these choices. Choose a model or agent separately for each task.</p>
     {#if draft.settings.allow_changes}<p class="notice warning">Tasks using these defaults can change real files on {session.daemon_name}.</p>{/if}
+    {#if assistants.length || assistant || project?.settings.tool_assistant}
+      <label>Tool assistant<select disabled={locked} value={assistantKey(assistant)} aria-describedby="assistant-help"
+        onchange={(event) => chooseAssistant(event.currentTarget.value)}>
+        <option value="">Off</option>
+        {#if assistant && unavailableAssistant}
+          <option value={assistantKey(assistant)} disabled>{assistant.capability} · generation {assistant.generation} · unavailable</option>
+        {/if}
+        {#each assistants as choice (choice.value)}
+          <option value={choice.value}>{choice.label}</option>
+        {/each}
+      </select></label>
+      {#if unavailableAssistant}
+        <p id="assistant-help" class="notice warning" role="alert">This assistant is unavailable. Choose a current model or turn it off before saving.</p>
+      {:else if assistant}
+        <p id="assistant-help" class="field-hint">When asked to inspect files, this model receives the goal and its instructions.
+          It can read the project folder directly on {session.daemon_name}{selected.kind === 'podman' ? ', even with Podman' : ''}.
+          It cannot run commands, edit files or sign off on checks.</p>
+      {:else}
+        <p id="assistant-help" class="field-hint">Choose a model to inspect project files when you delegate a single goal.</p>
+      {/if}
+    {/if}
     {#if project}
       <button class="primary" disabled={!canSave || JSON.stringify(draft.settings) === JSON.stringify(project.settings)} onclick={() => submit({ kind: 'settings', project_id: draft.id, expected_generation: draft.generation!, settings: draft.settings })}>Save project settings</button>
       <details><summary>Unregister project</summary>

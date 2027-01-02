@@ -118,6 +118,15 @@ and environment, then choose **Attach project**. Host file tools start read-only
 process needs that permission and a compatible configured working directory. Claims coordinate
 Milkdrift access. Your editor and Git can still change files independently.
 
+To let a planner assign file inspection to another model, choose **Tool assistant**
+in **Projects** and save the settings. The list shows models on this connection
+that can read files. For a delegated single goal, **Review project access** shows
+the assistant even when the planner itself has no tools. If asked to inspect,
+the assistant receives the goal and its instructions. It can read the project
+folder directly on the daemon host, even for a Podman project. It cannot run
+commands, edit files or sign off on checks. If the saved model changes, choose
+the new version or select **Off**.
+
 **View workflows** opens the list with this project selected. You can start work in
 the selected project or choose **Start without a project**. Changing the filter
 leaves any existing draft and its access unchanged. **Resume draft** returns to it.

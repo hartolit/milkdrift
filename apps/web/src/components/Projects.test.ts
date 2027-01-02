@@ -17,6 +17,9 @@ const project: ProjectDto = {
   availability: 'available', can_manage: true, settings: { environment: { kind: 'host' }, allow_changes: true },
 };
 const selection = { kind: 'project', expected_generation: 1 };
+const reader = { ...session().authoring[0], capability: { id: 'reader', operation: 'model.generate' },
+  supports_actions: false, generation: 7, label: 'Small model' };
+const assistant = { capability: reader.capability.id, generation: reader.generation };
 const host = { label: 'Host file tools', environment: { kind: 'host' }, available: true, reason: null };
 const selectOption = async (label: string, name: RegExp) => change(label, (await screen.findByRole('option', { name }) as HTMLOptionElement).value);
 
@@ -59,6 +62,61 @@ async function newProjectTask() {
 }
 
 const workerProject = { ...project, settings: { environment: workerEnvironment, allow_changes: true } };
+
+it('offers only file-capable models and keeps the selected assistant through an unconfirmed reply and other edits', async () => {
+  let current = project;
+  const { request } = await connect((path, body) => {
+    if (path.startsWith('/v1/projects?')) return { items: [current], next_cursor: null };
+    if (path !== '/v1/project-commands') return;
+    const { command, request_id } = body as ProjectCommandRequest;
+    if (command.kind !== 'settings') throw new Error('Expected project settings');
+    if (current.generation === 1) {
+      current = { ...current, generation: 2, settings: command.settings };
+      return { request_id, project: { ...current, settings: project.settings }, workflow_id: null };
+    }
+    if (command.expected_generation === current.generation) current = { ...current, generation: current.generation + 1, settings: command.settings };
+    return { request_id, project: current, workflow_id: null };
+  }, { authoring: [reader, worker, { ...session().authoring[0], supports_file_tools: false }] });
+  await click('Projects');
+  await change('Project', project.id);
+  const choices = screen.getByLabelText('Tool assistant');
+  expect(choices).toHaveProperty('value', '');
+  expect(within(choices).getAllByRole('option').map(item => item.textContent)).toEqual(['Off', 'Small model · reader']);
+  await selectOption('Tool assistant', /Small model/);
+  expect(screen.getByText(/read the project folder directly on Studio A/)).toBeTruthy();
+  await click('Save project settings');
+  await screen.findByText(/reply did not confirm this project request/);
+  expect(choices).toHaveProperty('disabled', true);
+  await click('Replay exact project request');
+  await screen.findByText('Saved Research at generation 2.');
+  await waitFor(() => expect(screen.getByLabelText('Allow project changes')).toHaveProperty('disabled', false));
+  await fireEvent.click(screen.getByLabelText('Allow project changes'));
+  await click('Save project settings');
+  await screen.findByText('Saved Research at generation 3.');
+  await waitFor(() => expect(screen.getByLabelText('Tool assistant')).toHaveProperty('disabled', false));
+  await change('Tool assistant', '');
+  await click('Save project settings');
+  await screen.findByText('Saved Research at generation 4.');
+  const saved = request.mock.calls.filter(([path]) => path === '/v1/project-commands').map(([, body]) => body as ProjectCommandRequest);
+  expect(saved[0]).toEqual(saved[1]);
+  expect(saved[0].command).toMatchObject({ settings: { ...project.settings, tool_assistant: assistant } });
+  expect(saved[2].command).toMatchObject({ settings: { ...project.settings, allow_changes: false, tool_assistant: assistant } });
+  expect(current.settings).toEqual({ ...project.settings, allow_changes: false });
+});
+
+it.each([true, false])('keeps an unavailable assistant until the owner changes it (replacement available: %s)', async replacement => {
+  const stale = { ...project, settings: { ...project.settings, tool_assistant: { ...assistant, generation: 6 } } };
+  await connect(path => path.startsWith('/v1/projects?') ? { items: [stale], next_cursor: null } : undefined,
+    { authoring: replacement ? [reader] : [worker] });
+  await click('Projects');
+  await change('Project', project.id);
+  expect(screen.getByRole('option', { name: /reader · generation 6 · unavailable/ })).toHaveProperty('selected', true);
+  await fireEvent.click(screen.getByLabelText('Allow project changes'));
+  expect(screen.getByRole('button', { name: 'Save project settings' })).toHaveProperty('disabled', true);
+  await selectOption('Tool assistant', replacement ? /Small model/ : /^Off$/);
+  expect(screen.getByLabelText('Tool assistant')).toHaveProperty('value', replacement ? JSON.stringify(['reader', 7]) : '');
+  expect(screen.getByRole('button', { name: 'Save project settings' })).toHaveProperty('disabled', false);
+});
 
 function workerPreview(body: unknown) {
   const { definition } = body as ProjectPreviewRequest;
@@ -116,16 +174,17 @@ it.each(['project', 'none'])('requires the final check without giving the planne
   model.outputs.push(checkPort);
   let mismatch = true;
   const { request } = await connect((path, body) => {
-    if (path.startsWith('/v1/projects?')) return { items: [workerProject], next_cursor: null };
+    if (path.startsWith('/v1/projects?')) return { items: [{ ...workerProject, settings: { ...workerProject.settings, tool_assistant: assistant } }], next_cursor: null };
     if (path === '/v1/project-environments') return { items: [workerOffer] };
     if (path === '/v1/project-preview') {
       const { definition } = body as ProjectPreviewRequest;
       const preview = access === 'none' ? resolved(definition) : workerPreview(body);
+      if (preview.execution?.kind === 'bound') preview.execution.binding.settings = { ...preview.execution.binding.settings, tool_assistant: assistant };
       if (mismatch) preview.actions = { automatic_repair: true };
       return preview;
     }
     if (path === '/v1/workflows') throw new Error('Lost reply');
-  }, { authoring: [model] });
+  }, { authoring: [model, reader] });
   await newProjectTask();
   const checks = () => screen.getByLabelText('Run project checks');
   const delegate = () => screen.getByLabelText('Delegate this workflow');
@@ -148,6 +207,11 @@ it.each(['project', 'none'])('requires the final check without giving the planne
   mismatch = false;
   await click('Review project access');
   const notice = await screen.findByText(/It must pass the installed project check/);
+  const disclosure = screen.getByText(/The planner can send it the goal/);
+  expect(disclosure.textContent).toContain(reader.label);
+  expect(disclosure.textContent).toContain(project.folder);
+  expect(disclosure.textContent).toContain('directly on Studio A, even with Podman');
+  expect(disclosure.textContent).toContain('cannot run commands, edit files or sign off on checks');
   expect(notice.textContent).toContain(project.folder);
   expect(notice.textContent).toContain(worker.capability.id);
   await click('Start workflow');
@@ -346,6 +410,8 @@ it('reviews the correction’s retained permissions and only names readable capt
   const original = acceptedTask();
   original.state = 'completed';
   original.definition = resolved(original.definition);
+  const accepted = original.definition.execution;
+  if (accepted?.kind === 'bound') accepted.binding.settings = { ...accepted.binding.settings, tool_assistant: assistant };
   original.definition.actions = { automatic_repair: true };
   original.definition.inputs = {
     file: { kind: 'inline', value: { kind: 'uploaded', input_id: 'accepted-file' } },
@@ -369,6 +435,8 @@ it('reviews the correction’s retained permissions and only names readable capt
   await input('What should this task do?', 'Check the start time again');
   await click('Review project access');
   await screen.findByRole('button', { name: 'Run correction' });
+  const sent = request.mock.calls.find(([path]) => path === '/v1/project-preview')![1] as ProjectPreviewRequest;
+  expect(sent.definition.execution).not.toHaveProperty('settings.tool_assistant');
   const review = within(screen.getByRole('region', { name: 'Correction: Accepted task' }));
   expect(review.getByText('Copy of schedule.md')).toBeTruthy();
   expect(review.getByText('Attached input · Name unavailable')).toBeTruthy();
@@ -392,6 +460,57 @@ it('explains how to use attached inputs when the model cannot use project file t
   expect(request.mock.calls.find(([path]) => path === '/v1/project-preview')?.[1]).toMatchObject({
     definition: { execution: { kind: 'explicit', access: 'none', tools: [] } },
   });
+});
+
+it('refuses a substituted assistant for a no-tools planner and keeps the assistant out of explicit task settings', async () => {
+  const configured = { ...project, settings: { ...project.settings, tool_assistant: assistant } };
+  const { request } = await connect((path, body) => {
+    if (path.startsWith('/v1/projects?')) return { items: [configured], next_cursor: null };
+    if (path !== '/v1/project-preview') return;
+    const preview = resolved((body as ProjectPreviewRequest).definition);
+    if (preview.actions && preview.execution?.kind === 'bound') preview.execution.binding.settings.tool_assistant = { ...assistant, generation: 8 };
+    return preview;
+  }, { authoring: [session().authoring[0], reader] });
+  await newProjectTask();
+  await change('Task access', 'none');
+  await click('Review project access');
+  await screen.findByRole('button', { name: 'Start workflow' });
+  expect(screen.queryByText(/Tool assistant/)).toBeNull();
+  await click('Back to draft');
+  await fireEvent.click(screen.getByLabelText('Delegate this workflow'));
+  await click('Review project access');
+  await screen.findByText(/did not confirm the project’s tool assistant/);
+  expect(screen.queryByRole('button', { name: 'Start workflow' })).toBeNull();
+  const previews = request.mock.calls.filter(([path]) => path === '/v1/project-preview');
+  expect(previews).toHaveLength(2);
+  for (const [, body] of previews) expect((body as ProjectPreviewRequest).definition.execution).not.toHaveProperty('settings.tool_assistant');
+});
+
+it('flags an unavailable assistant at delegation review and keeps it out of a narrower folder', async () => {
+  const configured = { ...project, settings: { ...project.settings, tool_assistant: assistant } };
+  await connect((path, body) => {
+    if (path.startsWith('/v1/projects?')) return { items: [configured], next_cursor: null };
+    if (path !== '/v1/project-preview') return;
+    const { definition } = body as ProjectPreviewRequest;
+    const preview = resolved(definition);
+    if (preview.execution?.kind === 'bound') {
+      if (definition.paths.length) preview.execution.binding.paths = preview.paths = definition.paths;
+      else preview.execution.binding.settings = configured.settings;
+    }
+    return preview;
+  });
+  await newProjectTask();
+  await fireEvent.click(screen.getByLabelText('Delegate this workflow'));
+  await click('Review project access');
+  await screen.findByText(/tool assistant is unavailable/);
+  expect(screen.queryByRole('button', { name: 'Start workflow' })).toBeNull();
+  await click('Back to draft');
+  await change('Task access', 'write');
+  await input('Project subfolder', 'reports');
+  await click('Review project access');
+  await screen.findByRole('button', { name: 'Start workflow' });
+  expect(screen.queryByText(/tool assistant/i)).toBeNull();
+  expect(screen.getByText(/Write · .*reports/)).toBeTruthy();
 });
 
 it('reviews proposal authority separately from file access and refuses a changed repair setting', async () => {
