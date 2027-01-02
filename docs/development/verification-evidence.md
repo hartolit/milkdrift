@@ -11,6 +11,89 @@ physical-host containment.
 Raw logs, API inventories, timings and private fixture state belong under ignored `target/` or in
 CI artifacts. Preserve source identity, commands, environment, executed cases, failures and limits.
 
+## Temporary builds and recovery on Linux
+
+On January 2, 2027, revision `05500dda` passed 33 static checks against
+`1e856aa0` and the [full workspace gate](workflow.md#full-local-gate).
+The first static run on this revision could not refresh the advisory
+database because DNS resolution failed. The complete retry used the
+usual online check. Of 1,743 listed cases, 1,733 passed and ten
+manual cases were ignored. The test run and listing took 6 minutes 36 seconds
+on Linux x86-64, Rust 1.95.0, with three build jobs and four test threads.
+
+The [worker tests](../../adapters/managed-linux/src/worker/project/tests.rs)
+check the original project claim and the narrower mount at entry. The
+[image tests](../../tools/project-worker/src/project/tests/scratch.rs) cover
+relative execution, preserved owner files, invalid entries and size limits.
+The [host tests](../../crates/capability-host/src/model_loop/project/tests.rs)
+force a failed check out of the conversation, retain a short excerpt
+and clear it on success. Both provider mappings rejected duplicate tool
+arguments in [ordinary and streamed replies](../../adapters/model-provider/tests/mock_endpoints/uncertainty.rs).
+
+### Installed command checks
+
+A disposable rootless Podman 6.2.1 installation used the approved image
+with `temporary_builds` enabled. The CLI submitted eight commands through
+the daemon against a write-enabled project. Each result was downloaded
+again by artifact ID. The temporary working directory was under `/tmp`.
+A relative overwrite affected only the copy. A direct write to
+`/project/forbidden-note` failed with a read-only filesystem diagnostic.
+Compiling Nightwatch succeeded and the next copy contained no executable.
+A command with more than ten arguments preserved a literal dollar sign
+and asterisk. Ordinary calls read the unchanged owner file and reported
+`/project` as their working directory. The submitted tree remained unchanged.
+
+The installed checker rejected the starter and the [previous submitted
+tree](#nightwatch-with-stable-task-inputs). It passed the previous
+source-only copy. One parallel container startup failed before the
+checker ran. Repeating that case alone produced the expected refusal.
+
+### Nightwatch after temporary builds
+
+The CLI refused a stale project generation and accepted the current
+preview. It submitted the [same goal and limits](#nightwatch-with-a-delegated-check)
+once, with fresh request and project identities. Qwen used one
+65,536-token slot. The daemon ran the workflow without further messages,
+file changes from the operator or manual scheduling.
+
+Qwen's first plan separated inspection, implementation and the final
+check. The inspection reply reached the 4,096-token output limit. The
+next worker read the same seven files again. It made a copy in `/tmp`
+itself. Rust rejected a borrow after a move. The CLI tests then failed
+because the executable was missing. The shell returned success after
+cleanup. Qwen still corrected the code on the next attempt and passed
+all 18 supplied tests. It wrote the two source files to the project and
+ran the tests again in another copy.
+
+Twice Qwen supplied `temporary` as an argument after the shell script.
+Neither argument enabled the [temporary build option](../../tools/project-worker/README.md).
+The worker chose the directory and copied the files itself.
+
+After the tests the worker read back `planner.rs` and `main.rs`. Preparing
+the next request needed 48,459 encoded bytes. The [input contract](../../adapters/model-provider/src/adapter/budget.rs)
+allowed 48,128 after template overhead. [History reduction](../../adapters/model-provider/src/adapter/tool_history.rs)
+can omit older output text but retains the latest exchange and earlier
+call arguments. The three shell scripts alone contained 15,730 bytes
+before JSON encoding. The adapter refused locally. Implementation failed
+and its dependent verifier stayed queued. The workflow blocked after
+812 seconds of active execution without a final check receipt.
+
+| Task | Replies | Calls | Input tokens | Cached | Output tokens |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Plan | 1 | 0 | 846 | 0 | 768 |
+| Inspect | 4 | 3 | 10,295 | 5,401 | 4,337 |
+| Implement | 6 | 6 | 70,567 | 27,103 | 5,439 |
+| Total | 11 | 9 | 81,708 | 32,504 | 10,544 |
+
+The server processed 49,204 prompt tokens in 170 seconds across these
+requests. The submitted project differed from the starter only in
+`planner.rs` and `main.rs`. A separate read-only container with no network
+passed all 18 tests, the sample, invalid UTF-8 rejection and 2,000
+comparisons against exhaustive search on that tree. This establishes
+the checker result independently. It cannot satisfy the workflow's
+required check or show that Qwen used the new option. The disposable
+installation was removed with no blockers.
+
 ## Repeated model input on Linux
 
 On January 2, 2027, revision `138dc203` passed 33 static checks against

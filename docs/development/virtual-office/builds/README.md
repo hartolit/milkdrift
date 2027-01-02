@@ -50,6 +50,17 @@ under `target/scratch-WfIDtodn`.
   confirmed 22 worker cases in `focus6.log`. The image owner tightened
   duplicate tool arguments at both provider boundaries. The coordinator
   confirmed 46 mock endpoint and 30 provider library cases, rebuilt the
-  daemon and checked preview and generation refusal. The first static
-  run passed on earlier inputs. Repeat it with all changes, then run
-  the workspace tests and listing before inference.
+  daemon and checked preview and generation refusal. At `05500dda`,
+  `strict2` lacked a successful advisory refresh. The complete retry in
+  `strict3` passed all 33 checks. In `gate.log` and `gate-list.log`,
+  1,733 cases passed and ten manual cases were ignored.
+- Coordinator submitted `input1.json` once. The plan ran unattended.
+  Qwen built its own copies and fixed a compile error. It never selected
+  the temporary option. The next request after a source read exceeded
+  the input contract by 331 bytes. In `w1.json` implementation failed and
+  the verifier stayed queued. There is no final receipt. In `check1.log`
+  the independent checker passed on the submitted tree. Only `main.rs`
+  and `planner.rs` differed from the starter. The disposable installation
+  reached removed with no blockers in `removed.json`. The coordinator
+  stopped the three services and removed the temporary image. Next
+  check the evidence links and close without a second trial.

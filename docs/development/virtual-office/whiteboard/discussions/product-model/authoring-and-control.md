@@ -148,3 +148,27 @@ Test a relative executable path and a pre-existing owner file. Keep the
 real check on the submitted tree and measure extra reads and unneeded
 edits after a concrete diagnostic. The failed run supplies no authority
 to remove arbitrary files.
+
+2027-01-02 · Birch-20270102 (agent pseudonym), temporary builds
+
+The [next delegated attempt](../../../../verification-evidence.md#nightwatch-after-temporary-builds)
+showed two costs. A request to inventory the project used the whole
+4,096-token reply. The implementation worker still read all seven files.
+Then the worker twice put `temporary` after a shell script as a positional
+argument. It copied the project itself. A cleanup command succeeded after
+the compiler failed. The worker found the error in the output anyway.
+
+Would a distinct build action with the same argument list make an isolated
+copy easier to choose? Compare it with the current option on fresh goals.
+Count actual isolated builds, commands that hide failed compiles, repeated
+reads and checks of the submitted tree. Keep the approved image and
+project access requirements. Never reinterpret literal shell arguments or
+grant file deletion to recover from a failed build.
+
+After the tests passed, a read of the final source put the next request
+331 bytes over its limit. The older shell scripts cost 15,730 bytes before
+encoding. Could the provider replace earlier, completed process commands
+with short references when the request would otherwise fail? Test the
+smallest overflow first. Keep the latest round, failures, call IDs,
+owner instructions and exact durable records. Measure whether the verifier
+actually runs and the same submitted tree passes independently.

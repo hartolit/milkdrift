@@ -115,6 +115,15 @@ leftover executable. The final verifier could edit source and run checks
 but could not remove that file. A clean copy of the source passed
 independently. The submitted project failed.
 
+An operator can now enable [temporary builds](../../tools/project-worker/README.md)
+on a compatible Podman image. A command can build and run tests in a
+copy while the original stays read-only for that call. A verifier can
+check the existing project first and retain a short failure excerpt
+when earlier messages leave its context. In the [third delegated run](../development/verification-evidence.md#nightwatch-after-temporary-builds),
+Qwen made its own copies, corrected a compiler error and left a project
+that passed independently. The next request exceeded the input budget
+before the verifier could start. The workflow remained blocked.
+
 Exact request replay and changed-request conflicts survive restart. An authorized client can
 also check the original JSON and destination against a receipt without resubmitting work.
 The current grant must allow inspection of the saved workflow before the daemon
