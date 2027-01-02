@@ -6,8 +6,9 @@ record the eight corrections and repeated Sprint 4 qualification.
 
 ## Current sprint
 
-None assigned. The [tool selection and context review](../development/verification-evidence.md#tool-selection-and-command-history-on-linux)
-is complete.
+The owner asked to continue with the [project tool assistant](../development/virtual-office/tool-assistant/README.md).
+Implement a read-only option for single-goal delegation, exercise the
+shared daemon path, compare controlled model selections and stop.
 
 ## Open reliability target
 
