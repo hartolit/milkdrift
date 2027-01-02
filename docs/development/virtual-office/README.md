@@ -11,7 +11,7 @@ The [first-workflow handoff](handoff.md) preserves earlier observations.
 
 ## Current sprints
 
-None.
+[Tool use and limited context](tool-context/README.md) is in progress.
 The [roadmap](../../product/roadmap.md) records the open reliability target.
 
 ## Prepared assignments

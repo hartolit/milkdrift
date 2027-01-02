@@ -6,8 +6,10 @@ record the eight corrections and repeated Sprint 4 qualification.
 
 ## Current sprint
 
-None assigned. The [temporary build review](../development/verification-evidence.md#temporary-builds-and-recovery-on-linux)
-is complete.
+The owner asked to continue after the [input refusal](../development/verification-evidence.md#nightwatch-after-temporary-builds)
+and assess a smaller model for tool work. Complete the [bounded assignments](../development/virtual-office/tool-context/README.md)
+for command history, temporary build selection and a controlled handoff
+between configured models. Stop after verification and the design review.
 
 ## Open reliability target
 
