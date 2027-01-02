@@ -1,4 +1,4 @@
-import { commandResults, projectCheckIssue } from './command-results';
+import { commandResults, projectCheckIssue, projectChecksRequested } from './command-results';
 import { heldLabel, modelLimitNotice, readableReason, reviewDecisionLabel, resultPreview, stateLabel, timeLabel } from './presentation';
 import type { DecisionDraft } from './review';
 import { methodInputLabel, type MethodUseDraft } from './methods';
@@ -144,7 +144,7 @@ export function chooseCapability(task: CanvasTask, session: TaskSessionDto, key:
   task.contractGeneration = authoring(session, capability)?.generation ?? null;
   if (authoring(session, capability)?.category !== 'model') {
     if (!task.definition.execution || task.definition.execution.kind === 'standalone') { task.definition.tools = []; task.definition.paths = []; }
-    task.definition.actions = null;
+    if (!task.definition.actions?.require_project_check) task.definition.actions = null;
   }
 }
 
@@ -245,6 +245,13 @@ export function stageChange(canvas: CanvasState, change: DrawingChange): void {
   try { assertCapacity(canvas); } catch (failure) { canvas.changes = before; throw failure; }
 }
 
+export function delegatedCheckIssue(canvas: CanvasState) {
+  if (canvas.target.kind !== 'new' || canvas.tasks.length !== 1)
+    return 'Delegated checks start with one goal. Remove the other tasks or turn off “Run project checks”.';
+  if (!canvas.finishWhenSettled)
+    return 'For delegated checks, select “Finish when required work settles” in Workflow.';
+}
+
 export function freezeCanvas(canvas: CanvasState, session: TaskSessionDto): NonNullable<CanvasState['pending']> {
   if (canvas.disposed || canvas.daemonId !== session.daemon_id || canvas.actorId !== session.actor_id) throw new Error('This drawing belongs to another authenticated connection.');
   assertCapacity(canvas);
@@ -261,8 +268,9 @@ export function freezeCanvas(canvas: CanvasState, session: TaskSessionDto): NonN
     const contract = authoring(session, task.definition.capability);
     if (!session.capabilities.some((item) => capabilityKey(item) === capabilityKey(task.definition.capability))) throw new Error(`Choose a model or agent for ${task.definition.title || 'the new task'}.`);
     if (!contract || task.contractGeneration !== null && task.contractGeneration !== contract.generation) throw new Error(`The model or agent for ${task.definition.title || 'this task'} changed. Reselect it and review its inputs before submitting.`);
-    if (task.definition.outputs.project_check) {
-      const issue = projectCheckIssue(task.definition, contract, session.task_output_limit_bytes);
+    if (projectChecksRequested(task.definition)) {
+      const issue = (task.definition.actions?.require_project_check && delegatedCheckIssue(canvas))
+        || projectCheckIssue(task.definition, contract, session.task_output_limit_bytes);
       if (issue) throw new Error(issue);
     }
     if (task.definition.actions && !contract.supports_actions) throw new Error('This model cannot propose tasks. Turn off follow-up proposals or choose a model that supports them.');

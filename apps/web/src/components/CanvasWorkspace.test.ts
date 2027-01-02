@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import CanvasWorkspaceTestHarness from './CanvasWorkspaceTestHarness.svelte';
-import { acceptedTask, delayedRead, session, workflow } from '../lib/canvas.test-fixtures';
+import { acceptedTask, checkPort, delayedRead, session, workflow } from '../lib/canvas.test-fixtures';
 import { addCanvasTask, cacheTask, copy, createCanvas, freezeCanvas, updateInstructions, type CanvasState } from '../lib/canvas';
 import { PROTOCOL, type ChangeWorkflowRequest, type TaskReadDto } from '../lib/protocol.generated';
 import * as presentation from '../lib/presentation';
@@ -1470,22 +1470,38 @@ it('does not silently drop a selected correction consumer after its details leav
   expect(request.mock.calls.some(([, body]) => body)).toBe(false);
 });
 
-it('selects a correction and named future consumers without typing task or input identities', async () => {
+it.each([false, true])('selects a correction and named future consumers for a checked plan set to %s', async checked => {
   const failed = acceptedTask('failed'); failed.state = 'failed'; failed.started_at = 1; failed.ended_at = 2; failed.definition.title = 'Failed research';
   const replacement = acceptedTask('replacement'); replacement.state = 'completed'; replacement.started_at = 3; replacement.ended_at = 4; replacement.definition.title = 'Repaired research'; replacement.definition.corrective_of = failed.id;
   const consumer = acceptedTask('consumer'); consumer.definition.title = 'Waiting composition'; consumer.definition.inputs.source = { kind: 'task_output', task: failed.id, output: 'model_response', optional: false }; consumer.definition.dependencies = [failed.id];
-  const tasks = [failed, replacement, consumer], snapshot = workflow(tasks), initial = createCanvas(session(), { kind: 'existing', workflowId: snapshot.id, title: snapshot.title, generation: snapshot.generation }); for (const task of tasks) cacheTask(initial, task);
+  const tasks = [failed, replacement, consumer], snapshot = { ...workflow(tasks), require_project_check: checked }, initial = createCanvas(session(), { kind: 'existing', workflowId: snapshot.id, title: snapshot.title, generation: snapshot.generation }); for (const task of tasks) cacheTask(initial, task);
   const { connection, request } = client(session(), tasks);
   render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: snapshot, initial });
   await fireEvent.click(screen.getByRole('button', { name: 'Failed research · failed' }));
   await fireEvent.click(screen.getByRole('button', { name: 'Use correction for future work' }));
   expect((screen.getByLabelText('Successful correction') as HTMLSelectElement).value).toBe(replacement.id);
   expect(request.mock.calls.some(([, body]) => body)).toBe(false);
-  await fireEvent.click(screen.getByRole('checkbox', { name: 'Waiting composition' }));
+  if (checked) {
+    expect(screen.queryByRole('checkbox', { name: 'Waiting composition' })).toBeNull();
+    expect(screen.getByText('Waiting composition · source')).toBeTruthy();
+  } else await fireEvent.click(screen.getByRole('checkbox', { name: 'Waiting composition' }));
   await fireEvent.click(screen.getByRole('button', { name: 'Use selected correction' }));
   await fireEvent.click(screen.getByRole('button', { name: 'Apply changes' }));
   await waitFor(() => expect(request.mock.calls.some(([, body]) => body)).toBe(true));
   expect((request.mock.calls.find(([, body]) => body)![1] as ChangeWorkflowRequest).changes).toEqual([{ kind: 'adopt_correction', task: failed.id, correction: replacement.id, redirects: [{ consumer: consumer.id, expected_version: consumer.version, input: 'source' }] }]);
+});
+
+it('waits for other pages before adopting a correction for a checked plan', async () => {
+  const failed = acceptedTask('failed'); failed.state = 'failed';
+  const replacement = acceptedTask('replacement'); replacement.state = 'completed'; replacement.definition.corrective_of = failed.id;
+  const tasks = [failed, replacement], snapshot = { ...workflow(tasks), task_count: 3, next_task_cursor: 'next', require_project_check: true };
+  const { connection, request } = client(session(), tasks);
+  render(CanvasWorkspaceTestHarness, { session: session(), client: connection, workflow: snapshot });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Accepted task · failed' }));
+  await fireEvent.click(await screen.findByRole('button', { name: 'Use correction for future work' }));
+  expect(await screen.findByText(/Load all task pages/)).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Use selected correction' })).toHaveProperty('disabled', true);
+  expect(request.mock.calls.some(([, body]) => body)).toBe(false);
 });
 
 it('clears cached observations without discarding draft content', async () => {
@@ -1549,6 +1565,79 @@ it.each([true, false])('only restores instructions automatically after failure b
   await fireEvent.input(input, { target: { value: 'Adjust build flags' } });
   expect(task.definition.instructions).toBe('Accepted task');
   expect(request.mock.calls.some(([, body]) => body)).toBe(false);
+});
+
+it('keeps the original project check when retrying without adding a separate completion requirement', async () => {
+  const task = acceptedTask();
+  task.state = 'failed';
+  task.definition.outputs.project_check = { required: true, media_type: checkPort.media_type, max_bytes: 1024 };
+  const configured = session(), { connection } = client(configured, [task]);
+  configured.authoring[0].outputs.push(checkPort);
+  let state!: CanvasState;
+  render(CanvasWorkspaceTestHarness, { session: configured, client: connection, workflow: workflow([task]), onstate: (canvas) => state = canvas });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Accepted task · failed' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Create correction' }));
+  expect(state.tasks[0].definition).toMatchObject({ outputs: task.definition.outputs, required: false, corrective_of: task.id });
+  expect(screen.getByText(/use the correction on the original task/)).toBeTruthy();
+  expect(task.definition.required).toBe(true);
+});
+
+it('points to the final worker for evidence and avoids offering a replacement for a checked planner', async () => {
+  const task = acceptedTask();
+  task.state = 'completed';
+  task.definition.actions = { automatic_repair: true, require_project_check: true };
+  const configured = session(), { connection } = client(configured, [task]);
+  const snapshot = { ...workflow([task]), require_project_check: true };
+  render(CanvasWorkspaceTestHarness, { session: configured, client: connection, workflow: snapshot });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Accepted task · completed' }));
+  expect(screen.getByText(/Look for the check receipt on the final task/)).toBeTruthy();
+  expect(screen.queryByText(/Verified · Project checks passed/)).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Create correction' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'New task' })).toBeNull();
+  expect(screen.queryByRole('button', { name: /Connect from/ })).toBeNull();
+});
+
+it.each(['accepted', 'rejected', 'dismissed'])('explains how to restart after a checked proposal was %s without losing manual pause control', async status => {
+  const task = acceptedTask();
+  task.state = 'completed';
+  task.definition.actions = { automatic_repair: true, require_project_check: true };
+  const configured = session(), { connection, request } = client(configured, [task]);
+  const snapshot = { ...workflow([task]), require_project_check: true, checked_goal_needs_restart: true,
+    pause: status === 'accepted' ? { generation: 4, question: 'Which target?' } : null,
+    wait_question: status !== 'accepted' ? 'The project settings changed' : null,
+    admissions: [{ task_id: task.id, status, aliases: {}, review_required: false, reason: null, response_digest: null, receipt_key: null }] };
+  render(CanvasWorkspaceTestHarness, { session: configured, client: connection, workflow: snapshot });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Accepted task · completed' }));
+  const notice = screen.getByRole('region', { name: 'Planning stopped' });
+  expect(notice.textContent).toContain('Start a new workflow');
+  expect(screen.queryByText(/Add the tasks and connections/)).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Continue after review' })).toBeNull();
+  if (status === 'accepted') {
+    expect(notice.textContent).toContain('Which target?');
+    expect(notice.textContent).toContain('Resume only releases the pause');
+    expect(screen.getByRole('button', { name: 'Resume workflow' })).toBeTruthy();
+  } else expect(notice.textContent).toContain(snapshot.wait_question);
+  expect(request.mock.calls.some(([, body]) => body)).toBe(false);
+});
+
+it('retains the checked plan rules on a page without the planner or check receipt', async () => {
+  const task = acceptedTask();
+  task.state = 'failed';
+  task.definition.dependencies = ['previous'];
+  task.definition.dependency_predicates = { previous: 'success' };
+  task.definition.inputs.context = { kind: 'task_output', task: 'previous', output: 'final_text', optional: false };
+  const configured = session(), { connection } = client(configured, [task]);
+  const snapshot = { ...workflow([task]), require_project_check: true, task_count: 4 };
+  let state!: CanvasState;
+  render(CanvasWorkspaceTestHarness, { session: configured, client: connection, workflow: snapshot, onstate: (canvas) => state = canvas });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Accepted task · failed' }));
+  expect(screen.queryByRole('button', { name: 'New task' })).toBeNull();
+  await fireEvent.click(screen.getByRole('button', { name: 'Create correction' }));
+  expect(state.tasks[0].definition).toMatchObject({ required: false, corrective_of: task.id,
+    dependencies: task.definition.dependencies, dependency_predicates: task.definition.dependency_predicates, inputs: task.definition.inputs });
+  expect(screen.getByText(/This correction keeps the same model/)).toBeTruthy();
+  expect(screen.queryByLabelText('Model or agent')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Attach file' })).toBeNull();
 });
 
 it('a correction retains the original source connections when the new draft becomes reactive', async () => {

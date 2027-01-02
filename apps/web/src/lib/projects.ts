@@ -80,6 +80,20 @@ export function writableWorker(selection: TaskExecutionDto | undefined, project:
   return catalog.environments.some(item => item.available && environmentKey(item.environment) === environmentKey(environment));
 }
 
+// Delegation uses the project's worker even when the planner itself has no tools.
+export function delegatedWorker(selection: TaskExecutionDto | undefined, project: ProjectDto | undefined, catalog: ProjectCatalog) {
+  if (!project || !writableWorker(projectAccess(project.generation, 'project'), project, catalog)) return false;
+  if (selection?.kind === 'project') return selection.expected_generation === project.generation;
+  if (selection?.kind === 'bound') {
+    const binding = selection.binding;
+    if (binding.project_id !== project.id || binding.generation !== project.generation) return false;
+    if (binding.access === 'write') return environmentKey(binding.settings.environment) === environmentKey(project.settings.environment)
+      && writableWorker(selection, project, catalog);
+  } else if (selection?.kind !== 'explicit' || selection.expected_generation !== project.generation) return false;
+  const planner = selection.kind === 'bound' ? selection.binding : selection;
+  return planner.access === 'none' && planner.settings.environment.kind === 'host'
+    && !planner.settings.allow_changes && !planner.tools.length;
+}
 // A direct command has no model tools. A model receives just the selected worker.
 export function workerChoices(offers: ProjectEnvironmentChoiceDto[], project: ProjectDto, executor?: TaskCapabilityAuthoringDto) {
   const modes = project.settings.allow_changes ? ['read', 'write'] as const : ['read'] as const;

@@ -3,7 +3,7 @@
   import { authoring, capabilityKey, deriveTaskTitle, type CanvasState } from '../lib/canvas';
   import { effectLabel } from '../lib/review';
   import { hasWorkerCommand } from '../lib/task-input';
-  import { environmentKey, sameTools, writableWorker, type ProjectCatalog } from '../lib/projects';
+  import { delegatedWorker, environmentKey, environmentLabel, sameTools, writableWorker, type ProjectCatalog } from '../lib/projects';
   import type { InputBinding, ProjectDto, ProjectPreviewRequest, TaskDefinitionDto, TaskSessionDto } from '../lib/protocol.generated';
   import { DaemonClient, DaemonError } from '../lib/transport';
   import ExecutionDetails from './ExecutionDetails.svelte';
@@ -64,8 +64,10 @@
   const stale = $derived(tasks.some(({ definition: { execution } }) =>
     (execution?.kind === 'project' || execution?.kind === 'explicit') && execution.expected_generation !== project.generation));
   const unavailable = $derived.by(() => {
-    for (const { definition: { execution } } of results) {
+    for (const { definition: { actions, execution } } of results) {
       if (execution?.kind !== 'bound') continue;
+      if (actions?.require_project_check && !delegatedWorker(execution, project, projects))
+        return 'The project worker for the final checks is unavailable.';
       const { environment } = execution.binding.settings;
       if (environment.kind !== 'podman') continue;
       const worker = projects.environments.find(item => environmentKey(item.environment) === environmentKey(environment));
@@ -110,6 +112,8 @@
           || requestedCheck?.max_bytes !== confirmedCheck?.max_bytes
           || requestedCheck && !writableWorker(execution, project, projects)
           || resolved.actions?.automatic_repair !== definition.actions?.automatic_repair
+          || !!resolved.actions?.require_project_check !== !!definition.actions?.require_project_check
+          || definition.actions?.require_project_check && !delegatedWorker(execution, project, projects)
           || capabilityKey(resolved.capability) !== capabilityKey(definition.capability)
           || resolved.authoring_generation !== definition.authoring_generation) {
           throw new Error('The reply did not confirm the requested project and executor. Refresh before reviewing again.');
@@ -157,6 +161,9 @@
       <ExecutionDetails {definition} {session} preview={!!preview} />
       {#if definition.outputs.project_check}
         <p class="notice">Project checks must pass. The model can edit files and retry within the task limits.</p>
+      {:else if definition.actions?.require_project_check}
+        <p class="notice warning">The final task can edit <strong>{project.folder}</strong> using {environmentLabel(project.settings.environment)}.
+          It must pass the installed project check. The planner’s response cannot confirm success.</p>
       {/if}
       {#if definition.actions}
         <p class="notice warning">The daemon can act on this model’s proposals automatically, including stopping tasks or finishing the workflow.

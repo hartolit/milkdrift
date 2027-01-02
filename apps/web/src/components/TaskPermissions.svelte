@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { TaskDefinitionDto, TaskSessionDto } from '../lib/protocol.generated';
   import { authoring, capabilityKey, copy } from '../lib/canvas';
+  import { checkDeclaration, projectChecksRequested } from '../lib/command-results';
   import { effectLabel } from '../lib/review';
   import { hasWorkerCommand } from '../lib/task-input';
   let { definition, session, onchange, onerror, native = true, steered = false, firstTask = false }: {
@@ -10,7 +11,8 @@
   const contract = $derived(authoring(session, definition.capability));
   const canPropose = $derived(contract?.supports_actions === true && !steered);
   const offerDelegation = $derived(firstTask && canPropose);
-  const checking = $derived(!!definition.outputs.project_check);
+  const checking = $derived(projectChecksRequested(definition));
+  const directOnly = $derived(checking && !offerDelegation && !definition.actions);
   const help = $props.id();
   const processes = $derived(session.authoring.filter(item => item.category === 'process'));
   const canAddProcess = $derived(contract?.supports_tools && processes.length > 0);
@@ -47,6 +49,17 @@
   let access = $state('read');
   let process = $state('');
   function change(update: (next: TaskDefinitionDto) => void) { const next = copy(definition); update(next); onchange(next); }
+  function setProposals(enabled: boolean) {
+    change(next => {
+      // The planner requests a check. Only the task that runs it declares the receipt.
+      next.actions = enabled ? { automatic_repair: offerDelegation } : null;
+      if (!checking) return;
+      if (next.actions) {
+        next.actions.require_project_check = true;
+        delete next.outputs.project_check;
+      } else next.outputs.project_check = checkDeclaration();
+    });
+  }
   function addFolder() {
     const selected = session.filesystem_roots?.find((item) => item.path === root);
     const parts = folder.split(/[\\/]/);
@@ -75,14 +88,16 @@
 
 {#snippet proposals()}
   <label class="checkbox-label proposal-choice">
-    <input type="checkbox" checked={definition.actions !== null} disabled={checking && !definition.actions} aria-describedby={canPropose ? help : undefined}
-      onchange={(event) => change((next) => { next.actions = event.currentTarget.checked ? { automatic_repair: offerDelegation } : null; })} />
+    <input type="checkbox" checked={definition.actions !== null} disabled={directOnly} aria-describedby={canPropose ? help : undefined}
+      onchange={(event) => setProposals(event.currentTarget.checked)} />
     {offerDelegation ? 'Delegate this workflow' : 'Let this model propose follow-up tasks'}
   </label>
   {#if canPropose}
     <p class="field-hint" id={help} aria-live="polite">
-      {#if checking}
+      {#if directOnly}
         Turn off “Run project checks” to let this model plan follow-up tasks.
+      {:else if checking && !definition.actions}
+        Leave off to run checks here. When you delegate, the model plans the work and the final task runs the checks.
       {:else if offerDelegation && !definition.actions}
         Leave off for one task. When you delegate, the model plans the work and the daemon runs accepted tasks automatically.
       {:else}

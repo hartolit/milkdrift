@@ -88,10 +88,9 @@ it('runs checks directly by request, keeps the goal and refuses a preview missin
   const delegate = () => screen.getByLabelText('Delegate this workflow');
   expect(checks()).toHaveProperty('checked', false);
   await fireEvent.click(delegate());
-  expect(checks()).toHaveProperty('disabled', true);
-  await fireEvent.click(delegate());
   await fireEvent.click(checks());
-  expect(delegate()).toHaveProperty('disabled', true);
+  expect(checks()).toHaveProperty('checked', true);
+  await fireEvent.click(delegate());
   expect(checks()).toHaveProperty('checked', true);
   expect(screen.getByText(/worker image needs the Milkdrift project helper/)).toBeTruthy();
   await click('Review project access');
@@ -110,6 +109,86 @@ it('runs checks directly by request, keeps the goal and refuses a preview missin
     instructions: title, actions: null, execution: selection, inputs: {}, tools: [],
     outputs: { project_check: { required: true, media_type: 'application/vnd.milkdrift.project-check.v1+json', max_bytes: 1024 } },
   });
+});
+
+it.each(['project', 'none'])('requires the final check without giving the planner a receipt, with %s access', async access => {
+  const model = session().authoring[0];
+  model.outputs.push(checkPort);
+  let mismatch = true;
+  const { request } = await connect((path, body) => {
+    if (path.startsWith('/v1/projects?')) return { items: [workerProject], next_cursor: null };
+    if (path === '/v1/project-environments') return { items: [workerOffer] };
+    if (path === '/v1/project-preview') {
+      const { definition } = body as ProjectPreviewRequest;
+      const preview = access === 'none' ? resolved(definition) : workerPreview(body);
+      if (mismatch) preview.actions = { automatic_repair: true };
+      return preview;
+    }
+    if (path === '/v1/workflows') throw new Error('Lost reply');
+  }, { authoring: [model] });
+  await newProjectTask();
+  const checks = () => screen.getByLabelText('Run project checks');
+  const delegate = () => screen.getByLabelText('Delegate this workflow');
+  if (access === 'none') {
+    await change('Task access', 'none');
+    expect(screen.queryByLabelText('Run project checks')).toBeNull();
+    await fireEvent.click(delegate());
+    await fireEvent.click(checks());
+  } else {
+    await fireEvent.click(checks());
+    await fireEvent.click(delegate());
+  }
+  expect(checks()).toHaveProperty('checked', true);
+  expect(screen.getByText(/The final task can edit the project/)).toBeTruthy();
+  await click('Review project access');
+  await screen.findByText(/did not confirm the requested project/);
+  expect(screen.queryByRole('button', { name: 'Start workflow' })).toBeNull();
+  await click('Back to draft');
+  expect(checks()).toHaveProperty('checked', true);
+  mismatch = false;
+  await click('Review project access');
+  const notice = await screen.findByText(/It must pass the installed project check/);
+  expect(notice.textContent).toContain(project.folder);
+  expect(notice.textContent).toContain(worker.capability.id);
+  await click('Start workflow');
+  await screen.findByRole('button', { name: 'Replay exact submission' });
+  const submitted = request.mock.calls.find(([path]) => path === '/v1/workflows')![1] as CreateWorkflowRequest;
+  const preview = request.mock.calls.find(([path]) => path === '/v1/project-preview')![1] as ProjectPreviewRequest;
+  expect(submitted.tasks).toHaveLength(1);
+  expect(submitted.finish_when_settled).toBe(true);
+  const planner = submitted.tasks[0].definition;
+  expect(planner).toEqual(preview.definition);
+  expect(planner.actions).toEqual({ automatic_repair: true, require_project_check: true });
+  expect(planner.outputs).toEqual({});
+  expect(planner.execution).toEqual(access === 'project' ? selection : {
+    kind: 'explicit', expected_generation: 1, tools: [], access: 'none',
+    settings: { environment: { kind: 'host' }, allow_changes: false },
+  });
+});
+
+it('preserves delegated checks when the planner access changes and lets the author remove only the check', async () => {
+  const model = session().authoring[0];
+  model.outputs.push(checkPort);
+  const { request } = await connect((path, body) => {
+    if (path.startsWith('/v1/projects?')) return { items: [workerProject], next_cursor: null };
+    if (path === '/v1/project-environments') return { items: [workerOffer] };
+    if (path === '/v1/project-preview') return workerPreview(body);
+  }, { authoring: [model] });
+  await newProjectTask();
+  await fireEvent.click(screen.getByLabelText('Delegate this workflow'));
+  await fireEvent.click(screen.getByLabelText('Run project checks'));
+  await selectOption('Task access', /Read only · Podman worker/);
+  expect(screen.getByLabelText('Run project checks')).toHaveProperty('checked', true);
+  await click('Review project access');
+  expect(screen.getByRole('alert').textContent).toContain('Project defaults');
+  expect(request.mock.calls.some(([path]) => path === '/v1/project-preview')).toBe(false);
+  await fireEvent.click(screen.getByLabelText('Run project checks'));
+  await change('Task access', 'project');
+  await click('Review project access');
+  await screen.findByRole('button', { name: 'Start workflow' });
+  const preview = request.mock.calls.find(([path]) => path === '/v1/project-preview')![1] as ProjectPreviewRequest;
+  expect(preview.definition.actions).toEqual({ automatic_repair: true });
+  expect(preview.definition.outputs).toEqual({});
 });
 
 it('keeps checks visible through incompatible access or model changes and permits explicit recovery', async () => {

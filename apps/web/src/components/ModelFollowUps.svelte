@@ -44,6 +44,8 @@
       {#each created as id (id)}
         {@render link(id, false)}
       {/each}
+    {:else if workflow.checked_goal_needs_restart}
+      <p class="field-hint">The planner asked a question. No tasks were added.</p>
     {:else}
       <p class="field-hint">No new tasks were added. Review the workflow for changes to existing work.</p>
     {/if}

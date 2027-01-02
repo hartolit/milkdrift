@@ -3,19 +3,34 @@ import type { ProjectDto, TaskCapabilityAuthoringDto, TaskDefinitionDto, TaskRea
 const checkMedia = 'application/vnd.milkdrift.project-check.v1+json';
 const checkBytes = 1024;
 
+export function projectChecksRequested(definition: TaskDefinitionDto) {
+  return !!(definition.outputs.project_check || definition.actions?.require_project_check);
+}
+
+export function checkDeclaration() {
+  return { required: true, media_type: checkMedia, max_bytes: checkBytes };
+}
+
 // The daemon offers an optional port. Only the explicit choice to run
 // checks turns it into a requirement for this particular task.
 export function projectCheckOutput(contract?: TaskCapabilityAuthoringDto) {
   const port = contract?.outputs.find(output => output.name === 'project_check');
   if (contract?.category === 'model' && contract.supports_tools && port?.required === false
       && port.media_type === checkMedia && port.max_bytes >= checkBytes)
-    return { required: true, media_type: port.media_type, max_bytes: checkBytes };
+    return checkDeclaration();
 }
 
 export function projectCheckIssue(definition: TaskDefinitionDto, contract: TaskCapabilityAuthoringDto | undefined, limit: number) {
   const choice = projectCheckOutput(contract);
   if (!choice) return 'Choose a model that supports project checks or turn off “Run project checks”.';
-  if (definition.actions) return 'Turn off delegation or follow-up proposals to run checks directly on this task.';
+  if (definition.actions) {
+    if (definition.outputs.project_check) return 'Turn off delegation or follow-up proposals to run checks directly on this task.';
+    if (!contract?.supports_actions) return 'Choose a model that supports delegation or turn off task proposals.';
+    if (!definition.required) return 'Delegated checks need a required planner. Under More actions, select “This task must succeed for the workflow to finish”.';
+    if (Object.keys(definition.inputs).length || Object.keys(definition.outputs).length || definition.dependencies.length)
+      return 'Delegated checks need one goal without attachments or connections. Put the requirements in the instructions or run checks directly.';
+    return;
+  }
   if (definition.outputs.successful_command) return 'This task already requires a successful command. Choose a separate task for project checks.';
   const check = definition.outputs.project_check;
   if (check && (!check.required || check.media_type !== choice.media_type || check.max_bytes !== choice.max_bytes))
@@ -80,7 +95,7 @@ export function commandResults(task: TaskReadDto) {
   const required = task.definition.outputs.project_check;
   if (!required) return commands;
   const check = task.result?.outputs.project_check;
-  const verified = task.state === 'completed' && !task.result_restricted && task.definition.capability.operation === 'model.generate'
+  const verified = !task.definition.actions && task.state === 'completed' && !task.result_restricted && task.definition.capability.operation === 'model.generate'
     && required.required && required.media_type === checkMedia && required.max_bytes >= checkBytes
     && check?.available && check.media_type === checkMedia && check.bytes > 0 && check.bytes <= required.max_bytes
     && check.artifact_id && task.result?.artifacts.includes(check.artifact_id);

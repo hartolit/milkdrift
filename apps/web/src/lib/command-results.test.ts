@@ -29,9 +29,12 @@ describe('command outcomes', () => {
     task.result = { text: 'Verified · Project checks passed', text_unavailable: false, text_truncated: false,
       outputs: { project_check: check }, artifacts: ['check'], digest: 'digest', input_digests: {}, follow_up_output: null };
     expect(commandResults(task)).toBeUndefined();
+    const actions = { automatic_repair: true, require_project_check: true };
+    expect(commandResults({ ...task, definition: { ...task.definition, actions } })).toBeUndefined();
     task.definition.outputs.project_check = { required: true, media_type: checkPort.media_type, max_bytes: 1024 };
     expect(commandResults(task)).toMatchObject({ label: 'Verified · Project checks passed', warning: false });
     const warning = { label: 'Project checks not confirmed', warning: true };
+    expect(commandResults({ ...task, definition: { ...task.definition, actions } })).toMatchObject(warning);
     expect(commandResults({ ...task, result_restricted: true })).toMatchObject(warning);
     expect(commandResults({ ...task, result: null, state: 'failed' })).toMatchObject(warning);
     expect(commandResults({ ...task, state: 'queued', reason: 'Missing input' })).toMatchObject(warning);

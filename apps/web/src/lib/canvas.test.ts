@@ -5,6 +5,32 @@ import { acceptedTask, checkPort, session, workflow } from './canvas.test-fixtur
 import { outputPlan } from './canvas';
 
 describe('bounded canvas authoring', () => {
+  it('keeps a delegated check on a single goal with no attachments or planner receipt', () => {
+    const configured = session();
+    const model = configured.authoring[0];
+    model.outputs.push(checkPort);
+    const canvas = createCanvas(configured, { kind: 'new', projectId: 'project' });
+    const task = addCanvasTask(canvas, configured, undefined, { kind: 'project', expected_generation: 1 });
+    updateInstructions(canvas, task, 'Verify the report');
+    task.definition.actions = { automatic_repair: true, require_project_check: true };
+    expect(outputPlan(configured, task.definition, 'project_check')).toBeNull();
+    expect(() => freezeCanvas(canvas, configured)).not.toThrow();
+    task.definition.required = false;
+    expect(() => freezeCanvas(canvas, configured)).toThrow(/required planner/);
+    task.definition.required = true;
+    canvas.finishWhenSettled = false;
+    expect(() => freezeCanvas(canvas, configured)).toThrow(/Finish when required work settles/);
+    canvas.finishWhenSettled = true;
+    task.definition.inputs = { notes: { kind: 'inline', value: { kind: 'text', text: 'Notes' } } };
+    expect(() => freezeCanvas(canvas, configured)).toThrow(/without attachments/);
+    task.definition.inputs = {};
+    model.outputs.pop();
+    expect(() => freezeCanvas(canvas, configured)).toThrow(/supports project checks/);
+    model.outputs.push(checkPort);
+    addCanvasTask(canvas, configured);
+    expect(() => freezeCanvas(canvas, configured)).toThrow(/one goal/);
+  });
+
   it('reserves the check allowance and rechecks the fresh model before submitting', () => {
     const configured = session();
     const model = configured.authoring[0];

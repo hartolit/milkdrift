@@ -168,9 +168,26 @@ project checks and choose a writable Podman worker under **Task access**.
 Select **Run project checks**, then **Review project access**. The worker image
 needs the [project helper and a check program](../../tools/project-worker/README.md).
 The model works directly on your instructions. It can edit files and retry failed
-checks within the task limits. A passing check ends editing. To let this task
-plan follow-up work instead, turn off **Run project checks** before enabling
-delegation or proposals.
+checks within the task limits. A passing check ends editing.
+
+To let the model plan the work and still require a passing check, start
+with one goal and no attachments. Choose a project with a writable Podman
+worker as its default and a model that can also propose tasks. Select both
+**Delegate this workflow** and **Run project checks**. Leave **Finish when
+required work settles** on. Choose **No project folder or tools** under
+**Task access** if the planner should only see the instructions. Review the
+folder and worker before starting. The final task can edit the project
+even when the planner has no file access. Open that task to check the result.
+
+If **Planning stopped** appears, read the reason and start a new workflow
+with both options selected. Include any answer the planner needs in the
+goal. Resuming a pause only releases the pause. Once the daemon accepts a
+plan, its tasks and connections stay fixed. For a failed worker, choose
+**Create correction** and describe the fix. The correction keeps the same
+inputs, access and required results. After it succeeds, open the original
+task and choose **Use correction for future work**.
+Load all task pages and review the waiting tasks. Each one that uses the
+original result will receive the corrected result when you apply the change.
 
 **Verified · Project checks passed** means the task completed and the daemon
 has a readable receipt for the installed checks. Those checks only cover what

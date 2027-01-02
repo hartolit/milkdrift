@@ -5,6 +5,9 @@
   const report = $derived(commandResults(task));
 </script>
 
+{#if task.definition.actions?.require_project_check}
+  <p class="field-hint">This task requested checks. Look for the check receipt on the final task.</p>
+{/if}
 {#if report}
   <p class="notice" class:warning={report.warning}>{report.label}</p>
   {#if report.output}

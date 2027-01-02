@@ -5,7 +5,7 @@
   import type { InputBinding, TaskCapability, TaskChangeDto, TaskReadDto, TaskSessionDto, TaskUploadReceipt, WorkflowLimitsDto, WorkflowReadDto, WorkflowReceipt } from '../lib/protocol.generated';
   import { addCanvasTask, addSource, assertCapacity, assertEditable, authoring, cacheTask, capabilityKey, changeCount, chooseCapability, connectBinding, copy, detailScope, freezeCanvas, hasChanges, inputSlots, matchesSummary, projectGraph, removeConnection, reviseTask, sourceBinding, stageChange, synchronizeDependencies, updateDefinition, updateInstructions, updateSource, type CanvasState, type CanvasTask, type GraphEdge } from '../lib/canvas';
   import { DaemonClient, DaemonError } from '../lib/transport';
-  import { canvasBounds, outputPlan as planOutputs, releaseDraftPosition } from '../lib/canvas';
+  import { canvasBounds, delegatedCheckIssue, outputPlan as planOutputs, releaseDraftPosition } from '../lib/canvas';
   import { captureTextRequest, hasWorkerCommand } from '../lib/task-input';
   import { contextSource, executionLanes, executionTime, hasOutput, modelLimitNotice, readableReason, resultPreview, saveBlob, stateLabel, taskCountLabel, timeLabel } from '../lib/presentation';
   import WorkflowCanvas from './WorkflowCanvas.svelte';
@@ -14,7 +14,7 @@
   import MethodOrigin from './MethodOrigin.svelte';
   import OutputDownloads from './OutputDownloads.svelte';
   import CommandResults from './CommandResults.svelte';
-  import { hasCommandTool, projectCheckIssue, projectCheckOutput } from '../lib/command-results';
+  import { hasCommandTool, projectCheckIssue, projectCheckOutput, projectChecksRequested } from '../lib/command-results';
   import PeerRecovery from './PeerRecovery.svelte';
   import { canStartReview, canGuide, decisionLabels } from '../lib/review';
   import WorkflowSpending, { confirmsRenewal } from './WorkflowSpending.svelte';
@@ -26,7 +26,7 @@
   import WorkerCommand from './WorkerCommand.svelte';
   import ExecutionDetails from './ExecutionDetails.svelte';
   import ProjectReview from './ProjectReview.svelte';
-  import { accessLabel, emptyCatalog, projectAccess, selectProject, writableWorker, type ProjectCatalog } from '../lib/projects';
+  import { accessLabel, delegatedWorker, emptyCatalog, projectAccess, selectProject, writableWorker, type ProjectCatalog } from '../lib/projects';
   import '../canvas.css';
 
   let { canvas = $bindable(), workflow, session, client, preferredCapability, onaccepted, onreviewed, onrefresh, onpage, onerror, oncapabilitychoice, onmodels, ondiscard,
@@ -40,6 +40,9 @@
     catalog?: ProjectCatalog; onprojectpage?: (cursor?: string) => void; onprojects?: () => void; onmethods?: () => void;
   } = $props();
   const canAuthor = $derived(canvas.target.kind === 'new' ? session.can_create : !!workflow?.can_edit);
+  const checkedPlan = $derived(!!workflow?.require_project_check);
+  const needsNewGoal = $derived(!!workflow?.checked_goal_needs_restart);
+  const canAddTasks = $derived(canAuthor && !checkedPlan);
   const projectId = $derived(canvas.target.kind === 'new' ? canvas.target.projectId : workflow?.project_id);
   const project = $derived(session.can_inspect_projects ? catalog.items.find(item => item.id === projectId) : undefined);
   const needsPreview = $derived(canvas.tasks.some(task => task.definition.execution?.kind === 'project' || task.definition.execution?.kind === 'explicit'));
@@ -81,7 +84,12 @@
     const model = authoring(session, task.definition.capability);
     if (!model || model.generation !== task.contractGeneration)
       return 'The model changed. Reselect it and review project checks before submitting.';
-    if (!writableWorker(task.definition.execution, project, catalog))
+    if (task.definition.actions) {
+      const issue = delegatedCheckIssue(canvas);
+      if (issue) return issue;
+      if (!delegatedWorker(task.definition.execution, project, catalog))
+        return 'Delegated checks need a writable Podman worker as the project default. For the planner, choose “Project defaults” or “No project folder or tools”.';
+    } else if (!writableWorker(task.definition.execution, project, catalog))
       return 'Project checks need read and write access to an available Podman worker. Review Task access or turn off “Run project checks”.';
     return projectCheckIssue(task.definition, model, session.task_output_limit_bytes);
   }
@@ -109,6 +117,9 @@
   const result = $derived(selectedTask?.result && !selectedTask.result_restricted ? resultPreview(selectedTask.result) : null);
   const reading = $derived(resultOpen && canReadSelected && !draftTask && !connection && !edge);
   const composing = $derived(canvas.target.kind === 'new' && canvas.tasks.length === 1 && !!draftTask && !connection && !edge);
+  const checksAvailable = $derived(checkChoice && draftTask && (draftTask.definition.actions
+    ? composing && delegatedWorker(draftTask.definition.execution, project, catalog)
+    : writableWorker(draftTask.definition.execution, project, catalog)));
   const followUpOutput = $derived(selectedTask?.result?.follow_up_output);
   const models = $derived(session.capabilities.filter((capability) => {
     const choice = authoring(session, capability);
@@ -337,7 +348,7 @@
   }
 
   export async function addTask() {
-    if (!canAuthor) return;
+    if (!canAddTasks) return;
     attempt(() => { if (canvas.target.kind === 'existing' && !hasChanges(canvas) && workflow) canvas.target.generation = workflow.generation; addDraft(preferredCapability); connection = null; edge = null; });
     await tick(); instructionsElement?.focus();
   }
@@ -376,7 +387,7 @@
     void openTask(id);
   }
 
-  const canSetupReview = $derived(workflow && !canvas.guide && canStartReview(workflow, session));
+  const canSetupReview = $derived(workflow && !checkedPlan && !canvas.guide && canStartReview(workflow, session));
   async function openReview() {
     await openTask('workflow', true);
     reviewPanel?.showCurrent();
@@ -465,14 +476,19 @@
 
   function setProjectChecks(task: CanvasTask, input: HTMLInputElement) {
     const outputs = { ...task.definition.outputs };
+    const actions = task.definition.actions && { ...task.definition.actions };
     const enable = input.checked;
-    input.checked = !!outputs.project_check;
+    input.checked = projectChecksRequested(task.definition);
     if (enable) {
       const issue = checkIssue(task);
       if (issue || !checkChoice) throw new Error(issue ?? 'Refresh the model choices before running project checks.');
-      outputs.project_check = checkChoice;
-    } else delete outputs.project_check;
-    updateDefinition(canvas, task, { ...task.definition, outputs });
+      if (actions) actions.require_project_check = true;
+      else outputs.project_check = checkChoice;
+    } else {
+      delete outputs.project_check;
+      if (actions) delete actions.require_project_check;
+    }
+    updateDefinition(canvas, task, { ...task.definition, actions, outputs });
   }
 
   function draftOutputPlan(id: string, name: string) {
@@ -610,7 +626,7 @@
     if (mode !== 'receipt' && !canSend(control)) return;
     if (!current.pending) {
       for (const task of current.tasks) {
-        const issue = task.definition.outputs.project_check && checkIssue(task);
+        const issue = projectChecksRequested(task.definition) && checkIssue(task);
         if (issue) {
           select(task.id);
           current.error = issue;
@@ -822,7 +838,7 @@
   }
 
   function canChangeInputs(id: string) {
-    if (!canAuthor || fixedByReview(id)) return false;
+    if (!canAddTasks || fixedByReview(id)) return false;
     return canvas.tasks.some(task => task.id === id && task.version === null)
       || workflow?.tasks.some(task => task.id === id && task.state === 'queued' && task.started_at === null);
   }
@@ -863,6 +879,10 @@
       try {
       const beforeEntry = task.state === 'failed' && task.frozen?.entered === false;
       draft.definition = { ...copy(task.definition), title: `Correction: ${task.definition.title}`, instructions: beforeEntry ? task.definition.instructions : '', corrective_of: task.id };
+      // The original still needs an adopted result. An unsuccessful attempt
+      // should not add another obligation to a checked plan.
+      if ((task.definition.outputs.project_check || checkedPlan) && ['failed', 'stopped'].includes(task.state))
+        draft.definition.required = false;
       if (project) {
         const binding = draft.definition.execution?.kind === 'bound' ? draft.definition.execution.binding : null;
         draft.definition.execution = binding ? { kind: 'explicit', expected_generation: project.generation, settings: binding.settings, access: binding.access, tools: binding.tools }
@@ -891,6 +911,7 @@
       }] : []);
   }) : []);
   const corrections = $derived(selectedTask ? canvas.details.filter(task => task.state === 'completed' && corrects(task, selectedTask.id)) : []);
+  const missingConsumers = $derived(checkedPlan && workflow && canvas.details.length < workflow.task_count);
   function corrects(task: TaskReadDto, original: string): boolean {
     const seen: string[] = [];
     let target = task.definition.corrective_of;
@@ -898,9 +919,9 @@
     return false;
   }
   function adoptCorrection() {
-    if (!selectedTask || !correction) return;
-    const redirects = redirectCandidates.filter(item => redirectChoices.includes(item.key)).map(item => item.redirect);
-    if (redirects.length !== redirectChoices.length || !corrections.some(task => task.id === correction)) {
+    if (!selectedTask || !correction || missingConsumers) return;
+    const redirects = redirectCandidates.filter(item => checkedPlan || redirectChoices.includes(item.key)).map(item => item.redirect);
+    if (!checkedPlan && redirects.length !== redirectChoices.length || !corrections.some(task => task.id === correction)) {
       canvas.error = 'A selection changed or is no longer loaded. Review the correction and choose the future tasks again.';
       correctionOpen = false;
       return;
@@ -1013,13 +1034,13 @@
     </div>
     <div class="canvas-toolbar-actions">
       <button class="quiet" onclick={() => openTask('workflow')}>Workflow</button>
-      {#if workflow && session.can_use_methods}
+      {#if workflow && session.can_use_methods && (!checkedPlan || canvas.pendingMethod || canvas.methodDraft)}
         <button onclick={() => { select('methods'); sheetOpen = true; if (inspector) inspector.scrollTop = 0; }}>Use method{canvas.pendingMethod ? ' · Reply unconfirmed' : canvas.methodDraft ? ' · Draft' : ''}</button>
       {/if}
       {#if workflow?.can_edit && !workflow.pause}
         <button onclick={() => control({ kind: 'wait', question: 'Paused by you.' })} disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} aria-label="Pause workflow">Pause<span class="pause-suffix"> workflow</span></button>
       {/if}
-      {#if canAuthor}
+      {#if canAddTasks}
         <button data-add-task onclick={addTask} disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload}>New task</button>
         <div class="shared-inputs" onfocusout={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) inputsOpen = false; }}>
           <button aria-expanded={inputsOpen} onclick={() => inputsOpen = !inputsOpen} disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload}>Inputs</button>
@@ -1034,16 +1055,24 @@
       {/if}
     </div>
   </header>
-  {#if workflow?.pause}
-    {@const pause = workflow.pause}
-    <div class="workflow-pause" role="region" aria-label="Workflow pause">
+  {#if workflow && (needsNewGoal || workflow.pause)}
+    <div class="workflow-pause" role="region" aria-label={needsNewGoal ? 'Planning stopped' : 'Workflow pause'}>
       <div>
-        <strong>Workflow paused</strong>
-        <p>{pause.question}</p>
-        <small>Entered work can still finish. Supplying input leaves this pause in place.</small>
-        {#if workflow.wait_question}<p>Another hold will remain after resume. {workflow.wait_question}</p>{/if}
+        <strong>{needsNewGoal ? 'Planning stopped' : 'Workflow paused'}</strong>
+        {#if workflow.pause}<p>{workflow.pause.question}</p>{/if}
+        {#if needsNewGoal}
+          {#if workflow.wait_question}<p>{readableReason(workflow.wait_question)}</p>{/if}
+          <p>Start a new workflow with delegation and project checks enabled. Include any answer the planner needs in your goal.</p>
+          {#if workflow.pause}<small>Resume only releases the pause.</small>{/if}
+        {:else}
+          <small>Entered work can still finish. Supplying input leaves this pause in place.</small>
+          {#if workflow.wait_question}<p>Another hold will remain after resume. {workflow.wait_question}</p>{/if}
+        {/if}
       </div>
-      {#if workflow.can_edit}<button disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} onclick={() => control({ kind: 'resume', pause_generation: pause.generation })}>Resume workflow</button>{/if}
+      {#if workflow.can_edit && workflow.pause}
+        {@const pause = workflow.pause}
+        <button disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload} onclick={() => control({ kind: 'resume', pause_generation: pause.generation })}>Resume workflow</button>
+      {/if}
     </div>
   {:else if workflow?.wait_question}
     <div class="workflow-pause" role="region" aria-label="Workflow hold">
@@ -1126,12 +1155,16 @@
           <form onsubmit={(event) => { event.preventDefault(); void submit(); }}>
             <fieldset disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload}>
               <label>What should this task do?<textarea bind:this={instructionsElement} value={draftTask.definition.instructions} required maxlength="16384" rows="5" placeholder="Describe the work and what a useful result looks like." oninput={(event) => attempt(() => updateInstructions(canvas, draftTask!, event.currentTarget.value))}></textarea></label>
+              {#if checkedPlan && draftTask.definition.corrective_of}
+                <p class="field-hint">This correction keeps the same model, access, inputs and required results. Describe the fix for {contract?.label ?? draftTask.definition.capability.id}.</p>
+                {#if draftTask.definition.outputs.project_check}<p class="notice">The project check must still pass.</p>{/if}
+              {:else}
               <label class="model-assignment">Model or agent<select value={capabilityKey(draftTask.definition.capability)} onchange={(event) => attempt(() => { chooseCapability(draftTask!, session, event.currentTarget.value); pruneUnusedResults(draftTask!); oncapabilitychoice(draftTask!.definition.capability); })} required><option value="">Choose who does this task</option>{#each session.capabilities as capability (capabilityKey(capability))}<option value={capabilityKey(capability)}>{capabilityLabel(capability)}</option>{/each}</select></label>
               {#if contract?.category === 'model' && !contract.supports_tools && !contract.supports_actions}
                 <p class="field-hint">This model can answer using the inputs you attach. It cannot run commands, edit files or propose follow-up tasks.</p>
               {/if}
               <button type="button" class="text-action" onclick={onmodels}>View models & agents</button>
-              {#if contract?.category === 'model'}
+              {#if contract?.category === 'model' || draftTask.definition.actions}
                 <TaskPermissions definition={draftTask.definition} {session} firstTask={composing} steered={!!workflow?.review?.direction}
                   native={!projectId && (!draftTask.definition.execution || draftTask.definition.execution.kind === 'standalone')}
                   onchange={(definition) => attempt(() => updateDefinition(canvas, draftTask!, definition))} onerror={(message) => canvas.error = message} />
@@ -1142,15 +1175,20 @@
               {:else if projectId}
                 <p class="notice warning">Project unavailable. <button type="button" onclick={() => onprojectpage()}>Refresh project choices</button></p>
               {/if}
-              {#if draftTask.definition.outputs.project_check || checkChoice && writableWorker(draftTask.definition.execution, project, catalog)}
-                {@const checked = !!draftTask.definition.outputs.project_check}
+              {#if projectChecksRequested(draftTask.definition) || checksAvailable}
+                {@const checked = projectChecksRequested(draftTask.definition)}
                 {@const issue = checkIssue(draftTask)}
                 {@const linked = sourceEdges.some(edge => edge.binding?.kind === 'task_output' && edge.binding.output === 'project_check')}
                 <label class="checkbox-label"><input type="checkbox" {checked} disabled={linked || !checked && !!issue} aria-describedby={checkHelp}
                   onchange={event => attempt(() => setProjectChecks(draftTask!, event.currentTarget))} /> Run project checks</label>
                 <p id={checkHelp} class:field-hint={!checked || !issue} class:notice={checked && !!issue} class:warning={checked && !!issue} aria-live="polite">
                   {#if issue}{issue}
-                  {:else}The model works on this task directly and can fix failed checks within the task limits.
+                  {:else}
+                    {#if draftTask.definition.actions}
+                      The final task can edit the project and must pass the checks. Choose “No project folder or tools” to keep the planner out of the folder.
+                    {:else}
+                      The model works on this task directly and can fix failed checks within the task limits.
+                    {/if}
                     The worker image needs the Milkdrift project helper and a check program.
                   {/if}
                   {#if linked}Disconnect this result before turning checks off.{/if}
@@ -1194,7 +1232,12 @@
                 {/if}
                 <label class="checkbox-label"><input type="checkbox" bind:checked={draftTask.definition.required} /> This task must succeed for the workflow to finish</label>
               </details>
-              {#if draftTask.definition.corrective_of}<p class="field-hint">Corrects {taskLabel(draftTask.definition.corrective_of)}. The original outcome stays unchanged.</p>{/if}
+              {/if}
+              {#if draftTask.definition.corrective_of}
+                <p class="field-hint">Corrects {taskLabel(draftTask.definition.corrective_of)}. The original outcome stays unchanged.
+                  {#if !draftTask.definition.required}After a successful run, use the correction on the original task to satisfy its requirement.{/if}
+                </p>
+              {/if}
             </fieldset>
             {#if !composing || canvas.sources.length}
               <div class="inspector-footer"><button class="quiet" type="button" onclick={() => discardTask(draftTask!)} disabled={canvas.busy || !!canvas.pending || !!canvas.pendingUpload}>Discard {draftTask.version === null ? 'task' : 'edit'}</button></div>
@@ -1224,7 +1267,7 @@
           {#if selectedTask.frozen && !selectedTask.frozen.entered && ['queued', 'running'].includes(selectedTask.state)}
             <p class="field-hint">Instructions and inputs are fixed. No external entry has been recorded. The daemon can continue this same task when eligible.</p>
           {/if}
-          {#if canAuthor && selectedTask.state === 'failed' && selectedTask.definition.actions && !selectedTask.frozen?.entered && contract && !contract.supports_actions}
+          {#if canAddTasks && selectedTask.state === 'failed' && selectedTask.definition.actions && !selectedTask.frozen?.entered && contract && !contract.supports_actions}
             <p class="notice warning">This model cannot propose tasks. Choose Create correction, then turn off proposals in Tools & autonomy or choose another model. The failed task stays in the history.</p>
           {/if}
           {#if selectedTask.reason}
@@ -1240,7 +1283,9 @@
             <p class="task-instructions">{selectedTask.definition.instructions.slice(0, 700)}</p>
             {#if selectedTask.definition.instructions.length > 700}<details><summary>All instructions</summary><pre>{selectedTask.definition.instructions}</pre></details>{/if}
           {/if}
-          <CommandResults task={selectedTask} />
+          {#if !needsNewGoal || !selectedTask.definition.actions?.require_project_check}
+            <CommandResults task={selectedTask} />
+          {/if}
           {#if selectedTask.result && result}
             {@const hasText = !selectedTask.result.text_unavailable && !!result.text}
             {@const outputs = selectedTask.result.outputs}
@@ -1256,7 +1301,7 @@
               <div class="input-actions">
                 <button onclick={() => { resultOpen = !resultOpen; if (resultOpen) sheetOpen = true; if (inspector) inspector.scrollTop = 0; }}>{reading ? 'Hide result' : noAnswer ? 'View response details' : 'Read result'}</button>
                 {#if reading && hasText}<button disabled={downloading} onclick={() => downloadResult()}>Download result</button>{/if}
-                {#if !outside && canAuthor && hasDestination}<button onclick={() => beginConnection(selectedTask!.id)}>Use result</button>{/if}
+                {#if !outside && canAddTasks && hasDestination}<button onclick={() => beginConnection(selectedTask!.id)}>Use result</button>{/if}
               </div>
             {/if}
             {#if selectedTask.result.text_unavailable}
@@ -1288,7 +1333,7 @@
               {#if corrections.some(task => !hasOutput(task)) || (workflow && canvas.details.length < workflow.task_count)}
                 <p class="field-hint">Only loaded corrections with readable results can be compared here.</p>
               {/if}
-              {#if canAuthor && followUpOutput && models.length}
+              {#if canAddTasks && followUpOutput && models.length}
                 {@const disabled = canvas.busy || !!canvas.pending || !!canvas.pendingUpload}
                 <div class="follow-up">
                   <p>Use {followUpOutput === 'final_text' ? 'the answer' : followUpOutput.replaceAll('_', ' ')}{corrections.some(hasOutput) ? ' from “' + taskLabel(selectedTask.id) + '”' : ''} as input to a new task.</p>
@@ -1338,14 +1383,14 @@
           {/if}
           {#if !outside && (canAuthor || workflow?.can_stop)}
             <div class="inspector-actions">
-              {#if canAuthor && !fixedByReview(selectedTask.id) && selectedTask.state === 'queued' && selectedTask.started_at === null}
+              {#if canAddTasks && !fixedByReview(selectedTask.id) && selectedTask.state === 'queued' && selectedTask.started_at === null}
                 <button onclick={() => attempt(() => editable(selectedTask!.id))}>Edit task</button>
                 <button class="danger" onclick={() => stage({ kind: 'remove', task: selectedTask!.id, expected_version: selectedTask!.version })}>Remove unstarted task</button>
               {/if}
               {#if workflow?.can_stop && ['queued', 'running', 'uncertain'].includes(selectedTask.state)}
                 <button class="danger" disabled={selectedTask.stop_requested || canvas.busy || !!canvas.pending || !!canvas.pendingUpload} onclick={() => control({ kind: 'stop', task: selectedTask!.id })}>Request stop</button>
               {/if}
-              {#if canAuthor}
+              {#if canAuthor && (!checkedPlan || !selectedTask.definition.actions && selectedTask.definition.required && ['failed', 'stopped'].includes(selectedTask.state))}
                 <button onclick={() => createCorrection(selectedTask!)}>Create correction</button>
                 {#if !fixedByReview(selectedTask.id) && ['failed', 'stopped'].includes(selectedTask.state)}
                   <button onclick={() => { correctionOpen = !correctionOpen; correction = corrections.length === 1 ? corrections[0].id : ''; redirectChoices = []; }}>Use correction for future work</button>
@@ -1360,19 +1405,31 @@
               <option value="">Choose completed corrective work</option>
               {#each corrections as task (task.id)}<option value={task.id}>{taskLabel(task.id)}</option>{/each}
             </select></label>
-            <p class="field-hint">The correction can satisfy the original task’s requirement. Its recorded outcome and started inputs stay unchanged.{redirectCandidates.length ? ' Select future tasks to receive the correction’s result.' : ''}</p>
-            {#each redirectCandidates as candidate (candidate.key)}
-              <label class="checkbox-label">
-                <input type="checkbox" checked={redirectChoices.includes(candidate.key)}
-                  onchange={event => redirectChoices = event.currentTarget.checked
-                    ? [...redirectChoices, candidate.key] : redirectChoices.filter(key => key !== candidate.key)} />
-                {candidate.label}
-              </label>
-            {/each}
-            {#if workflow && canvas.details.length < workflow.task_count}
-              <p class="notice warning">Only loaded future consumers are listed. Load other pages to select additional consumers.</p>
+            <p class="field-hint">The correction can satisfy the original task’s requirement. Its recorded outcome and started inputs stay unchanged.</p>
+            {#if checkedPlan}
+              {#if missingConsumers}
+                <p class="notice warning">Load all task pages before using this correction. Every waiting task that needs the original result must receive the correction.</p>
+              {:else if redirectCandidates.length}
+                <p class="field-hint">These waiting tasks will receive the corrected result.</p>
+                <ul>{#each redirectCandidates as candidate (candidate.key)}
+                  <li>{candidate.label} · {candidate.redirect.input}</li>
+                {/each}</ul>
+              {/if}
+            {:else}
+              {#if redirectCandidates.length}<p class="field-hint">Select future tasks to receive the correction’s result.</p>{/if}
+              {#each redirectCandidates as candidate (candidate.key)}
+                <label class="checkbox-label">
+                  <input type="checkbox" checked={redirectChoices.includes(candidate.key)}
+                    onchange={event => redirectChoices = event.currentTarget.checked
+                      ? [...redirectChoices, candidate.key] : redirectChoices.filter(key => key !== candidate.key)} />
+                  {candidate.label}
+                </label>
+              {/each}
+              {#if workflow && canvas.details.length < workflow.task_count}
+                <p class="notice warning">Only loaded future consumers are listed. Load other pages to select additional consumers.</p>
+              {/if}
             {/if}
-            <button disabled={!correction} onclick={adoptCorrection}>Use selected correction</button>
+            <button disabled={!correction || !!missingConsumers} onclick={adoptCorrection}>Use selected correction</button>
           {/if}
           {#each workflow?.admissions.filter((admission) => admission.task_id === selectedTask!.id && (admission.review_required || admission.status === 'rejected')) ?? [] as admission (admission.task_id)}
             <div class="notice warning">
@@ -1381,7 +1438,7 @@
                 <p>This planner predates the upgrade. Its proposal stays on hold until you review it.</p>
               {/if}
               {#if admission.reason}<p>{admission.reason}</p>{/if}
-              {#if canAuthor}
+              {#if canAuthor && !checkedPlan}
                 <p class="field-hint">Add the tasks and connections you want to keep. Dismiss this proposal in the same submission. Any separate pause stays in place.</p>
                 <button onclick={() => stage({ kind: 'dismiss_admission', task: admission.task_id })}>Dismiss reviewed proposal</button>
               {/if}
@@ -1477,7 +1534,7 @@
             <div class="inspector-actions">
               {#if canAuthor}
                 <button disabled={!!workflow.pause || disabled} onclick={() => pauseOpen = !pauseOpen}>Wait for a decision</button>
-                {#if !workflow.review?.direction}<button {disabled} onclick={() => stage({ kind: 'finish' })}>Finish when work settles</button>{/if}
+                {#if !checkedPlan && !workflow.review?.direction}<button {disabled} onclick={() => stage({ kind: 'finish' })}>Finish when work settles</button>{/if}
               {/if}
               <button onclick={onrefresh}>Refresh</button>
             </div>
@@ -1485,7 +1542,9 @@
               <label>What needs a decision?<textarea bind:value={waitQuestion} rows="3" maxlength="4096"></textarea></label>
               <button disabled={!waitQuestion.trim() || disabled} onclick={() => { void control({ kind: 'wait', question: waitQuestion }); pauseOpen = false; }}>Wait for this decision</button>
             {/if}
-            {#if workflow.review || canvas.guide}
+            {#if checkedPlan}
+              <p class="field-hint">This plan requires a passing project check. Correct a failed task with the same access and inputs. For a different plan, start a new workflow.</p>
+            {:else if workflow.review || canvas.guide}
               <WorkflowReview bind:this={reviewPanel} fromAnswer={backTo} {workflow} {session} {client} {disabled} {onerror} onrefresh={refreshReview}
                 details={canvas.details} capacityBlocked={canvas.capacityBlocked} bind:draft={canvas.guide}
                 onguide={control} />
@@ -1507,8 +1566,8 @@
     {/if}
     <div class="canvas-view" bind:this={view}>
       <div class="canvas-view-tabs" aria-label="Task presentation"><button aria-pressed={canvas.presentation === 'canvas'} onclick={() => canvas.presentation = 'canvas'}>Canvas</button><button aria-pressed={canvas.presentation === 'list'} onclick={() => canvas.presentation = 'list'}>List</button><button aria-pressed={canvas.presentation === 'timeline'} onclick={() => canvas.presentation = 'timeline'}>Timeline</button></div>
-      {#if canvas.presentation === 'canvas'}<WorkflowCanvas {canvas} {canAuthor} nodes={graph.nodes} edges={graph.edges} onselect={activate} onconnect={beginConnection} ondropfile={(file, target) => captureFile(file, target)} onedge={inspectEdge} />
-      {:else if canvas.presentation === 'list'}<div class="canvas-list" role="region" aria-label="Tasks and inputs">{#each graph.nodes as node (node.id)}<article><button class="list-node" aria-pressed={canvas.selected === node.id} onclick={(event) => activate(node.id, event.currentTarget)}><strong>{node.label}</strong><span class="badge {node.state}">{node.draft ? 'Unsaved' : node.status ?? node.state}</span><p>{node.detail}</p></button>{#if canAuthor && node.kind !== 'boundary'}<button class="quiet" onclick={() => beginConnection(node.id)}>Connect to…</button>{/if}</article>{/each}<h2>Connections</h2>{#each graph.edges as item (item.id)}<button onclick={() => inspectEdge(item)}>{taskLabel(item.source)} → {taskLabel(item.target)} · {item.label}</button>{/each}</div>
+      {#if canvas.presentation === 'canvas'}<WorkflowCanvas {canvas} canAuthor={canAddTasks} nodes={graph.nodes} edges={graph.edges} onselect={activate} onconnect={beginConnection} ondropfile={(file, target) => captureFile(file, target)} onedge={inspectEdge} />
+      {:else if canvas.presentation === 'list'}<div class="canvas-list" role="region" aria-label="Tasks and inputs">{#each graph.nodes as node (node.id)}<article><button class="list-node" aria-pressed={canvas.selected === node.id} onclick={(event) => activate(node.id, event.currentTarget)}><strong>{node.label}</strong><span class="badge {node.state}">{node.draft ? 'Unsaved' : node.status ?? node.state}</span><p>{node.detail}</p></button>{#if canAddTasks && node.kind !== 'boundary'}<button class="quiet" onclick={() => beginConnection(node.id)}>Connect to…</button>{/if}</article>{/each}<h2>Connections</h2>{#each graph.edges as item (item.id)}<button onclick={() => inspectEdge(item)}>{taskLabel(item.source)} → {taskLabel(item.target)} · {item.label}</button>{/each}</div>
       {:else}<div class="canvas-timeline" role="region" aria-label="Recorded task lifetimes"><p class="field-hint">Recorded starts to settlements, including preparation and waiting before entry. A start fixes inputs. Check entry separately.</p>{#each lanes as lane (lane.task.id)}<div class="execution-row"><button class="quiet execution-label" onclick={(event) => activate(lane.task.id, event.currentTarget)}>{taskLabel(lane.task.id)}</button><div class="execution-track"><button class="execution-bar" class:open={lane.task.ended_at === null} style={`left:${lane.left}%;width:${Math.max(.5, lane.width)}%`} aria-label={`${taskLabel(lane.task.id)}: start recorded ${timeLabel(lane.task.started_at)}, ${lane.task.entered ? 'external entry recorded' : 'no external entry recorded'}, ${lane.task.ended_at === null ? 'no end recorded' : `ended ${timeLabel(lane.task.ended_at)}`}`} onclick={(event) => activate(lane.task.id, event.currentTarget)}></button></div></div>{:else}<p>No recorded starts on this page.</p>{/each}</div>{/if}
       {#if !graph.nodes.length}
         <div class="canvas-empty">
@@ -1518,7 +1577,7 @@
           {:else}
             <h2>{canvas.target.kind === 'existing' ? 'Loading workflow…' : 'Give your first task some space'}</h2>
           {/if}
-          {#if canAuthor}<p>Describe the work. Connect inputs when you need them.</p><button class="primary" onclick={addTask}>Add a task</button>{/if}
+          {#if canAddTasks}<p>Describe the work. Connect inputs when you need them.</p><button class="primary" onclick={addTask}>Add a task</button>{/if}
         </div>
       {/if}
       {#if graph.truncated}<p class="graph-boundary">This drawing exceeds the 600-card or 1,024-connection display bound. Refine the loaded page before editing; undisplayed connections are retained.</p>{/if}
