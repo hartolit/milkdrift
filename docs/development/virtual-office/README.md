@@ -11,14 +11,18 @@ The [first-workflow handoff](handoff.md) preserves earlier observations.
 
 ## Current sprints
 
-[Verified work](verified-work/README.md) is at integrated review with
-an open reliability target. [Roadmap](../../product/roadmap.md) owns scope.
+None. The [roadmap](../../product/roadmap.md) records the open reliability target.
 
 ## Prepared assignments
 
 None.
 
 ## Preserved history
+
+Git checkpoint `60f16d3e` preserves the verified work assignments and
+checked handoffs. The [Linux evidence](../verification-evidence.md#checked-delegation-on-linux)
+distinguishes the five direct runs from one unattended delegated goal
+with a passing worker receipt and an independent rebuild.
 
 Git checkpoint `08d2efa6` preserves the budget-aware planning assignment
 and checked handoffs. The [Linux evidence](../verification-evidence.md#planning-within-the-grant-on-linux)

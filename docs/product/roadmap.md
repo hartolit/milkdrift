@@ -6,10 +6,16 @@ record the eight corrections and repeated Sprint 4 qualification.
 
 ## Current sprint
 
-The owner authorized [carrying a required check through delegation](../development/virtual-office/verified-work/README.md#checked-delegation).
-Keep planning within the existing finite workflow and verify the result
-after project edits. The [Nightwatch result](../development/verification-evidence.md#nightwatch-with-a-reserved-check)
-leaves the reliability target open. Stop after the integrated review.
+No sprint is active. The [checked delegation review](../development/verification-evidence.md#checked-delegation-on-linux)
+is complete. No successor is authorized.
+
+## Open reliability target
+
+The [five direct Nightwatch trials](../development/verification-evidence.md#nightwatch-with-a-reserved-check)
+produced one independent pass against a target of four. One delegated run
+passed separately. Repeated delegated performance remains unknown. Keep
+the results separate when deciding whether to test shorter handoffs or
+change how workers apply edits.
 
 ## Scope
 
