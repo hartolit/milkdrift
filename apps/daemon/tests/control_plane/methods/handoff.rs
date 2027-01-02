@@ -1,6 +1,6 @@
 //! Two independently registered endpoints share one answer through a workflow.
 use super::*;
-use crate::model::{ModelFixture, answer, configuration_with_model, model_profile};
+use crate::model::{ModelFixture, answer, configuration_with_features, model_profile};
 use milkdrift_authority::{AccessMode, FilesystemScope, NetworkProfileRef};
 use milkdrift_control_protocol::{
     projects::{
@@ -9,6 +9,7 @@ use milkdrift_control_protocol::{
     task_execution::{TaskExecutionDto, TaskProjectAccessDto},
     tasks::TaskToolDto,
 };
+use milkdrift_model_provider::ModelFeature;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -20,8 +21,9 @@ fn endpoints(
     project: &std::path::Path,
     helper: SocketAddr,
     writer: SocketAddr,
+    writer_features: &[ModelFeature],
 ) -> TestResult<DaemonConfig> {
-    let mut config = configuration_with_model(directory, writer, 1)?;
+    let mut config = configuration_with_features(directory, writer, 1, writer_features)?;
     config
         .adapters
         .model_profiles
@@ -33,7 +35,7 @@ fn endpoints(
                 1,
                 "helper-profile",
                 "controlled-reader",
-                true,
+                &[ModelFeature::Tools],
             )?,
         });
     let owner = config.actors.first_mut().ok_or("missing controller")?;
@@ -54,52 +56,62 @@ fn endpoints(
     Ok(config)
 }
 
+fn read_log(body: &Value, folder: &std::path::Path) -> Value {
+    if let Some(last) = body
+        .get("messages")
+        .and_then(Value::as_array)
+        .and_then(|m| m.last())
+        && last.get("role").and_then(Value::as_str) == Some("tool")
+    {
+        let content = last
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        return answer(if content.contains("expected 5, got 3") {
+            FINDING
+        } else if content.contains("line 42 invalid record") {
+            "Check parser_tests.rs:42 for an invalid record."
+        } else {
+            "Missing evidence."
+        });
+    }
+    let target = if body.to_string().contains("retry.log") {
+        "retry.log"
+    } else {
+        "build.log"
+    };
+    let args = json!({"path":folder.join(target)}).to_string();
+    json!({"index":0,"finish_reason":"tool_calls","message":{
+        "role":"assistant","content":"","tool_calls":[{"id":"inspect-log","type":"function",
+            "function":{"name":"read_file","arguments":args}}]
+    }})
+}
+
+#[path = "assistant.rs"]
+mod assistant;
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn project_method_reuses_a_reader_and_shares_only_the_named_finding_with_another_model()
 -> TestResult {
     let directory = TempDir::new()?;
     let project = TempDir::new()?;
-    let log = project.path().join("build.log");
-    fs::write(&log, LOG)?;
+    fs::write(project.path().join("build.log"), LOG)?;
     let folder = project.path().to_owned();
     let second_log = "Local build transcript 819\nparser_tests.rs line 42 invalid record";
     fs::write(project.path().join("retry.log"), second_log)?;
-    let helper = ModelFixture::serve(move |body| {
-        if let Some(last) = body
-            .get("messages")
-            .and_then(Value::as_array)
-            .and_then(|m| m.last())
-            && last.get("role").and_then(Value::as_str) == Some("tool")
-        {
-            let content = last
-                .get("content")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            return answer(if content.contains("expected 5, got 3") {
-                FINDING
-            } else if content.contains("line 42 invalid record") {
-                "Check parser_tests.rs:42 for an invalid record."
-            } else {
-                "Missing evidence."
-            });
-        }
-        let target = if body.to_string().contains("retry.log") {
-            "retry.log"
-        } else {
-            "build.log"
-        };
-        let args = json!({"path":folder.join(target)}).to_string();
-        json!({"index":0,"finish_reason":"tool_calls","message":{
-            "role":"assistant","content":"","tool_calls":[{"id":"inspect-log","type":"function",
-                "function":{"name":"read_file","arguments":args}}]
-        }})
-    })
-    .await?;
+    let helper = ModelFixture::serve(move |body| read_log(body, &folder)).await?;
     let writer =
         ModelFixture::serve(|_| answer("Investigate records lost during parsing.")).await?;
-    let config = endpoints(&directory, project.path(), helper.address, writer.address)?;
+    let config = endpoints(
+        &directory,
+        project.path(),
+        helper.address,
+        writer.address,
+        &[],
+    )?;
     let daemon = start(config.validate(directory.path())?, CONTROLLER_TOKEN).await?;
     let settings = ProjectSettingsDto {
+        tool_assistant: None,
         environment: ProjectEnvironmentDto::Host,
         allow_changes: false,
     };

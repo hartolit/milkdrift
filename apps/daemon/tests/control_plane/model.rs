@@ -534,16 +534,14 @@ pub(super) fn model_profile(
     concurrency: u32,
     profile_id: &str,
     model: &str,
-    tools: bool,
+    extra_features: &[milkdrift_model_provider::ModelFeature],
 ) -> TestResult<std::path::PathBuf> {
     use milkdrift_model_provider::{
         AuthMode, BillingTerms, EndpointLimits, EndpointProfile, ModelFeature, ModelTokenLimits,
         ProviderProtocol, ProxyPolicy, RedirectPolicy, TlsPolicy,
     };
     let mut features = std::collections::BTreeSet::from([ModelFeature::SystemRole]);
-    if tools {
-        features.insert(ModelFeature::Tools);
-    }
+    features.extend(extra_features.iter().cloned());
     let profile = EndpointProfile::new(
         milkdrift_capability::ProviderProfileRef::new(profile_id)?,
         1,
@@ -596,13 +594,22 @@ pub(super) fn configuration_with_model(
     address: std::net::SocketAddr,
     concurrency: u32,
 ) -> TestResult<DaemonConfig> {
+    configuration_with_features(directory, address, concurrency, &[])
+}
+
+pub(super) fn configuration_with_features(
+    directory: &TempDir,
+    address: std::net::SocketAddr,
+    concurrency: u32,
+    features: &[milkdrift_model_provider::ModelFeature],
+) -> TestResult<DaemonConfig> {
     let path = model_profile(
         directory,
         address,
         concurrency,
         "writing-profile",
         "controlled-writer",
-        false,
+        features,
     )?;
     let mut config = configuration_document_with_process_profiles(directory, 64, vec![])?;
     config
