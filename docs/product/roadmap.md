@@ -6,10 +6,8 @@ record the eight corrections and repeated Sprint 4 qualification.
 
 ## Current sprint
 
-The owner asked to continue after the [input refusal](../development/verification-evidence.md#nightwatch-after-temporary-builds)
-and assess a smaller model for tool work. Complete the [bounded assignments](../development/virtual-office/tool-context/README.md)
-for command history, temporary build selection and a controlled handoff
-between configured models. Stop after verification and the design review.
+None assigned. The [tool selection and context review](../development/verification-evidence.md#tool-selection-and-command-history-on-linux)
+is complete.
 
 ## Open reliability target
 
@@ -20,8 +18,10 @@ The [first passed](../development/verification-evidence.md#nightwatch-with-a-del
 The [second blocked](../development/verification-evidence.md#nightwatch-with-stable-task-inputs)
 on a leftover executable. The [third](../development/verification-evidence.md#nightwatch-after-temporary-builds)
 left a project that passed independently but exceeded the input budget
-before verification. The [open question](../development/virtual-office/whiteboard/discussions/product-model/authoring-and-control.md)
-is how to keep room for verification after long build commands.
+before verification. Controlled requests now cover the same shortfall.
+It remains open whether real models will choose the build action and
+finish reliably. The [helper proposal](../development/virtual-office/whiteboard/discussions/product-model/authoring-and-control.md)
+also needs a comparison against one model on the same work.
 
 ## Scope
 

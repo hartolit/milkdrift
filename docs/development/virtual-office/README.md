@@ -11,7 +11,7 @@ The [first-workflow handoff](handoff.md) preserves earlier observations.
 
 ## Current sprints
 
-[Tool use and limited context](tool-context/README.md) is in progress.
+None.
 The [roadmap](../../product/roadmap.md) records the open reliability target.
 
 ## Prepared assignments
@@ -19,6 +19,11 @@ The [roadmap](../../product/roadmap.md) records the open reliability target.
 None.
 
 ## Preserved history
+
+Git checkpoint `67a9aac0` preserves the tool selection assignment and
+checked handoffs. The [Linux evidence](../verification-evidence.md#tool-selection-and-command-history-on-linux)
+covers a tight command budget, a separate build action and two controlled
+model endpoints using a saved method.
 
 Git checkpoint `45d7850a` preserves the temporary build assignment and
 checked handoffs. The [Linux evidence](../verification-evidence.md#temporary-builds-and-recovery-on-linux)
