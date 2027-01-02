@@ -6,7 +6,7 @@ use super::{
     quoted_fixture, register_environment, without_files,
 };
 use crate::{CapabilityRequirement, ExecutionDispatch, OperationId, TaskInputBinding, authoring};
-use milkdrift_capability::PROJECT_CHECK;
+use milkdrift_capability::{InvocationValueReference, PROJECT_CHECK};
 use milkdrift_persistence::{NativePathClaim, NativePathClaimStore, WorkflowReader};
 use milkdrift_runtime::{TaskState, WorkflowState};
 use serde_json::{Value, json};
@@ -435,6 +435,62 @@ fn checked_retry_preserves_the_goal_and_upgrades_only_the_last_writer_after_rest
         assert!(error.to_string().contains("checked plan"), "{key}: {error}");
     }
     assert_eq!(fixture.runtime.workflow(&workflow)?.as_ref(), Some(&record));
+    Ok(())
+}
+
+#[test]
+fn brief_project_handoffs_preserve_requested_detail_and_the_original_goal() -> TestResult {
+    let database = tempfile::tempdir()?;
+    let folder = tempfile::tempdir()?;
+    let (fixture, project) = checked_fixture(database.path(), folder.path())?;
+    fixture
+        .control
+        .create(&actor()?, "checked", create(&project, &planner()?)?)?;
+    let planner = next(&fixture)?;
+    let detail = "Include every diagnostic with its file and line.";
+    let mut inspect = step("inspect", "project", &[]);
+    *inspect
+        .get_mut("instructions")
+        .ok_or("missing instructions")? = json!(detail);
+    fixture.respond(
+        planner,
+        "Plan",
+        Some(json!({"steps":[step("fix","check",&["inspect"]), inspect]})),
+    )?;
+    fixture.process()?;
+    let inspect = next(&fixture)?;
+    let prompt = serde_json::to_string(&authoring::model_request(&inspect)?)?;
+    assert!(prompt.contains(detail));
+    assert!(prompt.contains("Keep required detail."));
+    assert_eq!(prompt.matches(GOAL).count(), 1);
+    let owner = inspect.attempt().as_str().to_owned();
+    fixture.store.claim_native_paths(&NativePathClaim {
+        owner: owner.clone(),
+        roots: vec![project.folder],
+    })?;
+    fixture.executor.publish_text.store(true, Ordering::SeqCst);
+    let report = "totals.rs:42 incorrect sum\n".repeat(256);
+    fixture.respond(inspect, &report, None)?;
+    fixture.store.release_native_paths(&owner)?;
+    let fix = next(&fixture)?;
+    assert!(fix.project_check());
+    let prompt = serde_json::to_string(&authoring::model_request(&fix)?)?;
+    assert!(prompt.contains("Report the observed result."));
+    assert!(!prompt.contains("Keep required detail."));
+    assert_eq!(prompt.matches(GOAL).count(), 1);
+    let handoff = fix
+        .request()
+        .inputs()
+        .iter()
+        .find(|input| input.name() == "inspect")
+        .ok_or("missing inspection report")?;
+    let InvocationValueReference::Artifact { reference } = handoff.value() else {
+        return Err("expected the original report artifact".into());
+    };
+    assert_eq!(
+        reference.digest(),
+        blake3::hash(report.as_bytes()).to_hex().as_str()
+    );
     Ok(())
 }
 

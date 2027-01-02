@@ -762,6 +762,13 @@ For example, a step named `review` with `after` set to `["draft"]` receives
 the goal and the draft's answer. It cannot see the earlier steps that supplied the draft.
 The goal counts toward the worker's input limit. Shorten an oversized
 step instead of repeating the goal.
+
+When a `project` or `check` step feeds only other `project` or `check`
+steps, its instructions ask for a brief report of paths, results and
+errors. Specify any detail the next worker needs in the step. The daemon
+passes the full answer through. A final step or a step with a reader
+that might lack file access keeps the ordinary reporting instructions.
+
 Every dependency must refer to this plan. The daemon rejects the whole
 proposal if it finds a cycle, a repeated name or an incomplete step.
 

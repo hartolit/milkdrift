@@ -33,6 +33,19 @@ struct Step {
     access: String,
 }
 
+impl Step {
+    // A project worker can reopen a file by path. If even one reader might
+    // lack that access, it may need the full report. A leaf answers the owner.
+    fn project_handoff(&self, steps: &[Self]) -> bool {
+        let project = |step: &Self| matches!(step.access.as_str(), "project" | "check");
+        let mut readers = steps
+            .iter()
+            .filter(|step| step.after.contains(&self.name))
+            .peekable();
+        project(self) && readers.peek().is_some() && readers.all(project)
+    }
+}
+
 pub(super) fn expand(
     record: &ModelResponseSource,
     value: Value,
@@ -62,9 +75,9 @@ fn changes(source: &TaskDefinition, value: Value) -> Result<Vec<TaskChange>, Con
     let mut order = Vec::new();
     let mut definitions = BTreeMap::new();
     let mut remaining = milkdrift_persistence::MAX_WORKFLOW_REQUEST_BYTES;
-    for step in steps {
+    for step in &steps {
         let alias = step.name.clone();
-        let definition = worker(source, step)?;
+        let definition = worker(source, step, step.project_handoff(&steps))?;
         // A short plan can repeat a large selection of tools and paths.
         remaining = remaining
             .checked_sub(serde_json::to_vec(&definition)?.len())
@@ -125,7 +138,11 @@ pub(super) fn goal(source: &TaskDefinition) -> Option<TaskInputBinding> {
     source.inputs.get("owner_goal").cloned()
 }
 
-fn worker(source: &TaskDefinition, step: Step) -> Result<TaskDefinition, ControlError> {
+fn worker(
+    source: &TaskDefinition,
+    step: &Step,
+    project_handoff: bool,
+) -> Result<TaskDefinition, ControlError> {
     let name = step.name.as_str();
     if name.contains(':')
         || matches!(
@@ -141,12 +158,24 @@ fn worker(source: &TaskDefinition, step: Step) -> Result<TaskDefinition, Control
         ));
     }
     let count = step.after.len();
-    let dependencies = step.after.into_iter().collect::<BTreeSet<_>>();
+    let dependencies = step.after.iter().cloned().collect::<BTreeSet<_>>();
     if dependencies.len() != count {
         return Err(invalid("List each dependency only once."));
     }
+    let goal = goal(source);
+    let (report, scope) = if project_handoff && goal.is_some() {
+        (
+            "Briefly give paths, results and any error. Keep required detail.",
+            " Do only this step. Follow owner_goal.",
+        )
+    } else {
+        (
+            "Report the observed result.",
+            " Do only this step. Follow the requirements and restrictions in owner_goal.",
+        )
+    };
     let mut instructions = format!(
-        "{}\n\nDone when {}\nReport the observed result.",
+        "{}\n\nDone when {}\n{report}",
         step.instructions, step.done_when
     );
     let mut outputs = BTreeMap::from([(
@@ -203,11 +232,9 @@ fn worker(source: &TaskDefinition, step: Step) -> Result<TaskDefinition, Control
         paths: Vec::new(),
         tools: Vec::new(),
     };
-    if let Some(goal) = goal(source) {
+    if let Some(goal) = goal {
         definition.inputs.insert("owner_goal".into(), goal);
-        definition.instructions.push_str(
-            " Do only this step. Follow the requirements and restrictions in owner_goal.",
-        );
+        definition.instructions.push_str(scope);
         // Check before admission so an oversized handoff gets a format
         // hint while the planner can still shorten its step.
         definition
@@ -358,7 +385,34 @@ mod tests {
     }
 
     #[test]
-    fn same_preserves_narrower_paths_while_project_cannot_widen_them() -> TestResult {
+    fn only_workers_read_exclusively_by_other_project_workers_get_brief_handoffs() -> TestResult {
+        let steps: Vec<Step> = serde_json::from_value(json!([
+            step(
+                "verify",
+                "check",
+                &["edit", "mixed", "text", "same", "narrow"]
+            ),
+            step("edit", "project", &["inspect"]),
+            step("inspect", "check", &[]),
+            step("mixed", "project", &[]),
+            step("text", "answer", &[]),
+            step("same", "same", &[]),
+            step("narrow", "project", &[]),
+            step("report", "answer", &["mixed"]),
+            step("limited", "same", &["narrow"])
+        ]))?;
+        for step in &steps {
+            assert_eq!(
+                step.project_handoff(&steps),
+                matches!(step.name.as_str(), "edit" | "inspect"),
+                "{}",
+                step.name
+            );
+        }
+        Ok(())
+    }
+
+    fn project_planner(narrow: bool) -> TestResult<TaskDefinition> {
         let mut source = planner()?;
         let folder = |path: std::path::PathBuf| TaskProjectFolder {
             requested: path.display().to_string(),
@@ -366,7 +420,11 @@ mod tests {
             identity: "folder".into(),
         };
         let root = std::env::current_dir()?;
-        let scope = folder(root.join("notes"));
+        let scope = folder(if narrow {
+            root.join("notes")
+        } else {
+            root.clone()
+        });
         source.paths.push(TaskPathAccess {
             path: scope.requested.clone(),
             write: false,
@@ -388,6 +446,32 @@ mod tests {
             },
         };
         source.validate()?;
+        Ok(source)
+    }
+
+    #[test]
+    fn brief_handoffs_still_fit_at_the_instruction_limit() -> TestResult {
+        let source = project_planner(false)?;
+        let mut edit: Step = serde_json::from_value(step("edit", "project", &[]))?;
+        let limit = milkdrift_blueprint::MAX_TASK_TEXT_BYTES;
+        let remaining = limit
+            .checked_sub(worker(&source, &edit, false)?.instructions.len())
+            .ok_or("example already too long")?;
+        edit.instructions.push_str(&"x".repeat(remaining));
+        let terminal = worker(&source, &edit, false)?;
+        assert_eq!(terminal.instructions.len(), limit);
+        terminal.validate()?;
+        let handoff = worker(&source, &edit, true)?;
+        handoff.validate()?;
+        assert!(handoff.instructions.starts_with(&edit.instructions));
+        assert_eq!(handoff.inputs, terminal.inputs);
+        assert_eq!(handoff.outputs, terminal.outputs);
+        Ok(())
+    }
+
+    #[test]
+    fn same_preserves_narrower_paths_while_project_cannot_widen_them() -> TestResult {
+        let source = project_planner(true)?;
         for access in ["project", "check"] {
             assert!(changes(&source, json!({"steps":[step("a",access,&[])]})).is_err());
         }

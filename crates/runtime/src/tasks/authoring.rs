@@ -294,7 +294,12 @@ fn goal_plan(
     let project = access.contains(&"project");
     let check = access.contains(&"check");
     if project {
-        text.push_str(" Workers can read the owner's restrictions and commands directly. Never guess command syntax or ask the owner to paste project files. Have workers inspect the project to find missing details. Use project for file work.");
+        text.push_str(" Use project for file work. Never guess command syntax or ask the owner to paste files. Workers can inspect as needed.");
+        if limit > 1 {
+            text.push_str(
+                " Keep handoffs between project workers brief unless more detail is required.",
+            );
+        }
     }
     if checked {
         text.push_str(" Include a final project worker. Use check for it and link it with after to every earlier project step, directly or through other steps. It can inspect, edit and run the installed check with run_checks. It has no shell. Have it fix failures and pass run_checks after its last edit.");
@@ -380,6 +385,7 @@ fn a_single_step_example_fits_the_frozen_choices() -> Result<(), Box<dyn std::er
     assert!(limits.contains("tool call limit is 8 per worker"));
     assert!(limits.contains("retest after the last change"));
     assert!(!text.contains("Split work across steps"));
+    assert!(!text.contains("handoffs"));
     let example: Value = serde_json::from_str(text.lines().last().ok_or("missing example")?)?;
     let steps = schema
         .schema()
@@ -411,6 +417,7 @@ fn plan_distinguishes_step_capacity_from_each_workers_calls() -> Result<(), crat
     assert!(limits.contains("tool call limit is 8 per worker"));
     assert!(limits.contains("fix failures and retest"));
     assert!(limits.contains("Split work across steps"));
+    assert!(text.contains("handoffs between project workers"));
     assert_eq!(
         schema
             .schema()
@@ -433,6 +440,7 @@ fn text_only_plans_do_not_offer_tool_calls() -> Result<(), crate::RuntimeError> 
     assert!(text.contains("1 to 3 steps"));
     assert!(text.contains("Use answer for text without tools"));
     assert!(!text.contains("tool call limit"));
+    assert!(!text.contains("handoffs"));
     Ok(())
 }
 
