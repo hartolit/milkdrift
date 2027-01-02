@@ -49,12 +49,6 @@ const TOOL_CALLS_MEDIA: &str = "application/vnd.milkdrift.model-tool-calls.v1+js
 const STRUCTURED_MEDIA: &str = "application/vnd.milkdrift.model-structured-output.v1+json";
 const PROVIDER_METADATA_MEDIA: &str = "application/vnd.milkdrift.model-provider-metadata.v1+json";
 
-fn is_tool_loop(request: &InvocationRequest) -> bool {
-    request.extensions().iter().any(|(key, value)| {
-        key.as_str() == "org.milkdrift/model-tool-loop" && value.value().as_bool() == Some(true)
-    })
-}
-
 // Never echo an endpoint's error body. A server may support each
 // feature separately and still reject this combination.
 fn rejection_message(
@@ -276,7 +270,9 @@ impl ModelEndpointAdapter {
                 selection
                     .validate_request(request)
                     .map_err(|error| AdapterError::rejected(error.to_string()))?;
-                selection.canonical_json().to_owned()
+                context
+                    .model_input_origin()
+                    .unwrap_or_else(|| selection.canonical_json())
             }
         };
         let task = self.load_task(context, request, limits, &mut materialization)?;
@@ -306,7 +302,7 @@ impl ModelEndpointAdapter {
             ProviderProtocol::OpenAiCompatible { .. } => openai_compatible::request(
                 &task,
                 self.profile.model(),
-                &selection_text,
+                selection_text,
                 parts,
                 self.profile.provider_options(),
                 self.profile.output_control(),
@@ -315,7 +311,7 @@ impl ModelEndpointAdapter {
             ProviderProtocol::Anthropic { .. } => anthropic::request(
                 &task,
                 self.profile.model(),
-                &selection_text,
+                selection_text,
                 parts,
                 self.profile.provider_options(),
                 load,

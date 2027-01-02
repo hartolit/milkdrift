@@ -146,6 +146,9 @@ The capability host owns a bounded model/tool conversation inside an entered tas
 configured provider mapping, exact process generations and declared native path claims, rechecking
 authority on each step. It retains response/tool evidence before continuing and never schedules
 workflow tasks. Prospective limit edits and resumes preserve spent allowance and uncertain effects.
+The host identifies a model turn by its dispatch context. The provider shows the original
+input selection in the prompt and validates the current request, including the tool history,
+against the selection for that turn. A request extension cannot opt into loop behavior.
 
 ## One command and external-effect path
 

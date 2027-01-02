@@ -4,6 +4,9 @@ use milkdrift_blueprint::{NodeId, RevisionId};
 use milkdrift_persistence::{AttemptId, NodeExecutionId};
 use milkdrift_workspace::RunId;
 
+#[cfg(test)]
+mod tests;
+
 /// Immutable task-origin coordinates; remote origins never own a local workflow.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkflowExecutionContext {
@@ -69,6 +72,7 @@ pub struct AdapterExecutionContext {
     pub(crate) maximum_tool_calls: u32,
     pub(crate) task_publication_invocation: Option<milkdrift_capability::InvocationId>,
     selection: AdapterInputSelection,
+    model_input_origin: Option<String>,
     authority: Option<ExecutionAuthorityBasis>,
     resolution_authorization: Option<AuthorityDecisionSnapshot>,
     entry_authorization: Option<AuthorityDecisionSnapshot>,
@@ -118,6 +122,7 @@ impl AdapterExecutionContext {
             maximum_tool_calls: 0,
             task_publication_invocation: None,
             selection: AdapterInputSelection::Direct(selection),
+            model_input_origin: None,
             authority: None,
             resolution_authorization: None,
             entry_authorization: None,
@@ -128,6 +133,13 @@ impl AdapterExecutionContext {
     #[must_use]
     pub const fn selection(&self) -> &AdapterInputSelection {
         &self.selection
+    }
+    /// Canonical input selection at dispatch, before the host added tools and replies.
+    /// Only model turns have this prompt header. Validate and read the actual turn
+    /// through [`Self::direct_selection`], including its current task document.
+    #[must_use]
+    pub fn model_input_origin(&self) -> Option<&str> {
+        self.model_input_origin.as_deref()
     }
     /// Originating workflow coordinates when present.
     #[must_use]
@@ -401,6 +413,21 @@ impl AdapterExecutionContext {
         self.entry_authorization.as_ref()
     }
 
+    pub(crate) fn for_model_turn(
+        &self,
+        request: &milkdrift_capability::InvocationRequest,
+    ) -> Result<Self, crate::InvocationDataError> {
+        let AdapterInputSelection::Task { selection, .. } = &self.selection else {
+            return Err(crate::InvocationDataError::Rejected(
+                "model turns require a dispatched task".to_owned(),
+            ));
+        };
+        selection.validate_model_turn(request)?;
+        let mut turn = self.for_model_request(request)?;
+        turn.model_input_origin = Some(selection.canonical_json().to_owned());
+        Ok(turn)
+    }
+
     pub(crate) fn for_model_request(
         &self,
         request: &milkdrift_capability::InvocationRequest,
@@ -410,6 +437,7 @@ impl AdapterExecutionContext {
             milkdrift_blueprint::MAX_TASK_DEFINITION_BYTES as u64,
         )?;
         let mut context = self.clone();
+        context.model_input_origin = None;
         context.selection = match self.workflow() {
             Some(workflow) => AdapterInputSelection::Task {
                 workflow: workflow.clone(),

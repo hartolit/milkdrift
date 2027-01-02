@@ -26,7 +26,8 @@ fn reply(id: &str, feedback: &Value) -> Value {
 fn spends_only_the_escaped_bytes_needed_and_protects_the_latest_round() -> TestResult {
     let text = "✓\n\"\\\t".repeat(90);
     let stdout = output(&text);
-    let mut success = json!({"failure":null,"status":"success","outputs":{"stdout":stdout}});
+    let mut success =
+        json!({"failure":null,"status":"success","outputs":{"stdout":stdout},"remaining_calls":3});
     let mut failed = json!({"status":"failure","outputs":{"stderr":output(&"compiler error".repeat(50))},
         "failure":InvocationFailure::new(ErrorClass::InvalidRequest,false,"compile","build failed",None)?});
     let wire = json!({"messages":[
@@ -78,6 +79,26 @@ fn spends_only_the_escaped_bytes_needed_and_protects_the_latest_round() -> TestR
 fn unknown_feedback_and_unverified_echoes_are_never_removed() -> TestResult {
     let text = "test output".repeat(100);
     let feedback = json!({"status":"success","failure":null,"outputs":{"stdout":output(&text)}});
+    for extra in [
+        json!({"remaining_calls": -1}),
+        json!({"remaining_calls": "3"}),
+        json!({"remaining_calls": 4294967296_u64}),
+        json!({"remaining_calls": 1, "other": 1}),
+        json!({"other": 3}),
+    ] {
+        let mut unknown = feedback.clone();
+        unknown
+            .as_object_mut()
+            .ok_or("missing feedback")?
+            .extend(extra.as_object().ok_or("missing extra fields")?.clone());
+        let original = json!({"messages":[
+            assistant(), reply("a",&unknown),
+            assistant(), reply("a",&feedback)
+        ]});
+        let mut actual = original.clone();
+        fit(&mut actual, usize::MAX)?;
+        assert_eq!(actual, original);
+    }
     let mut invalid = feedback.clone();
     *invalid
         .pointer_mut("/outputs/stdout/reference/digest")

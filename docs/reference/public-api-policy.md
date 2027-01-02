@@ -47,6 +47,9 @@ and execution requirements. Runtime exposes its ordinary task output allowance s
 reject an incompatible profile using the scheduler's actual value. The serving host and
 provider share the [model request reader](../../crates/model/README.md). It checks the
 message parts whether the request itself arrived inline or as an artifact.
+The model provider uses `AdapterExecutionContext::model_input_origin` to
+identify host-managed tool turns and show the original selection. Only
+the host can set it. It grants no access to the original input bytes.
 
 ## Surface ownership
 

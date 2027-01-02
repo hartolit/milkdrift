@@ -171,7 +171,7 @@ impl ModelEndpointAdapter {
             bytes: canonical,
         }];
         let intermediate_tool_response =
-            !response.tool_calls().is_empty() && super::is_tool_loop(request);
+            !response.tool_calls().is_empty() && context.model_input_origin().is_some();
         if !intermediate_tool_response && !response.text().is_empty() {
             outputs.push(PreparedOutput {
                 name: "final_text",

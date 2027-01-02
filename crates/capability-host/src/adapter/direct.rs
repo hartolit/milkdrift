@@ -101,6 +101,42 @@ impl DirectInputSelection {
         Ok(())
     }
 
+    // The host rewrites the task document. All named evidence must still match
+    // the dispatch whose selection the provider will show to the model.
+    pub(super) fn validate_model_turn(
+        &self,
+        turn: &InvocationRequest,
+    ) -> Result<(), InvocationDataError> {
+        use milkdrift_model::MODEL_TASK_INPUT_NAME;
+
+        let evidence = |input: &&InputReference| input.name() != MODEL_TASK_INPUT_NAME;
+        if self.request.invocation() != turn.invocation()
+            || self.request.capability() != turn.capability()
+            || self.request.operation() != turn.operation()
+            || self.request.provider_profile() != turn.provider_profile()
+            || self.request.idempotency_key() != turn.idempotency_key()
+            || self.request.extensions() != turn.extensions()
+            || !self
+                .request
+                .inputs()
+                .iter()
+                .any(|input| input.name() == MODEL_TASK_INPUT_NAME)
+            || !turn.inputs().iter().any(|input| {
+                input.name() == MODEL_TASK_INPUT_NAME
+                    && matches!(input.value(), InvocationValueReference::Inline { .. })
+            })
+            || self
+                .request
+                .inputs()
+                .iter()
+                .filter(evidence)
+                .ne(turn.inputs().iter().filter(evidence))
+        {
+            return Err(rejected("model turn differs from its dispatched task"));
+        }
+        Ok(())
+    }
+
     pub(crate) fn require_input(&self, input: &InputReference) -> Result<(), InvocationDataError> {
         if !self.request.inputs().contains(input) {
             return Err(rejected("input is outside the frozen direct selection"));

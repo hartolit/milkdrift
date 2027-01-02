@@ -78,7 +78,15 @@ fn omit_echoes(content: &mut String, status: &str, excess: &mut usize) -> serde_
         return Ok(());
     };
     if feedback.get("status").and_then(Value::as_str) != Some(status)
-        || feedback.as_object().is_none_or(|fields| fields.len() != 3)
+        || feedback
+            .as_object()
+            .is_none_or(|fields| match fields.get("remaining_calls") {
+                None => fields.len() != 3,
+                Some(count) => {
+                    fields.len() != 4
+                        || count.as_u64().and_then(|n| u32::try_from(n).ok()).is_none()
+                }
+            })
         || feedback.get("failure").is_none_or(|failure| match status {
             "success" => !failure.is_null(),
             _ => InvocationFailure::deserialize(failure).is_err(),

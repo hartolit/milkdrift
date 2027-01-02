@@ -32,11 +32,11 @@ Use [orchestration](../../practices/orchestration.md),
 Shared checkout, coordinator owns Cargo and commits. Evidence lives
 under `target/context-igCJM2Jn`.
 
-- Planning owner is implementing the project handoff rule. Next run
-  the plan and checked admission tests.
-- Host owner is updating tool guidance. Next check actual command
-  responses and exhaustion on the mock endpoint.
-- Fixture owner is adding the multi-turn regression. Next confirm that
-  the previous behavior changes the shared prompt.
-- Coordinator is capturing baseline APIs. Check stable task provenance
-  against the original and changed requests before the integrated gate.
+- Planning owner finished brief handoffs. Five plan tests, five authoring
+  tests and 146 admission tests passed. A long report kept its digest.
+- Host owner finished process guidance. Independent review caught the
+  full string limit. Focused checks now include that and a full document.
+- Fixture owner reproduced a changed system header on request two. With
+  the dispatch header, all 45 mock endpoint tests passed.
+- Coordinator compared default and all-feature public surfaces. Only the
+  host exposes a new read. Next run the full gate and unattended trial.

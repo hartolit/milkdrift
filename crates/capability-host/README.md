@@ -126,7 +126,18 @@ selection. It owns conversation turns, tool execution and final reporting inside
 runtime alone creates or schedules tasks. A task without tools keeps the ordinary single-request
 path. A task with tools reserves the complete maximum conversation before its first request, using
 the provider's profile-wide token/charge ceilings and the configured process tools' enforceable
-duration/output bounds. Tool descriptions show how many calls remain across all tools.
+duration/output bounds.
+
+In an ordinary task with only process tools, the first tool description gives the shared call
+limit. The descriptions stay the same between turns so a provider can reuse the beginning of
+the conversation. If a reply requests several calls, the host runs them in order and includes
+`remaining_calls` in the last result the model sees. Each earlier count stays with its result.
+Only the current turn gets advice about the next call. The host records the original process
+results before adding any guidance. If adding guidance would overflow a
+tool result or the inline request, the observation takes priority. The
+host drops optional advice or counts and checks the same limits again
+locally. When native file tools are available, the descriptions
+show the remaining count instead, so file contents reach the model unchanged.
 When the task requires a successful command, the last two calls include
 a reminder to check the work after editing. A successful command can be
 a file write, so confirm which checks actually ran in the command output.

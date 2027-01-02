@@ -7,6 +7,9 @@ use milkdrift_authority::{
 };
 use milkdrift_blueprint::{TaskPathAccess, TaskTool};
 
+#[path = "tool_loop/prefix.rs"]
+mod prefix;
+
 fn endpoint(address: &str) -> TestResult<EndpointProfile> {
     let mut profile = serde_json::to_value(super::effect_stages::endpoint(address)?)?;
     *profile
@@ -392,9 +395,18 @@ fn command_trial(ran: bool, require_success: bool) -> TestResult<ModelFixture> {
 fn check_reminders_follow_the_remaining_calls_only_for_required_receipts() -> TestResult {
     use milkdrift_runtime::{ExecutionDispatch, TaskState};
 
+    let mut batch: Value = serde_json::from_str(&tool("process_0", json!({"inputs":{}})))?;
+    let calls = batch
+        .pointer_mut("/choices/0/message/tool_calls")
+        .and_then(Value::as_array_mut)
+        .ok_or("missing calls")?;
+    let mut next = calls.first().ok_or("missing call")?.clone();
+    *next.get_mut("id").ok_or("missing call ID")? = json!("call_2");
+    calls.push(next);
     for required in [true, false] {
         let (address, server) = sequence(
             vec![
+                batch.to_string(),
                 tool("process_0", json!({"inputs":{}})),
                 tool("process_0", json!({"inputs":{}})),
                 super::effect_stages::complete_response(),
@@ -409,7 +421,7 @@ fn check_reminders_follow_the_remaining_calls_only_for_required_receipts() -> Te
             vec![process_tool()?],
             vec![],
             |request| {
-                request.limits.tool_calls_per_task = 2;
+                request.limits.tool_calls_per_task = 4;
                 let task = request.tasks.first_mut().ok_or("missing task")?;
                 task.definition.outputs.insert(
                     ExecutionDispatch::SUCCESSFUL_COMMAND.into(),
@@ -422,11 +434,12 @@ fn check_reminders_follow_the_remaining_calls_only_for_required_receipts() -> Te
         fixture.runtime.execute(dispatch)?;
         assert_eq!(fixture.state()?.state, TaskState::Completed);
         let requests = server.join().map_err(|_| "fixture server panicked")??;
-        assert_eq!(requests.len(), 3);
-        for (request, remaining) in requests.iter().zip([2, 1, 0]) {
+        assert_eq!(requests.len(), 4);
+        let mut first_description = None;
+        for (request, remaining) in requests.iter().zip([4, 2, 1, 0]) {
             let body = request.split_once("\r\n\r\n").ok_or("missing body")?.1;
             for (calls, hint) in [
-                (2, "Save one call"),
+                (2, "Use the final call"),
                 (1, "Run the requested check now"),
                 (0, "plain text without tool markup"),
             ] {
@@ -436,6 +449,39 @@ fn check_reminders_follow_the_remaining_calls_only_for_required_receipts() -> Te
                 );
             }
             let wire: Value = serde_json::from_str(body)?;
+            let results = wire
+                .get("messages")
+                .and_then(Value::as_array)
+                .ok_or("missing messages")?
+                .iter()
+                .filter(|message| message.get("role") == Some(&json!("tool")));
+            let mut observed = 0;
+            for result in results {
+                observed += 1;
+                let result: Value = serde_json::from_str(
+                    result
+                        .get("content")
+                        .and_then(Value::as_str)
+                        .ok_or("missing feedback")?,
+                )?;
+                if observed == 1 {
+                    // Report the shared count once, after the last result of a batch.
+                    assert!(result.get("remaining_calls").is_none());
+                } else {
+                    assert_eq!(result.get("remaining_calls"), Some(&json!(4 - observed)));
+                }
+                assert_eq!(result.get("status"), Some(&json!("success")));
+                assert_eq!(result.get("failure"), Some(&Value::Null));
+                assert_eq!(
+                    result.pointer("/outputs/stdout/text"),
+                    Some(&json!("real process tool result\n"))
+                );
+                assert_eq!(
+                    result.get("check_reminder").is_some(),
+                    required && remaining == 4 - observed && remaining != 0
+                );
+            }
+            assert_eq!(observed, 4 - remaining);
             if remaining == 0 {
                 assert!(wire.get("tools").is_none());
                 let user = wire
@@ -445,18 +491,18 @@ fn check_reminders_follow_the_remaining_calls_only_for_required_receipts() -> Te
                 assert!(user.contains("No tool calls remain"));
                 assert_eq!(user.contains("what remains unverified"), required);
                 assert_eq!(user.contains("using the observed results"), !required);
-                assert_eq!(wire.pointer("/messages/5/role"), Some(&json!("tool")));
+                assert_eq!(wire.pointer("/messages/8/role"), Some(&json!("tool")));
             } else {
                 let description = wire
                     .pointer("/tools/0/function/description")
                     .and_then(Value::as_str)
                     .ok_or("missing process description")?;
-                assert!(
-                    description.contains(&format!("across all tools in this task: {remaining}."))
-                );
+                assert!(description.contains("Total calls across all tools: 4."));
                 assert_eq!(
-                    description.contains("preserve its exit status"),
-                    required && remaining == 1
+                    first_description
+                        .get_or_insert_with(|| description.to_owned())
+                        .as_str(),
+                    description
                 );
             }
         }

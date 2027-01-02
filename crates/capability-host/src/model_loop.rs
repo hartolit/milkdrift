@@ -205,7 +205,12 @@ impl ModelToolLoopAdapter {
                         &request,
                         &selected_context,
                     ))?;
-                    definitions.push(process_definition(&name, context, resolved.snapshot())?);
+                    definitions.push(process_definition(
+                        &name,
+                        context,
+                        resolved.snapshot(),
+                        index == 0,
+                    )?);
                     processes.push(ProcessTool {
                         name,
                         index: u32::try_from(index).map_err(adapter_error)?,
@@ -231,8 +236,8 @@ impl ModelToolLoopAdapter {
             context.maximum_tool_calls,
             context,
         )?;
-        let request = model_request(invocation.request(), task)?;
-        let selected_context = context.for_model_request(&request).map_err(adapter_error)?;
+        let request = model_request(invocation.request(), task, 0)?;
+        let selected_context = context.for_model_turn(&request).map_err(adapter_error)?;
         let prepared = self
             .model
             .clone()
@@ -320,7 +325,7 @@ impl ModelToolLoopAdapter {
                 Ok(authority) => authority,
                 Err(error) => return reports.failure(error.summary()),
             };
-            let selected_context = context.for_model_request(&request).map_err(adapter_error)?;
+            let selected_context = context.for_model_turn(&request).map_err(adapter_error)?;
             if !reports.enter(
                 StepKind::Provider,
                 invocation.resolution(),
@@ -408,14 +413,23 @@ impl ModelToolLoopAdapter {
                 }
                 let additional =
                     u32::try_from(response.tool_calls().len()).map_err(adapter_error)?;
-                if calls
-                    .checked_add(additional)
-                    .is_none_or(|count| count > prepared_loop.maximum_calls)
-                {
+                let Some(remaining) = prepared_loop
+                    .maximum_calls
+                    .checked_sub(calls)
+                    .and_then(|left| left.checked_sub(additional))
+                else {
                     return reports
                         .failure("model requested more tool calls than the frozen task allowance");
-                }
+                };
                 let mut messages = task.messages().to_vec();
+                // Only the current turn needs advice. Preserve the observed result
+                // and the number of calls left at that point in the conversation.
+                if calls > 0 && process::only(context) && process::check_required(context) {
+                    let result = messages
+                        .last_mut()
+                        .ok_or_else(|| rejected("previous process result disappeared"))?;
+                    process::remove_reminder(result)?;
+                }
                 messages.push(
                     Message::new(
                         MessageRole::Assistant,
@@ -427,7 +441,7 @@ impl ModelToolLoopAdapter {
                     .and_then(|message| message.with_tool_calls(response.tool_calls().to_vec()))
                     .map_err(adapter_error)?,
                 );
-                for call in response.tool_calls() {
+                for (index, call) in response.tool_calls().iter().enumerate() {
                     if stopped.load(Ordering::SeqCst) {
                         return reports.cancelled();
                     }
@@ -515,16 +529,20 @@ impl ModelToolLoopAdapter {
                         return reports.failure("tool result exceeds the bounded feedback ceiling");
                     }
                     reports.tool(call, &feedback)?;
-                    messages.push(
-                        Message::new(
-                            MessageRole::ToolResult,
-                            vec![ContentPart::Text { text: feedback }],
-                            Some(call.id().to_owned()),
-                        )
-                        .map_err(adapter_error)?,
-                    );
+                    // The model can act again only after the entire batch.
+                    let result =
+                        if index + 1 == response.tool_calls().len() && process::only(context) {
+                            process::result(
+                                call.id(),
+                                &feedback,
+                                remaining,
+                                process::check_required(context),
+                            )?
+                        } else {
+                            tool_result(call.id(), feedback)?
+                        };
+                    messages.push(result);
                 }
-                let remaining = prepared_loop.maximum_calls.saturating_sub(calls);
                 task_with(
                     &task,
                     messages,
@@ -533,8 +551,9 @@ impl ModelToolLoopAdapter {
                     context,
                 )?
             };
-            request = model_request(invocation.request(), next_task)?;
-            let selected_context = context.for_model_request(&request).map_err(adapter_error)?;
+            let process_calls = if process::only(context) { calls } else { 0 };
+            request = model_request(invocation.request(), next_task, process_calls)?;
+            let selected_context = context.for_model_turn(&request).map_err(adapter_error)?;
             prepared = match self.model.clone().prepare(&AdapterInvocation::with_context(
                 invocation.resolution(),
                 &request,
@@ -764,6 +783,15 @@ fn resolution_context(
     )
     .with_project_binding(context.project_binding().cloned()))
 }
+fn tool_result(id: &str, text: String) -> Result<Message, AdapterError> {
+    Message::new(
+        MessageRole::ToolResult,
+        vec![ContentPart::Text { text }],
+        Some(id.to_owned()),
+    )
+    .map_err(adapter_error)
+}
+
 fn task_with(
     task: &ModelTaskRequest,
     mut messages: Vec<Message>,
@@ -776,13 +804,8 @@ fn task_with(
         let original = messages.len();
         return project::request(task, messages, original, definitions);
     }
-    // Always start with the original descriptions. Tool results remain exact,
-    // and after the last allowed call the model can still report what happened.
     let mut tools = Vec::new();
-    let check = context
-        .successful_command
-        .as_ref()
-        .is_some_and(|output| output.required);
+    let check = process::check_required(context);
     if remaining == 0 {
         // Put the request-scoped notice alongside the task, before tool
         // history. A new user turn after a tool result breaks alternating
@@ -807,6 +830,8 @@ fn task_with(
             )
             .map_err(adapter_error)?,
         );
+    } else if process::only(context) {
+        tools.extend_from_slice(definitions);
     } else {
         // Show the shared reminder once, alongside the first process tool.
         let process = context
@@ -814,17 +839,16 @@ fn task_with(
             .iter()
             .position(|tool| matches!(tool, TaskTool::Process { .. }));
         for (index, tool) in definitions.iter().enumerate() {
-            let reminder = match (check && process == Some(index), remaining) {
-                (true, 2) => " Save one call to run the requested check after any edits.",
-                (true, 1) => {
-                    " Last call. Run the requested check now if still unverified. If you also edit, run the check last and preserve its exit status."
-                }
-                _ => "",
-            };
-            let description = format!(
-                "{} Remaining calls across all tools in this task: {remaining}.{reminder}",
+            let mut description = format!(
+                "{} Remaining calls across all tools in this task: {remaining}.",
                 tool.description()
             );
+            if process == Some(index)
+                && let Some(reminder) = process::check_reminder(check, remaining)
+            {
+                description.push(' ');
+                description.push_str(reminder);
+            }
             tools.push(
                 ToolDefinition::new(tool.name(), description, tool.input_schema().clone())
                     .map_err(adapter_error)?,
@@ -862,6 +886,7 @@ fn read_task(
 fn model_request(
     request: &InvocationRequest,
     task: ModelTaskRequest,
+    process_calls: u32,
 ) -> Result<InvocationRequest, AdapterError> {
     let mut inputs = request
         .inputs()
@@ -873,20 +898,10 @@ fn model_request(
         InputReference::new(
             MODEL_TASK_INPUT_NAME,
             InvocationValueReference::Inline {
-                value: BoundedJson::new(
-                    serde_json::to_value(ModelTaskRequestDocument::new(task))
-                        .map_err(adapter_error)?,
-                )
-                .map_err(adapter_error)?,
+                value: model_document(task, process_calls)?,
             },
         )
         .map_err(adapter_error)?,
-    );
-    let mut extensions = request.extensions().clone();
-    extensions.insert(
-        milkdrift_capability::ExtensionKey::new("org.milkdrift/model-tool-loop")
-            .map_err(adapter_error)?,
-        BoundedJson::new(serde_json::json!(true)).map_err(adapter_error)?,
     );
     InvocationRequest::new(
         request.invocation().clone(),
@@ -895,10 +910,24 @@ fn model_request(
         request.provider_profile().cloned(),
         request.idempotency_key().cloned(),
         inputs,
-        extensions,
+        request.extensions().clone(),
     )
     .map_err(adapter_error)
 }
+fn model_document(task: ModelTaskRequest, process_calls: u32) -> Result<BoundedJson, AdapterError> {
+    let document = ModelTaskRequestDocument::new(task);
+    let value = serde_json::to_value(&document).map_err(adapter_error)?;
+    match BoundedJson::new(value) {
+        // A set of individually bounded results can fill the inline document.
+        // Retry only the local encoding, without optional host guidance.
+        Err(milkdrift_capability::ContractError::Bounds { .. }) if process_calls > 0 => {
+            let plain = process::without_guidance(document.body(), process_calls)?;
+            model_document(plain, 0)
+        }
+        result => result.map_err(adapter_error),
+    }
+}
+
 fn read_output(
     data: &dyn InvocationDataAccess,
     context: &AdapterExecutionContext,

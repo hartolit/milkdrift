@@ -80,6 +80,13 @@ and precedes the task and any review instructions. The adapter leaves later
 assistant calls and tool replies in order. The runtime keeps the original
 messages for replay and accounting uses the actual encoded request.
 
+During a host-managed tool conversation the system header describes the
+inputs selected at dispatch. Adding a result no longer replaces that
+header with the size and digest of the growing conversation. Each turn
+still checks its own exact request and reads only its selected inputs.
+An endpoint may reuse the unchanged beginning of a prompt. Milkdrift
+neither assumes a cache hit nor discounts the request to make it fit.
+
 An ongoing review can select the same answer and provider metadata twice,
 once inside the complete model response and once as separate outputs.
 After reading and checking every input, the adapter can point a duplicate

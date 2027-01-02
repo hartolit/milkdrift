@@ -69,8 +69,7 @@ pub(super) fn encode(
         )
         && invocation
             .context()
-            .is_some_and(|context| context.workflow().is_some())
-        && super::is_tool_loop(request)
+            .is_some_and(|context| context.model_input_origin().is_some())
     {
         tool_history::fit(&mut wire, bytes.len() - budget)?;
         bytes = encoded(&wire)?;
