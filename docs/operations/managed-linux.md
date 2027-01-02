@@ -245,7 +245,8 @@ Both versions use the same result format. For a temporary build,
 `mutable_tooling` in `worker_result` states that no files were copied back.
 
 On an attached project, a version 3 command can set `"temporary": true`
-alongside `argv`. The worker mounts the original project read-only even
+alongside `argv` inside `command`. Putting an option beside `command`
+instead causes a refusal before entry. The worker mounts the original project read-only even
 when the task can write. The command starts in a disposable copy under
 `/tmp`. Use relative paths and run the build and its tests together.
 Each invocation gets a fresh copy. The final project check still sees

@@ -1,10 +1,9 @@
 //! Both typed tool calls and the editor's inline text select one closed worker command.
 use super::{adapter_failure, output_artifact_limit};
 use crate::{LinuxRecipe, recipe::Deployment, rejected};
-use milkdrift_capability::{BoundedJson, InvocationValueReference, OperationId};
+use milkdrift_capability::{BoundedJson, InputReference, InvocationValueReference, OperationId};
 use milkdrift_capability_host::{
-    AdapterError, AdapterInvocation, TaskAuthoringContract, TaskAuthoringPort,
-    managed::ManagedError,
+    AdapterError, TaskAuthoringContract, TaskAuthoringPort, managed::ManagedError,
 };
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -62,13 +61,21 @@ pub(super) struct WorkerRequest {
 }
 
 pub(super) fn parse(
-    invocation: &AdapterInvocation<'_>,
+    inputs: &[InputReference],
     recipe: &LinuxRecipe,
     attached: bool,
 ) -> Result<WorkerRequest, AdapterError> {
-    let input = invocation
-        .request()
-        .inputs()
+    // Runtime supplies instructions for direct tasks. Ignoring any other
+    // sibling could turn a misplaced temporary flag into a writable command.
+    if inputs
+        .iter()
+        .any(|input| !matches!(input.name(), "instructions" | "command"))
+    {
+        return Err(AdapterError::rejected(
+            "Put worker options inside command alongside argv. No other inputs are accepted.",
+        ));
+    }
+    let input = inputs
         .iter()
         .find(|i| i.name() == "command")
         .ok_or_else(|| AdapterError::rejected("command input is required"))?;
@@ -162,6 +169,38 @@ impl WorkerRequest {
             "contained worker returned nonzero exit"
         }
     }
+}
+
+#[test]
+fn temporary_must_be_inside_the_command_before_any_worker_entry()
+-> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::json;
+
+    let mut recipe =
+        LinuxRecipe::from_json(include_bytes!("../../tests/fixtures/owned-recipe-v2.json"))?;
+    recipe.temporary_builds = true;
+    let inline = |name: &str, value| {
+        InputReference::new(
+            name,
+            InvocationValueReference::Inline {
+                value: BoundedJson::new(value)?,
+            },
+        )
+    };
+    let command = inline("command", json!({"argv":["/usr/bin/pwd"]}))?;
+    let instructions = inline("instructions", json!("Show working directory"))?;
+    assert!(!parse(&[instructions.clone(), command.clone()], &recipe, true)?.temporary);
+    for misplaced in ["temporary", "stdout_artifact", "cwd"] {
+        let inputs = [command.clone(), inline(misplaced, json!(true))?];
+        assert!(parse(&inputs, &recipe, true).is_err());
+    }
+    let nested = inline(
+        "command",
+        json!({"argv":["/usr/bin/pwd"], "temporary":true}),
+    )?;
+    assert!(parse(std::slice::from_ref(&nested), &recipe, true)?.temporary);
+    assert!(parse(&[instructions, nested], &recipe, true)?.temporary);
+    Ok(())
 }
 
 #[test]

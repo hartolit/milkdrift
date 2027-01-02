@@ -44,4 +44,8 @@ under `target/scratch-WfIDtodn`.
   confirmed all 21 model loop tests on the integrated host at `be349bab`.
 - Coordinator checked the planner, checked admission and mock endpoints.
   Public API comparison found the approved recipe flag and the input
-  schema constructor. Run the full gate on the integrated changes.
+  schema constructor. At `2cf907d2` independent review found a misplaced
+  option could be ignored. The coordinator fixed the input reader and
+  confirmed 22 worker cases in `focus6.log`. The image owner is checking
+  duplicate tool arguments at both provider boundaries. Run the provider
+  suite, rebuild and repeat the live checks and full gate.

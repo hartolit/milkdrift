@@ -108,7 +108,7 @@ impl ManagedWorkerAdapter {
         d: &Deployment,
     ) -> Result<(WorkerRequest, Option<PinnedProject>), AdapterError> {
         let root = self.project_root(invocation, d)?;
-        let request = parse(invocation, &d.recipe, root.is_some())?;
+        let request = parse(invocation.request().inputs(), &d.recipe, root.is_some())?;
         let project = root
             .map(|root| {
                 PinnedProject::capture(
@@ -261,7 +261,8 @@ impl CapabilityAdapter for ManagedWorkerAdapter {
         let catalog = invocation.request().inputs().is_empty();
         let d = units::deployment(&self.setup).map_err(adapter_failure)?;
         let attached = self.project_root(invocation, &d)?.is_some();
-        let stdout_artifact = catalog || parse(invocation, &d.recipe, attached)?.stdout_artifact;
+        let stdout_artifact =
+            catalog || parse(invocation.request().inputs(), &d.recipe, attached)?.stdout_artifact;
         worker_envelope(&d, attached, stdout_artifact)
     }
     fn authority_requirements(&self) -> CapabilityExecutionRequirements {
@@ -375,7 +376,7 @@ impl ManagedWorkerAdapter {
             .map_err(adapter_failure)?;
         let root = self.project_root(invocation, &d)?;
         request.check_entry(
-            &parse(invocation, &d.recipe, root.is_some())?,
+            &parse(invocation.request().inputs(), &d.recipe, root.is_some())?,
             project.as_ref(),
             root.as_ref(),
         )?;
