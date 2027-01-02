@@ -6,8 +6,11 @@ record the eight corrections and repeated Sprint 4 qualification.
 
 ## Current sprint
 
-No sprint is active. The [checked delegation review](../development/verification-evidence.md#checked-delegation-on-linux)
-is complete. No successor is authorized.
+The owner asked to continue after the [delegated trial](../development/verification-evidence.md#nightwatch-with-a-delegated-check).
+Reduce repeated context in project handoffs and tool turns. Preserve the
+owner's goal and the observations that guide the next decision. Repeat the
+[bounded trial](../development/virtual-office/context/README.md) once and
+stop after the integrated review.
 
 ## Open reliability target
 
