@@ -7,11 +7,14 @@ mod tests;
 use files::{Edit, contents, inventory, project_path, revision};
 use std::fmt::Write as _;
 use std::io::{self, Error, Read, Write};
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 
 const RESPONSE: usize = 12 * 1024;
 const STREAM: usize = 4096;
+const ARG_BYTES: usize = 32_768;
+pub(super) const MAX_SCRATCH_ARGV: usize = 4096;
 
 // Worker output sits inside a JSON document that the model loop quotes
 // again. Charge for escape expansion so a control-heavy file cannot fill
@@ -103,7 +106,7 @@ fn changes(root: &Path, baseline: &Path) -> io::Result<String> {
 }
 
 pub(super) fn run(root: &Path, baseline: &Path, args: &[&str]) -> io::Result<String> {
-    if args.len() > 9 || args.iter().map(|arg| arg.len()).sum::<usize>() > 32_768 {
+    if args.len() > 9 || args.iter().map(|arg| arg.len()).sum::<usize>() > ARG_BYTES {
         return Err(Error::other(
             "Project command exceeds its argument allowance",
         ));
@@ -139,11 +142,45 @@ pub(super) fn run(root: &Path, baseline: &Path, args: &[&str]) -> io::Result<Str
         ["changes"] => changes(root, baseline)?,
         _ => {
             return Err(Error::other(
-                "Use inspect [PATH ...], read PATH [FIRST [COUNT]], patch PATH OLD NEW, replace PATH REV NEW, changes or check",
+                "Use inspect [PATH ...], read PATH [FIRST [COUNT]], patch PATH OLD NEW, replace PATH REV NEW, changes, check or scratch /PROGRAM [ARG ...]",
             ));
         }
     };
     Ok(compact(response, RESPONSE))
+}
+
+// The managed worker supplies a fresh /tmp for each command. Refuse an
+// existing directory rather than sharing a previous command's files.
+pub(super) fn scratch(root: &Path, argv: &[&str]) -> io::Result<ExitCode> {
+    let mut command = scratch_command(root, Path::new("/tmp/milkdrift-build"), argv)?;
+    // Stay inside the worker's existing capture and lifetime boundary.
+    // Successful exec replaces this process, including its exit status.
+    Err(command.exec())
+}
+
+fn scratch_command(root: &Path, work: &Path, argv: &[&str]) -> io::Result<Command> {
+    let (program, args) = argv
+        .split_first()
+        .filter(|(program, _)| Path::new(program).is_absolute())
+        .ok_or_else(|| Error::other("A temporary build requires an absolute executable path"))?;
+    if argv.len() > MAX_SCRATCH_ARGV
+        || argv.iter().any(|arg| arg.contains('\0'))
+        || argv.iter().map(|arg| arg.len()).sum::<usize>() > ARG_BYTES
+    {
+        return Err(Error::other(
+            "Use at most 4096 NUL-free arguments totalling at most 32 KiB",
+        ));
+    }
+    files::copy_project(root, work)?;
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .current_dir(work)
+        .env("PWD", work)
+        .env("TMPDIR", "/tmp")
+        .env("TMP", "/tmp")
+        .env("TEMP", "/tmp");
+    Ok(command)
 }
 
 fn capture(mut stream: impl Read) -> io::Result<String> {

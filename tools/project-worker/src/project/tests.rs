@@ -9,6 +9,8 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod scratch;
+
 fn folders(operation: impl FnOnce(&Path, &Path) -> io::Result<()>) -> io::Result<()> {
     static NONCE: AtomicU64 = AtomicU64::new(0);
     let path = std::env::temp_dir().join(format!(

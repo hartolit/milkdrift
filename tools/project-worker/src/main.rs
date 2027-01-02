@@ -15,15 +15,20 @@ fn run() -> io::Result<ExitCode> {
             "This tool needs the /project working directory",
         ));
     }
+    // Keep the command name and one excess argument so an oversized
+    // request is rejected instead of running a shortened command.
     let args = std::env::args_os()
         .skip(1)
+        .take(project::MAX_SCRATCH_ARGV + 2)
         .map(|arg| {
             arg.into_string()
                 .map_err(|_| io::Error::other("Expected UTF-8 arguments"))
         })
-        .take(10)
         .collect::<io::Result<Vec<_>>>()?;
     let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+    if let ["scratch", argv @ ..] = args.as_slice() {
+        return project::scratch(root, argv);
+    }
     if args.as_slice() == ["check"] {
         return project::check(Path::new("/usr/local/bin/milkdrift-check"));
     }

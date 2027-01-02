@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, Error, Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 // Linux x86-64 open(2). O_PATH lets us reject a FIFO or device without
@@ -13,6 +13,7 @@ const O_PATH: i32 = 0o10_000_000;
 const O_NOFOLLOW: i32 = 0o400_000;
 const MAX_FILE: usize = 256 * 1024;
 const MAX_ENTRIES: usize = 512;
+const MAX_COPY_BYTES: u64 = 16 * 1024 * 1024;
 
 fn descriptor(file: &File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
@@ -149,6 +150,46 @@ impl Entry {
 
 pub(super) fn contents(root: &Path, path: &str) -> io::Result<Vec<u8>> {
     Ok(Entry::locate(root, path)?.load()?.0)
+}
+
+// Copy all ordinary entries or refuse the build. Even an unrecognized file
+// can change how a project builds, so do not guess at exclusions.
+pub(super) fn copy_project(root: &Path, work: &Path) -> io::Result<()> {
+    let before = inventory(root)?;
+    let mut remaining = MAX_COPY_BYTES;
+    for &size in before.values() {
+        if size > MAX_FILE as u64 {
+            return Err(Error::other(
+                "Temporary builds support files of at most 256 KiB",
+            ));
+        }
+        remaining = remaining.checked_sub(size).ok_or_else(|| {
+            Error::other("Temporary builds support at most 16 MiB of project files")
+        })?;
+    }
+    // The sorted inventory lists each parent before its children. Only
+    // create new entries inside this private directory.
+    let mut directory = fs::DirBuilder::new();
+    directory.mode(0o700).create(work)?;
+    let changed = || Error::other("Project changed while copying. Retry the temporary build.");
+    for (name, &size) in &before {
+        let destination = work.join(name);
+        if name.ends_with('/') {
+            directory.create(destination)?;
+        } else {
+            let (bytes, mode) = Entry::locate(root, name)?.load()?;
+            if bytes.len() as u64 != size {
+                return Err(changed());
+            }
+            let mut file = File::create_new(destination)?;
+            file.write_all(&bytes)?;
+            file.set_permissions(Permissions::from_mode(0o600 | (mode & 0o111)))?;
+        }
+    }
+    if inventory(root)? != before {
+        return Err(changed());
+    }
+    Ok(())
 }
 
 pub(super) fn revision(text: &str) -> String {
