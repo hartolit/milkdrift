@@ -11,7 +11,8 @@ The [first-workflow handoff](handoff.md) preserves earlier observations.
 
 ## Current sprints
 
-None. The [roadmap](../../product/roadmap.md) records the open reliability target.
+[Temporary builds and recovery](builds/README.md) is in progress.
+The [roadmap](../../product/roadmap.md) records the open reliability target.
 
 ## Prepared assignments
 

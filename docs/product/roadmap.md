@@ -6,8 +6,10 @@ record the eight corrections and repeated Sprint 4 qualification.
 
 ## Current sprint
 
-None assigned. The [repeated input review](../development/verification-evidence.md#repeated-model-input-on-linux)
-is complete.
+The owner asked to continue after the [blocked build](../development/verification-evidence.md#nightwatch-with-stable-task-inputs).
+Give project workers a way to build in a temporary copy and help the
+verifier act on the checker's evidence. Run the [bounded review](../development/virtual-office/builds/README.md)
+and one unattended Nightwatch workflow, then stop.
 
 ## Open reliability target
 
