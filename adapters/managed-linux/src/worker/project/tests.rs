@@ -6,11 +6,13 @@ use std::path::Path;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-fn setup(image: Option<String>, generation: u64) -> Result<ApprovedSetup> {
+fn setup(image: Option<String>, temporary_builds: bool) -> Result<ApprovedSetup> {
+    let generation = 1;
     let mut recipe = LinuxRecipe::from_json(include_bytes!(
         "../../../tests/fixtures/owned-recipe-v2.json"
     ))?;
     recipe.model_service = ModelService::Disabled {};
+    recipe.temporary_builds = temporary_builds;
     if let Some(image) = image {
         recipe.worker_image = image;
     }
@@ -40,9 +42,10 @@ fn setup(image: Option<String>, generation: u64) -> Result<ApprovedSetup> {
 }
 
 #[cfg(target_os = "linux")]
-fn pinned(path: &Path, write: bool) -> Result<PinnedProject> {
+fn pinned(path: &Path, write: bool, temporary: bool) -> Result<PinnedProject> {
     let root = milkdrift_capability_host::capture_native_project_root(path, write)?;
-    let mut project = PinnedProject::open(root, &std::env::current_exe()?.canonicalize()?)?;
+    let mut project =
+        PinnedProject::open(root, &std::env::current_exe()?.canonicalize()?, temporary)?;
     project.source = path.join("unused-test-target");
     Ok(project)
 }
@@ -65,7 +68,7 @@ fn project_cannot_contain_the_operator_pin_executable() -> Result {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&inside, std::fs::Permissions::from_mode(0o700))?;
     let root = milkdrift_capability_host::capture_native_project_root(&project, true)?;
-    assert!(PinnedProject::open(root, &inside).is_err());
+    assert!(PinnedProject::open(root, &inside, false).is_err());
     Ok(())
 }
 
@@ -101,9 +104,9 @@ fn attachment_refuses_missing_helper_and_custom_engine_root_overlap() -> Result 
     let parent = tempfile::tempdir()?;
     let root = parent.path().join("project");
     std::fs::create_dir(&root)?;
-    let project = pinned(&root, true)?;
-    let d = units::deployment(&setup(None, 1)?)?;
-    assert!(PinnedProject::capture(project.root.clone(), &d, None).is_err());
+    let project = pinned(&root, true, false)?;
+    let d = units::deployment(&setup(None, false)?)?;
+    assert!(PinnedProject::capture(project.root.clone(), &d, None, false).is_err());
     let outside = tempfile::tempdir()?;
     project.verify_engine_paths(
         &serde_json::json!({"host":{"security":{"rootless":true}},"store":{
@@ -132,7 +135,7 @@ fn attachment_pins_original_directory_and_refuses_path_replacement() -> Result {
     let path = parent.path().join("project");
     std::fs::create_dir(&path)?;
     std::fs::write(path.join("retained"), b"original")?;
-    let project = pinned(&path, true)?;
+    let project = pinned(&path, true, false)?;
     std::fs::rename(&path, parent.path().join("original"))?;
     std::fs::create_dir(&path)?;
     std::fs::write(path.join("retained"), b"replacement")?;
@@ -151,14 +154,99 @@ fn attachment_pins_original_directory_and_refuses_path_replacement() -> Result {
     Ok(())
 }
 
+#[test]
+fn temporary_approval_changes_only_the_worker_input_version() -> Result {
+    for (enabled, version) in [(false, 2), (true, 3)] {
+        let worker = super::super::descriptor(&setup(None, enabled)?)?;
+        let operation = worker
+            .operations()
+            .get(&milkdrift_capability::OperationId::new(
+                "workspace.execute",
+            )?)
+            .ok_or("missing operation")?;
+        assert_eq!(operation.input().id().as_str(), "milkdrift.managed.worker");
+        assert_eq!(operation.input().version(), version);
+        assert_eq!(operation.output().version(), 2);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn temporary_entry_requires_the_exact_command_and_original_claim() -> Result {
+    use super::super::request::decode;
+    use serde_json::json;
+    let setup = setup(None, true)?;
+    let recipe = units::deployment(&setup)?.recipe;
+    let root = tempfile::tempdir()?;
+    let input = |value| -> Result<_> { Ok(decode(&BoundedJson::new(value)?, &recipe, true)?) };
+    let command = json!({"argv":["/usr/bin/cat","two words"],"temporary":true});
+    let request = input(command.clone())?;
+    let project = pinned(root.path(), true, request.temporary)?;
+    let current = input(json!(command.to_string()))?;
+    request.check_entry(&current, Some(&project), Some(&project.root))?;
+    let argv = super::super::task_arguments(&setup, "mdtask-test", &request.argv, Some(&project))?;
+    let [.., entrypoint, entry, image, operation, program, path] = argv.as_slice() else {
+        return Err("wrong arguments".into());
+    };
+    assert_eq!(entrypoint, "--entrypoint");
+    assert_eq!(entry, "/usr/local/bin/milkdrift-project");
+    assert_eq!(image, &recipe.worker_image);
+    let actual = json!({"Path":entry,"Args":[operation,program,path]});
+    super::verify_command(&actual, &request.argv)?;
+    assert!(
+        super::verify_command(
+            &json!({"Path":"/usr/bin/cat","Args":["two words"]}),
+            &request.argv
+        )
+        .is_err()
+    );
+    // Matching the physical argv alone would allow a writable, unwrapped call.
+    let ordinary = input(json!({"argv":request.argv}))?;
+    assert_eq!(ordinary.argv, request.argv);
+    for changed in [
+        ordinary,
+        input(json!({"argv":["/usr/bin/cat","changed"],"temporary":true}))?,
+        input(
+            json!({"argv":["/usr/bin/cat","two words"],"temporary":true,"stdout_artifact":true}),
+        )?,
+    ] {
+        assert!(
+            request
+                .check_entry(&changed, Some(&project), Some(&project.root))
+                .is_err()
+        );
+    }
+    assert!(request.check_entry(&current, None, None).is_err());
+    let read = pinned(root.path(), false, true)?;
+    assert!(
+        request
+            .check_entry(&current, Some(&project), Some(&read.root))
+            .is_err()
+    );
+    let write = pinned(root.path(), true, false)?;
+    assert!(
+        request
+            .check_entry(&current, Some(&write), Some(&project.root))
+            .is_err()
+    );
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn attachment_arguments_preserve_folder_ownership_without_relabel_or_owned_volume() -> Result {
     let root = tempfile::tempdir()?;
-    for write in [false, true] {
-        let project = pinned(root.path(), write)?;
+    for (write, temporary, mode) in [
+        (false, false, "ro"),
+        (true, false, "rw"),
+        (true, true, "ro"),
+        (false, true, "ro"),
+    ] {
+        let project = pinned(root.path(), write, temporary)?;
+        assert_eq!(project.root.write, write);
         let args = super::super::task_arguments(
-            &setup(None, 1)?,
+            &setup(None, temporary)?,
             "mdtask-test",
             &["/usr/bin/cargo".into(), "check".into()],
             Some(&project),
@@ -168,10 +256,10 @@ fn attachment_arguments_preserve_folder_ownership_without_relabel_or_owned_volum
             args.iter()
                 .any(|arg| arg == &format!("--user={PROJECT_ID}:{PROJECT_ID}"))
         );
-        assert!(args.iter().any(|arg| arg.contains(&format!(
-            "dst=/project,{},",
-            if write { "rw" } else { "ro" }
-        ))));
+        assert!(
+            args.iter()
+                .any(|arg| arg.contains(&format!("dst=/project,{mode},")))
+        );
         assert!(!args.iter().any(|arg| arg.contains("/workspace")
             || arg.contains(":U")
             || arg.contains("relabel")));
@@ -188,9 +276,15 @@ fn attachment_arguments_preserve_folder_ownership_without_relabel_or_owned_volum
 #[test]
 fn actual_attachment_requires_exact_source_access_cwd_user_and_no_extra_mounts() -> Result {
     let root = tempfile::tempdir()?;
-    for write in [false, true] {
-        let project = pinned(root.path(), write)?;
-        let mode = if write { "rw" } else { "ro" };
+    for (write, temporary, writable) in [
+        (false, false, false),
+        (true, false, true),
+        (true, true, false),
+        (false, true, false),
+    ] {
+        let project = pinned(root.path(), write, temporary)?;
+        let mode = if writable { "rw" } else { "ro" };
+        let wrong_mode = if writable { "ro" } else { "rw" };
         let value = serde_json::json!({
             "State":{"Status":"created"},
             "Config": { "WorkingDir": "/project", "User": format!("{PROJECT_ID}:{PROJECT_ID}"), "Timeout":30 },
@@ -201,7 +295,7 @@ fn actual_attachment_requires_exact_source_access_cwd_user_and_no_extra_mounts()
                 "RestartPolicy":{"Name":"no","MaximumRetryCount":0}
             },
             "Mounts": [
-                {"Type":"bind", "Destination":"/project", "Source":project.source, "RW":write, "Propagation":"rprivate",
+                {"Type":"bind", "Destination":"/project", "Source":project.source, "RW":writable, "Propagation":"rprivate",
                 "Mode":"","Options":["bind","nosuid","nodev"]},
                 {"Type":"tmpfs", "Destination":"/tmp"}
             ]
@@ -218,8 +312,15 @@ fn actual_attachment_requires_exact_source_access_cwd_user_and_no_extra_mounts()
                 serde_json::json!("always"),
             ),
             ("/HostConfig/Binds", serde_json::json!([])),
+            (
+                "/HostConfig/Binds/0",
+                serde_json::json!(format!(
+                    "{}:/project:{wrong_mode},rprivate,bind,nosuid,nodev",
+                    project.source.display()
+                )),
+            ),
             ("/Mounts/0/Source", serde_json::json!(root.path())),
-            ("/Mounts/0/RW", serde_json::json!(!write)),
+            ("/Mounts/0/RW", serde_json::json!(!writable)),
             ("/Mounts/0/Propagation", serde_json::json!("shared")),
             ("/Mounts/0/Type", serde_json::json!("volume")),
             ("/Mounts/0/Mode", serde_json::json!("Z")),
@@ -255,7 +356,7 @@ fn real_project_descriptor_mount_and_refusals() -> Result {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let image = std::env::var("MILKDRIFT_PROJECT_WORKER_IMAGE")?;
     let helper = std::path::PathBuf::from(std::env::var("MILKDRIFT_PROJECT_PIN_HELPER")?);
-    let mut setup = setup(Some(image), 1)?;
+    let mut setup = setup(Some(image), false)?;
     setup.ownership = crate::digest(format!("project-fixture-{}", std::process::id()));
     let mut deployment: Deployment = serde_json::from_value(setup.configuration.value().clone())?;
     deployment.recipe.task_timeout_ms = 30_000;
@@ -288,7 +389,7 @@ fn real_project_descriptor_mount_and_refusals() -> Result {
     let before = edited.metadata()?;
     let capture = |write| {
         let root = milkdrift_capability_host::capture_native_project_root(&path, write)?;
-        let mut project = PinnedProject::capture(root, &deployment, Some(&helper))?;
+        let mut project = PinnedProject::capture(root, &deployment, Some(&helper), false)?;
         project.stage()?;
         Result::Ok(project)
     };

@@ -32,9 +32,16 @@ Use [orchestration](../../practices/orchestration.md),
 Shared checkout. The coordinator owns Cargo and commits. Evidence lives
 under `target/scratch-WfIDtodn`.
 
-- Image owner is implementing the scratch command. Next test the helper.
-- Managed worker owner is handling the read-only mount and command. Next
-  run worker tests and check the prepared scope before and after entry.
-- Recovery owner is handling check feedback. Next run the model loop tests.
-- Coordinator is capturing baseline APIs. Next check planning, tool
-  descriptions and installation against the managed command contract.
+- Image owner returned the bounded copy and tests at `ac67bc30`. The
+  coordinator confirmed 12 passes and built the offline image. A temporary
+  compile, an overwrite in the copy and a refused absolute write all
+  left the owner file and project unchanged.
+- Managed worker owner corrected the test borrow. The managed suite
+  passed. The coordinator updated result wording and fixed a missed test
+  caller, then confirmed 21 worker tests in `focus5.log`. Repeat the
+  live commands with this build and fetch each result through the CLI.
+- Recovery owner returned the diagnostic retention logic. The coordinator
+  confirmed all 21 model loop tests on the integrated host at `be349bab`.
+- Coordinator checked the planner, checked admission and mock endpoints.
+  Public API comparison found the approved recipe flag and the input
+  schema constructor. Run the full gate on the integrated changes.

@@ -1,6 +1,25 @@
 use super::enforcement::private_id_mappings;
 
 #[test]
+fn temporary_results_explain_output_lifetime_within_the_original_bound()
+-> Result<(), Box<dyn std::error::Error>> {
+    let result = super::result_document("\0", "\n", false, Some(i32::MIN), true);
+    assert_eq!(result.get("stdout"), Some(&serde_json::json!("\0")));
+    assert_eq!(result.get("stderr"), Some(&serde_json::json!("\n")));
+    assert!(
+        result
+            .get("mutable_tooling")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|text| text.contains("No files copied back"))
+    );
+    let overhead = super::result_document("", "", false, Some(i32::MIN), true);
+    assert!(
+        u64::try_from(serde_json::to_vec(&overhead)?.len())? <= super::output_artifact_limit(0)?
+    );
+    Ok(())
+}
+
+#[test]
 fn worker_duration_reserves_task_and_every_cleanup_helper_without_overflow() {
     assert_eq!(super::execution_duration_ms(1_000, false), Some(692_240));
     assert_eq!(super::execution_duration_ms(1_000, true), Some(738_255));
@@ -252,6 +271,7 @@ fn encoded_output_bound_covers_escaping_replacement_and_extreme_exit_codes()
         &String::from_utf8_lossy(&stderr),
         false,
         Some(i32::MIN),
+        false,
     );
     let bound = super::output_artifact_limit((stdout.len() + stderr.len()) as u64)?;
     assert!(serde_json::to_vec(&document)?.len() as u64 <= bound);

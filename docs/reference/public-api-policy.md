@@ -51,6 +51,12 @@ The model provider uses `AdapterExecutionContext::model_input_origin` to
 identify host-managed tool turns and show the original selection. Only
 the host can set it. It grants no access to the original input bytes.
 
+`LinuxRecipe::temporary_builds` binds the image operator's choice to
+the approved recipe digest. Existing JSON recipes omit the field. Set
+it to false in Rust literals to retain the original behavior. Managed
+Linux uses the host's `worker_input_schema` to advertise which commands
+the model can request. The worker still validates each command at entry.
+
 ## Surface ownership
 
 Blueprint task definitions and bindings are semantic contracts consumed by runtime/control and

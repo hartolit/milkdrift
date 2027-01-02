@@ -228,6 +228,13 @@ new work. A readable result can include `project_worker` with the selected
 capability, generation, access and working directory. This shows what the
 task could use. Check the execution record to see whether a model used it.
 
+An attached worker approved for [temporary builds](../operations/managed-linux.md#use-a-project-folder)
+also accepts `"temporary":true` alongside `argv`. That call starts in a
+fresh copy with the original mounted read-only. Build and test together
+using relative paths. No files are copied back. Check the command's
+`worker_result` for its outcome. The task's project selection still
+describes the access granted for the entire task.
+
 ## Ordinary task routes
 
 | Method and route | Purpose |

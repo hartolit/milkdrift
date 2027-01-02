@@ -12,6 +12,7 @@ fn recipe() -> Result<LinuxRecipe> {
         schema_version: 2,
         name: ManagedName::new("slotbook")?,
         worker_image: format!("sha256:{}", "a".repeat(64)),
+        temporary_builds: false,
         worker_network: WorkerNetwork::None,
         worker_limits: milkdrift_managed_linux::ContainerLimits {
             memory_bytes: 536_870_912,
@@ -37,6 +38,28 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result {
 }
 
 #[test]
+fn temporary_builds_require_an_explicit_image_approval() -> Result {
+    let original = recipe()?;
+    let mut document = serde_json::to_value(&original)?;
+    assert!(document.get("temporary_builds").is_none());
+    let read = |value: &serde_json::Value| -> Result<LinuxRecipe> {
+        Ok(LinuxRecipe::from_json(&serde_json::to_vec(value)?)?)
+    };
+    assert_eq!(read(&document)?, original);
+    let fields = document.as_object_mut().ok_or("missing recipe object")?;
+    fields.insert("temporary_builds".into(), false.into());
+    assert_eq!(read(&document)?.reference()?, original.reference()?);
+    *document
+        .get_mut("temporary_builds")
+        .ok_or("missing setting")? = true.into();
+    let approved = read(&document)?;
+    assert!(approved.temporary_builds);
+    assert_ne!(approved.reference()?, original.reference()?);
+    assert_eq!(serde_json::to_value(approved)?, document);
+    Ok(())
+}
+
+#[test]
 fn typed_recipe_refuses_raw_engine_unit_injection_and_floating_inputs() -> Result {
     let valid = serde_json::to_value(recipe()?)?;
     for (key, bad) in [
@@ -53,6 +76,8 @@ fn typed_recipe_refuses_raw_engine_unit_injection_and_floating_inputs() -> Resul
         ("unit", serde_json::json!("[Service]\nExecStart=/bin/sh")),
         ("memory_bytes", serde_json::json!(0)),
         ("worker_network", serde_json::json!("host")),
+        ("temporary_builds", serde_json::json!("true")),
+        ("temporary_builds", serde_json::Value::Null),
         ("family", serde_json::json!("arbitrary")),
         (
             "model_service",

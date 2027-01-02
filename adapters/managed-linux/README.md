@@ -28,6 +28,13 @@ and group to a non-root identity without changing ownership or relabeling the fo
 directory separate from the daemon executable, manager state and Podman storage. A trusted worker
 image can read every accessible file in the selected folder, including credentials left there.
 
+An operator can approve an image with the [temporary build helper](../../tools/project-worker/README.md#build-without-leaving-files-in-the-project)
+by setting `temporary_builds` in the recipe. A command with `"temporary":true`
+then gets a read-only project mount and runs in a writable copy under
+`/tmp`. The worker reports this choice in `worker_result`. Output files
+disappear with that container. The task retains its original path claim
+through cleanup. An ordinary edit still uses the selected project access.
+
 The daemon configures `ManagedWorkerAdapter::with_project_pin_helper` with its own executable.
 The adapter checks the created container's identity, command, lifetime, user mappings and bind
 options before start. A private mount namespace lets the helper bind an open descriptor for the

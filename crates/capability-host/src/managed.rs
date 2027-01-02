@@ -8,10 +8,13 @@
 
 mod adapter;
 mod protected;
+mod worker;
 pub(crate) use adapter::{
     MANAGED_COMMAND_SCHEMA_ID, managed_command_limits, parse_managed_request,
 };
 pub use adapter::{ManagedLifecycleAdapter, managed_lifecycle_descriptor};
+pub(crate) use worker::temporary_builds;
+pub use worker::worker_input_schema;
 
 use milkdrift_authority::{
     AuthorityEvaluator, AuthorityOperation, AuthorityRequest, BoundaryTimeMillis,

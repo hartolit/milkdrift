@@ -36,6 +36,7 @@ fn attached_model_adapter_passes_shared_conformance_with_durable_holds() -> Resu
             schema_version: 2,
             name: ManagedName::new("recipe")?,
             worker_image: format!("sha256:{}", "a".repeat(64)),
+            temporary_builds: false,
             worker_network: WorkerNetwork::None,
             worker_limits: milkdrift_managed_linux::ContainerLimits {
                 memory_bytes: 536_870_912,

@@ -16,6 +16,7 @@ const PROJECT_ID: u64 = 65_534;
 
 pub(super) struct PinnedProject {
     root: NativePathRoot,
+    temporary: bool,
     #[cfg(target_os = "linux")]
     directory: File,
     helper: PathBuf,
@@ -50,6 +51,7 @@ impl PinnedProject {
         root: NativePathRoot,
         d: &Deployment,
         helper: Option<&Path>,
+        temporary: bool,
     ) -> Result<Self, ManagedError> {
         let helper = helper
             .ok_or_else(|| rejected("Podman attachment needs the configured daemon pin helper"))?;
@@ -81,15 +83,16 @@ impl PinnedProject {
                 ));
             }
         }
-        Self::open(root, helper)
+        Self::open(root, helper, temporary)
     }
 
     #[cfg(target_os = "linux")]
-    fn open(root: NativePathRoot, helper: &Path) -> Result<Self, ManagedError> {
+    fn open(root: NativePathRoot, helper: &Path, temporary: bool) -> Result<Self, ManagedError> {
         let directory = open_directory(&root.physical, &root.identity)?;
         let project = Self {
             directory,
             root,
+            temporary,
             helper: helper.to_owned(),
             source: PathBuf::new(),
         };
@@ -97,12 +100,18 @@ impl PinnedProject {
         Ok(project)
     }
     #[cfg(not(target_os = "linux"))]
-    fn open(_root: NativePathRoot, _helper: &Path) -> Result<Self, ManagedError> {
+    fn open(_root: NativePathRoot, _helper: &Path, _temporary: bool) -> Result<Self, ManagedError> {
         Err(rejected("project attachments require Linux"))
     }
 
-    pub(super) fn root(&self) -> &NativePathRoot {
-        &self.root
+    pub(super) fn matches(&self, root: &NativePathRoot, temporary: bool) -> bool {
+        &self.root == root && self.temporary == temporary
+    }
+
+    // Narrow the mount for this command while retaining the complete
+    // accepted claim for revalidation, including its original write bit.
+    fn writable(&self) -> bool {
+        self.root.write && !self.temporary
     }
 
     pub(super) fn revalidate(&self) -> Result<(), ManagedError> {
@@ -190,7 +199,7 @@ impl PinnedProject {
             format!(
                 "type=bind,src={},dst=/project,{},bind-propagation=rprivate,bind-nonrecursive",
                 self.source.display(),
-                if self.root.write { "rw" } else { "ro" }
+                if self.writable() { "rw" } else { "ro" }
             ),
             "--workdir=/project".into(),
             "--env=HOME=/tmp".into(),
@@ -254,7 +263,7 @@ impl PinnedProject {
             ));
         }
         let expected = format!("{}:/project:", self.source.display());
-        let mode = if self.root.write { "rw" } else { "ro" };
+        let mode = if self.writable() { "rw" } else { "ro" };
         let binds = value
             .pointer("/HostConfig/Binds")
             .and_then(serde_json::Value::as_array);
@@ -295,7 +304,7 @@ impl PinnedProject {
                         && mount.get("Source").and_then(serde_json::Value::as_str)
                             == self.source.to_str()
                         && mount.get("RW").and_then(serde_json::Value::as_bool)
-                            == Some(self.root.write)
+                            == Some(self.writable())
                         && mount.get("Propagation").and_then(serde_json::Value::as_str)
                             == Some("rprivate")
                         && mount.get("Mode").and_then(serde_json::Value::as_str) == Some("")

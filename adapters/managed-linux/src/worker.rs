@@ -4,7 +4,8 @@ pub(crate) use enforcement::verify_limits;
 mod project;
 mod request;
 use crate::{
-    LinuxManagedPlatform, WorkerNetwork, command, digest, platform_error, rejected, units,
+    LinuxManagedPlatform, WorkerNetwork, command, digest, platform_error, recipe::Deployment,
+    rejected, units,
 };
 use milkdrift_authority::{CapabilityExecutionRequirements, NetworkProfileRef};
 use milkdrift_capability::managed::{
@@ -16,11 +17,12 @@ use milkdrift_capability::{
     CapabilityId, CapabilityObservation, DescriptorBuilder, ErrorClass, ExecutionTrustClass,
     ExtensionKey, IdempotencyBehavior, InvocationAdmissionEnvelope, InvocationEvent,
     InvocationEventKind, InvocationFailure, InvocationTerminal, Locality, OperationContract,
-    OperationId, SchemaContract, SchemaId, SideEffectClass, StreamingMode, TerminalStatus,
+    OperationId, SideEffectClass, StreamingMode, TerminalStatus,
 };
 use milkdrift_capability_host::{
     AdapterError, AdapterInvocation, AdapterReporter, CapabilityAdapter, InvocationDataAccess,
-    MaterializationLimits, managed::ManagedError,
+    MaterializationLimits,
+    managed::{ManagedError, worker_input_schema},
 };
 use milkdrift_capability_host::{PreparedAdapterExecution, TaskAuthoringContract};
 use milkdrift_persistence::managed::{
@@ -84,8 +86,9 @@ impl ManagedWorkerAdapter {
     fn project_root(
         &self,
         invocation: &AdapterInvocation<'_>,
+        d: &Deployment,
     ) -> Result<Option<milkdrift_persistence::NativePathRoot>, AdapterError> {
-        let worker = descriptor(&self.setup).map_err(adapter_failure)?;
+        let worker = worker_descriptor(&self.setup, d).map_err(adapter_failure)?;
         invocation
             .resolution()
             .validate_against(&worker)
@@ -102,17 +105,33 @@ impl ManagedWorkerAdapter {
     fn capture(
         &self,
         invocation: &AdapterInvocation<'_>,
-    ) -> Result<Option<PinnedProject>, AdapterError> {
-        let d = units::deployment(&self.setup).map_err(adapter_failure)?;
-        self.project_root(invocation)?
-            .map(|root| PinnedProject::capture(root, &d, self.project_pin_helper.as_deref()))
+        d: &Deployment,
+    ) -> Result<(WorkerRequest, Option<PinnedProject>), AdapterError> {
+        let root = self.project_root(invocation, d)?;
+        let request = parse(invocation, &d.recipe, root.is_some())?;
+        let project = root
+            .map(|root| {
+                PinnedProject::capture(
+                    root,
+                    d,
+                    self.project_pin_helper.as_deref(),
+                    request.temporary,
+                )
+            })
             .transpose()
-            .map_err(adapter_failure)
+            .map_err(adapter_failure)?;
+        Ok((request, project))
     }
 }
 
 pub(crate) fn descriptor(setup: &ApprovedSetup) -> Result<CapabilityDescriptor, ManagedError> {
-    let d = units::deployment(setup)?;
+    worker_descriptor(setup, &units::deployment(setup)?)
+}
+
+fn worker_descriptor(
+    setup: &ApprovedSetup,
+    d: &Deployment,
+) -> Result<CapabilityDescriptor, ManagedError> {
     let binding = ManagedBinding {
         installation: d.installation.clone(),
         generation: d.generation,
@@ -122,15 +141,9 @@ pub(crate) fn descriptor(setup: &ApprovedSetup) -> Result<CapabilityDescriptor, 
             mutation: true,
         }],
     };
-    let schema = SchemaContract::new(
-        SchemaId::new("milkdrift.managed.worker").map_err(rejected)?,
-        2,
-        BoundedJson::new(serde_json::json!({"type":"object"})).map_err(rejected)?,
-    )
-    .map_err(rejected)?;
     let contract = OperationContract::new(
-        schema.clone(),
-        schema,
+        worker_input_schema(d.recipe.temporary_builds).map_err(rejected)?,
+        worker_input_schema(false).map_err(rejected)?,
         BTreeSet::from([StreamingMode::None]),
         CancellationBehavior::BestEffort,
         IdempotencyBehavior::Unsupported,
@@ -167,14 +180,23 @@ fn result_document(
     stderr: &str,
     success: bool,
     exit_code: Option<i32>,
+    temporary: bool,
 ) -> serde_json::Value {
-    serde_json::json!({"stdout":stdout,"stderr":stderr,"success":success,"exit_code":exit_code,"mutable_tooling":"workspace experiments require explicit image promotion"})
+    let tooling = if temporary {
+        "Temporary build. No files copied back to /project."
+    } else {
+        "workspace experiments require explicit image promotion"
+    };
+    serde_json::json!({
+        "stdout":stdout, "stderr":stderr, "success":success, "exit_code":exit_code,
+        "mutable_tooling":tooling
+    })
 }
 
 pub(crate) fn output_artifact_limit(raw: u64) -> Result<u64, ManagedError> {
     // Each input byte needs at most six JSON bytes, including invalid UTF-8 replacement. False
     // and the smallest signed exit code give the longest fixed fields in this result document.
-    let overhead = serde_json::to_vec(&result_document("", "", false, Some(i32::MIN)))
+    let overhead = serde_json::to_vec(&result_document("", "", false, Some(i32::MIN), false))
         .map_err(rejected)?
         .len() as u64;
     raw.checked_mul(6)
@@ -195,11 +217,10 @@ fn execution_duration_ms(task_timeout_ms: u64, attached: bool) -> Option<u64> {
 }
 
 fn worker_envelope(
-    setup: &ApprovedSetup,
+    d: &Deployment,
     attached: bool,
     stdout_artifact: bool,
 ) -> Result<InvocationAdmissionEnvelope, AdapterError> {
-    let d = units::deployment(setup).map_err(adapter_failure)?;
     let duration = execution_duration_ms(d.recipe.task_timeout_ms, attached)
         .ok_or_else(|| AdapterError::rejected("worker attempt duration bound overflow"))?;
     Ok(InvocationAdmissionEnvelope::new(
@@ -229,7 +250,7 @@ impl CapabilityAdapter for ManagedWorkerAdapter {
         true
     }
     fn planning_envelope(&self, attached: bool) -> Option<InvocationAdmissionEnvelope> {
-        worker_envelope(&self.setup, attached, true).ok()
+        worker_envelope(&units::deployment(&self.setup).ok()?, attached, true).ok()
     }
     fn admission_envelope(
         &self,
@@ -238,9 +259,10 @@ impl CapabilityAdapter for ManagedWorkerAdapter {
         // A model tool's catalog query reserves the largest command. A real
         // invocation must still provide a valid command during preparation.
         let catalog = invocation.request().inputs().is_empty();
-        let stdout_artifact = catalog || parse(invocation)?.stdout_artifact;
-        let attached = self.project_root(invocation)?.is_some();
-        worker_envelope(&self.setup, attached, stdout_artifact)
+        let d = units::deployment(&self.setup).map_err(adapter_failure)?;
+        let attached = self.project_root(invocation, &d)?.is_some();
+        let stdout_artifact = catalog || parse(invocation, &d.recipe, attached)?.stdout_artifact;
+        worker_envelope(&d, attached, stdout_artifact)
     }
     fn authority_requirements(&self) -> CapabilityExecutionRequirements {
         let mut requirements = CapabilityExecutionRequirements::default();
@@ -262,9 +284,9 @@ impl CapabilityAdapter for ManagedWorkerAdapter {
         self: Arc<Self>,
         invocation: &AdapterInvocation<'_>,
     ) -> Result<PreparedAdapterExecution, AdapterError> {
-        let request = parse(invocation)?;
-        let envelope = self.admission_envelope(invocation)?;
-        let project = self.capture(invocation)?;
+        let d = units::deployment(&self.setup).map_err(adapter_failure)?;
+        let (request, project) = self.capture(invocation, &d)?;
+        let envelope = worker_envelope(&d, project.is_some(), request.stdout_artifact)?;
         Ok(PreparedAdapterExecution::new(
             envelope,
             move |invocation, reporter| {
@@ -277,12 +299,9 @@ impl CapabilityAdapter for ManagedWorkerAdapter {
         invocation: &AdapterInvocation<'_>,
         reporter: &dyn AdapterReporter,
     ) -> Result<(), AdapterError> {
-        self.execute_prepared(
-            invocation,
-            reporter,
-            parse(invocation)?,
-            self.capture(invocation)?,
-        )
+        let d = units::deployment(&self.setup).map_err(adapter_failure)?;
+        let (request, project) = self.capture(invocation, &d)?;
+        self.execute_prepared(invocation, reporter, request, project)
     }
     fn cancel(
         &self,
@@ -350,15 +369,16 @@ impl ManagedWorkerAdapter {
         request: WorkerRequest,
         mut project: Option<PinnedProject>,
     ) -> Result<(), AdapterError> {
-        if self.project_root(invocation)?.as_ref() != project.as_ref().map(PinnedProject::root) {
-            return Err(AdapterError::rejected(
-                "prepared project scope changed before entry",
-            ));
-        }
         let d = self
             .platform
             .check_owner(&self.setup)
             .map_err(adapter_failure)?;
+        let root = self.project_root(invocation, &d)?;
+        request.check_entry(
+            &parse(invocation, &d.recipe, root.is_some())?,
+            project.as_ref(),
+            root.as_ref(),
+        )?;
         let id = managed_use_id(invocation.request().invocation());
         // Register the creator before recording physical intent. A resolver first cancels and
         // joins this ownership scope; it cannot release an absence check ahead of late creation.
@@ -440,6 +460,7 @@ impl ManagedWorkerAdapter {
                     &String::from_utf8_lossy(&output.stderr),
                     output.success,
                     output.exit_code,
+                    request.temporary,
                 ))
                 .map_err(adapter_failure)?;
                 // JSON escaping can expand raw output; reserve and enforce the encoded maximum.
@@ -517,9 +538,7 @@ impl ManagedWorkerAdapter {
                                 ErrorClass::Provider,
                                 false,
                                 "worker_exit",
-                                if project.is_some() && output.exit_code==Some(125) {
-                                    "Podman could not start the private project attachment. Inspect worker_result for the rootless runtime diagnostic"
-                                } else {"contained worker returned nonzero exit"},
+                                request.exit_message(project.is_some(), output.exit_code),
                                 None,
                             )
                             .map_err(adapter_failure)?,

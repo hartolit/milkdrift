@@ -133,7 +133,7 @@ fn check_guidance_preserves_failures_in_the_current_turn_and_history()
 
 #[test]
 fn worker_tool_describes_the_closed_command_without_a_working_directory() {
-    let inputs = worker_inputs();
+    let inputs = worker_inputs(false);
     assert_eq!(
         inputs.get("additionalProperties"),
         Some(&serde_json::json!(false))
@@ -158,4 +158,38 @@ fn worker_tool_describes_the_closed_command_without_a_working_directory() {
         serde_json::from_str::<serde_json::Value>(WORKER_EXAMPLE).ok(),
         Some(serde_json::json!({"inputs":{"command":{"argv":["/usr/bin/cat","file"]}}}))
     );
+}
+
+#[test]
+fn temporary_commands_require_the_approved_worker_input_contract()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::managed::{temporary_builds, worker_input_schema};
+    use milkdrift_capability::{SchemaContract, SchemaId};
+    use serde_json::json;
+
+    let other = SchemaContract::new(
+        SchemaId::new("other.worker")?,
+        3,
+        BoundedJson::new(json!({"type":"object"}))?,
+    )?;
+    for (contract, expected) in [
+        (worker_input_schema(false)?, false),
+        (worker_input_schema(true)?, true),
+        (other, false),
+    ] {
+        let inputs = worker_inputs(temporary_builds(&contract));
+        assert_eq!(
+            inputs.pointer("/properties/command/properties/temporary/type"),
+            expected.then_some(&json!("boolean")),
+        );
+        assert_eq!(
+            inputs.pointer("/properties/command/required"),
+            Some(&json!(["argv"]))
+        );
+        assert_eq!(
+            inputs.pointer("/properties/command/additionalProperties"),
+            Some(&json!(false))
+        );
+    }
+    Ok(())
 }

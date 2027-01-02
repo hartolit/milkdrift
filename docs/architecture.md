@@ -74,7 +74,10 @@ settings edit leaves the task binding untouched. Capability host checks native
 directory identities and claims for file tools and configured processes during
 preparation and entry. For a selected Podman worker, managed Linux pins the
 directory for the bounded start. Redb ties the managed use to the same frozen
-task or model tool step. An uncertain stop keeps the installation and the
+task or model tool step. An approved temporary build keeps that claim
+but narrows the actual mount to read-only. The worker image helper copies
+the project into the container's temporary filesystem and runs the command
+there. The daemon never merges those files into the project. An uncertain stop keeps the installation and the
 overlapping host paths protected. The browser and CLI only project this decision.
 
 The daemon keeps a shared method separate from the workflow that will use it.

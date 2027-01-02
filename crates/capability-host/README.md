@@ -162,16 +162,24 @@ For a task requiring a [project check](../../docs/reference/control-api.md#proje
 the host maps each named edit, read or check to a fixed argument list
 for the [image helper](../../tools/project-worker/README.md). The host
 checks each process entry and reserves the final tool call for verification.
-It sends compact worker output back to the model and keeps raw observations
-as evidence. If the inline request fills up, the host drops complete
-earlier exchanges with a notice. The original messages and latest
+The verifier can check an existing solution before editing. A failure
+shows the check number, exit status, remaining calls and standard error
+before routine output. The host keeps raw observations as evidence.
+If the inline request fills up, the host drops complete earlier exchanges
+with a notice. When that removes the last failed check, the notice can
+carry a short excerpt identified by call number. It may predate later
+edits. The next check replaces it. The original messages and latest
 exchange must fit. A passing check closes the tool catalog for the final answer.
 Only the host can supply that task's check receipt.
 
 For other Podman projects, the model sees the worker's closed command schema.
-The working directory is fixed at `/project`. Pass `inputs.command.argv` and
-optionally `inputs.command.stdout_artifact`. An extra field such as `cwd`
-causes the worker to reject the request before execution.
+Pass `inputs.command.argv` and optionally `inputs.command.stdout_artifact`.
+The command normally starts in `/project`. Only a worker approved for
+[temporary builds](../../tools/project-worker/README.md#build-without-leaving-files-in-the-project)
+offers `inputs.command.temporary`. Setting it to true runs one command
+in a fresh copy. Use relative paths for the build and its tests in that
+call. Save source changes separately. An extra field such as `cwd` causes
+the worker to reject the request before execution.
 
 For project tasks, both selection and preparation check the registered operation's tool support.
 A text-only model can run with an explicit empty tool list. Selecting process calls requires

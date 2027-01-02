@@ -105,6 +105,10 @@ pub struct LinuxRecipe {
     pub name: ManagedName,
     /// Exact preloaded worker image. Floating tags never resolve at apply time.
     pub worker_image: String,
+    /// The approved image includes the project helper for commands in disposable copies.
+    /// Omit this on other images to keep the original worker contract and recipe digest.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub temporary_builds: bool,
     /// Worker network choice.
     pub worker_network: WorkerNetwork,
     /// Independent limits for the temporary worker container.

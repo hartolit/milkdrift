@@ -1,6 +1,6 @@
 //! Both typed tool calls and the editor's inline text select one closed worker command.
 use super::{adapter_failure, output_artifact_limit};
-use crate::{recipe::Deployment, rejected};
+use crate::{LinuxRecipe, recipe::Deployment, rejected};
 use milkdrift_capability::{BoundedJson, InvocationValueReference, OperationId};
 use milkdrift_capability_host::{
     AdapterError, AdapterInvocation, TaskAuthoringContract, TaskAuthoringPort,
@@ -51,15 +51,21 @@ pub(super) fn authoring(
     )]))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct WorkerRequest {
     pub(super) argv: Vec<String>,
     #[serde(default)]
     pub(super) stdout_artifact: bool,
+    #[serde(default)]
+    pub(super) temporary: bool,
 }
 
-pub(super) fn parse(invocation: &AdapterInvocation<'_>) -> Result<WorkerRequest, AdapterError> {
+pub(super) fn parse(
+    invocation: &AdapterInvocation<'_>,
+    recipe: &LinuxRecipe,
+    attached: bool,
+) -> Result<WorkerRequest, AdapterError> {
     let input = invocation
         .request()
         .inputs()
@@ -71,10 +77,14 @@ pub(super) fn parse(invocation: &AdapterInvocation<'_>) -> Result<WorkerRequest,
             "command must be bounded inline JSON",
         ));
     };
-    decode(value)
+    decode(value, recipe, attached)
 }
 
-fn decode(value: &BoundedJson) -> Result<WorkerRequest, AdapterError> {
+pub(super) fn decode(
+    value: &BoundedJson,
+    recipe: &LinuxRecipe,
+    attached: bool,
+) -> Result<WorkerRequest, AdapterError> {
     let parsed;
     let document = if let Some(text) = value.value().as_str() {
         let json = milkdrift_contracts::parse_json_without_duplicates(text.as_bytes())
@@ -84,7 +94,24 @@ fn decode(value: &BoundedJson) -> Result<WorkerRequest, AdapterError> {
     } else {
         value.value()
     };
-    let request = WorkerRequest::deserialize(document).map_err(adapter_failure)?;
+    // Serde also accepts positional structs. Require the closed object
+    // before inspecting field presence for the selected worker generation.
+    let fields = document
+        .as_object()
+        .ok_or_else(|| AdapterError::rejected("Expected a worker command object"))?;
+    if fields.contains_key("temporary") {
+        if !recipe.temporary_builds {
+            return Err(AdapterError::rejected(
+                "The installed worker does not offer temporary builds",
+            ));
+        }
+        if !attached {
+            return Err(AdapterError::rejected(
+                "A temporary command requires an attached project",
+            ));
+        }
+    }
+    let mut request = WorkerRequest::deserialize(document).map_err(adapter_failure)?;
     if request.argv.iter().any(|a| a.contains('\0'))
         || !request.argv.first().is_some_and(|a| a.starts_with('/'))
     {
@@ -92,17 +119,62 @@ fn decode(value: &BoundedJson) -> Result<WorkerRequest, AdapterError> {
             "worker command needs an absolute container executable and NUL-free arguments",
         ));
     }
+    if request.temporary {
+        // Validate the requested executable before adding the image helper.
+        // Keep the flag too. A direct invocation of that path has no special mount.
+        request.argv.splice(
+            0..0,
+            ["/usr/local/bin/milkdrift-project".into(), "scratch".into()],
+        );
+    }
     Ok(request)
+}
+
+impl WorkerRequest {
+    pub(super) fn check_entry(
+        &self,
+        current: &Self,
+        project: Option<&super::PinnedProject>,
+        root: Option<&milkdrift_persistence::NativePathRoot>,
+    ) -> Result<(), AdapterError> {
+        if self != current {
+            return Err(AdapterError::rejected(
+                "prepared worker command changed before entry",
+            ));
+        }
+        match (project, root) {
+            (None, None) if !self.temporary => Ok(()),
+            (Some(project), Some(root)) if project.matches(root, self.temporary) => Ok(()),
+            _ => Err(AdapterError::rejected(
+                "prepared project scope changed before entry",
+            )),
+        }
+    }
+
+    pub(super) fn exit_message(&self, attached: bool, code: Option<i32>) -> &'static str {
+        if self.temporary && matches!(code, Some(125..=127)) {
+            "Inspect worker_result. If the temporary command could not start, check the executable and /usr/local/bin/milkdrift-project scratch support in the image."
+        } else if self.temporary {
+            "Temporary command failed. Inspect worker_result for the exit status and diagnostic."
+        } else if attached && code == Some(125) {
+            "Podman could not start the private project attachment. Inspect worker_result for the rootless runtime diagnostic"
+        } else {
+            "contained worker returned nonzero exit"
+        }
+    }
 }
 
 #[test]
 fn command_text_and_tool_input_share_one_closed_request() -> Result<(), Box<dyn std::error::Error>>
 {
+    let recipe =
+        LinuxRecipe::from_json(include_bytes!("../../tests/fixtures/owned-recipe-v2.json"))?;
     let valid = serde_json::json!({"argv":["/usr/bin/cat","README"],"stdout_artifact":true});
     for input in [valid.clone(), serde_json::Value::String(valid.to_string())] {
-        let request = decode(&BoundedJson::new(input)?)?;
+        let request = decode(&BoundedJson::new(input)?, &recipe, false)?;
         assert_eq!(request.argv, ["/usr/bin/cat", "README"]);
         assert!(request.stdout_artifact);
+        assert!(!request.temporary);
     }
     for text in [
         r#"{"argv":["/bin/true"],"argv":["/bin/false"]}"#,
@@ -113,7 +185,67 @@ fn command_text_and_tool_input_share_one_closed_request() -> Result<(), Box<dyn 
         r#"{"argv":[]}"#,
         "not a command",
     ] {
-        assert!(decode(&BoundedJson::new(text.into())?).is_err());
+        assert!(decode(&BoundedJson::new(text.into())?, &recipe, true).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn temporary_is_an_explicit_attached_command_on_an_approved_image()
+-> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::json;
+    let legacy =
+        LinuxRecipe::from_json(include_bytes!("../../tests/fixtures/owned-recipe-v2.json"))?;
+    let mut recipe = legacy.clone();
+    recipe.temporary_builds = true;
+    for enabled in [false, true] {
+        let valid = json!({"temporary":enabled,"argv":["/usr/bin/cat","two words","", "--scratch"],"stdout_artifact":true});
+        for value in [valid.clone(), json!(valid.to_string())] {
+            let input = BoundedJson::new(value)?;
+            assert!(decode(&input, &legacy, true).is_err());
+            assert!(decode(&input, &recipe, false).is_err());
+            let request = decode(&input, &recipe, true)?;
+            assert_eq!(request.temporary, enabled);
+            assert!(request.stdout_artifact);
+            if enabled {
+                assert_eq!(
+                    request.argv,
+                    [
+                        "/usr/local/bin/milkdrift-project",
+                        "scratch",
+                        "/usr/bin/cat",
+                        "two words",
+                        "",
+                        "--scratch"
+                    ]
+                );
+                assert!(
+                    request
+                        .exit_message(true, Some(127))
+                        .contains("scratch support")
+                );
+                assert!(
+                    !request
+                        .exit_message(true, Some(2))
+                        .contains("scratch support")
+                );
+            } else {
+                assert_eq!(request.argv, ["/usr/bin/cat", "two words", "", "--scratch"]);
+            }
+        }
+    }
+    for text in [
+        r#"{"temporary":true,"argv":["relative"]}"#,
+        r#"{"temporary":true,"argv":["/bin/cat","\u0000"]}"#,
+        r#"{"temporary":"true","argv":["/bin/cat"]}"#,
+        r#"{"temporary":null,"argv":["/bin/cat"]}"#,
+        r#"{"temporary":true,"temporary":false,"argv":["/bin/cat"]}"#,
+        r#"{"temporary":true,"cwd":"/project","argv":["/bin/cat"]}"#,
+        r#"[["/bin/cat"],false,true]"#,
+    ] {
+        let input = BoundedJson::new(text.into())?;
+        assert!(decode(&input, &recipe, true).is_err());
+        assert!(decode(&input, &legacy, false).is_err());
     }
     Ok(())
 }

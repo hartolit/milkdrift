@@ -129,12 +129,16 @@ pub(super) fn process_definition(
         } else {
             "read-only"
         };
-        (
-            format!(
-                "Run a command in Podman worker {capability} with the {access} project. The working directory is fixed at /project. Omit cwd. Start argv with an absolute executable path, for example {WORKER_EXAMPLE}. For shell syntax use [\"/bin/sh\",\"-c\",\"...\"] if installed."
-            ),
-            worker_inputs(),
-        )
+        let temporary = crate::managed::temporary_builds(snapshot.operation_contract().input());
+        let mut description = format!(
+            "Run in Podman worker {capability}. The {access} project is at /project. Omit cwd. Start argv with an absolute executable path, for example {WORKER_EXAMPLE}. For shell syntax use [\"/bin/sh\",\"-c\",\"...\"] if installed."
+        );
+        if temporary {
+            description.push_str(
+                " For builds and tests set inputs.command.temporary=true. Build and run in one call using relative paths. The copy disappears afterwards. Save edits separately without temporary.",
+            );
+        }
+        (description, worker_inputs(temporary))
     } else {
         (
             format!(
@@ -165,15 +169,27 @@ pub(super) fn process_definition(
 
 // Describe the worker's typed command. The registered worker still parses the
 // actual request and enforces the project binding before process entry.
-fn worker_inputs() -> serde_json::Value {
+fn worker_inputs(temporary: bool) -> serde_json::Value {
+    let mut fields = serde_json::Map::from_iter([
+        (
+            "argv".into(),
+            serde_json::json!({"type":"array","minItems":1,"items":{"type":"string"}}),
+        ),
+        (
+            "stdout_artifact".into(),
+            serde_json::json!({"type":"boolean"}),
+        ),
+    ]);
+    if temporary {
+        fields.insert("temporary".into(), serde_json::json!({
+            "type":"boolean", "description":"Run in a fresh project copy. /project is read-only. No files are copied back."
+        }));
+    }
     serde_json::json!({
         "type":"object", "required":["command"], "additionalProperties": false,
         "properties":{"command":{
             "type":"object", "required":["argv"], "additionalProperties": false,
-            "properties":{
-                "argv":{"type":"array","minItems":1,"items":{"type":"string"}},
-                "stdout_artifact":{"type":"boolean"}
-            }
+            "properties":fields
         }}
     })
 }

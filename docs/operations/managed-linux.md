@@ -235,6 +235,28 @@ standard output, standard error and exit status. With a model the selected
 worker is its only process tool. A worker label on the result shows the
 selection even if the model never called it.
 
+For builds that should leave no files behind, approve an image containing
+the [project helper with scratch support](../../tools/project-worker/README.md#build-without-leaving-files-in-the-project).
+Set `"temporary_builds": true` in its recipe and review the new digest
+before applying it. Allow enough space in `worker_limits.temporary_bytes`
+for the copy and the build together. This offers worker input version 3.
+Omitting the setting keeps version 2 and its existing command format.
+Both versions use the same result format. For a temporary build,
+`mutable_tooling` in `worker_result` states that no files were copied back.
+
+On an attached project, a version 3 command can set `"temporary": true`
+alongside `argv`. The worker mounts the original project read-only even
+when the task can write. The command starts in a disposable copy under
+`/tmp`. Use relative paths and run the build and its tests together.
+Each invocation gets a fresh copy. The final project check still sees
+the submitted folder. Omit `temporary` for ordinary edits and for
+commands on the installation's working volume.
+
+If a temporary command fails, inspect `worker_result`. A missing or
+outdated helper requires a compatible image. A failed copy can mean
+the project exceeds the helper's limits or contains unsupported files.
+The worker never retries the command against the writable folder.
+
 Run the daemon under the rootless user session with a private runtime
 directory, Podman and `/usr/bin/unshare`. The start helper needs a private
 mount namespace. It pins a nonrecursive bind to the reviewed device and
