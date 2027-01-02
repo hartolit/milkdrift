@@ -6,20 +6,20 @@ record the eight corrections and repeated Sprint 4 qualification.
 
 ## Current sprint
 
-The owner asked to continue after the [blocked build](../development/verification-evidence.md#nightwatch-with-stable-task-inputs).
-Give project workers a way to build in a temporary copy and help the
-verifier act on the checker's evidence. Run the [bounded review](../development/virtual-office/builds/README.md)
-and one unattended Nightwatch workflow, then stop.
+None assigned. The [temporary build review](../development/verification-evidence.md#temporary-builds-and-recovery-on-linux)
+is complete.
 
 ## Open reliability target
 
 The [five direct Nightwatch trials](../development/verification-evidence.md#nightwatch-with-a-reserved-check)
 produced one independent pass against a target of four. Keep that result
-separate from the two delegated trials with a required final check.
+separate from the three delegated trials with a required final check.
 The [first passed](../development/verification-evidence.md#nightwatch-with-a-delegated-check).
 The [second blocked](../development/verification-evidence.md#nightwatch-with-stable-task-inputs)
-on a leftover executable. The [open question](../development/virtual-office/whiteboard/discussions/product-model/authoring-and-control.md)
-is how to keep temporary builds out of the submitted project.
+on a leftover executable. The [third](../development/verification-evidence.md#nightwatch-after-temporary-builds)
+left a project that passed independently but exceeded the input budget
+before verification. The [open question](../development/virtual-office/whiteboard/discussions/product-model/authoring-and-control.md)
+is how to keep room for verification after long build commands.
 
 ## Scope
 

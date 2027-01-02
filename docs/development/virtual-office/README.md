@@ -11,7 +11,7 @@ The [first-workflow handoff](handoff.md) preserves earlier observations.
 
 ## Current sprints
 
-[Temporary builds and recovery](builds/README.md) is in progress.
+None.
 The [roadmap](../../product/roadmap.md) records the open reliability target.
 
 ## Prepared assignments
@@ -19,6 +19,11 @@ The [roadmap](../../product/roadmap.md) records the open reliability target.
 None.
 
 ## Preserved history
+
+Git checkpoint `45d7850a` preserves the temporary build assignment and
+checked handoffs. The [Linux evidence](../verification-evidence.md#temporary-builds-and-recovery-on-linux)
+distinguishes the installed command checks from Qwen's own copies and
+the independent pass from a workflow blocked before verification.
 
 Git checkpoint `ec5838d4` preserves the repeated input assignment and
 checked handoffs. The [Linux evidence](../verification-evidence.md#repeated-model-input-on-linux)
