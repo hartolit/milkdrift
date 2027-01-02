@@ -114,14 +114,20 @@ reviews, repeated billing terms and token limits inside model responses
 can point to the same field of another selected response. Each call keeps
 its own usage, reservation, request digest and any accounting error.
 
-In an OpenAI-compatible workflow tool loop, earlier process replies can
-also shed repeated output text. The adapter checks the byte count and
-digest against the retained artifact, keeps the reference and marks
-`omitted_bytes`. It starts with the oldest successes, then older failures,
-stopping as soon as the body fits. The entire latest tool round stays
-intact, as do calls, statuses, failure details and the separately published
-command results. Only the provider's copy changes. The host retains its
-original observations.
+In an OpenAI-compatible workflow tool loop, an earlier command may
+repeat a whole source file in its output and again in a build script.
+First the adapter checks output text against the byte count and digest
+of its retained artifact. It keeps the reference and marks `omitted_bytes`,
+starting with the oldest successes and then older failures.
+
+If the body is still too large, the adapter can shorten earlier successful
+process and temporary build calls with verified output. It replaces the
+arguments in the outgoing history with `omitted_argument_bytes` and the
+`blake3` digest of the original JSON argument string. The marker cannot
+run as a command. Each call keeps its name, ID, status and result links.
+Failed calls keep their arguments. The latest tool round stays intact.
+Reduction stops as soon as the body fits. The host retains the complete
+observations and command results.
 
 If required material still exceeds the limit, preparation stops locally
 and reports the needed and available bytes. Select fewer inputs, split

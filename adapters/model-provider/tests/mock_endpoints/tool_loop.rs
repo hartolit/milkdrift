@@ -579,38 +579,51 @@ fn a_required_command_receipt_distinguishes_success_from_a_model_claim() -> Test
     Ok(())
 }
 
-#[test]
-fn tight_context_keeps_the_latest_process_output_without_an_extra_turn() -> TestResult {
-    let run = |limit: u64| -> TestResult<(Value, Value)> {
-        let (address, server) = sequence(
-            vec![
-                tool("process_0", json!({"inputs":{}})),
-                tool("process_0", json!({"inputs":{}})),
-                super::effect_stages::complete_response(),
-            ],
-            None,
-        )?;
-        let mut profile = serde_json::to_value(endpoint(&address)?)?;
-        *profile
-            .pointer_mut("/limits/max_request_bytes")
-            .ok_or("missing request limit")? = json!(limit);
-        let fixture = ModelFixture::with_tools(
-            serde_json::from_value(profile)?,
-            "Run the configured process twice.",
-            Arc::new(Allow),
-            Arc::new(NoFaults),
-            vec![process_tool()?],
-            vec![],
-        )?;
-        let dispatch = fixture.runtime.tick(1)?.pop().ok_or("missing start")?;
-        fixture.runtime.execute(dispatch)?;
-        let requests = server.join().map_err(|_| "fixture server panicked")?;
-        let state = fixture.state()?;
-        assert_eq!(
-            state.state,
-            milkdrift_runtime::TaskState::Completed,
+fn run_process_pair(
+    arguments: &Value,
+    limit: u64,
+    expected: milkdrift_runtime::TaskState,
+) -> TestResult<Vec<Value>> {
+    use milkdrift_runtime::TaskState;
+    let call = tool("process_0", arguments.clone());
+    let mut replies = vec![call.clone(), call];
+    if expected == TaskState::Completed {
+        replies.push(super::effect_stages::complete_response());
+    }
+    let (address, server) = sequence(replies, None)?;
+    let mut profile = serde_json::to_value(endpoint(&address)?)?;
+    *profile
+        .pointer_mut("/limits/max_request_bytes")
+        .ok_or("missing request limit")? = json!(limit);
+    let fixture = ModelFixture::with_tools(
+        serde_json::from_value(profile)?,
+        "Run the configured process twice.",
+        Arc::new(Allow),
+        Arc::new(NoFaults),
+        vec![process_tool()?],
+        vec![],
+    )?;
+    let dispatch = fixture.runtime.tick(1)?.pop().ok_or("missing start")?;
+    fixture.runtime.execute(dispatch)?;
+    let requests = server.join().map_err(|_| "fixture server panicked")?;
+    let state = fixture.state()?;
+    assert_eq!(state.state, expected, "{state:?}");
+    let requests = requests?;
+    if expected == TaskState::Failed {
+        assert!(
+            state
+                .reason
+                .as_deref()
+                .is_some_and(|s| s.contains("required context needs")),
             "{state:?}"
         );
+        let steps = state
+            .frozen
+            .and_then(|start| start.steps)
+            .ok_or("missing entries")?;
+        assert_eq!(steps.entries.len(), 4);
+        assert_eq!(requests.len(), 2);
+    } else {
         let result = state.result.ok_or("missing terminal result")?;
         let nested = result
             .terminal
@@ -619,16 +632,29 @@ fn tight_context_keeps_the_latest_process_output_without_an_extra_turn() -> Test
             .ok_or("missing nested usage")?;
         assert_eq!(nested.invocations().process(), 2);
         assert_eq!(nested.invocations().model(), 2);
-        let requests = requests?;
-        let [_, second, last] = requests.as_slice() else {
-            return Err("expected exactly three model requests".into());
-        };
-        let body = |request: &str| -> TestResult<Value> {
+        assert_eq!(requests.len(), 3);
+    }
+    requests
+        .iter()
+        .map(|request| -> TestResult<Value> {
             let bytes = request.split_once("\r\n\r\n").ok_or("missing body")?.1;
             assert!(u64::try_from(bytes.len())? <= limit);
             Ok(serde_json::from_str(bytes)?)
-        };
-        Ok((body(second)?, body(last)?))
+        })
+        .collect()
+}
+
+#[test]
+fn tight_context_keeps_the_latest_process_output_without_an_extra_turn() -> TestResult {
+    let run = |limit| -> TestResult<(Value, Value)> {
+        let [_, second, last]: [Value; 3] = run_process_pair(
+            &json!({"inputs":{}}),
+            limit,
+            milkdrift_runtime::TaskState::Completed,
+        )?
+        .try_into()
+        .map_err(|_| "expected exactly three model requests")?;
+        Ok((second, last))
     };
     let result = |wire: &Value, message: usize| -> TestResult<Value> {
         let text = wire
@@ -673,6 +699,47 @@ fn tight_context_keeps_the_latest_process_output_without_an_extra_turn() -> Test
             .and_then(Value::as_str),
         Some(stdout)
     );
+    Ok(())
+}
+
+#[test]
+fn tight_context_handles_a_331_byte_shortfall_and_refuses_a_byte_beyond_reduction() -> TestResult {
+    use milkdrift_runtime::TaskState;
+    let arguments = json!({"inputs":{"source":"line \"✓\"\n".repeat(90)}});
+    let run = |limit| run_process_pair(&arguments, limit, TaskState::Completed);
+    let mut full = run(limits().max_request_bytes)?;
+    let full = full.pop().ok_or("missing full turn")?;
+    let limit = u64::try_from(full.to_string().len())? - 331;
+    let reduced = run(limit)?;
+    let [_, second, last] = reduced.as_slice() else {
+        return Err("missing process turn".into());
+    };
+    let earlier = "/messages/2/tool_calls/0/function/arguments";
+    let latest = "/messages/4/tool_calls/0/function/arguments";
+    let original = arguments.to_string();
+    assert_eq!(full.pointer(earlier), Some(&json!(original)));
+    assert_eq!(second.pointer(earlier), Some(&json!(original)));
+    assert_eq!(last.pointer(latest), Some(&json!(original)));
+    let marker = json!({"omitted_argument_bytes":original.len(),
+        "blake3":blake3::hash(original.as_bytes()).to_hex().as_str()});
+    assert_eq!(last.pointer(earlier), Some(&json!(marker.to_string())));
+    assert!(
+        last.pointer("/messages/3/content")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.contains("omitted_bytes"))
+    );
+    assert!(
+        last.pointer("/messages/5/content")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.contains("real process tool result"))
+    );
+    let minimum = u64::try_from(last.to_string().len())?;
+    let exact = run(minimum)?;
+    assert_eq!(
+        exact.last().map(|wire| wire.to_string().len()),
+        Some(last.to_string().len())
+    );
+    run_process_pair(&arguments, minimum - 1, TaskState::Failed)?;
     Ok(())
 }
 

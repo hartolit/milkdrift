@@ -161,7 +161,9 @@ with no tools can describe a fix but cannot apply it. Repeated copies of
 the same response fields can share prompt space. When a prompt is too
 large, the [model adapter](../../adapters/model-provider/README.md#fit-the-available-context)
 can link repeated evidence and keep older command output by reference.
-It preserves the latest tool round. If the required context still cannot
+If necessary, it can replace the arguments of older successful process
+calls with their size and digest when it can verify the output. The
+latest tool round stays intact. If the required context still cannot
 fit, the task reports the byte shortfall before sending the request.
 Shared admission validates connections to declared future outputs or actual retained named results,
 including source permissions and correction compatibility. Contextual actions expose prospective
