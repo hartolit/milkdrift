@@ -316,6 +316,12 @@ It resolves the actual inputs before freezing a new start. A planner starting
 and their direct predecessors. Control expands those choices into required
 tasks with success dependencies and named answers. The frozen selection
 supplies the capability and reviewed project generation.
+For an [inspection](reference/control-api.md#planning-a-single-goal),
+the project supplies a second model and its reviewed revision. Control
+binds that worker to native file reads on the selected folder. Runtime
+checks the selected model at admission and dispatch. The primary model
+still owns any required final check. The host executes the tools and
+stores each worker's answer through the ordinary task path.
 [Planning](../crates/runtime/src/tasks/planning.rs) asks control for the
 reviewed project defaults and the host for the cost of the selected model
 and tools. Runtime applies the same cumulative account rules used at entry

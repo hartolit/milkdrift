@@ -9,7 +9,7 @@ pub mod method;
 mod project;
 mod task;
 mod task_project;
-pub use project::{ProjectEnvironment, ProjectSettings};
+pub use project::{ProjectEnvironment, ProjectSettings, ProjectToolAssistant};
 pub use task_project::{TaskExecution, TaskProjectAccess, TaskProjectBinding, TaskProjectFolder};
 
 pub use identity::{IdentityError, NodeId, RevisionId, TaskId, WorkflowId};

@@ -482,6 +482,7 @@ mod tests {
                 identity: root.identity,
             },
             settings: milkdrift_blueprint::ProjectSettings {
+                tool_assistant: None,
                 environment: ProjectEnvironment::Podman {
                     capability: "managed.build.worker".into(),
                     operation: "workspace.execute".into(),
@@ -609,6 +610,7 @@ mod tests {
                 identity: root.identity,
             },
             settings: ProjectSettings {
+                tool_assistant: None,
                 environment: ProjectEnvironment::Host,
                 allow_changes: true,
             },

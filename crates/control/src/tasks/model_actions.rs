@@ -38,6 +38,7 @@ const EXECUTION_HINT: &str = "For project defaults, execution takes only kind pr
 const LENGTH_HINT: &str = "The model reached its output limit. Return one short decision and only the changes needed for that decision.";
 const STEPS_HINT: &str = "The steps array must contain at least one step. If a decision is missing, return a question instead.";
 const ACCESS_HINT: &str = "Use only the access choices offered in the current plan. Combine steps if needed to fit the current limit.";
+const INSPECT_HINT: &str = "Use inspect only when offered, with an empty after list. Make the steps that need the findings depend on it, including any required final project check.";
 const FORMAT_HINT: &str = "Return steps or a question. Give each step a unique name, after, use, instructions and done_when. List only other steps in after and avoid cycles.";
 const SIZE_HINT: &str = "A step and the original goal exceed the input limit together. Shorten the step. The worker already receives the complete owner_goal.";
 const CHECK_HINT: &str = r#"Return steps or a question. Choose one final project or check step. List earlier project steps in its "after" field, or use one project step for all the work."#;
@@ -105,8 +106,21 @@ fn format_hints(
     response: &ModelResponseDocument,
     error: &ControlError,
 ) -> Option<String> {
+    let steps = response
+        .body()
+        .structured()
+        .and_then(|value| value.value().get("steps")?.as_array());
+    let mut inspections = steps
+        .into_iter()
+        .flatten()
+        .take(MAX_TASK_BATCH_ACTIONS)
+        .filter(|step| step.get("use").and_then(Value::as_str) == Some("inspect"));
     if matches!(error, ControlError::InvalidContract(reason) if reason == CHECK_HINT) {
-        return Some(CHECK_HINT.to_owned());
+        return Some(if inspections.next().is_some() {
+            format!("{CHECK_HINT}\n{INSPECT_HINT}")
+        } else {
+            CHECK_HINT.to_owned()
+        });
     }
     if !record.task.definition.requires_final_project_check()
         && let Some(hints) = action_hints(response)
@@ -116,10 +130,6 @@ fn format_hints(
     if !record.expects_plan().ok()? {
         return None;
     }
-    let steps = response
-        .body()
-        .structured()
-        .and_then(|value| value.value().get("steps")?.as_array());
     let hint = if matches!(error, ControlError::InvalidContract(reason) if reason == SIZE_HINT) {
         SIZE_HINT
     } else if steps.is_some_and(Vec::is_empty) {
@@ -128,7 +138,16 @@ fn format_hints(
         error,
         ControlError::Runtime(milkdrift_runtime::RuntimeError::InvalidTransition(_))
     ) {
-        ACCESS_HINT
+        if inspections.any(|step| {
+            !step
+                .get("after")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
+        }) {
+            INSPECT_HINT
+        } else {
+            ACCESS_HINT
+        }
     } else {
         FORMAT_HINT
     };
@@ -302,6 +321,7 @@ impl TaskControlService {
                         settings: milkdrift_blueprint::ProjectSettings {
                             environment: milkdrift_blueprint::ProjectEnvironment::Host,
                             allow_changes: false,
+                            tool_assistant: None,
                         },
                         access: milkdrift_blueprint::TaskProjectAccess::None,
                         tools: Vec::new(),
@@ -651,7 +671,7 @@ impl TaskControlService {
         }.into();
         // The reason survives restart and may also contain a decoder error.
         // Only these fixed hints can become instructions.
-        const HINTS: [&str; 10] = [
+        const HINTS: [&str; 11] = [
             BIND_HINT,
             ADD_HINT,
             EDIT_HINT,
@@ -662,6 +682,7 @@ impl TaskControlService {
             FORMAT_HINT,
             SIZE_HINT,
             CHECK_HINT,
+            INSPECT_HINT,
         ];
         if let Some(reason) = admission.reason.as_deref()
             && reason.lines().all(|line| HINTS.contains(&line))

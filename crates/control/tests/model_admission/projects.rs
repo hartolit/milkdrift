@@ -20,6 +20,18 @@ use std::path::Path;
 mod checked;
 
 const WORKER: &str = "managed.fixture.worker";
+pub(super) const ASSISTANT: &str = "inspection-model";
+
+pub(super) fn assistant_resolver() -> TestResult<super::DeterministicExecutor> {
+    let mut value: serde_json::Value = serde_json::from_slice(include_bytes!(
+        "../../../capability/tests/fixtures/descriptor-v1.json"
+    ))?;
+    *value
+        .pointer_mut("/descriptor/identity")
+        .ok_or("missing identity")? = json!(ASSISTANT);
+    let document = super::CapabilityDescriptorDocument::from_json(&serde_json::to_vec(&value)?)?;
+    Ok(super::DeterministicExecutor::new(document.body().clone()))
+}
 
 // Only resolve the project process. The model fixture publishes its own
 // response, so a required check cannot succeed on the strength of text.
@@ -67,15 +79,28 @@ fn register_environment(
     root: &Path,
     environment: ProjectEnvironment,
 ) -> TestResult<ProjectRecord> {
+    register_settings(
+        fixture,
+        root,
+        ProjectSettings {
+            environment,
+            allow_changes: true,
+            tool_assistant: None,
+        },
+    )
+}
+
+fn register_settings(
+    fixture: &Fixture,
+    root: &Path,
+    settings: ProjectSettings,
+) -> TestResult<ProjectRecord> {
     let project = ProjectRecord {
         id: "project:future".into(),
         name: DaemonDisplayName::new("Follow-up work")?,
         generation: 1,
         folder: milkdrift_capability_host::capture_native_project_root(root, true)?,
-        settings: ProjectSettings {
-            environment,
-            allow_changes: true,
-        },
+        settings,
     };
     fixture.store.mutate_project(
         request("attach", &project, None)?,
@@ -679,6 +704,7 @@ fn without_files(mut definition: TaskDefinition) -> TaskDefinition {
         settings: ProjectSettings {
             environment: ProjectEnvironment::Host,
             allow_changes: false,
+            tool_assistant: None,
         },
         access: TaskProjectAccess::None,
         tools: Vec::new(),

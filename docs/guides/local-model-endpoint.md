@@ -125,7 +125,22 @@ Authorize both destinations for the data they will receive. Files stay
 on the tool host, but a model receives the contents returned by its
 tools. Its answer can repeat them.
 
-For an ordinary Linux project workflow, save a [method](../reference/control-api.md#shared-methods)
+For [one delegated goal](../reference/control-api.md#planning-a-single-goal)
+on Linux, select **Tool assistant** in the project settings. Choose a
+model that can use file tools. Review the folder and save. This model
+may receive the goal and inspection instructions and read files anywhere
+in the folder on the host, even when other workers run in Podman.
+It cannot run commands or edit files in an inspection.
+
+Try a goal such as “Find the first failing assertion in build.log and
+suggest a fix.” The planner decides whether to ask the assistant. Open
+the resulting tasks to see which model ran each step and what it returned.
+Both models spend from the same grant. A second model adds a handoff, so
+compare completion, request sizes and elapsed time on the same work
+before assuming a saving. Turn the assistant off to remove the option
+from future plans.
+
+To specify exactly which model handles each task, save a [method](../reference/control-api.md#shared-methods)
 with two tasks. This needs permission to edit methods. A person with
 permission to use the saved method can run it under their own grant.
 
@@ -145,8 +160,7 @@ permission to use the saved method can run it under their own grant.
 
 Each task has its own request allowance and spends from the same
 workflow grant. A fixed command can run directly without a helper.
-The [single-goal planner](../reference/control-api.md#planning-a-single-goal)
-still uses its own model for every step. Methods cannot add tasks to a
+Methods cannot add tasks to a
 delegated plan with a required final project check.
 
 ## Transport and unsupported features

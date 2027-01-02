@@ -324,7 +324,7 @@ pub(super) fn resolve_definition(
             ))
         };
     };
-    let (expected, settings, access, mut tools) = match &definition.execution {
+    let (expected, mut settings, access, mut tools) = match &definition.execution {
         TaskExecution::Project {
             expected_generation,
         } => {
@@ -376,6 +376,13 @@ pub(super) fn resolve_definition(
                 expected,
                 actual: project.generation,
             },
+        ));
+    }
+    if settings.tool_assistant.is_some()
+        && settings.tool_assistant != project.settings.tool_assistant
+    {
+        return Err(invalid(
+            "The tool assistant must match the model and version selected for this project.",
         ));
     }
     if access == TaskProjectAccess::Write && !project.settings.allow_changes {
@@ -445,6 +452,19 @@ pub(super) fn resolve_definition(
             write: access == TaskProjectAccess::Write,
         }],
     };
+    if matches!(definition.execution, TaskExecution::Explicit { .. })
+        && definition.actions.is_some()
+        && definition.inputs.is_empty()
+    {
+        // A planner can delegate a project read without receiving tools itself.
+        // A narrower folder selection must never turn into a whole-project read.
+        settings.tool_assistant =
+            if definition.paths.is_empty() || definition.paths == whole_project {
+                project.settings.tool_assistant.clone()
+            } else {
+                None
+            };
+    }
     if !definition.paths.is_empty() {
         if access == TaskProjectAccess::None
             || definition
@@ -521,7 +541,7 @@ fn invalid(message: impl Into<String>) -> ControlError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use milkdrift_blueprint::ProjectSettings;
+    use milkdrift_blueprint::{ProjectSettings, ProjectToolAssistant, TaskActionPolicy};
     use milkdrift_persistence::{DaemonDisplayName, NativePathRoot};
 
     fn project() -> Result<ProjectRecord, Box<dyn std::error::Error>> {
@@ -538,6 +558,7 @@ mod tests {
             settings: ProjectSettings {
                 environment: ProjectEnvironment::Host,
                 allow_changes: true,
+                tool_assistant: None,
             },
         })
     }
@@ -620,6 +641,48 @@ mod tests {
     }
 
     #[test]
+    fn a_planner_cannot_override_the_assistant_or_widen_a_narrow_scope()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut project = project()?;
+        let assistant = ProjectToolAssistant {
+            capability: "model:inspector".into(),
+            generation: 3,
+        };
+        let mut planner = definition(assistant.inspection(project.generation))?;
+        planner.actions = Some(TaskActionPolicy {
+            automatic_repair: true,
+            require_project_check: false,
+        });
+        for selected in [
+            None,
+            Some(ProjectToolAssistant {
+                capability: "model:other".into(),
+                ..assistant.clone()
+            }),
+            Some(ProjectToolAssistant {
+                generation: 4,
+                ..assistant.clone()
+            }),
+        ] {
+            project.settings.tool_assistant = selected;
+            let error = resolve_definition(&mut planner, Some(&project), None)
+                .err()
+                .ok_or("accepted an unreviewed assistant")?;
+            assert!(error.to_string().contains("tool assistant"));
+        }
+        project.settings.tool_assistant = Some(assistant);
+        planner.paths = vec![TaskPathAccess {
+            path: "/projects/work/notes".into(),
+            write: false,
+        }];
+        resolve_definition(&mut planner, Some(&project), None)?;
+        let binding = planner.execution.binding().ok_or("missing binding")?;
+        assert!(binding.settings.tool_assistant.is_none());
+        assert_eq!(binding.paths, planner.paths);
+        Ok(())
+    }
+
+    #[test]
     fn coupled_overrides_refuse_readonly_host_process_and_wrong_tools()
     -> Result<(), Box<dyn std::error::Error>> {
         let project = project()?;
@@ -630,6 +693,7 @@ mod tests {
                 generation: 1,
             },
             allow_changes: false,
+            tool_assistant: None,
         };
         let mut task = definition(TaskExecution::Explicit {
             expected_generation: 4,
@@ -687,6 +751,7 @@ mod tests {
                 generation: 2,
             },
             allow_changes: false,
+            tool_assistant: None,
         };
         let inherited = TaskExecution::Project {
             expected_generation: 4,

@@ -276,6 +276,16 @@ and access choices across restarts. A fresh retry sees the cost of earlier
 attempts. Admission checks known costs for the actual selection again.
 Only entry can reserve resources.
 
+A project owner can choose a model for file questions. A single-goal
+planner sees `inspect` only when the reviewed folder and model still
+match, the grant permits the read and the estimated cost fits. This
+step gets the original goal and a question about known paths. It can
+read files but receives no earlier answers, commands or write access.
+Other workers can depend on its findings. A checked goal still needs
+a final project worker on the planner's model after every inspection.
+If the assistant's registered version changes before dispatch, the
+step cannot silently switch to a different model.
+
 [Planner context](src/tasks/authoring.rs) for edits follows the task's direct connections.
 The example keeps the selected executor and the scope of any tools but starts
 with a worker. A planner must explicitly ask a later task to propose changes.

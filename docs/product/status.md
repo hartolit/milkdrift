@@ -86,8 +86,11 @@ named answer for both clients after checking access.
 
 An ordinary project workflow can [pair a tool helper with a second model](../guides/local-model-endpoint.md#reuse-a-tool-helper-and-a-second-model).
 A saved method can repeat those choices with new inputs. Each model
-receives the evidence selected for its task. There is no project-wide
-tool model setting. The single-goal planner uses its own model for each step.
+receives the evidence selected for its task. On Linux a project owner
+can also choose a **Tool assistant** once. A single-goal planner can ask
+that model to read files and report findings. Other steps, including a
+required final check, stay on the planner's model. The assistant is off
+by default. The project choice does not redirect existing tool calls.
 
 Configured external processes and models perform tasks. Authorized models can
 propose future work. Control checks the proposal through the ordinary admission

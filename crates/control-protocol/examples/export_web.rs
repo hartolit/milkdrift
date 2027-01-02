@@ -7,7 +7,7 @@ use milkdrift_control_protocol::methods::{
 use milkdrift_control_protocol::projects::{
     ProjectCommandDto, ProjectCommandRequest, ProjectDirectoryDto, ProjectDirectoryPageDto,
     ProjectDto, ProjectEnvironmentChoiceDto, ProjectEnvironmentDto, ProjectEnvironmentPageDto,
-    ProjectPageDto, ProjectReceiptDto, ProjectSettingsDto,
+    ProjectPageDto, ProjectReceiptDto, ProjectSettingsDto, ProjectToolAssistantDto,
 };
 use milkdrift_control_protocol::task_execution::{
     TaskExecutionDto, TaskProjectAccessDto, TaskProjectBindingDto, TaskProjectFolderDto,
@@ -52,6 +52,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         MethodReceiptDto::decl(&config),
         MethodOriginDto::decl(&config),
         ProjectEnvironmentDto::decl(&config),
+        ProjectToolAssistantDto::decl(&config),
         ProjectSettingsDto::decl(&config),
         ProjectDto::decl(&config),
         ProjectPageDto::decl(&config),

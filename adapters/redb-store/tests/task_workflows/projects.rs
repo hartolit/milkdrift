@@ -24,6 +24,7 @@ fn project(path: &Path, id: &str) -> TestResult<ProjectRecord> {
             write: false,
         },
         settings: ProjectSettings {
+            tool_assistant: None,
             environment: ProjectEnvironment::Host,
             allow_changes: false,
         },

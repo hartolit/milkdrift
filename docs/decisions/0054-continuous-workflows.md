@@ -520,6 +520,19 @@ use separately prepared worktrees. Never manage branches or merge files implicit
 external model can use permitted tools on the workflow daemon. Model location alone never grants
 file access. If a workflow requires read-only operations, refuse a process that cannot enforce this restriction.
 
+Let a project owner offer a particular model revision for file inspections.
+An independent read-only task can return a finding without sending its tool
+history to the next model. Routing every call through another model would add
+a second decision and another data destination even for a fixed command.
+Keep inspections optional and show their host folder and model before start.
+The existing grant covers both models. An inspection cannot inherit the
+project's process access or satisfy a required final check.
+
+Carry the choice in the reviewed project settings. Omit it when off so
+existing commands still compare exactly. Require matching clients and daemon
+for [Control 3.26](../reference/versions.md). Older readers refuse the new
+field. A model change needs a new review before another inspection can use it.
+
 Keep existing Podman owned-volume operation separate. For project-backed tools select a distinct
 rootless attachment mode with a pinned source, matching access and verified working directory
 at `/project`. Inspect actual mounts, mappings, propagation, generation, lifetime and cleanup.

@@ -5,6 +5,7 @@ use milkdrift_control_protocol::projects::{
 };
 fn settings(write: bool) -> ProjectSettingsDto {
     ProjectSettingsDto {
+        tool_assistant: None,
         environment: ProjectEnvironmentDto::Host,
         allow_changes: write,
     }
@@ -242,6 +243,7 @@ async fn accepted_project_bindings_survive_settings_edits_and_exact_replay() -> 
     owner(&mut config)?;
     let daemon = start(config.clone().validate(directory.path())?, CONTROLLER_TOKEN).await?;
     let process_settings = ProjectSettingsDto {
+        tool_assistant: None,
         environment: ProjectEnvironmentDto::Process {
             capability: "golden-local-process".into(),
             operation: "process.execute".into(),
@@ -320,6 +322,7 @@ async fn accepted_project_bindings_survive_settings_edits_and_exact_replay() -> 
                 project_id: project.id.clone(),
                 expected_generation: 1,
                 settings: ProjectSettingsDto {
+                    tool_assistant: None,
                     environment: ProjectEnvironmentDto::Host,
                     allow_changes: false,
                 },
@@ -585,6 +588,7 @@ async fn project_process_enters_the_selected_folder_and_requires_current_permiss
                 name: "Repository".into(),
                 folder: folder.to_string_lossy().into(),
                 settings: ProjectSettingsDto {
+                    tool_assistant: None,
                     environment: ProjectEnvironmentDto::Process {
                         capability: "golden-local-process".into(),
                         operation: "process.execute".into(),

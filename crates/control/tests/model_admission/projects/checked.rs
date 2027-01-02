@@ -12,6 +12,8 @@ use milkdrift_runtime::{TaskState, WorkflowState};
 use serde_json::{Value, json};
 use std::{path::Path, sync::atomic::Ordering};
 
+#[path = "checked/assistant.rs"]
+mod assistant;
 #[path = "checked/runtime.rs"]
 mod runtime;
 

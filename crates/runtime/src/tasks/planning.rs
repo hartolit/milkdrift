@@ -4,7 +4,8 @@ use super::{TASK_OUTPUT_BYTES, TaskRecord, TaskRuntime, WorkflowRecord, account,
 use crate::RuntimeError;
 use milkdrift_authority::AuthorityBudget;
 use milkdrift_blueprint::{
-    MAX_TASK_BATCH_ACTIONS, ProjectEnvironment, TaskExecution, TaskProjectAccess, TaskTool,
+    MAX_TASK_BATCH_ACTIONS, ProjectEnvironment, TaskDefinition, TaskExecution, TaskInputBinding,
+    TaskInputValue, TaskProjectAccess, TaskTool,
 };
 use milkdrift_capability::InvocationAdmissionEnvelope;
 
@@ -52,6 +53,7 @@ impl Forecast {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Options {
     pub(super) limit: u64,
     pub(super) access: Vec<&'static str>,
@@ -173,7 +175,7 @@ pub(super) fn options(
         let quote = project
             .as_ref()
             .and_then(|worker| runtime.planning_quote(workflow, worker));
-        let process = project.is_some_and(|worker| {
+        let process = project.as_ref().is_some_and(|worker| {
             worker
                 .tools
                 .iter()
@@ -185,6 +187,29 @@ pub(super) fn options(
             &["project"]
         };
         options.offer(workflow, &forecast, quote.as_ref(), modes)?;
+        // Never propose a second model on an unknown estimate. For a
+        // checked goal try the actual pair, including currency and tools,
+        // and leave all existing choices intact if it cannot fit.
+        if !options.uncertain
+            && options.limit > u64::from(checked)
+            && (!checked || options.access.contains(&"check"))
+            && let Some((worker, minimum)) = quote
+            && let Some(reader) = project
+                .as_ref()
+                .and_then(|worker| inspection(source, worker))
+            && let Some(cost) = runtime.planning_quote(workflow, &reader)
+        {
+            if checked {
+                forecast.charge(workflow, &worker, minimum)?;
+            }
+            let mut candidate = options.clone();
+            candidate.limit -= u64::from(checked);
+            candidate.offer(workflow, &forecast, Some(&cost), &["inspect"])?;
+            if candidate.access.contains(&"inspect") {
+                candidate.limit += u64::from(checked);
+                options = candidate;
+            }
+        }
     }
     // A report alone can't satisfy a checked goal, even if it is affordable.
     if checked && options.limit == 1 {
@@ -194,6 +219,75 @@ pub(super) fn options(
         options.limit = 0;
     }
     Ok(options)
+}
+
+// Use the same reviewed root and assistant for the forecast and for
+// comparison with the actual worker resolved by control. No process,
+// writable scope, previous response or check follows the planner here.
+pub(super) fn inspection(
+    source: &TaskDefinition,
+    project: &TaskDefinition,
+) -> Option<TaskDefinition> {
+    let planner = source.execution.binding()?;
+    let assistant = planner.settings.tool_assistant.as_ref()?;
+    let mut reader = project.clone();
+    let TaskExecution::Bound { binding } = &mut reader.execution else {
+        return None;
+    };
+    if binding.settings.tool_assistant.as_ref() != Some(assistant)
+        || binding.project_id != planner.project_id
+        || binding.generation != planner.generation
+        || binding.folder != planner.folder
+        || planner
+            .paths
+            .iter()
+            .any(|path| path.path != planner.folder.requested)
+    {
+        return None;
+    }
+    let [path] = reader.paths.as_mut_slice() else {
+        return None;
+    };
+    if path.path != planner.folder.requested {
+        return None;
+    }
+    let TaskExecution::Explicit {
+        settings,
+        access,
+        tools,
+        ..
+    } = assistant.inspection(planner.generation)
+    else {
+        return None;
+    };
+    path.write = false;
+    binding.paths.clone_from(&reader.paths);
+    binding.settings = settings;
+    binding.access = access;
+    binding.tools.clone_from(&tools);
+    reader.tools = tools;
+    reader.capability = assistant.requirement().ok()?;
+    reader.outputs.clear();
+    reader.dependencies.clear();
+    reader.dependency_predicates.clear();
+    reader.inputs.clear();
+    let text = if source.inputs.is_empty() {
+        &source.instructions
+    } else if let Some(TaskInputBinding::Inline {
+        value: TaskInputValue::Text { text },
+    }) = source.inputs.get("owner_goal")
+    {
+        text
+    } else {
+        return None;
+    };
+    reader.inputs.insert(
+        "owner_goal".into(),
+        TaskInputBinding::Inline {
+            value: TaskInputValue::Text { text: text.clone() },
+        },
+    );
+    Some(reader)
 }
 
 #[cfg(test)]

@@ -18,12 +18,12 @@ it('decodes the same golden session envelope exercised by Rust', () => {
 });
 
 it('refuses an incompatible daemon envelope before displaying its data', () => {
-  expect(() => decodeResponse({ ...fixture, protocol: { major: 3, minor: 24 } })).toThrow(/Daemon 3\.24.*requires 3\.25.*Reload/);
+  expect(() => decodeResponse({ ...fixture, protocol: { major: 3, minor: 25 } })).toThrow(/Daemon 3\.25.*requires 3\.26.*Reload/);
   expect(() => decodeResponse({ ...fixture, protocol: { major: 3, minor: 19 } })).toThrow('Incompatible daemon protocol');
   expect(() => decodeResponse({ ...fixture, protocol: { major: 3, minor: 18 } })).toThrow('Incompatible daemon protocol');
   expect(() => decodeResponse({ ...fixture, protocol: { major: 3, minor: 17 } })).toThrow('Incompatible daemon protocol');
   expect(() => decodeResponse({ ...fixture, protocol: { major: 3, minor: 13 } })).toThrow('Incompatible daemon protocol');
   expect(() => decodeResponse({ ...fixture, protocol: { major: 3, minor: 11 } })).toThrow('Incompatible daemon protocol');
-  expect(() => decodeResponse({ ...fixture, protocol: { major: 2, minor: 25 } })).toThrow('Incompatible daemon protocol');
+  expect(() => decodeResponse({ ...fixture, protocol: { major: 2, minor: 26 } })).toThrow('Incompatible daemon protocol');
   expect(() => decodeResponse({ protocol: fixture.protocol })).toThrow('Missing value');
 });

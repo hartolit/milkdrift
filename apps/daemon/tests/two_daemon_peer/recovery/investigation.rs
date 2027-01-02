@@ -80,6 +80,7 @@ pub(super) fn prepare(root: &TempDir, config: &mut DaemonConfig) -> TestResult {
 
 fn host() -> ProjectSettingsDto {
     ProjectSettingsDto {
+        tool_assistant: None,
         environment: ProjectEnvironmentDto::Host,
         allow_changes: false,
     }
@@ -331,6 +332,7 @@ async fn compare(
     reader.execution = TaskExecutionDto::Explicit {
         expected_generation: 1,
         settings: ProjectSettingsDto {
+            tool_assistant: None,
             environment: choice.environment,
             allow_changes: false,
         },

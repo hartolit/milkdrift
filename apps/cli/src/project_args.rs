@@ -40,7 +40,7 @@ pub(crate) enum ProjectCommand {
         #[arg(long)]
         expected_generation: u64,
     },
-    /// Change defaults for new tasks; accepted selections stay unchanged.
+    /// Replace project defaults for future tasks. Omit the assistant to turn it off.
     Settings {
         project: String,
         #[arg(long)]
@@ -75,6 +75,12 @@ pub(crate) enum EnvironmentKind {
 
 #[derive(Args)]
 pub(crate) struct EnvironmentArgs {
+    /// Optional model that may receive the goal and inspection instructions and read the whole project folder on the host, even with Podman.
+    #[arg(long, requires = "assistant_generation")]
+    pub(crate) tool_assistant: Option<String>,
+    /// Reviewed model generation from workflow capabilities.
+    #[arg(long, requires = "tool_assistant")]
+    pub(crate) assistant_generation: Option<u64>,
     #[arg(long, value_enum)]
     pub(crate) environment: EnvironmentKind,
     /// Exact configured capability returned by project environments.

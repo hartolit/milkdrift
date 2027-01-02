@@ -24,6 +24,7 @@ fn request(root: &Path, id: u64, generation: u64) -> TestResult<ProjectOperation
                 write: false,
             },
             settings: ProjectSettings {
+                tool_assistant: None,
                 environment: ProjectEnvironment::Host,
                 allow_changes: false,
             },

@@ -178,6 +178,22 @@ The worker sees the entire directory at `/project`. Add `--allow-changes`
 only if you intend to allow edits to the real files. Review the returned
 project generation before starting a task.
 
+### Offer a tool assistant
+
+On Linux, run `workflow capabilities` and choose a model with **project
+files available**. To offer it for future inspections, include
+`--tool-assistant reader --assistant-generation 2` in `project settings`,
+using that model's ID and generation. Send the full environment and
+changes choice each time. Omitting both assistant flags turns it off.
+
+Review the new project generation with `workflow start --delegate` and
+`--preview` for a single goal without attachments. The planner can ask
+the assistant to read files directly on the daemon host, even when an
+installed worker runs in Podman. The assistant can receive the goal,
+inspection instructions and contents of files in the folder. It can
+return a finding to another task. The main model still handles required
+project checks. See [running two models](../../docs/guides/local-model-endpoint.md#reuse-a-tool-helper-and-a-second-model).
+
 ## Require a project check
 
 Use `workflow start --check-project` for one model task that must pass the

@@ -236,6 +236,7 @@ fn registration(path: &Path, worker: &CapabilityDescriptor) -> Result<ProjectRec
         generation: 1,
         folder: capture_native_project_root(path, true)?,
         settings: ProjectSettings {
+            tool_assistant: None,
             environment: ProjectEnvironment::Podman {
                 capability: worker.identity().as_str().into(),
                 operation: "workspace.execute".into(),

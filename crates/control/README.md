@@ -66,6 +66,15 @@ The daemon also supplies a read-only project lookup for estimating worker
 costs before the planner starts. A planner with no tools of its own can
 still propose a worker that uses the project's command runner.
 
+If the project owner selects a tool assistant, a planner can choose
+`inspect` when the selected model, file access and budget allow it.
+The assistant receives the original goal and a file question. It can
+read files in the project folder and return a report. Leave its
+`after` list empty and name the inspection in the `after` list of
+steps that need its findings. The main model keeps the other steps,
+including any required final check. A planner limited to a subfolder
+cannot delegate a read of the whole project.
+
 Before scheduler polling, the daemon calls `process_model_admissions` on a bounded workflow page.
 For each due review, Control rechecks the workflow grant and permission to read the selected
 sources. Runtime admits the ordinary review task. When it settles, Control checks the grant

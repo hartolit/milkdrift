@@ -137,6 +137,16 @@ pub(super) fn preview(
         line(format_args!(
             "Task proposals enabled · automatic format retries {retries}"
         ))?;
+        if definition.inputs.is_empty()
+            && let Some(model) = &binding.settings.tool_assistant
+        {
+            line(format_args!(
+                "Tool assistant  {} · generation {} · may receive the goal and inspection instructions\n  Read only on the host  {}",
+                model.capability.escape_debug(),
+                model.generation,
+                binding.folder.requested.escape_debug()
+            ))?;
+        }
         if policy.require_project_check {
             line(format_args!(
                 "The final worker must pass the installed project check. The planner provides no check receipt."
@@ -211,6 +221,7 @@ pub(super) fn preview(
 
 fn initial_settings() -> ProjectSettingsDto {
     ProjectSettingsDto {
+        tool_assistant: None,
         environment: ProjectEnvironmentDto::Host,
         allow_changes: false,
     }
@@ -255,6 +266,16 @@ fn environment_settings(args: &EnvironmentArgs) -> Result<ProjectSettingsDto, Cl
         }
     };
     Ok(ProjectSettingsDto {
+        tool_assistant: args
+            .tool_assistant
+            .as_ref()
+            .zip(args.assistant_generation)
+            .map(|(capability, generation)| {
+                milkdrift_control_protocol::projects::ProjectToolAssistantDto {
+                    capability: capability.clone(),
+                    generation,
+                }
+            }),
         environment,
         allow_changes: args.allow_changes,
     })

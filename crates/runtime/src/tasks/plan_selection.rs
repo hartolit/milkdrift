@@ -3,7 +3,9 @@
 use super::{TaskRecord, TaskRuntime, WorkflowRecord, planning::Forecast};
 use crate::{ResolvedCapability, RuntimeError};
 use milkdrift_authority::ExecutionAuthorityBasis;
-use milkdrift_blueprint::{ProjectEnvironment, TaskDefinition};
+use milkdrift_blueprint::{
+    ProjectEnvironment, ProjectToolAssistant, TaskDefinition, TaskProjectAccess, TaskTool,
+};
 use milkdrift_capability::{InvocationAdmissionEnvelope, ResolvedCapabilitySnapshot};
 
 pub(super) struct Selection {
@@ -52,6 +54,17 @@ pub(super) fn check_plan_steps(
         .any(|step| !step.get("use").is_some_and(|access| modes.contains(access)))
     {
         return Err(invalid("Choose only the access offered for this plan."));
+    }
+    if steps.iter().any(|step| {
+        step.get("use").and_then(serde_json::Value::as_str) == Some("inspect")
+            && !step
+                .get("after")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(Vec::is_empty)
+    }) {
+        return Err(invalid(
+            "Give the tool assistant a file question and an empty after list. Other steps can use its findings.",
+        ));
     }
     Ok(())
 }
@@ -143,10 +156,15 @@ impl TaskRuntime {
             definition,
             false,
         )?;
-        if let Some(forecast) = forecast
-            && let Some((envelope, minimum)) = self.quote_selection(record, definition, &selection)
-        {
-            forecast.charge(record, &envelope, minimum)?;
+        if let Some(forecast) = forecast {
+            if let Some((envelope, minimum)) = self.quote_selection(record, definition, &selection)
+            {
+                forecast.charge(record, &envelope, minimum)?;
+            } else if inspection_assistant(definition).is_some() {
+                return Err(invalid(
+                    "The tool assistant's cost is no longer available. Plan again without inspect.",
+                ));
+            }
         }
         Ok(())
     }
@@ -189,6 +207,7 @@ impl TaskRuntime {
             self.authority.as_ref(),
             self.clock.now()?.get(),
         )?;
+        check_assistant(definition, resolved.snapshot()).map_err(invalid)?;
         if let Some(direction) = steering {
             direction
                 .check_executor(resolved.snapshot())
@@ -239,11 +258,45 @@ impl TaskRuntime {
     }
 }
 
+// Defaults carry the project's optional choice even on the primary model.
+// Only a read-only inspection selects it.
+fn inspection_assistant(definition: &TaskDefinition) -> Option<&ProjectToolAssistant> {
+    let binding = definition.execution.binding()?;
+    let assistant = binding.settings.tool_assistant.as_ref()?;
+    (definition.actions.is_none()
+        && definition.inputs.contains_key("owner_goal")
+        && binding.access == TaskProjectAccess::Read
+        && binding.settings.environment == ProjectEnvironment::Host
+        && !binding.settings.allow_changes
+        && definition.tools == [TaskTool::ReadFile]
+        && definition
+            .capability
+            .exact_capability()
+            .is_some_and(|id| id.as_str() == assistant.capability))
+    .then_some(assistant)
+}
+
+// Verify the actual selection again at dispatch because the registration
+// can change after the plan is admitted.
+pub(super) fn check_assistant(
+    definition: &TaskDefinition,
+    selected: &ResolvedCapabilitySnapshot,
+) -> Result<(), &'static str> {
+    if let Some(assistant) = inspection_assistant(definition)
+        && (selected.descriptor_revision() != assistant.generation
+            || selected.capability().as_str() != assistant.capability
+            || selected.category() != &milkdrift_capability::CapabilityCategory::Model
+            || selected.operation() != definition.capability.operation())
+    {
+        return Err("The tool assistant has changed. Review the project settings and plan again.");
+    }
+    Ok(())
+}
+
 // This choice grants no tools. Only an existing Podman selection can run
 // the checker installed in that image, alongside its normal project claim.
 fn check_project_verification(definition: &TaskDefinition) -> Result<(), RuntimeError> {
     use crate::ExecutionDispatch;
-    use milkdrift_blueprint::{TaskProjectAccess, TaskTool};
 
     let writable_worker = matches!(definition.tools.as_slice(), [TaskTool::Process { .. }])
         && definition.execution.binding().is_some_and(|binding| {

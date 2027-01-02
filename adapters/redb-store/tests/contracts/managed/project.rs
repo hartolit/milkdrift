@@ -88,6 +88,7 @@ impl Project {
                 TaskProjectAccess::Read
             },
             settings: ProjectSettings {
+                tool_assistant: None,
                 environment: ProjectEnvironment::Podman {
                     capability: selection.capability().to_string(),
                     operation: selection.operation().to_string(),

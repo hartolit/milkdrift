@@ -435,6 +435,8 @@ impl TaskRuntime {
             self.authority.as_ref(),
             now.get(),
         )?;
+        super::plan_selection::check_assistant(&task.definition, resolved.snapshot())
+            .map_err(invalid)?;
         workflow
             .check_descriptor(&task.id, resolved.snapshot())
             .map_err(invalid)?;

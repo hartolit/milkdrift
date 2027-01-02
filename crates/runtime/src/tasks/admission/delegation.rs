@@ -128,6 +128,13 @@ impl TaskRuntime {
             }) {
                 return Err(protected());
             }
+            if let EditOrigin::Model(id, false) = origin
+                && let Some(source) = record.tasks.get(id)
+                && plan::delegates_model(&source.definition, changes, request)
+                && authoring::plan_schema(source)?.is_some()
+            {
+                self.check_delegation(record, source, changes, request)?;
+            }
             return Ok(None);
         };
         match (check, origin) {

@@ -517,6 +517,14 @@ estimate is unavailable. Runtime still checks every entry. The preview
 flag now covers both methods and estimates, so host consumers use
 `is_preview` in place of `is_method_preview`.
 
+`ProjectSettings::tool_assistant` and its Control counterpart carry the
+project owner's optional model and revision through storage, preview
+and admission. Rust callers constructing either settings type supply
+`None` to leave it off. Control and runtime share
+`ProjectToolAssistant::requirement` and `inspection` so they forecast
+and admit the same [read-only task](control-api.md#planning-a-single-goal).
+Clients exchange the selection as `ProjectToolAssistantDto`.
+
 ## Command results in a model task
 
 `TaskActionPolicy::require_project_check` carries the owner's choice

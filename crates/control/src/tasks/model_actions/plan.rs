@@ -163,7 +163,24 @@ fn worker(
         return Err(invalid("List each dependency only once."));
     }
     let goal = goal(source);
-    let (report, scope) = if project_handoff && goal.is_some() {
+    let (report, scope) = if step.access == "inspect" {
+        if !dependencies.is_empty()
+            || !matches!(
+                &goal,
+                Some(TaskInputBinding::Inline {
+                    value: TaskInputValue::Text { .. }
+                })
+            )
+        {
+            return Err(invalid(
+                "Inspection needs the original goal and an empty after list.",
+            ));
+        }
+        (
+            "Use read_file with absolute paths in the project folder. Briefly report paths, findings and any errors.",
+            " Do only this step. Follow owner_goal.",
+        )
+    } else if project_handoff && goal.is_some() {
         (
             "Briefly give paths, results and any error. Keep required detail.",
             " Do only this step. Follow owner_goal.",
@@ -243,7 +260,7 @@ fn worker(
     }
     let binding = source.execution.binding();
     match step.access.as_str() {
-        "project" | "check" => {
+        "project" | "check" | "inspect" => {
             let project =
                 binding.ok_or_else(|| invalid("This planner has no selected project."))?;
             if project
@@ -255,9 +272,21 @@ fn worker(
                     "Keep the planner's narrower folder access with same.",
                 ));
             }
-            definition.execution = TaskExecution::Project {
-                expected_generation: project.generation,
-            };
+            if step.access == "inspect" {
+                let assistant = project
+                    .settings
+                    .tool_assistant
+                    .as_ref()
+                    .ok_or_else(|| invalid("This project has no tool assistant."))?;
+                definition.capability = assistant
+                    .requirement()
+                    .map_err(|error| invalid(error.to_string()))?;
+                definition.execution = assistant.inspection(project.generation);
+            } else {
+                definition.execution = TaskExecution::Project {
+                    expected_generation: project.generation,
+                };
+            }
         }
         "same" => {
             definition.paths.clone_from(&source.paths);
@@ -279,6 +308,7 @@ fn worker(
                     settings: ProjectSettings {
                         environment: ProjectEnvironment::Host,
                         allow_changes: false,
+                        tool_assistant: None,
                     },
                     access: TaskProjectAccess::None,
                     tools: Vec::new(),
@@ -286,9 +316,7 @@ fn worker(
             }
         }
         _ => {
-            return Err(invalid(
-                "Choose answer, same, project or check for each step.",
-            ));
+            return Err(invalid("Choose an offered use for each step."));
         }
     }
     Ok(definition)
@@ -297,7 +325,9 @@ fn worker(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use milkdrift_blueprint::{TaskPathAccess, TaskProjectBinding, TaskProjectFolder, TaskTool};
+    use milkdrift_blueprint::{
+        ProjectToolAssistant, TaskPathAccess, TaskProjectBinding, TaskProjectFolder, TaskTool,
+    };
     use milkdrift_capability::{CapabilityRequirement, OperationId};
     use serde_json::json;
 
@@ -440,6 +470,7 @@ mod tests {
                 settings: ProjectSettings {
                     environment: ProjectEnvironment::Host,
                     allow_changes: false,
+                    tool_assistant: None,
                 },
                 access: TaskProjectAccess::Read,
                 tools: source.tools.clone(),
@@ -447,6 +478,70 @@ mod tests {
         };
         source.validate()?;
         Ok(source)
+    }
+
+    #[test]
+    fn inspection_accepts_only_the_reviewed_choice_and_the_original_goal() -> TestResult {
+        let mut source = project_planner(false)?;
+        let inspect = step("read", "inspect", &[]);
+        let plan = json!({"steps":[inspect]});
+        assert!(changes(&source, plan.clone()).is_err());
+        let assistant = ProjectToolAssistant {
+            capability: "inspection-model".into(),
+            generation: 3,
+        };
+        let TaskExecution::Bound { binding } = &mut source.execution else {
+            return Err("missing project".into());
+        };
+        binding.settings.tool_assistant = Some(assistant.clone());
+        for field in ["capability", "generation", "tools", "paths"] {
+            let mut forged = inspect.clone();
+            forged
+                .as_object_mut()
+                .ok_or("missing step")?
+                .insert(field.into(), json!("other"));
+            assert!(changes(&source, json!({"steps":[forged]})).is_err());
+        }
+        assert!(
+            changes(
+                &source,
+                json!({"steps":[
+                    step("report","answer",&[]),step("read","inspect",&["report"])
+                ]})
+            )
+            .is_err()
+        );
+        source
+            .inputs
+            .insert("owner_goal".into(), goal(&source).ok_or("missing goal")?);
+        source.instructions = "Correct the plan".into();
+        let batch = changes(&source, plan.clone())?;
+        let [TaskChange::Add { definition, .. }] = batch.as_slice() else {
+            return Err("missing inspection".into());
+        };
+        assert_eq!(definition.capability, assistant.requirement()?);
+        assert_eq!(definition.execution, assistant.inspection(7));
+        assert!(definition.actions.is_none() && definition.dependencies.is_empty());
+        assert_eq!(definition.inputs, source.inputs);
+        assert_eq!(definition.outputs.len(), 1);
+        assert!(definition.outputs.contains_key("final_text"));
+        source
+            .actions
+            .as_mut()
+            .ok_or("missing policy")?
+            .require_project_check = true;
+        assert!(changes(&source, plan.clone()).is_err());
+        source
+            .actions
+            .as_mut()
+            .ok_or("missing policy")?
+            .require_project_check = false;
+        source.inputs.remove("owner_goal");
+        source
+            .inputs
+            .insert("other".into(), goal(&source).ok_or("missing text")?);
+        assert!(changes(&source, plan).is_err());
+        Ok(())
     }
 
     #[test]
@@ -472,7 +567,7 @@ mod tests {
     #[test]
     fn same_preserves_narrower_paths_while_project_cannot_widen_them() -> TestResult {
         let source = project_planner(true)?;
-        for access in ["project", "check"] {
+        for access in ["project", "check", "inspect"] {
             assert!(changes(&source, json!({"steps":[step("a",access,&[])]})).is_err());
         }
         let plan = changes(

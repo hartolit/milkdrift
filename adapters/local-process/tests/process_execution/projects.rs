@@ -25,6 +25,7 @@ fn binding(path: &Path, access: TaskProjectAccess) -> TestResult<TaskProjectBind
         scopes: vec![folder.clone()],
         folder,
         settings: ProjectSettings {
+            tool_assistant: None,
             environment: ProjectEnvironment::Process {
                 capability: "local-process-fixture".into(),
                 operation: "process.execute".into(),

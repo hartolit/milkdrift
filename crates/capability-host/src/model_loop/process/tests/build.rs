@@ -100,6 +100,7 @@ fn catalog(
             scopes: vec![folder.clone()],
             folder,
             settings: ProjectSettings {
+                tool_assistant: None,
                 environment: ProjectEnvironment::Podman {
                     capability: worker.to_string(),
                     operation: operation.to_string(),

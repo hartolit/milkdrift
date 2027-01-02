@@ -67,6 +67,7 @@ pub(super) fn check(
     check_inputs(task, start)?;
     let dispatch = &start.dispatch;
     let selection = dispatch.resolution();
+    super::plan_selection::check_assistant(&task.definition, selection).map_err(history)?;
     let requirement = &task.definition.capability;
     check_budget(
         dispatch

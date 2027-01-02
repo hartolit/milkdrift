@@ -251,6 +251,10 @@ fn emit_error(
                 "unavailable",
                 "control endpoint unavailable; submitted work may still be running",
             ),
+            ErrorCode::InvalidInput if operation == "project" => (
+                "daemon_api",
+                "Check the folder and project environments. For a tool assistant, use workflow capabilities to find a current model with project files available. Check its generation and availability with the operator or turn the assistant off.",
+            ),
             ErrorCode::InvalidInput if operation == "method" => (
                 "daemon_api",
                 "Check method show METHOD and the current workflow. Review parameter names, task choices and prerequisites. For a queued use, see method uses --workflow WORKFLOW for the reason it is waiting.",

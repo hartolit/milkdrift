@@ -215,6 +215,7 @@ pub(super) async fn follow_up(
             milkdrift_control_protocol::task_execution::TaskExecutionDto::Explicit {
                 expected_generation: project.generation,
                 settings: milkdrift_control_protocol::projects::ProjectSettingsDto {
+                    tool_assistant: None,
                     environment: milkdrift_control_protocol::projects::ProjectEnvironmentDto::Host,
                     allow_changes: false,
                 },

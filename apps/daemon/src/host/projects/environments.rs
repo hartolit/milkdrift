@@ -117,6 +117,23 @@ impl Owner {
                 "Trusted host process tools can change project files; explicitly allow project changes or choose host file tools.",
             ));
         }
+        if let Some(model) = &settings.tool_assistant
+            && !self.capability_generations(session)?.iter().any(|view| {
+                view.current
+                    && !view.draining
+                    && view.available == Some(true)
+                    && view.category == CapabilityCategory::Model
+                    && view.capability.as_str() == model.capability
+                    && view.descriptor_revision == model.generation
+                    && view.task_authoring.iter().any(|(operation, contract)| {
+                        operation.as_str() == "model.generate" && contract.supports_file_tools
+                    })
+            })
+        {
+            return Err(invalid(
+                "The tool assistant is unavailable or has changed. Refresh the model choices. If it still appears, check availability with the operator or turn it off.",
+            ));
+        }
         Ok(())
     }
 }

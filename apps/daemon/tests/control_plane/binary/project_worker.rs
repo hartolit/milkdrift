@@ -154,6 +154,7 @@ async fn exercise(user: &ControlClient, endpoint: &Url, directory: &Path) -> Tes
                 name: "Measurements".into(),
                 folder: root.path,
                 settings: ProjectSettingsDto {
+                    tool_assistant: None,
                     environment: choice.environment,
                     allow_changes: false,
                 },

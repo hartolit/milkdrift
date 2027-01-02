@@ -29,7 +29,18 @@ pub enum ProjectEnvironmentDto {
         generation: u64,
     },
 }
-/// Settings for future submissions; existing accepted tasks keep their selected content.
+/// A project model selected for a planner's read-only file inspections.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct ProjectToolAssistantDto {
+    /// Model identity from the authorized task catalog.
+    pub capability: String,
+    /// Reviewed model generation, independent of the project generation.
+    #[cfg_attr(feature = "web-codegen", ts(type = "number"))]
+    pub generation: u64,
+}
+/// Settings for future submissions. Existing tasks keep their accepted selections.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
@@ -38,6 +49,10 @@ pub struct ProjectSettingsDto {
     pub environment: ProjectEnvironmentDto,
     /// Explicit permission request for project changes, still constrained by the actor's grant.
     pub allow_changes: bool,
+    /// Omit to keep delegated work on the planner's model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "web-codegen", ts(optional))]
+    pub tool_assistant: Option<ProjectToolAssistantDto>,
 }
 /// One authorized project; no inaccessible names, paths or counts are projected.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

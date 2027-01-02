@@ -657,6 +657,7 @@ fn remote_process_requires_explicit_no_project_access() -> Result<(), Box<dyn st
             identity: "unix:1:1".into(),
         },
         settings: ProjectSettings {
+            tool_assistant: None,
             environment: ProjectEnvironment::Host,
             allow_changes: false,
         },

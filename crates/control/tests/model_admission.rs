@@ -189,6 +189,15 @@ impl TaskExecutor for ResponseExecutor {
                 .map_err(|error| ExecutorError::BoundaryBeforeEntry(error.to_string()))?
                 .resolve(requirement, now);
         }
+        #[cfg(unix)]
+        if requirement
+            .exact_capability()
+            .is_some_and(|id| id.as_str() == projects::ASSISTANT)
+        {
+            return projects::assistant_resolver()
+                .map_err(|error| ExecutorError::BoundaryBeforeEntry(error.to_string()))?
+                .resolve(requirement, now);
+        }
         self.resolver.resolve(requirement, now)
     }
     fn prepare_exact_entry<'a>(

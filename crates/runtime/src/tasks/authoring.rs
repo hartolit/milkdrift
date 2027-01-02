@@ -266,9 +266,15 @@ fn goal_plan(
     } else {
         format!("1 to {limit} steps")
     };
+    let inspect = access.contains(&"inspect");
     let mut text = format!(
-        "Plan the work needed to finish this goal. Return one JSON object with {count} in the steps array. Each step gets its own worker on this model."
+        "Plan the work needed to finish this goal. Return one JSON object with {count} in the steps array."
     );
+    if inspect {
+        text.push_str(" Use inspect to ask the project's tool assistant a focused question about known file paths. Set after to []. It can only read files. It cannot list folders, edit, run commands or verify the result. Other steps use this model.");
+    } else {
+        text.push_str(" Each step gets its own worker on this model.");
+    }
     if access != ["answer"] {
         text.push_str(&format!(" The tool call limit is {tool_calls} per worker. Count calls for inspection and edits. Leave room to check the result, fix failures and retest after the last change."));
         if limit > 1 {
@@ -305,12 +311,18 @@ fn goal_plan(
         if limit > 1 {
             text.push_str(" Earlier workers can use the build tool for temporary copies when offered. Save source edits separately. Keep build outputs out of the project unless requested.");
         }
+        if inspect {
+            text.push_str(" Link every inspection to the final check through after so the worker gets the findings.");
+        }
         text.push_str(" Include a final project worker. Use check for it and link it with after to every earlier project step, directly or through other steps. It can inspect, edit text and run the installed check with run_checks. It has no shell and cannot delete files. A passing check after the last edit is required.");
     } else if check {
         text.push_str(" For tests or commands use check only when the project provides a process tool. It has the same project access and requires the final command to succeed.");
     }
     text.push_str("\nAsk a question only for a decision that requires the owner. Otherwise return a complete plan.\n");
-    let example = if check && limit > 1 {
+    let example = if check && inspect && limit > 1 {
+        text.push_str("Example for a project with a process tool and a known file\n");
+        r#"{"steps":[{"after":[],"done_when":"Relevant rules identified","instructions":"Read README.md and summarize the relevant rules","name":"rules","use":"inspect"},{"after":["rules"],"done_when":"Changes saved and tests pass","instructions":"Use the rules, edit the requested files, test and fix failures","name":"verify","use":"check"}]}"#
+    } else if check && limit > 1 {
         text.push_str("Example for a project with a process tool\n");
         r#"{"steps":[{"after":[],"done_when":"Changes saved","instructions":"Edit only the requested files","name":"edit","use":"project"},{"after":["edit"],"done_when":"All tests pass","instructions":"Run tests, fix failures and retest","name":"verify","use":"check"}]}"#
     } else if check {
@@ -318,6 +330,8 @@ fn goal_plan(
         r#"{"steps":[{"after":[],"done_when":"Changes saved and tests pass","instructions":"Edit only the requested files, run tests, fix failures and retest","name":"verify","use":"check"}]}"#
     } else if project {
         r#"{"steps":[{"after":[],"done_when":"Changes saved","instructions":"Edit only the requested files","name":"edit","use":"project"}]}"#
+    } else if inspect && !access.contains(&"answer") {
+        r#"{"steps":[{"after":[],"done_when":"Relevant rules identified","instructions":"Read README.md and summarize the relevant rules","name":"rules","use":"inspect"}]}"#
     } else if !access.contains(&"answer") {
         r#"{"steps":[{"after":[],"done_when":"The findings cite the evidence","instructions":"Explain the findings","name":"report","use":"same"}]}"#
     } else {
@@ -334,6 +348,40 @@ fn goal_plan(
     let schema = json!({"oneOf":[{"type":"object","additionalProperties":false,"required":["steps"],
             "properties":{"steps":{"type":"array","minItems":1,"maxItems":limit,"items":step}}},question]});
     proposal(PLAN, text, schema)
+}
+
+#[test]
+fn inspection_example_keeps_findings_upstream_of_the_check()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (text, schema) = goal_plan(
+        planning::Options {
+            limit: 2,
+            access: vec!["answer", "project", "check", "inspect"],
+            uncertain: false,
+            tools_exhausted: false,
+        },
+        8,
+        true,
+    )?;
+    assert!(text.contains("only read files"));
+    assert!(text.contains("Other steps use this model"));
+    assert!(text.contains("Link every inspection"));
+    let example: Value = serde_json::from_str(text.lines().last().ok_or("example")?)?;
+    assert_eq!(example.pointer("/steps/0/use"), Some(&json!("inspect")));
+    assert_eq!(example.pointer("/steps/0/after"), Some(&json!([])));
+    assert_eq!(example.pointer("/steps/1/use"), Some(&json!("check")));
+    assert_eq!(
+        example.pointer("/steps/1/after/0"),
+        example.pointer("/steps/0/name")
+    );
+    assert_eq!(
+        schema
+            .schema()
+            .value()
+            .pointer("/oneOf/0/properties/steps/items/properties/use/enum"),
+        Some(&json!(["answer", "project", "check", "inspect"]))
+    );
+    Ok(())
 }
 
 #[test]

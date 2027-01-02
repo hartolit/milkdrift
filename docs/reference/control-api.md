@@ -1,4 +1,4 @@
-# Local control API 3.25
+# Local control API 3.26
 
 Use this API to submit ordinary tasks, discover permitted workflows and inspect retained results.
 All clients use the daemon's owner queue. The standalone [Svelte client](../../apps/web/README.md),
@@ -13,7 +13,7 @@ maps that credential to an immutable actor/grant revision. JSON cannot choose an
 Negotiate the exact version before use. The daemon refuses earlier versions, including 3.18.
 
 ```json
-{"protocol":{"major":3,"minor":25}}
+{"protocol":{"major":3,"minor":26}}
 ```
 
 Send this to `POST /v1/version`. `GET /v1/session` returns `daemon_id`, `daemon_name`,
@@ -47,13 +47,13 @@ collection sizes before dispatch.
 Success bodies use the common envelope:
 
 ```json
-{"protocol":{"major":3,"minor":25},"request_id":"req-1","value":{}}
+{"protocol":{"major":3,"minor":26},"request_id":"req-1","value":{}}
 ```
 
 Errors use a stable code and redacted explanation. They never include credentials or task content:
 
 ```json
-{"protocol":{"major":3,"minor":25},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
+{"protocol":{"major":3,"minor":26},"request_id":"req-1","code":"conflict","message":"workflow generation changed","retryable":false,"details":{}}
 ```
 
 `unauthenticated` means the credential failed, `unauthorized` means the current grant does not
@@ -207,6 +207,20 @@ mutable settings. Changing it under the same key conflicts. The daemon supports 
 registrations and retains up to 8,192 operations of at most 32 KiB each. At capacity
 it refuses further mutations and retains exact replay.
 
+On Linux, `settings.tool_assistant` can name a model for
+[single-goal planning](#planning-a-single-goal). For example,
+`{"capability":"reader","generation":2}` selects the reviewed revision
+of `reader`. Use a current `model.generate` entry in session `authoring`
+with `supports_file_tools`. The daemon checks availability when saving.
+Send the full settings each time. Omit the assistant to turn it off.
+Changing it leaves accepted tasks and their receipts intact.
+
+An inspection can send the goal, the inspection instructions and file
+contents to this endpoint. It uses native read-only access to the project
+folder on the daemon host, even if the primary worker uses Podman. Check
+the resolved folder in the preview. Neither the setting nor a preview
+grants permission to read files or contact a model.
+
 Omit `project_id` and `execution` for standalone work. Filter workflow discovery with
 `project_id` or `earlier=true`. On a project workflow, new tasks choose `execution.kind`
 `project` to use the reviewed defaults or `explicit` with complete `settings`, `access`
@@ -299,7 +313,7 @@ For example, send the original JSON body to
 `POST /v1/workflow-requests/supply-manifest-1/verify?major=3&minor=3&workflow=WORKFLOW_ID`.
 Supply the original destination for edits and omit `workflow` for creates. Use the current
 daemon protocol for transport. The query selects a supported public request format
-(3.1–3.3 or 3.7–3.25). Earlier receipts did not record the sender's version, so a match
+(3.1–3.3 or 3.7–3.26). Earlier receipts did not record the sender's version, so a match
 establishes the destination and canonical request only.
 
 The daemon checks the actor's current inspection permission on the recorded workflow before
@@ -758,7 +772,8 @@ proposals or use `{"automatic_repair":true}` to allow a [format retry](#correcti
 For a single planner with no attached inputs and automatic completion,
 the daemon asks for a short plan. The model supplies a nonempty `steps`
 list or one `question` for the owner. A question pauses work. Each step
-is a required worker on the planner's model.
+is a required worker. Workers use the planner's model unless the planner
+selects an offered inspection.
 
 | Step field | What the worker receives |
 | --- | --- |
@@ -766,7 +781,20 @@ is a required worker on the planner's model.
 | `after` | A list of names in this plan. Each must succeed first. Its answer arrives under that name. An empty list means no predecessors. |
 | `instructions` | The work for this step. Each worker also receives the planner's original instructions unchanged as the text input `owner_goal`. |
 | `done_when` | A concrete condition to check and report. Every worker must return answer text, up to 65,536 bytes. |
-| `use` | `answer` needs no tools. `same` keeps the planner's tools and access. `project` requests project defaults. `check` also requires a successful final process call. |
+| `use` | `answer` needs no tools. `same` keeps the planner's tools and access. `project` requests project defaults. `check` also requires a successful final process call. `inspect` asks the project's tool assistant to read files. |
+
+Use `inspect` with an empty `after` list. Give it a specific file question,
+then refer to the step by name in a later worker's `after` list to use
+its answer. Only `read_file` is available. The next worker receives the
+named answer, which may quote the files. The tool transcript stays with
+the inspection. A required final check still runs on the primary model
+after every inspection.
+
+The daemon offers this option only when it can resolve the reviewed
+selection, authorize the project read and estimate its cost within the
+grant. A narrower path selection cannot enable a whole-folder inspection.
+If the selected model changes before execution, review the project and
+plan again. The daemon will not substitute a different model.
 
 For example, a step named `review` with `after` set to `["draft"]` receives
 the goal and the draft's answer. It cannot see the earlier steps that supplied the draft.

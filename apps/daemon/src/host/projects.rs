@@ -7,13 +7,13 @@ use crate::auth::ActorSession;
 use milkdrift_authority::{
     AccessMode, AuthorityOperation, FilesystemScope, RequestedResourceFacts,
 };
-use milkdrift_blueprint::{ProjectEnvironment, ProjectSettings};
+use milkdrift_blueprint::{ProjectEnvironment, ProjectSettings, ProjectToolAssistant};
 use milkdrift_capability_host::capture_native_project_root;
 use milkdrift_control_protocol::{
     Cursor, ErrorCode,
     projects::{
         ProjectCommandRequest, ProjectDto, ProjectEnvironmentDto, ProjectPageDto,
-        ProjectReceiptDto, ProjectSettingsDto,
+        ProjectReceiptDto, ProjectSettingsDto, ProjectToolAssistantDto,
     },
 };
 use milkdrift_persistence::{NativePathRoot, ProjectOperation, ProjectRecord, ProjectStore};
@@ -335,6 +335,10 @@ fn public_receipt(operation: ProjectOperation) -> ProjectReceiptDto {
 }
 pub(in crate::host) fn domain_settings(settings: ProjectSettingsDto) -> ProjectSettings {
     ProjectSettings {
+        tool_assistant: settings.tool_assistant.map(|model| ProjectToolAssistant {
+            capability: model.capability,
+            generation: model.generation,
+        }),
         allow_changes: settings.allow_changes,
         environment: match settings.environment {
             ProjectEnvironmentDto::Host => ProjectEnvironment::Host,
@@ -361,6 +365,12 @@ pub(in crate::host) fn domain_settings(settings: ProjectSettingsDto) -> ProjectS
 }
 pub(in crate::host) fn public_settings(settings: ProjectSettings) -> ProjectSettingsDto {
     ProjectSettingsDto {
+        tool_assistant: settings
+            .tool_assistant
+            .map(|model| ProjectToolAssistantDto {
+                capability: model.capability,
+                generation: model.generation,
+            }),
         allow_changes: settings.allow_changes,
         environment: match settings.environment {
             ProjectEnvironment::Host => ProjectEnvironmentDto::Host,

@@ -314,6 +314,7 @@ fn associate_project(
             write: false,
         },
         settings: milkdrift_blueprint::ProjectSettings {
+            tool_assistant: None,
             environment,
             allow_changes: false,
         },
@@ -605,6 +606,7 @@ fn physical_46_refuses_worker_settings_in_a_saved_method() -> TestResult {
     task.definition.execution = TaskExecution::Explicit {
         expected_generation: 1,
         settings: ProjectSettings {
+            tool_assistant: None,
             environment: worker_environment(),
             allow_changes: false,
         },

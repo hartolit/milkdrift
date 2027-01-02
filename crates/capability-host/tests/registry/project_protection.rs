@@ -26,6 +26,7 @@ fn read_binding(project: &std::path::Path) -> TestResult<TaskProjectBinding> {
         scopes: vec![folder.clone()],
         folder,
         settings: ProjectSettings {
+            tool_assistant: None,
             environment: ProjectEnvironment::Host,
             allow_changes: false,
         },
