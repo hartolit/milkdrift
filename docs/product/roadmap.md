@@ -6,19 +6,18 @@ record the eight corrections and repeated Sprint 4 qualification.
 
 ## Current sprint
 
-The owner asked to continue after the [delegated trial](../development/verification-evidence.md#nightwatch-with-a-delegated-check).
-Reduce repeated context in project handoffs and tool turns. Preserve the
-owner's goal and the observations that guide the next decision. Repeat the
-[bounded trial](../development/virtual-office/context/README.md) once and
-stop after the integrated review.
+None assigned. The [repeated input review](../development/verification-evidence.md#repeated-model-input-on-linux)
+is complete.
 
 ## Open reliability target
 
 The [five direct Nightwatch trials](../development/verification-evidence.md#nightwatch-with-a-reserved-check)
-produced one independent pass against a target of four. One delegated run
-passed separately. Repeated delegated performance remains unknown. Keep
-the results separate when deciding whether to test shorter handoffs or
-change how workers apply edits.
+produced one independent pass against a target of four. Keep that result
+separate from the two delegated trials with a required final check.
+The [first passed](../development/verification-evidence.md#nightwatch-with-a-delegated-check).
+The [second blocked](../development/verification-evidence.md#nightwatch-with-stable-task-inputs)
+on a leftover executable. The [open question](../development/virtual-office/whiteboard/discussions/product-model/authoring-and-control.md)
+is how to keep temporary builds out of the submitted project.
 
 ## Scope
 

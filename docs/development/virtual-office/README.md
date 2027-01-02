@@ -11,14 +11,18 @@ The [first-workflow handoff](handoff.md) preserves earlier observations.
 
 ## Current sprints
 
-[Reducing repeated context](context/README.md) is in progress. The
-[roadmap](../../product/roadmap.md) records the open reliability target.
+None. The [roadmap](../../product/roadmap.md) records the open reliability target.
 
 ## Prepared assignments
 
 None.
 
 ## Preserved history
+
+Git checkpoint `ec5838d4` preserves the repeated input assignment and
+checked handoffs. The [Linux evidence](../verification-evidence.md#repeated-model-input-on-linux)
+distinguishes prompt reuse from successful completion and the submitted
+tree from a separate diagnostic copy.
 
 Git checkpoint `60f16d3e` preserves the verified work assignments and
 checked handoffs. The [Linux evidence](../verification-evidence.md#checked-delegation-on-linux)
