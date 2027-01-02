@@ -9,7 +9,10 @@ use milkdrift_capability::{
     TerminalStatus,
 };
 use milkdrift_runtime::{DeterministicExecutor, ManualClock, TaskState, WorkflowState};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 pub(super) fn output(executor: &DeterministicExecutor, media_type: &str, size: u64) -> TestResult {
     let artifact = ArtifactReference::new(
@@ -346,6 +349,250 @@ fn adoption_refuses_started_redirect_and_preserves_its_frozen_absence() -> TestR
     assert_eq!(
         runtime.workflow(&id)?.ok_or("workflow absent")?.state,
         WorkflowState::Completed
+    );
+    Ok(())
+}
+#[test]
+fn successful_correction_requires_explicit_adoption_and_preserves_original_stop() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let (runtime, _executor, control) = runtime(
+        root.path(),
+        Arc::new(InvocationAllowance(Some(8))),
+        Arc::new(ManualClock::new(1_000)),
+    )?;
+    let receipt = control.create(&context()?, "submit", request()?)?;
+    let record = runtime
+        .workflow(&receipt.workflow)?
+        .ok_or("workflow absent")?;
+    let original = record.tasks.values().next().ok_or("task absent")?;
+    let original_id = original.id.clone();
+    let mut correction = original.definition.clone();
+    correction.inputs.clear();
+    correction.corrective_of = Some(original_id.clone());
+    control.edit(
+        &context()?,
+        "correct",
+        &record.id,
+        TaskBatch {
+            expected_generation: record.generation,
+            changes: vec![
+                TaskChange::Stop {
+                    task: original_id.clone(),
+                },
+                TaskChange::Add {
+                    alias: TaskId::new("correction")?,
+                    definition: correction,
+                },
+            ],
+        },
+    )?;
+    runtime.execute(runtime.tick(4)?.pop().ok_or("correction absent")?)?;
+    let record = runtime
+        .workflow(&receipt.workflow)?
+        .ok_or("workflow absent")?;
+    assert_ne!(record.state, WorkflowState::Completed);
+    let correction_id = record
+        .tasks
+        .values()
+        .find(|task| task.definition.corrective_of.as_ref() == Some(&original_id))
+        .ok_or("correction absent")?
+        .id
+        .clone();
+    control.edit(
+        &context()?,
+        "adopt",
+        &record.id,
+        TaskBatch {
+            expected_generation: record.generation,
+            changes: vec![TaskChange::AdoptCorrection {
+                redirects: Vec::new(),
+                task: original_id.clone(),
+                correction: correction_id,
+            }],
+        },
+    )?;
+    let record = runtime
+        .workflow(&receipt.workflow)?
+        .ok_or("workflow absent")?;
+    assert_eq!(record.state, WorkflowState::Completed);
+    assert_eq!(
+        record.tasks.get(&original_id).map(|task| task.state),
+        Some(TaskState::Stopped)
+    );
+    Ok(())
+}
+
+#[test]
+fn correction_adoption_redirects_only_named_future_binding_and_rejects_competition() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let (runtime, executor, control) = runtime(
+        root.path(),
+        Arc::new(InvocationAllowance(Some(8))),
+        Arc::new(ManualClock::new(1000)),
+    )?;
+    let mut create = request()?;
+    create
+        .tasks
+        .first_mut()
+        .ok_or("producer absent")?
+        .definition
+        .outputs
+        .insert(
+            "report".into(),
+            milkdrift_blueprint::TaskOutputDeclaration {
+                required: false,
+                media_type: None,
+                max_bytes: 4096,
+            },
+        );
+    let mut consumer = create.tasks.first().ok_or("original absent")?.clone();
+    consumer.alias = TaskId::new("consumer")?;
+    consumer
+        .definition
+        .dependencies
+        .insert(TaskId::new("inspect")?);
+    consumer.definition.inputs = BTreeMap::from([(
+        "review".into(),
+        TaskInputBinding::TaskOutput {
+            task: TaskId::new("inspect")?,
+            output: "report".into(),
+            optional: false,
+        },
+    )]);
+    create.tasks.push(consumer);
+    let receipt = control.create(&context()?, "redirect-create", create)?;
+    let record = runtime
+        .workflow(&receipt.workflow)?
+        .ok_or("workflow absent")?;
+    let original = record
+        .tasks
+        .values()
+        .find(|task| task.definition.dependencies.is_empty())
+        .ok_or("original absent")?;
+    let original_id = original.id.clone();
+    let mut correction = original.definition.clone();
+    correction.inputs.clear();
+    correction.corrective_of = Some(original_id.clone());
+    let consumer = record
+        .tasks
+        .values()
+        .find(|task| !task.definition.dependencies.is_empty())
+        .ok_or("consumer absent")?
+        .id
+        .clone();
+    control.edit(
+        &context()?,
+        "redirect-add",
+        &record.id,
+        TaskBatch {
+            expected_generation: record.generation,
+            changes: vec![
+                TaskChange::Stop {
+                    task: original_id.clone(),
+                },
+                TaskChange::Add {
+                    alias: TaskId::new("fix")?,
+                    definition: correction,
+                },
+            ],
+        },
+    )?;
+    let artifact = ArtifactReference::new(
+        "correction-output",
+        blake3::hash(b"corrected").to_hex().to_string(),
+        Some("text/plain".into()),
+        Some(9),
+    )?;
+    executor.set_script(
+        OperationId::new("model.generate")?,
+        vec![
+            InvocationEventKind::Output {
+                name: "report".into(),
+                reference: artifact.clone(),
+            },
+            InvocationEventKind::Terminal {
+                terminal: InvocationTerminal::new(
+                    TerminalStatus::Success,
+                    vec![artifact.clone()],
+                    None,
+                    None,
+                    SideEffectClass::None,
+                )?,
+            },
+        ],
+    )?;
+    runtime.execute(runtime.tick(4)?.pop().ok_or("corrective dispatch absent")?)?;
+    let record = runtime
+        .workflow(&receipt.workflow)?
+        .ok_or("workflow absent")?;
+    let correction = record
+        .tasks
+        .values()
+        .find(|task| task.definition.corrective_of.is_some())
+        .ok_or("correction absent")?
+        .id
+        .clone();
+    let change = TaskChange::AdoptCorrection {
+        task: original_id.clone(),
+        correction: correction.clone(),
+        redirects: vec![milkdrift_blueprint::TaskBindingRedirect {
+            consumer: consumer.clone(),
+            expected_version: 1,
+            input: "review".into(),
+        }],
+    };
+    control.edit(
+        &context()?,
+        "redirect-adopt",
+        &record.id,
+        TaskBatch {
+            expected_generation: record.generation,
+            changes: vec![change.clone()],
+        },
+    )?;
+    let record = runtime
+        .workflow(&receipt.workflow)?
+        .ok_or("workflow absent")?;
+    let edited = record.tasks.get(&consumer).ok_or("consumer absent")?;
+    assert_eq!(edited.version, 2);
+    assert_eq!(edited.previous_definitions.len(), 1);
+    assert_eq!(edited.definition.dependencies, BTreeSet::from([correction]));
+    assert!(
+        control
+            .edit(
+                &context()?,
+                "competing-adoption",
+                &record.id,
+                TaskBatch {
+                    expected_generation: record.generation,
+                    changes: vec![change]
+                }
+            )
+            .is_err()
+    );
+    let dispatch = runtime.tick(4)?.pop().ok_or("redirected consumer absent")?;
+    let record = runtime
+        .workflow(&receipt.workflow)?
+        .ok_or("workflow absent")?;
+    assert_eq!(
+        record
+            .tasks
+            .get(&consumer)
+            .and_then(|task| task.frozen.as_ref())
+            .and_then(|start| start.inputs.get("review")),
+        Some(&TaskInputValue::Artifact {
+            reference: artifact
+        })
+    );
+    runtime.execute(dispatch)?;
+    assert_eq!(
+        runtime
+            .workflow(&receipt.workflow)?
+            .ok_or("workflow absent")?
+            .tasks
+            .get(&original_id)
+            .map(|task| task.state),
+        Some(TaskState::Stopped)
     );
     Ok(())
 }

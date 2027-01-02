@@ -29,6 +29,9 @@ impl TaskRuntime {
         if record.generation != expected_generation {
             return Err(invalid("workflow changed; review the new generation"));
         }
+        if record.goal_check.is_some() {
+            return Err(crate::tasks::admission::checked_plan_error());
+        }
         let mut roots = record.review_roots(decision);
         let (next, proof) = record.prepare_direction(actor, decision, claim)?;
         let mut tasks = Vec::new();

@@ -323,6 +323,16 @@ answers of its direct dependencies. A format retry uses the previous
 planner's saved response. The runtime checks that link against the
 selected predecessor before offering another compact plan.
 
+For a [required final check](reference/control-api.md#require-the-final-project-check),
+runtime retains the planner identity across rejected proposals and
+format retries. Control identifies the last project worker from the
+success dependencies. Runtime checks the resolved graph and the installed
+check contract before transferring the obligation to the required workers.
+This keeps a question, a dismissed proposal or a later edit from bypassing
+the check. The ordinary settlement counts still apply when a task page
+omits the worker. A correction keeps the original contract and needs
+explicit adoption.
+
 An owner can also give a model [a checked task](reference/control-api.md#project-checks)
 directly. The host offers a smaller set of calls on the selected worker.
 The image supplies the project operations and decides what its check tests.

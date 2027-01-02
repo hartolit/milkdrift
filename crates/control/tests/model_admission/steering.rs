@@ -8,7 +8,7 @@ use super::{
 use milkdrift_blueprint::{WorkflowDecision, WorkflowOperation};
 use milkdrift_runtime::{RuntimeError, TaskRuntime, TaskState};
 
-fn enrollment(dispatch: &ExecutionDispatch) -> WorkflowDecision {
+pub(super) fn enrollment(dispatch: &ExecutionDispatch) -> WorkflowDecision {
     let selected = dispatch.resolution();
     WorkflowDecision::Enroll {
         objective: "Review the measurement plan directly".into(),

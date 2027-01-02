@@ -177,7 +177,10 @@ impl Fixture {
         let mut create = request()?;
         let task = &mut create.tasks.first_mut().ok_or("source absent")?.definition;
         task.inputs.clear();
-        task.actions = Some(TaskActionPolicy { automatic_repair });
+        task.actions = Some(TaskActionPolicy {
+            automatic_repair,
+            require_project_check: false,
+        });
         Ok(self
             .control
             .create(&context()?, "fault-model-create", create)?

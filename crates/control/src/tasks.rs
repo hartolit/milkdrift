@@ -185,6 +185,13 @@ impl TaskControlService {
         let project = self.project(request.project_id.as_deref())?;
         for task in &mut request.tasks {
             self.resolve_new_task(context, project.as_ref(), &mut task.definition)?;
+            self.check_delegated_worker(
+                context,
+                &decision,
+                &workflow,
+                project.as_ref(),
+                &task.definition,
+            )?;
         }
         Ok(match transport {
             Some(bytes) => self.runtime.create_exact(

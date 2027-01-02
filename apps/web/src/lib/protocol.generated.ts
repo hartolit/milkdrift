@@ -1279,7 +1279,11 @@ export type TaskActionPolicyDto = {
 /**
  * Malformed proposals may request feedback within the same authority and allowance.
  */
-automatic_repair: boolean, };
+automatic_repair: boolean,
+/**
+ * In a single-goal plan the last project worker must pass the installed check.
+ */
+require_project_check?: boolean, };
 export type TaskToolDto = { "kind": "read_file" } | { "kind": "write_file" } | { "kind": "process",
 /**
  * Exact configured selection, subject to current authority.
@@ -2365,6 +2369,14 @@ receipt_bytes: StorageCapacityDto,
  */
 receipt_entries: StorageCapacityDto, };
 export type WorkflowReadDto = {
+/**
+ * Planning ended without workers. The owner can start a new goal with the clarification.
+ */
+checked_goal_needs_restart?: boolean,
+/**
+ * Delegated check required across this workflow. Only the worker result proves passage.
+ */
+require_project_check?: boolean,
 /**
  * Visible project association, if any.
  */

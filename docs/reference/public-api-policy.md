@@ -510,6 +510,18 @@ flag now covers both methods and estimates, so host consumers use
 
 ## Command results in a model task
 
+`TaskActionPolicy::require_project_check` carries the owner's choice
+through daemon admission and retries. The protocol and blueprint omit
+false so older requests retain their canonical form. Control and runtime
+use `TaskDefinition::requires_final_project_check` to distinguish a
+planner from a worker. They share `TaskRuntime::final_project_worker`
+to check the same dependency rule before and after project resolution
+and `TaskOutputDeclaration::project_check` for the worker result.
+`TaskWindow` and `WorkflowReadDto` expose the requirement on each page
+so clients can explain which changes are available even without a
+planner row. They also flag `checked_goal_needs_restart` if planning
+ends without workers. Only the worker receipt shows a pass.
+
 The CLI, runtime and capability host share the capability package's
 `PROJECT_CHECK`, `PROJECT_CHECK_MEDIA` and `PROJECT_CHECK_BYTES` for
 the name, type and minimum size of a [project check](control-api.md#project-checks).

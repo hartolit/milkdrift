@@ -141,6 +141,7 @@ fn planner_reads_only_its_dependency_and_open_starts_alongside_inputs() -> TestR
     let mut planner = ready;
     planner.actions = Some(TaskActionPolicy {
         automatic_repair: false,
+        require_project_check: false,
     });
     planner.dependencies.insert(TaskId::new("inspect")?);
     create.tasks.push(NewTask {

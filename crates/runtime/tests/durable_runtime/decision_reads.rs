@@ -22,6 +22,7 @@ fn nested_planners(fixture: &ModelFixture) -> TestResult<(WorkflowId, TaskId, Ta
     definition.inputs.clear();
     definition.actions = Some(TaskActionPolicy {
         automatic_repair: false,
+        require_project_check: false,
     });
     let child_definition = definition.clone();
     let id = control.create(&actor, "initial", create)?.workflow;

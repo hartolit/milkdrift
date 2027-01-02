@@ -115,6 +115,7 @@ pub(super) fn options(
     // At authoring time this planner hasn't entered yet. Earlier attempts
     // are already charged, including replies rejected for their format.
     let source = &task.definition;
+    let checked = source.requires_final_project_check();
     let planner = runtime.planning_quote(workflow, source);
     let mut forecast = Forecast::new(workflow);
     if let Some((envelope, minimum)) = &planner {
@@ -155,7 +156,7 @@ pub(super) fn options(
         let quote = runtime.planning_quote(workflow, &answer);
         options.offer(workflow, &forecast, quote.as_ref(), &["answer"])?;
     }
-    if !source.tools.is_empty() {
+    if !checked && !source.tools.is_empty() {
         options.offer(workflow, &forecast, planner.as_ref(), &["same"])?;
     }
     if source.execution.binding().is_some_and(|binding| {
@@ -165,6 +166,10 @@ pub(super) fn options(
             .all(|path| path.path == binding.folder.requested)
     }) {
         let project = runtime.planning_default(workflow, task);
+        if checked && project.is_none() {
+            options.limit = 0;
+            return Ok(options);
+        }
         let quote = project
             .as_ref()
             .and_then(|worker| runtime.planning_quote(workflow, worker));
@@ -181,7 +186,11 @@ pub(super) fn options(
         };
         options.offer(workflow, &forecast, quote.as_ref(), modes)?;
     }
-    if options.access.is_empty() {
+    // A report alone can't satisfy a checked goal, even if it is affordable.
+    if checked && options.limit == 1 {
+        options.access.retain(|mode| *mode != "answer");
+    }
+    if options.access.is_empty() || (checked && !options.access.contains(&"check")) {
         options.limit = 0;
     }
     Ok(options)

@@ -270,13 +270,17 @@ pub struct TaskDefinitionDto {
     pub paths: Vec<PathAccess>,
 }
 
-/// Explicit grant to construct ordinary automatic feedback tasks after invalid model actions.
+/// The owner's choices for a planner and its response.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct TaskActionPolicyDto {
     /// Malformed proposals may request feedback within the same authority and allowance.
     pub automatic_repair: bool,
+    /// In a single-goal plan the last project worker must pass the installed check.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "web-codegen", ts(as = "Option<bool>", optional))]
+    pub require_project_check: bool,
 }
 
 /// Native file tools use declared task paths; process tools select a configured capability.
@@ -912,6 +916,14 @@ pub struct WorkflowPauseDto {
 #[cfg_attr(feature = "web-codegen", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowReadDto {
+    /// Planning ended without workers. The owner can start a new goal with the clarification.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "web-codegen", ts(as = "Option<bool>", optional))]
+    pub checked_goal_needs_restart: bool,
+    /// Delegated check required across this workflow. Only the worker result proves passage.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "web-codegen", ts(as = "Option<bool>", optional))]
+    pub require_project_check: bool,
     /// Visible project association, if any.
     #[serde(default)]
     pub project_id: Option<String>,

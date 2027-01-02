@@ -40,6 +40,7 @@ const STEPS_HINT: &str = "The steps array must contain at least one step. If a d
 const ACCESS_HINT: &str = "Use only the access choices offered in the current plan. Combine steps if needed to fit the current limit.";
 const FORMAT_HINT: &str = "Return steps or a question. Give each step a unique name, after, use, instructions and done_when. List only other steps in after and avoid cycles.";
 const SIZE_HINT: &str = "A step and the original goal exceed the input limit together. Shorten the step. The worker already receives the complete owner_goal.";
+const CHECK_HINT: &str = r#"Return steps or a question. Choose one final project or check step. List earlier project steps in its "after" field, or use one project step for all the work."#;
 
 // Inspect the rejected batch while the checked response is available.
 // Report each recognized problem at most once, even for a repeated change.
@@ -104,7 +105,12 @@ fn format_hints(
     response: &ModelResponseDocument,
     error: &ControlError,
 ) -> Option<String> {
-    if let Some(hints) = action_hints(response) {
+    if matches!(error, ControlError::InvalidContract(reason) if reason == CHECK_HINT) {
+        return Some(CHECK_HINT.to_owned());
+    }
+    if !record.task.definition.requires_final_project_check()
+        && let Some(hints) = action_hints(response)
+    {
         return Some(hints);
     }
     if !record.expects_plan().ok()? {
@@ -168,6 +174,8 @@ impl Proposal {
                 ));
             }
             Self::Actions(plan::expand(record, value.clone())?, Some(value))
+        } else if record.task.definition.requires_final_project_check() {
+            return Err(invalid(CHECK_HINT));
         } else {
             Self::Actions(serde_json::from_value(value)?, None)
         })
@@ -643,7 +651,7 @@ impl TaskControlService {
         }.into();
         // The reason survives restart and may also contain a decoder error.
         // Only these fixed hints can become instructions.
-        const HINTS: [&str; 9] = [
+        const HINTS: [&str; 10] = [
             BIND_HINT,
             ADD_HINT,
             EDIT_HINT,
@@ -653,6 +661,7 @@ impl TaskControlService {
             ACCESS_HINT,
             FORMAT_HINT,
             SIZE_HINT,
+            CHECK_HINT,
         ];
         if let Some(reason) = admission.reason.as_deref()
             && reason.lines().all(|line| HINTS.contains(&line))

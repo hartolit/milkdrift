@@ -19,36 +19,41 @@ impl super::ModelResponseSource {
     /// Refuses steps not offered at the frozen start, including a reply
     /// with workers when only an owner question was available.
     pub fn check_plan_steps(&self, steps: &[serde_json::Value]) -> Result<(), RuntimeError> {
-        let schema = super::authoring::plan_schema(&self.task)?
-            .ok_or_else(|| invalid("This planner needs edits against its current snapshot."))?;
-        let offer = schema
-            .schema()
-            .value()
-            .pointer("/oneOf/0/properties/steps")
-            .ok_or_else(|| {
-                invalid("There is no room for workers. Ask the owner how to proceed.")
-            })?;
-        let limit = offer
-            .get("maxItems")
-            .and_then(serde_json::Value::as_u64)
-            .ok_or_else(|| invalid("Missing planner step limit."))?;
-        if u64::try_from(steps.len()).map_err(invalid)? > limit {
-            return Err(invalid(format!(
-                "The current plan allows at most {limit} steps. Combine related work."
-            )));
-        }
-        let modes = offer
-            .pointer("/items/properties/use/enum")
-            .and_then(serde_json::Value::as_array)
-            .ok_or_else(|| invalid("Missing planner access choices."))?;
-        if steps
-            .iter()
-            .any(|step| !step.get("use").is_some_and(|access| modes.contains(access)))
-        {
-            return Err(invalid("Choose only the access offered for this plan."));
-        }
-        Ok(())
+        check_plan_steps(&self.task, steps)
     }
+}
+
+pub(super) fn check_plan_steps(
+    planner: &TaskRecord,
+    steps: &[serde_json::Value],
+) -> Result<(), RuntimeError> {
+    let schema = super::authoring::plan_schema(planner)?
+        .ok_or_else(|| invalid("This planner needs edits against its current snapshot."))?;
+    let offer = schema
+        .schema()
+        .value()
+        .pointer("/oneOf/0/properties/steps")
+        .ok_or_else(|| invalid("There is no room for workers. Ask the owner how to proceed."))?;
+    let limit = offer
+        .get("maxItems")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| invalid("Missing planner step limit."))?;
+    if u64::try_from(steps.len()).map_err(invalid)? > limit {
+        return Err(invalid(format!(
+            "The current plan allows at most {limit} steps. Combine related work."
+        )));
+    }
+    let modes = offer
+        .pointer("/items/properties/use/enum")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| invalid("Missing planner access choices."))?;
+    if steps
+        .iter()
+        .any(|step| !step.get("use").is_some_and(|access| modes.contains(access)))
+    {
+        return Err(invalid("Choose only the access offered for this plan."));
+    }
+    Ok(())
 }
 
 impl Selection {
@@ -240,6 +245,28 @@ fn check_project_verification(definition: &TaskDefinition) -> Result<(), Runtime
     use crate::ExecutionDispatch;
     use milkdrift_blueprint::{TaskProjectAccess, TaskTool};
 
+    let writable_worker = matches!(definition.tools.as_slice(), [TaskTool::Process { .. }])
+        && definition.execution.binding().is_some_and(|binding| {
+            binding.access == TaskProjectAccess::Write
+                && matches!(
+                    binding.settings.environment,
+                    ProjectEnvironment::Podman { .. }
+                )
+        });
+    if definition.requires_final_project_check() {
+        let text_only = definition.execution.binding().is_some_and(|binding| {
+            binding.access == TaskProjectAccess::None
+                && binding.settings.environment == ProjectEnvironment::Host
+                && !binding.settings.allow_changes
+                && definition.tools.is_empty()
+        });
+        if !(text_only || writable_worker) || !definition.outputs.is_empty() {
+            return Err(invalid(
+                "Choose project defaults or no tools for the planner. The final project worker must provide the check result.",
+            ));
+        }
+        return Ok(());
+    }
     if !definition
         .outputs
         .contains_key(milkdrift_capability::PROJECT_CHECK)
@@ -251,14 +278,7 @@ fn check_project_verification(definition: &TaskDefinition) -> Result<(), Runtime
         || definition
             .outputs
             .contains_key(ExecutionDispatch::SUCCESSFUL_COMMAND)
-        || !matches!(definition.tools.as_slice(), [TaskTool::Process { .. }])
-        || !definition.execution.binding().is_some_and(|binding| {
-            binding.access == TaskProjectAccess::Write
-                && matches!(
-                    binding.settings.environment,
-                    ProjectEnvironment::Podman { .. }
-                )
-        })
+        || !writable_worker
     {
         return Err(invalid(
             "Project checks require a writable Podman project, its single worker tool and a required project check result on a model task without proposal permissions.",

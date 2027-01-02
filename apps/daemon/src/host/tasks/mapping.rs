@@ -173,6 +173,7 @@ impl Owner {
                 .actions
                 .map(|policy| milkdrift_blueprint::TaskActionPolicy {
                     automatic_repair: policy.automatic_repair,
+                    require_project_check: policy.require_project_check,
                 }),
             tools: definition
                 .tools
@@ -307,7 +308,10 @@ pub(in crate::host) fn definition(
             })
         }).collect(),
         authoring_generation: None,
-        actions: value.actions.as_ref().map(|policy| milkdrift_control_protocol::tasks::TaskActionPolicyDto { automatic_repair:policy.automatic_repair }),
+        actions: value.actions.as_ref().map(|policy| milkdrift_control_protocol::tasks::TaskActionPolicyDto {
+            automatic_repair:policy.automatic_repair,
+            require_project_check:policy.require_project_check,
+        }),
         tools: value.tools.iter().map(|tool| Ok(match tool {
             milkdrift_blueprint::TaskTool::ReadFile => milkdrift_control_protocol::tasks::TaskToolDto::ReadFile,
             milkdrift_blueprint::TaskTool::WriteFile => milkdrift_control_protocol::tasks::TaskToolDto::WriteFile,

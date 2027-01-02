@@ -225,6 +225,16 @@ pub struct TaskOutputDeclaration {
 }
 
 impl TaskOutputDeclaration {
+    /// Require the bounded receipt from the worker image's installed project check.
+    #[must_use]
+    pub fn project_check() -> Self {
+        Self {
+            required: true,
+            media_type: Some(milkdrift_capability::PROJECT_CHECK_MEDIA.to_owned()),
+            max_bytes: milkdrift_capability::PROJECT_CHECK_BYTES,
+        }
+    }
+
     /// Checks retained output evidence against this producer's media and byte contract.
     ///
     /// # Errors
@@ -288,6 +298,10 @@ pub struct TaskActionPolicy {
     /// Permit an ordinary follow-up task to repair invalid or conflicted model actions.
     /// The follow-up retains the same capability, tools and cumulative workflow allowance.
     pub automatic_repair: bool,
+    /// Require the installed project check after all planned project work.
+    /// Omit the default to preserve canonical requests from earlier clients.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub require_project_check: bool,
 }
 
 /// Future task content. Runtime freezes the accepted version together with resolved inputs.
@@ -350,6 +364,14 @@ pub enum DependencyPredicate {
 }
 
 impl TaskDefinition {
+    /// Whether a delegated goal must end its project work with a verified worker.
+    #[must_use]
+    pub fn requires_final_project_check(&self) -> bool {
+        self.actions
+            .as_ref()
+            .is_some_and(|policy| policy.require_project_check)
+    }
+
     /// Read the explicit condition or recover the effective condition in
     /// definitions accepted before outcome predicates were part of the wire.
     #[must_use]

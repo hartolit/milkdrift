@@ -148,6 +148,15 @@ pub(super) fn show(session: &CliSession, work: &WorkflowReadDto) -> Result<(), C
     if let Some(project) = &work.project_id {
         line(format_args!("Project  {}", project.escape_debug()))?;
     }
+    if work.checked_goal_needs_restart {
+        line(format_args!(
+            "No worker can complete the required check. Start a new goal with --delegate --check-project, including any answer the planner needs."
+        ))?;
+    } else if work.require_project_check {
+        line(format_args!(
+            "A passing project check is required. Inspect the final worker's project_check output."
+        ))?;
+    }
     if let Some(review) = &work.review {
         line(format_args!(
             "Next decision  {}",
@@ -227,7 +236,9 @@ fn holds(work: &WorkflowReadDto) -> Result<(), CliError> {
         line(format_args!(
             "Entered operations can still finish. Other holds remain after resume."
         ))?;
-        if work.can_edit {
+        if work.checked_goal_needs_restart {
+            line(format_args!("Resume only releases the pause."))?;
+        } else if work.can_edit {
             line(format_args!(
                 "  milkdrift workflow resume {} {}",
                 work.id.escape_debug(),

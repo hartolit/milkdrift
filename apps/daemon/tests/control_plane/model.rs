@@ -180,6 +180,7 @@ async fn controlled_model_uses_selected_text_and_file_then_only_the_named_answer
         .definition;
     definition.actions = Some(milkdrift_control_protocol::tasks::TaskActionPolicyDto {
         automatic_repair: false,
+        require_project_check: false,
     });
     assert!(
         matches!(daemon.client.create_workflow(&invalid).await, Err(milkdrift_control_client::ClientError::Api(error)) if error.code == milkdrift_control_protocol::ErrorCode::InvalidInput && error.message.contains("cannot propose"))

@@ -23,6 +23,7 @@ fn feedback_and_manual_replacement_close_their_own_sources_without_refunds() -> 
     };
     planner.definition.actions = Some(TaskActionPolicy {
         automatic_repair: true,
+        require_project_check: false,
     });
     let id = control.create(&actor, "initial", create)?.workflow;
     let planned = store.workflow_storage_usage()?.active;

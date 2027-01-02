@@ -227,6 +227,10 @@ pub struct WorkflowRecord {
     // Checked atomically with new selections. Association lives in the project store.
     #[serde(skip)]
     admission_project_guard: Option<(String, u64)>,
+    // A settled planner may leave no workers. Its owner's requirement must
+    // survive dismissal, pause and loading a page without the planner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    goal_check: Option<admission::GoalCheck>,
     /// Ongoing review is absent until the owner explicitly grants it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub assessment: BTreeMap<String, Assessment>,
@@ -802,6 +806,7 @@ impl TaskRuntime {
         let prior = self.advance_generation(record)?;
         record.refresh_assessments()?;
         policy::request_limit_stop(record)?;
+        record.refresh_goal_check();
         if self
             .store
             .workflow_header(&record.id)?

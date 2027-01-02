@@ -263,7 +263,7 @@ pub(in crate::tasks) fn workflow_state(record: &WorkflowRecord) -> WorkflowState
     let mut non_stopped =
         record.tasks.expired.non_stopped || settled.is_some_and(|s| s.non_stopped);
     let mut failed = record.tasks.expired.failures != 0 || settled.is_some_and(Settled::failed);
-    let mut unmet = settled.is_some_and(Settled::unmet);
+    let mut unmet = record.check_pending() || settled.is_some_and(Settled::unmet);
     let mut unsettled = baseline.is_some_and(|prior| prior.omitted != 0);
     let mut uncertain = false;
     if let Some(prior) = baseline {

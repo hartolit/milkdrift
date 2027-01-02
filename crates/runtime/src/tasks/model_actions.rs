@@ -281,6 +281,7 @@ impl TaskRuntime {
         workflow: &WorkflowId,
         definition: &milkdrift_blueprint::TaskDefinition,
     ) -> Result<(), RuntimeError> {
+        super::admission::check_initial_planner(definition)?;
         self.check_consumer(decision, workflow, definition, false)
     }
 
@@ -306,6 +307,7 @@ impl TaskRuntime {
     ///
     /// # Errors
     /// Refuses choices outside the workflow's current direction or grant.
+    /// A method cannot start a checked plan or add work to one.
     pub fn method_effects(
         &self,
         window: &super::TaskWindow,
@@ -313,6 +315,9 @@ impl TaskRuntime {
         definition: &milkdrift_blueprint::TaskDefinition,
         preview: bool,
     ) -> Result<(u64, Vec<String>), RuntimeError> {
+        if window.require_project_check || definition.requires_final_project_check() {
+            return Err(super::admission::checked_plan_error());
+        }
         self.check_consumer(consumer, &window.header.workflow, definition, preview)?;
         self.check_selection(
             &window.execution_authority,

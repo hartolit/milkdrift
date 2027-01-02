@@ -96,6 +96,7 @@ fn saved_response_admission_and_receipt_survive_restart_without_duplicate_childr
     let source_definition = &mut create.tasks.first_mut().ok_or("source absent")?.definition;
     source_definition.actions = Some(TaskActionPolicy {
         automatic_repair: false,
+        require_project_check: false,
     });
     create.inputs.insert(
         "manifest".into(),
@@ -199,6 +200,7 @@ fn human_edit_conflicts_with_saved_model_snapshot_and_rejection_is_counted_once(
         .definition
         .actions = Some(TaskActionPolicy {
         automatic_repair: true,
+        require_project_check: false,
     });
     create.inputs.insert(
         "manifest".into(),
@@ -283,6 +285,7 @@ fn no_progress_and_rejected_feedback_share_a_restart_stable_stop_allowance() -> 
         definition.inputs.clear();
         definition.actions = Some(TaskActionPolicy {
             automatic_repair: true,
+            require_project_check: false,
         });
         let second = definition.clone();
         create.tasks.push(milkdrift_blueprint::NewTask {
@@ -425,6 +428,7 @@ fn model_batch_ceiling_refuses_whole_next_batch_after_reopen_but_keeps_exact_rep
         definition.inputs.clear();
         definition.actions = Some(TaskActionPolicy {
             automatic_repair: false,
+            require_project_check: false,
         });
         workflow = control
             .create(&context()?, "model-ceiling", create)?

@@ -387,6 +387,7 @@ fn dismissal_reads_only_the_model_source_and_the_other_open_attempt() -> TestRes
     {
         planner.definition.actions = Some(TaskActionPolicy {
             automatic_repair: false,
+            require_project_check: false,
         });
     }
     let id = control.create(&actor, "initial", create)?.workflow;
@@ -463,6 +464,7 @@ fn automatic_addition_reads_the_planner_predecessor_and_open_attempt_once() -> T
     let mut planner = child.clone();
     planner.actions = Some(TaskActionPolicy {
         automatic_repair: false,
+        require_project_check: false,
     });
     planner.dependencies = create
         .tasks

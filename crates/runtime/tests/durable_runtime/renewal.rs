@@ -163,6 +163,7 @@ fn renewal_skips_history_preserves_independent_holds_and_replays_after_restart()
     {
         task.definition.actions = Some(TaskActionPolicy {
             automatic_repair: false,
+            require_project_check: false,
         });
     }
     let id = control.create(&context()?, "initial", create)?.workflow;

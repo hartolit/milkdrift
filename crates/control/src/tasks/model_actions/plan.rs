@@ -8,10 +8,12 @@ use milkdrift_blueprint::{
     TaskChange, TaskDefinition, TaskExecution, TaskId, TaskInputBinding, TaskInputValue,
     TaskOutputDeclaration, TaskProjectAccess, WorkflowLimits, validate_task_set,
 };
-use milkdrift_runtime::{ExecutionDispatch, ModelResponseSource};
+use milkdrift_runtime::{ExecutionDispatch, ModelResponseSource, TaskRuntime};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+
+const PLAN_TOO_LARGE: &str = "Expanded plan is too large. Use fewer steps.";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -66,7 +68,7 @@ fn changes(source: &TaskDefinition, value: Value) -> Result<Vec<TaskChange>, Con
         // A short plan can repeat a large selection of tools and paths.
         remaining = remaining
             .checked_sub(serde_json::to_vec(&definition)?.len())
-            .ok_or_else(|| invalid("Expanded plan is too large. Use fewer steps."))?;
+            .ok_or_else(|| invalid(PLAN_TOO_LARGE))?;
         if definitions.insert(alias.clone(), definition).is_some() {
             return Err(invalid("Use a different name for each step."));
         }
@@ -76,6 +78,28 @@ fn changes(source: &TaskDefinition, value: Value) -> Result<Vec<TaskChange>, Con
     // task. Admission still enforces the workflow's actual remaining limits.
     validate_task_set(&definitions, &WorkflowLimits::default(), |_, _| None)
         .map_err(|error| invalid(error.to_string()))?;
+    if source.requires_final_project_check() {
+        // The last writer is a property of the dependencies. Step order,
+        // names and claims in the model's completion criteria are immaterial.
+        let last = TaskRuntime::final_project_worker(&definitions)
+            .cloned()
+            .ok_or_else(|| invalid(super::CHECK_HINT))?;
+        let worker = definitions
+            .get_mut(&last)
+            .ok_or_else(|| invalid(super::CHECK_HINT))?;
+        let allowance = remaining + serde_json::to_vec(&worker.outputs)?.len();
+        worker.outputs.remove(ExecutionDispatch::SUCCESSFUL_COMMAND);
+        worker.outputs.insert(
+            milkdrift_capability::PROJECT_CHECK.into(),
+            TaskOutputDeclaration::project_check(),
+        );
+        if serde_json::to_vec(&worker.outputs)?.len() > allowance {
+            return Err(invalid(PLAN_TOO_LARGE));
+        }
+        worker
+            .validate()
+            .map_err(|error| invalid(error.to_string()))?;
+    }
     order
         .into_iter()
         .map(|alias| {
@@ -134,7 +158,11 @@ fn worker(source: &TaskDefinition, step: Step) -> Result<TaskDefinition, Control
         },
     )]);
     if step.access == "check" {
-        instructions.push_str(" Run the actual check as your last process call. Fix failures and retest. Do not run unrelated commands afterwards.");
+        instructions.push_str(if source.requires_final_project_check() {
+            " Run the actual check last. Fix failures and retest."
+        } else {
+            " Run the actual check as your last process call. Fix failures and retest. Do not run unrelated commands afterwards."
+        });
         outputs.insert(
             ExecutionDispatch::SUCCESSFUL_COMMAND.into(),
             TaskOutputDeclaration {

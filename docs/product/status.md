@@ -92,19 +92,21 @@ have cumulative limits. Completion requires an explicit finish condition and sat
 
 For a writable Podman project, an owner can choose **Run project checks**
 or [`--check-project`](../../apps/cli/README.md#require-a-project-check).
-This gives one model task the goal directly. Its image must include the
-[project tools and checker](../../tools/project-worker/README.md). The model
+Use it directly or combine it with delegation for a single goal without
+attachments. Each planned worker gets the original goal, its step and
+the answers it requested. The [last project worker](../reference/control-api.md#require-the-final-project-check)
+must follow all other project work. Its image must include the
+[project tools and checker](../../tools/project-worker/README.md). It
 can inspect files, edit and retest within the call limit. A required
 [check result](../reference/control-api.md#project-checks) records which
 worker result passed. It covers only the checks supplied by the operator.
-Delegating a plan remains a separate choice. Each named worker now gets
-the owner's original goal alongside its step and directly requested answers.
+If the planner asks for a decision, start a new goal with the answer.
 
 In the [Nightwatch trials](../development/verification-evidence.md#nightwatch-with-a-reserved-check)
 one of five direct runs passed. The host blocked the other four. A
 separate delegated plan produced a passing project. An independent
-rebuild established that result. A planner's `check` step can still end
-on a successful command without certifying the final project.
+rebuild established that result. Without an owner requirement, a planner's
+`check` step can still end on a successful command without certifying the final project.
 
 Exact request replay and changed-request conflicts survive restart. An authorized client can
 also check the original JSON and destination against a receipt without resubmitting work.

@@ -5,6 +5,28 @@ use milkdrift_control_protocol::{
 };
 
 #[test]
+fn a_delegated_project_check_requires_explicit_opt_in() -> Result<(), Box<dyn std::error::Error>> {
+    use milkdrift_control_protocol::tasks::TaskActionPolicyDto;
+
+    let legacy = br#"{"automatic_repair":true}"#;
+    let mut policy: TaskActionPolicyDto = decode_json(legacy)?;
+    assert!(!policy.require_project_check);
+    assert_eq!(encode_json(&policy)?, legacy);
+    policy.require_project_check = true;
+    assert_eq!(
+        encode_json(&policy)?,
+        br#"{"automatic_repair":true,"require_project_check":true}"#
+    );
+    assert!(
+        decode_json::<TaskActionPolicyDto>(
+            br#"{"automatic_repair":true,"require_project_check":null}"#
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
 fn retention_requires_an_explicit_period_and_keeps_proofs_out_of_diagnostics()
 -> Result<(), Box<dyn std::error::Error>> {
     use milkdrift_control_protocol::tasks::{RetentionPreviewRequest, SetRetentionRequest};

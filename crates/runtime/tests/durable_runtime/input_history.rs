@@ -665,6 +665,7 @@ fn offline_v5_adds_only_missing_planner_holds_before_any_reply() -> TestResult {
     planner.definition.inputs.clear();
     planner.definition.actions = Some(TaskActionPolicy {
         automatic_repair: true,
+        require_project_check: false,
     });
     create.tasks.push(planner);
     let id = control.create(&context()?, "create", create)?.workflow;

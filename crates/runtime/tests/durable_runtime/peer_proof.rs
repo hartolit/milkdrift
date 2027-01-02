@@ -333,6 +333,7 @@ fn start_peer(
     if planner {
         definition.actions = Some(milkdrift_blueprint::TaskActionPolicy {
             automatic_repair: true,
+            require_project_check: false,
         });
     }
     definition.paths.push(TaskPathAccess {

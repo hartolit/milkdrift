@@ -30,13 +30,14 @@ pub(super) use integrity::{check, check_backfill, check_owner, check_owners};
 pub(super) use operations::{check_entry_count, transition as check_operations};
 pub(super) use steering::inherit;
 
-const CONTROL_FIELDS: [&str; 10] = [
+const CONTROL_FIELDS: [&str; 11] = [
     "authority_generation",
     "account",
     "pause",
     "wait_question",
     "model_admission_wait",
     "finish_when_settled",
+    "goal_check",
     "limits",
     "steering",
     "recent_acceptances",

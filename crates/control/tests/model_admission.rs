@@ -149,6 +149,7 @@ struct ResponseExecutor {
     data: Arc<StoreInvocationDataAccess>,
     response: Mutex<Option<ModelResponse>>,
     publish_text: AtomicBool,
+    publish_check: AtomicBool,
     failure: Mutex<Option<InvocationFailure>>,
     preparation_contested: AtomicBool,
     uncertain: AtomicBool,
@@ -274,6 +275,15 @@ impl TaskExecutor for ResponseExecutor {
                         "final_text",
                         "text/plain",
                         document.body().text().as_bytes(),
+                    ));
+                }
+                // Simulate the host's independent publication. A provider
+                // reply cannot toggle this fixture or provide the receipt.
+                if dispatch.project_check() && self.publish_check.load(Ordering::SeqCst) {
+                    publications.push((
+                        milkdrift_capability::PROJECT_CHECK,
+                        milkdrift_capability::PROJECT_CHECK_MEDIA,
+                        br#"{"schema_version":1,"status":"passed","call":1,"result":{"identity":"fixture","digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","media_type":"application/json","size_bytes":2}}"#,
                     ));
                 }
                 let mut outputs = Vec::new();
@@ -410,6 +420,7 @@ impl Fixture {
             )?),
             response: Mutex::new(None),
             publish_text: AtomicBool::new(false),
+            publish_check: AtomicBool::new(false),
             failure: Mutex::new(None),
             preparation_contested: AtomicBool::new(false),
             uncertain: AtomicBool::new(false),
@@ -452,7 +463,7 @@ impl Fixture {
         inputs: BTreeMap<String, TaskInputBinding>,
     ) -> TestResult<(WorkflowId, TaskId, ExecutionDispatch, TaskDefinition)> {
         let definition: TaskDefinition = serde_json::from_value(
-            serde_json::json!({"title":"Plan work","instructions":"Return the next structured batch","inputs":inputs,"capability":CapabilityRequirement::new(OperationId::new("model.generate")?),"actions":TaskActionPolicy { automatic_repair:repair }}),
+            serde_json::json!({"title":"Plan work","instructions":"Return the next structured batch","inputs":inputs,"capability":CapabilityRequirement::new(OperationId::new("model.generate")?),"actions":TaskActionPolicy { automatic_repair:repair, require_project_check:false }}),
         )?;
         let create: WorkflowCreate = serde_json::from_value(
             serde_json::json!({"title":"Automatic admission","tasks":[{"alias":"planner","definition":definition}]}),

@@ -702,7 +702,7 @@ fn delegated_project_preview_and_start_use_the_same_reviewed_defaults() -> TestR
     assert_preview_and_start(
         available,
         preview,
-        "--delegate",
+        &["--delegate"],
         ["Preview only", "Read only", "automatic format retries on"],
     )
 }
@@ -710,7 +710,7 @@ fn delegated_project_preview_and_start_use_the_same_reviewed_defaults() -> TestR
 fn assert_preview_and_start(
     available: Value,
     preview: Value,
-    flag: &str,
+    flags: &[&str],
     hints: [&str; 3],
 ) -> TestResult {
     let actions = preview.get("actions").ok_or("actions")?.clone();
@@ -745,21 +745,20 @@ fn assert_preview_and_start(
                 let request = pinned_post(bytes, "/v1/workflows")?;
                 assert_eq!(request.get("project_id"), Some(&json!("notes")));
                 assert_eq!(request.pointer("/tasks/0/definition"), proposed.as_ref());
+                assert_eq!(request.get("finish_when_settled"), Some(&json!(true)));
             }
             Ok(())
         },
     )?;
-    let mut args = vec![
-        "workflow",
-        "start",
-        "Review",
-        flag,
+    let mut args = vec!["workflow", "start", "Review"];
+    args.extend_from_slice(flags);
+    args.extend([
         "--project",
         "notes",
         "--project-generation",
         "7",
         "--preview",
-    ];
+    ]);
     let (exit, output, errors) = super::invoke_mode(&server.endpoint, &args, false, false)?;
     assert_eq!(exit, 0, "{errors}");
     for hint in hints {
@@ -771,16 +770,17 @@ fn assert_preview_and_start(
     Ok(())
 }
 
-#[test]
-fn checked_start_and_preview_require_the_same_worker_result() -> TestResult {
+fn checked_preview(delegated: bool) -> Value {
     let folder = json!({"requested":"/notes","physical":"/notes","identity":"fixture"});
     let outputs = json!({"project_check":{
         "required":true,"media_type":"application/vnd.milkdrift.project-check.v1+json","max_bytes":1024
     }});
-    let preview = json!({
+    let actions = delegated.then(|| json!({"automatic_repair":true,"require_project_check":true}));
+    let outputs = if delegated { json!({}) } else { outputs };
+    json!({
         "title":"Review","description":"","instructions":"Review",
         "capability":{"id":"model","operation":"model.generate"},"authoring_generation":3,
-        "inputs":{},"dependencies":[],"paths":[],"outputs":outputs,"actions":null,
+        "inputs":{},"dependencies":[],"paths":[],"outputs":outputs,"actions":actions,
         "execution":{"kind":"bound","binding":{
             "project_id":"notes","generation":7,"folder":folder,"access":"write",
             "settings":{"environment":{"kind":"podman","capability":"worker",
@@ -788,17 +788,136 @@ fn checked_start_and_preview_require_the_same_worker_result() -> TestResult {
             "paths":[{"path":"/notes","write":true}],"scopes":[folder],
             "tools":[{"kind":"process","capability":{"id":"worker","operation":"workspace.execute"}}]
         }}
-    });
+    })
+}
+
+#[test]
+fn checked_start_and_preview_require_the_same_worker_result() -> TestResult {
     assert_preview_and_start(
         check_choices()?,
-        preview,
-        "--check-project",
+        checked_preview(false),
+        &["--check-project"],
         [
             "project check must pass",
             "Rootless Podman",
             "Read and write",
         ],
+    )?;
+    assert_preview_and_start(
+        check_choices()?,
+        checked_preview(true),
+        &["--delegate", "--check-project"],
+        [
+            "final worker must pass",
+            "planner provides no check receipt",
+            "Read and write",
+        ],
     )
+}
+
+#[test]
+fn delegated_preview_rejects_changed_checks_and_worker_access() -> TestResult {
+    for (field, value) in [
+        ("/actions", json!({"automatic_repair":true})),
+        ("/execution/binding/access", json!("read")),
+        ("/execution/binding/tools", json!([])),
+        ("/execution/binding/generation", json!(8)),
+        (
+            "/outputs",
+            checked_preview(false)
+                .get("outputs")
+                .ok_or("outputs")?
+                .clone(),
+        ),
+    ] {
+        let mut preview = checked_preview(true);
+        *preview.pointer_mut(field).ok_or("fixture")? = value;
+        let server = Server::new(vec![
+            negotiation(),
+            response(check_choices()?),
+            response(preview),
+        ])?;
+        let (exit, records, _) = server.invoke(
+            &[
+                "workflow",
+                "start",
+                "Review",
+                "--delegate",
+                "--check-project",
+                "--project",
+                "notes",
+                "--project-generation",
+                "7",
+                "--preview",
+            ],
+            false,
+        )?;
+        assert_eq!(exit, 2, "{records:?}");
+        assert!(
+            records
+                .first()
+                .and_then(|row| row.pointer("/error/detail"))
+                .and_then(Value::as_str)
+                .is_some_and(|detail| detail.contains("Preview did not confirm")),
+            "{records:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn checked_goals_direct_planning_questions_and_rejections_to_a_new_goal() -> TestResult {
+    let mut snapshot = workflow_page(1, true)?;
+    let fields = snapshot.as_object_mut().ok_or("workflow missing")?;
+    fields.insert("require_project_check".into(), json!(true));
+    fields.insert(
+        "pause".into(),
+        json!({"generation":2,"question":"Which target?"}),
+    );
+    for (restart, hint, command) in [
+        (
+            true,
+            "Resume only releases the pause",
+            "--delegate --check-project",
+        ),
+        (
+            false,
+            "passing project check is required",
+            "workflow resume review 2",
+        ),
+    ] {
+        snapshot
+            .as_object_mut()
+            .ok_or("workflow missing")?
+            .insert("checked_goal_needs_restart".into(), json!(restart));
+        let server = Server::new(vec![negotiation(), response(snapshot.clone())])?;
+        let (exit, output, errors) = super::invoke_mode(
+            &server.endpoint,
+            &["workflow", "show", "review"],
+            false,
+            false,
+        )?;
+        assert_eq!(exit, 0, "{errors}");
+        for expected in [hint, command, "Which target?"] {
+            assert!(output.contains(expected), "{output}");
+        }
+    }
+    let server = Server::new(vec![
+        negotiation(),
+        response(check_choices()?),
+        response(snapshot),
+    ])?;
+    let (exit, records, _) = server.invoke(&["workflow", "follow-up", "review", "Again"], false)?;
+    assert_eq!(exit, 2, "{records:?}");
+    assert!(
+        records
+            .first()
+            .and_then(|row| row.pointer("/error/detail"))
+            .and_then(Value::as_str)
+            .is_some_and(|detail| detail.contains("Correct a failed worker")),
+        "{records:?}"
+    );
+    Ok(())
 }
 
 #[test]
@@ -903,8 +1022,8 @@ fn start_help_and_flag_errors_need_no_connection() -> TestResult {
             "--project-generation",
         ),
         (
-            "workflow start Repair --check-project --delegate --project code --project-generation 7",
-            "--delegate",
+            "workflow start Repair --check-project --delegate --project code --project-generation 7 --text-file -",
+            "omit --text-file",
         ),
         ("workflow start Review --delegate --preview", "--project"),
         (

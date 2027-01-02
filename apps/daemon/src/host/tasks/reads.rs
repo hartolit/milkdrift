@@ -176,6 +176,8 @@ impl Owner {
         let (execution_grant, offered_grant) =
             super::grants::review(self.workflow()?, &record, owner, can_renew)?;
         Ok(WorkflowReadDto {
+            checked_goal_needs_restart: record.checked_goal_needs_restart,
+            require_project_check: record.require_project_check,
             project_id: self.visible_project(session, &record.header.workflow)?,
             review: Some(super::direction::review(
                 &record,

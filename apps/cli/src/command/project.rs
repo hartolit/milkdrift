@@ -137,6 +137,11 @@ pub(super) fn preview(
         line(format_args!(
             "Task proposals enabled · automatic format retries {retries}"
         ))?;
+        if policy.require_project_check {
+            line(format_args!(
+                "The final worker must pass the installed project check. The planner provides no check receipt."
+            ))?;
+        }
     }
     if definition
         .outputs

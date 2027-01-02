@@ -142,6 +142,7 @@ impl Assessment {
             execution: Default::default(),
             actions: Some(TaskActionPolicy {
                 automatic_repair: false,
+                require_project_check: false,
             }),
             title: format!("Assess {check} · round {}", self.rounds.saturating_add(1)),
             description: self.gap.clone(),

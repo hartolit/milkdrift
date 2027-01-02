@@ -37,6 +37,10 @@ pub struct TaskRows {
 /// Read-only projection. Callers must check scope before reading and independently
 /// authorize the artifacts referenced by tasks, inputs and model responses.
 pub struct TaskWindow {
+    /// The owner requires a delegated check, even on a page without the planner.
+    pub require_project_check: bool,
+    /// The checked planner left no workers and cannot receive further feedback.
+    pub checked_goal_needs_restart: bool,
     /// Ongoing review budgets and decisions, independent of the task page.
     pub assessment: BTreeMap<String, super::Assessment>,
     /// Current direction, protected evidence requirements and manual decisions.
@@ -244,6 +248,9 @@ impl TaskRuntime {
         });
         Ok(TaskWindow {
             assessment: record.assessment,
+            require_project_check: record.goal_check.is_some(),
+            checked_goal_needs_restart: record.goal_check
+                == Some(super::admission::GoalCheck::NoPlan),
             steering: record.steering,
             recent: record.recent_acceptances,
             capacity,

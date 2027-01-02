@@ -176,6 +176,7 @@ fn copied_workers_do_the_work_and_a_later_planner_sees_only_its_dependency() -> 
     let mut reader = worker;
     reader.actions = Some(super::TaskActionPolicy {
         automatic_repair: true,
+        require_project_check: false,
     });
     reader.dependencies.insert(TaskId::new("draft")?);
     reader.dependency_predicates.insert(

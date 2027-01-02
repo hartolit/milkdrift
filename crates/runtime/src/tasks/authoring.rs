@@ -61,7 +61,10 @@ impl Planner {
 // A retry has one direct source in the scheduler's budgeted selection.
 // Check the frozen request, goal and response, never a count of rejections
 // or the names of caller-supplied artifacts in unrelated branches.
-fn retries_plan(workflow: &WorkflowRecord, task: &TaskRecord) -> Result<bool, RuntimeError> {
+pub(super) fn retries_plan(
+    workflow: &WorkflowRecord,
+    task: &TaskRecord,
+) -> Result<bool, RuntimeError> {
     let definition = &task.definition;
     if task.version != 1 || definition.required || definition.dependencies.len() != 1 {
         return Ok(false);
@@ -125,6 +128,7 @@ pub(super) fn context(
         return goal_plan(
             planning::options(runtime, workflow, task)?,
             workflow.limits.tool_calls_per_task,
+            task.definition.requires_final_project_check(),
         );
     }
     // A direct dependency does not make its own predecessors visible.
@@ -235,6 +239,7 @@ fn proposal(
 fn goal_plan(
     options: planning::Options,
     tool_calls: u32,
+    checked: bool,
 ) -> Result<(String, StructuredOutput), RuntimeError> {
     let planning::Options {
         limit,
@@ -245,9 +250,14 @@ fn goal_plan(
     let question = json!({"type":"object","additionalProperties":false,"required":["question"],
         "properties":{"question":{"type":"string"}}});
     if limit == 0 {
+        let reason = if checked {
+            "The required project check is unavailable under the current project settings or remaining limits."
+        } else {
+            "No worker fits the remaining workflow limits."
+        };
         return proposal(
             PLAN,
-            "No worker fits the remaining workflow limits. Return a question asking the owner how to proceed.".into(),
+            format!("{reason} Return a question asking the owner how to proceed."),
             question,
         );
     }
@@ -286,7 +296,9 @@ fn goal_plan(
     if project {
         text.push_str(" Workers can read the owner's restrictions and commands directly. Never guess command syntax or ask the owner to paste project files. Have workers inspect the project to find missing details. Use project for file work.");
     }
-    if check {
+    if checked {
+        text.push_str(" Include a final project worker. Use check for it and link it with after to every earlier project step, directly or through other steps. It can inspect, edit and run the installed check with run_checks. It has no shell. Have it fix failures and pass run_checks after its last edit.");
+    } else if check {
         text.push_str(" For tests or commands use check only when the project provides a process tool. It has the same project access and requires the final command to succeed.");
     }
     text.push_str("\nAsk a question only for a decision that requires the owner. Otherwise return a complete plan.\n");
@@ -317,6 +329,44 @@ fn goal_plan(
 }
 
 #[test]
+fn checked_goals_show_the_final_workers_real_tools_or_only_a_question()
+-> Result<(), Box<dyn std::error::Error>> {
+    for limit in 0..=2 {
+        let options = planning::Options {
+            limit,
+            access: vec!["project", "check"],
+            uncertain: false,
+            tools_exhausted: false,
+        };
+        let (text, schema) = goal_plan(options, 8, true)?;
+        if limit == 0 {
+            assert!(text.contains("required project check"));
+            assert!(schema.schema().value().get("oneOf").is_none());
+            continue;
+        }
+        assert!(text.contains("run_checks"));
+        assert!(text.contains("no shell"));
+        assert!(!text.contains("final command"));
+        let example: Value = serde_json::from_str(text.lines().last().ok_or("example")?)?;
+        let steps = example
+            .get("steps")
+            .and_then(Value::as_array)
+            .ok_or("steps")?;
+        assert_eq!(u64::try_from(steps.len())?, limit);
+        let last = steps.last().ok_or("worker")?;
+        assert_eq!(last.get("use").and_then(Value::as_str), Some("check"));
+        if limit == 2 {
+            let first = steps
+                .first()
+                .and_then(|step| step.get("name"))
+                .ok_or("edit")?;
+            assert_eq!(last.pointer("/after/0"), Some(first));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn a_single_step_example_fits_the_frozen_choices() -> Result<(), Box<dyn std::error::Error>> {
     let options = planning::Options {
         limit: 1,
@@ -324,7 +374,7 @@ fn a_single_step_example_fits_the_frozen_choices() -> Result<(), Box<dyn std::er
         uncertain: false,
         tools_exhausted: false,
     };
-    let (text, schema) = goal_plan(options, 8)?;
+    let (text, schema) = goal_plan(options, 8, false)?;
     let limits = text.lines().next().ok_or("missing limits")?;
     assert!(limits.contains("one step"));
     assert!(limits.contains("tool call limit is 8 per worker"));
@@ -355,7 +405,7 @@ fn plan_distinguishes_step_capacity_from_each_workers_calls() -> Result<(), crat
         uncertain: false,
         tools_exhausted: false,
     };
-    let (text, schema) = goal_plan(options, 8)?;
+    let (text, schema) = goal_plan(options, 8, false)?;
     let limits = text.lines().next().unwrap_or_default();
     assert!(limits.contains("1 to 5 steps"));
     assert!(limits.contains("tool call limit is 8 per worker"));
@@ -379,7 +429,7 @@ fn text_only_plans_do_not_offer_tool_calls() -> Result<(), crate::RuntimeError> 
         uncertain: false,
         tools_exhausted: true,
     };
-    let (text, _) = goal_plan(options, 8)?;
+    let (text, _) = goal_plan(options, 8, false)?;
     assert!(text.contains("1 to 3 steps"));
     assert!(text.contains("Use answer for text without tools"));
     assert!(!text.contains("tool call limit"));

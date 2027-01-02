@@ -3,8 +3,9 @@
 use super::TaskControlService;
 use crate::{ActorAuthorityContext, ControlError};
 use milkdrift_blueprint::{
-    ProjectEnvironment, TaskBatch, TaskChange, TaskDefinition, TaskExecution, TaskPathAccess,
-    TaskProjectAccess, TaskProjectBinding, TaskProjectFolder, TaskTool, WorkflowId,
+    ProjectEnvironment, TaskBatch, TaskChange, TaskDefinition, TaskExecution,
+    TaskOutputDeclaration, TaskPathAccess, TaskProjectAccess, TaskProjectBinding,
+    TaskProjectFolder, TaskTool, WorkflowId,
 };
 use milkdrift_capability::{CapabilityId, CapabilityRequirement, OperationId};
 use milkdrift_persistence::{ProjectRecord, ProjectStore};
@@ -25,13 +26,7 @@ impl TaskControlService {
             if project.id != binding.project_id || project.generation != binding.generation {
                 return None;
             }
-            let mut worker = planner.clone();
-            worker.actions = None;
-            worker.paths.clear();
-            worker.tools.clear();
-            worker.execution = TaskExecution::Project {
-                expected_generation: binding.generation,
-            };
+            let mut worker = project_worker(planner, binding.generation);
             resolve_definition(&mut worker, Some(&project), None).ok()?;
             (worker.execution.binding()?.folder == binding.folder).then_some(worker)
         }
@@ -61,10 +56,35 @@ impl TaskControlService {
             milkdrift_authority::AuthorityOperation::StartRun,
             &key,
         )?;
+        self.check_delegated_worker(context, &decision, &workflow, project.as_ref(), &definition)?;
         self.runtime
             .preview_selection(&decision, &workflow, &definition)?;
         Ok(definition)
     }
+
+    // A planner can have no tools of its own. Check the future worker
+    // against the same grant and project before spending a planning turn.
+    pub(super) fn check_delegated_worker(
+        &self,
+        context: &ActorAuthorityContext,
+        decision: &milkdrift_authority::AuthorityDecisionSnapshot,
+        workflow: &WorkflowId,
+        project: Option<&ProjectRecord>,
+        planner: &TaskDefinition,
+    ) -> Result<(), ControlError> {
+        if !planner.requires_final_project_check() {
+            return Ok(());
+        }
+        let binding = planner.execution.binding().ok_or_else(|| {
+            invalid("Choose a writable Podman project to run the final project check.")
+        })?;
+        let mut worker = project_worker(planner, binding.generation);
+        self.resolve_new_task(context, project, &mut worker)?;
+        self.runtime
+            .preview_selection(decision, workflow, &worker)?;
+        Ok(())
+    }
+
     pub(super) fn resolve_new_task(
         &self,
         context: &ActorAuthorityContext,
@@ -73,6 +93,16 @@ impl TaskControlService {
     ) -> Result<(), ControlError> {
         if let Some(record) = project {
             self.authorize_requested_paths(context, record, definition)?;
+        }
+        if definition.requires_final_project_check()
+            && !matches!(definition.execution, TaskExecution::Project { .. })
+            && !matches!(&definition.execution, TaskExecution::Explicit {
+                settings, access: TaskProjectAccess::None, tools, ..
+            } if !settings.allow_changes && settings.environment == ProjectEnvironment::Host && tools.is_empty())
+        {
+            return Err(invalid(
+                "For a final project check, select the reviewed project settings or give the planner no folder or tools.",
+            ));
         }
         resolve_definition(definition, project, None)?;
         self.runtime.pin_project_paths(definition)?;
@@ -236,6 +266,24 @@ impl TaskControlService {
         }
         Ok(())
     }
+}
+
+fn project_worker(planner: &TaskDefinition, generation: u64) -> TaskDefinition {
+    let mut worker = planner.clone();
+    worker.actions = None;
+    worker.paths.clear();
+    worker.tools.clear();
+    worker.execution = TaskExecution::Project {
+        expected_generation: generation,
+    };
+    if planner.requires_final_project_check() {
+        worker.outputs.clear();
+        worker.outputs.insert(
+            milkdrift_capability::PROJECT_CHECK.into(),
+            TaskOutputDeclaration::project_check(),
+        );
+    }
+    worker
 }
 
 pub(super) fn resolve_definition(

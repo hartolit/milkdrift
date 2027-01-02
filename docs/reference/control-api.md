@@ -789,12 +789,45 @@ versions from the original start. A settings change requires a new
 decision. A saved input or a finish request alone cannot settle this goal.
 The daemon retains the submitted plan and the assigned task identities.
 
+#### Require the final project check
+
+Set `actions` to `{"automatic_repair":true,"require_project_check":true}`
+on the single required planner. Leave its inputs and outputs empty. Choose
+the writable Podman project defaults or give the planner no tools and no
+folder access. Preview and creation also check whether the actor can use
+the project's default worker. The worker image needs an
+[installed project check](#project-checks).
+
+Use named steps. Include one `project` or `check` worker that depends
+on every other project worker, directly or through successful predecessors.
+It can be the only step. Control requires `project_check` on that worker
+even if the planner chose `project`. Earlier `check` steps still require
+successful commands. A text report can follow the check. The planner
+cannot choose `same`, submit arbitrary edits or substitute a report for
+the check. If no checked worker fits, the planner can only ask a question.
+
+Workflow reads include `require_project_check: true` on every page of
+this plan. This is the owner's requirement. Look at the final project
+worker's result for evidence. A failed or stopped worker can be corrected
+by adding one optional correction with the same model, execution settings,
+inputs, dependencies and outputs. Adopt the successful correction to
+satisfy the original obligation. Include redirects for every pending
+consumer of the original result. Missing one would leave that worker
+waiting permanently, so the daemon refuses the whole adoption. Changing
+or extending the graph beyond this correction requires
+a new goal. A stopped consumer with an already failed prerequisite also
+needs a fresh goal because its fixed inputs cannot be redirected.
+If planning ends with a question or an unresolved rejection,
+start a new goal with the clarification. The read flags
+`checked_goal_needs_restart` when planning has ended without workers.
+Dismissal or resume alone cannot create a plan or satisfy the check.
+
 ### Planning edits
 
 For attached inputs, changes to existing work or a separate finish
 decision, the daemon supplies a bounded authoring snapshot and requests
 a canonical `TaskBatch`. A provider that already emits typed batches can
-also create required work or ask a question for a single goal.
+also create required work or ask a question for a single goal without a required final check.
 Start with `definition_example` to add a worker. Give it its own instructions.
 The example has `actions: null`. To have a later task plan again, explicitly
 give that task an action policy. Pass needed results through named inputs.
@@ -844,7 +877,8 @@ and check diagnostics go to the selected model.
 
 ### Command results
 
-A `check` step requires the host's `successful_command` output. The host
+Unless selected for the [final project check](#require-the-final-project-check),
+a `check` step requires the host's `successful_command` output. The host
 publishes a JSON object with `call`, `tool` and `status` only if the last
 process succeeded. A missing call, a failed final call or a prose claim
 alone leaves the required output missing. The worker can repair and retry

@@ -132,6 +132,16 @@ impl Cli {
 }
 
 pub(crate) async fn execute(cli: Cli) -> Result<(), CliError> {
+    if let TopCommand::Workflow(workflow) = &cli.command
+        && let crate::workflow_args::WorkflowCommand::Start(args) = &workflow.command
+        && args.check_project
+        && args.delegate
+        && args.text_file.is_some()
+    {
+        return Err(CliError::Guidance(
+            "For --delegate with --check-project, put the goal in the instructions and omit --text-file.",
+        ));
+    }
     if let TopCommand::Artifact {
         command: crate::ArtifactCommand::Digest { file },
     } = &cli.command

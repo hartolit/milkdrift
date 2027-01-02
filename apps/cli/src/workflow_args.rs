@@ -18,9 +18,10 @@ pub(crate) struct StartArgs {
     /// This also authorizes automatic retries to correct proposal formatting within workflow limits.
     #[arg(long)]
     pub(crate) delegate: bool,
-    /// Require the worker's project check to pass before this task can succeed.
+    /// Require a passing project check. With --delegate the final worker must pass it.
     /// Choose a writable Podman project and a model that supports project checks.
-    #[arg(long, requires = "project", conflicts_with = "delegate")]
+    /// For delegated checks, put the whole goal in the instructions and omit --text-file.
+    #[arg(long, requires = "project")]
     pub(crate) check_project: bool,
     /// Include bounded UTF-8 file contents as a text input (use - for stdin).
     #[arg(long)]

@@ -16,14 +16,16 @@ pub(super) async fn execute(session: &CliSession, args: &StartArgs) -> Result<()
         let port = project_check(contract).ok_or(CliError::Guidance(
             "Run workflow capabilities and choose a model with project checks available using --agent.",
         ))?;
-        definition.outputs.insert(
-            port.name.clone(),
-            TaskOutputDeclarationDto {
-                required: true,
-                media_type: port.media_type.clone(),
-                max_bytes: port.max_bytes,
-            },
-        );
+        if !args.delegate {
+            definition.outputs.insert(
+                port.name.clone(),
+                TaskOutputDeclarationDto {
+                    required: true,
+                    media_type: port.media_type.clone(),
+                    max_bytes: port.max_bytes,
+                },
+            );
+        }
     }
     if args.delegate {
         if contract.category != "model" || !contract.supports_actions {
@@ -33,6 +35,7 @@ pub(super) async fn execute(session: &CliSession, args: &StartArgs) -> Result<()
         }
         definition.actions = Some(TaskActionPolicyDto {
             automatic_repair: true,
+            require_project_check: args.check_project,
         });
     }
     if let Some((path, key, maximum)) = input_slot(
@@ -60,10 +63,9 @@ pub(super) async fn execute(session: &CliSession, args: &StartArgs) -> Result<()
                 project_id: id.clone(),
                 definition,
             };
-            return crate::command::project::preview(
-                session,
-                &client.preview_project(&request).await?,
-            );
+            let resolved = client.preview_project(&request).await?;
+            confirm_preview(&request.definition, &resolved, id, expected_generation)?;
+            return crate::command::project::preview(session, &resolved);
         }
     }
     let request = CreateWorkflowRequest {
@@ -88,6 +90,57 @@ pub(super) async fn execute(session: &CliSession, args: &StartArgs) -> Result<()
     )
 }
 
+fn confirm_preview(
+    requested: &TaskDefinitionDto,
+    resolved: &TaskDefinitionDto,
+    project: &str,
+    generation: u64,
+) -> Result<(), CliError> {
+    use milkdrift_control_protocol::{
+        projects::ProjectEnvironmentDto,
+        task_execution::{TaskExecutionDto, TaskProjectAccessDto},
+        tasks::TaskToolDto,
+    };
+    let mismatch = CliError::Guidance(
+        "Preview did not confirm the requested project, model or checks. Review the project and run --preview again.",
+    );
+    let TaskExecutionDto::Bound { binding } = &resolved.execution else {
+        return Err(mismatch);
+    };
+    if binding.project_id != project
+        || binding.generation != generation
+        || requested.capability != resolved.capability
+        || requested.authoring_generation != resolved.authoring_generation
+        || requested.actions != resolved.actions
+        || requested.outputs.get(PROJECT_CHECK) != resolved.outputs.get(PROJECT_CHECK)
+    {
+        return Err(mismatch);
+    }
+    if requested.outputs.contains_key(PROJECT_CHECK)
+        || requested
+            .actions
+            .as_ref()
+            .is_some_and(|policy| policy.require_project_check)
+    {
+        let ProjectEnvironmentDto::Podman {
+            capability,
+            operation,
+            ..
+        } = &binding.settings.environment
+        else {
+            return Err(mismatch);
+        };
+        if !binding.settings.allow_changes
+            || binding.access != TaskProjectAccessDto::Write
+            || !matches!(binding.tools.as_slice(), [TaskToolDto::Process { capability: worker }]
+                if &worker.id == capability && &worker.operation == operation)
+        {
+            return Err(mismatch);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn project_check(contract: &TaskCapabilityAuthoringDto) -> Option<&TaskOutputPortDto> {
     if contract.category != "model" || !contract.supports_tools {
         return None;
@@ -109,6 +162,16 @@ pub(super) async fn follow_up(
 ) -> Result<(), CliError> {
     let (client, choices) = super::pinned_session(session).await?;
     let snapshot = client.workflow(workflow).await?;
+    if snapshot.checked_goal_needs_restart {
+        return Err(CliError::Guidance(
+            "The planner needs a new goal. Include any answer in the instructions for workflow start --delegate --check-project.",
+        ));
+    }
+    if snapshot.require_project_check {
+        return Err(CliError::Guidance(
+            "This plan requires a passing project check. Correct a failed worker or start a new goal with workflow start --delegate --check-project.",
+        ));
+    }
     let task = match from {
         Some(task) => task,
         None => super::only_result(&snapshot, session.cli().json)?,

@@ -58,6 +58,28 @@ pub(super) fn adopt_correction(
     let outputs = correction_result(record, original, correction)?
         .outputs
         .clone();
+    if record.goal_check.is_some() {
+        // Every edge in a checked plan requires one answer. A consumer
+        // omitted from this decision would wait forever on the failed
+        // producer, even if its row is outside the editor's page.
+        let prior = record
+            .tasks
+            .baseline
+            .as_ref()
+            .ok_or_else(|| invalid("Missing checked plan dependencies."))?;
+        if prior
+            .blocked_consumers(original_id, "final_text", None)
+            .any(|(id, version)| {
+                !redirects
+                    .iter()
+                    .any(|entry| &entry.consumer == id && entry.expected_version == version)
+            })
+        {
+            return Err(invalid(
+                "Update every waiting step to use the corrected answer before adopting this correction.",
+            ));
+        }
+    }
     let original_declarations = original.definition.outputs.clone();
     let original_outputs = original
         .effective_result()

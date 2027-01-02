@@ -17,6 +17,19 @@ fn task() -> Result<TaskDefinition, Box<dyn std::error::Error>> {
 }
 
 #[test]
+fn earlier_action_requests_keep_their_exact_wire_form() -> TestResult {
+    let legacy = r#"{"automatic_repair":true}"#;
+    let checked = r#"{"automatic_repair":true,"require_project_check":true}"#;
+    for (wire, required) in [(legacy, false), (checked, true)] {
+        let mut definition = task()?;
+        definition.actions = Some(serde_json::from_str(wire)?);
+        assert_eq!(definition.requires_final_project_check(), required);
+        assert_eq!(serde_json::to_string(&definition.actions)?, wire);
+    }
+    Ok(())
+}
+
+#[test]
 fn renewal_preserves_a_reduction_and_refuses_excess_without_partial_increases() -> TestResult {
     use milkdrift_blueprint::{WorkflowAccount, WorkflowRenewal};
     let mut limits = WorkflowLimits::default();

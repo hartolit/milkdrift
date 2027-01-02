@@ -16,6 +16,9 @@ use milkdrift_persistence::{
 use serde_json::json;
 use std::path::Path;
 
+#[path = "projects/checked.rs"]
+mod checked;
+
 const WORKER: &str = "managed.fixture.worker";
 
 // Only resolve the project process. The model fixture publishes its own
@@ -117,7 +120,10 @@ fn delegate_project(
         "title":"Plan","instructions":"Inspect the project and report.",
         "capability":super::CapabilityRequirement::new(super::OperationId::new("model.generate")?)
     }))?);
-    definition.actions = Some(super::TaskActionPolicy { automatic_repair });
+    definition.actions = Some(super::TaskActionPolicy {
+        automatic_repair,
+        require_project_check: false,
+    });
     let mut request: WorkflowCreate = serde_json::from_value(json!({
         "project_id":project.id,"title":"Project plan",
         "tasks":[{"alias":"plan","definition":definition}]
@@ -247,6 +253,7 @@ fn project_check_needs_a_writable_worker_and_cannot_pass_on_model_text() -> Test
             "planner" => {
                 bad.actions = Some(super::TaskActionPolicy {
                     automatic_repair: false,
+                    require_project_check: false,
                 })
             }
             "extra_command" => {

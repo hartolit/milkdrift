@@ -198,8 +198,22 @@ check. The model can inspect files, edit and retry failing checks within
 its tool allowance. A passing check ends editing. The submission receipt
 confirms acceptance. Inspect `workflow show WORKFLOW_ID` for the outcome
 and `--json workflow result WORKFLOW_ID` for the `project_check` output.
-Use [delegation](#delegate-a-workflow) separately when the model should
-propose more tasks.
+
+To let the model plan the work and still require a passing check, add
+[`--delegate`](#delegate-a-workflow) to both commands. Describe one goal in
+the instructions and leave out `--text-file`. Choose a model that can also
+propose tasks. The preview should show write access through the project's
+default Podman worker and say the final worker must pass the check.
+Use `workflow show WORKFLOW_ID` to find the final task, then inspect
+`--json workflow result WORKFLOW_ID TASK_ID` for its `project_check`
+output. The planner's response alone cannot confirm a passing check.
+
+If `workflow show` says no worker can complete the check, review the goal
+and any planning question. Include the answer in a new `workflow start`
+with both flags and a new command ID. Resuming a pause only releases the
+pause. Once the plan is accepted, keep its tasks and connections intact.
+A correction for a failed worker must retain its access, inputs and
+required results.
 
 ## Pause and return
 
