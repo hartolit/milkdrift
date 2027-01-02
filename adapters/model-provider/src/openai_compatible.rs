@@ -13,7 +13,7 @@ use milkdrift_model::{
 use serde_json::{Map, Value, json};
 
 use crate::adapter::MaterializedContextPart;
-use crate::http::HttpError;
+use crate::http::{HttpError, provider_json};
 
 // The runtime freezes task text and the assessment snapshot separately.
 // Templates that alternate roles need those and any selected evidence in
@@ -329,7 +329,7 @@ impl StreamState {
             self.done = true;
             return Ok(());
         }
-        let value: Value = serde_json::from_str(data).map_err(|_| HttpError::MalformedResponse)?;
+        let value = provider_json(data.as_bytes())?;
         self.saw_payload = true;
         retain_consistent_metadata(&mut self.response_id, value.get("id"))?;
         retain_consistent_metadata(&mut self.response_model, value.get("model"))?;
@@ -425,8 +425,7 @@ impl StreamState {
         let mut calls = Vec::new();
         for entry in self.tools.values_mut() {
             entry.finished = true;
-            let args =
-                serde_json::from_str(&entry.arguments).map_err(|_| HttpError::MalformedResponse)?;
+            let args = provider_json(entry.arguments.as_bytes())?;
             calls.push(
                 ToolCall::new(
                     entry.id.take().ok_or(HttpError::MalformedResponse)?,
@@ -505,10 +504,8 @@ fn parse_tool_calls(value: Option<&Value>) -> Result<Vec<ToolCall>, HttpError> {
                     ToolCall::new(
                         id,
                         name,
-                        BoundedJson::new(
-                            serde_json::from_str(args).map_err(|_| HttpError::MalformedResponse)?,
-                        )
-                        .map_err(|_| HttpError::MalformedResponse)?,
+                        BoundedJson::new(provider_json(args.as_bytes())?)
+                            .map_err(|_| HttpError::MalformedResponse)?,
                     )
                     .map_err(|_| HttpError::MalformedResponse)
                 })

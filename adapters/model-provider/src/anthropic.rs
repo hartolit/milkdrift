@@ -13,7 +13,7 @@ use milkdrift_model::{
 use serde_json::{Map, Value, json};
 
 use crate::adapter::MaterializedContextPart;
-use crate::http::HttpError;
+use crate::http::{HttpError, provider_json};
 
 pub(crate) fn request(
     task: &ModelTaskRequest,
@@ -220,7 +220,7 @@ impl StreamState {
         data: &str,
         mut fragment: impl FnMut(&str) -> Result<(), HttpError>,
     ) -> Result<(), HttpError> {
-        let value: Value = serde_json::from_str(data).map_err(|_| HttpError::MalformedResponse)?;
+        let value = provider_json(data.as_bytes())?;
         match value
             .get("type")
             .and_then(Value::as_str)
@@ -355,7 +355,7 @@ impl StreamState {
                 let value = if tool.json.is_empty() {
                     json!({})
                 } else {
-                    serde_json::from_str(&tool.json).map_err(|_| HttpError::MalformedResponse)?
+                    provider_json(tool.json.as_bytes())?
                 };
                 ToolCall::new(
                     tool.id,

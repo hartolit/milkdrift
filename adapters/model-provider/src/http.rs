@@ -136,7 +136,14 @@ pub(crate) fn read_json(profile: &EndpointProfile, response: Response) -> Result
     if bytes.len() as u64 > profile.limits().max_response_bytes {
         return Err(HttpError::ResponseTooLarge);
     }
-    serde_json::from_slice(&bytes).map_err(|_| HttpError::MalformedResponse)
+    provider_json(&bytes)
+}
+
+// Check both provider envelopes and embedded argument strings before a repeated
+// key can silently replace an earlier tool setting.
+pub(crate) fn provider_json(bytes: &[u8]) -> Result<Value, HttpError> {
+    milkdrift_contracts::parse_json_without_duplicates(bytes)
+        .map_err(|_| HttpError::MalformedResponse)
 }
 
 pub(crate) fn read_sse(

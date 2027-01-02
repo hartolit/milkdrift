@@ -38,14 +38,18 @@ under `target/scratch-WfIDtodn`.
   left the owner file and project unchanged.
 - Managed worker owner corrected the test borrow. The managed suite
   passed. The coordinator updated result wording and fixed a missed test
-  caller, then confirmed 21 worker tests in `focus5.log`. Repeat the
-  live commands with this build and fetch each result through the CLI.
+  caller, then confirmed 21 worker tests in `focus5.log`. Eight live CLI
+  commands on the final build produced the expected results, including
+  a refused write to the original. Each artifact was fetched by ID.
 - Recovery owner returned the diagnostic retention logic. The coordinator
   confirmed all 21 model loop tests on the integrated host at `be349bab`.
 - Coordinator checked the planner, checked admission and mock endpoints.
   Public API comparison found the approved recipe flag and the input
   schema constructor. At `2cf907d2` independent review found a misplaced
   option could be ignored. The coordinator fixed the input reader and
-  confirmed 22 worker cases in `focus6.log`. The image owner is checking
-  duplicate tool arguments at both provider boundaries. Run the provider
-  suite, rebuild and repeat the live checks and full gate.
+  confirmed 22 worker cases in `focus6.log`. The image owner tightened
+  duplicate tool arguments at both provider boundaries. The coordinator
+  confirmed 46 mock endpoint and 30 provider library cases, rebuilt the
+  daemon and checked preview and generation refusal. The first static
+  run passed on earlier inputs. Repeat it with all changes, then run
+  the workspace tests and listing before inference.

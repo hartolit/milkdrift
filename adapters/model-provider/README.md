@@ -87,6 +87,10 @@ still checks its own exact request and reads only its selected inputs.
 An endpoint may reuse the unchanged beginning of a prompt. Milkdrift
 neither assumes a cache hit nor discounts the request to make it fit.
 
+The adapter rejects duplicate keys in response objects, streamed events
+and assembled JSON tool arguments. A command with two conflicting values
+for an option such as `temporary` cannot silently select one and run.
+
 An ongoing review can select the same answer and provider metadata twice,
 once inside the complete model response and once as separate outputs.
 After reading and checking every input, the adapter can point a duplicate

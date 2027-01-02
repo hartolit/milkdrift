@@ -131,6 +131,127 @@ fn malformed_and_truncated_provider_responses_remain_uncertain_without_partial_a
 }
 
 #[test]
+fn duplicate_command_settings_never_publish_executable_tool_calls() -> TestResult {
+    // Keep the duplicate in raw JSON, split across stream events and spelled
+    // differently on the wire. Both keys decode to the same setting.
+    for (tail, valid) in [("}}}", true), (r#","tempor\u0061ry":false}}}"#, false)] {
+        for (protocol, streaming, body) in command_replies(tail) {
+            if streaming && valid {
+                let repeated_index = body.replacen(r#""index":0"#, r#""index":1,"index":0"#, 1);
+                check_command_reply(protocol.clone(), streaming, repeated_index, false)?;
+            }
+            check_command_reply(protocol, streaming, body, valid)?;
+        }
+    }
+    Ok(())
+}
+
+fn command_replies(tail: &str) -> [(ProviderProtocol, bool, String); 4] {
+    let head = r#"{"inputs":{"command":{"argv":["/usr/bin/true"],"temporary":true"#;
+    let arguments = format!("{head}{tail}");
+    let openai = ProviderProtocol::OpenAiCompatible {
+        path: "v1/chat/completions".to_owned(),
+    };
+    let anthropic = ProviderProtocol::Anthropic {
+        version: "2023-06-01".to_owned(),
+        path: "v1/messages".to_owned(),
+    };
+    let openai_reply = json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{
+        "id":"call","type":"function","function":{"name":"process_0","arguments":arguments}
+    }]}}]})
+    .to_string();
+    let anthropic_reply = r#"{"content":[{"type":"tool_use","id":"call","name":"process_0","input":ARGS}],"stop_reason":"tool_use"}"#
+        .replace("ARGS", &arguments);
+    let openai_stream = [
+        json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call","type":"function",
+            "function":{"name":"process_0","arguments":head}}]}}]}),
+        json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":tail}}]},
+            "finish_reason":"tool_calls"}]}),
+    ];
+    let anthropic_stream = [
+        json!({"type":"message_start","message":{}}),
+        json!({"type":"content_block_start","index":0,
+            "content_block":{"type":"tool_use","id":"call","name":"process_0","input":{}}}),
+        json!({"type":"content_block_delta","index":0,
+            "delta":{"type":"input_json_delta","partial_json":head}}),
+        json!({"type":"content_block_delta","index":0,
+            "delta":{"type":"input_json_delta","partial_json":tail}}),
+        json!({"type":"content_block_stop","index":0}),
+        json!({"type":"message_delta","delta":{"stop_reason":"tool_use"}}),
+        json!({"type":"message_stop"}),
+    ];
+    let stream = |events: &[Value]| {
+        events
+            .iter()
+            .map(|event| format!("data: {event}\n\n"))
+            .collect::<String>()
+    };
+    [
+        (openai.clone(), false, openai_reply),
+        (anthropic.clone(), false, anthropic_reply),
+        (openai, true, stream(&openai_stream) + "data: [DONE]\n\n"),
+        (anthropic, true, stream(&anthropic_stream)),
+    ]
+}
+
+fn check_command_reply(
+    protocol: ProviderProtocol,
+    streaming: bool,
+    body: String,
+    valid: bool,
+) -> TestResult {
+    let media_type = if streaming {
+        "text/event-stream"
+    } else {
+        "application/json"
+    };
+    let (address, server) = serve(body, media_type)?;
+    let profile = profile(
+        &address,
+        "command-tools",
+        protocol,
+        AuthMode::NoAuth,
+        BTreeSet::from([
+            ModelFeature::Streaming,
+            ModelFeature::SystemRole,
+            ModelFeature::Tools,
+        ]),
+    )?;
+    let task = ModelTaskRequest::new(
+        ordinary_task(streaming)?.messages().to_vec(),
+        vec![ToolDefinition::new(
+            "process_0",
+            "project command",
+            BoundedJson::new(json!({"type":"object"}))?,
+        )?],
+        None,
+        None,
+        64,
+        streaming,
+        BTreeMap::new(),
+    )?;
+    let data = Arc::new(MockData::default());
+    let events = execute(
+        profile,
+        task,
+        data.clone(),
+        Arc::new(InMemorySecretResolver::new()),
+    )?;
+    server.join().map_err(|_| "server panicked")??;
+    if valid {
+        assert!(events.iter().any(|event| {
+            event
+                .kind()
+                .output()
+                .is_some_and(|(name, _)| name == "tool_calls")
+        }));
+    } else {
+        assert_uncertain_without_outputs(&events, data.as_ref())?;
+    }
+    Ok(())
+}
+
+#[test]
 fn response_bounds_and_idle_timeout_remain_uncertain() -> TestResult {
     let (address, oversized_server) = serve("x".repeat(2_048), "application/json")?;
     let mut bounded_limits = limits();
