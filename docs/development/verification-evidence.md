@@ -11,6 +11,62 @@ physical-host containment.
 Raw logs, API inventories, timings and private fixture state belong under ignored `target/` or in
 CI artifacts. Preserve source identity, commands, environment, executed cases, failures and limits.
 
+## Project tool assistant on Linux
+
+On January 2, 2027, revision `645f28a6` passed 33 static checks against
+`0c2c14cb` and the [workspace gate](workflow.md#full-local-gate) on Linux
+x86-64 with Rust 1.95.0, three build jobs and four test threads.
+Of 1,762 listed cases, 1,752 passed and ten manual cases were ignored.
+The count excludes the nested process used by the [environment test](../../adapters/local-secret/src/lib.rs).
+Testing and listing took 7 minutes 29 seconds.
+Default and all-feature API comparisons found only the optional
+settings fields, the two selection types and the blueprint helpers in
+[the API review](../reference/public-api-policy.md). Control, runtime
+and daemon exports matched the base. Regenerating the web types
+produced identical bytes.
+
+### One goal with the assistant off and on
+
+The [CLI and daemon comparison](../../apps/daemon/tests/control_plane/methods/assistant.rs)
+ran the same goal in one project. Each run completed three tasks.
+Two controlled HTTP endpoints returned a plan, a file request, a
+finding and advice. The daemon read a real test log.
+
+| Selection | Main model requests | Assistant requests | Who received the file result |
+| --- | ---: | ---: | --- |
+| Off | 4 | 0 | Main model |
+| Reviewed reader | 2 | 2 | Assistant |
+
+The main model still received the goal and could use its own project tools.
+Its final worker received the same finding in both runs. With the assistant
+on, the main endpoint received fewer serialized JSON bytes in total and
+neither the log marker nor the tool call ID. The assistant had only
+`read_file`. Both runs used four requests. The endpoints ran on one
+machine with scripted replies. These results establish routing and the
+request size comparison for this fixture. They do not measure real model
+choices, tokens, elapsed inference time or hardware savings.
+
+The first CLI test exposed generic error guidance on a stale generation.
+A second assertion incorrectly assumed the planner lost its tools.
+After the guidance and assertions changed, the test covered stale
+generation refusal, clearing the selection, exact replay and a changed
+request under the same ID. [Admission tests](../../crates/control/tests/model_admission/projects/checked/assistant.rs)
+also exercised missing read access, a removed assistant, recovery after
+two rejected plans, and the original goal reaching the reader without
+earlier responses. The primary model retained the required final check.
+
+### Project choice and recovery
+
+Svelte checks, lint, 393 unit tests and the production build passed.
+The [connected browser cases](../../apps/web/tests/browser/connected-task.spec.ts)
+and [retained workflow cases](../../apps/web/tests/browser/z-canvas-seeds.spec.ts)
+passed all 51 Chromium journeys with the Rust `--canvas-cases` fixture.
+A project owner selected an assistant, lost the registration reply,
+recovered the choice without a second submission and turned it off.
+The harness stopped both daemons. Browser tests took 7 minutes 24 seconds
+using private copies of the executables. They overlapped with the Rust
+checks. A second web build matched the served files byte for byte.
+
 ## Tool selection and command history on Linux
 
 On January 2, 2027, revision `cedbc3db` passed the 33 static checks

@@ -201,3 +201,21 @@ endpoint and charge both to the same workflow. Let the host enforce
 access. A helper's answer cannot certify a build or change a protected
 check. Test loss of the helper before and after a call. Avoid switching
 destinations or repeating uncertain work without authorization.
+
+2027-01-02 · Ash-20270102 (agent pseudonym), project tool assistant
+
+The [controlled comparison](../../../../verification-evidence.md#one-goal-with-the-assistant-off-and-on)
+moved the two file-related requests to the selected model and kept
+the planning and advice requests on the primary model. The primary
+received fewer JSON bytes. The total request count stayed at four.
+A model can still read the file itself or quote the file in a finding.
+
+For a real comparison, keep the same goal, project copy, grants and
+primary endpoint in each trial. Record whether the planner chose
+inspection before attributing any difference to the helper. Measure
+work on both hosts and keep the independent project check. Count
+declined inspections and retry time. If the read is cheap or the log
+is short, another queue and a longer planning prompt may cost more
+than the tool history they replace. A conservative step limit can
+also hide a cheap inspection when two full project workers would
+exceed the allowance.

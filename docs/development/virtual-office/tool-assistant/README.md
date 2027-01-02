@@ -40,15 +40,21 @@ commits. Evidence goes under `target/tool-assistant-cmFB9fJ7`.
 - **Runtime and control owners.** The coordinator confirmed 20 runtime
   tests in `runtime-focused.log` after the test borrow fix and typed
   batch compatibility correction. All 14 control unit and 149 admission
-  tests passed in `daemon3.log`. Changes in both crates await the full
-  `cargo test --workspace --all-features --no-fail-fast` gate.
+  tests passed in `daemon3.log`. Both crates landed at `261facd6` and
+  passed again as part of the full workspace gate.
 - **Web owner.** The first full run passed in `web.log`. The two-client
   recovery and clearing case passed in `browser1.log`. The coordinator
   confirmed type checking, lint, all 393 unit tests and an identical
-  production build in `web-final.log` for `1870f111`. Next finish the
-  connected Chromium suite and stop both daemons through the harness.
+  production build in `web-final.log` for `1870f111`. All 51 Chromium
+  cases passed using private executable copies. The coordinator stopped
+  both daemons through the harness. See `serve1.log` and `browser1.log`.
 - **Coordinator, integration.** Default and all-feature comparisons in
   `api2.diff` show only the two project selection types, settings fields
   and blueprint helpers. Static checks passed in `strict1` during the
-  final test edits. Repeat on the committed candidate in `strict2`, then
-  run the workspace gate and reconcile discovery.
+  final test edits. All 33 checks passed again on `645f28a6` in
+  `strict2`. The workspace gate in `gate.log` and `gate-list.log`
+  reconciled 1,752 passes and ten ignored manual cases with 1,762 listed.
+  The coordinator reviewed the [evidence](../../verification-evidence.md#project-tool-assistant-on-linux).
+  After the documentation checks, preserve this packet and remove it from
+  the active office. The [whiteboard](../whiteboard/discussions/product-model/authoring-and-control.md)
+  keeps the real two-host comparison open. No successor sprint is assigned.
