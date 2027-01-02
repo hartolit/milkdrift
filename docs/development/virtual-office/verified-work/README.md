@@ -59,5 +59,48 @@ in `target/verified-Mhp52lFj`.
 
 The performance target remains open at one independently verified pass
 out of five. A separate delegated result passed after independent checking.
-The assignment stops at review. Keep the two paths separate in the
-evidence. The coordinator owns this handoff pending a scope decision.
+Keep the two paths separate in the evidence.
+
+## Checked delegation
+
+The owner authorized carrying the check through a finite delegated goal.
+Start from `011e8448`. Follow the linked practices above and
+[ADR 0054](../../../decisions/0054-continuous-workflows.md).
+
+1. **Contracts and protection.** The coordinator owns blueprint,
+   protocol, daemon mapping, planning context and generated bindings.
+   The runtime agent owns durable protection, admission and settlement.
+   Preserve existing requests and check refusal of unverified completion,
+   replacement, lost responses and stale project choices.
+2. **Handoff and clients.** The control agent owns expansion, project
+   resolution and admission regressions. Exercise the original goal,
+   retries, dependencies and independent worker evidence. The client
+   agent owns both thin clients and checks accessible settings, preview,
+   submission and honest evidence. Build against the shared policy.
+3. **Final acceptance prompt · coordinator.** Compile combined callers,
+   compare both API inventories, run the [full gate](../../workflow.md#full-local-gate),
+   client suites and a live Nightwatch trial. Check the final project in
+   a fresh container. Record actual behavior and limits. Run one model
+   with one 65,536-token slot and no extra server prompt cache. Keep heavy
+   builds separate from inference.
+
+**Current handoffs.** Changes are in the shared checkout. Logs live under
+`target/delegation-G599C6cD`.
+
+- Runtime and control returned the checked planner, worker and page
+  protections. The coordinator confirmed all 13 checked admission cases
+  in `budget.log`, including partial adoption, restart, the last affordable
+  worker, stale settings, and method and review preview refusal. The
+  coordinator also verified preview and rejection of an old project version
+  through the CLI against the disposable daemon.
+- Clients report 94 CLI and 388 web tests passed with both workflow
+  fields, correction redirects, lint, type checks and production build.
+  Run the Chromium journeys on the integrated binaries.
+- The coordinator confirmed protocol, blueprint and runtime unit tests.
+  The first static run overlapped the new read field and flagged indexing
+  and module size. The five correction and 30 repository cases passed
+  after separating receipt handling and grouping the adoption tests.
+  Rebuild, compare the final APIs and rerun static checks after integration.
+  Run the workspace, browser suites and Nightwatch before acceptance.
+  The interactive browser host is unavailable. Use the same daemon
+  through the CLI if it remains unavailable.
