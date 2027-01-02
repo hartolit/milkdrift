@@ -28,5 +28,27 @@ Follow [orchestration](../../practices/orchestration.md),
 
 Shared checkout. The coordinator owns Cargo, generated clients and
 commits. Evidence goes under `target/tool-assistant-cmFB9fJ7`.
-The base API comparison started from a Git archive. Next confirm
-the selection shared by preview, planning and admission.
+- **Coordinator, shared settings and clients.** Control 3.26 and the
+  optional selection passed 57 contract and client cases in `wire.log`.
+  The first CLI case exposed a generic error. The second showed that
+  the planner retains its own tools. After adding recovery guidance
+  and checking the actual file exchange, all eight cases passed in
+  `daemon3.log`. The coordinator verified the same eight cases with
+  replay conflicts and smaller main-model request totals, byte-identical
+  generated TypeScript and ten documentation checks in `check-final.log`.
+  Client and endpoint work landed at `261facd6` and `72714c3c`.
+- **Runtime and control owners.** The coordinator confirmed 20 runtime
+  tests in `runtime-focused.log` after the test borrow fix and typed
+  batch compatibility correction. All 14 control unit and 149 admission
+  tests passed in `daemon3.log`. Changes in both crates await the full
+  `cargo test --workspace --all-features --no-fail-fast` gate.
+- **Web owner.** The first full run passed in `web.log`. The two-client
+  recovery and clearing case passed in `browser1.log`. The coordinator
+  confirmed type checking, lint, all 393 unit tests and an identical
+  production build in `web-final.log` for `1870f111`. Next finish the
+  connected Chromium suite and stop both daemons through the harness.
+- **Coordinator, integration.** Default and all-feature comparisons in
+  `api2.diff` show only the two project selection types, settings fields
+  and blueprint helpers. Static checks passed in `strict1` during the
+  final test edits. Repeat on the committed candidate in `strict2`, then
+  run the workspace gate and reconcile discovery.
