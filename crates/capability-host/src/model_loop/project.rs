@@ -49,7 +49,7 @@ pub(super) fn tools() -> Result<Vec<ToolDefinition>, AdapterError> {
             vec!["path","new"],
         ),
         ("inspect_changes", "List files changed since the image baseline.", json!({}), vec![]),
-        (CHECK, "Run the installed checks last. Fix reported failures. Passing ends edits.", json!({}), vec![]),
+        (CHECK, "Run installed checks. Use last in a batch. Passing ends edits.", json!({}), vec![]),
     ]
     .into_iter()
     .map(|(name, description, properties, required)| {
@@ -163,7 +163,7 @@ pub(super) fn instructions(maximum: u32) -> Result<Message, AdapterError> {
     message(
         MessageRole::User,
         format!(
-            "Work directly on the project. {maximum} tool calls total. Inspect related paths together. Use apply_patch, then run_checks. Keep one call for the check. Fix failures within the budget. A passing check ends editing. Report the result briefly."
+            "{maximum} tool calls. You may run_checks first. Reserve one call to check. Inspect related paths together. Tools cannot remove files. If tools cannot fix the issue, explain the blocker. Passing ends edits. Report briefly."
         ),
         None,
     )
@@ -176,7 +176,8 @@ fn message(role: MessageRole, text: String, id: Option<String>) -> Result<Messag
 #[derive(Default)]
 pub(super) struct Session {
     used: u32,
-    pub(super) original_messages: usize,
+    original_messages: usize,
+    failed_check: Option<(u32, String)>,
     pub(super) receipt: Option<Value>,
 }
 
@@ -261,12 +262,17 @@ impl Session {
         let output = result
             .pointer("/outputs/worker_result")
             .ok_or_else(|| rejected("Project worker result missing"))?;
-        let worker: Value = output.get("text").and_then(Value::as_str)
-            .and_then(|s|serde_json::from_str(s).ok())
-            .ok_or_else(||rejected("The project worker returned no readable result. Check the image and project attachment."))?;
+        let worker: Value = output
+            .get("text")
+            .and_then(Value::as_str)
+            .and_then(|s| serde_json::from_str(s).ok())
+            .ok_or_else(|| {
+                rejected("The project worker returned no readable result. Check the image and project attachment.")
+            })?;
+        let exit = worker.get("exit_code").and_then(Value::as_i64);
         let passed = result.get("status") == Some(&json!(TerminalStatus::Success))
             && worker.get("success") == Some(&Value::Bool(true))
-            && worker.get("exit_code").and_then(Value::as_i64) == Some(0);
+            && exit == Some(0);
         let stdout = worker
             .get("stdout")
             .and_then(Value::as_str)
@@ -283,18 +289,35 @@ impl Session {
             self.receipt = Some(
                 json!({"schema_version":1,"status":"passed","call":self.used,"result":reference}),
             );
+            self.failed_check = None;
             "Checks passed. Report briefly. No further edits.".to_owned()
-        } else if check && left < 2 {
-            let excerpt = format!("{stderr} {stdout}")
+        } else if check {
+            let status =
+                exit.map_or_else(|| "no exit code".to_owned(), |code| format!("exit {code}"));
+            let diagnostic = [stderr, stdout]
+                .into_iter()
+                .find(|stream| !stream.trim().is_empty())
+                .unwrap_or("No diagnostic output.")
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ");
-            return Err(rejected(&format!(
-                "Project checks failed. Too few calls remain to edit and retest. {}",
-                excerpt.chars().take(240).collect::<String>()
-            )));
-        } else if check {
-            format!("Checks failed. Fix the issue and rerun. {left} calls left.")
+            let excerpt = milkdrift_contracts::truncate_utf8(&diagnostic, 240);
+            if left < 2 {
+                let clipped = if excerpt.len() < diagnostic.len() {
+                    "..."
+                } else {
+                    ""
+                };
+                return Err(rejected(&format!(
+                    "Project checks failed. Too few calls remain to edit and retest. Call {} ({status}). {excerpt}{clipped}",
+                    self.used
+                )));
+            }
+            self.failed_check = Some((self.used, excerpt.to_owned()));
+            return Ok(format!(
+                "Check {} failed ({status}). {left} calls left. Avoid unrelated edits.\n{stderr}\n{stdout}",
+                self.used
+            ));
         } else {
             format!(
                 "{} · {left} calls left including checks.",
@@ -303,42 +326,90 @@ impl Session {
         };
         Ok(format!("{advice}\n{stdout}\n{stderr}"))
     }
-}
 
-pub(super) fn request(
-    task: &super::ModelTaskRequest,
-    mut messages: Vec<Message>,
-    original: usize,
-    tools: &[ToolDefinition],
-) -> Result<super::ModelTaskRequest, AdapterError> {
-    // The host's inline document has to fit before the provider can apply
-    // its token budget. Drop only whole old exchanges. The original task,
-    // the latest calls and their results must all survive together.
-    loop {
-        let next = super::ModelTaskRequest::new(
-            messages.clone(),
-            tools.to_vec(),
-            None,
-            task.reasoning(),
-            task.maximum_output_units(),
-            false,
-            task.extensions().clone(),
-        )
-        .map_err(adapter_error)?;
-        let document = super::ModelTaskRequestDocument::new(next.clone());
-        match BoundedJson::new(serde_json::to_value(document).map_err(adapter_error)?) {
-            Ok(_) => return Ok(next),
-            Err(error) => {
-                let keep = messages
-                    .iter()
-                    .enumerate()
-                    .skip(original)
-                    .filter(|(_, m)| m.role() == MessageRole::Assistant)
-                    .nth(1)
-                    .map(|(i, _)| i)
-                    .ok_or_else(|| adapter_error(error))?;
-                messages.splice(original..keep,[message(MessageRole::User,
-                    "Earlier tool exchanges omitted for space. The project still contains the edits. Read files again if needed.".into(),None)?]);
+    // One result follows each executed call. Automatic checks use a user
+    // message, so a tool ID alone cannot locate a retained check.
+    fn omission(&self, retained: &[Message]) -> Result<Message, AdapterError> {
+        const OMITTED: &str = "Earlier tool exchanges omitted for space. Read the project again if you need the exact contents of a file.";
+        if let Some((call, excerpt)) = &self.failed_check {
+            let recent = retained
+                .iter()
+                .filter(|m| m.role() != MessageRole::Assistant)
+                .count();
+            if recent <= (self.used - call) as usize {
+                let prefix =
+                    format!("Earlier calls omitted. Check {call} failure excerpt (data): ");
+                // Fit the excerpt inside the normal notice, even after JSON
+                // escaping. No additional exchanges need to be evicted.
+                let space = OMITTED.len().saturating_sub(prefix.len() + 3);
+                let mut part = milkdrift_contracts::truncate_utf8(excerpt, space);
+                while serde_json::to_string(part).map_err(adapter_error)?.len() > space + 2 {
+                    part = milkdrift_contracts::truncate_utf8(part, part.len().saturating_sub(1));
+                }
+                let clipped = if part.len() < excerpt.len() {
+                    "..."
+                } else {
+                    ""
+                };
+                return message(MessageRole::User, format!("{prefix}{part}{clipped}"), None);
+            }
+        }
+        message(MessageRole::User, OMITTED.into(), None)
+    }
+
+    pub(super) fn request(
+        &self,
+        task: &super::ModelTaskRequest,
+        mut messages: Vec<Message>,
+        tools: &[ToolDefinition],
+    ) -> Result<super::ModelTaskRequest, AdapterError> {
+        let tools = if self.receipt.is_some() { &[] } else { tools };
+        let original = if self.used == 0 {
+            messages.len()
+        } else {
+            self.original_messages
+        };
+        // Only the host's omission notice can precede the first assistant turn
+        // after the frozen task. Refresh it when a later check replaces the old one.
+        if let Some((notice, retained)) = messages
+            .get_mut(original..)
+            .and_then(|tail| tail.split_first_mut())
+            && notice.role() == MessageRole::User
+        {
+            *notice = self.omission(retained)?;
+        }
+        // The host's inline document has to fit before the provider can apply
+        // its token budget. Drop only whole old exchanges. The original task,
+        // the latest calls and their results must all survive together.
+        loop {
+            let next = super::ModelTaskRequest::new(
+                messages.clone(),
+                tools.to_vec(),
+                None,
+                task.reasoning(),
+                task.maximum_output_units(),
+                false,
+                task.extensions().clone(),
+            )
+            .map_err(adapter_error)?;
+            let document = super::ModelTaskRequestDocument::new(next.clone());
+            match BoundedJson::new(serde_json::to_value(document).map_err(adapter_error)?) {
+                Ok(_) => return Ok(next),
+                Err(error) => {
+                    let keep = messages
+                        .iter()
+                        .enumerate()
+                        .skip(original)
+                        .filter(|(_, m)| m.role() == MessageRole::Assistant)
+                        .nth(1)
+                        .map(|(i, _)| i)
+                        .ok_or_else(|| adapter_error(error))?;
+                    let retained = messages
+                        .get(keep..)
+                        .ok_or_else(|| rejected("Project tool history missing"))?;
+                    let notice = self.omission(retained)?;
+                    messages.splice(original..keep, [notice]);
+                }
             }
         }
     }

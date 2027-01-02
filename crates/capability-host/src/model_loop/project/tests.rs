@@ -27,7 +27,12 @@ fn large_reads_drop_whole_earlier_exchanges_and_keep_the_goal_and_latest_result(
             Some(name),
         )?);
     }
-    let next = request(&task, history, 2, &tools()?)?;
+    let session = Session {
+        used: 8,
+        original_messages: 2,
+        ..Session::default()
+    };
+    let next = session.request(&task, history, &tools()?)?;
     let encoded = serde_json::to_string(&next)?;
     assert!(encoded.contains("Keep this exact goal") && encoded.contains("omitted for space"));
     assert!(!encoded.contains("read_0") && !encoded.contains("data_0"));
@@ -46,7 +51,7 @@ fn large_reads_drop_whole_earlier_exchanges_and_keep_the_goal_and_latest_result(
         instructions(1)?,
         message(MessageRole::Assistant, "z".repeat(33_000), None)?,
     ];
-    assert!(request(&task, huge, 1, &[]).is_err());
+    assert!(Session::default().request(&task, huge, &[]).is_err());
     Ok(())
 }
 
@@ -85,8 +90,168 @@ fn proposal(actions: &[(&str, Value)]) -> TestResult<ModelResponse> {
 }
 
 fn result(ok: bool) -> String {
-    let report = json!({"success":ok,"exit_code":if ok{0}else{1},"stdout":"test result","stderr":if ok{""}else{"expected 12, got 7"}});
+    observed(
+        ok,
+        "test result",
+        if ok { "" } else { "expected 12, got 7" },
+    )
+}
+
+fn observed(ok: bool, stdout: &str, stderr: &str) -> String {
+    let report = json!({"success":ok,"exit_code":if ok{0}else{1},"stdout":stdout,"stderr":stderr});
     json!({"status":if ok{TerminalStatus::Success}else{TerminalStatus::Failure},"outputs":{"worker_result":{"reference":{"identity":"worker:1"},"text":report.to_string()}}}).to_string()
+}
+
+fn text(message: &Message) -> TestResult<&str> {
+    let [ContentPart::Text { text }] = message.parts() else {
+        return Err("missing message text".into());
+    };
+    Ok(text)
+}
+
+#[test]
+fn check_first_can_succeed_without_an_edit_and_failure_points_to_the_actual_problem() -> TestResult
+{
+    let prompt = instructions(4)?;
+    assert!(text(&prompt)?.contains("may run_checks first"));
+    assert!(text(&prompt)?.contains("cannot remove files"));
+    assert!(text(&prompt)?.contains("explain the blocker"));
+    let check = proposal(&[(CHECK, json!({}))])?;
+    let mut session = Session::default();
+    let mut attempts = Vec::new();
+    session.advance(&check, vec![prompt], 4, |n, _, call| {
+        attempts.push((n, call.map(|c| c.name().to_owned())));
+        Ok(result(true))
+    })?;
+    assert_eq!(attempts, vec![(1, Some(CHECK.into()))]);
+    assert_eq!(
+        session.receipt.as_ref().and_then(|r| r.get("call")),
+        Some(&json!(1))
+    );
+
+    let problem = "Unexpected entry \"nightwatch\". Leave only the requested files.";
+    let progress = "Earlier tests passed.\n".repeat(150);
+    let raw = observed(false, &progress, problem);
+    let mut session = Session::default();
+    let Next::Continue(history) = session.advance(&check, vec![], 3, |_, _, _| Ok(raw.clone()))?
+    else {
+        return Err("unchecked completion".into());
+    };
+    let failure = text(history.last().ok_or("missing feedback")?)?;
+    assert!(failure.contains("Check 1 failed (exit 1). 2 calls left"));
+    assert!(failure.contains("Avoid unrelated edits"));
+    assert!(failure.ends_with(&format!("\n{problem}\n{progress}")));
+    assert!(session.receipt.is_none());
+    Ok(())
+}
+
+#[test]
+fn a_short_prior_check_survives_eviction_only_until_a_new_check() -> TestResult {
+    let initial = super::super::ModelTaskRequest::new(
+        vec![instructions(12)?],
+        vec![],
+        None,
+        None,
+        1024,
+        false,
+        Default::default(),
+    )?;
+    let check = proposal(&[(CHECK, json!({}))])?;
+    let read = proposal(&[("read_file", json!({"path":"planner.rs"}))])?;
+    for first in [proposal(&[])?, check.clone()] {
+        let mut session = Session::default();
+        let mut current = initial.clone();
+        let failure = format!("Unexpected entry \"nightwatch\". {}", "雪".repeat(100));
+        for n in 1..=7 {
+            let action = if n == 1 { &first } else { &read };
+            let Next::Continue(history) =
+                session.advance(action, current.messages().to_vec(), 12, |index, _, _| {
+                    assert_eq!(index, n);
+                    Ok(if n == 1 {
+                        observed(false, "", &failure)
+                    } else {
+                        observed(true, &format!("file {n} {}", "x".repeat(11_500)), "")
+                    })
+                })?
+            else {
+                return Err("missing recovery".into());
+            };
+            current = session.request(&current, history, &tools()?)?;
+            if n == 2 {
+                let encoded = serde_json::to_string(&current)?;
+                assert_eq!(encoded.matches("Unexpected entry").count(), 1);
+                assert!(!encoded.contains("failure excerpt"));
+            }
+        }
+        let note = text(current.messages().get(1).ok_or("missing omission notice")?)?;
+        assert!(note.contains("Check 1 failure excerpt"));
+        assert!(note.contains("Unexpected entry \"nightwatch\""));
+        assert!(note.ends_with("..."));
+        let latest = text(current.messages().last().ok_or("missing latest data")?)?;
+        assert!(latest.contains("file 7") && latest.contains(&"x".repeat(11_500)));
+        assert!(session.receipt.is_none());
+
+        let Next::Continue(history) =
+            session.advance(&check, current.messages().to_vec(), 12, |_, _, _| {
+                Ok(result(true))
+            })?
+        else {
+            return Err("missing report".into());
+        };
+        let final_turn = session.request(&current, history, &tools()?)?;
+        assert!(final_turn.tools().is_empty());
+        assert!(!serde_json::to_string(&final_turn)?.contains("Unexpected entry"));
+        assert!(session.failed_check.is_none());
+        assert_eq!(
+            session.receipt.as_ref().and_then(|r| r.get("call")),
+            Some(&json!(8))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn exhausted_checks_keep_a_bounded_utf8_excerpt_or_explain_missing_output() -> TestResult {
+    let mut session = Session::default();
+    let check = proposal(&[(CHECK, json!({}))])?;
+    let first = observed(false, &format!("bad input {}", "🎨".repeat(80)), "\n");
+    let failure = session
+        .advance(&check, vec![], 2, |_, _, _| Ok(first.clone()))
+        .err()
+        .ok_or("unexpected success")?;
+    assert!(failure.summary().contains("Call 1 (exit 1). bad input 🎨"));
+    assert!(failure.summary().ends_with("..."));
+    assert!(failure.summary().len() < 360);
+    assert!(session.receipt.is_none());
+    let missing = session
+        .feedback(&observed(false, "", ""), true, 0)
+        .err()
+        .ok_or("unexpected success")?;
+    assert!(missing.summary().contains("No diagnostic output."));
+    Ok(())
+}
+
+#[test]
+fn quotes_and_escape_sequences_never_enlarge_the_omission_notice() -> TestResult {
+    let mut session = Session {
+        used: 1,
+        ..Session::default()
+    };
+    let plain = session.omission(&[])?;
+    let output = observed(false, "", &"\u{0}\"🎨".repeat(90));
+    session.feedback(&output, true, 4)?;
+    let note = session.omission(&[])?;
+    assert!(text(&note)?.contains("Check 1 failure excerpt"));
+    assert!(text(&note)?.ends_with("..."));
+    assert!(serde_json::to_vec(&note)?.len() <= serde_json::to_vec(&plain)?.len());
+    // The failed exchange itself is still available. Omit only the older calls.
+    let retained = message(
+        MessageRole::ToolResult,
+        "retained".into(),
+        Some("call".into()),
+    )?;
+    assert_eq!(session.omission(&[retained])?, plain);
+    Ok(())
 }
 
 #[test]

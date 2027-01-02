@@ -391,16 +391,9 @@ impl ModelToolLoopAdapter {
                     Ok(project::Next::Done) => {
                         return reports.finish(observed, project.receipt.as_ref());
                     }
-                    Ok(project::Next::Continue(messages)) => project::request(
-                        &task,
-                        messages,
-                        project.original_messages,
-                        if project.receipt.is_some() {
-                            &[]
-                        } else {
-                            &prepared_loop.definitions
-                        },
-                    )?,
+                    Ok(project::Next::Continue(messages)) => {
+                        project.request(&task, messages, &prepared_loop.definitions)?
+                    }
                     Err(error) if error.kind() == crate::AdapterFailureKind::ExternalFailure => {
                         return Err(error);
                     }
@@ -801,8 +794,7 @@ fn task_with(
 ) -> Result<ModelTaskRequest, AdapterError> {
     if context.project_check {
         messages.push(project::instructions(remaining)?);
-        let original = messages.len();
-        return project::request(task, messages, original, definitions);
+        return project::Session::default().request(task, messages, definitions);
     }
     let mut tools = Vec::new();
     let check = process::check_required(context);
