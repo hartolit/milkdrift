@@ -109,6 +109,14 @@ Start from `011e8448`. Follow the linked practices above and
   unattended completion and checked the final folder independently
   (`check1.log`). After restart the check result and receipt were readable.
 - **Coordinator return.** The new read fields require coordinated protocol
-  negotiation. Move to Control 3.25. Verify the same exact receipt and
-  retained check across the change. Rerun the web, static, browser and
-  workspace gates before closure.
+  negotiation. At `b50339e4` the coordinator verified the same exact
+  receipt, workflow, worker definition and check bytes under Control
+  3.25. Web checks, lint, 388 unit tests, production build and all
+  33 static checks passed. The coordinator confirmed 1,708 passing cases
+  and ten ignored in `gate25.log` against `gate25-list.log` and 51
+  Chromium journeys in `browser25.log`. Re-export matched. The test
+  services are stopped and the disposable installation removed.
+  [Evidence](../../verification-evidence.md#checked-delegation-on-linux)
+  records one delegated success. The earlier reliability target remains
+  open on the roadmap. Preserve this packet, close the assignment and
+  repeat the documentation checks.

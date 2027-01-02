@@ -107,6 +107,10 @@ one of five direct runs passed. The host blocked the other four. A
 separate delegated plan produced a passing project. An independent
 rebuild established that result. Without an owner requirement, a planner's
 `check` step can still end on a successful command without certifying the final project.
+In [one trial with the requirement](../development/verification-evidence.md#nightwatch-with-a-delegated-check),
+Qwen planned the work, corrected a failed check and completed the goal
+unattended. An independent rebuild agreed. Reliability across repeated
+delegated runs remains unmeasured.
 
 Exact request replay and changed-request conflicts survive restart. An authorized client can
 also check the original JSON and destination against a receipt without resubmitting work.

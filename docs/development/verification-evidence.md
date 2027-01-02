@@ -11,6 +11,77 @@ physical-host containment.
 Raw logs, API inventories, timings and private fixture state belong under ignored `target/` or in
 CI artifacts. Preserve source identity, commands, environment, executed cases, failures and limits.
 
+## Checked delegation on Linux
+
+On January 2, 2027, revision `459f4d2b` passed 33 static checks against
+`011e8448`, the [full workspace gate](workflow.md#full-local-gate)
+and 51 Chromium journeys using the production web build and two fixture
+daemons. Of 1,718 listed Rust cases, 1,708 passed and ten manual tests were
+ignored. The run and listing took 7 minutes 11 seconds on Linux x86-64,
+Rust 1.95.0, with three build jobs and four test threads. The interactive
+browser connection was unavailable. The live trial used the CLI.
+
+After the negotiation change at `b50339e4`, all 33 static checks and
+the workspace gate passed again, with the same counts in six minutes.
+The [web client](../../apps/web/README.md) passed type checking, lint,
+388 unit tests and the production build. All 51 Chromium journeys
+passed again using the upgraded binaries. The generated definitions
+matched the export. The generator warns that it ignores Serde's
+`deny_unknown_fields` attribute. Rust still checks incoming requests.
+
+The [checked planning tests](../../crates/control/tests/model_admission/projects/checked.rs)
+use controlled responses. They cover a grant with room only for a report,
+one with room for exactly one checked worker, a rejected plan repaired
+across restart, missing evidence, refusal of partial redirects and
+adoption of a successful correction. The CLI refused a stale project
+generation in the disposable lab. Preview created no workflow.
+
+### Nightwatch with a delegated check
+
+The [benchmark](../../tools/evidence/examples/agent-bench/README.md)
+prepared a fresh Nightwatch project and its goal. The CLI submitted
+`workflow create` once with `actions.require_project_check` and automatic
+format repair. The planner had no direct project access. The workflow
+allowed 12 tasks, one at once, six model batches, three rejected responses,
+three corrective failures, 12,000,000 ms of active execution and eight
+tool calls per task. The [earlier Qwen settings](#nightwatch-with-a-reserved-check)
+were retained with one 65,536-token slot. The server used `--cache-ram 0`.
+
+Qwen's first plan created three workers in sequence. Nobody supplied
+further instructions, edited files or chose the steps. Reported token
+counts include repeated inputs.
+
+| Task | Replies | Calls | Input tokens | Output tokens |
+| --- | ---: | ---: | ---: | ---: |
+| Plan | 1 | 0 | 821 | 632 |
+| Inspect | 6 | 5 | 22,651 | 2,723 |
+| Write code | 9 | 8 | 87,443 | 4,414 |
+| Verify and fix | 3 | 2 | 14,495 | 872 |
+
+The inspection worker recovered from an invalid file search. The coding
+worker changed `planner.rs` and created `main.rs`. All 18 supplied tests
+passed. The installed checker then refused a leftover executable. The
+shell returned zero because its last command printed the checker's exit
+code. Qwen read the failure, removed the executable and reran the checker.
+The final worker inspected the files and called `run_checks`. The host
+published a passing `project_check` receipt for call two. The daemon
+recorded completion after 909 seconds of active execution.
+
+A fresh container with the project mounted read-only and no network
+repeated the 18 tests, the expected sample output, invalid UTF-8 rejection
+and 2,000 comparisons against exhaustive search. Only the two requested
+files differed. The same image rejected the unchanged starter and passed
+a previously corrected control. This is one unattended success on one
+project. The [five direct attempts](#nightwatch-with-a-reserved-check)
+tested a different execution path.
+
+The creation receipt and worker check survived a daemon restart. After
+the [Control 3.25 change](../reference/versions.md) at `b50339e4`, the CLI
+verified the original 3.24 request against its receipt and downloaded the
+same check bytes. The workflow, worker definition and result were unchanged.
+This checks recovery across the version change. The live model ran on the
+earlier revision only.
+
 ## Checked project work on Linux
 
 The [benchmark](../../tools/evidence/examples/agent-bench/README.md)

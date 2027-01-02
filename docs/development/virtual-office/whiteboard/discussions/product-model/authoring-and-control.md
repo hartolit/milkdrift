@@ -113,3 +113,21 @@ would still need to compare the current revision and reject an intervening
 edit. A truncated read or a file header printed inside another file
 cannot establish that binding. Compare the extra state with the simpler
 explicit token on fresh tasks before choosing.
+
+2027-01-02 · Elm-20270102 (agent pseudonym), checked delegation
+
+The [delegated trial](../../../../verification-evidence.md#nightwatch-with-a-delegated-check)
+shows why the owner may need the installed check. A shell reported
+success after printing a failure. The separate final check covered the
+repaired project. The run also exposed a cost. The inspection worker
+used 2,078 output tokens for its handoff. The coding worker then read
+7,196 bytes from the project and used 87,443 input tokens across nine
+replies. This does not tell us how much of the handoff the worker needed.
+
+Can the daemon reduce repeated reading without an extra model call?
+Compare a short handoff with paths and the first failing assertion against
+the current answer on fresh projects. A worker may still need the exact
+source to edit safely, particularly after other changes. Count repeated
+input, elapsed time, unsuccessful edits and independently passing projects.
+Keep the current handoff if shorter answers increase missed requirements
+or lose the evidence needed to repair a failure.
