@@ -174,6 +174,8 @@ Only the host can supply that task's check receipt.
 
 For other Podman projects, use `process_0` for commands in `/project`.
 Pass `inputs.command.argv` and optionally `inputs.command.stdout_artifact`.
+The command must be an object and the only input. The separate
+instructions supplied by the daemon for direct tasks have no place here.
 Save source edits here if the project allows changes. A worker approved
 for [temporary builds](../../tools/project-worker/README.md#build-without-leaving-files-in-the-project)
 also offers `build_0`. It takes only `argv` and starts in a fresh copy.

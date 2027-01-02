@@ -108,7 +108,9 @@ fn process_arguments(call: &mut Value) -> Option<&mut String> {
     }
     let arguments = call.pointer("/function/arguments")?.as_str()?;
     let value = serde_json::from_str::<Value>(arguments).ok()?;
-    if value.as_object()?.len() != 1 || value.to_string() != arguments {
+    // Compare the canonical encoding, including every escape. Comparing
+    // parsed values alone would accept duplicate fields in the source.
+    if value.as_object()?.len() != 1 || serde_json::to_string(&value).ok()? != arguments {
         return None;
     }
     match kind {
@@ -149,7 +151,7 @@ fn process_feedback(content: &str) -> Option<Value> {
             "failure" => InvocationFailure::deserialize(failure).is_err(),
             _ => true,
         })
-        || feedback.to_string() != content
+        || serde_json::to_string(&feedback).ok()? != content
     {
         return None;
     }

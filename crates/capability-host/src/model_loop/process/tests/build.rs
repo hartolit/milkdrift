@@ -295,6 +295,29 @@ fn a_mixed_catalog_keeps_the_declared_process_index_without_adding_a_build() -> 
 }
 
 #[test]
+fn worker_instructions_cannot_hide_options_outside_the_model_command() -> TestResult {
+    for approved in [false, true] {
+        let Catalog {
+            parent, process, ..
+        } = catalog(approved, Some(TaskProjectAccess::Write), false)?;
+        let tools = [process];
+        let command = json!({"argv":["/bin/true"]});
+        for sibling in ["instructions", "temporary"] {
+            let args = json!({"inputs":{"command":command, (sibling):{"temporary":true}}});
+            assert!(select(&tools, &parent, 1, &call("process_0", args)?).is_err());
+        }
+        let stringified = call(
+            "process_0",
+            json!({"inputs":{"command":command.to_string()}}),
+        )?;
+        assert!(select(&tools, &parent, 1, &stringified).is_err());
+        let ordinary = call("process_0", json!({"inputs":{"command":command}}))?;
+        select(&tools, &parent, 1, &ordinary)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn a_build_never_falls_back_to_an_ordinary_command() -> TestResult {
     let Catalog {
         parent, process, ..

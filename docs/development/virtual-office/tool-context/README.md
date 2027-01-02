@@ -47,6 +47,12 @@ goes under `target/tool-context-dmYADmcR`.
   in `models2.log`. The coordinator compared default and all-feature
   public surfaces for the provider, host and runtime to `456f5114`.
   The six reports have no differences in `api.diff`.
-- Coordinator integrated the provider at `7d95a345` and the host and
-  planner at `f782930c`. Next check the integrated revision with
-  `cargo strict-checks` and the full workspace tests and listing.
+- Coordinator integrated the provider at `7d95a345`, the host and
+  planner at `f782930c` and the method case at `6451c9a3`. In
+  `strict1` Clippy rejected two canonical JSON comparisons. Independent
+  review found the direct worker's extra instructions could hide model
+  options. The coordinator reproduced this in `sibling-red.log` and
+  tightened model inputs for both attached worker versions.
+  In `focused2.log`, 26 host cases, four history cases, twelve model
+  tool loops and focused Clippy passed. Next repeat the six API
+  comparisons and run `strict2`, workspace tests and listing.

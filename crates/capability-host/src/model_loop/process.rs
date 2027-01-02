@@ -116,11 +116,16 @@ pub(super) fn without_guidance(
     .map_err(adapter_error)
 }
 
+enum ProcessInputs {
+    Named,
+    Project { build: Option<String> },
+}
+
 // Both names refer to the same admitted process. The task index, ceiling and
 // generation are independent of how many actions the model sees.
 pub(super) struct ProcessTool {
     name: String,
-    build_name: Option<String>,
+    inputs: ProcessInputs,
     index: u32,
     resolved: ResolvedCapability,
     pub(super) maximum: InvocationAdmissionEnvelope,
@@ -137,8 +142,7 @@ impl ProcessTool {
         let name = format!("process_{index}");
         let snapshot = resolved.snapshot();
         let capability = snapshot.capability();
-        let mut build_name = None;
-        let (mut description, inputs) = if let Some(binding) =
+        let (mut description, schema, inputs) = if let Some(binding) =
             context.project_binding().filter(|binding| {
                 matches!(
                     binding.settings.environment,
@@ -153,20 +157,27 @@ impl ProcessTool {
             let mut description = format!(
                 "Run in Podman worker {capability}. The {access} project is at /project. Omit cwd. Start argv with an absolute executable path, for example {WORKER_EXAMPLE}. For shell syntax use [\"/bin/sh\",\"-c\",\"...\"] if installed."
             );
-            if !context.project_check
+            let build = if !context.project_check
                 && crate::managed::temporary_builds(snapshot.operation_contract().input())
             {
                 let build = format!("build_{index}");
                 description.push_str(&format!(" Use {build} to build and test in a copy."));
-                build_name = Some(build);
-            }
-            (description, worker_inputs())
+                Some(build)
+            } else {
+                None
+            };
+            (
+                description,
+                worker_inputs(),
+                ProcessInputs::Project { build },
+            )
         } else {
             (
                 format!(
                     "Run configured process {capability} using named JSON inputs. Its operator profile controls executable and arguments."
                 ),
                 serde_json::json!({"type":"object"}),
+                ProcessInputs::Named,
             )
         };
         if index == 0 && only(context) {
@@ -182,14 +193,14 @@ impl ProcessTool {
                 &name,
                 description,
                 BoundedJson::new(json!({
-                    "type":"object", "properties":{"inputs": inputs},
+                    "type":"object", "properties":{"inputs": schema},
                     "required":["inputs"], "additionalProperties":false
                 }))
                 .map_err(adapter_error)?,
             )
             .map_err(adapter_error)?,
         );
-        if let Some(build) = &build_name {
+        if let ProcessInputs::Project { build: Some(build) } = &inputs {
             let schema = BoundedJson::new(json!({
                 "type":"object", "required":["argv"], "additionalProperties":false,
                 "properties":{"argv":argv_schema()}
@@ -201,7 +212,7 @@ impl ProcessTool {
         }
         Ok(Self {
             name,
-            build_name,
+            inputs,
             index,
             resolved,
             maximum,
@@ -256,19 +267,30 @@ pub(super) fn select<'a>(
     let args = call.arguments().value();
     for tool in processes {
         if tool.name == call.name() {
-            if let Some(build) = &tool.build_name
-                && args
-                    .pointer("/inputs/command")
+            if let ProcessInputs::Project { build } = &tool.inputs {
+                // Direct tasks also supply instructions. Accepting them here
+                // would let model options hide outside the command object.
+                let command = args
+                    .get("inputs")
                     .and_then(Value::as_object)
-                    .is_none_or(|command| command.contains_key("temporary"))
-            {
-                return Err(rejected(&format!(
-                    "Pass a command object without temporary. Use {build} for a temporary copy."
-                )));
+                    .filter(|inputs| inputs.len() == 1)
+                    .and_then(|inputs| inputs.get("command"))
+                    .and_then(Value::as_object)
+                    .ok_or_else(|| rejected("Pass only a command object under inputs."))?;
+                if command.contains_key("temporary") {
+                    return Err(rejected(&match build {
+                        Some(name) => {
+                            format!("Use {name} for a temporary copy. Omit temporary here.")
+                        }
+                        None => "The installed worker does not offer temporary builds.".to_owned(),
+                    }));
+                }
             }
             return Ok((tool, tool.request(parent, number, args)?));
         }
-        if tool.build_name.as_deref() == Some(call.name()) {
+        if let ProcessInputs::Project { build: Some(build) } = &tool.inputs
+            && build == call.name()
+        {
             let argv = args
                 .as_object()
                 .filter(|fields| fields.len() == 1)
