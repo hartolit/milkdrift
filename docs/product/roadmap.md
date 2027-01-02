@@ -6,9 +6,8 @@ record the eight corrections and repeated Sprint 4 qualification.
 
 ## Current sprint
 
-The owner asked to continue with the [project tool assistant](../development/virtual-office/tool-assistant/README.md).
-Implement a read-only option for single-goal delegation, exercise the
-shared daemon path, compare controlled model selections and stop.
+None. The [project tool assistant checks](../development/verification-evidence.md#project-tool-assistant-on-linux)
+are complete.
 
 ## Open reliability target
 
@@ -21,8 +20,13 @@ on a leftover executable. The [third](../development/verification-evidence.md#ni
 left a project that passed independently but exceeded the input budget
 before verification. Controlled requests now cover the same shortfall.
 It remains open whether real models will choose the build action and
-finish reliably. The [helper proposal](../development/virtual-office/whiteboard/discussions/product-model/authoring-and-control.md)
-also needs a comparison against one model on the same work.
+finish reliably.
+
+The [controlled comparison](../development/verification-evidence.md#one-goal-with-the-assistant-off-and-on)
+moved file requests to the selected assistant. It remains open whether
+a smaller model on another computer improves completion time or reduces
+total resource use. Compare [the same work with and without the assistant](../development/virtual-office/whiteboard/discussions/product-model/authoring-and-control.md)
+and record whether the planner actually used it.
 
 ## Scope
 

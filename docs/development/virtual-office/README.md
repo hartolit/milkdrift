@@ -11,7 +11,7 @@ The [first-workflow handoff](handoff.md) preserves earlier observations.
 
 ## Current sprints
 
-[Project tool assistant](tool-assistant/README.md) is in progress.
+None.
 The [roadmap](../../product/roadmap.md) records the open reliability target.
 
 ## Prepared assignments
@@ -19,6 +19,11 @@ The [roadmap](../../product/roadmap.md) records the open reliability target.
 None.
 
 ## Preserved history
+
+Git checkpoint `c666d332` preserves the project tool assistant assignment
+and checked handoffs. The [Linux evidence](../verification-evidence.md#project-tool-assistant-on-linux)
+compares one delegated goal with the assistant off and on, including
+which model received the log and how the browser recovered a lost reply.
 
 Git checkpoint `67a9aac0` preserves the tool selection assignment and
 checked handoffs. The [Linux evidence](../verification-evidence.md#tool-selection-and-command-history-on-linux)
